@@ -285,6 +285,10 @@ with tempfile.TemporaryDirectory() as temp:
            "-c:v", "copy", "-c:a", "aac", "-filter:a:1", "volume=0.1",
            "-c:s", sub, "tracks."+ext)
     example("tracks", "tracks.mp4", "tracks.mkv")
+    (root/"chapters.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=240\ntitle=First\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=240\nEND=520\ntitle=Second\n")
+    for ext in ("mp4","mkv"):
+        ff("-i","movie.mp4","-i","chapters.txt","-map_chapters","1","-c","copy","chapters."+ext)
+    example("chapters","chapters.mp4","chapters.mkv")
     # Repeat the UI transport and track-switch test with all tracks above 4 GiB.
     with (root / "large-tracks.mp4").open("wb") as f:
         f.write(b"\0\0\0\1free"+shift.to_bytes(8, "big"))

@@ -46,7 +46,19 @@ impl Loader {
                     })
                     .map_err(|_| "Indexer failed".to_string())
                     .and_then(|r| r)
-                    .and_then(Playback::new);
+                    .and_then(|m| {
+                        let mut state = Playback::new(m)?;
+                        let path = job.path.with_extension("chapters");
+                        if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
+                            && let Ok(s) = fs::read_to_string(path)
+                        {
+                            state.chapters.extend(bear_player::chapters::sidecar(&s));
+                        }
+                        state.chapters.retain(|(t, _)| *t < state.duration);
+                        state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        state.chapters.dedup_by(|a, b| a.0 == b.0);
+                        Ok(state)
+                    });
                     let _ = job.reply.send(result);
                 }
             });
@@ -111,6 +123,7 @@ pub struct Playback {
     pub h: usize,
     pub fps: f64,
     pub timeline: bear_player::Timeline,
+    pub chapters: Vec<(f64, String)>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     pub samples: Vec<[f32; 2]>,
@@ -147,6 +160,7 @@ impl Playback {
             h: media.h,
             fps: media.fps,
             timeline: media.timeline.clone(),
+            chapters: media.chapters().to_vec(),
             first_field: None,
             samples: vec![],
             frames: vec![],

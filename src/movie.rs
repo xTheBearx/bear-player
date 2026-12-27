@@ -107,6 +107,7 @@ pub(super) struct Movie {
     file: Option<File>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
+    chapters: Vec<(f64, String)>,
     timed: Vec<(Vec<Packet>, Vec<f64>)>,
     audio: Vec<Packet>,
     video: Vec<Packet>,
@@ -147,6 +148,7 @@ impl Movie {
     fn parse(m: &mut Media, b: &[u8], selected: usize) -> Option<Self> {
         let mut a = Self {
             priming: priming(b).unwrap_or_default(),
+            chapters: chapters::mp4(b).unwrap_or_default(),
             ..Self::default()
         };
         for (_, track) in atoms(b).filter(|(k, _)| *k == b"trak") {
@@ -181,6 +183,7 @@ impl Movie {
                         }
                     }
                 }
+                b"text" if !a.chapters.is_empty() => continue,
                 b"tx3g" => {
                     let mdhd = atom(mdia, b"mdhd")?;
                     let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
@@ -568,7 +571,10 @@ impl Movie {
         };
         while p < last {
             let (id, mut begin, stop) = ebml(f, &mut p, last)?;
-            if id == 0x1549a966 {
+            if id == 0x1043a770 && stop - begin <= 4 * 1024 * 1024 {
+                movie.chapters =
+                    chapters::mkv(&read(f, (begin, (stop - begin) as usize))?).unwrap_or_default();
+            } else if id == 0x1549a966 {
                 if let Some(v) = element(&read(f, (begin, (stop - begin) as usize))?, 0x2ad7b1) {
                     scale = uint(v)? as f64 / 1e9
                 }
@@ -799,6 +805,9 @@ impl Media {
             .as_ref()
             .map_or(0, |m| m.tracks)
             .max(usize::from(!self.samples.is_empty()))
+    }
+    pub fn chapters(&self) -> &[(f64, String)] {
+        self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())
     }
     pub fn subtitle_tracks(&self) -> &[Vec<text::Cue>] {
         self.movie.as_ref().map_or(&[], |m| m.captions.as_slice())

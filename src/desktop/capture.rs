@@ -1,0 +1,198 @@
+use super::*;
+use std::{
+    path::Path,
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+pub struct Tile {
+    pub data: Vec<u8>,
+    pub time: f64,
+}
+fn tile(m: &mut Media, t: f64, width: usize, height: usize) -> Result<Vec<u8>, String> {
+    let index = m.timeline.frame(t, m.fps);
+    m.prepare(index)?;
+    let frame = m
+        .frames
+        .get(
+            index
+                .saturating_sub(m.origin())
+                .min(m.frames.len().saturating_sub(1)),
+        )
+        .ok_or("No frame")?;
+    let scale = (width as f64 / m.w as f64).min(height as f64 / m.h as f64);
+    let w = ((m.w as f64 * scale) as usize).max(1);
+    let h = ((m.h as f64 * scale) as usize).max(1);
+    let mut out = vec![0; width * height * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let i = 3 * ((y * m.h / h) * m.w + x * m.w / w);
+            let j = 3 * ((y + (height - h) / 2) * width + x + (width - w) / 2);
+            out[j..j + 3].copy_from_slice(&frame[i..i + 3]);
+        }
+    }
+    Ok(out)
+}
+fn save(path: &Path, kind: &str, w: usize, h: usize, data: &[u8]) -> Result<String, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let name = path.with_file_name(format!(
+        "{}-{kind}-{stamp}.png",
+        path.file_stem().unwrap_or_default().to_string_lossy()
+    ));
+    let f = fs::File::create_new(&name).map_err(|e| e.to_string())?;
+    if let Err(e) = bear_player::png::encode(f, w, h, data) {
+        let _ = fs::remove_file(name);
+        return Err(e.to_string());
+    }
+    Ok(format!("Saved {}", name.display()))
+}
+fn sheet(path: &Path) -> Result<String, String> {
+    let mut m = Media::playback(path)?;
+    let mut pixels = vec![0; 1280 * 540 * 3];
+    for i in 0..12 {
+        let t = m.duration() * (i as f64 + 0.5) / 12.;
+        let data = tile(&mut m, t, 320, 180)?;
+        for (y, row) in data.chunks_exact(960).enumerate() {
+            let at = 3 * ((i / 4 * 180 + y) * 1280 + i % 4 * 320);
+            pixels[at..at + 960].copy_from_slice(row)
+        }
+    }
+    save(path, "sheet", 1280, 540, &pixels)
+}
+#[derive(Default)]
+pub(super) struct Capture {
+    export: Option<Receiver<Result<String, String>>>,
+    preview: Option<Receiver<Result<Tile, String>>>,
+    pub tile: Option<Tile>,
+    requested: Option<(usize, Instant)>,
+}
+impl Capture {
+    pub fn clear_preview(&mut self) {
+        self.tile = None;
+        self.preview = None;
+        self.requested = None;
+    }
+}
+impl Player {
+    pub(super) fn export(&mut self, contact: bool) {
+        if self.ui.capture.export.is_some() {
+            self.msg = "Export already running".into();
+            return;
+        }
+        let Some(m) = self.media.as_ref().filter(|m| !m.frames.is_empty()) else {
+            self.msg = "Wait for video".into();
+            return;
+        };
+        let path = self.list[self.idx].clone();
+        let (tx, rx) = mpsc::channel();
+        self.ui.capture.export = Some(rx);
+        let snapshot = (!contact).then(|| {
+            let (pixels, w, h, _) =
+                self.ui
+                    .picture
+                    .image(self.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
+            (pixels.to_vec(), w, h)
+        });
+        self.msg = "Saving PNG…".into();
+        std::thread::spawn(move || {
+            let result = match snapshot {
+                Some((data, w, h)) => save(&path, "frame", w, h, &data),
+                None => sheet(&path),
+            };
+            let _ = tx.send(result);
+        });
+    }
+    pub(super) fn update_capture(&mut self, w: i32, h: i32) {
+        let cap = &mut self.ui.capture;
+        if let Some(rx) = &cap.export {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.msg = res.unwrap_or_else(|e| format!("PNG export failed · {e}"));
+                    cap.export = None
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.msg = "Export interrupted".into();
+                    cap.export = None
+                }
+                _ => (),
+            }
+        }
+        let (x, y) = self.ui.mouse;
+        if self.ui.hidden
+            || self.ui.menu.is_some()
+            || self.ui.scrub
+            || w < 260
+            || h < 300
+            || !(h - 112..h - 84).contains(&y)
+            || !(20..w - 20).contains(&x)
+            || !self.media.as_ref().is_some_and(|m| m.video)
+        {
+            cap.tile = None;
+            cap.requested = None;
+            return;
+        }
+        let m = self.media.as_ref().unwrap();
+        let t = (x - 20) as f64 / (w - 40) as f64 * m.duration();
+        let index = m.timeline.frame(t, m.fps);
+        if cap.requested.is_none_or(|(n, _)| n != index) {
+            cap.requested = Some((index, Instant::now()));
+            cap.tile = None;
+        }
+        if let Some(rx) = &cap.preview {
+            match rx.try_recv() {
+                Ok(Ok(tile)) => {
+                    if tile.time == t {
+                        cap.tile = Some(tile)
+                    }
+                    cap.preview = None
+                }
+                Err(TryRecvError::Empty) => return,
+                _ => {
+                    cap.preview = None;
+                    cap.requested = None;
+                    return;
+                }
+            }
+        }
+        if cap.tile.is_some()
+            || cap
+                .requested
+                .is_none_or(|(_, a)| a.elapsed() < Duration::from_millis(180))
+        {
+            return;
+        }
+        let path = self.list[self.idx].clone();
+        let (tx, rx) = mpsc::channel();
+        cap.preview = Some(rx);
+        std::thread::spawn(move || {
+            let result = Media::playback(&path)
+                .and_then(|mut media| tile(&mut media, t, 224, 126))
+                .map(|data| Tile { time: t, data });
+            let _ = tx.send(result);
+        });
+    }
+}
+#[test]
+fn contact_and_preview() {
+    let dir = std::env::temp_dir().join(format!("bear-sheet-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("frames.y4m");
+    let mut data = b"YUV4MPEG2 W2 H2 F25:1 Cmono\n".to_vec();
+    for y in [16, 235] {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([y; 4]);
+    }
+    fs::write(&path, data).unwrap();
+    {
+        let mut m = Media::playback(&path).unwrap();
+        assert_eq!(tile(&mut m, 0.05, 2, 2).unwrap(), [255; 12]);
+    }
+    sheet(&path).unwrap();
+    assert!(
+        fs::read_dir(&dir)
+            .unwrap()
+            .any(|p| p.unwrap().metadata().unwrap().len() > 2000000)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

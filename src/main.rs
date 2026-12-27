@@ -45,6 +45,7 @@ struct Player {
 impl Player {
     fn seek(&mut self, t: f64) {
         self.ui.adaptive.reset();
+        self.ui.picture.reset_frame();
         self.ui.behind = false;
         self.audio.clear();
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
@@ -61,6 +62,7 @@ impl Player {
         self.marks = [None; 2];
         self.idx = i % self.list.len();
         self.seek(0.);
+        self.clear_preview();
         self.cues.clear();
         self.ui.captions.clear();
         self.ui.audio_index = 0;
@@ -120,13 +122,10 @@ impl Player {
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
-            self.ui.adaptive.update(
-                i,
-                if self.ui.weave { None } else { m.first_field },
-                m.w,
-                m.h,
-                raw,
-            );
+            self.ui.adaptive.update(i, m.first_field, m.w, m.h, raw);
+            self.ui
+                .picture
+                .update(i, m.w, m.h, self.ui.adaptive.pixels(raw));
         }
         Ok(())
     }
@@ -254,6 +253,18 @@ impl Player {
                 self.marks = [None; 2];
                 self.msg = "Loop cleared".into();
             }
+            K::PageUp | K::PageDown if self.media.is_some() => {
+                let c = &self.media.as_ref().unwrap().chapters;
+                let i = if k == K::PageUp {
+                    c.partition_point(|(t, _)| *t < self.pos - 0.15)
+                        .saturating_sub(1)
+                } else {
+                    c.partition_point(|(t, _)| *t <= self.pos + 0.001)
+                };
+                if let Some((t, _)) = c.get(i) {
+                    self.seek(*t);
+                }
+            }
             K::F3 => self.diagnostics = !self.diagnostics,
             K::Space if self.media.is_some() || self.loader.busy() => {
                 self.playing = !self.playing;
@@ -276,14 +287,9 @@ impl Player {
                 self.repeat = !self.repeat && !all
             }
             K::D => {
-                self.ui.weave = !self.ui.weave;
-                self.ui.adaptive.reset();
-                self.msg = if self.ui.weave {
-                    "Deinterlacing off"
-                } else {
-                    "Adaptive deinterlacing"
-                }
-                .into()
+                self.ui.adaptive.cycle();
+                self.ui.picture.reset_frame();
+                self.msg = format!("Deinterlace · {}", self.ui.adaptive.name());
             }
             K::C => self.cc = !self.cc,
             K::G => self.delay -= 0.1,

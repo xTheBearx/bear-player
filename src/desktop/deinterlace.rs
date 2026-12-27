@@ -1,12 +1,20 @@
 // Display-only filter. Never replace decoded samples in the reference buffer.
 #[derive(Default)]
 pub(crate) struct Adaptive {
+    mode: usize,
     previous: Vec<u8>,
     output: Vec<u8>,
     last: Option<usize>,
 }
 
 impl Adaptive {
+    pub fn name(&self) -> &'static str {
+        ["Adaptive", "Weave", "Bob", "Blend"][self.mode]
+    }
+    pub fn cycle(&mut self) {
+        self.mode = (self.mode + 1) % 4;
+        self.reset();
+    }
     pub fn reset(&mut self) {
         self.last = None;
     }
@@ -18,7 +26,7 @@ impl Adaptive {
         }
     }
     pub fn update(&mut self, index: usize, order: Option<usize>, w: usize, h: usize, src: &[u8]) {
-        let Some(keep) = order else {
+        let Some(keep) = order.filter(|_| self.mode != 1) else {
             self.reset();
             return;
         };
@@ -30,6 +38,25 @@ impl Adaptive {
         self.output.clear();
         self.output.extend_from_slice(src);
         let stride = 3 * w;
+        if self.mode >= 2 {
+            for y in 0..h {
+                if self.mode == 2 && y % 2 == keep {
+                    continue;
+                }
+                let a = if y == 0 { 1.min(h - 1) } else { y - 1 };
+                let b = if y + 1 == h { a } else { y + 1 };
+                for x in 0..stride {
+                    let sum = src[a * stride + x] as u16 + src[b * stride + x] as u16;
+                    self.output[y * stride + x] = if self.mode == 2 {
+                        ((sum + 1) / 2) as u8
+                    } else {
+                        ((sum + 2 * src[y * stride + x] as u16 + 2) / 4) as u8
+                    };
+                }
+            }
+            self.last = Some(index);
+            return;
+        }
         let luma = |data: &[u8], i: usize| {
             (77 * data[i] as i32 + 150 * data[i + 1] as i32 + 29 * data[i + 2] as i32) >> 8
         };
@@ -90,4 +117,17 @@ fn motion_and_static_detail() {
         d.update(3, None, 4, 8, &raw);
         assert_eq!(d.pixels(&raw), raw);
     }
+}
+
+#[test]
+fn bob_and_blend() {
+    let mut d = Adaptive::default();
+    let raw = [0, 0, 0, 200, 200, 200, 0, 0, 0];
+    d.cycle();
+    d.cycle();
+    d.update(0, Some(0), 1, 3, &raw);
+    assert_eq!(d.output, [0; 9]);
+    d.cycle();
+    d.update(0, Some(0), 1, 3, &raw);
+    assert_eq!(d.output, [100; 9]);
 }

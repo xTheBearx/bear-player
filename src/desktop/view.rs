@@ -69,22 +69,17 @@ fn stage(
                 }
             }
         } else {
+            let (data, width, height, ratio) =
+                p.ui.picture
+                    .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
             let creator = c.texture_creator();
             let mut tex = creator
-                .create_texture_streaming(PixelFormatEnum::RGB24, m.w as u32, m.h as u32)
+                .create_texture_streaming(PixelFormatEnum::RGB24, width as u32, height as u32)
                 .map_err(|e| e.to_string())?;
-            tex.update(
-                None,
-                p.ui.adaptive.pixels(
-                    &m.frames[((p.pos * m.fps) as usize)
-                        .saturating_sub(m.origin())
-                        .min(m.frames.len() - 1)],
-                ),
-                m.w * 3,
-            )
-            .map_err(|e| e.to_string())?;
-            let scale = (w as f64 / m.w as f64).min(h as f64 / m.h as f64);
-            let (a, b) = ((m.w as f64 * scale) as i32, (m.h as f64 * scale) as i32);
+            tex.update(None, data, width * 3)
+                .map_err(|e| e.to_string())?;
+            let a = w.min((h as f64 * ratio).round() as i32).max(1);
+            let b = h.min((w as f64 / ratio).round() as i32).max(1);
             c.copy(
                 &tex,
                 None,
@@ -253,7 +248,13 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             Action::Menu(Menu::Subtitles),
             ui.menu == Some(Menu::Subtitles),
         ),
-        (w - 76, 65, "Color", Action::Menu(Menu::Color), false),
+        (
+            w - 76,
+            65,
+            "Video",
+            Action::Menu(Menu::Video),
+            ui.menu == Some(Menu::Video),
+        ),
     ] {
         b.button(rect(x, 11, width, 34), name, a, active)
     }
@@ -349,6 +350,20 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
     fill(b.c, rect(20, bottom + 13, x, 4), accent);
     fill(b.c, rect(17 + x, bottom + 9, 7, 12), accent);
     if duration > 0. {
+        if let Some(m) = &p.media {
+            for (t, _) in &m.chapters {
+                fill(
+                    b.c,
+                    rect(
+                        19 + ((w - 40) as f64 * t / duration) as i32,
+                        bottom + 10,
+                        2,
+                        10,
+                    ),
+                    accent,
+                );
+            }
+        }
         for t in p.marks.into_iter().flatten() {
             fill(
                 b.c,
@@ -463,6 +478,30 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
         if p.msg.is_empty() { GRAY } else { accent },
         w - 40,
     );
+    if let Some(tile) = &ui.capture.tile
+        && w >= 260
+        && h >= 300
+    {
+        let x = (ui.mouse.0 - 112).clamp(8, w - 232);
+        let creator = b.c.texture_creator();
+        let mut tex = creator
+            .create_texture_streaming(PixelFormatEnum::RGB24, 224, 126)
+            .map_err(|e| e.to_string())?;
+        tex.update(None, &tile.data, 224 * 3)
+            .map_err(|e| e.to_string())?;
+        fill(b.c, rect(x - 3, bottom - 160, 230, 156), PANEL);
+        b.c.copy(&tex, None, rect(x, bottom - 157, 224, 126))?;
+        label(
+            b.c,
+            f,
+            &clock(tile.time),
+            x + 75,
+            bottom - 11,
+            15.,
+            WHITE,
+            144,
+        );
+    }
     if let Some(menu) = ui.menu {
         use Action::*;
         use files::Dialog as D;
@@ -513,6 +552,38 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                 for (i, (name, _)) in ui.captions.iter().enumerate() {
                     items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
                 }
+                w - 332
+            }
+            super::Menu::Chapters => {
+                if let Some(m) = p.media.as_ref().filter(|m| !m.chapters.is_empty()) {
+                    let n = m.chapters.partition_point(|(t, _)| *t <= p.pos);
+                    for (i, (t, title)) in m.chapters.iter().enumerate() {
+                        items.push((format!("{}   {}", clock(*t), title), Chapter(i), i + 1 == n))
+                    }
+                } else {
+                    item("No chapters", Hide)
+                }
+                w - 332
+            }
+            super::Menu::Video => {
+                item("Chapters    J", Menu(super::Menu::Chapters));
+                item("Interface color…", Menu(super::Menu::Color));
+                item("Save frame PNG    F8", Key(K::F8));
+                item("Save contact sheet    F9", Key(K::F9));
+                item("Picture in picture    Y", Key(K::Y));
+                item(
+                    if b.c.window().is_always_on_top() {
+                        "Unpin window    U"
+                    } else {
+                        "Always on top    U"
+                    },
+                    Key(K::U),
+                );
+                item(
+                    &format!("Deinterlace    {}    D", ui.adaptive.name()),
+                    Key(K::D),
+                );
+                ui.picture.menu(&mut items);
                 w - 332
             }
             super::Menu::Color => {

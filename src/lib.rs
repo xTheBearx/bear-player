@@ -1,6 +1,7 @@
 mod aac;
 mod avc;
 mod bits;
+pub mod chapters;
 mod coeff;
 mod color;
 mod containers;
@@ -10,6 +11,7 @@ mod jpeg;
 pub use index::{open_interruptible, set_index_directory};
 mod movie;
 mod mp3;
+pub mod png;
 mod qmf;
 mod sbr;
 mod stream;

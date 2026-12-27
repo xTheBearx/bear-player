@@ -12,7 +12,7 @@ Start in **Split** with the playlist beside the video. Choose **Cinema** for a f
 
 - **File** opens files, folders or playlists. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. Remove deletes the current queue entry only.
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
-- **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint. **Color** selects one of six dark-theme accents. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
+- **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint. **Video → Interface color** selects one of six dark-theme accents. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
 - **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
 
 Use `--portable` to store history and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
@@ -51,7 +51,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 
 Audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
 
-Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to compare the woven picture. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
+Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
 ## Large local files
 
@@ -62,6 +62,14 @@ There is no single file duration cap. MP4 indexes up to 4 million samples per tr
 The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
 When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
+
+## Picture and chapters
+
+Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
+
+Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
+
+Chapters appear on the timeline and in the J menu. The player reads MP4 chpl, top-level chapters from the first Matroska edition, and UTF-8 sidecars such as `movie.chapters`. Use one start time and title per line, for example `00:03:17.500 Opening credits`. A standalone number is in seconds.
 
 ## Controls
 
@@ -79,7 +87,10 @@ When playback falls behind, the player presents successive frames without the no
 | Seek five seconds | Left, Right |
 | Volume, mute | Up, Down, M |
 | Speed 0.25–3× | Minus, Equals |
-| Toggle adaptive deinterlacing | D |
+| Picture options, cycle deinterlacing | V, D |
+| Chapter menu, previous or next chapter | J, Page Up, Page Down |
+| Save PNG frame or contact sheet | F8, F9 |
+| Picture in picture, pin or unpin window | Y, U |
 | Toggle captions, earlier, later | C, G, H |
 | Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
 
@@ -118,3 +129,8 @@ The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 
 ## Next priorities
 
 See [ROADMAP.md](ROADMAP.md) for feature coverage and outstanding tests.
+
+
+### Continuous playback
+
+Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the sustained test. Run `cargo test --release --locked --bin bear-player endurance -- --ignored --nocapture`. The two-hour test loops the movie, checks displayed frame order at each wrap and reports stalls and Linux resident memory every minute. Set BEAR_ENDURANCE_SECONDS to run a shorter smoke test.

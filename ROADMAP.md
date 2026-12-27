@@ -18,12 +18,12 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 ## 0.7 — Playback controls and desktop
 
 - [x] Frame stepping in both directions and A–B repeat
-- [ ] Chapter list, chapter jumps and timeline markers
-- [ ] Rotate, mirror, crop, zoom and aspect controls
-- [ ] Brightness, contrast, saturation and gamma
-- [ ] PNG screenshots, timeline thumbnails and contact sheets
-- [ ] Picture-in-picture and always-on-top
-- [ ] Selectable deinterlacing algorithms beyond adaptive and weave
+- [x] Chapter list, chapter jumps and timeline markers
+- [x] Rotate, mirror, crop, zoom and aspect controls
+- [x] Brightness, contrast, saturation and gamma
+- [x] PNG screenshots, timeline thumbnails and contact sheets
+- [x] Picture-in-picture and always-on-top
+- [x] Selectable deinterlacing algorithms beyond adaptive and weave
 - [ ] 10/31-band equalizer, bass and treble
 - [ ] Normalization, ReplayGain, compression and night mode
 - [ ] Pitch-preserving speed and audio synchronization adjustment

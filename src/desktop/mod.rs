@@ -1,6 +1,8 @@
 use super::*;
+mod capture;
 mod deinterlace;
 pub mod files;
+pub(super) mod picture;
 mod view;
 use files::{Dialog, History};
 const COLORS: [Color; 6] = [
@@ -24,16 +26,20 @@ enum Menu {
     Recent,
     Audio,
     Subtitles,
+    Video,
+    Chapters,
     Color,
 }
 #[derive(Clone, Copy)]
 enum Action {
+    Adjust(picture::Adjustment),
     Key(K),
     View(Layout),
     Menu(Menu),
     Dialog(Dialog),
     Recent(usize),
     Audio(usize),
+    Chapter(usize),
     Subtitle(usize),
     Accent(usize),
     ToggleQueue,
@@ -46,9 +52,11 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    capture: capture::Capture,
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
-    pub(super) weave: bool,
+    pub(super) picture: picture::Picture,
+    pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
     pub caption: usize,
@@ -70,6 +78,9 @@ pub struct Desktop {
     hidden: bool,
 }
 impl Player {
+    pub(super) fn clear_preview(&mut self) {
+        self.ui.capture.clear_preview();
+    }
     fn reset_order(&mut self) {
         self.ui.past.clear();
         self.ui.bag.clear();
@@ -296,6 +307,7 @@ impl Player {
         }
     }
     fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
+        let page = self.ui.page;
         let old = self.ui.menu.take();
         self.ui.page = 0;
         match a {
@@ -303,6 +315,39 @@ impl Player {
                 if old != Some(m) {
                     self.ui.menu = Some(m)
                 }
+            }
+            Action::Adjust(a) => {
+                self.ui.picture.adjust(a);
+                self.ui.page = page;
+                self.ui.menu = Some(Menu::Video);
+            }
+            Action::Key(K::F8) => self.export(false),
+            Action::Key(K::F9) => self.export(true),
+            Action::Key(K::Y) => {
+                use sdl2::video::WindowPos::Positioned;
+                let window = c.window_mut();
+                if let Some(((w, h), (x, y), pin)) = self.ui.pip.take() {
+                    window
+                        .set_minimum_size(860, 480)
+                        .map_err(|e| e.to_string())?;
+                    window.set_size(w, h).map_err(|e| e.to_string())?;
+                    window.set_position(Positioned(x), Positioned(y));
+                    window.set_always_on_top(pin);
+                } else {
+                    window.set_fullscreen(FullscreenType::Off)?;
+                    self.ui.pip =
+                        Some((window.size(), window.position(), window.is_always_on_top()));
+                    window
+                        .set_minimum_size(200, 120)
+                        .map_err(|e| e.to_string())?;
+                    window.set_size(400, 225).map_err(|e| e.to_string())?;
+                    window.set_always_on_top(true);
+                }
+                self.ui.hidden = self.ui.pip.is_some();
+            }
+            Action::Key(K::U) => {
+                let pin = !c.window().is_always_on_top();
+                c.window_mut().set_always_on_top(pin);
             }
             Action::Dialog(d) => self.dialog(d),
             Action::Recent(i) => {
@@ -315,6 +360,11 @@ impl Player {
                 self.ui.collapsed = v == Layout::Cinema
             }
             Action::ToggleQueue => self.ui.collapsed = !self.ui.collapsed,
+            Action::Chapter(i) => {
+                if let Some((t, _)) = self.media.as_ref().and_then(|m| m.chapters.get(i)) {
+                    self.seek(*t)
+                }
+            }
             Action::Audio(i) => {
                 if let Some(p) = self.list.get(self.idx) {
                     self.loader.open(p.clone(), i, false);
@@ -416,7 +466,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut checkpoint = last;
     loop {
         let cycle = Instant::now();
-        let (w, _) = c.output_size()?;
+        let (w, h) = c.output_size()?;
+        p.update_capture(w as i32, h as i32);
         view::draw(&mut c, &f, &mut p)?;
         for e in events.poll_iter() {
             if matches!(
@@ -443,6 +494,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     let ctrl = keymod
                         .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
                     match k {
+                        K::Escape if p.ui.pip.is_some() => Action::Key(K::Y),
                         K::Escape if p.ui.menu.is_some() => Action::Hide,
                         K::Escape if c.window().fullscreen_state() != FullscreenType::Off => {
                             Action::Key(K::F)
@@ -460,6 +512,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         K::Num3 => Action::View(Layout::Compact),
                         K::Q => Action::ToggleQueue,
                         K::Delete => Action::Remove,
+                        K::V => Action::Menu(Menu::Video),
+                        K::J => Action::Menu(Menu::Chapters),
                         K::T => Action::Menu(Menu::Subtitles),
                         K::A => Action::Menu(Menu::Audio),
                         _ => Action::Key(k),
@@ -473,7 +527,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 .filter(|(_, a)| {
                                     matches!(
                                         a,
-                                        Action::Recent(_) | Action::Audio(_) | Action::Subtitle(_)
+                                        Action::Chapter(_)
+                                            | Action::Adjust(_)
+                                            | Action::Recent(_)
+                                            | Action::Audio(_)
+                                            | Action::Subtitle(_)
                                     )
                                 })
                                 .count();
@@ -547,13 +605,14 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             }
         }
         let now = Instant::now();
-        p.ui.hidden = c.window().fullscreen_state() != FullscreenType::Off
-            && p.playing
-            && activity.elapsed() > Duration::from_secs(3)
-            && p.ui.menu.is_none()
-            && p.ui.drag.is_none()
-            && !p.ui.scrub;
-        ctx.mouse().show_cursor(!p.ui.hidden);
+        p.ui.hidden = p.ui.pip.is_some()
+            || c.window().fullscreen_state() != FullscreenType::Off
+                && p.playing
+                && activity.elapsed() > Duration::from_secs(3)
+                && p.ui.menu.is_none()
+                && p.ui.drag.is_none()
+                && !p.ui.scrub;
+        ctx.mouse().show_cursor(!p.ui.hidden || p.ui.pip.is_some());
         let result = if p.ui.scrub {
             p.audio.pause();
             Ok(())
@@ -628,10 +687,40 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         "1\n00:00:00,000 --> 00:00:03,000\nExample",
     )
     .unwrap();
+    fs::write(dir.join("a.chapters"), "0 Introduction\n00:04 Scene").unwrap();
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
     assert_eq!(p.cues.len(), 1);
+    p.key(K::PageDown);
+    assert_eq!(p.pos, 4.);
+    p.key(K::PageUp);
+    assert_eq!(p.pos, 0.);
+    p.action(Action::Chapter(1), &mut c).unwrap();
+    assert_eq!(p.pos, 4.);
+    p.wait_ready();
+    p.action(Action::Key(K::F8), &mut c).unwrap();
+    let started = Instant::now();
+    while !p.msg.starts_with("Saved ") {
+        p.update_capture(1000, 580);
+        assert!(started.elapsed() < Duration::from_secs(5), "{}", p.msg);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| extension(&e.path()) == "png")
+    );
+    p.ui.mouse = (200, 475);
+    while p.ui.capture.tile.is_none() {
+        p.update_capture(1000, 580);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    view::draw(&mut c, &font, p).unwrap();
+    p.ui.mouse = (0, 0);
+    p.update_capture(1000, 580);
     p.seek(6.);
     p.key(K::Space);
     assert!(p.ui.layout == Layout::Split);
@@ -652,11 +741,18 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Recent,
         Menu::Audio,
         Menu::Subtitles,
+        Menu::Video,
+        Menu::Chapters,
         Menu::Color,
     ] {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
     }
+    let size = c.window().size();
+    p.action(Action::Key(K::Y), &mut c).unwrap();
+    assert!(p.ui.pip.is_some());
+    p.action(Action::Key(K::Y), &mut c).unwrap();
+    assert_eq!(c.window().size(), size);
     p.ui.hidden = true;
     view::draw(&mut c, &font, p).unwrap();
     assert!(p.ui.buttons.is_empty());
@@ -888,5 +984,69 @@ fn movie_soak() -> Result<(), String> {
         assert!(p.pos > target && p.playing);
         p.key(K::Space);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "two-hour continuous desktop playback, set BEAR_SOAK to the dense fixture"]
+fn endurance() -> Result<(), String> {
+    let (mut p, mut canvas, _ctx, font) = initialize()?;
+    p.ingest(
+        vec![PathBuf::from(std::env::var_os("BEAR_SOAK").unwrap())],
+        true,
+    );
+    p.wait_ready();
+    p.repeat = true;
+    let start = Instant::now();
+    let mut previous = start;
+    let mut last_frame = None;
+    let mut changes = 0u64;
+    let mut report = 0;
+    let mut progress = start;
+    let seconds = std::env::var("BEAR_ENDURANCE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(7200);
+    while start.elapsed().as_secs() < seconds {
+        let now = Instant::now();
+        p.tick((now - previous).as_secs_f64())?;
+        previous = now;
+        p.prepare_video()?;
+        let m = p.media.as_ref().unwrap();
+        if let Some(i) = m.shown
+            && last_frame != Some(i)
+        {
+            if let Some(j) = last_frame {
+                assert_eq!(i, (j + 1) % 5480);
+            }
+            changes += 1;
+            last_frame = Some(i);
+            progress = now;
+        }
+        assert!(p.playing && progress.elapsed() < Duration::from_secs(5));
+        assert_eq!(m.dropped, 0);
+        assert_eq!(m.recovered, 0);
+        if start.elapsed().as_secs() >= report {
+            let rss = fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|v| v.starts_with("VmRSS"))
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            eprintln!(
+                "{}s {changes} frames, {} stalls, {rss}",
+                start.elapsed().as_secs(),
+                m.stalls
+            );
+            report += 60;
+        }
+        view::draw(&mut canvas, &font, &mut p)?;
+        if !p.ui.behind {
+            pace(now)
+        }
+    }
+    assert!(changes >= seconds * 18);
     Ok(())
 }
