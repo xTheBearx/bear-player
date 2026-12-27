@@ -1,0 +1,464 @@
+// ISO BMFF constant-rate AVC + AAC. Only the metadata and sample offsets
+// remain resident. Audio and video have independent cursors and seek state.
+use super::{
+    containers::{atom, atoms},
+    *,
+};
+use std::{
+    fs::File,
+    io::{Cursor, Read, Seek, SeekFrom},
+    path::Path,
+};
+type Packet = (u64, usize);
+fn read<R: Read + Seek>(r: &mut R, (pos, n): Packet) -> Option<Vec<u8>> {
+    if n > 64 * 1024 * 1024 {
+        return None;
+    }
+    r.seek(SeekFrom::Start(pos)).ok()?;
+    let mut b = vec![0; n];
+    r.read_exact(&mut b).ok()?;
+    Some(b)
+}
+fn metadata<R: Read + Seek>(r: &mut R) -> Option<Vec<u8>> {
+    let end = r.seek(SeekFrom::End(0)).ok()?;
+    let mut pos = 0;
+    while pos < end {
+        let b = read(r, (pos, 8))?;
+        let mut len = be(&b, 0)? as u64;
+        let mut header = 8;
+        if len == 1 {
+            len = u64::from_be_bytes(read(r, (pos + 8, 8))?.try_into().ok()?);
+            header = 16
+        }
+        if len < header || len > end - pos {
+            return None;
+        }
+        if &b[4..] == b"moov" {
+            return read(r, (pos + header, (len - header) as usize));
+        }
+        pos += len
+    }
+    None
+}
+fn packets(t: &[u8]) -> Option<Vec<Packet>> {
+    let (offsets, width) = if let Some(d) = atom(t, b"stco") {
+        (d, 4)
+    } else {
+        (atom(t, b"co64")?, 8)
+    };
+    let sizes = atom(t, b"stsz")?;
+    let map = atom(t, b"stsc")?;
+    let fixed = be(sizes, 4)?;
+    let count = be(sizes, 8)?;
+    if count == 0 || count > 4_000_000 || be(map, 8)? != 1 {
+        return None;
+    }
+    let mut run = 0;
+    let mut result = vec![];
+    for chunk in 1..=be(offsets, 4)? {
+        if run + 1 < be(map, 4)? && be(map, 20 + run * 12)? == chunk {
+            run += 1
+        }
+        if be(map, 16 + run * 12)? != 1 {
+            return None;
+        }
+        let off = 8 + (chunk - 1) * width;
+        let mut pos = offsets
+            .get(off..off + width)?
+            .iter()
+            .fold(0u64, |v, &x| v * 256 + x as u64);
+        let n = be(map, 12 + run * 12)?;
+        if n == 0 || n > count - result.len() {
+            return None;
+        }
+        for _ in 0..n {
+            let size = if fixed == 0 {
+                be(sizes, 12 + result.len() * 4)?
+            } else {
+                fixed
+            };
+            result.push((pos, size));
+            pos = pos.checked_add(size as u64)?
+        }
+    }
+    (result.len() == count).then_some(result)
+}
+fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
+    if *data.first()? != tag {
+        return None;
+    }
+    let mut len = 0;
+    for i in 1..=4 {
+        let v = *data.get(i)?;
+        len = len * 128 + (v & 127) as usize;
+        if v & 128 == 0 {
+            return data.get(i + 1..i + 1 + len);
+        }
+    }
+    None
+}
+#[derive(Default)]
+pub(super) struct Movie {
+    file: Option<File>,
+    audio: Vec<Packet>,
+    video: Vec<Packet>,
+    keys: Vec<usize>,
+    size: usize,
+    index: usize,
+    channels: usize,
+    trim: usize,
+    samples: usize,
+    acursor: usize,
+    vcursor: usize,
+    audio_decoder: aac::Decoder,
+    video_decoder: avc::Decoder,
+}
+impl Movie {
+    fn parse(m: &mut Media, b: &[u8]) -> Option<Self> {
+        let mut a = Self::default();
+        for (_, track) in atoms(b).filter(|(k, _)| *k == b"trak") {
+            let mdia = atom(track, b"mdia")?;
+            let t = atom(atom(mdia, b"minf")?, b"stbl")?;
+            let (codec, f) = atoms(atom(t, b"stsd")?.get(8..)?).next()?;
+            let times = atom(t, b"stts")?;
+            match codec {
+                b"avc1" | b"avc3" if a.video.is_empty() => {
+                    if be(times, 4)? != 1 || atom(t, b"ctts").is_some() {
+                        return None;
+                    }
+                    let mdhd = atom(mdia, b"mdhd")?;
+                    let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
+                    m.dimensions(
+                        be(f, 24)? >> 16,
+                        be(f, 24)? & 65535,
+                        scale as f64 / be(times, 12)? as f64,
+                    )?;
+                    a.size = a.video_decoder.config(m, atom(f.get(78..)?, b"avcC")?)?;
+                    a.video = packets(t)?;
+                    if let Some(sync) = atom(t, b"stss") {
+                        for i in 0..be(sync, 4)? {
+                            let k = be(sync, 8 + i * 4)?.checked_sub(1)?;
+                            if k >= a.video.len() || a.keys.last().is_some_and(|&x| x >= k) {
+                                return None;
+                            }
+                            a.keys.push(k)
+                        }
+                        if a.keys.first() != Some(&0) {
+                            return None;
+                        }
+                    }
+                }
+                b"mp4a" if a.audio.is_empty() => {
+                    let es = descriptor(atom(f.get(28..)?, b"esds")?.get(4..)?, 3)?;
+                    if *es.get(2)? & 224 != 0 {
+                        return None;
+                    }
+                    let dec = descriptor(es.get(3..)?, 4)?;
+                    if !matches!(dec.first()?, 64 | 103) {
+                        return None;
+                    }
+                    (a.index, a.channels) = aac::config(descriptor(dec.get(13..)?, 5)?)?;
+                    m.rate = aac::RATES[a.index] as u32;
+                    a.audio = packets(t)?;
+                    if let Some(edit) = atom(track, b"edts").and_then(|b| atom(b, b"elst")) {
+                        if *edit.first()? == 0 && be(edit, 4)? == 1 {
+                            a.trim = be(edit, 12)?
+                        }
+                    }
+                    let mut total = 0usize;
+                    for i in 0..be(times, 4)? {
+                        let n = be(times, i * 8 + 8)?;
+                        let d = be(times, i * 8 + 12)?;
+                        if d > 1024 {
+                            return None;
+                        }
+                        total = total.checked_add(n * d)?
+                    }
+                    a.samples = total.min(a.audio.len() * 1024).checked_sub(a.trim)?;
+                    if a.samples == 0 {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (!a.video.is_empty() || !a.audio.is_empty()).then_some(a)
+    }
+    fn audio<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        start: usize,
+        end: usize,
+    ) -> Option<()> {
+        let first = (start + self.trim) / 1024;
+        if first != self.acursor {
+            self.acursor = first.saturating_sub(2);
+            self.audio_decoder = Default::default()
+        }
+        m.samples.clear();
+        m.origin = start;
+        while self.acursor < self.audio.len() && self.acursor * 1024 < end + self.trim {
+            let mut tmp = vec![];
+            self.audio_decoder.packet(
+                &read(r, self.audio[self.acursor])?,
+                self.index,
+                self.channels,
+                &mut tmp,
+            )?;
+            let p = self.acursor * 1024;
+            if self.acursor >= first {
+                m.samples.extend_from_slice(
+                    &tmp[(start + self.trim).saturating_sub(p)..(end + self.trim - p).min(1024)],
+                )
+            }
+            self.acursor += 1;
+        }
+        Some(())
+    }
+    fn video<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        index: usize,
+        retain: bool,
+    ) -> Option<()> {
+        if !retain && index + 1 == self.vcursor {
+            return Some(());
+        }
+        if index != self.vcursor {
+            let key = if self.keys.is_empty() {
+                index
+            } else {
+                self.keys[self.keys.partition_point(|&x| x <= index) - 1]
+            };
+            if index < self.vcursor || key > self.vcursor {
+                self.vcursor = key
+            }
+        }
+        while self.vcursor <= index {
+            if !retain {
+                m.frames.clear()
+            }
+            let data = read(r, *self.video.get(self.vcursor)?)?;
+            if self.size == 0 {
+                self.video_decoder.nal(m, &data)?
+            } else {
+                self.video_decoder.packet(m, &data, self.size)?
+            }
+            self.vcursor += 1;
+        }
+        Some(())
+    }
+    pub fn open(path: &Path) -> Option<Media> {
+        let mut file = File::open(path).ok()?;
+        let mut m = Media::default();
+        let magic = read(&mut file, (0, 4))?;
+        let mut a = if magic.starts_with(&[0, 0, 1]) || magic == [0, 0, 0, 1] {
+            Self::annex(&mut m, &mut file)?
+        } else if magic == [26, 69, 223, 163] {
+            Self::mkv(&mut m, &mut file)?
+        } else {
+            Self::parse(&mut m, &metadata(&mut file)?)?
+        };
+        if a.samples > 0 {
+            a.audio(&mut file, &mut m, 0, a.samples.min(12288))?
+        }
+        if !a.video.is_empty() {
+            a.video(&mut file, &mut m, 0, false)?
+        }
+        a.file = Some(file);
+        m.movie = Some(Box::new(a));
+        Some(m)
+    }
+    pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
+        let mut r = Cursor::new(b);
+        let mut a = Self::parse(m, &metadata(&mut r)?)?;
+        if a.samples > LIMIT / 8 {
+            return None;
+        }
+        if a.samples > 0 {
+            a.audio(&mut r, m, 0, a.samples)?
+        }
+        for i in 0..a.video.len() {
+            a.video(&mut r, m, i, true)?
+        }
+        Some(())
+    }
+    pub fn duration(&self, m: &Media) -> f64 {
+        (self.samples as f64 / m.rate as f64).max(self.video.len() as f64 / m.fps)
+    }
+    pub fn update(&mut self, m: &mut Media, n: usize, video: bool) -> Option<()> {
+        if video && self.video.is_empty() {
+            return None;
+        }
+        let mut file = self.file.take()?;
+        let result = if video {
+            self.video(&mut file, m, n.min(self.video.len() - 1), false)
+        } else if n >= self.samples {
+            Some(())
+        } else {
+            self.audio(&mut file, m, n, (n + 12288).min(self.samples))
+        };
+        self.file = Some(file);
+        result
+    }
+}
+impl Media {
+    pub(super) fn movie_update(&mut self, n: usize, video: bool) -> Result<(), String> {
+        let mut a = self.movie.take().unwrap();
+        let ok = a.update(self, n, video);
+        self.movie = Some(a);
+        ok.ok_or_else(|| "Unsupported or damaged movie packet".into())
+    }
+}
+
+// Matroska SimpleBlock index. Skip clusters' payloads after reading a
+// bounded header, retaining only the offsets used by the playback cursors.
+fn ebml(f: &mut File, p: &mut u64, end: u64) -> Option<(usize, u64, u64)> {
+    let header = read(f, (*p, (end.checked_sub(*p)? as usize).min(16)))?;
+    let mut s = header.as_slice();
+    let id = containers::vint(&mut s, true)?;
+    let len = containers::vint(&mut s, false)? as u64;
+    let start = *p + (header.len() - s.len()) as u64;
+    *p = start.checked_add(len)?;
+    (*p <= end).then_some((id, start, *p))
+}
+impl Movie {
+    fn mkv(m: &mut Media, f: &mut File) -> Option<Self> {
+        use containers::{element, elements, vint};
+        let end = f.metadata().ok()?.len();
+        let mut pos = 0;
+        let mut movie = Self::default();
+        let (mut video, mut audio) = (None, None);
+        let (mut p, last) = loop {
+            let (id, s, e) = ebml(f, &mut pos, end)?;
+            if id == 0x18538067 {
+                break (s, e);
+            }
+        };
+        while p < last {
+            let (id, mut begin, stop) = ebml(f, &mut p, last)?;
+            if id == 0x1654ae6b {
+                let tracks = read(f, (begin, (stop - begin) as usize))?;
+                for (_, track) in elements(&tracks).filter(|x| x.0 == 174) {
+                    let num = |key| {
+                        let bytes = element(track, key)?;
+                        if bytes.len() > 8 {
+                            return None;
+                        }
+                        Some(bytes.iter().fold(0usize, |v, &x| v * 256 + x as usize))
+                    };
+                    let id = num(215)?;
+                    let private = element(track, 0x63a2)?;
+                    match element(track, 0x86)? {
+                        b"V_MPEG4/ISO/AVC" if video.is_none() => {
+                            movie.size = movie.video_decoder.config(m, private)?;
+                            m.fps = 1e9 / num(0x23e383)? as f64;
+                            video = Some(id)
+                        }
+                        b"A_AAC" if audio.is_none() => {
+                            (movie.index, movie.channels) = aac::config(private)?;
+                            m.rate = aac::RATES[movie.index] as u32;
+                            audio = Some(id)
+                        }
+                        _ => return None,
+                    }
+                }
+            } else if id == 0x1f43b675 {
+                while begin < stop {
+                    let (id, s, e) = ebml(f, &mut begin, stop)?;
+                    if id == 0xa0 {
+                        return None;
+                    }
+                    if id != 0xa3 {
+                        continue;
+                    }
+                    let h = read(f, (s, (e - s).min(11) as usize))?;
+                    let mut b = h.as_slice();
+                    let track = vint(&mut b, false)?;
+                    let flags = *b.get(2)?;
+                    if flags & 6 != 0 {
+                        return None;
+                    }
+                    let data = s + (h.len() - b.len() + 3) as u64;
+                    let packet = (data, (e - data) as usize);
+                    if movie.video.len() + movie.audio.len() >= 4_000_000 {
+                        return None;
+                    }
+                    if video == Some(track) {
+                        if flags & 128 != 0 {
+                            movie.keys.push(movie.video.len())
+                        }
+                        movie.video.push(packet)
+                    } else if audio == Some(track) {
+                        movie.audio.push(packet)
+                    } else {
+                        return None;
+                    }
+                }
+            }
+        }
+        if !movie.video.is_empty() && movie.keys.first() != Some(&0) {
+            return None;
+        }
+        movie.samples = movie.audio.len() * 1024;
+        (!movie.video.is_empty() || movie.samples > 0).then_some(movie)
+    }
+}
+
+// Scan Annex B byte-stream start codes across buffer boundaries. This path
+// accepts one slice per picture and constant parameter sets.
+impl Movie {
+    fn annex(m: &mut Media, file: &mut File) -> Option<Self> {
+        file.rewind().ok()?;
+        let mut movie = Self::default();
+        let mut buffer = vec![0; 65536];
+        let (mut pos, mut zeros, mut starts) = (0u64, 0usize, Vec::new());
+        loop {
+            let n = file.read(&mut buffer).ok()?;
+            if n == 0 {
+                break;
+            }
+            for &v in &buffer[..n] {
+                if v == 1 && zeros >= 2 {
+                    if starts.len() >= 4_000_000 {
+                        return None;
+                    }
+                    starts.push((pos - zeros as u64, pos + 1));
+                }
+                zeros = if v == 0 { zeros + 1 } else { 0 };
+                pos += 1
+            }
+        }
+        starts.push((pos, pos));
+        let mut params: [Option<Vec<u8>>; 2] = [None, None];
+        for pair in starts.windows(2) {
+            let start = pair[0].1;
+            let size = (pair[1].0 - start) as usize;
+            if size == 0 {
+                continue;
+            }
+            let id = read(file, (start, 1))?[0] & 31;
+            match id {
+                7 | 8 => {
+                    let data = read(file, (start, size))?;
+                    let old = &mut params[(id - 7) as usize];
+                    if old.as_ref().is_some_and(|b| *b != data) {
+                        return None;
+                    }
+                    movie.video_decoder.nal(m, &data)?;
+                    *old = Some(data);
+                }
+                1 | 5 => {
+                    if id == 5 {
+                        movie.keys.push(movie.video.len())
+                    }
+                    movie.video.push((start, size))
+                }
+                _ => (),
+            }
+        }
+        (movie.keys.first() == Some(&0)).then_some(movie)
+    }
+}

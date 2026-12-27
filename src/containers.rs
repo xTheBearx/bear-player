@@ -1,6 +1,6 @@
 use super::*;
 impl Media {
-    fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
+    pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
         if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
             return None;
         }
@@ -12,7 +12,7 @@ impl Media {
     fn room(&self) -> Option<()> {
         ((self.frames.len() + 1) * self.w * self.h * 3 <= LIMIT).then_some(())
     }
-    fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
+    pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
         self.room()?;
         let (w, h) = (self.w, self.h);
         let (sx, sy) = match format {
@@ -251,10 +251,17 @@ impl Media {
             }
             Some(b.iter().fold(0, |a, &x| a * 256 + x as usize))
         }
+        let mut avc = avc::Decoder::default();
+        let mut size = None;
+        let mut aac = aac::Decoder::default();
+        let mut cfg = None;
         let (mut atr, mut vtr) = (None, None);
         for (_, t) in elements(tracks).filter(|(k, _)| *k == 174) {
             let id = number(element(t, 215)?)?;
-            if element(t, 0x86)? == b"V_MJPEG" && vtr.is_none() {
+            if matches!(element(t, 0x86)?, b"V_MJPEG" | b"V_MPEG4/ISO/AVC") && vtr.is_none() {
+                if element(t, 0x86)? != b"V_MJPEG" {
+                    size = Some(avc.config(self, element(t, 0x63a2)?)?)
+                }
                 let v = element(t, 224)?;
                 self.dimensions(
                     number(element(v, 176)?)?,
@@ -263,6 +270,11 @@ impl Media {
                 )?;
                 vtr = Some(id);
             } else if element(t, 0x86)?.starts_with(b"A_") && atr.is_none() {
+                if element(t, 0x86)? == b"A_AAC" {
+                    let (idx, nc) = aac::config(element(t, 0x63a2)?)?;
+                    self.rate = aac::RATES[idx] as u32;
+                    cfg = Some((idx, nc))
+                }
                 atr = Some((id, t))
             } else {
                 return None;
@@ -282,13 +294,24 @@ impl Media {
                 }
                 if vtr == Some(id) {
                     self.room()?;
-                    self.frames.push(jpeg::decode(&block[3..], self.w, self.h)?)
+                    if let Some(n) = size {
+                        avc.packet(self, &block[3..], n)?
+                    } else {
+                        self.frames.push(jpeg::decode(&block[3..], self.w, self.h)?)
+                    }
                 } else if atr.map(|v| v.0) == Some(id) {
-                    packets.extend_from_slice(&block[3..])
+                    if let Some((idx, nc)) = cfg {
+                        aac.packet(&block[3..], idx, nc, &mut self.samples)?
+                    } else {
+                        packets.extend_from_slice(&block[3..])
+                    }
                 } else {
                     return None;
                 }
             }
+        }
+        if cfg.is_some() {
+            return Some(());
         }
         let Some((_, tr)) = atr else { return Some(()) };
         let codec = element(tr, 0x86)?;
@@ -323,7 +346,7 @@ impl Media {
         )
     }
 }
-fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(super) fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         let n = be(b, 0)?;
         let item = (b.get(4..8)?, b.get(8..n)?);
@@ -331,10 +354,10 @@ fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         Some(item)
     })
 }
-fn atom<'a>(b: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn atom<'a>(b: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     atoms(b).find(|(k, _)| *k == key).map(|(_, d)| d)
 }
-fn vint(b: &mut &[u8], id: bool) -> Option<usize> {
+pub(super) fn vint(b: &mut &[u8], id: bool) -> Option<usize> {
     let n = b.first()?.leading_zeros() as usize + 1;
     if n > 8 {
         return None;
@@ -350,7 +373,7 @@ fn vint(b: &mut &[u8], id: bool) -> Option<usize> {
     *b = &b[n..];
     Some(value)
 }
-fn elements(mut b: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+pub(super) fn elements(mut b: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     std::iter::from_fn(move || {
         let id = vint(&mut b, true)?;
         let n = vint(&mut b, false)?;
@@ -359,6 +382,6 @@ fn elements(mut b: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
         Some((id, data))
     })
 }
-fn element(b: &[u8], key: usize) -> Option<&[u8]> {
+pub(super) fn element(b: &[u8], key: usize) -> Option<&[u8]> {
     elements(b).find(|(id, _)| *id == key).map(|(_, d)| d)
 }

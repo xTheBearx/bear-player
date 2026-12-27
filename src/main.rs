@@ -66,7 +66,7 @@ impl Player {
         self.msg.clear();
         self.media = None;
         let p = &self.list[self.idx];
-        match Media::open(p) {
+        match Media::playback(p) {
             Ok(m) => {
                 self.media = Some(m);
                 self.playing = true;
@@ -89,7 +89,9 @@ impl Player {
             self.audio.pause();
             return Ok(());
         }
-        let Some(m) = &self.media else { return Ok(()) };
+        let Some(m) = &mut self.media else {
+            return Ok(());
+        };
         if m.samples.is_empty() {
             self.pos += dt * self.speed
         } else {
@@ -99,12 +101,14 @@ impl Player {
                 if self.head >= m.duration() {
                     break;
                 }
-                let pair = m
-                    .samples
-                    .get((self.head * m.rate as f64) as usize)
-                    .copied()
-                    .unwrap_or_default();
-                data.extend(pair.map(|v| v * self.volume));
+                let pair = m.sample((self.head * m.rate as f64) as usize)?;
+                data.extend(pair.map(|v| {
+                    if v.is_finite() {
+                        (v * self.volume).clamp(-1., 1.)
+                    } else {
+                        0.
+                    }
+                }));
                 self.head += step
             }
             if !data.is_empty() {
@@ -271,7 +275,7 @@ fn draw(c: &mut WindowCanvas, f: &Font, p: &Player, offset: usize) -> Result<(),
                 fill(
                     c,
                     Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
-                    if n as f64 / m.rate as f64 <= p.pos {
+                    if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
                         GOLD
                     } else {
                         GRAY
@@ -285,7 +289,9 @@ fn draw(c: &mut WindowCanvas, f: &Font, p: &Player, offset: usize) -> Result<(),
                 .map_err(|e| e.to_string())?;
             tex.update(
                 None,
-                &m.frames[((p.pos * m.fps) as usize).min(m.frames.len() - 1)],
+                &m.frames[((p.pos * m.fps) as usize)
+                    .saturating_sub(m.origin())
+                    .min(m.frames.len() - 1)],
                 m.w * 3,
             )
             .map_err(|e| e.to_string())?;
@@ -527,7 +533,20 @@ fn main() -> Result<(), String> {
             }
         }
         let now = Instant::now();
-        p.tick((now - last).as_secs_f64().min(0.1))?;
+        let result = p.tick((now - last).as_secs_f64().min(0.1)).and_then(|_| {
+            if let Some(m) = p.media.as_mut() {
+                if !m.frames.is_empty() {
+                    m.prepare((p.pos * m.fps) as usize)?
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            p.playing = false;
+            p.audio.clear();
+            p.media = None;
+            p.msg = e
+        }
         last = now;
         draw(&mut c, &font, &p, offset)?;
         std::thread::sleep(Duration::from_millis(16))

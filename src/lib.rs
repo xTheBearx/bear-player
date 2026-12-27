@@ -1,8 +1,18 @@
+mod aac;
+mod avc;
+mod bits;
+mod coeff;
 mod containers;
 mod flac;
 mod jpeg;
+mod movie;
+mod mp3;
+mod stream;
 pub mod text;
 pub struct Media {
+    movie: Option<Box<movie::Movie>>,
+    stream: Option<stream::Stream>,
+    origin: usize,
     pub rate: u32,
     pub samples: Vec<[f32; 2]>,
     pub frames: Vec<Vec<u8>>,
@@ -28,8 +38,29 @@ fn chunks(mut b: &[u8], big: bool) -> impl Iterator<Item = (&[u8], &[u8])> {
         Some(pair)
     })
 }
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            movie: None,
+            stream: None,
+            origin: 0,
+            rate: 48000,
+            samples: vec![],
+            frames: vec![],
+            w: 0,
+            h: 0,
+            fps: 1.,
+        }
+    }
+}
 impl Media {
     pub fn duration(&self) -> f64 {
+        if let Some(movie) = &self.movie {
+            return movie.duration(self);
+        }
+        if let Some(d) = self.stream_duration() {
+            return d;
+        }
         (self.samples.len() as f64 / self.rate as f64).max(self.frames.len() as f64 / self.fps)
     }
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
@@ -44,15 +75,13 @@ impl Media {
         Self::decode(&b).ok_or_else(|| format!("Unsupported or invalid file: {}", path.display()))
     }
     pub fn decode(b: &[u8]) -> Option<Self> {
-        let mut m = Self {
-            rate: 48000,
-            samples: vec![],
-            frames: vec![],
-            w: 0,
-            h: 0,
-            fps: 1.,
-        };
+        let mut m = Self::default();
         match b.get(..4)? {
+            _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
+                avc::annex(&mut m, b)?
+            }
+            _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,
+            _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,
             b"OggS" => flac::ogg(&mut m, b)?,
             b"fLaC" => flac::decode(&mut m, b)?,
             b"RIFF" if b.get(8..12)? == b"WAVE" => {
@@ -112,7 +141,12 @@ impl Media {
             b"YUV4" => m.y4m(b)?,
             b"RIFF" if b.get(8..12)? == b"AVI " => m.avi(&b[12..])?,
             [26, 69, 223, 163] => m.matroska(b)?,
-            _ => m.mov(b)?,
+            _ => {
+                if movie::Movie::decode(&mut m, b).is_none() {
+                    m = Self::default();
+                    m.mov(b)?
+                }
+            }
         }
         (m.duration() > 0. && m.duration().is_finite()).then_some(m)
     }

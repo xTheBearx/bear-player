@@ -1,0 +1,47 @@
+// Compare the bounded desktop playback path with a complete decode of short fixtures.
+use bear_player::Media;
+use std::path::Path;
+fn main() {
+    for name in std::env::args().skip(1) {
+        let path = Path::new(&name);
+        let reference = if name.ends_with("sparse.mp4") {
+            path.with_file_name("movie.mp4")
+        } else {
+            path.to_path_buf()
+        };
+        let all = Media::open(&reference).unwrap();
+        let mut live = Media::playback(path).unwrap();
+        assert!(
+            live.is_streaming(),
+            "{name} silently fell back to full decoding"
+        );
+        assert_eq!(all.duration(), live.duration(), "{name}");
+        let count = all.samples.len();
+        if count > 0 {
+            for n in (0..count)
+                .step_by(401)
+                .chain([count - 1, 0, count / 2, count - 1, 1])
+            {
+                let pair = live.sample(n).unwrap();
+                for j in 0..2 {
+                    assert!(
+                        (pair[j] - all.samples[n][j]).abs() < 0.001,
+                        "{name} sample {n} {:?} {:?}",
+                        pair,
+                        all.samples[n]
+                    )
+                }
+                assert!(live.samples.len() <= 65536);
+            }
+        }
+        let count = all.frames.len();
+        if count > 0 {
+            for n in (0..count).chain([count - 1, 0, count / 2, 0]) {
+                live.prepare(n).unwrap();
+                assert_eq!(live.frames.len(), 1, "{name}");
+                assert!(live.frames[0] == all.frames[n], "{name} frame {n}")
+            }
+        }
+        println!("Seek OK {name}")
+    }
+}

@@ -1,0 +1,399 @@
+// Random access for fixed-stride streams. Keep time in absolute sample/frame
+// numbers so a seek never depends on the previously decoded window.
+use super::*;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::Path,
+};
+enum Layout {
+    Flac(Flac),
+    Audio(Box<Compressed>),
+    Wave(Vec<u8>),
+    Au(Vec<u8>),
+    Y4(Vec<u8>),
+}
+pub(super) struct Stream {
+    file: BufReader<File>,
+    layout: Layout,
+    base: u64,
+    stride: usize,
+    count: usize,
+}
+fn read(f: &mut BufReader<File>, pos: u64, n: usize) -> Option<Vec<u8>> {
+    f.seek(SeekFrom::Start(pos)).ok()?;
+    let mut b = vec![0; n];
+    f.read_exact(&mut b).ok()?;
+    Some(b)
+}
+impl Stream {
+    fn probe(path: &Path) -> Option<Self> {
+        let mut file = BufReader::new(File::open(path).ok()?);
+        let end = file.get_ref().metadata().ok()?.len();
+        let h = read(&mut file, 0, 24)?;
+        let (layout, base, stride, len) = match &h[..4] {
+            _ if h.starts_with(b"ID3")
+                || aac::header(&h).is_some()
+                || mp3::header(&h).is_some() =>
+            {
+                let p = mp3::offset(&h)? as u64;
+                let c = Compressed::index(&mut file, p, end)?;
+                let count = c.frames * c.unit;
+                (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+            }
+            b"fLaC" => {
+                let info = read(&mut file, 8, 34)?;
+                let count =
+                    (u64::from_be_bytes(info[10..18].try_into().ok()?) & 0xfffffffff) as usize;
+                let mut pos = 4;
+                loop {
+                    let key = be(&read(&mut file, pos, 4)?, 0)?;
+                    pos += 4 + (key & 0xffffff) as u64;
+                    if key >> 31 != 0 {
+                        break;
+                    }
+                }
+                if pos >= end || be(&h, 4)? & 0x7fffffff != 34 {
+                    return None;
+                }
+                (
+                    Layout::Flac(Flac {
+                        info,
+                        anchors: vec![(0, pos)],
+                        end,
+                    }),
+                    0,
+                    1,
+                    count as u64,
+                )
+            }
+            b"RIFF" if &h[8..12] == b"WAVE" => {
+                let mut p = 12;
+                let mut fmt = None;
+                loop {
+                    let chunk = read(&mut file, p, 8)?;
+                    let n = le(&chunk, 4)?;
+                    p += 8;
+                    match &chunk[..4] {
+                        b"fmt " if n <= 4096 => fmt = Some(read(&mut file, p, n)?),
+                        b"data" => {
+                            let fmt = fmt?;
+                            let stride = short(&fmt, 12)?;
+                            if stride != short(&fmt, 2)? * short(&fmt, 14)? / 8 {
+                                return None;
+                            }
+                            break (Layout::Wave(fmt), p, stride, n as u64);
+                        }
+                        _ => (),
+                    }
+                    p += (n + n % 2) as u64;
+                }
+            }
+            b".snd" => {
+                let p = be(&h, 4)? as u64;
+                let n = be(&h, 8)?;
+                let bytes = match be(&h, 12)? {
+                    1 | 2 | 27 => 1,
+                    3 => 2,
+                    4 => 3,
+                    5 | 6 => 4,
+                    7 => 8,
+                    _ => return None,
+                };
+                let stride = bytes * be(&h, 20)?;
+                (
+                    Layout::Au(h),
+                    p,
+                    stride,
+                    if n == 0xffffffff {
+                        end.checked_sub(p)?
+                    } else {
+                        n as u64
+                    },
+                )
+            }
+            b"YUV4" => {
+                file.rewind().ok()?;
+                let mut header = vec![];
+                file.by_ref().take(4096).read_until(10, &mut header).ok()?;
+                let p = header.len() as u64;
+                let fields = std::str::from_utf8(&header).ok()?.split_whitespace();
+                let field = |key: char| fields.clone().find_map(|s| s.strip_prefix(key));
+                let w = field('W')?.parse::<usize>().ok()?;
+                let h = field('H')?.parse::<usize>().ok()?;
+                if w > 8192 || h > 8192 {
+                    return None;
+                }
+                let chroma = match field('C').unwrap_or("420") {
+                    "mono" => 0,
+                    "444" => w * h,
+                    "422" => w.div_ceil(2) * h,
+                    "420" | "420jpeg" | "420mpeg2" | "420paldv" => w.div_ceil(2) * h.div_ceil(2),
+                    _ => return None,
+                };
+                (
+                    Layout::Y4(header),
+                    p,
+                    6 + w * h + 2 * chroma,
+                    end.checked_sub(p)?,
+                )
+            }
+            _ => return None,
+        };
+        if stride == 0
+            || len == 0
+            || (!matches!(layout, Layout::Audio(_) | Layout::Flac(_))
+                && base.checked_add(len)? > end)
+            || len % stride as u64 != 0
+        {
+            return None;
+        }
+        Some(Self {
+            file,
+            layout,
+            base,
+            stride,
+            count: (len / stride as u64) as usize,
+        })
+    }
+    fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let n = n.min(self.count - 1);
+        if let Layout::Flac(c) = &mut self.layout {
+            return c.load(&mut self.file, m, n);
+        }
+        if let Layout::Audio(c) = &mut self.layout {
+            return c.load(&mut self.file, m, n);
+        }
+        let size = if matches!(self.layout, Layout::Y4(_)) {
+            1
+        } else {
+            32768
+        };
+        let start = n / size * size;
+        let bytes = read(
+            &mut self.file,
+            self.base + (start * self.stride) as u64,
+            (self.count - start).min(size) * self.stride,
+        )?;
+        m.samples.clear();
+        m.frames.clear();
+        m.origin = start;
+        match &self.layout {
+            Layout::Audio(_) | Layout::Flac(_) => unreachable!(),
+            Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
+            Layout::Au(h) => {
+                let mut data = h.clone();
+                data[4..8].copy_from_slice(&24u32.to_be_bytes());
+                data[8..12].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+                data.extend(bytes);
+                let a = Media::decode(&data)?;
+                m.rate = a.rate;
+                m.samples = a.samples
+            }
+            Layout::Y4(header) => {
+                if !bytes.starts_with(b"FRAME\n") {
+                    return None;
+                }
+                let mut b = header.clone();
+                b.extend(bytes);
+                m.y4m(&b)?
+            }
+        }
+        Some(())
+    }
+}
+impl Media {
+    pub fn playback(path: &Path) -> Result<Self, String> {
+        if let Some(mut s) = Stream::probe(path) {
+            let mut m = Self::default();
+            s.fill(&mut m, 0).ok_or("Invalid stream")?;
+            m.stream = Some(s);
+            return Ok(m);
+        }
+        if let Some(m) = movie::Movie::open(path) {
+            return Ok(m);
+        }
+        Self::open(path)
+    }
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some() || self.movie.is_some()
+    }
+    pub fn origin(&self) -> usize {
+        self.origin
+    }
+    pub fn prepare(&mut self, index: usize) -> Result<(), String> {
+        if self.movie.is_some() {
+            if !self.frames.is_empty() {
+                return self.movie_update(index, true);
+            }
+            return Ok(());
+        }
+        let loaded = self.samples.len().max(self.frames.len());
+        if index >= self.origin && index - self.origin < loaded {
+            return Ok(());
+        }
+        if let Some(mut stream) = self.stream.take() {
+            let ok = stream.fill(self, index);
+            self.stream = Some(stream);
+            ok.ok_or("Unable to read playback window")?;
+        }
+        Ok(())
+    }
+    pub fn sample(&mut self, index: usize) -> Result<[f32; 2], String> {
+        if self.movie.is_some() {
+            if index < self.origin || index - self.origin >= self.samples.len() {
+                self.movie_update(index, false)?
+            }
+        } else {
+            self.prepare(index)?;
+        }
+        Ok(self
+            .samples
+            .get(index.saturating_sub(self.origin))
+            .copied()
+            .unwrap_or_default())
+    }
+    pub(super) fn stream_duration(&self) -> Option<f64> {
+        let s = self.stream.as_ref()?;
+        Some(
+            s.count as f64
+                / if self.frames.is_empty() {
+                    self.rate as f64
+                } else {
+                    self.fps
+                },
+        )
+    }
+}
+
+// One checkpoint per 256 packets. Reconstruct transform overlap and the
+// MPEG reservoir from preceding packets after a non-sequential seek.
+struct Compressed {
+    unit: usize,
+    rate: usize,
+    frames: usize,
+    anchors: Vec<u64>,
+    next: usize,
+    pos: u64,
+    mp: mp3::Decoder,
+    ad: aac::Decoder,
+}
+fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
+    if let Some((rate, len)) = mp3::header(h) {
+        Some((rate, len, 1152))
+    } else {
+        let (i, _, _, len) = aac::header(h)?;
+        Some((aac::RATES[i], len, 1024))
+    }
+}
+impl Compressed {
+    fn index(f: &mut BufReader<File>, base: u64, end: u64) -> Option<Self> {
+        let mut pos = base;
+        let mut anchors = vec![];
+        let mut frames = 0;
+        let (rate, _, unit) = packet(&read(f, pos, 7)?)?;
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        while pos < end {
+            let mut h = [0; 7];
+            f.read_exact(&mut h).ok()?;
+            if end - pos == 128 && h.starts_with(b"TAG") {
+                break;
+            }
+            let (r, n, u) = packet(&h)?;
+            if r != rate || u != unit || pos + n as u64 > end {
+                return None;
+            }
+            if frames % 256 == 0 {
+                anchors.push(pos)
+            }
+            f.seek_relative(n as i64 - 7).ok()?;
+            pos += n as u64;
+            frames += 1;
+        }
+        Some(Self {
+            unit,
+            rate,
+            frames,
+            anchors,
+            next: 0,
+            pos: base,
+            mp: Default::default(),
+            ad: Default::default(),
+        })
+    }
+    fn load(&mut self, f: &mut BufReader<File>, m: &mut Media, n: usize) -> Option<()> {
+        let target = n / self.unit;
+        if target != self.next {
+            self.mp = Default::default();
+            self.ad = Default::default();
+            let warm = target.saturating_sub(if self.unit == 1152 { 14 } else { 2 });
+            self.next = warm / 256 * 256;
+            self.pos = self.anchors[self.next / 256];
+            while self.next < warm {
+                let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
+                self.pos += len as u64;
+                self.next += 1
+            }
+        }
+        m.origin = target * self.unit;
+        m.rate = self.rate as u32;
+        m.samples.clear();
+        while self.next < self.frames.min(target + 12) {
+            let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
+            let b = read(f, self.pos, len)?;
+            let result = if self.unit == 1152 {
+                self.mp.frame(&b, &mut m.samples)
+            } else {
+                let (idx, nc, start, _) = aac::header(&b)?;
+                self.ad.packet(&b[start..], idx, nc, &mut m.samples)
+            };
+            if self.next < target {
+                m.samples.clear()
+            } else {
+                result?
+            }
+            self.pos += len as u64;
+            self.next += 1
+        }
+        Some(())
+    }
+}
+struct Flac {
+    info: Vec<u8>,
+    anchors: Vec<(usize, u64)>,
+    end: u64,
+}
+impl Flac {
+    fn load(&mut self, f: &mut BufReader<File>, m: &mut Media, n: usize) -> Option<()> {
+        let i = self.anchors.partition_point(|&(sample, _)| sample <= n) - 1;
+        let (mut start, mut pos) = self.anchors[i];
+        let hint = be(&self.info, 6)? & 0xffffff;
+        loop {
+            let mut bytes = if hint == 0 { 65536 } else { hint }.min(1 << 20);
+            let used = loop {
+                let len = bytes.min(self.end.checked_sub(pos)? as usize);
+                if len == 0 {
+                    return None;
+                }
+                m.samples.clear();
+                let data = read(f, pos, len)?;
+                if let Some(used) = flac::decode_frames(m, &self.info, &data, true) {
+                    break used;
+                }
+                if len < bytes || bytes >= 1 << 20 {
+                    return None;
+                }
+                bytes *= 2
+            };
+            pos += used as u64;
+            m.origin = start;
+            start += m.samples.len();
+            if start > self.anchors.last()?.0 && pos < self.end {
+                self.anchors.push((start, pos))
+            }
+            if n < start {
+                return Some(());
+            }
+        }
+    }
+}

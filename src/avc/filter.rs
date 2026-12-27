@@ -1,0 +1,183 @@
+use super::Plane;
+// H.264 tables 8-16 and 8-17.
+const ALPHA: [i32; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 17, 20,
+    22, 25, 28, 32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 101, 113, 127, 144, 162, 182, 203, 226,
+    255, 255,
+];
+const BETA: [i32; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
+];
+const TC0: [[i32; 4]; 52] = [
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 1, 1],
+    [-1, 0, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 2, 3],
+    [-1, 1, 2, 3],
+    [-1, 2, 2, 3],
+    [-1, 2, 2, 4],
+    [-1, 2, 3, 4],
+    [-1, 2, 3, 4],
+    [-1, 3, 3, 5],
+    [-1, 3, 4, 6],
+    [-1, 3, 4, 6],
+    [-1, 4, 5, 7],
+    [-1, 4, 5, 8],
+    [-1, 4, 6, 9],
+    [-1, 5, 7, 10],
+    [-1, 6, 8, 11],
+    [-1, 6, 8, 13],
+    [-1, 7, 10, 14],
+    [-1, 8, 11, 16],
+    [-1, 9, 12, 18],
+    [-1, 10, 13, 20],
+    [-1, 11, 15, 23],
+    [-1, 13, 17, 25],
+];
+fn edge(pl: &mut Plane, pos: usize, stride: usize, bs: usize, a: usize, b: usize, chroma: bool) {
+    let v = |i: usize| pl.data[pos + i * stride - 4 * stride] as i32;
+    let [s, r, p, t, u, q, w, z] = std::array::from_fn(v);
+    let (alpha, beta) = (ALPHA[a], BETA[b]);
+    if (t - u).abs() >= alpha || (p - t).abs() >= beta || (q - u).abs() >= beta {
+        return;
+    }
+    let mut set = |i: usize, n: i32| pl.data[pos + i * stride - 4 * stride] = n.clamp(0, 255) as u8;
+    let ap = (r - t).abs() < beta;
+    let aq = (w - u).abs() < beta;
+    if bs == 4 {
+        let strong = !chroma && (t - u).abs() < (alpha / 4 + 2);
+        if strong && ap {
+            set(3, (r + 2 * p + 2 * t + 2 * u + q + 4) / 8);
+            set(2, (r + p + t + u + 2) / 4);
+            set(1, (2 * s + 3 * r + p + t + u + 4) / 8)
+        } else {
+            set(3, (2 * p + t + q + 2) / 4)
+        }
+        if strong && aq {
+            set(4, (w + 2 * q + 2 * u + 2 * t + p + 4) / 8);
+            set(5, (w + q + u + t + 2) / 4);
+            set(6, (2 * z + 3 * w + q + u + t + 4) / 8)
+        } else {
+            set(4, (2 * q + u + p + 2) / 4)
+        }
+    } else {
+        let tc = TC0[a][bs];
+        let lim = tc + if chroma { 1 } else { ap as i32 + aq as i32 };
+        let d = ((4 * (u - t) + p - q + 4) >> 3).clamp(-lim, lim);
+        set(3, t + d);
+        set(4, u - d);
+        if !chroma {
+            let mid = (t + u + 1) / 2;
+            if ap {
+                set(2, p + ((r + mid - 2 * p) >> 1).clamp(-tc, tc))
+            }
+            if aq {
+                set(5, q + ((w + mid - 2 * q) >> 1).clamp(-tc, tc))
+            }
+        }
+    }
+}
+pub fn deblock(
+    planes: &mut [Plane; 3],
+    qps: &[[usize; 2]],
+    mv: &[Option<(usize, [i32; 2])>],
+    offset: [i32; 2],
+) {
+    let cols = planes[0].w / 16;
+    for mb in 0..qps.len() {
+        let (mx, my) = (mb % cols, mb / cols);
+        for vertical in [true, false] {
+            for e in 0..4 {
+                if e == 0 && if vertical { mx == 0 } else { my == 0 } {
+                    continue;
+                }
+                let prev = if e != 0 {
+                    mb
+                } else if vertical {
+                    mb - 1
+                } else {
+                    mb - cols
+                };
+                for k in 0..4 {
+                    let (x, y) = if vertical { (e, k) } else { (k, e) };
+                    let counts = &planes[0].counts;
+                    let idx = planes[0].index(mx * 16 + x * 4, my * 16 + y * 4);
+                    let bs = match (mv[idx], mv[idx - if vertical { 1 } else { cols * 4 }]) {
+                        (Some((ia, a)), Some((ib, b))) => {
+                            if counts[idx] + counts[idx - if vertical { 1 } else { cols * 4 }] > 0 {
+                                2
+                            } else if ia != ib
+                                || (a[0] - b[0]).abs() >= 4
+                                || (a[1] - b[1]).abs() >= 4
+                            {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                        _ => {
+                            if e == 0 {
+                                4
+                            } else {
+                                3
+                            }
+                        }
+                    };
+                    if bs == 0 {
+                        continue;
+                    }
+                    for (j, pl) in planes.iter_mut().enumerate() {
+                        if j != 0 && e % 2 != 0 {
+                            continue;
+                        }
+                        let c = usize::from(j != 0);
+                        let step = 4 >> c;
+                        let q = ((qps[mb][c] + qps[prev][c] + 1) / 2) as i32;
+                        let [a, b] = offset.map(|v| (q + v).clamp(0, 51) as usize);
+                        let pos = ((my * 4 + y) * pl.w + mx * 4 + x) * step;
+                        for i in 0..step {
+                            edge(
+                                pl,
+                                pos + i * if vertical { pl.w } else { 1 },
+                                if vertical { 1 } else { pl.w },
+                                bs,
+                                a,
+                                b,
+                                c != 0,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

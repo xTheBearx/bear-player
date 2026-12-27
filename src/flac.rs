@@ -141,6 +141,14 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     frames(m, b.get(8..42)?, b.get(pos..)?)
 }
 pub(super) fn frames(m: &mut Media, info: &[u8], data: &[u8]) -> Option<()> {
+    decode_frames(m, info, data, false).map(|_| ())
+}
+pub(super) fn decode_frames(
+    m: &mut Media,
+    info: &[u8],
+    data: &[u8],
+    single: bool,
+) -> Option<usize> {
     let meta = u64::from_be_bytes(info.get(10..18)?.try_into().ok()?);
     m.rate = (meta >> 44) as u32;
     let channels = ((meta >> 41) & 7) + 1;
@@ -224,8 +232,11 @@ pub(super) fn frames(m: &mut Media, info: &[u8], data: &[u8]) -> Option<()> {
             };
             m.samples.push([l as f32 / scale, h as f32 / scale])
         }
+        if single {
+            return Some(r.1 / 8);
+        }
     }
-    (total == 0 || total == m.samples.len()).then_some(())
+    (total == 0 || total == m.samples.len()).then_some(r.1 / 8)
 }
 // Ogg FLAC mapping: unwrap one logical stream, retaining native metadata.
 pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
