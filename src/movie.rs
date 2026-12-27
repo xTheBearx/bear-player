@@ -118,7 +118,7 @@ pub(super) struct Movie {
     vcursor: usize,
     shown: Option<usize>,
     group_start: usize,
-    pending: std::collections::BTreeMap<usize, Vec<u8>>,
+    pending: std::collections::BTreeMap<usize, (Vec<u8>, Option<usize>)>,
     audio_decoder: aac::Decoder,
     video_decoder: avc::Decoder,
 }
@@ -342,7 +342,8 @@ impl Movie {
             return Some(());
         }
         if !retain {
-            if let Some(v) = self.pending.remove(&index) {
+            if let Some((v, order)) = self.pending.remove(&index) {
+                m.first_field = order;
                 m.frames = vec![v];
                 self.shown = Some(index);
                 return Some(());
@@ -396,7 +397,8 @@ impl Movie {
                 if self.pending.len() >= 16 || (self.pending.len() + 1) * m.w * m.h * 3 > LIMIT {
                     return None;
                 }
-                self.pending.insert(display, m.frames.pop()?);
+                self.pending
+                    .insert(display, (m.frames.pop()?, m.first_field));
             }
         }
         None

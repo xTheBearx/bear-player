@@ -5,6 +5,7 @@ mod tables;
 // Planar 4:2:0 AVC. Keep reference pictures in YCbCr.
 mod pairs;
 mod plane;
+mod references;
 mod residual;
 use super::{Media, bits::Bits};
 use plane::Plane;
@@ -48,6 +49,7 @@ pub struct Decoder {
     parity: Option<usize>,
     unpaired: Option<(usize, usize, i32, Vec<u8>)>,
     ref_parities: Vec<Option<usize>>,
+    frame_maps: Vec<references::FrameMap>,
     interlaced: bool,
     mbaff: bool,
     bottom_delta: bool,
@@ -375,6 +377,7 @@ impl Decoder {
             self.numbers.clear();
             self.refs.clear();
             self.ref_parities.clear();
+            self.frame_maps.clear();
             self.orders.clear();
             self.colocated.clear();
             self.layouts.clear();
@@ -382,13 +385,7 @@ impl Decoder {
             self.last_ref = 0;
             self.sorted.clear()
         }
-        if self
-            .ref_parities
-            .iter()
-            .any(|side| side.is_some() != self.parity.is_some())
-        {
-            return None;
-        }
+        self.reference_view()?;
         if self.poc_bits > 16 {
             return None;
         }
@@ -1383,6 +1380,7 @@ impl Decoder {
                         offset += width;
                     }
                 }
+                m.first_field = Some(if order <= self.poc { prev } else { side });
                 m.yuv(&woven, b"420")?;
                 display = display.min(order);
                 true
@@ -1391,6 +1389,9 @@ impl Decoder {
                 false
             }
         } else {
+            m.first_field = self
+                .interlaced
+                .then_some(usize::from(self.field_order[1] < self.field_order[0]));
             m.yuv(&raw, b"420")?;
             true
         };
@@ -1432,7 +1433,13 @@ impl Decoder {
             self.ref_parities.insert(0, self.parity);
             self.ref_parities.truncate(self.capacity);
             self.refs.insert(0, planes);
-            self.refs.truncate(self.capacity)
+            self.refs.truncate(self.capacity);
+            self.frame_maps.retain(|map| {
+                self.numbers
+                    .iter()
+                    .zip(&self.orders)
+                    .any(|(&n, poc)| n == map.number && map.order.contains(poc))
+            });
         }
         self.poc = display;
         Some(())

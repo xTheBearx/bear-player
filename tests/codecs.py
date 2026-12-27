@@ -1,5 +1,6 @@
 """Synthetic codec regression vectors. FFmpeg is an independent test oracle only."""
 import array
+from field_cabac import payload
 import base64
 import math
 import os
@@ -124,6 +125,80 @@ def field_pairs(bottom_first, temporal):
                     count = mode.bit_count()
                     bits += ue(0) + ue(mode) + str((i//4)%2)*count
                     bits += (ue(2) + ue(1))*count + ue(0)
+            data += nal(101 if idr else 1 if kind == 1 else 65, bits)
+    return data
+
+
+def transitions(start_field, bottom_first, temporal):
+    # PAFF without IDR between changes. Source lines and chroma differ by parity.
+    sps = '010011010000000000011110' + ue(0)*4 + ue(4) + '0' + ue(9) + ue(3) + '0011' + ue(0)*3 + ue(2) + '0'
+    pps = ue(0)*2 + '01' + ue(0)*3 + '000' + ue(0)*3 + '100'
+    data = nal(103,sps) + nal(104,pps)
+    for frame, kind in [(0,2),(2,0),(1,1),(4,0),(3,1),(5,0)]:
+        separate = start_field ^ int(frame in (2,3,5))
+        number = (frame+1)//2 + (kind==1)
+        for side in range(1+separate):
+            parity = side ^ bottom_first
+            idr = not frame and not side
+            bits = ue(0)+ue(kind)+ue(0)+f'{number:04b}{separate}'
+            if separate:
+                bits += str(parity)
+            if idr:
+                bits += ue(0)
+            bits += f'{2*frame+(side if separate else bottom_first):04b}'
+            if not separate:
+                bits += ue(2 if bottom_first else 1)
+            if kind == 1:
+                bits += str(1-temporal)+'000'
+            elif kind == 0:
+                bits += '00'
+            if kind != 1:
+                bits += '00' if idr else '0'
+            bits += ue(0)+ue(1)
+            for i in range(40 if separate else 80):
+                if kind == 2:
+                    bits += ue(25)
+                    bits += '0'*(-len(bits)%8)
+                    for n,base in [(16,32),(8,64),(8,124)]:
+                        for y in range(n):
+                            row = i//10*n+y
+                            line = row*2+parity if separate else row
+                            bits += f'{base+(line*3+i%10)%65+20*(line%2):08b}'*n
+                elif kind == 0:
+                    bits += ue(0)*2+ue(1)+ue(3)+ue(0)
+                else:
+                    mode = i%4
+                    bits += ue(0)+ue(mode)+ue(0)*(mode.bit_count()*2)+ue(0)
+            data += nal(101 if idr else 1 if kind==1 else 65,bits)
+    return data
+
+
+
+def residual_pairs(bottom_first,large=False):
+    sps = '010011010000000000011110' + ue(0)*4 + ue(4) + '0' + ue(9) + ue(3) + '0011' + ue(0)*3 + ue(2) + '0'
+    pps = ue(0)*2 + '10' + ue(0)*3 + '000' + ue(0)*3 + '100'
+    if large:
+        sps = '01100100'+sps[8:24]+ue(0)+ue(1)+ue(0)*2+'00'+sps[25:]
+        pps += '10'+ue(0)
+    data = nal(103,sps)+nal(104,pps)
+    for number, (frame, kind) in enumerate([(0,2),(2,0),(1,1)]):
+        for side in range(2):
+            idr = not frame and not side
+            bits = ue(0)+ue(kind)+ue(0)+f'{number:04b}1{side^bottom_first}'
+            if idr:
+                bits += ue(0)
+            bits += f'{2*frame+side:04b}'
+            if kind == 1:
+                bits += '1000'
+            elif kind == 0:
+                bits += '00'
+            if kind != 1:
+                bits += '00' if idr else '0'
+            if kind != 2:
+                bits += ue(0)
+            bits += ue(0)+ue(1)
+            bits += '1' * (-len(bits)%8)
+            bits += ''.join(f'{b:08b}' for b in payload(kind,side,large))
             data += nal(101 if idr else 1 if kind == 1 else 65, bits)
     return data
 
@@ -292,6 +367,18 @@ with tempfile.TemporaryDirectory() as temp:
             (root / name).write_bytes(field_pairs(bottom, temporal))
             compare_video(name, 5)
             print(example("seek", name).decode())
+    for bottom in range(2):
+        for large in range(2):
+            name = f"residual-{bottom}-{large}.h264"
+            (root / name).write_bytes(residual_pairs(bottom, large))
+            compare_video(name, 3)
+            print(example("seek", name).decode())
+        for start in range(2):
+            for temporal in range(2):
+                name = f"transition-{start}-{bottom}-{temporal}.h264"
+                (root / name).write_bytes(transitions(start, bottom, temporal))
+                compare_video(name, 6)
+                print(example("seek", name).decode())
     (root / "cabac-pairs.h264").write_bytes(cabac_pairs())
     compare_video("cabac-pairs.h264", 3)
     print(example("seek", "cabac-pairs.h264").decode())

@@ -1,4 +1,5 @@
 use super::*;
+mod deinterlace;
 pub mod files;
 mod view;
 use files::{Dialog, History};
@@ -45,6 +46,9 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    pub(super) adaptive: deinterlace::Adaptive,
+    pub(super) behind: bool,
+    pub(super) weave: bool,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
     pub caption: usize,
@@ -553,14 +557,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         } else {
             p.tick((now - last).as_secs_f64().min(0.1))
         }
-        .and_then(|_| {
-            if let Some(m) = p.media.as_mut()
-                && !m.frames.is_empty()
-            {
-                m.prepare((p.pos * m.fps) as usize)?
-            }
-            Ok(())
-        });
+        .and_then(|_| p.prepare_video());
         if let Err(e) = result {
             p.playing = false;
             p.audio.clear();
@@ -573,7 +570,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         last = now;
 
-        pace(cycle)
+        if !p.ui.behind {
+            pace(cycle)
+        }
     }
 }
 
@@ -818,8 +817,8 @@ fn movie_soak() -> Result<(), String> {
             break;
         }
         let i = ((p.pos * 20.) as usize).min(5479);
-        let m = p.media.as_mut().unwrap();
-        m.prepare(i)?;
+        p.prepare_video()?;
+        let m = p.media.as_ref().unwrap();
         if seen.last().is_none_or(|&(n, _)| n != i) {
             seen.push((i, checksum(&m.frames[0])));
         }
@@ -836,7 +835,9 @@ fn movie_soak() -> Result<(), String> {
             p.key(K::Space);
             previous = Instant::now();
         }
-        pace(now);
+        if !p.ui.behind {
+            pace(now);
+        }
     }
     eprintln!(
         "{} frames displayed in {:?}, longest tick gap {:?}",
@@ -844,9 +845,9 @@ fn movie_soak() -> Result<(), String> {
         start.elapsed(),
         longest
     );
-    assert!(paused && seen.len() >= 5425 && seen.last().unwrap().0 == 5479);
+    assert!(paused && seen.len() == 5480 && seen.last().unwrap().0 == 5479);
     assert!(longest < Duration::from_secs(1));
-    assert!(seen.windows(2).all(|w| w[1].0 > w[0].0));
+    assert!(seen.windows(2).all(|w| w[1].0 == w[0].0 + 1));
     for n in [seen.len() - 10, seen.len() / 3, seen.len() - 5, 0] {
         let (index, expected) = seen[n];
         let target = (index as f64 + 0.1) / 20.;

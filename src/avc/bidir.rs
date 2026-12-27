@@ -255,7 +255,11 @@ impl Motion {
                     // picture even when only one pair uses field coding.
                     let future = *self.lists[1].first()?;
                     let (layout, order) = d.layouts.get(future)?;
-                    let other = self.mbaff && *layout.get(addr / 2)?;
+                    let other = d.parity.is_none()
+                        && layout
+                            .get(my / 2 * (self.stride / 4) + mx)
+                            .copied()
+                            .unwrap_or(false);
                     let row = match (self.field, other) {
                         (true, false) => y * 3,
                         (false, true) => {

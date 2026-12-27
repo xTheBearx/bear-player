@@ -75,9 +75,11 @@ fn stage(
                 .map_err(|e| e.to_string())?;
             tex.update(
                 None,
-                &m.frames[((p.pos * m.fps) as usize)
-                    .saturating_sub(m.origin())
-                    .min(m.frames.len() - 1)],
+                p.ui.adaptive.pixels(
+                    &m.frames[((p.pos * m.fps) as usize)
+                        .saturating_sub(m.origin())
+                        .min(m.frames.len() - 1)],
+                ),
                 m.w * 3,
             )
             .map_err(|e| e.to_string())?;

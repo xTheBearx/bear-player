@@ -39,6 +39,8 @@ struct Player {
 }
 impl Player {
     fn seek(&mut self, t: f64) {
+        self.ui.adaptive.reset();
+        self.ui.behind = false;
         self.audio.clear();
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Media::duration));
         self.head = self.pos
@@ -68,7 +70,25 @@ impl Player {
             }
         }
     }
+    fn prepare_video(&mut self) -> Result<(), String> {
+        if let Some(m) = self.media.as_mut()
+            && !m.frames.is_empty()
+        {
+            let i = (self.pos * m.fps) as usize;
+            m.prepare(i)?;
+            let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
+            self.ui.adaptive.update(
+                i,
+                if self.ui.weave { None } else { m.first_field },
+                m.w,
+                m.h,
+                raw,
+            );
+        }
+        Ok(())
+    }
     fn tick(&mut self, dt: f64) -> Result<(), String> {
+        self.ui.behind = false;
         if !self.playing {
             self.audio.pause();
             return Ok(());
@@ -76,13 +96,22 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
+        let previous = self.pos;
         if m.samples.is_empty() {
-            self.pos += dt * self.speed
+            self.head = (self.head + dt * self.speed)
+                .min(previous + (0.25 * self.speed).max(dt * self.speed));
+            self.pos = self.head
         } else {
             let step = self.speed / self.audio.spec().freq as f64;
             let mut data = Vec::new();
-            for _ in self.audio.size() / 8..4096 {
-                if self.head >= m.duration() {
+            // Keep audio within a bounded lead when rendering falls behind.
+            let horizon = if m.frames.is_empty() {
+                m.duration()
+            } else {
+                m.duration().min(previous + 0.15 * self.speed)
+            };
+            for _ in self.audio.size() / 8..6144 {
+                if self.head >= horizon {
                     break;
                 }
                 let pair = m.sample((self.head * m.rate as f64) as usize)?;
@@ -100,6 +129,15 @@ impl Player {
             }
             self.audio.resume();
             self.pos = (self.head - self.audio.size() as f64 / 8. * step).max(0.);
+        }
+        // When a tick spans several frame boundaries, present the oldest
+        // due frame first. Immediate subsequent cycles drain the backlog.
+        if !m.frames.is_empty() {
+            let next = (previous * m.fps).floor() + 1.;
+            if (self.pos * m.fps).floor() > next && next < m.duration() * m.fps {
+                self.pos = (next + 0.001) / m.fps;
+                self.ui.behind = true;
+            }
         }
         if self.pos >= m.duration() {
             if self.repeat {
@@ -132,6 +170,16 @@ impl Player {
                 let all = self.ui.repeat_all;
                 self.ui.repeat_all = self.repeat;
                 self.repeat = !self.repeat && !all
+            }
+            K::D => {
+                self.ui.weave = !self.ui.weave;
+                self.ui.adaptive.reset();
+                self.msg = if self.ui.weave {
+                    "Deinterlacing off"
+                } else {
+                    "Adaptive deinterlacing"
+                }
+                .into()
             }
             K::C => self.cc = !self.cc,
             K::G => self.delay -= 0.1,
@@ -330,6 +378,31 @@ mod tests {
         assert_eq!(p.delay, 0.1);
         p.key(K::S);
         assert!(!p.playing);
+        // Drain a four-frame delay without jumping over a picture.
+        let mut clip = b"YUV4MPEG2 W2 H4 F25:1 It Cmono\n".to_vec();
+        for _ in 0..8 {
+            clip.extend_from_slice(b"FRAME\n\x10\x10\xeb\xeb\x10\x10\xeb\xeb");
+        }
+        p.media = Media::decode(&clip);
+        p.speed = 1.;
+        p.playing = true;
+        p.repeat = false;
+        p.seek(0.);
+        p.prepare_video().unwrap();
+        let pixels = |p: &Player| p.ui.adaptive.pixels(&p.media.as_ref().unwrap().frames[0])[6];
+        assert_eq!(pixels(&p), 0);
+        p.key(K::D);
+        p.prepare_video().unwrap();
+        assert_eq!(pixels(&p), 255);
+        p.key(K::D);
+        for n in 1..=4 {
+            p.tick(if n == 1 { 0.165 } else { 0. }).unwrap();
+            assert_eq!((p.pos * 25.) as usize, n);
+        }
+        p.seek(0.24);
+        p.tick(0.).unwrap();
+        assert_eq!(p.pos, 0.24);
+        p.key(K::S);
         desktop::exercise(&mut p, &ctx);
     }
 }

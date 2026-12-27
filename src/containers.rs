@@ -59,6 +59,11 @@ impl Media {
             field('H')?.parse().ok()?,
             a.parse::<f64>().ok()? / d.parse::<f64>().ok()?,
         )?;
+        self.first_field = match field('I') {
+            Some("t") => Some(0),
+            Some("b") => Some(1),
+            _ => None,
+        };
         let color = field('C').unwrap_or("420");
         while !rest.is_empty() {
             let (tag, data) = line(rest)?;

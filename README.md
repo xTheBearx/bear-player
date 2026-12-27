@@ -47,13 +47,17 @@ cargo run --release -- "clip.avi" "album.m3u8"
 
 Audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
 
+Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to compare the woven picture. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
+
 ## Large local files
 
 The desktop uses Media::playback. WAV, RF64, BW64, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
 
+There is no single file duration cap. MP4 indexes up to 4 million samples per track. At 30 fps and 48 kHz AAC-LC with 1,024 samples per packet, video alone reaches roughly 37 hours and audio roughly 23 hours 42 minutes. Matroska shares the packet limit across audio and video, or roughly 14 hours 27 minutes at those rates. Annex B counts up to 4 million NAL start codes. These are theoretical ceilings. Metadata size and available memory can limit playback earlier.
+
 The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
-Indexing, seeking and decoding run synchronously. Large inputs, distant seeks and high resolutions can stall the interface. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
+When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. Indexing, seeking and decoding run synchronously. Large inputs, distant seeks and high resolutions can stall the interface. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
 
 ## Controls
 
@@ -68,6 +72,7 @@ Indexing, seeking and decoding run synchronously. Large inputs, distant seeks an
 | Seek five seconds | Left, Right |
 | Volume, mute | Up, Down, M |
 | Speed 0.25–3× | Minus, Equals |
+| Toggle adaptive deinterlacing | D |
 | Toggle captions, earlier, later | C, G, H |
 | Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
 
@@ -93,7 +98,7 @@ SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy BEAR_SOAK=/tmp/bear-soak.mp4 \
   cargo test --release --locked --bin bear-player movie_soak -- --ignored --nocapture
 ```
 
-The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 kHz AAC tone. Both the generator and the Rust test check allocation on Linux. The test renders through SDL, checks pause and resume and compares seek results with frames seen during continuous playback. It leaves the movie at the chosen path for reuse. The dummy audio clock can run at a different rate from wall time. See [test interpretation](DECODERS.md#test-interpretation) for the thresholds and limitations.
+The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 kHz AAC tone. Both the generator and the Rust test check allocation on Linux. The test requires all 5,480 frames in sequence, renders through SDL, checks pause and resume and compares seek results with frames seen during continuous playback. It leaves the movie at the chosen path for reuse. The dummy audio clock can run at a different rate from wall time. See [test interpretation](DECODERS.md#test-interpretation) for the thresholds and limitations.
 
 ## Next priorities
 
