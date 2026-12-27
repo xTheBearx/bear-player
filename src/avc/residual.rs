@@ -131,7 +131,7 @@ pub fn dc(a: Block, q: usize, chroma: bool) -> Block {
                     -a[j]
                 }
             }
-            b[i] = (v * scale(q, 0)) >> 1
+            b[i] = ((v as i64 * scale(q, 0) as i64) >> 1) as i32
         }
     } else {
         b = transform(a, true);
@@ -148,7 +148,7 @@ pub fn inverse(mut a: Block, q: usize, dc: Option<i32>) -> Block {
     if let Some(x) = dc {
         a[0] = x
     }
-    if a.iter().any(|v| v.abs() > 100_000_000) {
+    if a.iter().any(|v| v.unsigned_abs() > 100_000_000) {
         return [0; 16];
     }
     transform(a, false).map(|v| (v + 32) >> 6)

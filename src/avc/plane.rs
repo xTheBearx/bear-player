@@ -1,14 +1,20 @@
 pub struct Plane {
+    pub mbaff: bool,
+    pub max: i32,
+    pub start: usize,
     pub w: usize,
-    pub data: Vec<u8>,
+    pub data: Vec<u16>,
     pub counts: Vec<usize>,
     pub modes: Vec<usize>,
 }
 impl Plane {
-    pub fn new(w: usize, h: usize) -> Self {
+    pub fn new(w: usize, h: usize, depth: usize) -> Self {
         Self {
             w,
-            data: vec![128; w * h],
+            mbaff: false,
+            start: 0,
+            max: (256 << depth) - 1,
+            data: vec![128 << depth; w * h],
             counts: vec![0; w * h / 16],
             modes: vec![2; w * h / 16],
         }
@@ -20,7 +26,11 @@ impl Plane {
         let i = self.index(x, y);
         let v = if modes { &self.modes } else { &self.counts };
         let a = if x > 0 { Some(v[i - 1]) } else { None };
-        let b = if y > 0 { Some(v[i - self.w / 4]) } else { None };
+        let b = if y > self.start {
+            Some(v[i - self.w / 4])
+        } else {
+            None
+        };
         match (a, b) {
             (Some(l), Some(t)) => {
                 if modes {
@@ -36,7 +46,7 @@ impl Plane {
     pub fn add(&mut self, x: usize, y: usize, block: [i32; 16]) {
         for i in 0..16 {
             let v = &mut self.data[(y + i / 4) * self.w + x + i % 4];
-            *v = (*v as i32 + block[i]).clamp(0, 255) as u8
+            *v = (*v as i32 + block[i]).clamp(0, self.max) as u16
         }
     }
     pub fn predict(&mut self, x: usize, y: usize, n: usize, mode: usize) -> Option<()> {
@@ -50,14 +60,14 @@ impl Plane {
         mut mode: usize,
         big: bool,
     ) -> Option<()> {
-        let mut top = [128i32; 18];
+        let mut top = [(self.max + 1) / 2; 18];
         let mut left = top;
         let p = y * self.w + x;
-        if x > 0 && y > 0 {
+        if x > 0 && y > self.start {
             top[0] = self.data[p - self.w - 1] as i32;
             left[0] = top[0]
         }
-        if y > 0 {
+        if y > self.start {
             for j in 0..n {
                 top[j + 1] = self.data[p - self.w + j] as i32
             }
@@ -68,7 +78,8 @@ impl Plane {
             }
         }
         if n == 4 {
-            let available = y > 0
+            let available = !(self.mbaff && y % 32 == 16 && x % 16 == 12)
+                && y > self.start
                 && x + 8 <= self.w
                 && !(x % 16 == 12 && y % 16 != 0 || x % 8 == 4 && y % 8 == 4);
             for i in 0..4 {
@@ -81,7 +92,10 @@ impl Plane {
             }
         }
         if big {
-            let right = y > 0 && x + 16 <= self.w && !(y % 16 == 8 && x % 16 == 8);
+            let right = !(self.mbaff && y % 32 == 16 && x % 16 == 8)
+                && y > self.start
+                && x + 16 <= self.w
+                && !(y % 16 == 8 && x % 16 == 8);
             for i in 9..=17 {
                 top[i] = if right {
                     self.data[p - self.w + (i - 1).min(15)] as i32
@@ -91,7 +105,7 @@ impl Plane {
                 left[i] = left[8]
             }
             let tl = (top[1] + 2 * top[0] + left[1] + 2) / 4;
-            if x == 0 || y == 0 {
+            if x == 0 || y == self.start {
                 top[0] = top[1];
                 left[0] = left[1]
             }
@@ -100,7 +114,7 @@ impl Plane {
                 for i in 1..=limit {
                     e[i] = (old[i - 1] + 2 * old[i] + old[i + 1] + 2) / 4
                 }
-                if x > 0 && y > 0 {
+                if x > 0 && y > self.start {
                     e[0] = tl
                 }
                 for i in limit + 1..18 {
@@ -146,8 +160,8 @@ impl Plane {
                         let a = top[tx + 1..tx + 1 + k].iter().sum::<i32>();
                         let d = left[ly + 1..ly + 1 + k].iter().sum::<i32>();
                         let k = k as i32;
-                        match (x > 0, y > 0) {
-                            (false, false) => 128,
+                        match (x > 0, y > self.start) {
+                            (false, false) => (self.max + 1) / 2,
                             (true, false) => (d + k / 2) / k,
                             (false, true) => (a + k / 2) / k,
                             _ if tx > ly => (a + k / 2) / k,
@@ -193,7 +207,7 @@ impl Plane {
                     }
                     _ => return None,
                 };
-                self.data[p + j * self.w + i] = val.clamp(0, 255) as u8
+                self.data[p + j * self.w + i] = val.clamp(0, self.max) as u16
             }
         }
         Some(())
@@ -226,7 +240,7 @@ impl Plane {
             let (a, b) = (x >> 1, y >> 1);
             match (x & 1, y & 1) {
                 (0, 0) => at(a, b),
-                (1, 0) => ((horizontal(a, b) + 16) >> 5).clamp(0, 255),
+                (1, 0) => ((horizontal(a, b) + 16) >> 5).clamp(0, self.max),
                 (0, 1) => ((kernel
                     .iter()
                     .enumerate()
@@ -234,7 +248,7 @@ impl Plane {
                     .sum::<i32>()
                     + 16)
                     >> 5)
-                    .clamp(0, 255),
+                    .clamp(0, self.max),
                 _ => ((kernel
                     .iter()
                     .enumerate()
@@ -242,7 +256,7 @@ impl Plane {
                     .sum::<i32>()
                     + 512)
                     >> 10)
-                    .clamp(0, 255),
+                    .clamp(0, self.max),
             }
         };
         for j in y..y + height {
@@ -265,7 +279,7 @@ impl Plane {
                         (half(u >> 1, v >> 1) + half((u + 1) >> 1, (v + 1) >> 1) + 1) / 2
                     }
                 };
-                self.data[j * self.w + i] = v as u8
+                self.data[j * self.w + i] = v as u16
             }
         }
     }

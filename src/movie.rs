@@ -304,7 +304,18 @@ impl Movie {
             }
             let data = read(r, self.video[self.vcursor])?;
             if self.size == 0 {
-                self.video_decoder.nal(m, &data)?
+                let before = m.frames.len();
+                let mut start = 0;
+                for (i, bytes) in data.windows(3).enumerate() {
+                    if bytes == [0, 0, 1] {
+                        self.video_decoder.nal(m, &data[start..i])?;
+                        start = i + 3
+                    }
+                }
+                self.video_decoder.nal(m, &data[start..])?;
+                if m.frames.len() != before + 1 {
+                    return None;
+                }
             } else {
                 self.video_decoder.packet(m, &data, self.size)?
             }
@@ -489,7 +500,7 @@ impl Movie {
 }
 
 // Scan Annex B byte-stream start codes across buffer boundaries. This path
-// accepts one slice per picture and constant parameter sets.
+// groups consecutive slices of a picture with constant parameter sets.
 impl Movie {
     fn annex(m: &mut Media, file: &mut File) -> Option<Self> {
         file.rewind().ok()?;
@@ -532,6 +543,15 @@ impl Movie {
                     *old = Some(data);
                 }
                 1 | 5 => {
+                    if size < 2 {
+                        return None;
+                    }
+                    // first_mb_in_slice is Exp-Golomb coded. Only zero starts with a one.
+                    if read(file, (start + 1, 1))?[0] & 128 == 0 {
+                        let packet = movie.video.last_mut()?;
+                        packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
+                        continue;
+                    }
                     if id == 5 {
                         movie.keys.push(movie.video.len())
                     }

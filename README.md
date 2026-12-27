@@ -4,7 +4,7 @@ An early Rust desktop media player for Windows and Linux. Drop files onto the pl
 
 All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. Fontdue rasterizes interface text. There is no system codec fallback.
 
-Version 0.3 adds CABAC, B pictures and 8×8 transforms for common progressive Main and High profile AVC files. Audio support now includes HE-AAC v1 and MPEG-2/2.5 Layer III. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
+Version 0.4 adds H.264 temporal direct prediction, row-aligned slices, High 10 and partial interlaced playback. It also improves SBR high-frequency reconstruction and adds HE-AAC v2 parametric stereo. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
 
 ## Build and run
 
@@ -24,8 +24,8 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
-| AAC / M4A | AAC-LC or HE-AAC v1 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8-bit 4:2:0 progressive I, P and spatial-direct B pictures with CAVLC or CABAC |
+| AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
+| H.264 / AVC | Annex B or length-prefixed AVC, 8–10 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, limited MBAFF support |
 | WAV | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
@@ -70,4 +70,4 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 ## Next priorities
 
-Move indexing and decoding off the UI thread, handle variable presentation timestamps and embedded subtitles, extend AVC to temporal direct mode and multiple slices, refine SBR synthesis and add parametric stereo and multichannel audio.
+Move indexing and decoding off the UI thread, handle variable presentation timestamps and embedded subtitles, extend interlaced AVC to field motion compensation, and add phase extensions and multichannel audio.

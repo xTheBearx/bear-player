@@ -6,13 +6,18 @@ The playback code is Rust. It does not invoke or link FFmpeg, libVLC, an operati
 
 - MPEG-1/2/2.5 Layer III uses side information, a bit reservoir, Huffman pairs and count1 groups, scalefactors, requantization, mid/side reconstruction, alias reduction, short and long IMDCT windows, overlap and polyphase synthesis. The low sampling frequency path reads one 576-sample granule per frame with separate scalefactor partitions at 8, 11.025, 12, 16, 22.05 and 24 kHz. No free format, intensity stereo, gapless tag trimming or CRC verification. Encoder padding and the Xing frame can be audible as silence at track boundaries.
 - AAC-LC supports one mono or stereo element per packet, 1024/128 spectral lines, grouped short windows, scalefactors, spectral Huffman coding, pulse data, noise substitution, intensity and mid/side stereo, temporal noise shaping, sine/KBD windows and overlap. No 960-sample transforms, program configuration elements or multiple raw blocks per ADTS frame. Synthesized noise is deterministic per packet and can differ from other decoders. Files using unsupported extensions are outside the tested profile.
-- HE-AAC v1 doubles the AAC-LC core rate and outputs 2048 samples per channel. The SBR path reconstructs upper bands using complex QMF analysis and synthesis, envelope and noise data, inverse filtering, harmonics and stereo coupling. Gain limiting, smoothing and noise synthesis are approximate. High frequencies can differ audibly from a reference decoder. Single-rate SBR and HE-AAC v2 parametric stereo are unsupported.
+- HE-AAC v1 doubles the AAC-LC core rate and outputs 2048 samples per channel. The SBR path reconstructs upper bands using complex QMF analysis and synthesis, envelope and noise data, inverse filtering, harmonics and stereo coupling. Band limiting, gain smoothing, transient handling and a fixed complex noise sequence improve high-frequency reconstruction. Limiter grouping remains approximate. Single-rate SBR is unsupported.
+- HE-AAC v2 supports parametric stereo with a mono core. The decoder reads IID and ICC deltas, splits low QMF bands, decorrelates with fractional delays and all-pass filters, suppresses transients in the diffuse path and interpolates stereo mixing matrices. Phase extensions (IPD/OPD) are skipped. Type B mixing and changes of resolution use approximations. Tests focus on ordinary stereo ADTS and M4A signals.
 
 ## Video
 
-H.264 supports a subset of Baseline, Main and High profile with single-slice, progressive 8-bit 4:2:0 pictures. It decodes CAVLC and CABAC, intra 4×4, 8×8 and 16×16 prediction, CAVLC I_PCM, P and B partitions, spatial direct prediction, fractional motion compensation, weighted P prediction and implicit weighted biprediction. Reconstruction includes 4×4 and 8×8 transforms, cropping and deblocking. Short-term references include B pictures, P list reordering and MMCO 1. Input must use constant parameters and parameter set IDs zero. The player assumes limited-range BT.601. Raw video defaults to 25 fps without timing information.
+H.264 supports a subset of Baseline, Main, High and High 10 profiles with 8–10 bit 4:2:0 pictures. It decodes CAVLC and CABAC, intra 4×4, 8×8 and 16×16 prediction, CAVLC I_PCM, P and B partitions, spatial and temporal direct prediction with 8×8 inference, fractional motion compensation, weighted P prediction and implicit weighted biprediction. Reconstruction includes 4×4 and 8×8 transforms, cropping and deblocking. Short-term references include B pictures, P list reordering and MMCO 1. Input must use constant parameters and parameter set IDs zero. The player assumes limited-range BT.601. Raw video defaults to 25 fps without timing information.
 
-Unsupported features include temporal direct prediction, explicit B weighting, B list modifications, long-term references, SP/SI pictures, custom scaling lists, CABAC PCM, interlacing, multiple slices, higher bit depths and other chroma formats. Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
+- Samples stay at coded precision through prediction, transforms, filtering and reference storage. The RGB display uses the top eight bits. Tests exercise 8 and 10 bits. There is no HDR tone mapping.
+- Consecutive slices can divide pictures at complete macroblock rows or MBAFF pair rows. The player groups Annex B slices during indexing, resets predictors and entropy state at slice boundaries and filters after assembly. Slices must share picture type, list order and filter settings. Arbitrary boundaries, out-of-order slices and flexible macroblock ordering are unsupported.
+- Interlaced sequences support frame-coded pictures and MBAFF frame pairs. Single-slice CABAC intra pictures can mix frame and field pairs. Fields are woven for display and may show combing on moving content. Separate field pictures, field-coded motion compensation and adaptive deinterlacing are unsupported.
+
+Other unsupported features include explicit B weighting, B list modifications, long-term references, SP/SI pictures, custom scaling lists, CABAC PCM, depths above 10 bits and other chroma formats. Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
 
 ## File access
 
@@ -33,8 +38,10 @@ The decoding algorithms and parsers were written for Bear Player. Standard numer
 | AVC context initialization, arithmetic transitions, significance maps and 8×8 scaling | ITU-T H.264 sections 8 and 9.3, [initialization](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_cabac.c), [probability and scan tables](https://github.com/mirror/x264/blob/master/common/tables.c), [scaling](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264data.c) |
 | SBR QMF prototype with sign normalization, band offsets and Huffman codes | ISO/IEC 14496-3, [filter and offsets](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/aacsbrdata.h), [codebooks](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacsbrdata.h) |
 | Low sampling frequency band widths and scalefactor partitions | ISO/IEC 13818-3 and the informal MPEG-2.5 extension, [tables](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/mpegaudiodec_common.c) |
+| Field scans and CABAC significance offsets | ITU-T H.264 sections 8 and 9.3, [scans](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_slice.c), [contexts](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_cabac.c) |
+| SBR noise sequence, PS Huffman codes, mappings and filter coefficients | ISO/IEC 14496-3, [noise](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacsbrdata.h), [PS tables](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacpsdata.c), [hybrid filter constants](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacps_tablegen.h) |
 
-In src/vlc.txt each line holds one variable-length codebook. Each pair is hexadecimal, with a sentinel one bit before the codeword to preserve leading zeroes, followed by the decoded symbol. Lines 1–17 cover Layer III, 18–29 cover AAC, 30–59 cover AVC and 60–69 cover SBR. The prefix trees are built once by src/bits.rs.
+In src/vlc.txt each line holds one variable-length codebook. Each pair is hexadecimal, with a sentinel one bit before the codeword to preserve leading zeroes, followed by the decoded symbol. Lines 1–17 cover Layer III, 18–29 cover AAC, 30–59 cover AVC, 60–69 cover SBR and 70–75 cover PS. The prefix trees are built once by src/bits.rs.
 
 ## Test interpretation
 
@@ -44,3 +51,8 @@ The Base64 fixtures under tests/fixtures are synthetic 16-bit stereo WAV signals
 
 - he.aac and he.m4a use `0.6*sin(300*t)|0.4*cos(533*t):s=44100:d=0.55`.
 - hf.aac uses `0.24*sin(2*PI*725*t)+0.13*sin(2*PI*15400*t)|0.28*sin(2*PI*1200*t)+0.1*sin(2*PI*13700*t):s=48000:d=0.4`. Both upper tones exceed the core Nyquist frequency. This case exercises actual high-band reconstruction and shows a larger waveform error than the low tones.
+
+For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for ADTS. These tests compare both channels against a reference and check that the output preserves separation.
+
+- ps.aac and ps.m4a use `0.3*sin(2*PI*440*t)|0.3*cos(2*PI*2200*t):s=44100:d=0.8`.
+- wide.aac uses `0.3*sin(2*PI*440*t)+0.2*sin(2*PI*460*t)|0.3*cos(2*PI*440*t)+0.2*cos(2*PI*460*t):s=44100:d=0.8`.

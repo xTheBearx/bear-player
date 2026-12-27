@@ -29,7 +29,11 @@ def compare_audio(name, delay=0):
 
 
 def compare_video(name,frames=13):
-    raw = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
+    if name == "ten.h264":
+        full = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-")
+        raw = bytes(v >> 2 for v in array.array("H", full))
+    else:
+        raw = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
     assert len(raw) == frames * 28800, name
     # Apply the player's documented limited-range BT.601 rounding to
     # the reference decoder's YUV, isolating errors in the AVC decoder.
@@ -98,12 +102,31 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",*high,"-g","25","gops.mp4")
     ff("-i","video.y4m",*high,"-x264-params","cabac=0:ref=1:bframes=0","high-cavlc.h264")
     videos=["high-cavlc.h264","main.h264","high.h264","high.mp4","high.mkv","gops.mp4"]
+    # Check frame order and sample precision across both access paths.
+    for name, params in [
+        ("temporal.h264", "direct=temporal"),
+        ("rows.h264", "slices=3"),
+        ("rows-cavlc.h264", "slices=3:cabac=0"),
+        ("combined.mp4", "slices=3:direct=temporal"),
+        ("top.h264", "tff=1"),
+        ("bottom.h264", "bff=1"),
+    ]:
+        ff("-i", "video.y4m", *high, "-x264-params", params, name)
+        videos.append(name)
+    ff("-i", "video.y4m", "-pix_fmt", "yuv420p10le", "-c:v", "libx264",
+       "-threads:v", "1", "ten.h264")
+    # Alternating line polarity makes the encoder use field-coded MB pairs.
+    field = r"testsrc2=s=160x120:r=25:d=0.52,geq=lum=if(mod(Y\,2)\,255-lum(X\,Y)\,lum(X\,Y)):cb=128:cr=128"
+    ff("-f", "lavfi", "-i", field, *high, "-x264-params", "tff=1:keyint=1", "fields.h264")
+    ff("-f", "lavfi", "-i", "testsrc2=s=160x120:r=50:d=0.52,tinterlace=mode=interleave_top",
+       *high, "-x264-params", "tff=1:keyint=1", "mixed.h264")
+    videos.extend(["ten.h264", "fields.h264", "mixed.h264"])
     for path in videos:
         compare_video(path,50 if path=="gops.mp4" else 13)
     print(example("seek",*videos).decode())
 
     # FDK-AAC synthetic fixtures exercise both implicit and sync-extension SBR.
-    he=["he.aac","hf.aac","he.m4a"]
+    he=["he.aac","hf.aac","he.m4a","ps.aac","ps.m4a","wide.aac"]
     for name in he:
         encoded=Path(__file__).parent / "fixtures" / (name+".b64")
         (root/name).write_bytes(base64.decodebytes(encoded.read_bytes()))
@@ -114,7 +137,10 @@ with tempfile.TemporaryDirectory() as temp:
         assert rate==(48000 if name=="hf.aac" else 44100)
         rms=math.sqrt(sum((x-y)**2 for x,y in zip(actual,reference))/len(actual))
         print(name,rate,"Hz, RMS error",rms)
-        assert rms < (0.03 if name=="hf.aac" else 0.001)
+        assert rms < (0.004 if name=="hf.aac" else 0.001)
+        if name.startswith(("ps.", "wide.")):
+            # A dual-mono fallback must never pass this test.
+            assert max(abs(l-r) for l, r in zip(actual[::2], actual[1::2])) > 0.2
         if name=="hf.aac":
             # The two narrow peaks are above the 12 kHz core Nyquist limit.
             for channel,hz in enumerate([15187.5,14062.5]):

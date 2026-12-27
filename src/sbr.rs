@@ -1,3 +1,4 @@
+mod ps;
 // MPEG-4 Audio SBR. Frequency boundaries use 64-channel QMF bins.
 use super::{
     bits::Bits,
@@ -10,6 +11,10 @@ struct Header {
     low: Vec<usize>,
     noise: Vec<usize>,
     amp: bool,
+    limiter: usize,
+    gain: usize,
+    interp: bool,
+    smooth: bool,
     source: Vec<usize>,
 }
 fn geometric(a: usize, b: usize, n: usize) -> Option<Vec<usize>> {
@@ -40,9 +45,11 @@ impl Header {
         } else {
             (2, true, 2)
         };
-        if ext {
-            r.skip(6)?
-        }
+        let (limiter, gain, interp, smooth) = if ext {
+            (r.get(2)?, r.get(2)?, r.flag()?, !r.flag()?)
+        } else {
+            (2, 2, true, true)
+        };
         let row = match rate {
             16000 => 0,
             22050 => 1,
@@ -147,7 +154,7 @@ impl Header {
                 continue;
             }
             let e = end.take()?;
-            let src = k0 - (e - dst) - ((e + k0) & 1);
+            let src = k0.checked_sub((e - dst) + ((e + k0) & 1))?;
             for i in dst..e {
                 source[i] = src + i - dst
             }
@@ -158,6 +165,10 @@ impl Header {
         }
         Some(Self {
             amp,
+            limiter,
+            gain,
+            interp,
+            smooth,
             high,
             low,
             noise,
@@ -170,6 +181,7 @@ struct Grid {
     edges: Vec<usize>,
     fine: Vec<bool>,
     split: usize,
+    attack: Option<usize>,
     dt: Vec<bool>,
     dn: Vec<bool>,
     inverse: Vec<usize>,
@@ -249,6 +261,11 @@ impl Grid {
             edges,
             fine,
             split,
+            attack: match class {
+                2 if pointer > 1 => Some(pointer - 1),
+                1 | 3 if pointer != 0 => Some((n + 1).checked_sub(pointer)?),
+                _ => None,
+            },
             ..Self::default()
         })
     }
@@ -355,6 +372,7 @@ impl Data {
 }
 #[derive(Default)]
 pub struct Sbr {
+    stereo: Option<ps::Stereo>,
     header: Option<Header>,
     history: [History; 2],
     banks: [Bank; 2],
@@ -362,7 +380,18 @@ pub struct Sbr {
 impl Sbr {
     fn parse(&mut self, r: &mut Bits, rate: usize, nc: usize) -> Option<Vec<Data>> {
         if r.flag()? {
-            self.header = Some(Header::parse(r, rate)?)
+            let header = Header::parse(r, rate)?;
+            if self
+                .header
+                .as_ref()
+                .is_none_or(|old| old.high != header.high)
+            {
+                for b in &mut self.banks {
+                    b.seed = 0;
+                    b.smoothing.clear()
+                }
+            }
+            self.header = Some(header)
         }
         let h = self.header.as_ref()?;
         if r.flag()? {
@@ -448,6 +477,20 @@ impl Sbr {
                 }
             }
         }
+        if r.flag()? {
+            let mut n = r.get(4)?;
+            if n == 15 {
+                n += r.get(8)?
+            }
+            let mut ext = r.clone();
+            r.skip(n * 8)?;
+            ext.end = r.pos;
+            if nc == 1 && n > 0 && ext.get(2)? == 2 {
+                self.stereo
+                    .get_or_insert_with(Default::default)
+                    .parse(&mut ext)?;
+            }
+        }
         Some(data)
     }
     pub fn apply(
@@ -461,10 +504,21 @@ impl Sbr {
         let h = self.header.as_ref()?;
         let start = out.len().checked_sub(1024)?;
         let mut pcm = vec![[0.; 2]; 2048];
+        let mut channels = vec![];
         for (ch, d) in data.iter().enumerate() {
-            self.banks[ch].render(h, d, ch, &out[start..], &mut pcm)
+            channels.push(self.banks[ch].render(h, d, ch, &out[start..]))
         }
-        if nc == 1 {
+        if nc == 1
+            && let Some(ps) = &mut self.stereo
+        {
+            channels = ps.process(&channels[0]).into();
+        }
+        for (ch, slots) in channels.iter().enumerate() {
+            for (t, slot) in slots.iter().take(32).enumerate() {
+                self.banks[ch].synthesis(slot, ch, &mut pcm[t * 64..t * 64 + 64])
+            }
+        }
+        if channels.len() == 1 {
             for s in &mut pcm {
                 s[1] = s[0]
             }
@@ -498,7 +552,10 @@ struct Bank {
     output: Vec<f64>,
     tail: Vec<Slot>,
     carry: Vec<Slot>,
-    seed: u32,
+    seed: usize,
+    previous_tones: Vec<bool>,
+    attack: bool,
+    smoothing: std::collections::VecDeque<[[f64; 2]; 64]>,
     clock: usize,
 }
 fn mul([a, b]: Complex, [c, d]: Complex) -> Complex {
@@ -583,7 +640,7 @@ impl Bank {
             pcm[i][ch] = (sample / 32768.) as f32
         }
     }
-    fn render(&mut self, h: &Header, d: &Data, ch: usize, core: &[[f32; 2]], out: &mut [[f32; 2]]) {
+    fn render(&mut self, h: &Header, d: &Data, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
         self.tail.resize(8, [[0.; 2]; 64]);
         let mut slots = std::mem::take(&mut self.tail);
         for p in core.chunks_exact(32) {
@@ -615,61 +672,142 @@ impl Bank {
             self.mode[i] = mode
         }
         let predictors: Vec<_> = (0..kx).map(|k| predict(&slots, k)).collect();
+        // Merge low-resolution borders and patch boundaries into limiter bands.
+        let mut limits = vec![kx];
+        if h.limiter != 0 {
+            let spacing = [0., 1.327152, 1.185093, 1.119872][h.limiter];
+            for k in kx + 1..k2 {
+                let patch = h.source[k] != h.source[k - 1] + 1;
+                if patch
+                    || (h.low.contains(&k)
+                        && k as f64 >= *limits.last().unwrap() as f64 * spacing
+                        && k2 as f64 >= k as f64 * spacing)
+                {
+                    limits.push(k)
+                }
+            }
+        }
+        limits.push(k2);
+        self.previous_tones.resize(64, false);
         for (env, range) in d.grid.edges.windows(2).enumerate() {
             let noise = &d.noise[usize::from(env >= d.grid.split)];
+            let attack = d.grid.attack == Some(env) || env == 0 && self.attack;
+            let mut power = [0.; 64];
+            let mut tones = [false; 64];
             for k in kx..k2 {
+                tones[k] =
+                    d.tone[k] && (self.previous_tones[k] || env >= d.grid.attack.unwrap_or(0));
                 let src = h.source[k];
-                let mut power = 0.;
+                let bw = self.bw[h.noise.partition_point(|&v| v <= k) - 1];
+                let [p, q] = predictors[src];
                 for t in range[0]..range[1] {
-                    let band = h.noise.partition_point(|&v| v <= k) - 1;
-                    let bw = self.bw[band];
-                    let [p, q] = predictors[src];
-                    let sample = sub(
+                    y[t][k] = sub(
                         sub(slots[t + 2][src], scale(mul(p, slots[t + 1][src]), bw)),
                         scale(mul(q, slots[t][src]), bw * bw),
                     );
-                    y[t][k] = sample;
-                    power += sample[0] * sample[0] + sample[1] * sample[1]
+                    power[k] += norm(y[t][k]);
                 }
-                power /= (range[1] - range[0]) as f64;
-                let target = d.energy[env][k].min(1e13);
-                let ratio = noise[k];
-                let tonal = target / (1. + ratio);
-                let gain = if d.tone[k] {
-                    0.
-                } else {
-                    (tonal / (power + 1.)).sqrt().min(100.)
-                };
-                let b = h.high.partition_point(|&v| v <= k) - 1;
-                let boost = ((h.high[b + 1] - h.high[b]) as f64)
-                    .sqrt()
-                    .min(10f64.powf(0.2));
-                let floor = ((target - tonal) / 2.).sqrt();
-                for t in range[0]..range[1] {
-                    let phase = (t + self.clock) % 4;
-                    for j in 0..2 {
-                        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        let random = (self.seed as i32) as f64 / 2147483648. * 3f64.sqrt();
-                        let harmonic = if d.tone[k] && phase % 2 == j {
-                            tonal.sqrt()
-                                * boost
-                                * if (phase / 2 + j * k) % 2 == 0 {
-                                    1.
-                                } else {
-                                    -1.
-                                }
-                        } else {
-                            0.
-                        };
-                        y[t][k][j] = gain * y[t][k][j] + floor * random + harmonic
+                power[k] /= (range[1] - range[0]) as f64;
+            }
+            let mut params = [[0.; 2]; 64];
+            let mut sine = [0.; 64];
+            let bands = if d.grid.fine[env] { &h.high } else { &h.low };
+            for pair in bands.windows(2) {
+                let bins = pair[0]..pair[1];
+                if !h.interp {
+                    let avg = power[bins.clone()].iter().sum::<f64>() / bins.len() as f64;
+                    power[bins.clone()].fill(avg)
+                }
+                let harmonic = tones[bins.clone()].contains(&true);
+                for k in bins {
+                    let e = d.energy[env][k].min(1e13);
+                    let tonal = e / (1. + noise[k]);
+                    let floor = tonal * noise[k];
+                    let signal = if harmonic {
+                        floor
+                    } else if attack {
+                        e
+                    } else {
+                        tonal
+                    };
+                    params[k] = [(signal / (1. + power[k])).sqrt(), floor.sqrt()];
+                    if tones[k] {
+                        sine[k] = tonal.sqrt()
+                    }
+                }
+            }
+            for pair in limits.windows(2) {
+                let bins = pair[0]..pair[1];
+                let target = bins
+                    .clone()
+                    .map(|k| d.energy[env][k].min(1e13))
+                    .sum::<f64>();
+                let current = power[bins.clone()].iter().sum::<f64>();
+                let cap = [0.70794578, 1., 1.41253754, 1e10][h.gain]
+                    * ((target + 1e-12) / (current + 1e-12)).sqrt();
+                let mut actual = 0.;
+                for k in bins.clone() {
+                    let [g, q] = params[k];
+                    if g > cap {
+                        params[k] = [cap, q * cap / g]
+                    }
+                    actual += power[k] * params[k][0].powi(2) + sine[k] * sine[k];
+                    if !attack && !tones[k] {
+                        actual += params[k][1].powi(2)
+                    }
+                }
+                let factor = ((target + 1e-12) / (actual + 1e-12)).sqrt().min(1.58489319);
+                for k in bins {
+                    params[k] = scale(params[k], factor);
+                    sine[k] *= factor
+                }
+            }
+            for t in range[0]..range[1] {
+                self.smoothing.push_front(params);
+                self.smoothing.truncate(5);
+                let phase = (t + self.clock) % 4;
+                for k in kx..k2 {
+                    self.seed = (self.seed + 1) % 512;
+                    let mut coeff = params[k];
+                    if h.smooth && !attack {
+                        coeff = [0.; 2];
+                        for (i, w) in [
+                            0.333333333,
+                            0.301502832,
+                            0.218169499,
+                            0.115163834,
+                            0.031830501,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let old = self.smoothing[i.min(self.smoothing.len() - 1)][k];
+                            for j in 0..2 {
+                                coeff[j] += old[j] * w
+                            }
+                        }
+                    }
+                    y[t][k] = scale(y[t][k], coeff[0]);
+                    if tones[k] {
+                        let j = phase % 2;
+                        y[t][k][j] += sine[k]
+                            * if (phase / 2 + j * k) % 2 == 0 {
+                                1.
+                            } else {
+                                -1.
+                            };
+                    } else if !attack {
+                        for j in 0..2 {
+                            y[t][k][j] += coeff[1] * super::qmf::NOISE[self.seed][j]
+                        }
                     }
                 }
             }
         }
+        self.previous_tones.copy_from_slice(&d.tone);
+        self.attack = d.grid.attack == Some(d.grid.fine.len());
         self.clock += 32;
         self.carry = y[32..].to_vec();
-        for (t, slot) in y.iter().take(32).enumerate() {
-            self.synthesis(slot, ch, &mut out[t * 64..t * 64 + 64])
-        }
+        y
     }
 }

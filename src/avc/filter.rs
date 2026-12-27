@@ -66,11 +66,13 @@ const TC0: [[i32; 4]; 52] = [
 fn edge(pl: &mut Plane, pos: usize, stride: usize, bs: usize, a: usize, b: usize, chroma: bool) {
     let v = |i: usize| pl.data[pos + i * stride - 4 * stride] as i32;
     let [s, r, p, t, u, q, w, z] = std::array::from_fn(v);
-    let (alpha, beta) = (ALPHA[a], BETA[b]);
+    let scale = (pl.max + 1) / 256;
+    let (alpha, beta) = (ALPHA[a] * scale, BETA[b] * scale);
     if (t - u).abs() >= alpha || (p - t).abs() >= beta || (q - u).abs() >= beta {
         return;
     }
-    let mut set = |i: usize, n: i32| pl.data[pos + i * stride - 4 * stride] = n.clamp(0, 255) as u8;
+    let mut set =
+        |i: usize, n: i32| pl.data[pos + i * stride - 4 * stride] = n.clamp(0, pl.max) as u16;
     let ap = (r - t).abs() < beta;
     let aq = (w - u).abs() < beta;
     if bs == 4 {
@@ -90,7 +92,7 @@ fn edge(pl: &mut Plane, pos: usize, stride: usize, bs: usize, a: usize, b: usize
             set(4, (2 * q + u + p + 2) / 4)
         }
     } else {
-        let tc = TC0[a][bs];
+        let tc = TC0[a][bs] * scale;
         let lim = tc + if chroma { 1 } else { ap as i32 + aq as i32 };
         let d = ((4 * (u - t) + p - q + 4) >> 3).clamp(-lim, lim);
         set(3, t + d);
@@ -113,13 +115,25 @@ pub fn deblock(
     offset: [i32; 2],
     large: &[bool],
     bi: Option<&super::bidir::Motion>,
+    boundaries: &[usize],
 ) {
     let cols = planes[0].w / 16;
-    for mb in 0..qps.len() {
+    for addr in 0..qps.len() {
+        let mb = if planes[0].mbaff {
+            addr / (2 * cols) * 2 * cols + addr / 2 % cols + addr % 2 * cols
+        } else {
+            addr
+        };
         let (mx, my) = (mb % cols, mb / cols);
         for vertical in [true, false] {
             for e in 0..4 {
-                if e == 0 && if vertical { mx == 0 } else { my == 0 } {
+                if e == 0
+                    && if vertical {
+                        mx == 0
+                    } else {
+                        my == 0 || boundaries.binary_search(&(my * cols)).is_ok()
+                    }
+                {
                     continue;
                 }
                 let prev = if e != 0 {
@@ -183,7 +197,8 @@ pub fn deblock(
                         }
                         let c = usize::from(j != 0);
                         let step = 4 >> c;
-                        let q = ((qps[mb][c] + qps[prev][c] + 1) / 2) as i32;
+                        let q = ((qps[mb][c] + qps[prev][c] + 1) / 2) as i32
+                            - 6 * ((pl.max + 1).ilog2() as i32 - 8);
                         let [a, b] = offset.map(|v| (q + v).clamp(0, 51) as usize);
                         let pos = ((my * 4 + y) * pl.w + mx * 4 + x) * step;
                         for i in 0..step {
@@ -196,6 +211,89 @@ pub fn deblock(
                                 b,
                                 c != 0,
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Filtering runs in pair order after fields have been woven. At a mixed
+// horizontal boundary the frame side needs one pass per field parity.
+pub fn intra_pairs(
+    planes: &mut [Plane; 3],
+    qps: &[[usize; 2]],
+    offset: [i32; 2],
+    large: &[bool],
+    flags: &[bool],
+) {
+    let cols = planes[0].w / 16;
+    for addr in 0..qps.len() {
+        let pair = addr / 2;
+        let parity = addr % 2;
+        let field = flags[pair];
+        let mx = pair % cols;
+        let row = pair / cols;
+        let mb = (2 * row + parity) * cols + mx;
+        for vertical in [true, false] {
+            for e in 0..4 {
+                if e == 0
+                    && if vertical {
+                        mx == 0
+                    } else {
+                        row == 0 && (field || parity == 0)
+                    }
+                {
+                    continue;
+                }
+                let external = !vertical && e == 0 && (field || parity == 0);
+                let above = external && flags[pair - cols];
+                let double = above && !field;
+                for (j, pl) in planes.iter_mut().enumerate() {
+                    if (j != 0 || large[mb]) && e % 2 != 0 {
+                        continue;
+                    }
+                    let c = usize::from(j != 0);
+                    let n = 16 >> c;
+                    let x = mx * n;
+                    let y = row * 2 * n + if field { parity } else { parity * n };
+                    let stride = if field { 2 } else { 1 };
+                    for pass in 0..=usize::from(double) {
+                        for i in 0..n {
+                            let prev = if e != 0 {
+                                mb
+                            } else if vertical {
+                                let side = if flags[pair - 1] != field {
+                                    if field { i / (n / 2) } else { i % 2 }
+                                } else {
+                                    parity
+                                };
+                                row * 2 * cols + mx - 1 + side * cols
+                            } else if above {
+                                (row * 2 - 2 + if double { pass } else { parity }) * cols + mx
+                            } else if field {
+                                (row * 2 - 1) * cols + mx
+                            } else {
+                                mb - cols
+                            };
+                            let q = ((qps[mb][c] + qps[prev][c] + 1) / 2) as i32
+                                - 6 * ((pl.max + 1).ilog2() as i32 - 8);
+                            let [a, b] = offset.map(|v| (q + v).clamp(0, 51) as usize);
+                            let bs = if e != 0 || !vertical && (field || above) {
+                                3
+                            } else {
+                                4
+                            };
+                            let (pos, step) = if vertical {
+                                ((y + i * stride) * pl.w + x + e * n / 4, 1)
+                            } else {
+                                (
+                                    (y + pass + e * n / 4 * stride) * pl.w + x + i,
+                                    pl.w * if double { 2 } else { stride },
+                                )
+                            };
+                            edge(pl, pos, step, bs, a, b, c != 0)
                         }
                     }
                 }

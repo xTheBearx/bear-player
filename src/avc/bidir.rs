@@ -1,12 +1,14 @@
-// Spatial direct and list prediction for progressive B slices.
+// Spatial and temporal direct and list prediction for progressive B slices.
 use super::{Bits, Decoder, Plane, cabac};
 pub type Vector = Option<(usize, [i32; 2])>;
 pub struct Motion {
     pub v: [Vec<Vector>; 2],
     diff: [Vec<[i32; 2]>; 2],
     direct: Vec<bool>,
-    lists: [Vec<usize>; 2],
-    active: [usize; 2],
+    pub lists: [Vec<usize>; 2],
+    pub active: [usize; 2],
+    pub mbaff: bool,
+    pub start: usize,
     stride: usize,
     poc: i32,
 }
@@ -39,6 +41,8 @@ impl Motion {
             direct: vec![false; n],
             lists,
             active,
+            mbaff: false,
+            start: 0,
             stride: d.w / 4,
             poc,
         }
@@ -49,10 +53,15 @@ impl Motion {
         let gy = pos / stride;
         let grid = &self.v[list];
         let a = if gx > 0 { grid[pos - 1] } else { None };
-        let b = if gy > 0 { grid[pos - stride] } else { None };
-        let c = if gy == 0 {
+        let b = if gy > self.start {
+            grid[pos - stride]
+        } else {
+            None
+        };
+        let c = if gy == self.start {
             None
         } else if gx + w < stride
+            && !(self.mbaff && gy % 8 == 4 && gx % 4 + w >= 4)
             && (gy % 4 == 0 || gx % 4 + w < 4 && !(gx % 4 == 1 && gy % 4 == 2 && w == 1))
         {
             grid[pos - stride + w]
@@ -73,7 +82,7 @@ impl Motion {
         if let Some(v) = primary.filter(|v| v.0 == id) {
             return Some(v);
         }
-        if gy == 0 {
+        if gy == self.start {
             return Some((id, a.unwrap_or_default().1));
         }
         if let Some(v) = matching.next() {
@@ -194,7 +203,27 @@ impl Motion {
                 for x in (t.x..t.x + t.w).step_by(2) {
                     let pos = base + y * self.stride + x;
                     let col = base + (y / 2 * 3) * self.stride + x / 2 * 3;
-                    let zero = *d.near_zero.get(*self.lists[1].first()?)?.get(col)?;
+                    let future = *self.lists[1].first()?;
+                    let zero = !d.temporal && *d.near_zero.get(future)?.get(col)?;
+                    if d.temporal {
+                        direct = [Some((0, [0; 2])); 2];
+                        if let Some((poc, mv)) = *d.colocated.get(future)?.get(col)? {
+                            let id = self.lists[0].iter().position(|&i| d.orders[i] == poc)?;
+                            let td = (d.orders[future] - poc).clamp(-128, 127);
+                            let tb = (self.poc - poc).clamp(-128, 127);
+                            let factor = if td == 0 {
+                                256
+                            } else {
+                                ((tb * ((16384 + (td / 2).abs()) / td) + 32) >> 6)
+                                    .clamp(-1024, 1023)
+                            };
+                            let forward = mv.map(|v| (factor * v + 128) >> 8);
+                            direct = [
+                                Some((id, forward)),
+                                Some((0, std::array::from_fn(|i| forward[i] - mv[i]))),
+                            ];
+                        }
+                    }
                     for l in 0..2 {
                         let mut m = direct[l];
                         if zero && m.is_some_and(|v| v.0 == 0) {
@@ -217,7 +246,9 @@ impl Motion {
                 if ids[t.group].is_none() {
                     let nz = |k: usize| !self.direct[k] && self.v[l][k].is_some_and(|v| v.0 > 0);
                     let ctx = usize::from(pos % self.stride > 0 && nz(pos - 1))
-                        + 2 * usize::from(pos >= self.stride && nz(pos - self.stride));
+                        + 2 * usize::from(
+                            pos >= (self.start + 1) * self.stride && nz(pos - self.stride),
+                        );
                     let n = self.active[l];
                     let id = if n == 1 {
                         0
@@ -248,7 +279,7 @@ impl Motion {
                     } else {
                         0
                     };
-                    let b = if pos >= self.stride {
+                    let b = if pos >= (self.start + 1) * self.stride {
                         self.diff[l][pos - self.stride][axis]
                     } else {
                         0
@@ -306,7 +337,7 @@ impl Motion {
                             for i in 0..n * n {
                                 let p = &mut pl.data[(v + i / n) * pl.w + u + i % n];
                                 *p = (((64 - weight) * old[i] + weight * (*p as i32) + 32) >> 6)
-                                    .clamp(0, 255) as u8
+                                    .clamp(0, pl.max) as u16
                             }
                         }
                     }

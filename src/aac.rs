@@ -567,7 +567,7 @@ pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     if idx >= 13 || !(1..=2).contains(&nc) {
         return None;
     }
-    if object == 5 {
+    if object == 5 || (object == 29 && nc == 1) {
         let ext = r.get(4)?;
         if *RATES.get(ext)? != RATES[idx] * 2 || r.get(5)? != 2 {
             return None;

@@ -12,6 +12,7 @@ pub struct Mb {
     pub dc: [bool; 3],
 }
 pub struct Reader<'a> {
+    pub field: bool,
     bits: Bits<'a>,
     range: u16,
     offset: u16,
@@ -38,6 +39,7 @@ impl<'a> Reader<'a> {
             if p < 64 { 2 * p } else { (127 - p) * 2 + 1 }
         });
         Some(Self {
+            field: false,
             bits,
             states,
             range: 510,
@@ -86,9 +88,21 @@ impl<'a> Reader<'a> {
         self.renorm()?;
         Some(false)
     }
-    pub fn begin(&mut self, index: usize, cols: usize) -> Option<()> {
-        if index > 0 && self.terminate()? {
-            return None;
+    pub fn begin(&mut self, index: usize, cols: usize, mbaff: bool) -> Option<()> {
+        if mbaff {
+            self.left = if index / 2 % cols == 0 {
+                None
+            } else {
+                self.history.get(index - 2).copied()
+            };
+            self.top = if index % 2 != 0 {
+                self.history.last().copied()
+            } else {
+                index
+                    .checked_sub(cols * 2 - 1)
+                    .and_then(|k| self.history.get(k).copied())
+            };
+            return Some(());
         }
         self.left = if index % cols == 0 {
             None
@@ -209,7 +223,7 @@ impl<'a> Reader<'a> {
             v = 1;
             while self.bin(if v == 1 { 62 } else { 63 })? != 0 {
                 v += 1;
-                if v > 52 {
+                if v > 64 {
                     return None;
                 }
             }
@@ -286,12 +300,21 @@ impl<'a> Reader<'a> {
                 positions.push(i);
                 break;
             }
-            let a = [105, 120, 134, 149, 152, 402][cat] + if cat == 5 { SIG[i] } else { i };
+            let a = if self.field {
+                [277, 292, 306, 321, 324, 436][cat] + if cat == 5 { FIELD_SIG[i] } else { i }
+            } else {
+                [105, 120, 134, 149, 152, 402][cat] + if cat == 5 { SIG[i] } else { i }
+            };
             if self.bin(a)? == 1 {
                 positions.push(i);
-                if self
-                    .bin([166, 181, 195, 210, 213, 417][cat] + if cat == 5 { LAST[i] } else { i })?
-                    == 1
+                if self.bin(
+                    (if self.field {
+                        [338, 353, 367, 382, 385, 451]
+                    } else {
+                        [166, 181, 195, 210, 213, 417]
+                    })[cat]
+                        + if cat == 5 { LAST[i] } else { i },
+                )? == 1
                 {
                     break;
                 }
@@ -351,7 +374,7 @@ impl<'a> Reader<'a> {
                 } else {
                     pl.counts[pos - 1] > 0
                 },
-                if y == 0 {
+                if y == pl.start {
                     intra
                 } else {
                     pl.counts[pos - pl.w / 4] > 0
@@ -364,7 +387,11 @@ impl<'a> Reader<'a> {
             data[if cat == 3 {
                 i
             } else {
-                SCAN[i + usize::from(cat == 1 || cat == 4)]
+                (if self.field {
+                    [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+                } else {
+                    SCAN
+                })[i + usize::from(cat == 1 || cat == 4)]
             }] = val
         }
         Some((data, v.len()))
