@@ -82,6 +82,81 @@ def nal(header,bits):
             data.append(3)
         data.append(n)
     return data
+
+
+def field_pairs(bottom_first, temporal):
+    # Main profile, POC type 0, two separately coded fields per display frame.
+    sps = '010011010000000000011110' + ue(0)*4 + ue(4) + '0' + ue(9) + ue(3) + '0011' + ue(0)*3 + ue(2) + '0'
+    pps = ue(0)*2 + '00' + ue(0)*3 + '001' + ue(0)*3 + '100'
+    data = nal(103, sps) + nal(104, pps)
+    for frame, kind in [(0,2), (2,2), (1,1), (4,0), (3,1)]:
+        for side in range(2):
+            parity = side ^ bottom_first
+            idr = not frame and not side
+            number = (frame+1)//2 + (kind==1)
+            bits = ue(0) + ue(kind) + ue(0) + f'{number:04b}1{parity}'
+            if idr:
+                bits += ue(0)
+            bits += f'{2*frame+side:04b}'
+            if kind == 1:
+                bits += str(int(not temporal)) + '1' + ue(1)*2
+                # Put the opposite-parity field of frame 0 first in list 0.
+                bits += '1' + ue(0) + ue(2*number) + ue(3) + '0' if frame == 1 else '00'
+                bits += ue(2)*2
+                bits += '1' + ue(5) + ue(3) + '1' + (ue(7) + ue(2))*2 + '00'
+                bits += '1' + ue(9) + ue(2) + '000'
+            elif kind == 0:
+                bits += '00'
+            if kind != 1:
+                bits += '00' if idr else '0'
+            bits += ue(0) + ue(1)
+            if kind == 2:
+                for i in range(40):
+                    bits += ue(25)
+                    bits += '0' * (-len(bits)%8)
+                    bits += f'{32+frame*20+parity*14+i:08b}'*256
+                    bits += f'{91+i+20*parity:08b}'*64 + f'{163-i-20*parity:08b}'*64
+            elif kind == 0:
+                bits += (ue(0)*2 + ue(1) + ue(2) + ue(0))*40
+            else:
+                for i in range(40):
+                    mode = i % 4
+                    count = mode.bit_count()
+                    bits += ue(0) + ue(mode) + str((i//4)%2)*count
+                    bits += (ue(2) + ue(1))*count + ue(0)
+            data += nal(101 if idr else 1 if kind == 1 else 65, bits)
+    return data
+
+
+def cabac_pairs():
+    # Repackage entropy payloads from three synthetic gray 160x64 x264
+    # frames as separate fields. No transform coefficients are present.
+    # Main profile, qp=26, bframes=1, b-adapt=0, ref=1, no weights or deblock.
+    sps = '010011010000000000011110' + ue(0)*4 + ue(4) + '0' + ue(9) + ue(3) + '0011' + ue(0)*3 + ue(2) + '0'
+    data = nal(103, sps) + bytes.fromhex('0000000168ee32c8')
+    payloads = ['0023e0', '2161', 'fedace1ca881183ded955689b887d4744cb9c2bb63ff0800d1007ec1']
+    for number, (frame, kind) in enumerate([(0, 2), (2, 0), (1, 1)]):
+        for side in range(2):
+            idr = not frame and not side
+            bits = ue(0) + ue(kind) + ue(0) + f'{number:04b}1{side}'
+            if idr:
+                bits += ue(0)
+            bits += f'{2*frame+side:04b}'
+            if kind == 1:
+                bits += '1000'
+            elif kind == 0:
+                bits += '00'
+            if kind != 1:
+                bits += '00' if idr else '0'
+            if kind != 2:
+                bits += ue(0)
+            bits += ue([0, 3, 6][kind]) + ue(1)
+            bits += '1' * (-len(bits)%8)
+            data += bytes([0,0,0,1,101 if idr else 1 if kind == 1 else 65])
+            data += int(bits,2).to_bytes(len(bits)//8,'big') + bytes.fromhex(payloads[kind])
+    return data
+
+
 def high12():
     # High 4:4:4 Predictive profile using the 4:2:0 subset, 12-bit samples.
     sps='11110100'+'00000000'+'00011110'+ue(0)+ue(1)+ue(4)*2+'00'+ue(0)+ue(2)+ue(1)+'0'+ue(9)+ue(7)+'111'+ue(0)*3+ue(4)+'0'
@@ -189,6 +264,37 @@ with tempfile.TemporaryDirectory() as temp:
        *high, "-x264-params", "tff=1:keyint=1", "mixed.h264")
     ff("-f", "lavfi", "-i", field, *high, "-x264-params",
        "tff=1:ref=1:bframes=0:weightp=0", "field-motion.h264")
+    mixed = "testsrc2=s=160x120:r=50:d=0.52,tinterlace=mode=interleave_top"
+    simple = "tff=1:ref=1:bframes=2:b-pyramid=none:weightp=0:weightb=0:"
+    for name, source, params in [
+        ("mixed-p.h264", mixed, "tff=1:ref=1:bframes=0:weightp=0"),
+        ("mixed-spatial.h264", mixed, simple + "direct=spatial"),
+        ("mixed-temporal.h264", mixed, simple + "direct=temporal"),
+        ("mixed-weighted.h264", mixed, "tff=1"),
+        ("mixed-bottom.h264", mixed, "bff=1:direct=temporal"),
+        ("mixed-slices.h264", mixed, "tff=1:slices=2"),
+        ("mixed-cavlc.h264", mixed, "tff=1:cabac=0:slices=2"),
+        ("field-spatial.h264", field, simple + "direct=spatial"),
+        ("field-temporal.h264", field, simple + "direct=temporal"),
+        ("field-cavlc.h264", field, "tff=1:cabac=0:slices=2"),
+    ]:
+        ff("-f", "lavfi", "-i", source, *high, "-x264-params", params, name)
+        videos.append(name)
+    # The left field pair's odd corner first affects prediction after
+    # the shorter clips end. Check propagation through subsequent P pictures.
+    ff("-f", "lavfi", "-i", mixed.replace("d=0.52", "d=1.6"), *high,
+       "-x264-params", "tff=1:ref=1:bframes=0:weightp=0", "long-mixed.h264")
+    compare_video("long-mixed.h264", 40)
+    print(example("seek", "long-mixed.h264").decode())
+    for bottom in (0, 1):
+        for temporal in (0, 1):
+            name = f"pairs-{bottom}-{temporal}.h264"
+            (root / name).write_bytes(field_pairs(bottom, temporal))
+            compare_video(name, 5)
+            print(example("seek", name).decode())
+    (root / "cabac-pairs.h264").write_bytes(cabac_pairs())
+    compare_video("cabac-pairs.h264", 3)
+    print(example("seek", "cabac-pairs.h264").decode())
     (root / "twelve.h264").write_bytes(high12())
     compare_video("twelve.h264",2)
     print(example("seek","twelve.h264").decode())

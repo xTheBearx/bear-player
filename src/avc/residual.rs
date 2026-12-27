@@ -3,7 +3,8 @@ use crate::bits::Bits;
 type Block = [i32; 16];
 pub(super) const SCAN: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
-pub fn read(r: &mut Bits, nc: usize, max: usize) -> Option<(Block, usize)> {
+pub(super) const FIELD_SCAN: [usize; 16] = [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
+pub fn read(r: &mut Bits, nc: usize, max: usize, field: bool) -> Option<(Block, usize)> {
     let book = if max == 4 {
         33
     } else {
@@ -78,7 +79,7 @@ pub fn read(r: &mut Bits, nc: usize, max: usize) -> Option<(Block, usize)> {
         block[if max == 4 {
             index
         } else {
-            SCAN[index + usize::from(max == 15)]
+            (if field { FIELD_SCAN } else { SCAN })[index + usize::from(max == 15)]
         }] = levels[i];
         if zeros != 0 && i + 1 < n {
             zeros = zeros.checked_sub(r.code(51 + zeros.min(7))?)?

@@ -652,6 +652,7 @@ impl Movie {
         }
         starts.push((pos, pos));
         let mut params: [Option<Vec<u8>>; 2] = [None, None];
+        let mut field = None;
         for pair in starts.windows(2) {
             let start = pair[0].1;
             let size = (pair[1].0 - start) as usize;
@@ -674,7 +675,22 @@ impl Movie {
                         return None;
                     }
                     // first_mb_in_slice is Exp-Golomb coded. Only zero starts with a one.
-                    if read(file, (start + 1, 1))?[0] & 128 == 0 {
+                    let prefix = read(file, (start + 1, (size - 1).min(12)))?;
+                    let continuation = if prefix[0] & 128 == 0 {
+                        true
+                    } else {
+                        let side = movie.video_decoder.field_header(&prefix)?;
+                        if let Some(first) = field.take() {
+                            if side != Some(1 - first) {
+                                return None;
+                            }
+                            true
+                        } else {
+                            field = side;
+                            false
+                        }
+                    };
+                    if continuation {
                         let packet = movie.video.last_mut()?;
                         packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
                         continue;
@@ -687,7 +703,7 @@ impl Movie {
                 _ => (),
             }
         }
-        (movie.keys.first() == Some(&0)).then_some(movie)
+        (field.is_none() && movie.keys.first() == Some(&0)).then_some(movie)
     }
 }
 

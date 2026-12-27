@@ -217,6 +217,10 @@ fn clock(t: f64) -> String {
     }
 }
 fn main() -> Result<(), String> {
+    let (p, c, ctx, font) = initialize()?;
+    desktop::run(p, c, ctx, font)
+}
+fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     let font = std::env::var("BEAR_FONT")
         .into_iter()
         .chain(
@@ -267,7 +271,7 @@ fn main() -> Result<(), String> {
         msg: String::new(),
         audio,
     };
-    desktop::run(p, c, ctx, font)
+    Ok((p, c, ctx, font))
 }
 #[cfg(test)]
 mod tests {

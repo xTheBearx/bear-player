@@ -34,7 +34,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 |---|---|
 | MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
 | AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, limited MBAFF support |
+| H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, mixed MBAFF pairs and complementary fields within the [tested subset](DECODERS.md) |
 | WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
@@ -51,7 +51,7 @@ Audio is mono or stereo. Motion JPEG needs baseline sequential frames with expli
 
 The desktop uses Media::playback. WAV, RF64, BW64, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
 
-The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. These tests check addressing and transport. They do not measure sustained playback of a densely encoded feature film.
+The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
 Indexing, seeking and decoding run synchronously. Large inputs, distant seeks and high resolutions can stall the interface. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
 
@@ -82,6 +82,18 @@ python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
+
+### Sustained playback above 4 GiB
+
+Install NumPy and FFmpeg and choose a new output path on a filesystem with at least 4.4 GB free. On Linux run
+
+```sh
+python3 tests/soak.py /tmp/bear-soak.mp4
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy BEAR_SOAK=/tmp/bear-soak.mp4 \
+  cargo test --release --locked --bin bear-player movie_soak -- --ignored --nocapture
+```
+
+The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 kHz AAC tone. Both the generator and the Rust test check allocation on Linux. The test renders through SDL, checks pause and resume and compares seek results with frames seen during continuous playback. It leaves the movie at the chosen path for reuse. The dummy audio clock can run at a different rate from wall time. See [test interpretation](DECODERS.md#test-interpretation) for the thresholds and limitations.
 
 ## Next priorities
 

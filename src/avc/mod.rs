@@ -24,6 +24,7 @@ impl Bits<'_> {
         Some(if n % 2 == 0 { -n / 2 } else { (n + 1) / 2 })
     }
 }
+type Weights = [[[(i32, i32, usize); 3]; 32]; 2];
 struct Picture {
     next: usize,
     number: usize,
@@ -38,11 +39,15 @@ struct Picture {
     diffs: Vec<[i32; 2]>,
     bi: Option<bidir::Motion>,
     boundaries: Vec<usize>,
+    flags: Vec<bool>,
     list: Vec<usize>,
 }
 #[derive(Default)]
 pub struct Decoder {
     pending: Option<Picture>,
+    parity: Option<usize>,
+    unpaired: Option<(usize, usize, i32, Vec<u8>)>,
+    ref_parities: Vec<Option<usize>>,
     interlaced: bool,
     mbaff: bool,
     bottom_delta: bool,
@@ -68,7 +73,9 @@ pub struct Decoder {
     back: usize,
     orders: Vec<i32>,
     temporal: bool,
-    colocated: Vec<Vec<Option<(i32, [i32; 2])>>>,
+    field_order: [i32; 2],
+    layouts: Vec<(Vec<bool>, [i32; 2])>,
+    colocated: Vec<Vec<Option<(i32, bool, [i32; 2])>>>,
     near_zero: Vec<Vec<bool>>,
     last_ref: i32,
     pub poc: i32,
@@ -233,7 +240,105 @@ impl Decoder {
             _ => self.slice(m, &mut r, kind == 5, head & 96 != 0),
         }
     }
+    // Field pictures have half as many macroblock rows. Their reference
+    // lists contain fields; MBAFF instead switches coordinates per pair.
+    pub fn field_header(&self, data: &[u8]) -> Option<Option<usize>> {
+        if !self.interlaced {
+            return Some(None);
+        }
+        let mut r = Bits::new(data);
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.skip(self.frame_bits)?;
+        Some(if r.flag()? { Some(r.get(1)?) } else { None })
+    }
     fn slice(&mut self, m: &mut Media, r: &mut Bits, idr: bool, reference: bool) -> Option<()> {
+        let parity = self.field_header(r.data)?;
+        if self.pending.is_some() && self.parity != parity {
+            return None;
+        }
+        self.parity = parity;
+        if parity.is_none() {
+            if self.unpaired.is_some() {
+                return None;
+            }
+            return self.picture(m, r, idr, reference);
+        }
+        let mbaff = self.mbaff;
+        self.mbaff = false;
+        self.h /= 2;
+        self.capacity *= 2;
+        let result = self.picture(m, r, idr, reference);
+        self.capacity /= 2;
+        self.h *= 2;
+        self.mbaff = mbaff;
+        result
+    }
+    fn chroma_motion(&self, k: usize, chroma: bool, mut mv: [i32; 2]) -> [i32; 2] {
+        if chroma && let (Some(a), Some(b)) = (self.parity, self.ref_parities[k]) {
+            mv[1] += 2 * (a as i32 - b as i32)
+        }
+        mv
+    }
+    fn alternate(&self, list: &mut Vec<usize>) {
+        let Some(side) = self.parity else { return };
+        let mut same = list
+            .iter()
+            .copied()
+            .filter(|&i| self.ref_parities[i] == Some(side));
+        let mut other = list
+            .iter()
+            .copied()
+            .filter(|&i| self.ref_parities[i] != Some(side));
+        let mut ids = Vec::new();
+        while ids.len() < list.len() {
+            ids.extend(same.next());
+            ids.extend(other.next());
+        }
+        *list = ids;
+    }
+    // For a field picture odd PicNum identifies a same-parity field.
+    fn short_term(&self, num: usize) -> Option<usize> {
+        self.numbers
+            .iter()
+            .enumerate()
+            .position(|(i, &n)| match self.parity {
+                None => n == num,
+                Some(_) => 2 * n + usize::from(self.parity == self.ref_parities[i]) == num,
+            })
+    }
+    fn reorder(
+        &self,
+        r: &mut Bits,
+        list: &mut Vec<usize>,
+        active: usize,
+        number: usize,
+        wrap: usize,
+    ) -> Option<()> {
+        if !r.flag()? {
+            return Some(());
+        }
+        let mut pred = number;
+        for pos in 0..=active {
+            let op = r.ue()?;
+            if op == 3 {
+                return Some(());
+            }
+            if op > 1 || pos == active || pos > list.len() {
+                return None;
+            }
+            let diff = (r.ue()? + 1) % wrap;
+            pred = (pred + if op == 0 { wrap - diff } else { diff }) % wrap;
+            let item = self.short_term(pred)?;
+            list.insert(pos, item);
+            if let Some(old) = list[pos + 1..].iter().position(|&k| k == item) {
+                list.remove(old + pos + 1);
+            }
+        }
+        None
+    }
+    fn picture(&mut self, m: &mut Media, r: &mut Bits, idr: bool, reference: bool) -> Option<()> {
         let first = r.ue()? << self.mbaff as usize;
         if !self.pps
             || self.w == 0
@@ -258,30 +363,43 @@ impl Decoder {
         }
         let number = r.get(self.frame_bits)?;
         if self.interlaced && r.flag()? {
-            return None;
+            r.skip(1)?;
         }
-        let wrap = 1usize << self.frame_bits;
+        let is_field = self.parity.is_some() as usize;
+        let wrap = 1usize << (self.frame_bits + is_field);
+        let pic_num = (number << is_field) + is_field;
         if idr {
             r.ue()?;
         }
         if idr && first == 0 {
             self.numbers.clear();
             self.refs.clear();
+            self.ref_parities.clear();
             self.orders.clear();
             self.colocated.clear();
+            self.layouts.clear();
             self.near_zero.clear();
             self.last_ref = 0;
             self.sorted.clear()
+        }
+        if self
+            .ref_parities
+            .iter()
+            .any(|side| side.is_some() != self.parity.is_some())
+        {
+            return None;
         }
         if self.poc_bits > 16 {
             return None;
         }
         let lsb = r.get(self.poc_bits)? as i32;
-        let bottom = if self.poc_bits > 0 && self.bottom_delta {
-            r.se()?.min(0)
+        let bottom = if self.parity.is_none() && self.poc_bits > 0 && self.bottom_delta {
+            r.se()?
         } else {
             0
         };
+        let delta = bottom;
+        let bottom = bottom.min(0);
         let limit = 1 << self.poc_bits;
         let old = self.last_ref.rem_euclid(limit);
         self.poc = if let Some(ref pic) = self.pending {
@@ -300,6 +418,7 @@ impl Decoder {
                 }
         };
         if first == 0 {
+            self.field_order = [self.poc, self.poc + delta];
             self.poc += bottom;
         }
         if reference && first == 0 {
@@ -316,7 +435,9 @@ impl Decoder {
         let mut back = self.back;
         let mut active = self.active;
         let mut list: Vec<usize> = (0..self.refs.len()).collect();
-        let mut weights = [[(1i32, 0i32, 0usize); 3]; 32];
+        self.alternate(&mut list);
+        let mut weights: Weights = [[[(1, 0, 0); 3]; 32]; 2];
+        let mut b_lists = None;
         if p {
             if r.flag()? {
                 active = r.ue()? + 1;
@@ -327,49 +448,35 @@ impl Decoder {
             if active > 32 || back > 32 {
                 return None;
             }
-            if r.flag()? {
-                if b {
-                    return None;
-                }
-                let mut pred = number;
-                let mut pos = 0;
-                loop {
-                    let op = r.ue()?;
-                    if op == 3 {
-                        break;
-                    }
-                    if op > 1 || pos >= active {
-                        return None;
-                    }
-                    let diff = (r.ue()? + 1) % wrap;
-                    pred = (pred + if op == 0 { wrap - diff } else { diff }) % wrap;
-                    let item = self.numbers.iter().position(|&k| k == pred)?;
-                    list.insert(pos, item);
-                    pos += 1;
-                    if let Some(old) = list[pos..].iter().position(|&k| k == item) {
-                        list.remove(old + pos);
-                    }
-                }
+            if b {
+                let mut lists = bidir::Motion::references(self, self.poc);
+                self.reorder(r, &mut lists[0], active, pic_num, wrap)?;
+                self.reorder(r, &mut lists[1], back, pic_num, wrap)?;
+                b_lists = Some(lists);
+            } else {
+                self.reorder(r, &mut list, active, pic_num, wrap)?;
             }
-            if b && (r.flag()? || self.wb == 1) {
-                return None;
-            }
-            if !b && self.wp {
+            if (!b && self.wp) || (b && self.wb == 1) {
                 let y = r.ue()?;
                 let uv = r.ue()?;
                 if y > 7 || uv > 7 {
                     return None;
                 }
-                for ws in &mut weights[..active] {
-                    for (range, bits) in [(0..1, y), (1..3, uv)] {
-                        if r.flag()? {
+                for l in 0..=b as usize {
+                    for ws in &mut weights[l][..if l == 0 { active } else { back }] {
+                        for (range, bits) in [(0..1, y), (1..3, uv)] {
+                            let custom = r.flag()?;
                             for j in range {
-                                let w = r.se()?;
-                                let off = r.se()?;
-                                if w.abs() > 128 || off.abs() > 128 {
-                                    return None;
+                                if custom {
+                                    let w = r.se()?;
+                                    let off = r.se()?;
+                                    if w.abs() > 128 || off.abs() > 128 {
+                                        return None;
+                                    }
+                                    ws[j] = (w, off, bits)
+                                } else {
+                                    ws[j] = (1 << bits, 0, bits)
                                 }
-                                ws[j] = (w, off, bits)
                             }
                         }
                     }
@@ -388,7 +495,7 @@ impl Decoder {
                             if discard.len() > 16 {
                                 return None;
                             }
-                            discard.push((number + wrap - (r.ue()? + 1) % wrap) % wrap)
+                            discard.push((pic_num + wrap - (r.ue()? + 1) % wrap) % wrap)
                         }
                         _ => return None,
                     }
@@ -429,42 +536,61 @@ impl Decoder {
         let cols = self.w / 16;
         let total = cols * (self.h / 16);
         let kind = (p, b, idr, reference);
-        let (mut planes, mut large, mut qps, mut vectors, mut diffs, mut bi, mut boundaries) =
-            if let Some(pic) = self.pending.take() {
-                if pic.next != first
-                    || pic.number != number
-                    || pic.kind != kind
-                    || pic.filter != filter
-                    || pic.offset != offset
-                    || pic.list != list
-                    || (self.poc_bits > 0 && (pic.poc - bottom).rem_euclid(limit) != lsb)
-                {
-                    return None;
-                }
-                (
-                    pic.planes,
-                    pic.large,
-                    pic.qps,
-                    pic.vectors,
-                    pic.diffs,
-                    pic.bi,
-                    pic.boundaries,
-                )
-            } else {
-                (
-                    [
-                        Plane::new(self.w, self.h, self.depth),
-                        Plane::new(self.w / 2, self.h / 2, self.depth),
-                        Plane::new(self.w / 2, self.h / 2, self.depth),
-                    ],
-                    vec![false; total],
-                    vec![[0; 2]; total],
-                    vec![None; total * 16],
-                    vec![[0i32; 2]; if self.cabac && p && !b { total * 16 } else { 0 }],
-                    b.then(|| bidir::Motion::new(self, self.poc, [active, back])),
-                    vec![],
-                )
-            };
+        let (
+            mut planes,
+            mut large,
+            mut qps,
+            mut vectors,
+            mut diffs,
+            mut bi,
+            mut boundaries,
+            mut flags,
+        ) = if let Some(pic) = self.pending.take() {
+            if pic.next != first
+                || pic.number != number
+                || pic.kind != kind
+                || pic.filter != filter
+                || pic.offset != offset
+                || pic.list != list
+                || (self.poc_bits > 0 && (pic.poc - bottom).rem_euclid(limit) != lsb)
+            {
+                return None;
+            }
+            (
+                pic.planes,
+                pic.large,
+                pic.qps,
+                pic.vectors,
+                pic.diffs,
+                pic.bi,
+                pic.boundaries,
+                pic.flags,
+            )
+        } else {
+            (
+                [
+                    Plane::new(self.w, self.h, self.depth),
+                    Plane::new(self.w / 2, self.h / 2, self.depth),
+                    Plane::new(self.w / 2, self.h / 2, self.depth),
+                ],
+                vec![false; total],
+                vec![[0; 2]; total],
+                vec![None; total * 16],
+                vec![
+                    [0i32; 2];
+                    if (self.cabac || self.mbaff) && p && !b {
+                        total * 16
+                    } else {
+                        0
+                    }
+                ],
+                b_lists
+                    .take()
+                    .map(|lists| bidir::Motion::new(self, self.poc, [active, back], lists)),
+                vec![],
+                vec![false; total / 2],
+            )
+        };
         let row = first / cols;
         for (j, pl) in planes.iter_mut().enumerate() {
             pl.mbaff = self.mbaff;
@@ -473,6 +599,11 @@ impl Decoder {
             pl.start = row * pl.unit
         }
         if let Some(ref mut motion) = bi {
+            if let Some(lists) = b_lists
+                && lists != motion.lists
+            {
+                return None;
+            }
             motion.mbaff = self.mbaff;
             motion.start = first;
             motion.active = [active, back]
@@ -486,8 +617,6 @@ impl Decoder {
         let mut skip = 0;
         let mut read_run = true;
 
-        let mut flags = vec![false; total / 2];
-        let mut prev_skip = false;
         let mut following = None;
         for addr in first..total {
             let mb = if self.mbaff {
@@ -502,7 +631,7 @@ impl Decoder {
                     None => skip == 0 && r.pos == end,
                 }
             {
-                if flags.contains(&true) || self.mbaff && mb % cols != 0 {
+                if self.mbaff && mb % cols != 0 {
                     return None;
                 }
                 self.pending = Some(Picture {
@@ -519,23 +648,24 @@ impl Decoder {
                     diffs,
                     bi,
                     boundaries,
+                    flags,
                     list,
                 });
                 return Some(());
             }
+            if self.mbaff && addr % 2 == 0 {
+                let pair = addr / 2;
+                flags[pair] = if pair % cols != 0 {
+                    flags[pair - 1]
+                } else {
+                    pair >= first / 2 + cols && flags[pair - cols]
+                };
+            }
             let mut meta = cabac::Mb::default();
             if let Some(c) = &mut cab {
                 c.begin(addr - first, cols, self.mbaff, first)?;
-                if self.mbaff && p && !b && first == 0 {
-                    let pair = addr / 2;
-                    if addr % 2 == 0 {
-                        flags[pair] = if pair % cols != 0 {
-                            flags[pair - 1]
-                        } else {
-                            pair >= cols && flags[pair - cols]
-                        }
-                    }
-                    pairs::context(c, &flags, addr, cols);
+                if self.mbaff && p {
+                    pairs::context(c, &flags[first / 2..], addr - first, cols);
                 }
                 if p {
                     skip = if let Some(saved) = following.take() {
@@ -543,18 +673,18 @@ impl Decoder {
                     } else {
                         c.skip(b)? as usize
                     };
-                    if skip != 0 && self.mbaff && addr % 2 == 0 && first == 0 && !b {
+                    if skip != 0 && self.mbaff && addr % 2 == 0 {
                         // If the first MB is skipped, pair coding may be signalled
                         // after the second skip flag and affects both predictions.
                         c.history.push(cabac::Mb {
                             skipped: true,
+                            direct: b,
                             ..Default::default()
                         });
-                        c.begin(addr + 1, cols, true, 0)?;
-                        pairs::context(c, &flags, addr + 1, cols);
-                        following = Some(c.skip(false)? as usize);
+                        c.begin(addr + 1 - first, cols, true, first)?;
+                        pairs::context(c, &flags[first / 2..], addr + 1 - first, cols);
+                        following = Some(c.skip(b)? as usize);
                         c.history.pop()?;
-                        c.begin(addr, cols, true, 0)?;
                     }
                 }
             }
@@ -566,30 +696,36 @@ impl Decoder {
                 }
             }
             let skipped = skip > 0;
+            // A CAVLC skip run ending on the first MB also places
+            // mb_field_decoding_flag before the second MB's type.
             if self.mbaff
-                && (if !b && self.cabac && first == 0 {
-                    addr % 2 == 0 && (!skipped || following == Some(0))
-                } else {
-                    !skipped && (addr % 2 == 0 || prev_skip)
-                })
+                && addr % 2 == 0
+                && (!skipped || following == Some(0) || !self.cabac && skip == 1)
             {
                 let pair = addr / 2;
                 let ctx = usize::from(pair % cols != 0 && flags[pair - 1])
-                    + usize::from(pair >= cols && flags[pair - cols]);
+                    + usize::from(pair >= first / 2 + cols && flags[pair - cols]);
                 let field = if let Some(c) = &mut cab {
                     c.bin(70 + ctx)? != 0
                 } else {
                     r.flag()?
                 };
-                if field && (b || !self.cabac || first != 0) {
-                    return None;
-                }
+
                 flags[pair] = field;
             }
             let fields = self.mbaff && flags[addr / 2];
+            let field_scan = fields || self.parity.is_some();
+            if let Some(c) = &mut cab {
+                c.field = field_scan;
+            }
             let mut borders = vec![];
-            if self.mbaff && !b && self.cabac && first == 0 {
-                pairs::context(cab.as_mut()?, &flags, addr, cols);
+            if self.mbaff {
+                // Skip decoding used an inferred field flag. Rebuild both neighbors
+                // before applying the signalled layout, even for a frame pair.
+                if let Some(c) = &mut cab {
+                    c.begin(addr - first, cols, true, first)?;
+                    pairs::context(c, &flags[first / 2..], addr - first, cols);
+                }
                 for (j, pl) in planes.iter_mut().enumerate() {
                     borders.push(pairs::prepare(
                         pl,
@@ -601,9 +737,13 @@ impl Decoder {
             }
             let (mx, my) = (mb % cols, mb / cols);
             let active = active << fields as usize;
-            let above = if fields { my >= 2 } else { mb >= first + cols };
+            let above = if fields {
+                my >= row + 2
+            } else {
+                mb >= first + cols
+            };
             let up = if fields { 5 } else { 1 };
-            prev_skip = skipped;
+
             let code = if skipped {
                 skip -= 1;
                 read_run = false;
@@ -634,12 +774,31 @@ impl Decoder {
                 for (j, plane) in planes.iter_mut().enumerate() {
                     let n = if j == 0 { 16 } else { 8 };
                     for y in my * n..my * n + n {
+                        if self.depth == 0 {
+                            let start = r.pos / 8;
+                            r.skip(n * 8)?;
+                            let dst = y * plane.w + mx * n;
+                            for (v, &sample) in plane.data[dst..dst + n]
+                                .iter_mut()
+                                .zip(&r.data[start..start + n])
+                            {
+                                *v = sample as u16;
+                            }
+                            if y % 4 == 0 {
+                                let i = plane.index(mx * n, y);
+                                plane.counts[i..i + n / 4].fill(16);
+                            }
+                            continue;
+                        }
                         for x in mx * n..mx * n + n {
                             plane.data[y * plane.w + x] = r.get(8 + self.depth)? as u16;
                             let i = plane.index(x, y);
                             plane.counts[i] = 16
                         }
                     }
+                }
+                for (pl, saved) in planes.iter_mut().zip(borders) {
+                    saved.restore(pl)
                 }
                 continue;
             }
@@ -648,15 +807,32 @@ impl Decoder {
             let mut allow8 = self.transform;
             if inter {
                 if let Some(motion) = &mut bi {
-                    allow8 &= motion.decode(self, &mut planes, r, &mut cab, code, mx, my)?;
+                    allow8 &= motion.decode(
+                        self,
+                        &mut planes,
+                        r,
+                        &mut cab,
+                        code,
+                        mx,
+                        my,
+                        &flags,
+                        addr,
+                        &weights,
+                    )?;
                 } else {
-                    let border = if self.mbaff && self.cabac {
+                    let diagonal = if self.mbaff {
+                        pairs::diagonal(&vectors, &flags, addr, cols)
+                    } else {
+                        [None; 4]
+                    };
+                    let border = if self.mbaff {
                         Some(pairs::MotionBorder::prepare(
                             &mut vectors,
                             &mut diffs,
                             &flags,
                             addr,
                             cols,
+                            None,
                         ))
                     } else {
                         None
@@ -765,7 +941,11 @@ impl Decoder {
                         {
                             vectors[pos - top_step + w]
                         } else if gx > 0 && valid(gx - 1, gy - 1) {
-                            vectors[pos - top_step - 1]
+                            if dx == 0 {
+                                diagonal[dy].unwrap_or(vectors[pos - top_step - 1])
+                            } else {
+                                vectors[pos - top_step - 1]
+                            }
                         } else {
                             None
                         };
@@ -833,10 +1013,10 @@ impl Decoder {
                                 w * scale,
                                 h * scale,
                                 j != 0,
-                                mv,
+                                self.chroma_motion(*list.get(frame_id)?, j != 0, mv),
                                 fields.then_some((my % 2, my % 2 ^ (id % 2))),
                             );
-                            let (gain, off, shift) = weights[frame_id][j];
+                            let (gain, off, shift) = weights[0][frame_id][j];
                             if (gain, off, shift) != (1, 0, 0) {
                                 let pl = &mut planes[j];
                                 let bias = (1 << shift) >> 1;
@@ -853,7 +1033,7 @@ impl Decoder {
                         }
                     }
                     if let Some(border) = border {
-                        border.restore(&mut vectors, &mut diffs)
+                        border.restore(&mut vectors, &mut diffs, None)
                     }
                 }
                 if skipped {
@@ -947,7 +1127,7 @@ impl Decoder {
                         meta.dc[0] = n > 0;
                         v
                     } else {
-                        residual::read(r, pl.neighbors(x, y, false), 16)?.0
+                        residual::read(r, pl.neighbors(x, y, false), 16, field_scan)?.0
                     },
                     q,
                     false,
@@ -972,7 +1152,7 @@ impl Decoder {
                             pl.counts[pos + i] = values.len()
                         }
                         for (i, v) in values {
-                            matrix[if fields {
+                            matrix[if field_scan {
                                 tables::FIELD_ZIG[i]
                             } else {
                                 residual::ZIG[i]
@@ -982,10 +1162,15 @@ impl Decoder {
                         for j in 0..4 {
                             let (u, v) = (a + j % 2 * 4, b + j / 2 * 4);
                             let idx = pl.index(u, v);
-                            let (block, n) = residual::read(r, pl.neighbors(u, v, false), 16)?;
+                            let (block, n) =
+                                residual::read(r, pl.neighbors(u, v, false), 16, false)?;
                             pl.counts[idx] = n;
                             for i in 0..16 {
-                                matrix[residual::ZIG[4 * i + j]] = block[residual::SCAN[i]]
+                                matrix[(if field_scan {
+                                    tables::FIELD_ZIG
+                                } else {
+                                    residual::ZIG
+                                })[4 * i + j]] = block[residual::SCAN[i]]
                             }
                         }
                     }
@@ -1011,6 +1196,7 @@ impl Decoder {
                                 r,
                                 pl.neighbors(a, b, false),
                                 if ty > 0 { 15 } else { 16 },
+                                field_scan,
                             )?
                         }
                     }
@@ -1032,7 +1218,7 @@ impl Decoder {
                             meta.dc[j + 1] = n > 0;
                             v
                         } else {
-                            residual::read(r, 0, 4)?.0
+                            residual::read(r, 0, 4, false)?.0
                         },
                         cq,
                         true,
@@ -1052,7 +1238,7 @@ impl Decoder {
                         (coeff, pl.counts[pos]) = if let Some(c) = &mut cab {
                             c.block(4, pl, a, b, !inter, j + 1)?
                         } else {
-                            residual::read(r, pl.neighbors(a, b, false), 15)?
+                            residual::read(r, pl.neighbors(a, b, false), 15, field_scan)?
                         }
                     }
                     pl.add(a, b, residual::inverse(coeff, cq, Some(chroma[j][i])))
@@ -1086,17 +1272,24 @@ impl Decoder {
         let mut col = Vec::new();
         if reference {
             for i in 0..vectors.len() {
+                let pair = i / (cols * 4 * 8) * cols + i % (cols * 4) / 4;
+                let field = self.mbaff && flags[pair];
                 let pair = if let Some(ref motion) = bi {
                     let l = usize::from(motion.v[0][i].is_none());
-                    motion.v[l][i].map(|(id, v)| (motion.lists[l].get(id), v))
+                    motion.v[l][i].map(|(id, v)| {
+                        (
+                            motion.lists[l].get(id >> field as usize),
+                            field && id % 2 != 0,
+                            v,
+                        )
+                    })
                 } else {
-                    let pair = i / (cols * 4 * 8) * cols + i % (cols * 4) / 4;
-                    let field = self.mbaff && flags[pair];
-                    vectors[i].map(|(id, v)| (list.get(id >> field as usize), v))
+                    vectors[i]
+                        .map(|(id, v)| (list.get(id >> field as usize), field && id % 2 != 0, v))
                 };
                 col.push(match pair {
                     None => None,
-                    Some((index, v)) => Some((*self.orders.get(*index?)?, v)),
+                    Some((index, opposite, v)) => Some((*self.orders.get(*index?)?, opposite, v)),
                 });
             }
         }
@@ -1104,28 +1297,37 @@ impl Decoder {
         if field_picture {
             pairs::weave(&mut planes, &flags)
         }
-        if filter != 1 && field_picture {
-            filter::pairs(&mut planes, &qps, offset, &large, &flags, &vectors)
-        } else if filter != 1 {
-            // In CAVLC the four interleaved coefficient counts are independent
-            // during parsing. Deblocking uses the whole transform's nonzero flag.
-            if !self.cabac {
-                let stride = cols * 4;
-                for (mb, &big) in large.iter().enumerate() {
-                    if !big {
-                        continue;
-                    }
-                    let base = mb / cols * 4 * stride + mb % cols * 4;
-                    for start in [base, base + 2, base + stride * 2, base + stride * 2 + 2] {
-                        let ids = [start, start + 1, start + stride, start + stride + 1];
-                        if ids.iter().any(|&i| planes[0].counts[i] != 0) {
-                            for i in ids {
-                                planes[0].counts[i] = 1
-                            }
+        // In CAVLC the four interleaved coefficient counts are independent
+        // during parsing. Deblocking uses the whole transform's nonzero flag.
+        if !self.cabac {
+            let stride = cols * 4;
+            for (mb, &big) in large.iter().enumerate() {
+                if !big {
+                    continue;
+                }
+                let base = mb / cols * 4 * stride + mb % cols * 4;
+                for start in [base, base + 2, base + stride * 2, base + stride * 2 + 2] {
+                    let ids = [start, start + 1, start + stride, start + stride + 1];
+                    if ids.iter().any(|&i| planes[0].counts[i] != 0) {
+                        for i in ids {
+                            planes[0].counts[i] = 1
                         }
                     }
                 }
             }
+        }
+        if filter != 1 && field_picture {
+            filter::pairs(
+                &mut planes,
+                &qps,
+                offset,
+                &large,
+                &flags,
+                &vectors,
+                bi.as_ref(),
+                &boundaries,
+            )
+        } else if filter != 1 {
             if p && !b {
                 for v in vectors.iter_mut().flatten() {
                     v.0 = *list.get(v.0)?
@@ -1139,8 +1341,10 @@ impl Decoder {
                 &large,
                 bi.as_ref(),
                 &boundaries,
+                self.parity.is_some(),
             );
         }
+        let divisor = if self.parity.is_some() { 2 } else { 1 };
         let mut raw = vec![];
         for (i, pl) in planes.iter().enumerate() {
             let sub = if i == 0 { 1 } else { 2 };
@@ -1148,8 +1352,8 @@ impl Decoder {
             for row in pl
                 .data
                 .chunks_exact(pl.w)
-                .skip(self.crop_y / sub)
-                .take(m.h / sub)
+                .skip(self.crop_y / sub / divisor)
+                .take(m.h / sub / divisor)
             {
                 raw.extend(
                     row[x..x + m.w / sub]
@@ -1158,28 +1362,63 @@ impl Decoder {
                 )
             }
         }
-        m.yuv(&raw, b"420")?;
-        if self.poc_bits != 0 {
+        let mut display = self.poc;
+        let complete = if let Some(side) = self.parity {
+            if let Some((prev, num, order, old)) = self.unpaired.take() {
+                if side == prev || number != num || old.len() != raw.len() {
+                    return None;
+                }
+                let mut woven = Vec::with_capacity(raw.len() * 2);
+                let mut offset = 0;
+                for sub in [1, 2, 2] {
+                    let width = m.w / sub;
+                    for _ in 0..m.h / sub / 2 {
+                        for plane in if side == 0 {
+                            [&raw, &old]
+                        } else {
+                            [&old, &raw]
+                        } {
+                            woven.extend_from_slice(plane.get(offset..offset + width)?);
+                        }
+                        offset += width;
+                    }
+                }
+                m.yuv(&woven, b"420")?;
+                display = display.min(order);
+                true
+            } else {
+                self.unpaired = Some((side, number, self.poc, raw));
+                false
+            }
+        } else {
+            m.yuv(&raw, b"420")?;
+            true
+        };
+        if complete && self.poc_bits != 0 {
             if m.frames.len() == 1 {
                 self.sorted.clear()
             }
-            let rank = self.sorted.partition_point(|&v| v <= self.poc);
+            let rank = self.sorted.partition_point(|&v| v <= display);
             let dest = m.frames.len().checked_sub(self.sorted.len() + 1)? + rank;
-            self.sorted.insert(rank, self.poc);
+            self.sorted.insert(rank, display);
             let last = m.frames.pop()?;
             m.frames.insert(dest, last);
         }
         if reference {
             for k in discard {
-                let i = self.numbers.iter().position(|&v| v == k)?;
+                let i = self.short_term(k)?;
                 self.refs.remove(i);
+                self.ref_parities.remove(i);
                 self.orders.remove(i);
                 self.numbers.remove(i);
                 self.colocated.remove(i);
+                self.layouts.remove(i);
                 self.near_zero.remove(i);
             }
             self.numbers.insert(0, number);
             self.numbers.truncate(self.capacity);
+            self.layouts.insert(0, (flags, self.field_order));
+            self.layouts.truncate(self.capacity);
             self.colocated.insert(0, col);
             self.colocated.truncate(self.capacity);
             self.near_zero.insert(0, near);
@@ -1190,9 +1429,12 @@ impl Decoder {
                 pl.modes = vec![];
                 pl.counts = vec![]
             }
+            self.ref_parities.insert(0, self.parity);
+            self.ref_parities.truncate(self.capacity);
             self.refs.insert(0, planes);
             self.refs.truncate(self.capacity)
         }
+        self.poc = display;
         Some(())
     }
 }
@@ -1208,7 +1450,7 @@ pub fn annex(m: &mut Media, b: &[u8]) -> Option<()> {
         }
     }
     d.nal(m, b.get(start?..)?)?;
-    d.pending.is_none().then_some(())
+    (d.pending.is_none() && d.unpaired.is_none()).then_some(())
 }
 fn chroma_qp(q: i32, bias: i32) -> usize {
     if q <= bias {
@@ -1259,6 +1501,7 @@ impl Decoder {
             self.nal(m, b.get(size..size + n)?)?;
             b = &b[size + n..]
         }
-        (self.pending.is_none() && m.frames.len() == before + 1).then_some(())
+        (self.pending.is_none() && self.unpaired.is_none() && m.frames.len() == before + 1)
+            .then_some(())
     }
 }

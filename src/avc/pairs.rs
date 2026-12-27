@@ -1,4 +1,4 @@
-// MBAFF intra pictures. Each pair is stored as two adjacent macroblock
+// MBAFF pictures. Each pair is stored as two adjacent macroblock
 // rasters during entropy decoding. Map the surrounding samples and 4x4
 // metadata into the current macroblock's coordinates for prediction.
 use super::{Plane, cabac::Reader};
@@ -53,11 +53,17 @@ pub fn prepare(p: &mut Plane, n: usize, flags: &[bool], addr: usize) -> Border {
     let base = pair / cols * 2 * n;
     let y = base + side * n;
     p.mbaff = !field;
-    p.start = if field && base == 0 { y } else { 0 };
+    let start = p.first / cols * n;
+    p.start = if field && base == start { y } else { start };
     // Read every source before changing any destination. The two ranges
     // overlap when the left pair uses a different scan.
     let mut remap = vec![];
     if x > 0 && field != flags[pair - 1] {
+        // For the bottom frame macroblock the corner is the final
+        // odd line of the upper half of the neighboring pair.
+        if !field && side == 1 {
+            remap.push(((y - 1) * p.w + x - 1, (y + n / 2 - 1) * p.w + x - 1, false))
+        }
         for j in 0..n {
             let src = if field {
                 2 * j + side
@@ -129,7 +135,7 @@ pub fn weave(planes: &mut [Plane; 3], flags: &[bool]) {
 
 // Convert adjacent motion predictors to the current pair's coordinate system.
 // The saved values are restored before moving to the next macroblock.
-pub struct MotionBorder(Vec<(usize, super::bidir::Vector, [i32; 2])>);
+pub struct MotionBorder(Vec<(usize, super::bidir::Vector, [i32; 2], bool)>);
 impl MotionBorder {
     pub fn prepare(
         v: &mut [super::bidir::Vector],
@@ -137,6 +143,7 @@ impl MotionBorder {
         flags: &[bool],
         addr: usize,
         cols: usize,
+        mut direct: Option<&mut [bool]>,
     ) -> Self {
         let pair = addr / 2;
         let side = addr % 2;
@@ -166,25 +173,61 @@ impl MotionBorder {
         let mut backup = vec![];
         let mut changes = vec![];
         for (dst, src) in remap {
-            backup.push((dst, v[dst], d[dst]));
+            backup.push((dst, v[dst], d[dst], direct.as_ref().is_some_and(|a| a[dst])));
             let mut delta = d[src];
             delta[1] = if field { delta[1] / 2 } else { delta[1] * 2 };
-            let mv = v[src].map(|(id, [x, y])| {
-                if field {
-                    (id * 2, [x, y / 2])
-                } else {
-                    (id / 2, [x, y * 2])
-                }
-            });
-            changes.push((dst, mv, delta));
+            let mv = convert(v[src], field);
+            changes.push((dst, mv, delta, direct.as_ref().is_some_and(|a| a[src])));
         }
-        Self(changes).restore(v, d);
+        Self(changes).restore(v, d, direct.take());
         Self(backup)
     }
-    pub fn restore(self, v: &mut [super::bidir::Vector], d: &mut [[i32; 2]]) {
-        for (i, m, n) in self.0 {
+    pub fn restore(
+        self,
+        v: &mut [super::bidir::Vector],
+        d: &mut [[i32; 2]],
+        mut direct: Option<&mut [bool]>,
+    ) {
+        for (i, m, n, flag) in self.0 {
+            if let Some(d) = &mut direct {
+                d[i] = flag;
+            }
             v[i] = m;
             d[i] = n
         }
     }
+}
+
+// The upper-left predictor of a partition on a mixed left edge is
+// one sample row above it, not necessarily in the previous 4x4 cell.
+pub fn diagonal(
+    v: &[super::bidir::Vector],
+    flags: &[bool],
+    addr: usize,
+    cols: usize,
+) -> [Option<super::bidir::Vector>; 4] {
+    let pair = addr / 2;
+    let side = addr % 2;
+    let field = flags[pair];
+    std::array::from_fn(|j| {
+        if pair % cols == 0 || field == flags[pair - 1] || j == 0 && (field || side == 0) {
+            return None;
+        }
+        let row = if field {
+            2 * j - 1
+        } else {
+            4 + side * 2 + (j + 1) / 2 - 1
+        };
+        let index = (pair / cols * 8 + row) * 4 * cols + pair % cols * 4 - 1;
+        Some(convert(v[index], field))
+    })
+}
+fn convert(vector: super::bidir::Vector, field: bool) -> super::bidir::Vector {
+    vector.map(|(id, [x, y])| {
+        if field {
+            (id * 2, [x, y / 2])
+        } else {
+            (id / 2, [x, y * 2])
+        }
+    })
 }

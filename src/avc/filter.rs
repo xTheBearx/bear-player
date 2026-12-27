@@ -116,6 +116,7 @@ pub fn deblock(
     large: &[bool],
     bi: Option<&super::bidir::Motion>,
     boundaries: &[usize],
+    field: bool,
 ) {
     let cols = planes[0].w / 16;
     for addr in 0..qps.len() {
@@ -151,13 +152,15 @@ pub fn deblock(
                     let bs = if let Some(m) = bi {
                         let intra = |i: usize| m.v[0][i].is_none() && m.v[1][i].is_none();
                         if intra(idx) || intra(other) {
-                            if e == 0 { 4 } else { 3 }
+                            if e == 0 && (vertical || !field) { 4 } else { 3 }
                         } else if counts[idx] + counts[other] > 0 {
                             2
                         } else {
                             usize::from(m.v.iter().any(|v| match (v[idx], v[other]) {
                                 (Some((i, a)), Some((j, b))) => {
-                                    i != j || (a[0] - b[0]).abs() >= 4 || (a[1] - b[1]).abs() >= 4
+                                    i != j
+                                        || (a[0] - b[0]).abs() >= 4
+                                        || (a[1] - b[1]).abs() >= if field { 2 } else { 4 }
                                 }
                                 (None, None) => false,
                                 _ => true,
@@ -172,7 +175,7 @@ pub fn deblock(
                                     2
                                 } else if ia != ib
                                     || (a[0] - b[0]).abs() >= 4
-                                    || (a[1] - b[1]).abs() >= 4
+                                    || (a[1] - b[1]).abs() >= if field { 2 } else { 4 }
                                 {
                                     1
                                 } else {
@@ -180,7 +183,7 @@ pub fn deblock(
                                 }
                             }
                             _ => {
-                                if e == 0 {
+                                if e == 0 && (vertical || !field) {
                                     4
                                 } else {
                                     3
@@ -228,6 +231,8 @@ pub fn pairs(
     large: &[bool],
     flags: &[bool],
     mv: &[super::bidir::Vector],
+    bi: Option<&super::bidir::Motion>,
+    boundaries: &[usize],
 ) {
     let counts = planes[0].counts.clone();
     let cols = planes[0].w / 16;
@@ -250,6 +255,9 @@ pub fn pairs(
                     continue;
                 }
                 let external = !vertical && e == 0 && (field || parity == 0);
+                if external && boundaries.contains(&(row * 2 * cols)) {
+                    continue;
+                }
                 let above = external && flags[pair - cols];
                 let double = above && !field;
                 for (j, pl) in planes.iter_mut().enumerate() {
@@ -314,7 +322,32 @@ pub fn pairs(
                             } else {
                                 block(prev, k, (e + 3) % 4)
                             };
-                            let bs = if let (Some((a, v)), Some((b, w))) = (mv[idx], mv[other]) {
+                            let bs = if let Some(m) = bi {
+                                if [idx, other]
+                                    .into_iter()
+                                    .any(|k| m.v.iter().all(|list| list[k].is_none()))
+                                {
+                                    bs
+                                } else if counts[idx] + counts[other] > 0 {
+                                    2
+                                } else {
+                                    usize::from(
+                                        mixed
+                                            || m.v.iter().any(|list| {
+                                                match (list[idx], list[other]) {
+                                                    (Some((a, v)), Some((b, w))) => {
+                                                        a != b
+                                                            || (v[0] - w[0]).abs() >= 4
+                                                            || (v[1] - w[1]).abs()
+                                                                >= if field { 2 } else { 4 }
+                                                    }
+                                                    (None, None) => false,
+                                                    _ => true,
+                                                }
+                                            }),
+                                    )
+                                }
+                            } else if let (Some((a, v)), Some((b, w))) = (mv[idx], mv[other]) {
                                 if counts[idx] + counts[other] > 0 {
                                     2
                                 } else {

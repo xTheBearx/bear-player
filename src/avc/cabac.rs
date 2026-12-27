@@ -388,7 +388,7 @@ impl<'a> Reader<'a> {
                 i
             } else {
                 (if self.field {
-                    [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+                    super::residual::FIELD_SCAN
                 } else {
                     SCAN
                 })[i + usize::from(cat == 1 || cat == 4)]
