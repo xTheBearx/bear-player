@@ -1,0 +1,14 @@
+[package]
+name = "bear-player"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+
+[dependencies]
+fontdue = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+sdl2 = { version = "0.38", features = ["bundled", "static-link"] }
+
+[target.'cfg(not(windows))'.dependencies]
+sdl2 = "0.38"

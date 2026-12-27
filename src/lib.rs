@@ -1,0 +1,190 @@
+mod containers;
+mod flac;
+mod jpeg;
+pub mod text;
+pub struct Media {
+    pub rate: u32,
+    pub samples: Vec<[f32; 2]>,
+    pub frames: Vec<Vec<u8>>,
+    pub w: usize,
+    pub h: usize,
+    pub fps: f64,
+}
+const LIMIT: usize = 512 * 1024 * 1024;
+fn le(b: &[u8], p: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
+}
+fn be(b: &[u8], p: usize) -> Option<usize> {
+    Some(u32::from_be_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
+}
+fn short(b: &[u8], p: usize) -> Option<usize> {
+    Some(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
+}
+fn chunks(mut b: &[u8], big: bool) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let n = if big { be(b, 4)? } else { le(b, 4)? };
+        let pair = (&b[..4], b.get(8..8 + n)?);
+        b = b.get(8 + n + n % 2..).unwrap_or_default();
+        Some(pair)
+    })
+}
+impl Media {
+    pub fn duration(&self) -> f64 {
+        (self.samples.len() as f64 / self.rate as f64).max(self.frames.len() as f64 / self.fps)
+    }
+    pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        use std::io::Read;
+        let mut b = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut b))
+            .map_err(|e| e.to_string())?;
+        if b.len() > LIMIT {
+            return Err("File exceeds 512 MiB".into());
+        }
+        Self::decode(&b).ok_or_else(|| format!("Unsupported or invalid file: {}", path.display()))
+    }
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut m = Self {
+            rate: 48000,
+            samples: vec![],
+            frames: vec![],
+            w: 0,
+            h: 0,
+            fps: 1.,
+        };
+        match b.get(..4)? {
+            b"OggS" => flac::ogg(&mut m, b)?,
+            b"fLaC" => flac::decode(&mut m, b)?,
+            b"RIFF" if b.get(8..12)? == b"WAVE" => {
+                let mut fmt = None;
+                for (k, d) in chunks(&b[12..], false) {
+                    match k {
+                        b"fmt " => fmt = Some(d),
+                        b"data" => m.wave(fmt?, d)?,
+                        _ => (),
+                    }
+                }
+            }
+            b".snd" => {
+                let off = be(b, 4)?;
+                let len = be(b, 8)?;
+                let (tag, bits) = match be(b, 12)? {
+                    1 => (7, 8),
+                    2..=5 => (1, (be(b, 12)? - 1) * 8),
+                    6 => (3, 32),
+                    7 => (3, 64),
+                    27 => (6, 8),
+                    _ => return None,
+                };
+                let data = b.get(off..)?;
+                m.pcm(
+                    if len == 0xffffffff {
+                        data
+                    } else {
+                        data.get(..len)?
+                    },
+                    be(b, 16)?,
+                    be(b, 20)?,
+                    bits,
+                    tag,
+                    true,
+                )?
+            }
+            b"FORM" if b.get(8..12)? == b"AIFF" => {
+                let mut fmt = None;
+                for (k, d) in chunks(&b[12..], true) {
+                    match k {
+                        b"COMM" => {
+                            let exp =
+                                usize::from(u16::from_be_bytes(d.get(8..10)?.try_into().ok()?));
+                            let rate = be(d, 10)?
+                                .checked_shr(16414usize.checked_sub(exp)?.try_into().ok()?)?;
+                            fmt = Some((rate, be(d, 0)? >> 16, be(d, 6)? >> 16))
+                        }
+                        b"SSND" => {
+                            let (r, c, s) = fmt?;
+                            m.pcm(d.get(8 + be(d, 0)?..)?, r, c, s, 1, true)?
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            b"YUV4" => m.y4m(b)?,
+            b"RIFF" if b.get(8..12)? == b"AVI " => m.avi(&b[12..])?,
+            [26, 69, 223, 163] => m.matroska(b)?,
+            _ => m.mov(b)?,
+        }
+        (m.duration() > 0. && m.duration().is_finite()).then_some(m)
+    }
+    fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
+        let mut tag = short(f, 0)?;
+        if tag == 65534 {
+            if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
+                return None;
+            }
+            tag = short(f, 24)?
+        }
+        self.pcm(d, le(f, 4)?, short(f, 2)?, short(f, 14)?, tag, false)
+    }
+    fn pcm(
+        &mut self,
+        data: &[u8],
+        r: usize,
+        c: usize,
+        bits: usize,
+        tag: usize,
+        big: bool,
+    ) -> Option<()> {
+        if !(1..=2).contains(&c)
+            || !(1..=384000).contains(&r)
+            || !matches!(
+                (tag, bits),
+                (1, 8 | 16 | 24 | 32) | (3, 32 | 64) | (6 | 7, 8)
+            )
+        {
+            return None;
+        }
+        let size = bits / 8;
+        if !data.len().is_multiple_of(size * c)
+            || self.samples.len() + data.len() / (size * c) > LIMIT / 8
+        {
+            return None;
+        }
+        self.rate = r as u32;
+        let sample = |s: &[u8]| {
+            let mut n = 0u64;
+            for i in 0..size {
+                n = n * 256 + s[if big { i } else { size - 1 - i }] as u64
+            }
+            let v = match tag {
+                3 if bits == 32 => f32::from_bits(n as u32),
+                3 => f64::from_bits(n) as f32,
+                6 | 7 => {
+                    let a = n as i32 ^ if tag == 7 { 255 } else { 85 };
+                    let e = (a >> 4) & 7;
+                    let q = (a & 15) * 16;
+                    let mag = if tag == 7 {
+                        (((q / 2) + 132) << e) - 132
+                    } else if e == 0 {
+                        q + 8
+                    } else {
+                        (q + 264) << (e - 1)
+                    };
+                    (if (a & 128 == 0) == (tag == 6) {
+                        -mag
+                    } else {
+                        mag
+                    }) as f32
+                        / 32768.
+                }
+                _ if bits == 8 && !big => (n as f32 - 128.) / 128.,
+                _ => ((n << (64 - bits)) as i64) as f32 / 9223372036854775808.,
+            };
+            if v.is_finite() { v.clamp(-1., 1.) } else { 0. }
+        };
+        for f in data.chunks_exact(size * c) {
+            self.samples.push([sample(f), sample(&f[(c - 1) * size..])])
+        }
+        Some(())
+    }
+}
