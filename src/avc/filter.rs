@@ -127,13 +127,7 @@ pub fn deblock(
         let (mx, my) = (mb % cols, mb / cols);
         for vertical in [true, false] {
             for e in 0..4 {
-                if e == 0
-                    && if vertical {
-                        mx == 0
-                    } else {
-                        my == 0 || boundaries.binary_search(&(my * cols)).is_ok()
-                    }
-                {
+                if e == 0 && if vertical { mx == 0 } else { my == 0 } {
                     continue;
                 }
                 let prev = if e != 0 {
@@ -143,6 +137,12 @@ pub fn deblock(
                 } else {
                     mb - cols
                 };
+                if e == 0
+                    && boundaries.partition_point(|&x| x <= mb)
+                        != boundaries.partition_point(|&x| x <= prev)
+                {
+                    continue;
+                }
                 for k in 0..4 {
                     let (x, y) = if vertical { (e, k) } else { (k, e) };
                     let counts = &planes[0].counts;
@@ -221,13 +221,15 @@ pub fn deblock(
 
 // Filtering runs in pair order after fields have been woven. At a mixed
 // horizontal boundary the frame side needs one pass per field parity.
-pub fn intra_pairs(
+pub fn pairs(
     planes: &mut [Plane; 3],
     qps: &[[usize; 2]],
     offset: [i32; 2],
     large: &[bool],
     flags: &[bool],
+    mv: &[super::bidir::Vector],
 ) {
+    let counts = planes[0].counts.clone();
     let cols = planes[0].w / 16;
     for addr in 0..qps.len() {
         let pair = addr / 2;
@@ -285,6 +287,50 @@ pub fn intra_pairs(
                             } else {
                                 4
                             };
+                            let k = i * 4 / n;
+                            let block = |m: usize, x: usize, y: usize| {
+                                (m / cols * 4 + y) * 4 * cols + m % cols * 4 + x
+                            };
+                            let idx = if vertical {
+                                block(mb, e, k)
+                            } else {
+                                block(mb, k, e)
+                            };
+                            let mixed = e == 0
+                                && if vertical {
+                                    flags[pair - 1] != field
+                                } else {
+                                    external && above != field
+                                };
+                            let pk = if !mixed {
+                                k
+                            } else if field {
+                                (i * 8 / n) % 4
+                            } else {
+                                parity * 2 + k / 2
+                            };
+                            let other = if vertical {
+                                block(prev, (e + 3) % 4, pk)
+                            } else {
+                                block(prev, k, (e + 3) % 4)
+                            };
+                            let bs = if let (Some((a, v)), Some((b, w))) = (mv[idx], mv[other]) {
+                                if counts[idx] + counts[other] > 0 {
+                                    2
+                                } else {
+                                    usize::from(
+                                        mixed
+                                            || a != b
+                                            || (v[0] - w[0]).abs() >= 4
+                                            || (v[1] - w[1]).abs() >= if field { 2 } else { 4 },
+                                    )
+                                }
+                            } else {
+                                bs
+                            };
+                            if bs == 0 {
+                                continue;
+                            }
                             let (pos, step) = if vertical {
                                 ((y + i * stride) * pl.w + x + e * n / 4, 1)
                             } else {

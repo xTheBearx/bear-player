@@ -1,0 +1,498 @@
+use super::*;
+fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)
+}
+fn stage(
+    c: &mut WindowCanvas,
+    f: &Font,
+    p: &Player,
+    w: i32,
+    h: i32,
+    accent: Color,
+) -> Result<(), String> {
+    if let Some(m) = &p.media {
+        if m.frames.is_empty() {
+            if h < 210 {
+                label(
+                    c,
+                    f,
+                    &filename(&p.list[p.idx]),
+                    24,
+                    h / 2,
+                    19.,
+                    WHITE,
+                    w - 48,
+                )
+            } else {
+                label(c, f, "NOW PLAYING", 32, h / 3 - 34, 13., accent, w - 60);
+                label(
+                    c,
+                    f,
+                    &p.list[p.idx]
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    32,
+                    h / 3,
+                    26.,
+                    WHITE,
+                    w - 60,
+                );
+                label(
+                    c,
+                    f,
+                    &format!("{} Hz", m.rate),
+                    32,
+                    h / 3 + 33,
+                    15.,
+                    GRAY,
+                    w - 60,
+                );
+                for i in 0..(w - 64) / 5 {
+                    let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
+                    let v = m.samples[n..]
+                        .iter()
+                        .take(128)
+                        .map(|x| x[0].abs())
+                        .fold(0., f32::max)
+                        .min(1.);
+                    let a = (v * 55.) as i32;
+                    fill(
+                        c,
+                        Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
+                        if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
+                            accent
+                        } else {
+                            GRAY
+                        },
+                    )
+                }
+            }
+        } else {
+            let creator = c.texture_creator();
+            let mut tex = creator
+                .create_texture_streaming(PixelFormatEnum::RGB24, m.w as u32, m.h as u32)
+                .map_err(|e| e.to_string())?;
+            tex.update(
+                None,
+                &m.frames[((p.pos * m.fps) as usize)
+                    .saturating_sub(m.origin())
+                    .min(m.frames.len() - 1)],
+                m.w * 3,
+            )
+            .map_err(|e| e.to_string())?;
+            let scale = (w as f64 / m.w as f64).min(h as f64 / m.h as f64);
+            let (a, b) = ((m.w as f64 * scale) as i32, (m.h as f64 * scale) as i32);
+            c.copy(
+                &tex,
+                None,
+                Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32),
+            )?
+        }
+        if p.cc {
+            let t = p.pos - p.delay;
+            for (i, s) in p
+                .cues
+                .iter()
+                .filter(|(a, b, _)| *a <= t && t < *b)
+                .flat_map(|x| x.2.lines())
+                .collect::<Vec<_>>()
+                .iter()
+                .rev()
+                .take(5)
+                .enumerate()
+            {
+                let y = h - 30 - i as i32 * 30;
+                fill(
+                    c,
+                    Rect::new(12, y - 24, (w - 24) as u32, 30),
+                    Color::RGBA(0, 0, 0, 190),
+                );
+                label(c, f, s, 24, y, 21., WHITE, w - 48)
+            }
+        }
+    } else {
+        label(c, f, "Drop media here", 36, h / 2 - 12, 32., WHITE, w - 60);
+        label(
+            c,
+            f,
+            "Add files, a playlist or subtitles",
+            36,
+            h / 2 + 24,
+            18.,
+            GRAY,
+            w - 60,
+        );
+        label(c, f, &p.msg, 36, h / 2 + 64, 15., accent, w - 60)
+    }
+    Ok(())
+}
+struct Bar<'a> {
+    c: &'a mut WindowCanvas,
+    f: &'a Font,
+    buttons: Vec<(Rect, Action)>,
+    mouse: (i32, i32),
+    accent: Color,
+}
+impl Bar<'_> {
+    fn button(&mut self, r: Rect, s: &str, a: Action, active: bool) {
+        let hover = r.contains_point(self.mouse);
+        let color = if active {
+            self.accent
+        } else if hover {
+            Color::RGB(53, 66, 83)
+        } else {
+            Color::RGB(34, 44, 60)
+        };
+        fill(self.c, r, color);
+        label(
+            self.c,
+            self.f,
+            s,
+            r.x() + 10,
+            r.y() + r.height() as i32 / 2 + 5,
+            14.,
+            if active { BG } else { WHITE },
+            r.width() as i32 - 16,
+        );
+        self.buttons.push((r, a))
+    }
+}
+pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(), String> {
+    let (w, h) = c.output_size()?;
+    let (w, h) = (w as i32, h as i32);
+    if w < 100 || h < 100 {
+        return Ok(());
+    }
+    c.set_draw_color(BG);
+    c.clear();
+    let ui = &p.ui;
+    let accent = COLORS[ui.history.accent];
+    let hidden = ui.hidden;
+    let top = if hidden { 0 } else { 56 };
+    let bottom = if hidden { h } else { h - 112 };
+    let show = !hidden && !ui.collapsed;
+    let compact = ui.layout == Layout::Compact && show;
+    let side = if show && ui.layout == Layout::Split {
+        300
+    } else {
+        0
+    };
+    let vh = if compact {
+        ((bottom - top) / 3).max(110)
+    } else {
+        bottom - top
+    };
+    c.set_viewport(rect(0, top, w - side, vh));
+    stage(c, f, p, w - side, vh, accent)?;
+    c.set_viewport(None);
+    if hidden {
+        p.ui.buttons.clear();
+        c.present();
+        return Ok(());
+    }
+    let mut b = Bar {
+        c,
+        f,
+        buttons: vec![],
+        mouse: ui.mouse,
+        accent,
+    };
+    fill(b.c, rect(0, 0, w, top), PANEL);
+    label(b.c, f, "BEAR", 18, 35, 20., accent, 74);
+    for (x, width, name, a, active) in [
+        (
+            94,
+            63,
+            "File",
+            Action::Menu(Menu::Files),
+            ui.menu == Some(Menu::Files),
+        ),
+        (
+            163,
+            72,
+            "Recent",
+            Action::Menu(Menu::Recent),
+            ui.menu == Some(Menu::Recent),
+        ),
+        (
+            253,
+            63,
+            "Split",
+            Action::View(Layout::Split),
+            ui.layout == Layout::Split,
+        ),
+        (
+            320,
+            77,
+            "Cinema",
+            Action::View(Layout::Cinema),
+            ui.layout == Layout::Cinema,
+        ),
+        (
+            401,
+            85,
+            "Compact",
+            Action::View(Layout::Compact),
+            ui.layout == Layout::Compact,
+        ),
+        (498, 76, "Queue", Action::ToggleQueue, show),
+        (
+            w - 238,
+            73,
+            "Audio",
+            Action::Menu(Menu::Audio),
+            ui.menu == Some(Menu::Audio),
+        ),
+        (
+            w - 160,
+            79,
+            "Captions",
+            Action::Menu(Menu::Subtitles),
+            ui.menu == Some(Menu::Subtitles),
+        ),
+        (w - 76, 65, "Color", Action::Menu(Menu::Color), false),
+    ] {
+        b.button(rect(x, 11, width, 34), name, a, active)
+    }
+    if show {
+        let (x, y, width) = if compact {
+            (0, top + vh, w)
+        } else {
+            (w - 300, top, 300)
+        };
+        fill(b.c, rect(x, y, width, bottom - y), PANEL);
+        label(
+            b.c,
+            f,
+            &format!("QUEUE   {}", p.list.len()),
+            x + 16,
+            y + 31,
+            14.,
+            accent,
+            width - 175,
+        );
+        b.button(
+            rect(x + width - 165, y + 9, 64, 32),
+            "+ Add",
+            Action::Dialog(Dialog::Add),
+            false,
+        );
+        b.button(
+            rect(x + width - 96, y + 9, 84, 32),
+            "Remove",
+            Action::Remove,
+            false,
+        );
+        let rows = ((bottom - y - 49) / 34).max(0) as usize;
+        for (row, (i, path)) in p
+            .list
+            .iter()
+            .enumerate()
+            .skip(ui.offset)
+            .take(rows)
+            .enumerate()
+        {
+            let r = rect(x + 10, y + 48 + 34 * row as i32, width - 20, 32);
+            let active = i == p.idx;
+            if active || r.contains_point(ui.mouse) {
+                fill(
+                    b.c,
+                    r,
+                    if active {
+                        Color::RGB(48, 58, 72)
+                    } else {
+                        Color::RGB(36, 45, 59)
+                    },
+                )
+            }
+            if ui.hover == Some(i) {
+                fill(b.c, rect(r.x(), r.y(), width - 20, 2), accent)
+            }
+            if active {
+                fill(b.c, rect(r.x(), r.y(), 3, 32), accent)
+            }
+            label(
+                b.c,
+                f,
+                &format!("{:02}", i + 1),
+                x + 21,
+                r.y() + 21,
+                13.,
+                GRAY,
+                38,
+            );
+            label(
+                b.c,
+                f,
+                &filename(path),
+                x + 59,
+                r.y() + 21,
+                15.,
+                if active { accent } else { WHITE },
+                width - 78,
+            );
+            b.buttons.push((r, Action::Track(i)))
+        }
+    }
+    fill(b.c, rect(0, bottom, w, 112), PANEL);
+    let duration = p.media.as_ref().map_or(0., Media::duration);
+    let progress = if duration > 0. {
+        (p.pos / duration).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let x = ((w - 40) as f64 * progress) as i32;
+    fill(b.c, rect(20, bottom + 13, w - 40, 4), GRAY);
+    fill(b.c, rect(20, bottom + 13, x, 4), accent);
+    fill(b.c, rect(17 + x, bottom + 9, 7, 12), accent);
+    b.buttons.push((rect(12, bottom, w - 24, 28), Action::Seek));
+    let mut x = 18;
+    for (name, key, width, active) in [
+        ("Prev", K::P, 58, false),
+        (if p.playing { "Pause" } else { "Play" }, K::Space, 68, true),
+        ("Next", K::N, 58, false),
+        ("Stop", K::S, 60, false),
+        ("Shuffle", K::X, 75, ui.shuffle),
+        (
+            if p.repeat {
+                "Repeat 1"
+            } else if ui.repeat_all {
+                "Repeat all"
+            } else {
+                "Repeat"
+            },
+            K::R,
+            93,
+            p.repeat || ui.repeat_all,
+        ),
+        ("CC", K::C, 47, p.cc && !p.cues.is_empty()),
+        ("Mute", K::M, 61, p.volume == 0.),
+        ("Full", K::F, 53, false),
+    ] {
+        b.button(
+            rect(x, bottom + 32, width, 34),
+            name,
+            Action::Key(key),
+            active,
+        );
+        x += width + 5
+    }
+    label(
+        b.c,
+        f,
+        &format!(
+            "{} / {}    {:.0}%   {:.2}×",
+            clock(p.pos),
+            clock(duration),
+            p.volume * 100.,
+            p.speed
+        ),
+        x + 6,
+        bottom + 54,
+        15.,
+        WHITE,
+        w - x - 12,
+    );
+    let status = if !p.msg.is_empty() {
+        p.msg.clone()
+    } else if p.media.is_none() {
+        "Ctrl+O   Open files       Ctrl+D   Folder       Ctrl+A   Add       Ctrl+S   Save playlist"
+            .into()
+    } else {
+        format!(
+            "{}     ·     Audio {}     ·     CC {:+.1}s     ·     Space   Play / pause      ← →   Seek      ↑ ↓   Volume",
+            p.list.get(p.idx).map(|p| filename(p)).unwrap_or_default(),
+            ui.audio_index + 1,
+            p.delay
+        )
+    };
+    label(
+        b.c,
+        f,
+        &status,
+        20,
+        bottom + 94,
+        14.,
+        if p.msg.is_empty() { GRAY } else { accent },
+        w - 40,
+    );
+    if let Some(menu) = ui.menu {
+        use Action::*;
+        use files::Dialog as D;
+        let mut items = Vec::<(String, Action, bool)>::new();
+        let mut item = |s: &str, a| items.push((s.into(), a, false));
+        let x = match menu {
+            super::Menu::Files => {
+                for (s, d) in [
+                    ("Open files       Ctrl+O", D::Open),
+                    ("Open folder    Ctrl+D", D::Folder),
+                    ("Add files         Ctrl+A", D::Add),
+                    ("Open playlist", D::Playlist),
+                    ("Save playlist   Ctrl+S", D::Save),
+                    ("Load subtitles", D::Subtitle),
+                ] {
+                    item(s, Dialog(d))
+                }
+                item("Clear queue", Clear);
+                94
+            }
+            super::Menu::Recent => {
+                item("Clear history", Forget);
+                for (path, (name, time)) in ui.history.recent.iter().enumerate() {
+                    item(
+                        &format!("{}   {}", clock(*time), filename(name)),
+                        Recent(path),
+                    )
+                }
+                163
+            }
+            super::Menu::Audio => {
+                let count = p.media.as_ref().map_or(0, Media::audio_tracks);
+                if count == 0 {
+                    item("No audio tracks", Hide)
+                }
+                for i in 0..count {
+                    items.push((
+                        format!("Audio track {}", i + 1),
+                        Audio(i),
+                        i == ui.audio_index,
+                    ))
+                }
+                w - 332
+            }
+            super::Menu::Subtitles => {
+                item("Load subtitles…", Dialog(D::Subtitle));
+                item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
+                for (i, (name, _)) in ui.captions.iter().enumerate() {
+                    items.push((name.clone(), Subtitle(i), p.cc && ui.caption == i))
+                }
+                w - 332
+            }
+            super::Menu::Color => {
+                for (i, s) in ["Amber", "Mint", "Sky", "Violet", "Rose", "Lime"]
+                    .iter()
+                    .enumerate()
+                {
+                    items.push((s.to_string(), Accent(i), i == ui.history.accent))
+                }
+                w - 332
+            }
+        };
+        let rows = ((h - 72) / 36) as usize;
+        let page = ui.page.min(items.len().saturating_sub(rows));
+        b.buttons.push((rect(0, 0, w, h), Hide));
+        fill(
+            b.c,
+            rect(x, 54, 318, (rows.min(items.len()) * 36 + 12) as i32),
+            BG,
+        );
+        for (i, (name, a, active)) in items.into_iter().skip(page).take(rows).enumerate() {
+            b.button(rect(x + 6, 60 + i as i32 * 36, 306, 33), &name, a, active)
+        }
+        p.ui.page = page;
+    }
+    p.ui.buttons = b.buttons;
+    b.c.present();
+    Ok(())
+}

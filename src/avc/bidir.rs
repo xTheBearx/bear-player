@@ -47,25 +47,33 @@ impl Motion {
             poc,
         }
     }
+    fn available(&self, pos: usize) -> bool {
+        pos / self.stride / 4 * (self.stride / 4) + (pos % self.stride) / 4 >= self.start
+    }
     fn pred(&self, list: usize, pos: usize, w: usize, h: usize, refid: Option<usize>) -> Vector {
         let stride = self.stride;
         let gx = pos % stride;
         let gy = pos / stride;
         let grid = &self.v[list];
-        let a = if gx > 0 { grid[pos - 1] } else { None };
-        let b = if gy > self.start {
+        let a = if gx > 0 && self.available(pos - 1) {
+            grid[pos - 1]
+        } else {
+            None
+        };
+        let b = if gy > 0 && self.available(pos - stride) {
             grid[pos - stride]
         } else {
             None
         };
-        let c = if gy == self.start {
+        let c = if gy == 0 {
             None
         } else if gx + w < stride
+            && self.available(pos - stride + w)
             && !(self.mbaff && gy % 8 == 4 && gx % 4 + w >= 4)
             && (gy % 4 == 0 || gx % 4 + w < 4 && !(gx % 4 == 1 && gy % 4 == 2 && w == 1))
         {
             grid[pos - stride + w]
-        } else if gx > 0 {
+        } else if gx > 0 && self.available(pos - stride - 1) {
             grid[pos - stride - 1]
         } else {
             None
@@ -82,7 +90,7 @@ impl Motion {
         if let Some(v) = primary.filter(|v| v.0 == id) {
             return Some(v);
         }
-        if gy == self.start {
+        if (gy == 0 || !self.available(pos - stride)) && c.is_none() {
             return Some((id, a.unwrap_or_default().1));
         }
         if let Some(v) = matching.next() {
@@ -245,10 +253,13 @@ impl Motion {
                 let pos = base + t.y * self.stride + t.x;
                 if ids[t.group].is_none() {
                     let nz = |k: usize| !self.direct[k] && self.v[l][k].is_some_and(|v| v.0 > 0);
-                    let ctx = usize::from(pos % self.stride > 0 && nz(pos - 1))
-                        + 2 * usize::from(
-                            pos >= (self.start + 1) * self.stride && nz(pos - self.stride),
-                        );
+                    let ctx = usize::from(
+                        pos % self.stride > 0 && self.available(pos - 1) && nz(pos - 1),
+                    ) + 2 * usize::from(
+                        pos >= self.stride
+                            && self.available(pos - self.stride)
+                            && nz(pos - self.stride),
+                    );
                     let n = self.active[l];
                     let id = if n == 1 {
                         0
@@ -274,12 +285,12 @@ impl Motion {
                 let mut v = self.pred(l, pos, t.w, t.h, Some(id))?.1;
                 let mut delta = [0; 2];
                 for axis in 0..2 {
-                    let a = if pos % self.stride > 0 {
+                    let a = if pos % self.stride > 0 && self.available(pos - 1) {
                         self.diff[l][pos - 1][axis]
                     } else {
                         0
                     };
-                    let b = if pos >= (self.start + 1) * self.stride {
+                    let b = if pos >= self.stride && self.available(pos - self.stride) {
                         self.diff[l][pos - self.stride][axis]
                     } else {
                         0
@@ -332,7 +343,7 @@ impl Motion {
                                 old[i] = pl.data[(v + i / n) * pl.w + u + i % n] as i32
                             }
                         }
-                        pl.motion(&prev[j], u, v, n, n, j != 0, mv);
+                        pl.motion(&prev[j], u, v, n, n, j != 0, mv, None);
                         if first.is_some() {
                             for i in 0..n * n {
                                 let p = &mut pl.data[(v + i / n) * pl.w + u + i % n];

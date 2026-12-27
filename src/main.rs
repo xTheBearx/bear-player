@@ -1,3 +1,4 @@
+mod desktop;
 use bear_player::{Media, text::*};
 use fontdue::Font;
 use sdl2::{
@@ -20,6 +21,7 @@ const GRAY: Color = Color::RGB(162, 176, 196);
 const PANEL: Color = Color::RGB(25, 33, 47);
 const BG: Color = Color::RGB(12, 17, 26);
 struct Player {
+    ui: desktop::Desktop,
     list: Vec<PathBuf>,
     idx: usize,
     media: Option<Media>,
@@ -41,28 +43,16 @@ impl Player {
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Media::duration));
         self.head = self.pos
     }
-    fn add(&mut self, p: PathBuf) {
-        match extension(&p).as_str() {
-            "srt" | "vtt" | "ass" | "ssa" => {
-                self.cues = fs::read_to_string(p)
-                    .map(|s| subtitles(&s))
-                    .unwrap_or_default();
-                self.cc = true;
-            }
-            "m3u8" | "m3u" | "pls" => match fs::read_to_string(&p) {
-                Ok(s) => self.list.extend(playlist(&p, &s)),
-                Err(e) => self.msg = e.to_string(),
-            },
-            _ => self.list.push(p),
-        }
-    }
-    fn load(&mut self, i: usize) {
+    fn start(&mut self, i: usize, restore: bool) {
+        self.remember();
         if self.list.is_empty() {
             return;
         }
         self.idx = i % self.list.len();
         self.seek(0.);
         self.cues.clear();
+        self.ui.captions.clear();
+        self.ui.audio_index = 0;
         self.msg.clear();
         self.media = None;
         let p = &self.list[self.idx];
@@ -70,13 +60,7 @@ impl Player {
             Ok(m) => {
                 self.media = Some(m);
                 self.playing = true;
-                for ext in ["srt", "vtt", "ass", "ssa"] {
-                    let side = p.with_extension(ext);
-                    if side.is_file() {
-                        self.add(side);
-                        break;
-                    }
-                }
+                self.tracks(restore)
             }
             Err(e) => {
                 self.msg = e;
@@ -120,27 +104,35 @@ impl Player {
         if self.pos >= m.duration() {
             if self.repeat {
                 self.seek(0.)
-            } else if self.idx + 1 < self.list.len() {
-                self.load(self.idx + 1)
             } else {
-                self.playing = false;
-                self.seek(0.)
+                self.seek(0.);
+                self.advance(false)
             }
         }
         Ok(())
     }
     fn key(&mut self, k: K) {
         match k {
-            K::Space => self.playing = !self.playing,
+            K::Space if self.media.is_some() => {
+                self.playing = !self.playing;
+                if !self.playing {
+                    self.audio.pause();
+                    self.remember()
+                }
+            }
             K::S => {
                 self.playing = false;
                 self.seek(0.)
             }
             K::Left => self.seek(self.pos - 5.),
             K::Right => self.seek(self.pos + 5.),
-            K::N => self.load(self.idx + 1),
-            K::P => self.load(self.idx.saturating_sub(1)),
-            K::R => self.repeat = !self.repeat,
+            K::N => self.advance(true),
+            K::P => self.previous(),
+            K::R => {
+                let all = self.ui.repeat_all;
+                self.ui.repeat_all = self.repeat;
+                self.repeat = !self.repeat && !all
+            }
             K::C => self.cc = !self.cc,
             K::G => self.delay -= 0.1,
             K::H => self.delay += 0.1,
@@ -175,238 +167,54 @@ fn label(
     col: Color,
     width: i32,
 ) {
-    let mut x0 = x;
+    // Draw a whole line in one SDL copy. Per-pixel SDL calls made even
+    // a paused playlist expensive on software renderers.
+    if width <= 0 || s.is_empty() {
+        return;
+    }
+    let height = (size * 1.6) as usize;
+    let baseline = (size * 1.15) as i32;
+    let mut rgba = vec![0u8; width as usize * height * 4];
+    let mut pen = 0;
     for ch in s.chars().take(300) {
         let (m, mask) = font.rasterize(ch, size);
-        if x0 + m.width as i32 > x + width {
+        if pen + m.width as i32 > width {
             break;
         }
-        for (i, a) in mask.iter().enumerate() {
-            if *a > 0 {
-                c.set_draw_color(Color::RGBA(col.r, col.g, col.b, *a));
-                let _ = c.draw_point((
-                    x0 + m.xmin + (i % m.width) as i32,
-                    y - m.ymin - m.height as i32 + (i / m.width) as i32,
-                ));
+        for (i, &a) in mask.iter().enumerate() {
+            if a == 0 {
+                continue;
+            }
+            let dx = pen + m.xmin + (i % m.width) as i32;
+            let dy = baseline - m.ymin - m.height as i32 + (i / m.width) as i32;
+            if (0..width).contains(&dx) && (0..height as i32).contains(&dy) {
+                let at = ((dy * width + dx) as usize) * 4;
+                rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
             }
         }
-        x0 += m.advance_width.round() as i32
+        pen += m.advance_width.round() as i32;
+    }
+    let creator = c.texture_creator();
+    if let Ok(mut tex) =
+        creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
+    {
+        tex.set_blend_mode(sdl2::render::BlendMode::Blend);
+        if tex.update(None, &rgba, width as usize * 4).is_ok() {
+            let _ = c.copy(
+                &tex,
+                None,
+                Rect::new(x, y - baseline, width as u32, height as u32),
+            );
+        }
     }
 }
 fn clock(t: f64) -> String {
-    format!("{:02}:{:02}", t as usize / 60, t as usize % 60)
-}
-fn draw(c: &mut WindowCanvas, f: &Font, p: &Player, offset: usize) -> Result<(), String> {
-    let (w, h) = c.output_size()?;
-    let (w, h) = (w as i32 - 268, h as i32 - 118);
-    c.set_draw_color(BG);
-    c.clear();
-    fill(c, Rect::new(w, 0, 268, h as u32), PANEL);
-    label(c, f, "BEAR  /  PLAYER", w + 20, 36, 19., GOLD, 230);
-    label(
-        c,
-        f,
-        &format!("PLAYLIST     {}", p.list.len()),
-        w + 20,
-        71,
-        13.,
-        GRAY,
-        230,
-    );
-    for (i, path) in p
-        .list
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(((h - 88) / 34).max(0) as usize)
-    {
-        let y = 88 + 34 * (i - offset) as i32;
-        if i == p.idx {
-            fill(c, Rect::new(w + 9, y, 250, 32), Color::RGB(53, 59, 70))
-        }
-        label(
-            c,
-            f,
-            &path.file_name().unwrap_or_default().to_string_lossy(),
-            w + 20,
-            y + 22,
-            15.,
-            if i == p.idx { GOLD } else { WHITE },
-            225,
-        )
-    }
-    let mut duration = 0.;
-    if let Some(m) = &p.media {
-        duration = m.duration();
-        if m.frames.is_empty() {
-            label(c, f, "NOW PLAYING", 32, h / 3 - 34, 13., GOLD, w - 60);
-            label(
-                c,
-                f,
-                &p.list[p.idx]
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-                32,
-                h / 3,
-                26.,
-                WHITE,
-                w - 60,
-            );
-            label(
-                c,
-                f,
-                &format!("{} Hz", m.rate),
-                32,
-                h / 3 + 33,
-                15.,
-                GRAY,
-                w - 60,
-            );
-            for i in 0..(w - 64) / 5 {
-                let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
-                let v = m.samples[n..]
-                    .iter()
-                    .take(128)
-                    .map(|x| x[0].abs())
-                    .fold(0., f32::max)
-                    .min(1.);
-                let a = (v * 55.) as i32;
-                fill(
-                    c,
-                    Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
-                    if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
-                        GOLD
-                    } else {
-                        GRAY
-                    },
-                )
-            }
-        } else {
-            let creator = c.texture_creator();
-            let mut tex = creator
-                .create_texture_streaming(PixelFormatEnum::RGB24, m.w as u32, m.h as u32)
-                .map_err(|e| e.to_string())?;
-            tex.update(
-                None,
-                &m.frames[((p.pos * m.fps) as usize)
-                    .saturating_sub(m.origin())
-                    .min(m.frames.len() - 1)],
-                m.w * 3,
-            )
-            .map_err(|e| e.to_string())?;
-            let scale = (w as f64 / m.w as f64).min(h as f64 / m.h as f64);
-            let (a, b) = ((m.w as f64 * scale) as i32, (m.h as f64 * scale) as i32);
-            c.copy(
-                &tex,
-                None,
-                Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32),
-            )?
-        }
-        if p.cc {
-            let t = p.pos - p.delay;
-            for (i, s) in p
-                .cues
-                .iter()
-                .filter(|(a, b, _)| *a <= t && t < *b)
-                .flat_map(|x| x.2.lines())
-                .collect::<Vec<_>>()
-                .iter()
-                .rev()
-                .take(5)
-                .enumerate()
-            {
-                let y = h - 30 - i as i32 * 30;
-                fill(
-                    c,
-                    Rect::new(12, y - 24, (w - 24) as u32, 30),
-                    Color::RGBA(0, 0, 0, 190),
-                );
-                label(c, f, s, 24, y, 21., WHITE, w - 48)
-            }
-        }
+    let n = t as usize;
+    if n >= 3600 {
+        format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
     } else {
-        label(c, f, "Drop media here", 36, h / 2 - 12, 32., WHITE, w - 60);
-        label(
-            c,
-            f,
-            "Add files, a playlist or subtitles",
-            36,
-            h / 2 + 24,
-            18.,
-            GRAY,
-            w - 60,
-        );
-        label(c, f, &p.msg, 36, h / 2 + 64, 15., GOLD, w - 60)
+        format!("{:02}:{:02}", n / 60, n % 60)
     }
-    let w = w + 268;
-    fill(c, Rect::new(0, h, w as u32, 118), PANEL);
-    fill(c, Rect::new(24, h + 12, (w - 48) as u32, 5), GRAY);
-    if duration > 0. {
-        fill(
-            c,
-            Rect::new(24, h + 12, ((w - 48) as f64 * p.pos / duration) as u32, 5),
-            GOLD,
-        )
-    }
-    for (i, name) in [
-        "Prev",
-        if p.playing { "Pause" } else { "Play" },
-        "Next",
-        "Stop",
-        "Loop",
-        "CC",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let x = 24 + 78 * i as i32;
-        let active = i == 1 || i == 4 && p.repeat || i == 5 && p.cc;
-        fill(
-            c,
-            Rect::new(x, h + 32, 70, 36),
-            if active { GOLD } else { BG },
-        );
-        label(
-            c,
-            f,
-            name,
-            x + 11,
-            h + 55,
-            15.,
-            if active { BG } else { WHITE },
-            60,
-        )
-    }
-    label(
-        c,
-        f,
-        &format!(
-            "{} / {}     {:.0}%    {:.2}x    CC {:+.1}s",
-            clock(p.pos),
-            clock(duration),
-            p.volume * 100.,
-            p.speed,
-            p.delay
-        ),
-        505,
-        h + 55,
-        15.,
-        WHITE,
-        w - 510,
-    );
-    label(
-        c,
-        f,
-        "Space  Play/Pause      Left/Right  Seek      Up/Down  Volume      -/+  Speed      G/H  Subtitle delay      F  Fullscreen",
-        24,
-        h + 97,
-        14.,
-        GRAY,
-        w - 36,
-    );
-    c.present();
-    Ok(())
 }
 fn main() -> Result<(), String> {
     let font = std::env::var("BEAR_FONT")
@@ -442,7 +250,8 @@ fn main() -> Result<(), String> {
             samples: Some(512),
         },
     )?;
-    let mut p = Player {
+    let p = Player {
+        ui: Default::default(),
         list: vec![],
         idx: 0,
         media: None,
@@ -458,101 +267,8 @@ fn main() -> Result<(), String> {
         msg: String::new(),
         audio,
     };
-    let mut subs = None;
-    for a in std::env::args_os().skip(1) {
-        let path = PathBuf::from(a);
-        if matches!(extension(&path).as_str(), "vtt" | "srt" | "ass" | "ssa") {
-            subs = Some(path)
-        } else {
-            p.add(path)
-        }
-    }
-    p.load(0);
-    if let Some(s) = subs {
-        p.add(s)
-    }
-    let mut events = ctx.event_pump()?;
-    let mut last = Instant::now();
-    let mut offset = 0usize;
-    loop {
-        let (w, h) = c.output_size()?;
-        let (w, h) = (w as i32, h as i32 - 118);
-        for e in events.poll_iter() {
-            match e {
-                Event::Quit { .. }
-                | Event::KeyDown {
-                    keycode: Some(K::Escape),
-                    ..
-                } => return Ok(()),
-                Event::DropFile { filename, .. } => {
-                    let empty = p.list.is_empty();
-                    p.add(filename.into());
-                    if empty {
-                        p.load(0)
-                    }
-                }
-                Event::KeyDown {
-                    keycode: Some(K::F),
-                    ..
-                } => {
-                    let state = c.window().fullscreen_state();
-                    c.window_mut()
-                        .set_fullscreen(if state == FullscreenType::Off {
-                            FullscreenType::Desktop
-                        } else {
-                            FullscreenType::Off
-                        })?
-                }
-                Event::KeyDown {
-                    keycode: Some(k), ..
-                } => p.key(k),
-                Event::MouseWheel { y, .. } => {
-                    offset = offset
-                        .saturating_add_signed(-(y as isize))
-                        .min(p.list.len().saturating_sub(1))
-                }
-                Event::MouseButtonDown { x, y, .. } if y >= h && y < h + 28 => {
-                    if let Some(m) = &p.media {
-                        p.seek((x - 24) as f64 / (w - 48) as f64 * m.duration())
-                    }
-                }
-                Event::MouseButtonDown { x, y, .. } if x >= 24 && y >= h + 32 && y < h + 68 => {
-                    if let Some(k) =
-                        [K::P, K::Space, K::N, K::S, K::R, K::C].get((x as usize - 24) / 78)
-                    {
-                        p.key(*k)
-                    }
-                }
-                Event::MouseButtonDown { x, y, .. } if x >= w - 268 && y >= 88 && y < h => {
-                    let i = offset + ((y - 88) / 34) as usize;
-                    if i < p.list.len() {
-                        p.load(i)
-                    }
-                }
-                _ => (),
-            }
-        }
-        let now = Instant::now();
-        let result = p.tick((now - last).as_secs_f64().min(0.1)).and_then(|_| {
-            if let Some(m) = p.media.as_mut() {
-                if !m.frames.is_empty() {
-                    m.prepare((p.pos * m.fps) as usize)?
-                }
-            }
-            Ok(())
-        });
-        if let Err(e) = result {
-            p.playing = false;
-            p.audio.clear();
-            p.media = None;
-            p.msg = e
-        }
-        last = now;
-        draw(&mut c, &font, &p, offset)?;
-        std::thread::sleep(Duration::from_millis(16))
-    }
+    desktop::run(p, c, ctx, font)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,6 +291,7 @@ mod tests {
             )
             .unwrap();
         let mut p = Player {
+            ui: Default::default(),
             list: vec![],
             idx: 0,
             media: Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb"),
@@ -609,5 +326,6 @@ mod tests {
         assert_eq!(p.delay, 0.1);
         p.key(K::S);
         assert!(!p.playing);
+        desktop::exercise(&mut p, &ctx);
     }
 }

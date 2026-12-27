@@ -18,6 +18,9 @@ pub(super) struct Stereo {
     iid: Option<usize>,
     icc: Option<usize>,
     extra: bool,
+    phase: Phase,
+    rotations: Vec<Vec<[Complex; 2]>>,
+    last_rotation: Vec<[Complex; 2]>,
     last: [Vec<i32>; 2],
     history: Vec<Slot>,
     delay: Vec<Vec<Complex>>,
@@ -109,12 +112,22 @@ impl Stereo {
                 values[ch].push(self.last[ch].clone())
             }
         }
+        self.rotations.clear();
         if self.extra {
             let mut n = r.get(4)?;
             if n == 15 {
                 n += r.get(8)?
             }
-            r.skip(8 * n)?; // Phase extension is optional for IID/ICC reconstruction.
+            let mut ext = r.clone();
+            r.skip(8 * n)?;
+            ext.end = r.pos;
+            if n > 0 && ext.get(2)? == 0 && ext.flag()? {
+                let bands = [5, 11, 17][self.iid.unwrap_or(0) % 3];
+                for _ in 0..count {
+                    self.rotations.push(self.phase.decode(&mut ext, bands)?)
+                }
+                ext.skip(1)?;
+            }
         }
         if ends.is_empty() {
             ends.push(32)
@@ -147,7 +160,10 @@ impl Stereo {
             .resize(if self.wide { 34 } else { 20 }, [1., 1., 0., 0.]);
         self.envelope.resize(self.matrices.len(), [0.; 3]);
         let mut begin = 0;
-        for (end, target) in &self.env {
+        const UNITY: [Complex; 2] = [[1., 0.]; 2];
+        self.last_rotation.resize(self.matrices.len(), UNITY);
+        for (env, (end, target)) in self.env.iter().enumerate() {
+            let rotation = self.rotations.get(env);
             for t in begin..*end {
                 let fade = (t + 1 - begin) as f64 / (end - begin) as f64;
                 let mut hybrid = Vec::with_capacity(map.len());
@@ -300,20 +316,94 @@ impl Stereo {
                             diffuse = result;
                         }
                     }
-                    let gain =
-                        |i: usize| self.matrices[band][i] * (1. - fade) + target[band][i] * fade;
+                    let current = rotation.and_then(|v| v.get(band)).copied().unwrap_or(UNITY);
                     for ch in 0..2 {
+                        let gain = |i: usize| {
+                            let from = scale(
+                                self.last_rotation[band][ch],
+                                self.matrices[band][i] * (1. - fade),
+                            );
+                            let to = scale(current[ch], target[band][i] * fade);
+                            let mut z = sub(from, scale(to, -1.));
+                            if if self.wide {
+                                (9..12).contains(&index)
+                            } else {
+                                index < 2
+                            } {
+                                z[1] = -z[1]
+                            }
+                            z
+                        };
+                        let signal = mul(direct, gain(ch));
+                        let side = scale(mul(diffuse, gain(2 + ch)), transient[band]);
                         for j in 0..2 {
-                            out[ch][t][k][j] +=
-                                direct[j] * gain(ch) + diffuse[j] * gain(2 + ch) * transient[band]
+                            out[ch][t][k][j] += signal[j] + side[j]
                         }
                     }
                 }
+            }
+            self.last_rotation.fill(UNITY);
+            if let Some(v) = rotation {
+                self.last_rotation[..v.len()].copy_from_slice(v)
             }
             self.matrices.clone_from(target);
             begin = *end;
         }
         self.history = self.history[32..38].to_vec();
         out
+    }
+}
+
+// Differential phase parameters are circular. Smooth their unit vectors
+// across three envelopes before deriving left and right rotations.
+#[derive(Default)]
+struct Phase {
+    last: [[usize; 17]; 2],
+    older: [[usize; 17]; 2],
+}
+impl Phase {
+    fn decode(&mut self, r: &mut Bits, n: usize) -> Option<Vec<[Complex; 2]>> {
+        let mut phase = [[[0.; 2]; 17]; 2];
+        for (ch, values) in phase.iter_mut().enumerate() {
+            let dt = r.flag()?;
+            let mut prev = 0;
+            for (i, z) in values.iter_mut().take(n).enumerate() {
+                let a = self.last[ch][i];
+                let b = self.older[ch][i];
+                let delta = r.code(75 + ch * 2 + dt as usize)?;
+                prev = ((if dt { a } else { prev }) + delta) % 8;
+                self.older[ch][i] = a;
+                self.last[ch][i] = prev;
+                for (code, w) in [(prev, 1.), (a, 0.5), (b, 0.25)] {
+                    let angle = PI * code as f64 / 4.;
+                    z[0] += w * angle.cos();
+                    z[1] += w * angle.sin();
+                }
+                *z = scale(*z, 1. / super::norm(*z).sqrt());
+            }
+        }
+        Some(
+            (0..n)
+                .map(|i| [phase[1][i], mul(phase[1][i], super::conj(phase[0][i]))])
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn phase_delta_and_time_reuse() {
+        // Frequency differential IPD +1 and OPD 0, followed by zero time deltas.
+        let mut phase = Phase::default();
+        let mut r = Bits::new(&[0b00000111, 0b11100000]);
+        let first = phase.decode(&mut r, 1).unwrap();
+        assert_eq!(r.pos, 6);
+        assert!(first[0][1][1] < 0.);
+        let mut time = Bits::new(&[0xf0]);
+        let second = phase.decode(&mut time, 1).unwrap();
+        assert!(second[0][1][1] < first[0][1][1]);
+        assert!((super::super::norm(second[0][1]) - 1.).abs() < 1e-9);
     }
 }

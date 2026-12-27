@@ -143,7 +143,7 @@ pub fn dc(a: Block, q: usize, chroma: bool) -> Block {
 }
 pub fn inverse(mut a: Block, q: usize, dc: Option<i32>) -> Block {
     for j in 0..16 {
-        a[j] *= scale(q, j)
+        a[j] = a[j].saturating_mul(scale(q, j))
     }
     if let Some(x) = dc {
         a[0] = x

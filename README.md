@@ -4,14 +4,23 @@ An early Rust desktop media player for Windows and Linux. Drop files onto the pl
 
 All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. Fontdue rasterizes interface text. There is no system codec fallback.
 
-Version 0.4 adds H.264 temporal direct prediction, row-aligned slices, High 10 and partial interlaced playback. It also improves SBR high-frequency reconstruction and adds HE-AAC v2 parametric stereo. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
+Version 0.5 adds three desktop layouts, queue editing, recent files, audio and subtitle selection, and RF64/BW64 playback. It also expands H.264 and HE-AAC decoding. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
+
+## Desktop
+
+Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. Switching views preserves the playback position and pause state. The Queue button toggles the list. Fullscreen hides the controls after three seconds of playback without input.
+
+- **File** opens files, folders or playlists. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. Remove deletes the current queue entry only.
+- **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
+- **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint. **Color** selects one of six dark-theme accents. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
+- **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
 
 ## Build and run
 
 Use 64-bit Rust 1.93 or newer with Cargo.
 
-- Windows: use the MSVC Rust toolchain, Visual Studio C++ Build Tools and CMake 3.31 on PATH. Cargo builds SDL2 from source. The release executable is in target/release/bear-player.exe.
-- Linux (Debian, Ubuntu or Mint): install build-essential, libsdl2-dev and fonts-dejavu-core. The release executable is in target/release/bear-player.
+- Windows: use the MSVC Rust toolchain, Visual Studio C++ Build Tools and CMake 3.31 on PATH. Cargo builds SDL2 from source. File dialogs use Windows PowerShell and Windows Forms. The release executable is in target/release/bear-player.exe.
+- Linux (Debian, Ubuntu or Mint): install build-essential, libsdl2-dev, fonts-dejavu-core and zenity (or kdialog) for file dialogs. The release executable is in target/release/bear-player.
 - A functioning audio device is required. Set BEAR_FONT to the path of a TrueType font to override Segoe UI or DejaVu Sans.
 
 ```sh
@@ -25,22 +34,24 @@ cargo run --release -- "clip.avi" "album.m3u8"
 |---|---|
 | MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
 | AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8–10 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, limited MBAFF support |
-| WAV | PCM 8/16/24/32, float 32/64, A-law and μ-law |
+| H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, limited MBAFF support |
+| WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
 | MOV / MP4 | Constant-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
-| MKV / MKA | Constant-rate AVC with AAC-LC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing or other tracks |
+| MKV / MKA | Constant-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
 | Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
-| SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem lowercase files load automatically. Drop a subtitle file to replace them. Styling and positioning are not rendered |
+| SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem sidecars are detected. Drop a subtitle file to select it. Styling and positioning are not rendered |
 
-Audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. No embedded captions, disc menus, network playback, transcoding, capture or hardware decode.
+Audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
 
 ## Large local files
 
-The desktop uses Media::playback. WAV, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
+The desktop uses Media::playback. WAV, RF64, BW64, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
+
+The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. These tests check addressing and transport. They do not measure sustained playback of a densely encoded feature film.
 
 Indexing, seeking and decoding run synchronously. Large inputs, distant seeks and high resolutions can stall the interface. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
 
@@ -48,13 +59,17 @@ Indexing, seeking and decoding run synchronously. Large inputs, distant seeks an
 
 | Action | Keys |
 |---|---|
+| Split, Cinema, Compact | 1, 2, 3 |
+| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S |
+| Show queue, remove current, shuffle | Q, Delete, X |
+| Audio menu, caption menu | A, T |
 | Play or pause, stop | Space, S |
-| Previous, next, repeat current | P, N, R |
+| Previous, next, cycle repeat | P, N, R |
 | Seek five seconds | Left, Right |
 | Volume, mute | Up, Down, M |
 | Speed 0.25–3× | Minus, Equals |
 | Toggle captions, earlier, later | C, G, H |
-| Toggle fullscreen, quit | F, Escape |
+| Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
 
 ## Verification
 
@@ -70,4 +85,4 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 ## Next priorities
 
-Move indexing and decoding off the UI thread, handle variable presentation timestamps and embedded subtitles, extend interlaced AVC to field motion compensation, and add phase extensions and multichannel audio.
+Move indexing and decoding off the UI thread, handle variable timestamps, broaden interlaced AVC coverage and add multichannel audio.

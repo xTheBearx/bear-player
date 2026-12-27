@@ -67,14 +67,20 @@ impl Stream {
                     count as u64,
                 )
             }
-            b"RIFF" if &h[8..12] == b"WAVE" => {
+            b"RIFF" | b"RF64" | b"BW64" if &h[8..12] == b"WAVE" => {
                 let mut p = 12;
                 let mut fmt = None;
+                let mut data64 = None;
                 loop {
                     let chunk = read(&mut file, p, 8)?;
                     let n = le(&chunk, 4)?;
                     p += 8;
                     match &chunk[..4] {
+                        b"ds64" if n >= 28 && &h[..4] != b"RIFF" => {
+                            data64 = Some(u64::from_le_bytes(
+                                read(&mut file, p + 8, 8)?.try_into().ok()?,
+                            ))
+                        }
                         b"fmt " if n <= 4096 => fmt = Some(read(&mut file, p, n)?),
                         b"data" => {
                             let fmt = fmt?;
@@ -82,7 +88,16 @@ impl Stream {
                             if stride != short(&fmt, 2)? * short(&fmt, 14)? / 8 {
                                 return None;
                             }
-                            break (Layout::Wave(fmt), p, stride, n as u64);
+                            break (
+                                Layout::Wave(fmt),
+                                p,
+                                stride,
+                                if n == u32::MAX as usize {
+                                    data64.unwrap_or(end.checked_sub(p)?)
+                                } else {
+                                    n as u64
+                                },
+                            );
                         }
                         _ => (),
                     }
@@ -210,7 +225,7 @@ impl Media {
             m.stream = Some(s);
             return Ok(m);
         }
-        if let Some(m) = movie::Movie::open(path) {
+        if let Some(m) = movie::Movie::open(path, 0) {
             return Ok(m);
         }
         Self::open(path)

@@ -1,0 +1,772 @@
+use super::*;
+pub mod files;
+mod view;
+use files::{Dialog, History};
+const COLORS: [Color; 6] = [
+    GOLD,
+    Color::RGB(99, 219, 196),
+    Color::RGB(128, 190, 255),
+    Color::RGB(207, 165, 255),
+    Color::RGB(255, 150, 160),
+    Color::RGB(180, 223, 113),
+];
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub enum Layout {
+    #[default]
+    Split,
+    Cinema,
+    Compact,
+}
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Menu {
+    Files,
+    Recent,
+    Audio,
+    Subtitles,
+    Color,
+}
+#[derive(Clone, Copy)]
+enum Action {
+    Key(K),
+    View(Layout),
+    Menu(Menu),
+    Dialog(Dialog),
+    Recent(usize),
+    Audio(usize),
+    Subtitle(usize),
+    Accent(usize),
+    ToggleQueue,
+    Hide,
+    Remove,
+    Track(usize),
+    Seek,
+    Clear,
+    Forget,
+}
+#[derive(Default)]
+pub struct Desktop {
+    pub history: History,
+    pub captions: Vec<(String, Vec<Cue>)>,
+    pub caption: usize,
+    pub audio_index: usize,
+    pub repeat_all: bool,
+    pub shuffle: bool,
+    bag: Vec<usize>,
+    past: Vec<usize>,
+    layout: Layout,
+    collapsed: bool,
+    offset: usize,
+    drag: Option<usize>,
+    hover: Option<usize>,
+    menu: Option<Menu>,
+    page: usize,
+    buttons: Vec<(Rect, Action)>,
+    mouse: (i32, i32),
+    scrub: bool,
+    hidden: bool,
+}
+impl Player {
+    fn reset_order(&mut self) {
+        self.ui.past.clear();
+        self.ui.bag.clear();
+        if !self.ui.shuffle {
+            return;
+        }
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as usize
+            | 1;
+        let bag = &mut self.ui.bag;
+        bag.extend((0..self.list.len()).filter(|i| *i != self.idx));
+        for i in (1..bag.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            bag.swap(i, seed % (i + 1))
+        }
+    }
+    pub fn advance(&mut self, manual: bool) {
+        if self.list.is_empty() {
+            return;
+        }
+        let next = if self.ui.shuffle {
+            if self.ui.bag.is_empty() && (manual || self.ui.repeat_all) {
+                self.reset_order()
+            }
+            let n = self
+                .ui
+                .bag
+                .pop()
+                .or_else(|| (manual || self.ui.repeat_all).then_some(self.idx));
+            if n.is_some() {
+                self.ui.past.push(self.idx)
+            }
+            n
+        } else if self.idx + 1 < self.list.len() {
+            Some(self.idx + 1)
+        } else if self.ui.repeat_all || manual {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(i) = next {
+            self.start(i, false)
+        } else {
+            self.playing = false;
+            self.seek(0.);
+            self.remember()
+        }
+    }
+    pub fn previous(&mut self) {
+        if self.ui.shuffle {
+            if let Some(i) = self.ui.past.pop() {
+                self.ui.bag.push(self.idx);
+                self.start(i, false)
+            }
+        } else {
+            self.start(self.idx.saturating_sub(1), false)
+        }
+    }
+    pub fn remember(&mut self) {
+        if self.media.is_some()
+            && let Some(path) = self.list.get(self.idx)
+        {
+            self.ui.history.record(path, self.pos)
+        }
+        if let Err(e) = self.ui.history.write() {
+            self.msg = format!("History error · {e}")
+        }
+    }
+    pub fn load(&mut self, i: usize) {
+        self.start(i, true);
+        self.reset_order()
+    }
+    pub fn register(&mut self, name: String, cues: Vec<Cue>) {
+        self.cues = cues.clone();
+        self.cc = true;
+        self.ui.caption = self.ui.captions.len();
+        self.ui.captions.push((name, cues));
+    }
+    pub fn tracks(&mut self, restore: bool) {
+        let path = self.list[self.idx].clone();
+        let abs = std::path::absolute(&path).unwrap_or(path.clone());
+        let t = self
+            .ui
+            .history
+            .recent
+            .iter()
+            .find(|x| x.0 == abs)
+            .map_or(0., |x| x.1);
+        self.ui.audio_index = 0;
+        self.ui.caption = 0;
+        self.ui.captions.clear();
+        if let Some(m) = &self.media {
+            let duration = m.duration();
+            for (i, cues) in m.subtitle_tracks().iter().enumerate() {
+                self.ui
+                    .captions
+                    .push((format!("Embedded {}", i + 1), cues.clone()))
+            }
+            if restore && t > 0. && t < duration {
+                self.seek(t)
+            }
+        }
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string()
+            + ".";
+        let mut sides = fs::read_dir(abs.parent().unwrap())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&stem))
+                    && matches!(extension(p).as_str(), "srt" | "ass" | "ssa" | "vtt")
+            })
+            .collect::<Vec<_>>();
+        sides.sort_by_key(|p| (p.file_stem() != path.file_stem(), p.clone()));
+        for p in sides.into_iter().take(32) {
+            if let Ok(s) = fs::read_to_string(&p) {
+                self.ui.captions.push((filename(&p), subtitles(&s)))
+            }
+        }
+        if let Some((_, cues)) = self.ui.captions.first() {
+            self.cues = cues.clone();
+            self.cc = true
+        }
+        self.ui.offset = self.idx.saturating_sub(2);
+        self.remember()
+    }
+    fn reorder(&mut self, i: usize, j: usize) {
+        if i == j || i >= self.list.len() || j >= self.list.len() {
+            return;
+        }
+        let old = self.list.remove(i);
+        self.list.insert(j, old);
+        self.idx = if i == self.idx {
+            j
+        } else if i < self.idx && self.idx <= j {
+            self.idx - 1
+        } else if j <= self.idx && self.idx < i {
+            self.idx + 1
+        } else {
+            self.idx
+        };
+        self.reset_order()
+    }
+    fn clear(&mut self) {
+        self.remember();
+        self.playing = false;
+        self.seek(0.);
+        self.media = None;
+        self.idx = 0;
+        self.list.clear();
+        self.cues.clear();
+        self.ui.captions.clear();
+        self.ui.offset = 0;
+        self.reset_order()
+    }
+    fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
+        let mut songs = vec![];
+        let mut subs = vec![];
+        for path in paths {
+            if path.is_dir() {
+                match files::folder(&path) {
+                    Ok(v) => songs.extend(v),
+                    Err(e) => self.msg = e,
+                }
+            } else {
+                match extension(&path).as_str() {
+                    "srt" | "vtt" | "ass" | "ssa" => subs.push(path),
+                    "pls" | "m3u" | "m3u8" => match fs::read_to_string(&path) {
+                        Ok(s) => songs.extend(playlist(&path, &s)),
+                        Err(e) => self.msg = e.to_string(),
+                    },
+                    _ => songs.push(path),
+                }
+            }
+        }
+        if !songs.is_empty() {
+            if replace {
+                self.clear()
+            }
+            let empty = self.list.is_empty();
+            self.list.extend(songs);
+            if empty {
+                self.load(0)
+            } else {
+                self.reset_order()
+            }
+        } else if subs.is_empty() {
+            self.msg = "No playable entries found".into()
+        }
+        for p in subs {
+            match fs::read_to_string(&p) {
+                Ok(s) => self.register(filename(&p), subtitles(&s)),
+                Err(e) => self.msg = e.to_string(),
+            }
+        }
+    }
+    fn dialog(&mut self, d: Dialog) {
+        if d == Dialog::Save && self.list.is_empty() {
+            self.msg = "Nothing to save".into();
+            return;
+        }
+        self.audio.pause();
+        match files::choose(d) {
+            Ok(v) if v.is_empty() => (),
+            Ok(v) if d == Dialog::Save => {
+                self.msg = files::save(&v[0], &self.list)
+                    .err()
+                    .unwrap_or_else(|| "Playlist saved".into())
+            }
+            Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
+            Err(e) => self.msg = e,
+        }
+    }
+    fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
+        let old = self.ui.menu.take();
+        self.ui.page = 0;
+        match a {
+            Action::Menu(m) => {
+                if old != Some(m) {
+                    self.ui.menu = Some(m)
+                }
+            }
+            Action::Dialog(d) => self.dialog(d),
+            Action::Recent(i) => {
+                if let Some((p, _)) = self.ui.history.recent.get(i) {
+                    self.ingest(vec![p.clone()], true)
+                }
+            }
+            Action::View(v) => {
+                self.ui.layout = v;
+                self.ui.collapsed = v == Layout::Cinema
+            }
+            Action::ToggleQueue => self.ui.collapsed = !self.ui.collapsed,
+            Action::Audio(i) => {
+                if let Some(p) = self.list.get(self.idx) {
+                    match Media::playback_track(p, i) {
+                        Ok(m) => {
+                            self.media = Some(m);
+                            self.ui.audio_index = i;
+                            self.seek(self.pos)
+                        }
+                        Err(e) => self.msg = e,
+                    }
+                }
+            }
+            Action::Subtitle(i) => {
+                if let Some((_, v)) = self.ui.captions.get(i) {
+                    self.cc = true;
+                    self.ui.caption = i;
+                    self.cues = v.clone()
+                }
+            }
+            Action::Accent(i) => {
+                self.ui.history.accent = i;
+                self.remember()
+            }
+            Action::Clear => self.clear(),
+            Action::Forget => {
+                self.ui.history.recent.clear();
+                if let Err(e) = self.ui.history.write() {
+                    self.msg = e.to_string()
+                }
+            }
+            Action::Remove if !self.list.is_empty() => {
+                self.remember();
+                let paused = !self.playing;
+                self.media = None;
+                self.list.remove(self.idx);
+                if self.list.is_empty() {
+                    self.clear()
+                } else {
+                    self.load(self.idx.min(self.list.len() - 1));
+                    self.playing &= !paused
+                }
+            }
+            Action::Key(K::F) => {
+                let full = c.window().fullscreen_state() == FullscreenType::Off;
+                c.window_mut().set_fullscreen(if full {
+                    FullscreenType::Desktop
+                } else {
+                    FullscreenType::Off
+                })?
+            }
+            Action::Key(K::X) => {
+                self.ui.shuffle = !self.ui.shuffle;
+                self.reset_order()
+            }
+            Action::Key(k) => self.key(k),
+            Action::Track(i) => self.load(i),
+            _ => (),
+        }
+        Ok(())
+    }
+    fn hit(&self, x: i32, y: i32) -> Option<Action> {
+        self.ui
+            .buttons
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains_point((x, y)))
+            .map(|t| t.1)
+    }
+    fn scrub(&mut self, x: i32, w: u32) {
+        if let Some(m) = &self.media {
+            self.seek((x - 20) as f64 / (w as f64 - 40.) * m.duration())
+        }
+    }
+}
+fn filename(p: &std::path::Path) -> String {
+    p.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Result<(), String> {
+    p.ui.history = History::read();
+    let args = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    if !args.is_empty() {
+        p.ingest(args, true)
+    }
+    let mut events = ctx.event_pump()?;
+    let mut last = Instant::now();
+    let mut activity = last;
+    let mut checkpoint = last;
+    loop {
+        let (w, _) = c.output_size()?;
+        view::draw(&mut c, &f, &mut p)?;
+        for e in events.poll_iter() {
+            if matches!(
+                e,
+                Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::KeyDown { .. }
+            ) {
+                activity = Instant::now();
+                p.ui.hidden = false;
+            }
+            let action = match e {
+                Event::Quit { .. } => {
+                    p.remember();
+                    return Ok(());
+                }
+                Event::DropFile { filename, .. } => {
+                    p.ingest(vec![filename.into()], false);
+                    continue;
+                }
+                Event::KeyDown {
+                    keycode: Some(k),
+                    keymod,
+                    ..
+                } => {
+                    let ctrl = keymod
+                        .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
+                    match k {
+                        K::Escape if p.ui.menu.is_some() => Action::Hide,
+                        K::Escape if c.window().fullscreen_state() != FullscreenType::Off => {
+                            Action::Key(K::F)
+                        }
+                        K::Escape => {
+                            p.remember();
+                            return Ok(());
+                        }
+                        K::O if ctrl => Action::Dialog(Dialog::Open),
+                        K::S if ctrl => Action::Dialog(Dialog::Save),
+                        K::D if ctrl => Action::Dialog(Dialog::Folder),
+                        K::A if ctrl => Action::Dialog(Dialog::Add),
+                        K::Num1 => Action::View(Layout::Split),
+                        K::Num2 => Action::View(Layout::Cinema),
+                        K::Num3 => Action::View(Layout::Compact),
+                        K::Q => Action::ToggleQueue,
+                        K::Delete => Action::Remove,
+                        K::T => Action::Menu(Menu::Subtitles),
+                        K::A => Action::Menu(Menu::Audio),
+                        _ => Action::Key(k),
+                    }
+                }
+                Event::MouseWheel { y, .. } => {
+                    if p.ui.menu.is_some() {
+                        let n =
+                            p.ui.buttons
+                                .iter()
+                                .filter(|(_, a)| {
+                                    matches!(
+                                        a,
+                                        Action::Recent(_) | Action::Audio(_) | Action::Subtitle(_)
+                                    )
+                                })
+                                .count();
+                        if y > 0 || n > 0 {
+                            p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(100)
+                        }
+                    } else {
+                        p.ui.offset =
+                            p.ui.offset
+                                .saturating_add_signed(-(y as isize))
+                                .min(p.list.len().saturating_sub(1))
+                    }
+                    continue;
+                }
+                Event::MouseMotion { x, y, .. } => {
+                    p.ui.mouse = (x, y);
+                    if p.ui.scrub {
+                        p.scrub(x, w)
+                    }
+                    if p.ui.drag.is_some() {
+                        p.ui.hover = match p.hit(x, y) {
+                            Some(Action::Track(i)) => Some(i),
+                            _ => None,
+                        }
+                    }
+                    continue;
+                }
+                Event::MouseButtonDown {
+                    x,
+                    y,
+                    mouse_btn: sdl2::mouse::MouseButton::Left,
+                    ..
+                } => match p.hit(x, y) {
+                    Some(Action::Track(i)) => {
+                        p.ui.drag = Some(i);
+                        p.ui.hover = Some(i);
+                        continue;
+                    }
+                    Some(Action::Seek) => {
+                        p.ui.scrub = true;
+                        p.scrub(x, w);
+                        continue;
+                    }
+                    Some(a) => a,
+                    None => Action::Hide,
+                },
+                Event::MouseButtonUp { x, y, .. } => {
+                    p.ui.scrub = false;
+                    p.ui.hover = None;
+                    if let Some(i) = p.ui.drag.take()
+                        && let Some(Action::Track(j)) = p.hit(x, y)
+                    {
+                        if i != j {
+                            p.reorder(i, j);
+                            continue;
+                        }
+                        Action::Track(i)
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            p.action(action, &mut c)?;
+            if matches!(
+                action,
+                Action::Dialog(_) | Action::Recent(_) | Action::Audio(_) | Action::Track(_)
+            ) {
+                last = Instant::now();
+                activity = last
+            }
+        }
+        let now = Instant::now();
+        p.ui.hidden = c.window().fullscreen_state() != FullscreenType::Off
+            && p.playing
+            && activity.elapsed() > Duration::from_secs(3)
+            && p.ui.menu.is_none()
+            && p.ui.drag.is_none()
+            && !p.ui.scrub;
+        ctx.mouse().show_cursor(!p.ui.hidden);
+        let result = if p.ui.scrub {
+            p.audio.pause();
+            Ok(())
+        } else {
+            p.tick((now - last).as_secs_f64().min(0.1))
+        }
+        .and_then(|_| {
+            if let Some(m) = p.media.as_mut()
+                && !m.frames.is_empty()
+            {
+                m.prepare((p.pos * m.fps) as usize)?
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            p.playing = false;
+            p.audio.clear();
+            p.media = None;
+            p.msg = e
+        }
+        if checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
+            p.remember();
+            checkpoint = now
+        }
+        last = now;
+
+        std::thread::sleep(Duration::from_millis(12))
+    }
+}
+
+#[cfg(test)]
+pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
+    let dir = std::env::temp_dir().join(format!(
+        "bear-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    p.ui.history.file = Some(dir.join("history.txt"));
+    p.repeat = false;
+    p.speed = 1.;
+    let mut c = ctx
+        .video()
+        .unwrap()
+        .window("UI test", 1000, 580)
+        .hidden()
+        .build()
+        .unwrap()
+        .into_canvas()
+        .software()
+        .build()
+        .unwrap();
+    let font = Font::from_bytes(
+        fs::read(if cfg!(windows) {
+            "C:/Windows/Fonts/segoeui.ttf"
+        } else {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        })
+        .unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let path = dir.join("a.y4m");
+    let mut data = b"YUV4MPEG2 W2 H1 Cmono F1:1\n".to_vec();
+    for _ in 0..20 {
+        data.extend(b"FRAME\n\x10\xeb")
+    }
+    for name in ["a.y4m", "b.y4m", "c.y4m"] {
+        fs::write(dir.join(name), &data).unwrap()
+    }
+    fs::write(
+        dir.join("a.en.srt"),
+        "1\n00:00:00,000 --> 00:00:03,000\nExample",
+    )
+    .unwrap();
+    p.ingest(vec![dir.clone()], true);
+    assert_eq!(p.list.len(), 3);
+    assert_eq!(p.cues.len(), 1);
+    p.seek(6.);
+    p.key(K::Space);
+    assert!(p.ui.layout == Layout::Split);
+    for v in [Layout::Cinema, Layout::Compact, Layout::Split] {
+        p.action(Action::View(v), &mut c).unwrap();
+        view::draw(&mut c, &font, p).unwrap();
+        assert!(
+            p.ui.buttons
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Track(_)))
+                == (v != Layout::Cinema)
+        );
+        assert!(!p.playing);
+        assert_eq!(p.pos, 6.);
+    }
+    for m in [
+        Menu::Files,
+        Menu::Recent,
+        Menu::Audio,
+        Menu::Subtitles,
+        Menu::Color,
+    ] {
+        p.action(Action::Menu(m), &mut c).unwrap();
+        view::draw(&mut c, &font, p).unwrap();
+    }
+    p.ui.hidden = true;
+    view::draw(&mut c, &font, p).unwrap();
+    assert!(p.ui.buttons.is_empty());
+    p.ui.hidden = false;
+    p.reorder(0, 2);
+    assert_eq!(p.list[p.idx], path);
+    for ext in ["pls", "m3u", "m3u8"] {
+        let dest = dir.join(format!("saved.{ext}"));
+        files::save(&dest, &p.list).unwrap();
+        assert_eq!(playlist(&dest, &fs::read_to_string(&dest).unwrap()), p.list)
+    }
+    p.load(0);
+    p.load(2);
+    assert_eq!(p.pos, 6.);
+    p.action(Action::Accent(2), &mut c).unwrap();
+    let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
+    assert!(persisted.starts_with("2\n6\t"));
+    p.action(Action::Key(K::X), &mut c).unwrap();
+    let mut visited = vec![p.idx];
+    for _ in 0..2 {
+        p.advance(false);
+        assert!(!visited.contains(&p.idx));
+        visited.push(p.idx)
+    }
+    p.previous();
+    assert_eq!(p.idx, visited[1]);
+    p.key(K::R);
+    p.key(K::R);
+    assert!(p.ui.repeat_all && !p.repeat);
+    p.clear();
+    p.ui = Desktop::default();
+    if let Some(path) = std::env::var_os("BEAR_TEST_MOVIE") {
+        p.ingest(vec![path.into()], true);
+        p.tick(0.04).unwrap();
+        p.key(K::Space);
+        p.seek(0.32);
+        p.tick(0.04).unwrap();
+        assert_eq!(p.pos, 0.32);
+        p.media.as_mut().unwrap().prepare(8).unwrap();
+        let frame = p.media.as_ref().unwrap().frames[0].clone();
+        p.action(Action::Audio(1), &mut c).unwrap();
+        assert_eq!(p.ui.audio_index, 1);
+        p.action(Action::Subtitle(0), &mut c).unwrap();
+        assert_eq!(p.cues[0].2.trim(), "Bear test");
+        assert!(!p.playing);
+        assert_eq!(p.pos, 0.32);
+        p.media.as_mut().unwrap().prepare(8).unwrap();
+        assert!(p.media.as_ref().unwrap().frames[0] == frame);
+        p.key(K::Space);
+        p.tick(0.04).unwrap();
+        assert!(p.head > 0.32);
+        p.seek(0.04);
+        p.media.as_mut().unwrap().prepare(1).unwrap();
+        p.clear();
+    }
+    #[cfg(unix)]
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let big = dir.join("large.rf64");
+        let mut f = fs::File::create(&big).unwrap();
+        let len = (1u64 << 32) + 131072;
+        f.write_all(b"RF64\xff\xff\xff\xffWAVEds64\x1c\0\0\0")
+            .unwrap();
+        for n in [len + 72, len, len / 2] {
+            f.write_all(&n.to_le_bytes()).unwrap()
+        }
+        f.write_all(b"\0\0\0\0fmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\xff\xff\xff\xff").unwrap();
+        f.set_len(80 + len).unwrap();
+        f.seek(SeekFrom::Start(80 + (1u64 << 32) + 16000)).unwrap();
+        f.write_all(&16384i16.to_le_bytes()).unwrap();
+        drop(f);
+        p.ingest(vec![big], true);
+        p.tick(0.1).unwrap();
+        assert!(p.playing);
+        p.key(K::Space);
+        let t = (1u64 << 32) as f64 / 16000. + 1.;
+        p.seek(t);
+        p.tick(0.3).unwrap();
+        assert_eq!(p.pos, t);
+        let m = p.media.as_mut().unwrap();
+        assert!(m.is_streaming());
+        assert_eq!(m.sample((t * 8000.) as usize).unwrap(), [0.5; 2]);
+        assert!(m.samples.len() <= 32768);
+        p.key(K::Space);
+        p.tick(0.1).unwrap();
+        assert!(p.head > t);
+        p.key(K::Space);
+        p.seek(2.);
+        p.tick(0.2).unwrap();
+        assert_eq!(p.pos, 2.);
+        p.clear();
+        // Exercise the real pause/seek loop with video frames on both
+        // sides of 2^32, without allocating four GiB on a CI runner.
+        let movie = dir.join("big.y4m");
+        let mut f = fs::File::create(&movie).unwrap();
+        let header = b"YUV4MPEG2 W2 H1 F25:1 Cmono\n";
+        f.write_all(header).unwrap();
+        f.write_all(b"FRAME\n\x10\x10").unwrap();
+        let frame = 1usize << 29;
+        f.seek(SeekFrom::Start(header.len() as u64 + 8 * frame as u64))
+            .unwrap();
+        f.write_all(b"FRAME\n\xeb\xebFRAME\n\x10\x10").unwrap();
+        drop(f);
+        p.ingest(vec![movie], true);
+        p.key(K::Space);
+        let t = frame as f64 / 25.;
+        p.seek(t);
+        p.tick(1.).unwrap();
+        assert_eq!(p.pos, t);
+        let m = p.media.as_mut().unwrap();
+        m.prepare((p.pos * m.fps) as usize).unwrap();
+        assert_eq!(m.frames, [vec![255; 6]]);
+        p.key(K::Space);
+        p.tick(0.041).unwrap();
+        let m = p.media.as_mut().unwrap();
+        m.prepare((p.pos * m.fps) as usize).unwrap();
+        assert_eq!(m.frames, [vec![0; 6]]);
+        p.seek(0.);
+        p.media.as_mut().unwrap().prepare(0).unwrap();
+        p.clear()
+    }
+    fs::remove_dir_all(dir).unwrap()
+}

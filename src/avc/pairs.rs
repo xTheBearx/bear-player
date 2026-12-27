@@ -126,3 +126,65 @@ pub fn weave(planes: &mut [Plane; 3], flags: &[bool]) {
         }
     }
 }
+
+// Convert adjacent motion predictors to the current pair's coordinate system.
+// The saved values are restored before moving to the next macroblock.
+pub struct MotionBorder(Vec<(usize, super::bidir::Vector, [i32; 2])>);
+impl MotionBorder {
+    pub fn prepare(
+        v: &mut [super::bidir::Vector],
+        d: &mut [[i32; 2]],
+        flags: &[bool],
+        addr: usize,
+        cols: usize,
+    ) -> Self {
+        let pair = addr / 2;
+        let side = addr % 2;
+        let field = flags[pair];
+        let stride = 4 * cols;
+        let base = pair / cols * 8;
+        let x = pair % cols * 4;
+        let y = base + side * 4;
+        let mut remap = vec![];
+        if x > 0 && field != flags[pair - 1] {
+            for j in 0..4 {
+                let src = if field { 2 * j } else { side * 2 + j / 2 };
+                remap.push(((y + j) * stride + x - 1, (base + src) * stride + x - 1))
+            }
+        }
+        if base > 0 && (field || side == 0) {
+            for u in x.saturating_sub(1)..(x + 5).min(stride) {
+                let other = pair / cols * cols - cols + u / 4;
+                if field != flags[other] {
+                    remap.push((
+                        (y - if field { 5 } else { 1 }) * stride + u,
+                        (base - 1) * stride + u,
+                    ))
+                }
+            }
+        }
+        let mut backup = vec![];
+        let mut changes = vec![];
+        for (dst, src) in remap {
+            backup.push((dst, v[dst], d[dst]));
+            let mut delta = d[src];
+            delta[1] = if field { delta[1] / 2 } else { delta[1] * 2 };
+            let mv = v[src].map(|(id, [x, y])| {
+                if field {
+                    (id * 2, [x, y / 2])
+                } else {
+                    (id / 2, [x, y * 2])
+                }
+            });
+            changes.push((dst, mv, delta));
+        }
+        Self(changes).restore(v, d);
+        Self(backup)
+    }
+    pub fn restore(self, v: &mut [super::bidir::Vector], d: &mut [[i32; 2]]) {
+        for (i, m, n) in self.0 {
+            v[i] = m;
+            d[i] = n
+        }
+    }
+}

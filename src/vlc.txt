@@ -73,3 +73,7 @@ b:7 c:6 d:5 e:4 f:3 11:a 12:8 13:2 14:1 15:0 20:b 21:9
 ffff9:0 ffffa:1 ffffb:2 1ffff8:3 1ffff9:4 1ffffa:5 3fffd:6 fffe:7 1ffe:8 7fe:9 1fe:a 7e:b 1e:c 6:d 2:e e:f 3e:10 fe:11 3fe:12 ffe:13 3ffe:14 7ffe:15 3fffc:16 ffff8:17 1ffffb:18 1ffffc:19 1ffffd:1a 1ffffe:1b 1fffff:1c
 7fff:0 7ffe:1 1ffe:2 7fe:3 fe:4 3e:5 e:6 2:7 6:8 1e:9 7e:a 1fe:b 3fe:c ffe:d 3ffe:e
 7ffe:0 3ffe:1 ffe:2 3fe:3 fe:4 3e:5 e:6 2:7 6:8 1e:9 7e:a 1fe:b 7fe:c 1ffe:d 7fff:e
+3:0 8:1 16:2 14:3 12:4 13:5 15:6 17:7
+3:0 a:1 12:2 23:3 22:4 10:5 13:6 b:7
+3:0 9:1 16:2 14:3 2f:4 2e:5 15:6 8:7
+3:0 a:1 11:2 27:3 26:4 10:5 12:6 b:7

@@ -29,9 +29,10 @@ def compare_audio(name, delay=0):
 
 
 def compare_video(name,frames=13):
-    if name == "ten.h264":
-        full = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-")
-        raw = bytes(v >> 2 for v in array.array("H", full))
+    if name in ("ten.h264","twelve.h264"):
+        depth = 10 if name == "ten.h264" else 12
+        full = ff("-i", name, "-vsync", "0", "-pix_fmt", f"yuv420p{depth}le", "-f", "rawvideo", "-")
+        raw = bytes(v >> (depth-8) for v in array.array("H", full))
     else:
         raw = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
     assert len(raw) == frames * 28800, name
@@ -48,6 +49,56 @@ def compare_video(name,frames=13):
     actual = example("rgb", name)
     assert actual == expected, (name, sum(a != b for a, b in zip(actual, expected)))
     print(name, frames, "matching RGB frames")
+
+
+def relocate(data, shift):
+    """Move every sample behind a large free box and promote stco to co64."""
+    result = bytearray()
+    while data:
+        size = int.from_bytes(data[:4], "big")
+        assert 8 <= size <= len(data)
+        kind, payload, data = data[4:8], data[8:size], data[size:]
+        if kind in (b"moov", b"trak", b"mdia", b"minf", b"stbl"):
+            payload = relocate(payload, shift)
+        if kind == b"stco":
+            kind = b"co64"
+            payload = payload[:8] + b"".join(
+                (int.from_bytes(payload[i:i+4], "big")+shift).to_bytes(8, "big")
+                for i in range(8, len(payload), 4))
+        result.extend((8+len(payload)).to_bytes(4, "big")+kind+payload)
+    return bytes(result)
+
+
+def ue(n):
+    data=bin(n+1)[2:]
+    return '0'*(len(data)-1)+data
+def nal(header,bits):
+    bits+='1'
+    bits+='0'*(-len(bits)%8)
+    data=bytearray([0,0,0,1,header])
+    for i in range(0,len(bits),8):
+        n=int(bits[i:i+8],2)
+        if data[-2:]==b'\0\0' and n<=3:
+            data.append(3)
+        data.append(n)
+    return data
+def high12():
+    # High 4:4:4 Predictive profile using the 4:2:0 subset, 12-bit samples.
+    sps='11110100'+'00000000'+'00011110'+ue(0)+ue(1)+ue(4)*2+'00'+ue(0)+ue(2)+ue(1)+'0'+ue(9)+ue(7)+'111'+ue(0)*3+ue(4)+'0'
+    pps=ue(0)*2+'00'+ue(0)*3+'000'+ue(0)*3+'000'
+    data=nal(103,sps)+nal(104,pps)
+    for frame in range(2):
+        bits=ue(0)+ue(2)+ue(0)+'0000'+ue(frame)+'00'+ue(0)
+        for i in range(80):
+            if i%10==0:
+                bits+=ue(3)+ue(0)+ue(0)+'1'
+            else:
+                bits+=ue(25)
+                bits+='0'*(-len(bits)%8)
+                bits+=''.join(format(256+(i*27+j*5+frame*393)%3504,'012b') for j in range(256))
+                bits+=format(2048,'012b')*128
+        data+=nal(101,bits)
+    return data
 
 
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
@@ -69,15 +120,29 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i", "movie.mp4", "-c", "copy", "movie.mkv")
     ff("-i", "video.y4m", "-c:v", "libx264", "-profile:v", "baseline", "-threads:v", "1", "multi.h264")
     ff("-stream_loop", "14", "-i", "signal.wav", "-q:a", "3", "long.mp3")
-    # Place moov after a sparse 1 GiB free box. Media offsets are unchanged.
     src = (root / "movie.mp4").read_bytes()
-    pos = src.rindex(b"moov") - 4
-    assert pos > src.index(b"mdat")
+    assert src.index(b"moov") > src.index(b"mdat")
+    shift = 1 << 32
     with (root / "sparse.mp4").open("wb") as f:
-        f.write(src[:pos])
-        f.write((1 << 30).to_bytes(4, "big") + b"free")
-        f.seek(pos + (1 << 30))
-        f.write(src[pos:])
+        f.write(b"\0\0\0\1free"+shift.to_bytes(8, "big"))
+        f.seek(shift)
+        f.write(relocate(src, shift))
+    assert (root / "sparse.mp4").stat().st_size > shift
+    (root / "test.srt").write_text("1\n00:00:00,000 --> 00:00:00,400\nBear test\n")
+    for ext, sub in [("mp4", "mov_text"), ("mkv", "srt")]:
+        ff("-i", "movie.mp4", "-i", "signal.wav", "-i", "test.srt",
+           "-map", "0:v", "-map", "0:a", "-map", "1:a", "-map", "2:s",
+           "-c:v", "copy", "-c:a", "aac", "-filter:a:1", "volume=0.1",
+           "-c:s", sub, "tracks."+ext)
+    example("tracks", "tracks.mp4", "tracks.mkv")
+    # Repeat the UI transport and track-switch test with all tracks above 4 GiB.
+    with (root / "large-tracks.mp4").open("wb") as f:
+        f.write(b"\0\0\0\1free"+shift.to_bytes(8, "big"))
+        f.seek(shift)
+        f.write(relocate((root / "tracks.mp4").read_bytes(), shift))
+    sp.run(["cargo", "test", "--locked", "--bin", "bear-player", "transport"],
+           env=dict(os.environ, SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER="dummy",
+                    BEAR_TEST_MOVIE=str(root / "large-tracks.mp4")), check=True)
     compare_audio("movie.mp4")
     for path in ["intra.h264", "multi.h264", "movie.mp4", "movie.mkv"]:
         compare_video(path)
@@ -105,6 +170,8 @@ with tempfile.TemporaryDirectory() as temp:
     # Check frame order and sample precision across both access paths.
     for name, params in [
         ("temporal.h264", "direct=temporal"),
+        ("partial.h264", "slice-max-mbs=13"),
+        ("partial-cavlc.h264", "slice-max-mbs=7:cabac=0"),
         ("rows.h264", "slices=3"),
         ("rows-cavlc.h264", "slices=3:cabac=0"),
         ("combined.mp4", "slices=3:direct=temporal"),
@@ -120,7 +187,12 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-f", "lavfi", "-i", field, *high, "-x264-params", "tff=1:keyint=1", "fields.h264")
     ff("-f", "lavfi", "-i", "testsrc2=s=160x120:r=50:d=0.52,tinterlace=mode=interleave_top",
        *high, "-x264-params", "tff=1:keyint=1", "mixed.h264")
-    videos.extend(["ten.h264", "fields.h264", "mixed.h264"])
+    ff("-f", "lavfi", "-i", field, *high, "-x264-params",
+       "tff=1:ref=1:bframes=0:weightp=0", "field-motion.h264")
+    (root / "twelve.h264").write_bytes(high12())
+    compare_video("twelve.h264",2)
+    print(example("seek","twelve.h264").decode())
+    videos.extend(["field-motion.h264","ten.h264", "fields.h264", "mixed.h264"])
     for path in videos:
         compare_video(path,50 if path=="gops.mp4" else 13)
     print(example("seek",*videos).decode())

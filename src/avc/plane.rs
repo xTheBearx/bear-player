@@ -1,6 +1,8 @@
 pub struct Plane {
     pub mbaff: bool,
     pub max: i32,
+    pub first: usize,
+    pub unit: usize,
     pub start: usize,
     pub w: usize,
     pub data: Vec<u16>,
@@ -12,6 +14,8 @@ impl Plane {
         Self {
             w,
             mbaff: false,
+            first: 0,
+            unit: 16,
             start: 0,
             max: (256 << depth) - 1,
             data: vec![128 << depth; w * h],
@@ -22,11 +26,24 @@ impl Plane {
     pub fn index(&self, x: usize, y: usize) -> usize {
         y / 4 * (self.w / 4) + x / 4
     }
+    fn available(&self, x: usize, y: usize) -> bool {
+        y / self.unit * (self.w / self.unit) + x / self.unit >= self.first
+    }
+    pub fn left(&self, x: usize, y: usize) -> bool {
+        x > 0 && self.available(x - 1, y)
+    }
+    pub fn above(&self, x: usize, y: usize) -> bool {
+        y > self.start && self.available(x, y - 1)
+    }
     pub fn neighbors(&self, x: usize, y: usize, modes: bool) -> usize {
         let i = self.index(x, y);
         let v = if modes { &self.modes } else { &self.counts };
-        let a = if x > 0 { Some(v[i - 1]) } else { None };
-        let b = if y > self.start {
+        let a = if self.left(x, y) {
+            Some(v[i - 1])
+        } else {
+            None
+        };
+        let b = if self.above(x, y) {
             Some(v[i - self.w / 4])
         } else {
             None
@@ -63,23 +80,23 @@ impl Plane {
         let mut top = [(self.max + 1) / 2; 18];
         let mut left = top;
         let p = y * self.w + x;
-        if x > 0 && y > self.start {
+        if x > 0 && y > self.start && self.available(x - 1, y - 1) {
             top[0] = self.data[p - self.w - 1] as i32;
             left[0] = top[0]
         }
-        if y > self.start {
+        if self.above(x, y) {
             for j in 0..n {
                 top[j + 1] = self.data[p - self.w + j] as i32
             }
         }
-        if x > 0 {
+        if self.left(x, y) {
             for j in 0..n {
                 left[j + 1] = self.data[p + j * self.w - 1] as i32
             }
         }
         if n == 4 {
             let available = !(self.mbaff && y % 32 == 16 && x % 16 == 12)
-                && y > self.start
+                && self.above(x + n, y)
                 && x + 8 <= self.w
                 && !(x % 16 == 12 && y % 16 != 0 || x % 8 == 4 && y % 8 == 4);
             for i in 0..4 {
@@ -93,7 +110,7 @@ impl Plane {
         }
         if big {
             let right = !(self.mbaff && y % 32 == 16 && x % 16 == 8)
-                && y > self.start
+                && self.above(x + n, y)
                 && x + 16 <= self.w
                 && !(y % 16 == 8 && x % 16 == 8);
             for i in 9..=17 {
@@ -105,7 +122,7 @@ impl Plane {
                 left[i] = left[8]
             }
             let tl = (top[1] + 2 * top[0] + left[1] + 2) / 4;
-            if x == 0 || y == self.start {
+            if x == 0 || y == self.start || !self.available(x - 1, y - 1) {
                 top[0] = top[1];
                 left[0] = left[1]
             }
@@ -114,7 +131,7 @@ impl Plane {
                 for i in 1..=limit {
                     e[i] = (old[i - 1] + 2 * old[i] + old[i + 1] + 2) / 4
                 }
-                if x > 0 && y > self.start {
+                if x > 0 && y > self.start && self.available(x - 1, y - 1) {
                     e[0] = tl
                 }
                 for i in limit + 1..18 {
@@ -160,7 +177,7 @@ impl Plane {
                         let a = top[tx + 1..tx + 1 + k].iter().sum::<i32>();
                         let d = left[ly + 1..ly + 1 + k].iter().sum::<i32>();
                         let k = k as i32;
-                        match (x > 0, y > self.start) {
+                        match (self.left(x, y), self.above(x, y)) {
                             (false, false) => (self.max + 1) / 2,
                             (true, false) => (d + k / 2) / k,
                             (false, true) => (a + k / 2) / k,
@@ -222,10 +239,18 @@ impl Plane {
         width: usize,
         height: usize,
         chroma: bool,
-        mv: [i32; 2],
+        mut mv: [i32; 2],
+        field: Option<(usize, usize)>,
     ) {
+        let step = if field.is_some() { 2 } else { 1 };
+        let (parity, reference) = field.unwrap_or_default();
+        if chroma {
+            mv[1] += 2 * (parity as i32 - reference as i32)
+        }
         let at = |x: i32, y: i32| {
-            prev.data[y.clamp(0, (prev.data.len() / prev.w - 1) as i32) as usize * prev.w
+            prev.data[(y.clamp(0, (prev.data.len() / prev.w / step - 1) as i32) as usize * step
+                + reference)
+                * prev.w
                 + x.clamp(0, prev.w as i32 - 1) as usize] as i32
         };
         let kernel = [1, -5, 20, 20, -5, 1];
@@ -259,7 +284,13 @@ impl Plane {
                     .clamp(0, self.max),
             }
         };
-        for j in y..y + height {
+        for line in y..y + height {
+            let n = if chroma { 8 } else { 16 };
+            let j = if field.is_some() {
+                line / (2 * n) * n + line % n
+            } else {
+                line
+            };
             for i in x..x + width {
                 let v = if chroma {
                     let (a, b) = (i as i32 + (mv[0] >> 3), j as i32 + (mv[1] >> 3));
@@ -279,7 +310,7 @@ impl Plane {
                         (half(u >> 1, v >> 1) + half((u + 1) >> 1, (v + 1) >> 1) + 1) / 2
                     }
                 };
-                self.data[j * self.w + i] = v as u16
+                self.data[line * self.w + i] = v as u16
             }
         }
     }

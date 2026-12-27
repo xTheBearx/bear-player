@@ -88,7 +88,7 @@ impl<'a> Reader<'a> {
         self.renorm()?;
         Some(false)
     }
-    pub fn begin(&mut self, index: usize, cols: usize, mbaff: bool) -> Option<()> {
+    pub fn begin(&mut self, index: usize, cols: usize, mbaff: bool, first: usize) -> Option<()> {
         if mbaff {
             self.left = if index / 2 % cols == 0 {
                 None
@@ -104,7 +104,7 @@ impl<'a> Reader<'a> {
             };
             return Some(());
         }
-        self.left = if index % cols == 0 {
+        self.left = if index == 0 || (index + first) % cols == 0 {
             None
         } else {
             self.history.last().copied()
@@ -223,7 +223,7 @@ impl<'a> Reader<'a> {
             v = 1;
             while self.bin(if v == 1 { 62 } else { 63 })? != 0 {
                 v += 1;
-                if v > 64 {
+                if v > 76 {
                     return None;
                 }
             }
@@ -369,12 +369,12 @@ impl<'a> Reader<'a> {
             )
         } else {
             (
-                if x == 0 {
+                if !pl.left(x, y) {
                     intra
                 } else {
                     pl.counts[pos - 1] > 0
                 },
-                if y == pl.start {
+                if !pl.above(x, y) {
                     intra
                 } else {
                     pl.counts[pos - pl.w / 4] > 0
