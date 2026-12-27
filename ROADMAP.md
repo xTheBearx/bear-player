@@ -1,0 +1,84 @@
+# Bear Player implementation ledger
+
+Keep decoding in the repository’s Rust code. SDL supplies presentation and device I/O. External encoders and decoders are test tools only. Keep the Windows and Linux builds, the three desktop views and the large-file tests working throughout. Check a feature only after its user path and regression checks work. Track partial coverage and test hardware separately.
+
+## 0.6 — Playback and instrumentation
+
+- [x] Background file indexing and opening with stale request cancellation
+- [x] Off-thread video and audio decoding with bounded decoded buffers, pause, seek and track changes
+- [x] Timestamp synchronization and variable frame rate presentation
+- [x] Progressive seek indexing and reusable on-disk indexes
+- [ ] AVX2, SSE and NEON acceleration with scalar comparisons
+- [x] Recover after damaged audio packets and resume video at a safe sync point
+- [x] Diagnostics for decode time, buffer depth, memory, frame drops and synchronization error
+- [x] Decoder throughput and CPU benchmarks
+
+See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passed scalar comparisons on Linux x86-64. The AArch64 NEON implementation still needs a native test. The benchmark doubles as a strict integrity scan. The seek test checks 2,000 random destinations plus superseded requests.
+
+## 0.7 — Playback controls and desktop
+
+- [x] Frame stepping in both directions and A–B repeat
+- [ ] Chapter list, chapter jumps and timeline markers
+- [ ] Rotate, mirror, crop, zoom and aspect controls
+- [ ] Brightness, contrast, saturation and gamma
+- [ ] PNG screenshots, timeline thumbnails and contact sheets
+- [ ] Picture-in-picture and always-on-top
+- [ ] Selectable deinterlacing algorithms beyond adaptive and weave
+- [ ] 10/31-band equalizer, bass and treble
+- [ ] Normalization, ReplayGain, compression and night mode
+- [ ] Pitch-preserving speed and audio synchronization adjustment
+- [ ] Mono, stereo, 5.1 and 7.1 devices and output selection
+- [ ] Gapless playback, optional crossfade and spectrum
+- [ ] ASS/SSA styling and embedded fonts
+- [ ] Subtitle font, size, color, outline, background and position
+- [ ] Dual subtitles, two-point timing correction and automatic language selection
+- [ ] PGS and VobSub
+- [ ] Subtitle search and navigation
+- [ ] Playlist tabs, search, sorting and filters
+- [ ] Named saved and smart playlists
+
+## 0.8 — Formats
+
+- [ ] PNG, BMP and GIF playback and slideshows
+- [ ] MPEG-1/2 video and MPEG-TS
+- [ ] AC-3 and E-AC-3
+- [ ] Vorbis and Opus in Ogg and WebM
+- [ ] WMA and WMV
+- [ ] Unencrypted DVD navigation, chapters and menus
+
+## 0.9 — HD and 4K
+
+- [ ] HEVC
+- [ ] VP8 and VP9
+- [ ] Optimize and measure 4K playback
+
+## 1.0 — Reliability and delivery
+
+- [ ] Windows and Linux installers
+- [ ] Two continuous hours of playback
+- [ ] Dense 4, 10 and 25 GB movies (4 GiB test exists)
+- [ ] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
+- [ ] Thousands of random seeks and repeated pause/resume cycles
+- [ ] Leak monitoring, malformed and truncated inputs, decoder fuzzing
+- [ ] A/V synchronization measurements and reference comparisons for every new codec
+- [ ] Physical Windows and Linux tests
+
+## 1.1 — Library, network and tools
+
+- [ ] Album art, video thumbnails and folder monitoring
+- [ ] Recent and continue-watching sections, named bookmarks
+- [ ] Episode identification and ordering
+- [ ] Custom keyboard and mouse-wheel bindings
+- [ ] Tray, Windows media keys and Linux MPRIS
+- [x] Portable storage and privacy mode
+- [ ] HTTP, HTTPS, internet radio and network buffer controls
+- [ ] HLS, MPEG-DASH, RTSP and RTP
+- [ ] Local discovery, UPnP and DLNA
+- [ ] Frame, motion vector, macroblock and compression inspector
+- [ ] Synchronized side-by-side video comparison
+- [x] Media integrity scan
+
+## 1.2 — Advanced video
+
+- [ ] AV1
+- [ ] HDR tone mapping and automatic color space selection

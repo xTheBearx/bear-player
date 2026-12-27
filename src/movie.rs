@@ -1,4 +1,4 @@
-// ISO BMFF constant-rate AVC + AAC. Only the metadata and sample offsets
+// ISO BMFF timestamped AVC + AAC. Only the metadata and sample offsets
 // remain resident. Audio and video have independent cursors and seek state.
 use super::{
     containers::{atom, atoms},
@@ -23,6 +23,7 @@ fn metadata<R: Read + Seek>(r: &mut R) -> Option<Vec<u8>> {
     let end = r.seek(SeekFrom::End(0)).ok()?;
     let mut pos = 0;
     while pos < end {
+        crate::index::active()?;
         let b = read(r, (pos, 8))?;
         let mut len = be(&b, 0)? as u64;
         let mut header = 8;
@@ -56,6 +57,7 @@ fn packets(t: &[u8]) -> Option<Vec<Packet>> {
     let mut run = 0;
     let mut result = vec![];
     for chunk in 1..=be(offsets, 4)? {
+        crate::index::active()?;
         if run + 1 < be(map, 4)? && be(map, 20 + run * 12)? == chunk {
             run += 1
         }
@@ -71,7 +73,10 @@ fn packets(t: &[u8]) -> Option<Vec<Packet>> {
         if n == 0 || n > count - result.len() {
             return None;
         }
-        for _ in 0..n {
+        for i in 0..n {
+            if i % 4096 == 0 {
+                crate::index::active()?;
+            }
             let size = if fixed == 0 {
                 be(sizes, 12 + result.len() * 4)?
             } else {
@@ -105,6 +110,7 @@ pub(super) struct Movie {
     timed: Vec<(Vec<Packet>, Vec<f64>)>,
     audio: Vec<Packet>,
     video: Vec<Packet>,
+    display: Vec<usize>,
     keys: Vec<usize>,
     size: usize,
     index: usize,
@@ -121,6 +127,8 @@ pub(super) struct Movie {
     pending: std::collections::BTreeMap<usize, (Vec<u8>, Option<usize>)>,
     audio_decoder: aac::Decoder,
     video_decoder: avc::Decoder,
+    config: Vec<u8>,
+    gap: Option<(usize, usize)>,
 }
 // Apple's gapless metadata expresses priming in output samples.
 // Prefer the edit list when both forms of metadata are present.
@@ -148,9 +156,6 @@ impl Movie {
             let times = atom(t, b"stts")?;
             match codec {
                 b"avc1" | b"avc3" if a.video.is_empty() => {
-                    if be(times, 4)? != 1 {
-                        return None;
-                    }
                     let mdhd = atom(mdia, b"mdhd")?;
                     let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
                     m.dimensions(
@@ -158,8 +163,11 @@ impl Movie {
                         be(f, 24)? & 65535,
                         scale as f64 / be(times, 12)? as f64,
                     )?;
-                    a.size = a.video_decoder.config(m, atom(f.get(78..)?, b"avcC")?)?;
+                    a.config = atom(f.get(78..)?, b"avcC")?.to_vec();
+                    a.size = a.video_decoder.config(m, &a.config)?;
                     a.video = packets(t)?;
+                    (m.timeline, a.display) =
+                        Timeline::mp4(times, atom(t, b"ctts"), a.video.len(), scale)?;
                     if let Some(sync) = atom(t, b"stss") {
                         for i in 0..be(sync, 4)? {
                             let k = be(sync, 8 + i * 4)?.checked_sub(1)?;
@@ -311,14 +319,19 @@ impl Movie {
         m.origin = start;
         while self.acursor < self.audio.len() && self.acursor * self.unit < end + self.trim {
             let mut tmp = vec![];
-            self.audio_decoder.packet(
+            let decoded = self.audio_decoder.packet(
                 &read(r, self.audio[self.acursor])?,
                 self.index,
                 self.channels,
                 &mut tmp,
-            )?;
-            if tmp.len() != self.unit {
-                return None;
+            );
+            if decoded.is_none() || tmp.len() != self.unit {
+                if !m.recovery {
+                    return None;
+                }
+                m.recovered += 1;
+                tmp = vec![[0.; 2]; self.unit];
+                self.audio_decoder = Default::default();
             }
             let p = self.acursor * self.unit;
             if self.acursor >= first {
@@ -384,7 +397,11 @@ impl Movie {
             if self.video_decoder.poc == 0 {
                 self.group_start = self.vcursor
             }
-            let display = self.group_start + usize::try_from(self.video_decoder.poc).ok()? / 2;
+            let display = if self.display.is_empty() {
+                self.group_start + usize::try_from(self.video_decoder.poc).ok()? / 2
+            } else {
+                self.display[self.vcursor]
+            };
             self.vcursor += 1;
             if retain {
                 return Some(());
@@ -449,7 +466,48 @@ impl Movie {
         Some(())
     }
     pub fn duration(&self, m: &Media) -> f64 {
-        (self.samples as f64 / m.rate as f64).max(self.video.len() as f64 / m.fps)
+        (self.samples as f64 / m.rate as f64).max(m.timeline.duration(self.video.len(), m.fps))
+    }
+    fn resilient_video(&mut self, file: &mut File, m: &mut Media, index: usize) -> Option<()> {
+        if !m.recovery || self.config.is_empty() {
+            return self.video(file, m, index, false);
+        }
+        if self.gap.is_some_and(|(a, b)| (a..b).contains(&index)) {
+            m.frames = vec![vec![0; m.w * m.h * 3]];
+            m.first_field = None;
+            return Some(());
+        }
+        if self.video(file, m, index, false).is_some() {
+            return Some(());
+        }
+        // A container sync flag alone does not guarantee a clean decoder
+        // boundary. Verify that the first VCL NAL is an IDR picture.
+        let mut next = None;
+        for &k in &self.keys[self.keys.partition_point(|&k| k <= self.vcursor)..] {
+            if self.display.get(k) != Some(&k) {
+                continue;
+            }
+            let bytes = read(file, self.video[k])?;
+            if is_idr(&bytes, self.size) {
+                next = Some(k);
+                break;
+            }
+        }
+        let next = next?;
+        self.video_decoder = Default::default();
+        self.size = self.video_decoder.config(m, &self.config)?;
+        self.pending.clear();
+        self.shown = None;
+        self.vcursor = next;
+        self.group_start = next;
+        m.recovered += 1;
+        self.gap = Some((index, next));
+        if index >= next {
+            return self.video(file, m, index, false);
+        }
+        m.frames = vec![vec![0; m.w * m.h * 3]];
+        m.first_field = None;
+        Some(())
     }
     pub fn update(&mut self, m: &mut Media, n: usize, video: bool) -> Option<()> {
         if video && self.video.is_empty() {
@@ -457,7 +515,7 @@ impl Movie {
         }
         let mut file = self.file.take()?;
         let result = if video {
-            self.video(&mut file, m, n.min(self.video.len() - 1), false)
+            self.resilient_video(&mut file, m, n.min(self.video.len() - 1))
         } else if n >= self.samples {
             Some(())
         } else {
@@ -500,6 +558,7 @@ impl Movie {
         let mut text_tracks = vec![];
         let mut caption_bytes = 0;
         let mut scale = 0.001;
+        let mut pts = vec![];
         let (mut video, mut audio) = (None, None);
         let (mut p, last) = loop {
             let (id, s, e) = ebml(f, &mut pos, end)?;
@@ -527,7 +586,8 @@ impl Movie {
                     let private = element(track, 0x63a2);
                     match element(track, 0x86)? {
                         b"V_MPEG4/ISO/AVC" if video.is_none() => {
-                            movie.size = movie.video_decoder.config(m, private?)?;
+                            movie.config = private?.to_vec();
+                            movie.size = movie.video_decoder.config(m, &movie.config)?;
                             m.fps = 1e9 / num(0x23e383)? as f64;
                             video = Some(id)
                         }
@@ -551,26 +611,46 @@ impl Movie {
             } else if id == 0x1f43b675 {
                 let mut clock = 0;
                 while begin < stop {
+                    crate::index::active()?;
                     let (id, s, e) = ebml(f, &mut begin, stop)?;
                     if id == 0xe7 {
                         clock = uint(&read(f, (s, (e - s) as usize))?)?;
                         continue;
                     }
-                    if id == 0xa0 {
+                    let mut group_key = false;
+                    let mut duration = None;
+                    let (s, e) = if id == 0xa0 {
+                        group_key = true;
                         let mut cur = s;
                         let mut block = None;
-                        let mut len = None;
+
                         while cur < e {
                             let (key, start, last) = ebml(f, &mut cur, e)?;
                             match key {
+                                0xfb => group_key = false,
                                 0xa1 => block = Some((start, (last - start) as usize)),
                                 0x9b => {
-                                    len = Some(uint(&read(f, (start, (last - start) as usize))?)?)
+                                    duration =
+                                        Some(uint(&read(f, (start, (last - start) as usize))?)?)
                                 }
                                 _ => (),
                             }
                         }
-                        let packet = block?;
+                        let (offset, n) = block?;
+                        (offset, offset + n as u64)
+                    } else if id == 0xa3 {
+                        (s, e)
+                    } else {
+                        continue;
+                    };
+                    let h = read(f, (s, (e - s).min(11) as usize))?;
+                    let mut b = h.as_slice();
+                    let track = vint(&mut b, false)?;
+                    if ignored.contains(&track) {
+                        continue;
+                    }
+                    if text_tracks.iter().any(|x| x.0 == track) {
+                        let packet = (s, (e - s) as usize);
                         caption_bytes += packet.1;
                         if caption_bytes > 16 * 1024 * 1024 {
                             return None;
@@ -586,16 +666,7 @@ impl Movie {
                         if text_tracks[i].1 {
                             value = value.splitn(9, ',').nth(8)?.replace(r"\N", "\n")
                         }
-                        movie.captions[i].push((start, start + len? as f64 * scale, value));
-                        continue;
-                    }
-                    if id != 0xa3 {
-                        continue;
-                    }
-                    let h = read(f, (s, (e - s).min(11) as usize))?;
-                    let mut b = h.as_slice();
-                    let track = vint(&mut b, false)?;
-                    if ignored.contains(&track) {
+                        movie.captions[i].push((start, start + duration? as f64 * scale, value));
                         continue;
                     }
                     let flags = *b.get(2)?;
@@ -603,14 +674,22 @@ impl Movie {
                         return None;
                     }
                     let data = s + (h.len() - b.len() + 3) as u64;
+                    if data > e {
+                        return None;
+                    }
                     let packet = (data, (e - data) as usize);
                     if movie.video.len() + movie.audio.len() >= 4_000_000 {
                         return None;
                     }
                     if video == Some(track) {
-                        if flags & 128 != 0 {
+                        if group_key || flags & 128 != 0 {
                             movie.keys.push(movie.video.len())
                         }
+                        pts.push(
+                            (clock as f64
+                                + i16::from_be_bytes(b.get(..2)?.try_into().ok()?) as f64)
+                                * scale,
+                        );
                         movie.video.push(packet)
                     } else if audio == Some(track) {
                         movie.audio.push(packet)
@@ -622,6 +701,9 @@ impl Movie {
         }
         if !movie.video.is_empty() && movie.keys.first() != Some(&0) {
             return None;
+        }
+        if !pts.is_empty() {
+            (m.timeline, movie.display) = Timeline::ordered(pts, 1. / m.fps)?;
         }
         movie.samples = movie.audio.len() * 1024;
         (!movie.video.is_empty() || movie.samples > 0).then_some(movie)
@@ -637,6 +719,7 @@ impl Movie {
         let mut buffer = vec![0; 65536];
         let (mut pos, mut zeros, mut starts) = (0u64, 0usize, Vec::new());
         loop {
+            crate::index::active()?;
             let n = file.read(&mut buffer).ok()?;
             if n == 0 {
                 break;
@@ -656,6 +739,7 @@ impl Movie {
         let mut params: [Option<Vec<u8>>; 2] = [None, None];
         let mut field = None;
         for pair in starts.windows(2) {
+            crate::index::active()?;
             let start = pair[0].1;
             let size = (pair[1].0 - start) as usize;
             if size == 0 {
@@ -726,4 +810,29 @@ impl Media {
             Movie::open(path, index).ok_or_else(|| "Could not open audio track".to_owned())
         }
     }
+}
+
+fn is_idr(mut b: &[u8], size: usize) -> bool {
+    if !(1..=4).contains(&size) {
+        return false;
+    }
+    while b.len() > size {
+        let len = b[..size].iter().fold(0usize, |v, &x| v * 256 + x as usize);
+        b = &b[size..];
+        if len == 0 || len > b.len() || b[0] & 128 != 0 {
+            return false;
+        }
+        match b[0] & 31 {
+            5 => return true,
+            1..=4 => return false,
+            _ => b = &b[len..],
+        }
+    }
+    false
+}
+#[test]
+fn require_clean_idr() {
+    assert!(is_idr(&[0, 1, 6, 0, 2, 0x65, 0], 2));
+    assert!(!is_idr(&[1, 0x41, 1, 0x65], 1));
+    assert!(!is_idr(&[2, 0x65], 1));
 }

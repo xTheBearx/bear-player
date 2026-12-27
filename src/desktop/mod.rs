@@ -133,7 +133,8 @@ impl Player {
         }
     }
     pub fn remember(&mut self) {
-        if self.media.is_some()
+        if self.ui.history.file.is_some()
+            && self.media.is_some()
             && let Some(path) = self.list.get(self.idx)
         {
             self.ui.history.record(path, self.pos)
@@ -224,6 +225,7 @@ impl Player {
         self.reset_order()
     }
     fn clear(&mut self) {
+        self.loader.cancel();
         self.remember();
         self.playing = false;
         self.seek(0.);
@@ -315,14 +317,7 @@ impl Player {
             Action::ToggleQueue => self.ui.collapsed = !self.ui.collapsed,
             Action::Audio(i) => {
                 if let Some(p) = self.list.get(self.idx) {
-                    match Media::playback_track(p, i) {
-                        Ok(m) => {
-                            self.media = Some(m);
-                            self.ui.audio_index = i;
-                            self.seek(self.pos)
-                        }
-                        Err(e) => self.msg = e,
-                    }
+                    self.loader.open(p.clone(), i, false);
                 }
             }
             Action::Subtitle(i) => {
@@ -399,9 +394,17 @@ fn pace(start: Instant) {
     std::thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()))
 }
 pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Result<(), String> {
-    p.ui.history = History::read();
+    let private = std::env::args_os().any(|s| s == "--private");
+    let portable = std::env::args_os().any(|s| s == "--portable");
+    if !private {
+        p.ui.history = History::read(portable);
+        if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
+            let _ = bear_player::set_index_directory(dir.join("indexes"));
+        }
+    }
     let args = std::env::args_os()
         .skip(1)
+        .filter(|s| s != "--private" && s != "--portable")
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     if !args.is_empty() {
@@ -562,6 +565,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             p.playing = false;
             p.audio.clear();
             p.media = None;
+            p.loader.cancel();
             p.msg = e
         }
         if checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
@@ -625,6 +629,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     )
     .unwrap();
     p.ingest(vec![dir.clone()], true);
+    p.wait_ready();
     assert_eq!(p.list.len(), 3);
     assert_eq!(p.cues.len(), 1);
     p.seek(6.);
@@ -665,6 +670,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     }
     p.load(0);
     p.load(2);
+    p.wait_ready();
     assert_eq!(p.pos, 6.);
     p.action(Action::Accent(2), &mut c).unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
@@ -685,26 +691,29 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ui = Desktop::default();
     if let Some(path) = std::env::var_os("BEAR_TEST_MOVIE") {
         p.ingest(vec![path.into()], true);
+        p.wait_ready();
         p.tick(0.04).unwrap();
         p.key(K::Space);
         p.seek(0.32);
+        p.wait_ready();
         p.tick(0.04).unwrap();
         assert_eq!(p.pos, 0.32);
-        p.media.as_mut().unwrap().prepare(8).unwrap();
+        p.wait_ready();
         let frame = p.media.as_ref().unwrap().frames[0].clone();
         p.action(Action::Audio(1), &mut c).unwrap();
+        p.wait_ready();
         assert_eq!(p.ui.audio_index, 1);
         p.action(Action::Subtitle(0), &mut c).unwrap();
         assert_eq!(p.cues[0].2.trim(), "Bear test");
         assert!(!p.playing);
         assert_eq!(p.pos, 0.32);
-        p.media.as_mut().unwrap().prepare(8).unwrap();
+        p.wait_ready();
         assert!(p.media.as_ref().unwrap().frames[0] == frame);
         p.key(K::Space);
         p.tick(0.04).unwrap();
         assert!(p.head > 0.32);
         p.seek(0.04);
-        p.media.as_mut().unwrap().prepare(1).unwrap();
+        p.wait_ready();
         p.clear();
     }
     #[cfg(unix)]
@@ -724,11 +733,13 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         f.write_all(&16384i16.to_le_bytes()).unwrap();
         drop(f);
         p.ingest(vec![big], true);
+        p.wait_ready();
         p.tick(0.1).unwrap();
         assert!(p.playing);
         p.key(K::Space);
         let t = (1u64 << 32) as f64 / 16000. + 1.;
         p.seek(t);
+        p.wait_ready();
         p.tick(0.3).unwrap();
         assert_eq!(p.pos, t);
         let m = p.media.as_mut().unwrap();
@@ -756,21 +767,25 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         f.write_all(b"FRAME\n\xeb\xebFRAME\n\x10\x10").unwrap();
         drop(f);
         p.ingest(vec![movie], true);
+        p.wait_ready();
         p.key(K::Space);
         let t = frame as f64 / 25.;
         p.seek(t);
+        p.wait_ready();
         p.tick(1.).unwrap();
         assert_eq!(p.pos, t);
         let m = p.media.as_mut().unwrap();
-        m.prepare((p.pos * m.fps) as usize).unwrap();
+
         assert_eq!(m.frames, [vec![255; 6]]);
         p.key(K::Space);
+        p.wait_ready();
         p.tick(0.041).unwrap();
+        p.wait_ready();
         let m = p.media.as_mut().unwrap();
-        m.prepare((p.pos * m.fps) as usize).unwrap();
+
         assert_eq!(m.frames, [vec![0; 6]]);
         p.seek(0.);
-        p.media.as_mut().unwrap().prepare(0).unwrap();
+        p.wait_ready();
         p.clear()
     }
     fs::remove_dir_all(dir).unwrap()
@@ -795,6 +810,7 @@ fn movie_soak() -> Result<(), String> {
         assert!(info.blocks() * 512 >= info.len());
     }
     p.ingest(vec![file], true);
+    p.wait_ready();
     let m = p.media.as_ref().ok_or_else(|| p.msg.clone())?;
     assert!(m.is_streaming() && !m.samples.is_empty());
     assert!((m.duration() - 274.).abs() < 0.1 && m.fps == 20.);
@@ -816,9 +832,12 @@ fn movie_soak() -> Result<(), String> {
         if !p.playing {
             break;
         }
-        let i = ((p.pos * 20.) as usize).min(5479);
+
         p.prepare_video()?;
         let m = p.media.as_ref().unwrap();
+        let i = m.shown.unwrap();
+        assert_eq!(i, m.timeline.frame(p.pos, m.fps));
+        assert_eq!(m.dropped, 0);
         if seen.last().is_none_or(|&(n, _)| n != i) {
             seen.push((i, checksum(&m.frames[0])));
         }
@@ -853,10 +872,11 @@ fn movie_soak() -> Result<(), String> {
         let target = (index as f64 + 0.1) / 20.;
         let now = Instant::now();
         p.seek(target);
+        p.wait_ready();
         p.tick(0.05)?;
         assert_eq!(p.pos, target);
         let m = p.media.as_mut().unwrap();
-        m.prepare((p.pos * m.fps) as usize)?;
+
         assert_eq!(checksum(&m.frames[0]), expected);
         view::draw(&mut canvas, &font, &mut p)?;
         eprintln!("paused seek to {target} s in {:?}", now.elapsed());

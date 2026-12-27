@@ -2,6 +2,9 @@
 use bear_player::Media;
 use std::path::Path;
 fn main() {
+    if let Some(dir) = std::env::var_os("BEAR_TEST_CACHE") {
+        bear_player::set_index_directory(dir.into()).unwrap();
+    }
     for name in std::env::args().skip(1) {
         let path = Path::new(&name);
         let reference = if name.ends_with("sparse.mp4") {
@@ -35,6 +38,16 @@ fn main() {
             }
         }
         let count = all.frames.len();
+        if path.file_stem().is_some_and(|s| s == "vfr") {
+            for i in 0..count {
+                let t = (i + i / 2) as f64 / 25.;
+                assert!((live.timeline.start(i, live.fps) - t).abs() < 0.0001);
+                assert_eq!(live.timeline.frame(t + 0.001, live.fps), i);
+                if i > 0 {
+                    assert_eq!(live.timeline.frame(t - 0.001, live.fps), i - 1);
+                }
+            }
+        }
         if count > 0 {
             for n in (0..count).chain([count - 1, 0, count / 2, 0]) {
                 live.prepare(n).unwrap();

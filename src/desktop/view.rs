@@ -338,7 +338,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
         }
     }
     fill(b.c, rect(0, bottom, w, 112), PANEL);
-    let duration = p.media.as_ref().map_or(0., Media::duration);
+    let duration = p.media.as_ref().map_or(0., Playback::duration);
     let progress = if duration > 0. {
         (p.pos / duration).clamp(0., 1.)
     } else {
@@ -348,6 +348,20 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
     fill(b.c, rect(20, bottom + 13, w - 40, 4), GRAY);
     fill(b.c, rect(20, bottom + 13, x, 4), accent);
     fill(b.c, rect(17 + x, bottom + 9, 7, 12), accent);
+    if duration > 0. {
+        for t in p.marks.into_iter().flatten() {
+            fill(
+                b.c,
+                rect(
+                    19 + ((w - 40) as f64 * t / duration) as i32,
+                    bottom + 6,
+                    3,
+                    18,
+                ),
+                WHITE,
+            );
+        }
+    }
     b.buttons.push((rect(12, bottom, w - 24, 28), Action::Seek));
     let mut x = 18;
     for (name, key, width, active) in [
@@ -396,7 +410,37 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
         WHITE,
         w - x - 12,
     );
-    let status = if !p.msg.is_empty() {
+    let status = if p.loader.busy() {
+        "Opening media…".into()
+    } else if p.diagnostics
+        && let Some(m) = &p.media
+    {
+        format!(
+            "{:.1} ms decode   {} frames   {:.1} MiB ready   {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
+            m.decode_ms,
+            m.buffered(),
+            m.bytes() as f64 / 1048576.,
+            m.stalls,
+            m.dropped,
+            m.recovered,
+            p.audio.size() as f64 * 125. / p.audio.spec().freq as f64,
+            if let Some(i) = m.shown
+                && m.audio
+            {
+                format!(
+                    "A−V {:+.1} ms",
+                    1000.
+                        * (p.head
+                            - p.speed * p.audio.size() as f64 / 8. / p.audio.spec().freq as f64
+                            - m.timeline.start(i, m.fps))
+                )
+            } else {
+                String::new()
+            }
+        )
+    } else if p.media.as_ref().is_some_and(|m| m.waiting) {
+        "Buffering…".into()
+    } else if !p.msg.is_empty() {
         p.msg.clone()
     } else if p.media.is_none() {
         "Ctrl+O   Open files       Ctrl+D   Folder       Ctrl+A   Add       Ctrl+S   Save playlist"
@@ -450,7 +494,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                 163
             }
             super::Menu::Audio => {
-                let count = p.media.as_ref().map_or(0, Media::audio_tracks);
+                let count = p.media.as_ref().map_or(0, Playback::audio_tracks);
                 if count == 0 {
                     item("No audio tracks", Hide)
                 }

@@ -1,5 +1,7 @@
 mod desktop;
+mod engine;
 use bear_player::{Media, text::*};
+use engine::Playback;
 use fontdue::Font;
 use sdl2::{
     audio::{AudioQueue, AudioSpecDesired},
@@ -24,10 +26,13 @@ struct Player {
     ui: desktop::Desktop,
     list: Vec<PathBuf>,
     idx: usize,
-    media: Option<Media>,
+    media: Option<Playback>,
+    loader: engine::Loader,
+    diagnostics: bool,
     cues: Vec<Cue>,
     playing: bool,
     repeat: bool,
+    marks: [Option<f64>; 2],
     cc: bool,
     volume: f32,
     speed: f64,
@@ -42,7 +47,10 @@ impl Player {
         self.ui.adaptive.reset();
         self.ui.behind = false;
         self.audio.clear();
-        self.pos = t.clamp(0., self.media.as_ref().map_or(0., Media::duration));
+        self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
+        if let Some(m) = &mut self.media {
+            m.seek(self.pos)
+        }
         self.head = self.pos
     }
     fn start(&mut self, i: usize, restore: bool) {
@@ -50,6 +58,7 @@ impl Player {
         if self.list.is_empty() {
             return;
         }
+        self.marks = [None; 2];
         self.idx = i % self.list.len();
         self.seek(0.);
         self.cues.clear();
@@ -57,25 +66,59 @@ impl Player {
         self.ui.audio_index = 0;
         self.msg.clear();
         self.media = None;
-        let p = &self.list[self.idx];
-        match Media::playback(p) {
-            Ok(m) => {
-                self.media = Some(m);
-                self.playing = true;
-                self.tracks(restore)
+        self.playing = true;
+        self.loader.open(self.list[self.idx].clone(), 0, restore);
+    }
+    fn poll_open(&mut self) {
+        let Some((result, track, restore)) = self.loader.poll() else {
+            return;
+        };
+        match result {
+            Ok(media) => {
+                let switching = self.media.is_some();
+                self.media = Some(media);
+                if switching {
+                    self.ui.audio_index = track;
+                    self.seek(self.pos);
+                } else {
+                    let extra = std::mem::take(&mut self.ui.captions);
+                    self.tracks(restore);
+                    for (name, cues) in extra {
+                        self.register(name, cues)
+                    }
+                }
             }
             Err(e) => {
                 self.msg = e;
-                self.playing = false
+                if self.media.is_none() {
+                    self.playing = false
+                }
             }
+        }
+    }
+    #[cfg(test)]
+    fn wait_ready(&mut self) {
+        let start = Instant::now();
+        loop {
+            self.poll_open();
+            if !self.loader.busy() {
+                let m = self.media.as_mut().expect(&self.msg);
+                if m.poll(self.pos).unwrap() {
+                    self.prepare_video().unwrap();
+                    return;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "worker timeout");
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
         if let Some(m) = self.media.as_mut()
+            && m.poll(self.pos)?
             && !m.frames.is_empty()
         {
-            let i = (self.pos * m.fps) as usize;
-            m.prepare(i)?;
+            let i = m.timeline.frame(self.pos, m.fps);
+
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
             self.ui.adaptive.update(
                 i,
@@ -88,6 +131,7 @@ impl Player {
         Ok(())
     }
     fn tick(&mut self, dt: f64) -> Result<(), String> {
+        self.poll_open();
         self.ui.behind = false;
         if !self.playing {
             self.audio.pause();
@@ -96,8 +140,12 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
+        if !m.poll(self.pos)? {
+            self.audio.pause();
+            return Ok(());
+        }
         let previous = self.pos;
-        if m.samples.is_empty() {
+        if !m.audio {
             self.head = (self.head + dt * self.speed)
                 .min(previous + (0.25 * self.speed).max(dt * self.speed));
             self.pos = self.head
@@ -105,16 +153,21 @@ impl Player {
             let step = self.speed / self.audio.spec().freq as f64;
             let mut data = Vec::new();
             // Keep audio within a bounded lead when rendering falls behind.
-            let horizon = if m.frames.is_empty() {
+            let mut horizon = if m.frames.is_empty() {
                 m.duration()
             } else {
                 m.duration().min(previous + 0.15 * self.speed)
             };
+            if let [Some(_), Some(b)] = self.marks {
+                horizon = horizon.min(b)
+            }
             for _ in self.audio.size() / 8..6144 {
                 if self.head >= horizon {
                     break;
                 }
-                let pair = m.sample((self.head * m.rate as f64) as usize)?;
+                let Some(pair) = m.sample((self.head * m.rate as f64) as usize) else {
+                    break;
+                };
                 data.extend(pair.map(|v| {
                     if v.is_finite() {
                         (v * self.volume).clamp(-1., 1.)
@@ -128,16 +181,31 @@ impl Player {
                 self.audio.queue_audio(&data)?
             }
             self.audio.resume();
-            self.pos = (self.head - self.audio.size() as f64 / 8. * step).max(0.);
+            self.pos = (self.head - self.audio.size() as f64 / 8. * step).max(previous);
         }
         // When a tick spans several frame boundaries, present the oldest
         // due frame first. Immediate subsequent cycles drain the backlog.
         if !m.frames.is_empty() {
-            let next = (previous * m.fps).floor() + 1.;
-            if (self.pos * m.fps).floor() > next && next < m.duration() * m.fps {
-                self.pos = (next + 0.001) / m.fps;
+            let next = m.timeline.frame(previous, m.fps) + 1;
+            let deadline = m.timeline.start(next, m.fps);
+            if (m.timeline.frame(self.pos, m.fps) > next || self.pos >= m.duration())
+                && deadline < m.duration()
+            {
+                self.pos = deadline;
                 self.ui.behind = true;
             }
+        }
+        if let [Some(a), Some(b)] = self.marks
+            && self.pos + 1e-9 >= b
+        {
+            self.seek(a);
+            return Ok(());
+        }
+        if self.pos < m.duration() && !m.poll(self.pos)? {
+            self.pos = previous;
+            self.audio.pause();
+            self.ui.behind = false;
+            return Ok(());
         }
         if self.pos >= m.duration() {
             if self.repeat {
@@ -151,7 +219,43 @@ impl Player {
     }
     fn key(&mut self, k: K) {
         match k {
-            K::Space if self.media.is_some() => {
+            K::Comma | K::Period if self.media.as_ref().is_some_and(|m| m.video) => {
+                let m = self.media.as_ref().unwrap();
+                let i = m.timeline.frame(self.pos, m.fps);
+                let t = m.timeline.start(
+                    if k == K::Comma {
+                        i.saturating_sub(1)
+                    } else {
+                        i + 1
+                    },
+                    m.fps,
+                );
+                self.playing = false;
+                self.audio.pause();
+                if t < m.duration() {
+                    self.seek(t);
+                }
+            }
+            K::LeftBracket if self.media.is_some() => {
+                self.marks = [Some(self.pos), None];
+                self.msg = format!("Loop start {:.3}s", self.pos);
+            }
+            K::RightBracket if self.media.is_some() => {
+                let a = self.marks[0].unwrap_or(0.);
+                if self.pos > a + 0.001 {
+                    self.marks = [Some(a), Some(self.pos)];
+                    self.msg = format!("Repeat {:.3} – {:.3}s", a, self.pos);
+                    self.seek(a)
+                } else {
+                    self.msg = "Set the end after the loop start".into()
+                }
+            }
+            K::Backslash => {
+                self.marks = [None; 2];
+                self.msg = "Loop cleared".into();
+            }
+            K::F3 => self.diagnostics = !self.diagnostics,
+            K::Space if self.media.is_some() || self.loader.busy() => {
                 self.playing = !self.playing;
                 if !self.playing {
                     self.audio.pause();
@@ -304,12 +408,15 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     )?;
     let p = Player {
         ui: Default::default(),
+        loader: Default::default(),
+        diagnostics: false,
         list: vec![],
         idx: 0,
         media: None,
         cues: vec![],
         playing: false,
         repeat: false,
+        marks: [None; 2],
         cc: true,
         volume: 0.8,
         speed: 1.,
@@ -344,12 +451,16 @@ mod tests {
             .unwrap();
         let mut p = Player {
             ui: Default::default(),
+            loader: Default::default(),
+            diagnostics: false,
             list: vec![],
             idx: 0,
-            media: Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb"),
+            media: Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb")
+                .map(|m| Playback::new(m).unwrap()),
             cues: vec![],
             playing: true,
             repeat: false,
+            marks: [None; 2],
             cc: true,
             volume: 0.8,
             speed: 1.,
@@ -359,13 +470,16 @@ mod tests {
             msg: String::new(),
             audio,
         };
+        p.wait_ready();
         p.tick(0.25).unwrap();
         assert_eq!(p.pos, 0.25);
         p.key(K::Space);
+        p.wait_ready();
         p.tick(0.25).unwrap();
         assert_eq!(p.pos, 0.25);
         p.key(K::Space);
         p.key(K::Equals);
+        p.wait_ready();
         p.tick(0.2).unwrap();
         assert_eq!(p.pos, 0.5);
         p.key(K::R);
@@ -383,22 +497,45 @@ mod tests {
         for _ in 0..8 {
             clip.extend_from_slice(b"FRAME\n\x10\x10\xeb\xeb\x10\x10\xeb\xeb");
         }
-        p.media = Media::decode(&clip);
+        p.media = Media::decode(&clip).map(|m| Playback::new(m).unwrap());
         p.speed = 1.;
         p.playing = true;
         p.repeat = false;
         p.seek(0.);
+        p.wait_ready();
         p.prepare_video().unwrap();
         let pixels = |p: &Player| p.ui.adaptive.pixels(&p.media.as_ref().unwrap().frames[0])[6];
         assert_eq!(pixels(&p), 0);
         p.key(K::D);
+        p.wait_ready();
         p.prepare_video().unwrap();
         assert_eq!(pixels(&p), 255);
         p.key(K::D);
+        let start = Instant::now();
+        while p.media.as_ref().unwrap().buffered() < 4 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            p.wait_ready();
+            std::thread::sleep(Duration::from_millis(1));
+        }
         for n in 1..=4 {
             p.tick(if n == 1 { 0.165 } else { 0. }).unwrap();
             assert_eq!((p.pos * 25.) as usize, n);
         }
+        p.key(K::Comma);
+        p.wait_ready();
+        assert!(!p.playing);
+        assert_eq!(p.pos, 0.12);
+        p.key(K::LeftBracket);
+        p.key(K::Period);
+        p.wait_ready();
+        assert_eq!(p.pos, 0.16);
+        p.key(K::RightBracket);
+        p.wait_ready();
+        p.key(K::Space);
+        p.tick(0.041).unwrap();
+        assert_eq!(p.pos, 0.12);
+        p.key(K::Backslash);
+        assert_eq!(p.marks, [None; 2]);
         p.seek(0.24);
         p.tick(0.).unwrap();
         assert_eq!(p.pos, 0.24);

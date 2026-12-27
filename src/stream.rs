@@ -37,7 +37,7 @@ impl Stream {
                 || mp3::header(&h).is_some() =>
             {
                 let p = mp3::offset(&h)? as u64;
-                let c = Compressed::index(&mut file, p, end)?;
+                let c = Compressed::index(&mut file, p, end, index::Cache::for_file(path))?;
                 let count = c.frames * c.unit;
                 (Layout::Audio(Box::new(c)), 0, 1, count as u64)
             }
@@ -56,10 +56,31 @@ impl Stream {
                 if pos >= end || be(&h, 4)? & 0x7fffffff != 34 {
                     return None;
                 }
+                let cache = index::Cache::for_file(path);
+                let anchors = cache
+                    .as_ref()
+                    .and_then(|c| c.read())
+                    .and_then(|words| {
+                        if words.len() % 2 != 0 {
+                            return None;
+                        }
+                        let a = words
+                            .chunks_exact(2)
+                            .map(|p| (p[0] as usize, p[1]))
+                            .collect::<Vec<_>>();
+                        (a.first() == Some(&(0, pos))
+                            && a.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+                            && a.last()?.0 < count
+                            && a.last()?.1 < end)
+                            .then_some(a)
+                    })
+                    .unwrap_or_else(|| vec![(0, pos)]);
                 (
                     Layout::Flac(Flac {
+                        cache,
+                        saved: anchors.len(),
                         info,
-                        anchors: vec![(0, pos)],
+                        anchors,
                         end,
                     }),
                     0,
@@ -228,6 +249,7 @@ impl Media {
         if let Some(m) = movie::Movie::open(path, 0) {
             return Ok(m);
         }
+        index::active().ok_or("Open cancelled")?;
         Self::open(path)
     }
     pub fn is_streaming(&self) -> bool {
@@ -302,13 +324,35 @@ fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
     }
 }
 impl Compressed {
-    fn index(f: &mut BufReader<File>, base: u64, end: u64) -> Option<Self> {
+    fn index(
+        f: &mut BufReader<File>,
+        base: u64,
+        end: u64,
+        cache: Option<index::Cache>,
+    ) -> Option<Self> {
         let mut pos = base;
         let mut anchors = vec![];
         let mut frames = 0;
         let (rate, _, unit) = packet(&read(f, pos, 7)?)?;
+        if let Some(words) = cache.as_ref().and_then(|c| c.read())
+            && let Some((&n, points)) = words.split_first()
+            && n > 0
+            && n <= (end - base) / 7
+            && points.len() == n.div_ceil(256) as usize
+            && points.first() == Some(&base)
+            && points.last()? < &end
+            && points.windows(2).all(|v| v[0] < v[1])
+        {
+            anchors = points.to_vec();
+            frames = n as usize;
+            pos = end;
+        }
+        let missed = pos != end;
         f.seek(SeekFrom::Start(pos)).ok()?;
         while pos < end {
+            if frames % 256 == 0 {
+                index::active()?;
+            }
             let mut h = [0; 7];
             f.read_exact(&mut h).ok()?;
             if end - pos == 128 && h.starts_with(b"TAG") {
@@ -324,6 +368,9 @@ impl Compressed {
             f.seek_relative(n as i64 - 7).ok()?;
             pos += n as u64;
             frames += 1;
+        }
+        if missed && let Some(cache) = cache {
+            cache.write(std::iter::once(frames as u64).chain(anchors.iter().copied()))
         }
         let (rate, unit) = if unit == 1024 {
             let (idx, nc, h, len) = aac::header(&read(f, base, 7)?)?;
@@ -371,6 +418,7 @@ impl Compressed {
         while self.next < self.frames.min(target + 12) {
             let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
             let b = read(f, self.pos, len)?;
+            let before = m.samples.len();
             let result = if self.unit == 1152 || self.unit == 576 {
                 self.mp.frame(&b, &mut m.samples)
             } else {
@@ -379,8 +427,16 @@ impl Compressed {
             };
             if self.next < target {
                 m.samples.clear()
-            } else {
-                result?
+            } else if result.is_none() || m.samples.len() != before + self.unit {
+                if !m.recovery {
+                    return None;
+                }
+                m.samples.truncate(before);
+                m.samples.resize(before + self.unit, [0.; 2]);
+                m.recovered += 1;
+                self.ad = Default::default();
+                // Keep the MP3 bit reservoir for subsequent dependent frames.
+                self.mp.reset_signal();
             }
             self.pos += len as u64;
             self.next += 1
@@ -389,9 +445,20 @@ impl Compressed {
     }
 }
 struct Flac {
+    cache: Option<index::Cache>,
+    saved: usize,
     info: Vec<u8>,
     anchors: Vec<(usize, u64)>,
     end: u64,
+}
+impl Drop for Flac {
+    fn drop(&mut self) {
+        if self.anchors.len() > self.saved
+            && let Some(c) = &self.cache
+        {
+            c.write(self.anchors.iter().flat_map(|&(s, p)| [s as u64, p]))
+        }
+    }
 }
 impl Flac {
     fn load(&mut self, f: &mut BufReader<File>, m: &mut Media, n: usize) -> Option<()> {

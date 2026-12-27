@@ -4,7 +4,7 @@ An early Rust desktop media player for Windows and Linux. Drop files onto the pl
 
 All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. Fontdue rasterizes interface text. There is no system codec fallback.
 
-Version 0.5 adds three desktop layouts, queue editing, recent files, audio and subtitle selection, and RF64/BW64 playback. It also expands H.264 and HE-AAC decoding. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
+The current development build adds background loading and decoding, variable-rate AVC playback, frame stepping and A–B repeat. See the [implementation checklist](ROADMAP.md). See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
 
 ## Desktop
 
@@ -14,6 +14,10 @@ Start in **Split** with the playlist beside the video. Choose **Cinema** for a f
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
 - **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint. **Color** selects one of six dark-theme accents. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
 - **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
+
+Use `--portable` to store history and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
+
+F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
 
 ## Build and run
 
@@ -39,8 +43,8 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
-| MOV / MP4 | Constant-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
-| MKV / MKA | Constant-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
+| MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
+| MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
 | Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
 | SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem sidecars are detected. Drop a subtitle file to select it. Styling and positioning are not rendered |
@@ -57,7 +61,7 @@ There is no single file duration cap. MP4 indexes up to 4 million samples per tr
 
 The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
-When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. Indexing, seeking and decoding run synchronously. Large inputs, distant seeks and high resolutions can stall the interface. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
+When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
 
 ## Controls
 
@@ -68,6 +72,9 @@ When playback falls behind, the player presents successive frames without the no
 | Show queue, remove current, shuffle | Q, Delete, X |
 | Audio menu, caption menu | A, T |
 | Play or pause, stop | Space, S |
+| Pause and step one frame backward or forward | Comma, period |
+| Mark loop start, end and clear | Left bracket, right bracket, backslash |
+| Toggle playback diagnostics | F3 |
 | Previous, next, cycle repeat | P, N, R |
 | Seek five seconds | Left, Right |
 | Volume, mute | Up, Down, M |
@@ -88,6 +95,14 @@ python tests/codecs.py
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
 
+### Decoder benchmark and integrity scan
+
+```sh
+cargo run --release --locked --example benchmark -- "movie.mp4"
+```
+
+This uses strict playback, visits successive display frames and audio samples, and repeats for additional supported audio tracks. It exits on the first detected decode error. Successful decoding cannot detect every form of corruption. Timing excludes opening and device output. CPU time is available on Windows and 64-bit Linux.
+
 ### Sustained playback above 4 GiB
 
 Install NumPy and FFmpeg and choose a new output path on a filesystem with at least 4.4 GB free. On Linux run
@@ -102,4 +117,4 @@ The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 
 
 ## Next priorities
 
-Move indexing and decoding off the UI thread, handle variable timestamps, broaden interlaced AVC coverage and add multichannel audio.
+See [ROADMAP.md](ROADMAP.md) for feature coverage and outstanding tests.

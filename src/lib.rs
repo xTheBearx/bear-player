@@ -2,15 +2,20 @@ mod aac;
 mod avc;
 mod bits;
 mod coeff;
+mod color;
 mod containers;
 mod flac;
+mod index;
 mod jpeg;
+pub use index::{open_interruptible, set_index_directory};
 mod movie;
 mod mp3;
 mod qmf;
 mod sbr;
 mod stream;
 pub mod text;
+mod timing;
+pub use timing::Timeline;
 pub struct Media {
     movie: Option<Box<movie::Movie>>,
     stream: Option<stream::Stream>,
@@ -22,6 +27,9 @@ pub struct Media {
     pub w: usize,
     pub h: usize,
     pub fps: f64,
+    pub timeline: Timeline,
+    recovery: bool,
+    pub recovered: u64,
 }
 const LIMIT: usize = 512 * 1024 * 1024;
 fn le(b: &[u8], p: usize) -> Option<usize> {
@@ -54,10 +62,17 @@ impl Default for Media {
             w: 0,
             h: 0,
             fps: 1.,
+            timeline: Default::default(),
+            recovery: false,
+            recovered: 0,
         }
     }
 }
 impl Media {
+    /// Opt into timed concealment after a successful strict probe.
+    pub fn enable_recovery(&mut self) {
+        self.recovery = true;
+    }
     pub fn duration(&self) -> f64 {
         if let Some(movie) = &self.movie {
             return movie.duration(self);
@@ -65,7 +80,8 @@ impl Media {
         if let Some(d) = self.stream_duration() {
             return d;
         }
-        (self.samples.len() as f64 / self.rate as f64).max(self.frames.len() as f64 / self.fps)
+        (self.samples.len() as f64 / self.rate as f64)
+            .max(self.timeline.duration(self.frames.len(), self.fps))
     }
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         use std::io::Read;

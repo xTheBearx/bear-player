@@ -26,6 +26,10 @@ impl Media {
         let plane = if sy == 0 { 0 } else { stride * h.div_ceil(sy) };
         let len = w * h + 2 * plane;
         let b = b.get(..len)?;
+        if sy == 2 {
+            self.frames.push(color::rgb420(b, w, h));
+            return Some(len);
+        }
         let mut rgb = Vec::with_capacity(w * h * 3);
         for i in 0..w * h {
             let y = (b[i] as i32 - 16) * 298;
@@ -286,7 +290,14 @@ impl Media {
             }
         }
         let mut packets = vec![];
+        let scale = element(seg, 0x1549a966)
+            .and_then(|b| element(b, 0x2ad7b1))
+            .and_then(number)
+            .unwrap_or(1_000_000) as f64
+            / 1e9;
+        let mut pts = vec![];
         for (_, cluster) in elements(seg).filter(|(id, _)| *id == 0x1f43b675) {
+            let clock = number(element(cluster, 0xe7)?)? as f64;
             for (id, d) in elements(cluster) {
                 let mut block = match id {
                     0xa3 => d,
@@ -298,6 +309,10 @@ impl Media {
                     return None;
                 }
                 if vtr == Some(id) {
+                    pts.push(
+                        (clock + i16::from_be_bytes(block.get(..2)?.try_into().ok()?) as f64)
+                            * scale,
+                    );
                     self.room()?;
                     if let Some(n) = size {
                         avc.packet(self, &block[3..], n)?
@@ -314,6 +329,9 @@ impl Media {
                     return None;
                 }
             }
+        }
+        if !pts.is_empty() {
+            self.timeline = Timeline::ordered(pts, 1. / self.fps)?.0;
         }
         if aac.enhanced {
             self.rate *= 2

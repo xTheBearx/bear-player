@@ -417,6 +417,11 @@ pub struct Decoder {
     reservoir: Vec<u8>,
 }
 impl Decoder {
+    pub fn reset_signal(&mut self) {
+        let bytes = std::mem::take(&mut self.reservoir);
+        *self = Self::default();
+        self.reservoir = bytes[bytes.len().saturating_sub(511)..].to_vec();
+    }
     pub fn frame(&mut self, frame: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
         let rate = rate_index(frame)?;
         let granules = if rate < 3 { 2 } else { 1 };

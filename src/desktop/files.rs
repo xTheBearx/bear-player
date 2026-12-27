@@ -180,7 +180,7 @@ pub struct History {
     pub file: Option<PathBuf>,
 }
 impl History {
-    pub fn read() -> Self {
+    pub fn read(portable: bool) -> Self {
         let folder = std::env::var_os(if cfg!(windows) {
             "APPDATA"
         } else {
@@ -188,6 +188,13 @@ impl History {
         })
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+        let folder = if portable {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(PathBuf::from))
+        } else {
+            folder
+        };
         let file = folder.map(|p| p.join("bear-player").join("history.txt"));
         let mut h = Self {
             file,

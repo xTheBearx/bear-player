@@ -299,6 +299,16 @@ with tempfile.TemporaryDirectory() as temp:
     print(example("seek", "signal.wav", "signal.au", "signal.flac", "video.y4m",
                   "32000.mp3", "44100.mp3", "48000.mp3", "lc.aac", "noise.aac",
                   "movie.mp4", "movie.mkv", "long.mp3", "multi.h264", "sparse.mp4").decode())
+    cache=root/"index"
+    os.environ["BEAR_TEST_CACHE"]=str(cache)
+    for attempt in range(3):
+        example("seek","long.mp3","lc.aac","signal.flac")
+        entries=list(cache.glob("*.idx"))
+        assert len(entries)>=2 and all(f.stat().st_size>=16 for f in entries)
+        if attempt==1:
+            for f in entries:
+                f.write_bytes(b"damaged")
+    del os.environ["BEAR_TEST_CACHE"]
     lower = []
     for rate in ["8000","11025","12000","16000","22050","24000"]:
         name=rate+".mp3"
@@ -316,7 +326,26 @@ with tempfile.TemporaryDirectory() as temp:
        "-x264-params","bframes=2:ref=1:b-pyramid=none:weightp=0:weightb=0","main.h264")
     ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",*high,"-g","25","gops.mp4")
     ff("-i","video.y4m",*high,"-x264-params","cabac=0:ref=1:bframes=0","high-cavlc.h264")
+    ff("-i","gops.mp4","-f","lavfi","-i","sine=frequency=440:duration=2:sample_rate=48000",
+       "-c:v","copy","-c:a","aac","-aac_pns","0","clean.mp4")
+    for stream,packet,name in [("v",7,"broken-video.mp4"),("a",30,"broken-audio.mp4")]:
+        import json
+        info=json.loads(sp.check_output(["ffprobe","-v","error","-select_streams",stream,
+             "-show_entries","packet=pos,size","-of","json","clean.mp4"],cwd=root))
+        p=info["packets"][packet]
+        start,size=int(p["pos"]),int(p["size"])
+        data=bytearray((root/"clean.mp4").read_bytes())
+        data[start:start+size]=b"\xff"*size
+        (root/name).write_bytes(data)
+        assert sp.run([Path("target/release/examples/benchmark").resolve(),root/name],
+                      capture_output=True).returncode!=0
+    example("recovery","clean.mp4","broken-video.mp4","broken-audio.mp4")
     videos=["high-cavlc.h264","main.h264","high.h264","high.mp4","high.mkv","gops.mp4"]
+    # Preserve a deliberate 40/80 ms cadence across B-picture reordering.
+    ff("-i","video.y4m","-vf","setpts=N+floor(N/2)","-fps_mode","vfr",
+       *high,"-use_editlist","0","vfr.mp4")
+    ff("-i","vfr.mp4","-c","copy","vfr.mkv")
+    videos.extend(["vfr.mp4","vfr.mkv"])
     # Check frame order and sample precision across both access paths.
     for name, params in [
         ("temporal.h264", "direct=temporal"),
