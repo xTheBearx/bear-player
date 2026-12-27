@@ -123,6 +123,9 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                         | "264"
                         | "avc"
                         | "y4m"
+                        | "png"
+                        | "bmp"
+                        | "gif"
                         | "rf64"
                         | "bw64"
                 )

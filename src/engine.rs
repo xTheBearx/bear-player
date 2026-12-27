@@ -9,6 +9,7 @@ use std::sync::{
 };
 type OpenResult = Result<Playback, String>;
 struct Request {
+    slide: f64,
     cancel: Arc<AtomicBool>,
     path: PathBuf,
     track: usize,
@@ -16,11 +17,15 @@ struct Request {
 }
 #[derive(Default)]
 pub struct Loader {
+    pub interval: usize,
     cancel: Option<Arc<AtomicBool>>,
     queue: Option<Sender<Request>>,
     pending: Option<(Receiver<OpenResult>, usize, bool)>,
 }
 impl Loader {
+    pub fn seconds(&self) -> f64 {
+        [5., 10., 15., 30., 1., 2., 3.][self.interval]
+    }
     pub fn cancel(&mut self) {
         if let Some(flag) = self.cancel.take() {
             flag.store(true, Ordering::Relaxed);
@@ -34,6 +39,7 @@ impl Loader {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
+        let slide = self.seconds();
         let queue = self.queue.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Request>();
             std::thread::spawn(move || {
@@ -46,8 +52,16 @@ impl Loader {
                     })
                     .map_err(|_| "Indexer failed".to_string())
                     .and_then(|r| r)
-                    .and_then(|m| {
+                    .and_then(|mut m| {
+                        let still = matches!(extension(&job.path).as_str(), "bmp" | "gif" | "png")
+                            && m.frames.len() == 1
+                            && !m.is_streaming();
+                        if still {
+                            m.timeline = Default::default();
+                            m.fps = 1. / job.slide;
+                        }
                         let mut state = Playback::new(m)?;
+                        state.still = still;
                         let path = job.path.with_extension("chapters");
                         if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
                             && let Ok(s) = fs::read_to_string(path)
@@ -66,6 +80,7 @@ impl Loader {
         });
         let (reply, rx) = mpsc::channel();
         let _ = queue.send(Request {
+            slide,
             cancel,
             path,
             track,
@@ -117,6 +132,7 @@ pub struct Playback {
     end: bool,
     failure: Option<String>,
     pub video: bool,
+    pub still: bool,
     pub audio: bool,
     pub rate: u32,
     pub w: usize,
@@ -154,6 +170,7 @@ impl Playback {
             end: false,
             failure: None,
             video: !media.frames.is_empty(),
+            still: false,
             audio: !media.samples.is_empty(),
             rate: media.rate,
             w: media.w,

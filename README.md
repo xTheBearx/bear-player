@@ -45,6 +45,9 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
 | MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
 | MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
+| PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
+| BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
+| GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
 | Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
 | SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem sidecars are detected. Drop a subtitle file to select it. Styling and positioning are not rendered |
@@ -62,6 +65,10 @@ There is no single file duration cap. MP4 indexes up to 4 million samples per tr
 The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
 When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
+
+## Slideshows
+
+Open a folder or add still images to the queue. Each image displays for five seconds. Press I to cycle through 10, 15, 30, 1, 2, 3 and 5 seconds. Use Space to hold the current image, P and N to move between slides, and Repeat all to loop. Animated GIFs use frame delays instead. Images are decoded in memory with an 8192-pixel limit on either axis and a 512 MiB decoded frame budget.
 
 ## Picture and chapters
 

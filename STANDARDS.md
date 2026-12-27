@@ -102,5 +102,7 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | RTMP | [Adobe protocol mirror](https://rtmp.veriskope.com/pdf/rtmp_specification_1.0.pdf#page=3) |
 | MMS | [Microsoft MS-MMSP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-mmsp/01f2fe19-04a4-4b2a-ab81-6118b757c8d3) |
 | ISO images | [ECMA-119](https://ecma-international.org/publications-and-standards/standards/ecma-119/) |
+| GIF | [GIF89a](https://www.w3.org/Graphics/GIF/spec-gif89a.txt) |
+| PNG compression | [RFC 1950 zlib](https://www.rfc-editor.org/rfc/rfc1950), [RFC 1951 DEFLATE](https://www.rfc-editor.org/rfc/rfc1951) |
 | PNG | [W3C PNG](https://www.w3.org/TR/png/) |
 | BMP | [Microsoft bitmap storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage) |

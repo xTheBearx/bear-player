@@ -568,6 +568,10 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             super::Menu::Video => {
                 item("Chapters    J", Menu(super::Menu::Chapters));
                 item("Interface color…", Menu(super::Menu::Color));
+                item(
+                    &format!("Slideshow    {} s    I", p.loader.seconds()),
+                    Key(K::I),
+                );
                 item("Save frame PNG    F8", Key(K::F8));
                 item("Save contact sheet    F9", Key(K::F9));
                 item("Picture in picture    Y", Key(K::Y));

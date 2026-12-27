@@ -254,6 +254,17 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    for image,options in [
+        ("plain.png",["-pix_fmt","rgb24"]),("adam.png",["-pix_fmt","rgb24","-pred","mixed","-flags","+ilme"]),
+        ("gray.png",["-pix_fmt","gray"]),("indexed.png",["-pix_fmt","pal8"]),
+        ("bottom.bmp",["-pix_fmt","bgr24"]),("palette.bmp",["-pix_fmt","pal8"]),
+        ("motion.gif",["-pix_fmt","rgb8"])]:
+        ff("-f","lavfi","-i","testsrc2=s=170x110:r=10:d=1","-frames:v",
+           "10" if image.endswith("gif") else "1","-threads:v","1",*options,image)
+        expected=ff("-i",image,"-vsync","0","-pix_fmt","rgb24","-f","rawvideo","-")
+        actual=example("rgb",image)
+        assert actual==expected,(image,len(actual),len(expected))
+        print(image,"exact RGB")
     ff("-f", "lavfi", "-i", "aevalsrc=0.6*sin(300*t)|0.4*cos(533*t):s=44100:d=0.55", "signal.wav")
     ff("-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.5", "video.y4m")
     for ext in ["flac", "au"]:

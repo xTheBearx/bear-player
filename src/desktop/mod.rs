@@ -321,6 +321,15 @@ impl Player {
                 self.ui.page = page;
                 self.ui.menu = Some(Menu::Video);
             }
+            Action::Key(K::I) => {
+                self.loader.interval = (self.loader.interval + 1) % 7;
+                if self.media.as_ref().is_some_and(|m| m.still) {
+                    let paused = !self.playing;
+                    self.start(self.idx, false);
+                    self.playing = !paused;
+                }
+                self.msg = format!("Slideshow · {} s per image", self.loader.seconds());
+            }
             Action::Key(K::F8) => self.export(false),
             Action::Key(K::F9) => self.export(true),
             Action::Key(K::Y) => {
@@ -783,6 +792,23 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.key(K::R);
     p.key(K::R);
     assert!(p.ui.repeat_all && !p.repeat);
+    p.clear();
+    p.ui = Desktop::default();
+    let image = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|e| extension(&e.path()) == "png")
+        .unwrap()
+        .path();
+    p.ingest(vec![image.clone(), image], true);
+    p.wait_ready();
+    assert_eq!(p.media.as_ref().unwrap().duration(), 5.);
+    p.action(Action::Key(K::I), &mut c).unwrap();
+    p.wait_ready();
+    assert_eq!(p.media.as_ref().unwrap().duration(), 10.);
+    p.tick(10.1).unwrap();
+    p.wait_ready();
+    assert_eq!(p.idx, 1);
     p.clear();
     p.ui = Desktop::default();
     if let Some(path) = std::env::var_os("BEAR_TEST_MOVIE") {

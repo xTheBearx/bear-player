@@ -6,7 +6,9 @@ mod coeff;
 mod color;
 mod containers;
 mod flac;
+mod images;
 mod index;
+mod inflate;
 mod jpeg;
 pub use index::{open_interruptible, set_index_directory};
 mod movie;
@@ -99,6 +101,9 @@ impl Media {
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut m = Self::default();
         match b.get(..4)? {
+            b"GIF8" => images::gif(&mut m, b)?,
+            _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
+            b"\x89PNG" => png::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 avc::annex(&mut m, b)?
             }

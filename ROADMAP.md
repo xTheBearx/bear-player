@@ -39,7 +39,7 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 
 ## 0.8 — Formats
 
-- [ ] PNG, BMP and GIF playback and slideshows
+- [x] PNG, BMP and GIF playback and slideshows
 - [ ] MPEG-1/2 video and MPEG-TS
 - [ ] AC-3 and E-AC-3
 - [ ] Vorbis and Opus in Ogg and WebM
