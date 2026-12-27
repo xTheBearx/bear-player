@@ -196,7 +196,7 @@ impl Channel {
                             if v >= 1 << (n - 1) {
                                 v -= 1 << n
                             }
-                            let k = -(PI * v as f64
+                            let k = (PI * v as f64
                                 / ((1i32 << precision) + if v < 0 { 1 } else { -1 }) as f64)
                                 .sin();
                             let old = lpc.clone();
@@ -386,6 +386,8 @@ fn inverse(x: &[f64]) -> Vec<f64> {
 }
 #[derive(Default)]
 pub struct Decoder {
+    sbr: super::sbr::Sbr,
+    pub enhanced: bool,
     last: [Vec<f64>; 2],
     shape: [bool; 2],
     rng: u32,
@@ -453,6 +455,7 @@ impl Decoder {
             .iter()
             .fold(0x72154b7du32, |v, &b| v.rotate_left(5) ^ b as u32);
         let mut r = Bits::new(data);
+        let start = out.len();
         let mut decoded = false;
         loop {
             match r.get(3)? {
@@ -514,9 +517,29 @@ impl Decoder {
                     if n == 15 {
                         n = 14 + r.get(8)?
                     }
-                    r.skip(8 * n)?
+                    let end = r.pos + n * 8;
+                    if end > r.end {
+                        return None;
+                    }
+                    if n > 0 && decoded {
+                        let ty = r.get(4)?;
+                        if ty == 13 || ty == 14 {
+                            if ty == 14 {
+                                r.skip(10)?
+                            }
+                            let mut payload = r.clone();
+                            payload.end = end;
+                            self.sbr.apply(&mut payload, 2 * RATES[idx], nc, out)?;
+                            self.enhanced = true;
+                        }
+                    }
+                    r.pos = end;
                 }
-                7 => return decoded.then_some(()),
+                7 => {
+                    return (decoded
+                        && out.len() - start == if self.enhanced { 2048 } else { 1024 })
+                    .then_some(());
+                }
                 _ => return None,
             }
         }
@@ -526,21 +549,36 @@ pub fn decode(m: &mut Media, mut b: &[u8]) -> Option<()> {
     let mut d = Decoder::default();
     while !b.is_empty() {
         let (idx, nc, start, len) = header(b)?;
-        if !m.samples.is_empty() && m.rate != RATES[idx] as u32 {
+        if !m.samples.is_empty() && m.rate != (RATES[idx] << d.enhanced as usize) as u32 {
             return None;
         }
         m.rate = RATES[idx] as u32;
         d.packet(b.get(start..len)?, idx, nc, &mut m.samples)?;
+        m.rate <<= d.enhanced as usize;
         b = &b[len..]
     }
     Some(())
 }
 pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     let mut r = Bits::new(b);
-    if r.get(5)? != 2 {
-        return None;
-    }
+    let object = r.get(5)?;
     let idx = r.get(4)?;
     let nc = r.get(4)?;
-    (idx < 13 && (1..=2).contains(&nc) && r.get(3)? == 0).then_some((idx, nc))
+    if idx >= 13 || !(1..=2).contains(&nc) {
+        return None;
+    }
+    if object == 5 {
+        let ext = r.get(4)?;
+        if *RATES.get(ext)? != RATES[idx] * 2 || r.get(5)? != 2 {
+            return None;
+        }
+    } else if object != 2 {
+        return None;
+    }
+    (r.get(3)? == 0).then_some((idx, nc))
+}
+pub fn unit(data: &[u8], idx: usize, nc: usize) -> Option<usize> {
+    let mut out = vec![];
+    Decoder::default().packet(data, idx, nc, &mut out)?;
+    Some(out.len())
 }

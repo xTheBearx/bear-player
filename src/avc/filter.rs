@@ -111,6 +111,8 @@ pub fn deblock(
     qps: &[[usize; 2]],
     mv: &[Option<(usize, [i32; 2])>],
     offset: [i32; 2],
+    large: &[bool],
+    bi: Option<&super::bidir::Motion>,
 ) {
     let cols = planes[0].w / 16;
     for mb in 0..qps.len() {
@@ -131,24 +133,44 @@ pub fn deblock(
                     let (x, y) = if vertical { (e, k) } else { (k, e) };
                     let counts = &planes[0].counts;
                     let idx = planes[0].index(mx * 16 + x * 4, my * 16 + y * 4);
-                    let bs = match (mv[idx], mv[idx - if vertical { 1 } else { cols * 4 }]) {
-                        (Some((ia, a)), Some((ib, b))) => {
-                            if counts[idx] + counts[idx - if vertical { 1 } else { cols * 4 }] > 0 {
-                                2
-                            } else if ia != ib
-                                || (a[0] - b[0]).abs() >= 4
-                                || (a[1] - b[1]).abs() >= 4
-                            {
-                                1
-                            } else {
-                                0
-                            }
+                    let other = idx - if vertical { 1 } else { cols * 4 };
+                    let bs = if let Some(m) = bi {
+                        let intra = |i: usize| m.v[0][i].is_none() && m.v[1][i].is_none();
+                        if intra(idx) || intra(other) {
+                            if e == 0 { 4 } else { 3 }
+                        } else if counts[idx] + counts[other] > 0 {
+                            2
+                        } else {
+                            usize::from(m.v.iter().any(|v| match (v[idx], v[other]) {
+                                (Some((i, a)), Some((j, b))) => {
+                                    i != j || (a[0] - b[0]).abs() >= 4 || (a[1] - b[1]).abs() >= 4
+                                }
+                                (None, None) => false,
+                                _ => true,
+                            }))
                         }
-                        _ => {
-                            if e == 0 {
-                                4
-                            } else {
-                                3
+                    } else {
+                        match (mv[idx], mv[idx - if vertical { 1 } else { cols * 4 }]) {
+                            (Some((ia, a)), Some((ib, b))) => {
+                                if counts[idx] + counts[idx - if vertical { 1 } else { cols * 4 }]
+                                    > 0
+                                {
+                                    2
+                                } else if ia != ib
+                                    || (a[0] - b[0]).abs() >= 4
+                                    || (a[1] - b[1]).abs() >= 4
+                                {
+                                    1
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => {
+                                if e == 0 {
+                                    4
+                                } else {
+                                    3
+                                }
                             }
                         }
                     };
@@ -156,7 +178,7 @@ pub fn deblock(
                         continue;
                     }
                     for (j, pl) in planes.iter_mut().enumerate() {
-                        if j != 0 && e % 2 != 0 {
+                        if (j != 0 || large[mb]) && e % 2 != 0 {
                             continue;
                         }
                         let c = usize::from(j != 0);

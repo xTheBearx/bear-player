@@ -1,8 +1,8 @@
-// MPEG-1 Layer III. Decode granules in bit-reservoir order, then apply
+// MPEG-1/2/2.5 Layer III. Decode granules in bit-reservoir order, then apply
 // stereo processing, hybrid synthesis and the 32-band polyphase bank.
 use crate::{LIMIT, Media, bits::Bits, coeff::SYNTH};
 use std::{f64::consts::PI, sync::LazyLock};
-const LONG: [[usize; 23]; 3] = [
+const LONG: [[usize; 23]; 9] = [
     [
         0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342,
         418, 576,
@@ -15,23 +15,70 @@ const LONG: [[usize; 23]; 3] = [
         0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 54, 66, 82, 102, 126, 156, 194, 240, 296, 364, 448,
         550, 576,
     ],
+    [
+        0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 116, 140, 168, 200, 238, 284, 336, 396, 464,
+        522, 576,
+    ],
+    [
+        0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 114, 136, 162, 194, 232, 278, 332, 394, 464,
+        540, 576,
+    ],
+    [
+        0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 116, 140, 168, 200, 238, 284, 336, 396, 464,
+        522, 576,
+    ],
+    [
+        0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 116, 140, 168, 200, 238, 284, 336, 396, 464,
+        522, 576,
+    ],
+    [
+        0, 6, 12, 18, 24, 30, 36, 44, 54, 66, 80, 96, 116, 140, 168, 200, 238, 284, 336, 396, 464,
+        522, 576,
+    ],
+    [
+        0, 12, 24, 36, 48, 60, 72, 88, 108, 132, 160, 192, 232, 280, 336, 400, 476, 566, 568, 570,
+        572, 574, 576,
+    ],
 ];
-const SHORT: [[usize; 14]; 3] = [
+const SHORT: [[usize; 14]; 9] = [
     [0, 4, 8, 12, 16, 22, 30, 40, 52, 66, 84, 106, 136, 192],
     [0, 4, 8, 12, 16, 22, 28, 38, 50, 64, 80, 100, 126, 192],
     [0, 4, 8, 12, 16, 22, 30, 42, 58, 78, 104, 138, 180, 192],
+    [0, 4, 8, 12, 18, 24, 32, 42, 56, 74, 100, 132, 174, 192],
+    [0, 4, 8, 12, 18, 26, 36, 48, 62, 80, 104, 136, 180, 192],
+    [0, 4, 8, 12, 18, 26, 36, 48, 62, 80, 104, 134, 174, 192],
+    [0, 4, 8, 12, 18, 26, 36, 48, 62, 80, 104, 134, 174, 192],
+    [0, 4, 8, 12, 18, 26, 36, 48, 62, 80, 104, 134, 174, 192],
+    [0, 8, 16, 24, 36, 52, 72, 96, 124, 160, 162, 164, 166, 192],
 ];
-pub fn header(b: &[u8]) -> Option<(usize, usize)> {
-    if *b.first()? != 255 || *b.get(1)? & 254 != 250 {
+fn rate_index(b: &[u8]) -> Option<usize> {
+    if *b.first()? != 255 || *b.get(1)? & 230 != 226 {
         return None;
     }
-    let v = *b.get(2)? as usize;
-    let rate = *[44100, 48000, 32000].get(v >> 2 & 3)?;
-    let kb = *[
-        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
-    ]
-    .get(v >> 4)?;
-    (kb > 0).then_some((rate, 144000 * kb / rate + (v >> 1 & 1)))
+    let group = match b[1] >> 3 & 3 {
+        3 => 0,
+        2 => 1,
+        0 => 2,
+        _ => return None,
+    };
+    let idx = b.get(2)? >> 2 & 3;
+    (idx < 3).then_some(group * 3 + idx as usize)
+}
+pub fn header(b: &[u8]) -> Option<(usize, usize)> {
+    let i = rate_index(b)?;
+    let rate = [44100, 48000, 32000][i % 3] >> (i / 3);
+    let kb = if i < 3 {
+        [
+            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+        ]
+    } else {
+        [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+    };
+    let value = *kb.get((b[2] >> 4) as usize)?;
+    (value > 0).then_some((
+        rate,
+        if i < 3 { 144000 } else { 72000 } * value / rate + (b[2] as usize >> 1 & 1),
+    ))
 }
 pub fn offset(b: &[u8]) -> Option<usize> {
     if !b.starts_with(b"ID3") {
@@ -67,7 +114,7 @@ impl Info {
             len: b.get(12)?,
             pairs: b.get(9)?,
             gain: b.get(8)? as i32 - 210,
-            sc: b.get(4)?,
+            sc: b.get(if rate < 3 { 4 } else { 9 })?,
             ..Default::default()
         };
         if i.pairs > 288 {
@@ -81,14 +128,25 @@ impl Info {
             i.mixed = b.flag()?;
             i.books = [b.get(5)?, b.get(5)?, 0];
             i.sub = [b.get(3)?, b.get(3)?, b.get(3)?];
-            i.split = [36, 576]
+            i.split = [
+                if i.kind == 2 {
+                    if rate == 8 { 72 } else { 36 }
+                } else if rate == 8 {
+                    108
+                } else if rate >= 3 {
+                    54
+                } else {
+                    36
+                },
+                576,
+            ]
         } else {
             i.books = [b.get(5)?, b.get(5)?, b.get(5)?];
             let a = b.get(4)? + 1;
             let c = a + 1 + b.get(3)?;
             i.split = [LONG[rate][a], LONG[rate][c.min(22)]]
         }
-        i.pre = b.flag()?;
+        i.pre = if rate < 3 { b.flag()? } else { i.sc >= 500 };
         i.scale = if b.flag()? { 4 } else { 2 };
         i.quad = b.get(1)? + 15;
         Some(i)
@@ -100,28 +158,82 @@ impl Info {
         sf: &mut [usize; 23],
         reuse: usize,
     ) -> Option<[f64; 576]> {
-        let a = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4][self.sc];
-        let b = [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3][self.sc];
         let mut short = [[0; 3]; 13];
-        if self.kind == 2 {
-            if self.mixed {
-                for v in &mut sf[..8] {
-                    *v = r.get(a)?
+        if rate >= 3 {
+            // ISO 13818-3 scalefactor_compress selects four mixed-radix lengths.
+            let (mut packed, radix, counts) = match self.sc {
+                0..=399 => (
+                    self.sc,
+                    [5, 5, 4, 4],
+                    [[6, 5, 5, 5], [9, 9, 9, 9], [6, 9, 9, 9]],
+                ),
+                400..=499 => (
+                    self.sc - 400,
+                    [5, 5, 4, 1],
+                    [[6, 5, 7, 3], [9, 9, 12, 6], [6, 9, 12, 6]],
+                ),
+                _ => (
+                    self.sc - 500,
+                    [4, 3, 1, 1],
+                    [[11, 10, 0, 0], [18, 18, 0, 0], [15, 18, 0, 0]],
+                ),
+            };
+            let mut widths = [0; 4];
+            for j in (0..4).rev() {
+                widths[j] = packed % radix[j];
+                packed /= radix[j]
+            }
+            let layout = if self.kind != 2 {
+                0
+            } else if self.mixed {
+                2
+            } else {
+                1
+            };
+            let mut values = [0; 36];
+            let mut k = 0;
+            for (n, width) in counts[layout].into_iter().zip(widths) {
+                for _ in 0..n {
+                    values[k] = r.get(width)?;
+                    k += 1
                 }
             }
-            for j in if self.mixed { 3 } else { 0 }..12 {
-                for v in &mut short[j] {
-                    *v = r.get(if j < 6 { a } else { b })?
+            if layout == 0 {
+                sf[..21].copy_from_slice(&values[..21])
+            } else {
+                if self.mixed {
+                    sf[..6].copy_from_slice(&values[..6])
+                }
+                let mut k = if self.mixed { 6 } else { 0 };
+                for row in &mut short[if self.mixed { 3 } else { 0 }..12] {
+                    row.copy_from_slice(&values[k..k + 3]);
+                    k += 3
                 }
             }
         } else {
-            for (j, (start, end)) in [(0, 6), (6, 11), (11, 16), (16, 21)]
-                .into_iter()
-                .enumerate()
-            {
-                if reuse & (8 >> j) == 0 {
-                    for v in &mut sf[start..end] {
-                        *v = r.get(if j < 2 { a } else { b })?
+            let a = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4][self.sc];
+            let b = [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3][self.sc];
+
+            if self.kind == 2 {
+                if self.mixed {
+                    for v in &mut sf[..8] {
+                        *v = r.get(a)?
+                    }
+                }
+                for j in if self.mixed { 3 } else { 0 }..12 {
+                    for v in &mut short[j] {
+                        *v = r.get(if j < 6 { a } else { b })?
+                    }
+                }
+            } else {
+                for (j, (start, end)) in [(0, 6), (6, 11), (11, 16), (16, 21)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if reuse & (8 >> j) == 0 {
+                        for v in &mut sf[start..end] {
+                            *v = r.get(if j < 2 { a } else { b })?
+                        }
                     }
                 }
             }
@@ -178,7 +290,7 @@ impl Info {
         for j in 0..if self.kind != 2 {
             22
         } else if self.mixed {
-            8
+            if rate < 3 { 8 } else { 6 }
         } else {
             0
         } {
@@ -306,7 +418,8 @@ pub struct Decoder {
 }
 impl Decoder {
     pub fn frame(&mut self, frame: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
-        let rate = (frame[2] >> 2 & 3) as usize;
+        let rate = rate_index(frame)?;
+        let granules = if rate < 3 { 2 } else { 1 };
         let mode = frame[3] >> 6;
         let nc = if mode == 3 { 1 } else { 2 };
         let joint = if mode == 1 { frame[3] >> 4 & 3 } else { 0 };
@@ -314,14 +427,20 @@ impl Decoder {
             return None;
         }
         let mut b = Bits::new(frame.get(if frame[1] & 1 == 0 { 6 } else { 4 }..)?);
-        let back = b.get(9)?;
-        b.skip(if nc == 1 { 5 } else { 3 })?;
+        let back = b.get(if rate < 3 { 9 } else { 8 })?;
+        b.skip(if rate >= 3 {
+            nc
+        } else if nc == 1 {
+            5
+        } else {
+            3
+        })?;
         let mut reuse = [0; 2];
-        for v in &mut reuse[..nc] {
+        for v in &mut reuse[..if rate < 3 { nc } else { 0 }] {
             *v = b.get(4)?
         }
         let mut info = [[Info::default(); 2]; 2];
-        for gr in &mut info {
+        for gr in &mut info[..granules] {
             for i in &mut gr[..nc] {
                 *i = Info::parse(&mut b, rate)?
             }
@@ -335,7 +454,7 @@ impl Decoder {
         }
         let mut r = Bits::new(&self.reservoir[old - back..]);
         let mut sf = [[0; 23]; 2];
-        for (g, group) in info.into_iter().enumerate() {
+        for (g, group) in info.into_iter().take(granules).enumerate() {
             let mut spectra = [[0.; 576]; 2];
             for ch in 0..nc {
                 let end = r.pos + group[ch].len;
@@ -373,6 +492,9 @@ impl Decoder {
 }
 pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     let mut b = b.get(offset(b)?..)?;
+    if super::aac::header(b).is_some() {
+        return super::aac::decode(m, b);
+    }
     let mut d = Decoder::default();
     while !b.is_empty() && !b.starts_with(b"TAG") {
         let (rate, len) = header(b)?;

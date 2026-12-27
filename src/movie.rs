@@ -107,15 +107,37 @@ pub(super) struct Movie {
     index: usize,
     channels: usize,
     trim: usize,
+    priming: usize,
     samples: usize,
+    unit: usize,
+    timescale: usize,
     acursor: usize,
     vcursor: usize,
+    shown: Option<usize>,
+    group_start: usize,
+    pending: std::collections::BTreeMap<usize, Vec<u8>>,
     audio_decoder: aac::Decoder,
     video_decoder: avc::Decoder,
 }
+// Apple's gapless metadata expresses priming in output samples.
+// Prefer the edit list when both forms of metadata are present.
+fn priming(b: &[u8]) -> Option<usize> {
+    let meta = atom(atom(b, b"udta")?, b"meta")?;
+    for (_, tag) in atoms(atom(meta.get(4..)?, b"ilst")?).filter(|(k, _)| *k == b"----") {
+        if atom(tag, b"name")?.get(4..)? == b"iTunSMPB" {
+            let data = std::str::from_utf8(atom(tag, b"data")?.get(8..)?).ok()?;
+            let n = usize::from_str_radix(data.split_whitespace().nth(1)?, 16).ok()?;
+            return (n <= 16384).then_some(n);
+        }
+    }
+    None
+}
 impl Movie {
     fn parse(m: &mut Media, b: &[u8]) -> Option<Self> {
-        let mut a = Self::default();
+        let mut a = Self {
+            priming: priming(b).unwrap_or_default(),
+            ..Self::default()
+        };
         for (_, track) in atoms(b).filter(|(k, _)| *k == b"trak") {
             let mdia = atom(track, b"mdia")?;
             let t = atom(atom(mdia, b"minf")?, b"stbl")?;
@@ -123,7 +145,7 @@ impl Movie {
             let times = atom(t, b"stts")?;
             match codec {
                 b"avc1" | b"avc3" if a.video.is_empty() => {
-                    if be(times, 4)? != 1 || atom(t, b"ctts").is_some() {
+                    if be(times, 4)? != 1 {
                         return None;
                     }
                     let mdhd = atom(mdia, b"mdhd")?;
@@ -160,6 +182,8 @@ impl Movie {
                     (a.index, a.channels) = aac::config(descriptor(dec.get(13..)?, 5)?)?;
                     m.rate = aac::RATES[a.index] as u32;
                     a.audio = packets(t)?;
+                    let mdhd = atom(mdia, b"mdhd")?;
+                    a.timescale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
                     if let Some(edit) = atom(track, b"edts").and_then(|b| atom(b, b"elst")) {
                         if *edit.first()? == 0 && be(edit, 4)? == 1 {
                             a.trim = be(edit, 12)?
@@ -169,12 +193,12 @@ impl Movie {
                     for i in 0..be(times, 4)? {
                         let n = be(times, i * 8 + 8)?;
                         let d = be(times, i * 8 + 12)?;
-                        if d > 1024 {
+                        if d > 2048 {
                             return None;
                         }
                         total = total.checked_add(n * d)?
                     }
-                    a.samples = total.min(a.audio.len() * 1024).checked_sub(a.trim)?;
+                    a.samples = total;
                     if a.samples == 0 {
                         return None;
                     }
@@ -184,6 +208,28 @@ impl Movie {
         }
         (!a.video.is_empty() || !a.audio.is_empty()).then_some(a)
     }
+    fn setup<R: Read + Seek>(&mut self, m: &mut Media, r: &mut R) -> Option<()> {
+        if self.audio.is_empty() {
+            return Some(());
+        }
+        self.unit = aac::unit(&read(r, self.audio[0])?, self.index, self.channels)?;
+        m.rate = aac::RATES[self.index] as u32 * (self.unit / 1024) as u32;
+        if self.timescale != 0 {
+            self.samples = self.samples.checked_mul(m.rate as usize)? / self.timescale;
+            self.trim = if self.trim == 0 {
+                self.priming
+            } else {
+                self.trim.checked_mul(m.rate as usize)? / self.timescale
+            };
+            self.samples = self
+                .samples
+                .min(self.audio.len() * self.unit)
+                .checked_sub(self.trim)?;
+        } else {
+            self.samples = self.audio.len() * self.unit
+        }
+        (self.samples != 0).then_some(())
+    }
     fn audio<R: Read + Seek>(
         &mut self,
         r: &mut R,
@@ -191,14 +237,18 @@ impl Movie {
         start: usize,
         end: usize,
     ) -> Option<()> {
-        let first = (start + self.trim) / 1024;
+        let first = (start + self.trim) / self.unit;
         if first != self.acursor {
-            self.acursor = first.saturating_sub(2);
+            self.acursor = if self.unit == 2048 {
+                0
+            } else {
+                first.saturating_sub(2)
+            };
             self.audio_decoder = Default::default()
         }
         m.samples.clear();
         m.origin = start;
-        while self.acursor < self.audio.len() && self.acursor * 1024 < end + self.trim {
+        while self.acursor < self.audio.len() && self.acursor * self.unit < end + self.trim {
             let mut tmp = vec![];
             self.audio_decoder.packet(
                 &read(r, self.audio[self.acursor])?,
@@ -206,10 +256,14 @@ impl Movie {
                 self.channels,
                 &mut tmp,
             )?;
-            let p = self.acursor * 1024;
+            if tmp.len() != self.unit {
+                return None;
+            }
+            let p = self.acursor * self.unit;
             if self.acursor >= first {
                 m.samples.extend_from_slice(
-                    &tmp[(start + self.trim).saturating_sub(p)..(end + self.trim - p).min(1024)],
+                    &tmp[(start + self.trim).saturating_sub(p)
+                        ..(end + self.trim - p).min(self.unit)],
                 )
             }
             self.acursor += 1;
@@ -223,32 +277,57 @@ impl Movie {
         index: usize,
         retain: bool,
     ) -> Option<()> {
-        if !retain && index + 1 == self.vcursor {
+        if !retain && self.shown == Some(index) {
             return Some(());
         }
-        if index != self.vcursor {
+        if !retain {
+            if let Some(v) = self.pending.remove(&index) {
+                m.frames = vec![v];
+                self.shown = Some(index);
+                return Some(());
+            }
             let key = if self.keys.is_empty() {
                 index
             } else {
                 self.keys[self.keys.partition_point(|&x| x <= index) - 1]
             };
-            if index < self.vcursor || key > self.vcursor {
-                self.vcursor = key
+            if self.shown.is_some_and(|shown| index < shown) || key > self.vcursor {
+                self.vcursor = key;
+                self.group_start = key;
+                self.pending.clear();
             }
+            self.pending.retain(|&k, _| k >= index);
         }
-        while self.vcursor <= index {
+        while self.vcursor < self.video.len() {
             if !retain {
                 m.frames.clear()
             }
-            let data = read(r, *self.video.get(self.vcursor)?)?;
+            let data = read(r, self.video[self.vcursor])?;
             if self.size == 0 {
                 self.video_decoder.nal(m, &data)?
             } else {
                 self.video_decoder.packet(m, &data, self.size)?
             }
+            if self.video_decoder.poc == 0 {
+                self.group_start = self.vcursor
+            }
+            let display = self.group_start + usize::try_from(self.video_decoder.poc).ok()? / 2;
             self.vcursor += 1;
+            if retain {
+                return Some(());
+            }
+            if display == index {
+                self.shown = Some(index);
+                return Some(());
+            }
+            if display > index {
+                if self.pending.len() >= 16 || (self.pending.len() + 1) * m.w * m.h * 3 > LIMIT {
+                    return None;
+                }
+                self.pending.insert(display, m.frames.pop()?);
+            }
         }
-        Some(())
+        None
     }
     pub fn open(path: &Path) -> Option<Media> {
         let mut file = File::open(path).ok()?;
@@ -261,6 +340,7 @@ impl Movie {
         } else {
             Self::parse(&mut m, &metadata(&mut file)?)?
         };
+        a.setup(&mut m, &mut file)?;
         if a.samples > 0 {
             a.audio(&mut file, &mut m, 0, a.samples.min(12288))?
         }
@@ -274,6 +354,7 @@ impl Movie {
     pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
         let mut r = Cursor::new(b);
         let mut a = Self::parse(m, &metadata(&mut r)?)?;
+        a.setup(m, &mut r)?;
         if a.samples > LIMIT / 8 {
             return None;
         }

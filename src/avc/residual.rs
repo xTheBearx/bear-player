@@ -1,7 +1,7 @@
 // H.264 sections 9.2 and 8.5. 4x4 transform blocks, frame scan.
 use crate::bits::Bits;
 type Block = [i32; 16];
-const SCAN: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+pub(super) const SCAN: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
 pub fn read(r: &mut Bits, nc: usize, max: usize) -> Option<(Block, usize)> {
     let book = if max == 4 {
@@ -152,4 +152,59 @@ pub fn inverse(mut a: Block, q: usize, dc: Option<i32>) -> Block {
         return [0; 16];
     }
     transform(a, false).map(|v| (v + 32) >> 6)
+}
+pub const ZIG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+pub fn eight(input: [i32; 64], q: usize) -> [i32; 64] {
+    let scale = [
+        [20, 18, 32, 19, 25, 24],
+        [22, 19, 35, 21, 28, 26],
+        [26, 23, 42, 24, 33, 31],
+        [28, 25, 45, 26, 35, 33],
+        [32, 28, 51, 30, 40, 38],
+        [36, 32, 58, 34, 46, 43],
+    ][q % 6];
+    let mut data = [0i64; 64];
+    for i in 0..64 {
+        let j = [0, 3, 4, 3, 3, 1, 5, 1, 4, 5, 2, 5, 3, 1, 5, 1][(i / 8 % 4) * 4 + i % 4];
+        data[i] = (((input[i] as i64 * scale[j]) << (q / 6)) + 2) >> 2;
+    }
+    for _ in 0..2 {
+        let mut t = [0; 64];
+        for i in 0..8 {
+            let [a, b, c, d, e, f, g, h]: [i64; 8] = data[i * 8..i * 8 + 8].try_into().unwrap();
+            let (u, v, w, z) = (a + e, a - e, (c >> 1) - g, c + (g >> 1));
+            let (p, r, s, t0) = (u + z, v + w, v - w, u - z);
+            let i1 = f - d - h - (h >> 1);
+            let i3 = b + h - d - (d >> 1);
+            let i5 = h - b + f + (f >> 1);
+            let i7 = d + f + b + (b >> 1);
+            let (j1, j3, j5, j7) = (
+                i1 + (i7 >> 2),
+                i3 + (i5 >> 2),
+                (i3 >> 2) - i5,
+                i7 - (i1 >> 2),
+            );
+            for (k, val) in [
+                p + j7,
+                r + j5,
+                s + j3,
+                t0 + j1,
+                t0 - j1,
+                s - j3,
+                r - j5,
+                p - j7,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                t[k * 8 + i] = val
+            }
+        }
+        data = t
+    }
+    data.map(|v| ((v + 32) >> 6) as i32)
 }

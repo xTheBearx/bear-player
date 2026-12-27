@@ -1,5 +1,6 @@
 """Synthetic codec regression vectors. FFmpeg is an independent test oracle only."""
 import array
+import base64
 import math
 import os
 import subprocess as sp
@@ -27,9 +28,9 @@ def compare_audio(name, delay=0):
     assert rms < 0.0001, (name, rms)
 
 
-def compare_video(name):
+def compare_video(name,frames=13):
     raw = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
-    assert len(raw) == 13 * 28800, name
+    assert len(raw) == frames * 28800, name
     # Apply the player's documented limited-range BT.601 rounding to
     # the reference decoder's YUV, isolating errors in the AVC decoder.
     expected = bytearray()
@@ -42,7 +43,7 @@ def compare_video(name):
                 expected.append(max(0, min(255, (c+128) >> 8)))
     actual = example("rgb", name)
     assert actual == expected, (name, sum(a != b for a, b in zip(actual, expected)))
-    print(name, "13 matching RGB frames")
+    print(name, frames, "matching RGB frames")
 
 
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
@@ -79,5 +80,48 @@ with tempfile.TemporaryDirectory() as temp:
     print(example("seek", "signal.wav", "signal.au", "signal.flac", "video.y4m",
                   "32000.mp3", "44100.mp3", "48000.mp3", "lc.aac", "noise.aac",
                   "movie.mp4", "movie.mkv", "long.mp3", "multi.h264", "sparse.mp4").decode())
-    ff("-i", "video.y4m", "-c:v", "libx264", "-profile:v", "high", "high.h264")
-    assert b"Unsupported" in example("check", "high.h264")
+    lower = []
+    for rate in ["8000","11025","12000","16000","22050","24000"]:
+        name=rate+".mp3"
+        ff("-i","signal.wav","-ar",rate,"-b:a","32k",name)
+        compare_audio(name,1681)
+        lower.append(name)
+    print(example("seek",*lower).decode())
+
+    # All AVC fixtures are generated from raw video, then decoded independently.
+    high = ["-c:v","libx264","-profile:v","high","-threads:v","1"]
+    ff("-i","video.y4m",*high,"high.h264")
+    ff("-i","video.y4m","-i","signal.wav",*high,"-c:a","aac","high.mp4")
+    ff("-i","high.mp4","-c","copy","high.mkv")
+    ff("-i","video.y4m","-c:v","libx264","-profile:v","main","-threads:v","1",
+       "-x264-params","bframes=2:ref=1:b-pyramid=none:weightp=0:weightb=0","main.h264")
+    ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",*high,"-g","25","gops.mp4")
+    ff("-i","video.y4m",*high,"-x264-params","cabac=0:ref=1:bframes=0","high-cavlc.h264")
+    videos=["high-cavlc.h264","main.h264","high.h264","high.mp4","high.mkv","gops.mp4"]
+    for path in videos:
+        compare_video(path,50 if path=="gops.mp4" else 13)
+    print(example("seek",*videos).decode())
+
+    # FDK-AAC synthetic fixtures exercise both implicit and sync-extension SBR.
+    he=["he.aac","hf.aac","he.m4a"]
+    for name in he:
+        encoded=Path(__file__).parent / "fixtures" / (name+".b64")
+        (root/name).write_bytes(base64.decodebytes(encoded.read_bytes()))
+        actual=array.array("f",example("pcm",name))
+        reference=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(actual)==len(reference)
+        rate=int(example("check",name).split()[-5])
+        assert rate==(48000 if name=="hf.aac" else 44100)
+        rms=math.sqrt(sum((x-y)**2 for x,y in zip(actual,reference))/len(actual))
+        print(name,rate,"Hz, RMS error",rms)
+        assert rms < (0.03 if name=="hf.aac" else 0.001)
+        if name=="hf.aac":
+            # The two narrow peaks are above the 12 kHz core Nyquist limit.
+            for channel,hz in enumerate([15187.5,14062.5]):
+                def amplitude(samples):
+                    data=samples[16384+channel:32768:2]
+                    return 2*abs(sum(x*complex(math.cos(t),math.sin(t)) for i,x in enumerate(data)
+                                     for t in [2*math.pi*i*hz/rate]))/len(data)
+                assert amplitude(actual)>0.075
+                assert abs(amplitude(actual)-amplitude(reference))<0.01
+    print(example("seek",*he).decode())

@@ -1,4 +1,7 @@
+mod bidir;
+mod cabac;
 mod filter;
+mod tables;
 // Single-slice progressive 4:2:0 AVC. Keep reference pictures in YCbCr.
 mod plane;
 mod residual;
@@ -34,6 +37,18 @@ pub struct Decoder {
     chroma: i32,
     filter: bool,
     pps: bool,
+    cabac: bool,
+    high: bool,
+    transform: bool,
+    wp: bool,
+    wb: usize,
+    numbers: Vec<usize>,
+    back: usize,
+    orders: Vec<i32>,
+    near_zero: Vec<Vec<bool>>,
+    last_ref: i32,
+    pub poc: i32,
+    pub sorted: Vec<i32>,
     refs: Vec<[Plane; 3]>,
     capacity: usize,
     active: usize,
@@ -52,11 +67,16 @@ fn block(i: usize) -> (usize, usize) {
 }
 impl Decoder {
     fn sps(&mut self, r: &mut Bits) -> Option<()> {
-        if !matches!(r.get(8)?, 66 | 77) {
+        let profile = r.get(8)?;
+        self.high = profile == 100;
+        if !matches!(profile, 66 | 77 | 100) {
             return None;
         }
         r.skip(16)?;
         if r.ue()? != 0 {
+            return None;
+        }
+        if self.high && (r.ue()? != 1 || r.ue()? != 0 || r.ue()? != 0 || r.get(2)? != 0) {
             return None;
         }
         self.frame_bits = r.ue()? + 4;
@@ -120,20 +140,33 @@ impl Decoder {
         Some(())
     }
     fn pps(&mut self, r: &mut Bits) -> Option<()> {
-        if r.ue()? != 0 || r.ue()? != 0 || r.get(2)? != 0 || r.ue()? != 0 {
+        if r.ue()? != 0 || r.ue()? != 0 {
+            return None;
+        }
+        self.cabac = r.flag()?;
+        if r.flag()? || r.ue()? != 0 {
             return None;
         }
         self.active = r.ue()? + 1;
-        r.ue()?;
-        if r.get(3)? != 0 {
-            return None;
-        }
+        self.back = r.ue()? + 1;
+        self.wp = r.flag()?;
+        self.wb = r.get(2)?;
         self.qp = 26 + r.se()?;
         r.se()?;
         self.chroma = r.se()?;
         self.filter = r.flag()?;
         if r.get(2)? != 0 {
             return None;
+        }
+        self.transform = false;
+        let mut trail = r.clone();
+        if !trail.flag()?
+            || (trail.pos..trail.end).any(|i| trail.data[i / 8] & (128 >> (i % 8)) != 0)
+        {
+            self.transform = r.flag()?;
+            if r.flag()? || r.se()? != self.chroma {
+                return None;
+            }
         }
         self.pps = true;
         Some(())
@@ -168,41 +201,145 @@ impl Decoder {
         if !self.pps || self.w == 0 || r.ue()? != 0 {
             return None;
         }
-        let p = match r.ue()? {
-            0 | 5 => true,
+        let slice = r.ue()?;
+        let b = matches!(slice, 1 | 6);
+        let p = match slice {
+            0 | 5 | 1 | 6 => true,
             2 | 7 => false,
             _ => return None,
         };
         if r.ue()? != 0 {
             return None;
         }
-        r.skip(self.frame_bits)?;
+        if self.frame_bits > 16 {
+            return None;
+        }
+        let number = r.get(self.frame_bits)?;
+        let wrap = 1usize << self.frame_bits;
         if idr {
             r.ue()?;
         }
-        r.skip(self.poc_bits)?;
         if idr {
-            self.refs.clear()
+            self.numbers.clear();
+            self.refs.clear();
+            self.orders.clear();
+            self.near_zero.clear();
+            self.last_ref = 0;
+            self.sorted.clear()
         }
+        if self.poc_bits > 16 {
+            return None;
+        }
+        let lsb = r.get(self.poc_bits)? as i32;
+        let limit = 1 << self.poc_bits;
+        let old = self.last_ref.rem_euclid(limit);
+        self.poc = if self.poc_bits == 0 {
+            if idr { 0 } else { self.last_ref + 2 }
+        } else {
+            self.last_ref - old
+                + lsb
+                + if lsb < old && old - lsb >= limit / 2 {
+                    limit
+                } else if lsb - old > limit / 2 {
+                    -limit
+                } else {
+                    0
+                }
+        };
+        if reference {
+            self.last_ref = self.poc
+        }
+        if b && (!r.flag()?
+            || self
+                .refs
+                .iter()
+                .any(|p| p[0].w != self.w || p[0].data.len() != self.w * self.h))
+        {
+            return None;
+        }
+        let mut back = self.back;
         let mut active = self.active;
+        let mut list: Vec<usize> = (0..self.refs.len()).collect();
+        let mut weights = [[(1i32, 0i32, 0usize); 3]; 32];
         if p {
             if r.flag()? {
-                active = r.ue()? + 1
+                active = r.ue()? + 1;
+                if b {
+                    back = r.ue()? + 1
+                }
             }
-            if active > self.capacity {
+            if active > 32 || back > 32 {
                 return None;
             }
             if r.flag()? {
+                if b {
+                    return None;
+                }
+                let mut pred = number;
+                let mut pos = 0;
+                loop {
+                    let op = r.ue()?;
+                    if op == 3 {
+                        break;
+                    }
+                    if op > 1 || pos >= active {
+                        return None;
+                    }
+                    let diff = (r.ue()? + 1) % wrap;
+                    pred = (pred + if op == 0 { wrap - diff } else { diff }) % wrap;
+                    let item = self.numbers.iter().position(|&k| k == pred)?;
+                    list.insert(pos, item);
+                    pos += 1;
+                    if let Some(old) = list[pos..].iter().position(|&k| k == item) {
+                        list.remove(old + pos);
+                    }
+                }
+            }
+            if b && (r.flag()? || self.wb == 1) {
                 return None;
             }
+            if !b && self.wp {
+                let y = r.ue()?;
+                let uv = r.ue()?;
+                if y > 7 || uv > 7 {
+                    return None;
+                }
+                for ws in &mut weights[..active] {
+                    for (range, bits) in [(0..1, y), (1..3, uv)] {
+                        if r.flag()? {
+                            for j in range {
+                                let w = r.se()?;
+                                let off = r.se()?;
+                                if w.abs() > 128 || off.abs() > 128 {
+                                    return None;
+                                }
+                                ws[j] = (w, off, bits)
+                            }
+                        }
+                    }
+                }
+            }
         }
+        let mut discard = vec![];
         if reference {
             if idr {
                 r.skip(2)?
             } else if r.flag()? {
-                return None;
+                loop {
+                    match r.ue()? {
+                        0 => break,
+                        1 => {
+                            if discard.len() > 16 {
+                                return None;
+                            }
+                            discard.push((number + wrap - (r.ue()? + 1) % wrap) % wrap)
+                        }
+                        _ => return None,
+                    }
+                }
             }
         }
+        let model = if p && self.cabac { 1 + r.ue()? } else { 0 };
         let mut qp = self.qp + r.se()?;
         if !(0..=51).contains(&qp) {
             return None;
@@ -227,6 +364,11 @@ impl Decoder {
         if (m.w, m.h) != (self.width, self.height) {
             return None;
         }
+        let mut cab = if self.cabac {
+            Some(cabac::Reader::new(r.clone(), qp, model)?)
+        } else {
+            None
+        };
         let mut planes = [
             Plane::new(self.w, self.h),
             Plane::new(self.w / 2, self.h / 2),
@@ -234,13 +376,24 @@ impl Decoder {
         ];
         let cols = self.w / 16;
         let total = cols * (self.h / 16);
+        let mut bi = b.then(|| bidir::Motion::new(self, self.poc, [active, back]));
         let mut skip = 0;
         let mut read_run = true;
+        let mut large = vec![false; total];
         let mut qps = vec![[0; 2]; total];
         let mut vectors = vec![None; total * 16];
+        let mut diffs = vec![[0i32; 2]; if self.cabac { total * 16 } else { 0 }];
         for mb in 0..total {
+            let mut meta = cabac::Mb::default();
+            if let Some(c) = &mut cab {
+                c.begin(mb, cols)?;
+                if p {
+                    skip = c.skip(b)? as usize
+                }
+            }
+
             let (mx, my) = (mb % cols, mb / cols);
-            if p && read_run {
+            if p && read_run && !self.cabac {
                 skip = r.ue()?;
                 if skip > total - mb {
                     return None;
@@ -253,13 +406,19 @@ impl Decoder {
                 0
             } else {
                 read_run = true;
-                r.ue()?
+                if let Some(c) = &mut cab {
+                    c.kind(p, b)?
+                } else {
+                    r.ue()?
+                }
             };
-            let inter = p && code < 5;
+            meta.skipped = skipped;
+            let inter = p && code < if b { 23 } else { 5 };
+            meta.direct = b && code == 0;
             let ty = if inter {
                 0
             } else if p {
-                code - 5
+                code - if b { 23 } else { 5 }
             } else {
                 code
             };
@@ -282,141 +441,242 @@ impl Decoder {
             }
             let (x, y) = (16 * mx, 16 * my);
             let mut cm = 0;
+            let mut allow8 = self.transform;
             if inter {
-                let mut parts = vec![];
-                match code {
-                    0 => parts.push((0, 0, 4, 4)),
-                    1 => parts.extend([(0, 0, 4, 2), (0, 2, 4, 2)]),
-                    2 => parts.extend([(0, 0, 2, 4), (2, 0, 2, 4)]),
-                    _ => {
-                        for k in 0..4 {
-                            let (w, h) = *[(2, 2), (2, 1), (1, 2), (1, 1)].get(r.ue()?)?;
-                            for dy in (0..2).step_by(h) {
-                                for dx in (0..2).step_by(w) {
-                                    parts.push((2 * (k % 2) + dx, 2 * (k / 2) + dy, w, h))
+                if let Some(motion) = &mut bi {
+                    allow8 &= motion.decode(self, &mut planes, r, &mut cab, code, mx, my)?;
+                } else {
+                    let mut parts = vec![];
+                    match code {
+                        0 => parts.push((0, 0, 4, 4)),
+                        1 => parts.extend([(0, 0, 4, 2), (0, 2, 4, 2)]),
+                        2 => parts.extend([(0, 0, 2, 4), (2, 0, 2, 4)]),
+                        _ => {
+                            for k in 0..4 {
+                                let (w, h) = *[(2, 2), (2, 1), (1, 2), (1, 1)].get(
+                                    if let Some(c) = &mut cab {
+                                        c.sub()?
+                                    } else {
+                                        r.ue()?
+                                    },
+                                )?;
+                                allow8 &= w == 2 && h == 2;
+                                for dy in (0..2).step_by(h) {
+                                    for dx in (0..2).step_by(w) {
+                                        parts.push((2 * (k % 2) + dx, 2 * (k / 2) + dy, w, h))
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                let mut ids = [0usize; 4];
-                if !skipped && code != 4 && active > 1 {
-                    let count = match code {
-                        0 => 1,
-                        1 | 2 => 2,
-                        _ => 4,
-                    };
-                    for id in &mut ids[..count] {
-                        *id = if active == 2 { 1 - r.get(1)? } else { r.ue()? };
-                        if *id >= active {
+                    let mut ids = [0usize; 4];
+                    if !skipped && code != 4 && active > 1 {
+                        let count = match code {
+                            0 => 1,
+                            1 | 2 => 2,
+                            _ => 4,
+                        };
+                        for k in 0..count {
+                            let dx = if code == 1 { 0 } else { (k % 2) * 2 };
+                            let dy = if code == 1 { k * 2 } else { k / 2 * 2 };
+                            let old = |x: usize, y: usize| -> bool {
+                                if x >= 4 || y >= 4 {
+                                    return false;
+                                }
+                                ids[if code == 1 {
+                                    y / 2
+                                } else if code == 2 {
+                                    x / 2
+                                } else {
+                                    y / 2 * 2 + x / 2
+                                }] > 0
+                            };
+                            let left = if dx > 0 {
+                                old(dx - 1, dy)
+                            } else {
+                                mx > 0
+                                    && vectors[(my * 4 + dy) * cols * 4 + mx * 4 - 1]
+                                        .is_some_and(|v: (usize, [i32; 2])| v.0 > 0)
+                            };
+                            let top = if dy > 0 {
+                                old(dx, dy - 1)
+                            } else {
+                                my > 0
+                                    && vectors[(my * 4 - 1) * cols * 4 + mx * 4 + dx]
+                                        .is_some_and(|v| v.0 > 0)
+                            };
+                            let id = &mut ids[k];
+                            *id = if let Some(c) = &mut cab {
+                                c.ref_id(left as usize + top as usize * 2)?
+                            } else if active == 2 {
+                                1 - r.get(1)?
+                            } else {
+                                r.ue()?
+                            };
+                            if *id >= active {
+                                return None;
+                            }
+                        }
+                    }
+                    for (dx, dy, w, h) in parts {
+                        let id = ids[match code {
+                            0 => 0,
+                            1 => dy / 2,
+                            2 => dx / 2,
+                            _ => dy / 2 * 2 + dx / 2,
+                        }];
+                        let prev = self.refs.get(*list.get(id)?)?;
+                        if prev[0].w != self.w || prev[0].data.len() != self.w * self.h {
                             return None;
                         }
-                    }
-                }
-                for (dx, dy, w, h) in parts {
-                    let id = ids[match code {
-                        0 => 0,
-                        1 => dy / 2,
-                        2 => dx / 2,
-                        _ => dy / 2 * 2 + dx / 2,
-                    }];
-                    let prev = self.refs.get(id)?;
-                    if prev[0].w != self.w || prev[0].data.len() != self.w * self.h {
-                        return None;
-                    }
-                    let (gx, gy) = (mx * 4 + dx, my * 4 + dy);
-                    let stride = cols * 4;
-                    let pos = gy * stride + gx;
-                    let a = if gx > 0 { vectors[pos - 1] } else { None };
-                    let b = if gy > 0 { vectors[pos - stride] } else { None };
-                    // An undecoded top-right partition uses the top-left candidate.
-                    let c = if gy == 0 {
-                        None
-                    } else if gx + w < stride
-                        && (dy == 0 || dx + w < 4 && vectors[pos - stride + w].is_some())
-                    {
-                        vectors[pos - stride + w]
-                    } else if gx > 0 {
-                        vectors[pos - stride - 1]
-                    } else {
-                        None
-                    };
-                    let matching =
-                        |v: Option<(usize, [i32; 2])>| v.filter(|v| v.0 == id).map(|v| v.1);
-                    let priority = match code {
-                        1 if dy == 0 => b,
-                        1 => a,
-                        2 if dx == 0 => a,
-                        2 => c,
-                        _ => None,
-                    };
-                    let mut mv = [0i32; 2];
-                    if !skipped
-                        || gx > 0 && gy > 0 && a != Some((0, [0, 0])) && b != Some((0, [0, 0]))
-                    {
-                        let valid: Vec<[i32; 2]> =
-                            [a, b, c].into_iter().filter_map(matching).collect();
-                        if let Some(chosen) = matching(priority) {
-                            mv = chosen
-                        } else if gy == 0 {
-                            mv = a.unwrap_or_default().1
-                        } else if valid.len() == 1 {
-                            mv = valid[0]
+                        let (gx, gy) = (mx * 4 + dx, my * 4 + dy);
+                        let stride = cols * 4;
+                        let pos = gy * stride + gx;
+                        let a = if gx > 0 { vectors[pos - 1] } else { None };
+                        let b = if gy > 0 { vectors[pos - stride] } else { None };
+                        // An undecoded top-right partition uses the top-left candidate.
+                        let c = if gy == 0 {
+                            None
+                        } else if gx + w < stride
+                            && (dy == 0 || dx + w < 4 && vectors[pos - stride + w].is_some())
+                        {
+                            vectors[pos - stride + w]
+                        } else if gx > 0 {
+                            vectors[pos - stride - 1]
                         } else {
-                            for j in 0..2 {
-                                let mut z = [a, b, c].map(|v| v.unwrap_or_default().1[j]);
-                                z.sort();
-                                mv[j] = z[1]
+                            None
+                        };
+                        let matching =
+                            |v: Option<(usize, [i32; 2])>| v.filter(|v| v.0 == id).map(|v| v.1);
+                        let priority = match code {
+                            1 if dy == 0 => b,
+                            1 => a,
+                            2 if dx == 0 => a,
+                            2 => c,
+                            _ => None,
+                        };
+                        let mut mv = [0i32; 2];
+                        if !skipped
+                            || gx > 0 && gy > 0 && a != Some((0, [0, 0])) && b != Some((0, [0, 0]))
+                        {
+                            let valid: Vec<[i32; 2]> =
+                                [a, b, c].into_iter().filter_map(matching).collect();
+                            if let Some(chosen) = matching(priority) {
+                                mv = chosen
+                            } else if gy == 0 {
+                                mv = a.unwrap_or_default().1
+                            } else if valid.len() == 1 {
+                                mv = valid[0]
+                            } else {
+                                for j in 0..2 {
+                                    let mut z = [a, b, c].map(|v| v.unwrap_or_default().1[j]);
+                                    z.sort();
+                                    mv[j] = z[1]
+                                }
                             }
-                        }
-                        if !skipped {
-                            for v in &mut mv {
-                                *v = v.checked_add(r.se()?)?;
-                                if v.unsigned_abs() > 32768 {
-                                    return None;
+                            if !skipped {
+                                for (axis, v) in mv.iter_mut().enumerate() {
+                                    let delta = if let Some(c) = &mut cab {
+                                        let left = if gx == 0 { 0 } else { diffs[pos - 1][axis] };
+                                        let top = if gy == 0 {
+                                            0
+                                        } else {
+                                            diffs[pos - stride][axis]
+                                        };
+                                        let d = c.mvd(axis, left + top)?;
+                                        for row in 0..h {
+                                            for col in 0..w {
+                                                diffs[pos + row * stride + col][axis] = d.abs()
+                                            }
+                                        }
+                                        d
+                                    } else {
+                                        r.se()?
+                                    };
+                                    *v = v.checked_add(delta)?;
+                                    if v.unsigned_abs() > 32768 {
+                                        return None;
+                                    }
                                 }
                             }
                         }
-                    }
-                    for line in 0..h {
-                        vectors[pos + line * stride..pos + line * stride + w].fill(Some((id, mv)))
-                    }
-                    for j in 0..3 {
-                        let scale = if j == 0 { 4 } else { 2 };
-                        planes[j].motion(
-                            &prev[j],
-                            gx * scale,
-                            gy * scale,
-                            w * scale,
-                            h * scale,
-                            j != 0,
-                            mv,
-                        )
+                        for line in 0..h {
+                            vectors[pos + line * stride..pos + line * stride + w]
+                                .fill(Some((id, mv)))
+                        }
+                        for j in 0..3 {
+                            let scale = if j == 0 { 4 } else { 2 };
+                            planes[j].motion(
+                                &prev[j],
+                                gx * scale,
+                                gy * scale,
+                                w * scale,
+                                h * scale,
+                                j != 0,
+                                mv,
+                            );
+                            let (gain, off, shift) = weights[id][j];
+                            if (gain, off, shift) != (1, 0, 0) {
+                                let pl = &mut planes[j];
+                                let bias = (1 << shift) >> 1;
+                                for row in gy * scale..(gy + h) * scale {
+                                    for col in gx * scale..(gx + w) * scale {
+                                        let pixel = &mut pl.data[row * pl.w + col];
+                                        *pixel = ((((gain * *pixel as i32 + bias) >> shift) + off)
+                                            .clamp(0, 255))
+                                            as u8
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if skipped {
+                    if let Some(c) = &mut cab {
+                        c.last_delta = false;
+                        c.history.push(meta)
+                    }
                     qps[mb] = [qp as usize, chroma_qp(qp + self.chroma)];
                     continue;
                 }
             } else {
                 if ty == 0 {
-                    for i in 0..16 {
+                    if allow8 {
+                        meta.big = if let Some(c) = &mut cab {
+                            c.big()?
+                        } else {
+                            r.flag()?
+                        }
+                    }
+                    for i in (0..16).step_by(if meta.big { 4 } else { 1 }) {
                         let (dx, dy) = block(i);
                         let pl = &mut planes[0];
                         let pred = pl.neighbors(x + dx, y + dy, true);
-                        let mode = if r.flag()? {
+                        let mode = if let Some(c) = &mut cab {
+                            c.mode(pred)?
+                        } else if r.flag()? {
                             pred
                         } else {
                             let v = r.get(3)?;
                             v + usize::from(v >= pred)
                         };
                         let index = pl.index(x + dx, y + dy);
-                        pl.modes[index] = mode
+                        pl.modes[index] = mode;
+                        if meta.big {
+                            for j in [1, pl.w / 4, pl.w / 4 + 1] {
+                                pl.modes[index + j] = mode
+                            }
+                        }
                     }
                 } else {
                     planes[0].predict(x, y, 16, (ty - 1) % 4)?
                 }
-                cm = r.ue()?;
+                cm = if let Some(c) = &mut cab {
+                    c.chroma()?
+                } else {
+                    r.ue()?
+                };
+                meta.chroma = cm;
                 if cm > 3 {
                     return None;
                 }
@@ -424,46 +684,127 @@ impl Decoder {
             let cbp = if ty > 0 {
                 ((ty - 1) / 4 % 3) * 16 + if ty > 12 { 15 } else { 0 }
             } else {
-                *(if inter { &INTER } else { &INTRA }).get(r.ue()?)?
+                if let Some(c) = &mut cab {
+                    c.cbp()?
+                } else {
+                    *(if inter { &INTER } else { &INTRA }).get(r.ue()?)?
+                }
             };
+            if inter && allow8 && cbp & 15 != 0 {
+                meta.big = if let Some(c) = &mut cab {
+                    c.big()?
+                } else {
+                    r.flag()?
+                }
+            }
+            large[mb] = meta.big;
+            meta.cbp = cbp;
+            meta.i16 = ty > 0;
             if cbp != 0 || ty > 0 {
-                qp = (qp + r.se()?).rem_euclid(52)
+                let delta = if let Some(c) = &mut cab {
+                    c.delta()?
+                } else {
+                    r.se()?
+                };
+                qp = (qp + delta).rem_euclid(52)
+            } else if let Some(c) = &mut cab {
+                c.last_delta = false
             }
             let q = qp as usize;
             let pl = &mut planes[0];
             let dc = if ty > 0 {
                 Some(residual::dc(
-                    residual::read(r, pl.neighbors(x, y, false), 16)?.0,
+                    if let Some(c) = &mut cab {
+                        let (v, n) = c.block(0, pl, x, y, true, 0)?;
+                        meta.dc[0] = n > 0;
+                        v
+                    } else {
+                        residual::read(r, pl.neighbors(x, y, false), 16)?.0
+                    },
                     q,
                     false,
                 ))
             } else {
                 None
             };
-            for i in 0..16 {
-                let (dx, dy) = block(i);
-                let (a, b) = (x + dx, y + dy);
-                let pos = pl.index(a, b);
-                if ty == 0 && !inter {
-                    pl.predict(a, b, 4, pl.modes[pos])?
+            if meta.big {
+                for k in 0..4 {
+                    let (a, b) = (x + k % 2 * 8, y + k / 2 * 8);
+                    let pos = pl.index(a, b);
+                    if !inter {
+                        pl.predict_block(a, b, 8, pl.modes[pos], true)?
+                    }
+                    if cbp & (1 << k) == 0 {
+                        continue;
+                    }
+                    let mut matrix = [0; 64];
+                    if let Some(c) = &mut cab {
+                        let values = c.coeff(5, 0)?;
+                        for i in [0, 1, pl.w / 4, pl.w / 4 + 1] {
+                            pl.counts[pos + i] = values.len()
+                        }
+                        for (i, v) in values {
+                            matrix[residual::ZIG[i]] = v
+                        }
+                    } else {
+                        for j in 0..4 {
+                            let (u, v) = (a + j % 2 * 4, b + j / 2 * 4);
+                            let idx = pl.index(u, v);
+                            let (block, n) = residual::read(r, pl.neighbors(u, v, false), 16)?;
+                            pl.counts[idx] = n;
+                            for i in 0..16 {
+                                matrix[residual::ZIG[4 * i + j]] = block[residual::SCAN[i]]
+                            }
+                        }
+                    }
+                    for (i, v) in residual::eight(matrix, q).into_iter().enumerate() {
+                        let pixel = &mut pl.data[(b + i / 8) * pl.w + a + i % 8];
+                        *pixel = (*pixel as i32 + v).clamp(0, 255) as u8
+                    }
                 }
-                let mut coeff = [0; 16];
-                if cbp & (1 << (i / 4)) != 0 {
-                    (coeff, pl.counts[pos]) =
-                        residual::read(r, pl.neighbors(a, b, false), if ty > 0 { 15 } else { 16 })?
+            } else {
+                for i in 0..16 {
+                    let (dx, dy) = block(i);
+                    let (a, b) = (x + dx, y + dy);
+                    let pos = pl.index(a, b);
+                    if ty == 0 && !inter {
+                        pl.predict(a, b, 4, pl.modes[pos])?
+                    }
+                    let mut coeff = [0; 16];
+                    if cbp & (1 << (i / 4)) != 0 {
+                        (coeff, pl.counts[pos]) = if let Some(c) = &mut cab {
+                            c.block(if ty > 0 { 1 } else { 2 }, pl, a, b, !inter, 0)?
+                        } else {
+                            residual::read(
+                                r,
+                                pl.neighbors(a, b, false),
+                                if ty > 0 { 15 } else { 16 },
+                            )?
+                        }
+                    }
+                    pl.add(
+                        a,
+                        b,
+                        residual::inverse(coeff, q, dc.map(|v| v[dy + dx / 4])),
+                    )
                 }
-                pl.add(
-                    a,
-                    b,
-                    residual::inverse(coeff, q, dc.map(|v| v[dy + dx / 4])),
-                )
             }
             let cq = chroma_qp(qp + self.chroma);
             qps[mb] = [q, cq];
             let mut chroma = [[0; 16]; 2];
             if cbp >= 16 {
-                for d in &mut chroma {
-                    *d = residual::dc(residual::read(r, 0, 4)?.0, cq, true)
+                for (j, d) in chroma.iter_mut().enumerate() {
+                    *d = residual::dc(
+                        if let Some(c) = &mut cab {
+                            let (v, n) = c.block(3, &planes[j + 1], 0, 0, !inter, j + 1)?;
+                            meta.dc[j + 1] = n > 0;
+                            v
+                        } else {
+                            residual::read(r, 0, 4)?.0
+                        },
+                        cq,
+                        true,
+                    )
                 }
             }
             for j in 0..2 {
@@ -476,14 +817,62 @@ impl Decoder {
                     let pos = pl.index(a, b);
                     let mut coeff = [0; 16];
                     if cbp >= 32 {
-                        (coeff, pl.counts[pos]) = residual::read(r, pl.neighbors(a, b, false), 15)?
+                        (coeff, pl.counts[pos]) = if let Some(c) = &mut cab {
+                            c.block(4, pl, a, b, !inter, j + 1)?
+                        } else {
+                            residual::read(r, pl.neighbors(a, b, false), 15)?
+                        }
                     }
                     pl.add(a, b, residual::inverse(coeff, cq, Some(chroma[j][i])))
                 }
             }
+            if let Some(c) = &mut cab {
+                c.history.push(meta)
+            }
         }
+        if let Some(c) = &mut cab {
+            if !c.terminate()? {
+                return None;
+            }
+        }
+        // Colocated direct mode uses the coded reference index, whereas the
+        // deblocking filter compares the underlying picture after list remapping.
+        let near = (0..if reference { vectors.len() } else { 0 })
+            .map(|i| {
+                let mv = if let Some(motion) = &bi {
+                    motion.v[0][i].or(motion.v[1][i])
+                } else {
+                    vectors[i]
+                };
+                mv.is_some_and(|(id, v)| id == 0 && v[0].abs() <= 1 && v[1].abs() <= 1)
+            })
+            .collect();
         if filter != 1 {
-            filter::deblock(&mut planes, &qps, &vectors, offset)
+            // In CAVLC the four interleaved coefficient counts are independent
+            // during parsing. Deblocking uses the whole transform's nonzero flag.
+            if !self.cabac {
+                let stride = cols * 4;
+                for (mb, &big) in large.iter().enumerate() {
+                    if !big {
+                        continue;
+                    }
+                    let base = mb / cols * 4 * stride + mb % cols * 4;
+                    for start in [base, base + 2, base + stride * 2, base + stride * 2 + 2] {
+                        let ids = [start, start + 1, start + stride, start + stride + 1];
+                        if ids.iter().any(|&i| planes[0].counts[i] != 0) {
+                            for i in ids {
+                                planes[0].counts[i] = 1
+                            }
+                        }
+                    }
+                }
+            }
+            if p && !b {
+                for v in vectors.iter_mut().flatten() {
+                    v.0 = *list.get(v.0)?
+                }
+            }
+            filter::deblock(&mut planes, &qps, &vectors, offset, &large, bi.as_ref());
         }
         let mut raw = vec![];
         for (i, pl) in planes.iter().enumerate() {
@@ -499,7 +888,30 @@ impl Decoder {
             }
         }
         m.yuv(&raw, b"420")?;
+        if self.poc_bits != 0 {
+            if m.frames.len() == 1 {
+                self.sorted.clear()
+            }
+            let rank = self.sorted.partition_point(|&v| v <= self.poc);
+            let dest = m.frames.len().checked_sub(self.sorted.len() + 1)? + rank;
+            self.sorted.insert(rank, self.poc);
+            let last = m.frames.pop()?;
+            m.frames.insert(dest, last);
+        }
         if reference {
+            for k in discard {
+                let i = self.numbers.iter().position(|&v| v == k)?;
+                self.refs.remove(i);
+                self.orders.remove(i);
+                self.numbers.remove(i);
+                self.near_zero.remove(i);
+            }
+            self.numbers.insert(0, number);
+            self.numbers.truncate(self.capacity);
+            self.near_zero.insert(0, near);
+            self.near_zero.truncate(self.capacity);
+            self.orders.insert(0, self.poc);
+            self.orders.truncate(self.capacity);
             for pl in &mut planes {
                 pl.modes = vec![];
                 pl.counts = vec![]

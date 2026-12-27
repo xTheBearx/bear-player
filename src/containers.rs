@@ -310,6 +310,9 @@ impl Media {
                 }
             }
         }
+        if aac.enhanced {
+            self.rate *= 2
+        }
         if cfg.is_some() {
             return Some(());
         }

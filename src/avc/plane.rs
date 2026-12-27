@@ -39,7 +39,17 @@ impl Plane {
             *v = (*v as i32 + block[i]).clamp(0, 255) as u8
         }
     }
-    pub fn predict(&mut self, x: usize, y: usize, n: usize, mut mode: usize) -> Option<()> {
+    pub fn predict(&mut self, x: usize, y: usize, n: usize, mode: usize) -> Option<()> {
+        self.predict_block(x, y, n, mode, false)
+    }
+    pub fn predict_block(
+        &mut self,
+        x: usize,
+        y: usize,
+        n: usize,
+        mut mode: usize,
+        big: bool,
+    ) -> Option<()> {
         let mut top = [128i32; 18];
         let mut left = top;
         let p = y * self.w + x;
@@ -70,7 +80,35 @@ impl Plane {
                 left[5 + i] = left[4]
             }
         }
-        if n == 8 {
+        if big {
+            let right = y > 0 && x + 16 <= self.w && !(y % 16 == 8 && x % 16 == 8);
+            for i in 9..=17 {
+                top[i] = if right {
+                    self.data[p - self.w + (i - 1).min(15)] as i32
+                } else {
+                    top[8]
+                };
+                left[i] = left[8]
+            }
+            let tl = (top[1] + 2 * top[0] + left[1] + 2) / 4;
+            if x == 0 || y == 0 {
+                top[0] = top[1];
+                left[0] = left[1]
+            }
+            for (e, limit) in [(&mut top, 16), (&mut left, 8)] {
+                let old = *e;
+                for i in 1..=limit {
+                    e[i] = (old[i - 1] + 2 * old[i] + old[i + 1] + 2) / 4
+                }
+                if x > 0 && y > 0 {
+                    e[0] = tl
+                }
+                for i in limit + 1..18 {
+                    e[i] = e[limit]
+                }
+            }
+        }
+        if n == 8 && !big {
             mode = *[2, 1, 0, 3].get(mode)?
         }
         let gradient = |edge: &[i32]| -> i32 {
@@ -102,7 +140,7 @@ impl Plane {
                     0 => top[i + 1],
                     1 => left[j + 1],
                     2 => {
-                        let k = if n == 8 { 4 } else { n };
+                        let k = if n == 8 && !big { 4 } else { n };
                         let tx = i / k * k;
                         let ly = j / k * k;
                         let a = top[tx + 1..tx + 1 + k].iter().sum::<i32>();
@@ -117,14 +155,14 @@ impl Plane {
                             _ => (a + d + k) / (2 * k),
                         }
                     }
-                    3 if n > 4 => {
+                    3 if n > 4 && !big => {
                         (16 * (top[n] + left[n])
                             + b * (u + 1 - n as i32 / 2)
                             + c * (v + 1 - n as i32 / 2)
                             + 16)
                             >> 5
                     }
-                    3 => mix(top[i + j + 1], top[i + j + 2], top[(i + j + 3).min(8)]),
+                    3 => mix(top[i + j + 1], top[i + j + 2], top[(i + j + 3).min(2 * n)]),
                     4 => across(u - v),
                     5 | 6 => {
                         let (z, sign) = if mode == 5 {

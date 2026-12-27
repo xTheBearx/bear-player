@@ -280,7 +280,7 @@ struct Compressed {
 }
 fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
     if let Some((rate, len)) = mp3::header(h) {
-        Some((rate, len, 1152))
+        Some((rate, len, if rate >= 32000 { 1152 } else { 576 }))
     } else {
         let (i, _, _, len) = aac::header(h)?;
         Some((aac::RATES[i], len, 1024))
@@ -310,6 +310,13 @@ impl Compressed {
             pos += n as u64;
             frames += 1;
         }
+        let (rate, unit) = if unit == 1024 {
+            let (idx, nc, h, len) = aac::header(&read(f, base, 7)?)?;
+            let unit = aac::unit(&read(f, base + h as u64, len - h)?, idx, nc)?;
+            (rate * (unit / 1024), unit)
+        } else {
+            (rate, unit)
+        };
         Some(Self {
             unit,
             rate,
@@ -326,7 +333,15 @@ impl Compressed {
         if target != self.next {
             self.mp = Default::default();
             self.ad = Default::default();
-            let warm = target.saturating_sub(if self.unit == 1152 { 14 } else { 2 });
+            let warm = if self.unit == 2048 {
+                0
+            } else {
+                target.saturating_sub(if self.unit == 1152 || self.unit == 576 {
+                    48
+                } else {
+                    2
+                })
+            };
             self.next = warm / 256 * 256;
             self.pos = self.anchors[self.next / 256];
             while self.next < warm {
@@ -341,7 +356,7 @@ impl Compressed {
         while self.next < self.frames.min(target + 12) {
             let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
             let b = read(f, self.pos, len)?;
-            let result = if self.unit == 1152 {
+            let result = if self.unit == 1152 || self.unit == 576 {
                 self.mp.frame(&b, &mut m.samples)
             } else {
                 let (idx, nc, start, _) = aac::header(&b)?;

@@ -4,7 +4,7 @@ An early Rust desktop media player for Windows and Linux. Drop files onto the pl
 
 All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. Fontdue rasterizes interface text. There is no system codec fallback.
 
-Version 0.2 adds local file streaming and original Rust decoders for MPEG-1 Layer III, AAC-LC and a progressive CAVLC subset of H.264. **Many H.264 movies still use unsupported CABAC, B slices or High profile.** See [format research](STANDARDS.md) and [decoder details](DECODERS.md).
+Version 0.3 adds CABAC, B pictures and 8×8 transforms for common progressive Main and High profile AVC files. Audio support now includes HE-AAC v1 and MPEG-2/2.5 Layer III. See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
 
 ## Build and run
 
@@ -23,14 +23,14 @@ cargo run --release -- "clip.avi" "album.m3u8"
 
 | Files | Implemented subset |
 |---|---|
-| MP3 | MPEG-1 Layer III at 32, 44.1 or 48 kHz, mono, stereo, mid/side, CBR or VBR |
-| AAC / M4A | AAC-LC mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8-bit 4:2:0 progressive I and P slices with CAVLC |
+| MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
+| AAC / M4A | AAC-LC or HE-AAC v1 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
+| H.264 / AVC | Annex B or length-prefixed AVC, 8-bit 4:2:0 progressive I, P and spatial-direct B pictures with CAVLC or CABAC |
 | WAV | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
-| MOV / MP4 | Constant-rate AVC with AAC-LC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
+| MOV / MP4 | Constant-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
 | MKV / MKA | Constant-rate AVC with AAC-LC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing or other tracks |
 | Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
@@ -70,4 +70,4 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 ## Next priorities
 
-Move file indexing and decode off the UI thread, support presentation timestamps and embedded subtitle tracks, extend AVC to CABAC, B slices and High profile, then expand MPEG-2 Layer III, HE-AAC and multichannel coverage.
+Move indexing and decoding off the UI thread, handle variable presentation timestamps and embedded subtitles, extend AVC to temporal direct mode and multiple slices, refine SBR synthesis and add parametric stereo and multichannel audio.

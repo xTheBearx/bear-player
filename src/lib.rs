@@ -7,6 +7,8 @@ mod flac;
 mod jpeg;
 mod movie;
 mod mp3;
+mod qmf;
+mod sbr;
 mod stream;
 pub mod text;
 pub struct Media {
