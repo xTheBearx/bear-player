@@ -1,5 +1,7 @@
 mod desktop;
+mod dsp;
 mod engine;
+mod transition;
 use bear_player::{Media, text::*};
 use engine::Playback;
 use fontdue::Font;
@@ -41,15 +43,48 @@ struct Player {
     head: f64,
     msg: String,
     audio: AudioQueue<f32>,
+    next: transition::Next,
+    fade: u8,
+    sound: dsp::Sound,
+    stretch: dsp::Stretch,
+    device: Option<String>,
 }
 impl Player {
+    fn queued(&self) -> u32 {
+        self.audio.size() / (4 * self.audio.spec().channels as u32)
+    }
+    fn output(&mut self, device: Option<String>, channels: u8) {
+        let desired = AudioSpecDesired {
+            freq: Some(48000),
+            channels: Some(channels),
+            samples: Some(512),
+        };
+        match self
+            .audio
+            .subsystem()
+            .open_queue(device.as_deref(), &desired)
+        {
+            Ok(output) => {
+                self.audio.pause();
+                self.audio = output;
+                self.device = device;
+                self.seek(self.pos);
+                self.msg = format!("Output · {} channels", channels);
+            }
+            Err(e) => self.msg = format!("Could not switch output · {e}"),
+        }
+    }
     fn seek(&mut self, t: f64) {
+        self.next.cancel();
+        self.sound.reset(self.audio.spec().freq as f32);
+        self.stretch = Default::default();
         self.ui.adaptive.reset();
         self.ui.picture.reset_frame();
         self.ui.behind = false;
         self.audio.clear();
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
         if let Some(m) = &mut self.media {
+            m.delay = self.sound.delay;
             m.seek(self.pos)
         }
         self.head = self.pos
@@ -76,7 +111,13 @@ impl Player {
             return;
         };
         match result {
-            Ok(media) => {
+            Ok(mut media) => {
+                self.sound.set_track(media.replay);
+                if self.sound.delay != 0 {
+                    media.delay = self.sound.delay;
+                    media.seek(0.);
+                }
+
                 let switching = self.media.is_some();
                 self.media = Some(media);
                 if switching {
@@ -136,6 +177,8 @@ impl Player {
             self.audio.pause();
             return Ok(());
         }
+        self.preload();
+        let queued = self.queued();
         let Some(m) = &mut self.media else {
             return Ok(());
         };
@@ -160,27 +203,54 @@ impl Player {
             if let [Some(_), Some(b)] = self.marks {
                 horizon = horizon.min(b)
             }
-            for _ in self.audio.size() / 8..6144 {
-                if self.head >= horizon {
+            for _ in queued..6144 {
+                if self.head + 1e-9 >= horizon {
+                    self.head = self.head.max(horizon);
                     break;
                 }
-                let Some(pair) = m.sample((self.head * m.rate as f64) as usize) else {
+                let Some(pair) = self.stretch.next(
+                    self.head,
+                    self.speed,
+                    m.rate,
+                    self.audio.spec().freq as u32,
+                    |i| m.sample(i),
+                ) else {
                     break;
                 };
-                data.extend(pair.map(|v| {
-                    if v.is_finite() {
-                        (v * self.volume).clamp(-1., 1.)
-                    } else {
-                        0.
-                    }
-                }));
+                let pair = self.next.mix(
+                    pair,
+                    m.duration() - self.head,
+                    (self.fade as f64).min(m.duration() * 0.5),
+                    step,
+                );
+                let pair = self.sound.process(
+                    pair.map(|v| if v.is_finite() { v } else { 0. }),
+                    self.audio.spec().freq as f32,
+                );
+                dsp::route(
+                    pair.map(|v| {
+                        if v.is_finite() {
+                            (v * self.volume).clamp(-1., 1.)
+                        } else {
+                            0.
+                        }
+                    }),
+                    self.audio.spec().channels,
+                    &mut data,
+                );
                 self.head += step
             }
             if !data.is_empty() {
                 self.audio.queue_audio(&data)?
             }
             self.audio.resume();
-            self.pos = (self.head - self.audio.size() as f64 / 8. * step).max(previous);
+            if self.head + 1e-9 >= m.duration() && self.next.ready {
+                self.promote();
+                return Ok(());
+            }
+            self.pos = (self.head
+                - (self.audio.size() / (4 * self.audio.spec().channels as u32)) as f64 * step)
+                .max(previous);
         }
         // When a tick spans several frame boundaries, present the oldest
         // due frame first. Immediate subsequent cycles drain the backlog.
@@ -416,6 +486,11 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         ui: Default::default(),
         loader: Default::default(),
         diagnostics: false,
+        next: Default::default(),
+        fade: 0,
+        sound: Default::default(),
+        stretch: Default::default(),
+        device: None,
         list: vec![],
         idx: 0,
         media: None,
@@ -459,6 +534,11 @@ mod tests {
             ui: Default::default(),
             loader: Default::default(),
             diagnostics: false,
+            next: Default::default(),
+            fade: 0,
+            sound: Default::default(),
+            stretch: Default::default(),
+            device: None,
             list: vec![],
             idx: 0,
             media: Media::decode(b"YUV4MPEG2 W2 H1 Cmono F1:1\nFRAME\n\x10\xeb")

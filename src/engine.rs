@@ -62,6 +62,7 @@ impl Loader {
                         }
                         let mut state = Playback::new(m)?;
                         state.still = still;
+                        state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
                         let path = job.path.with_extension("chapters");
                         if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
                             && let Ok(s) = fs::read_to_string(path)
@@ -114,6 +115,7 @@ struct Chunk {
 }
 type Output = Result<Chunk, String>;
 struct Seek {
+    delay: i64,
     time: f64,
     output: SyncSender<Output>,
 }
@@ -133,6 +135,8 @@ pub struct Playback {
     failure: Option<String>,
     pub video: bool,
     pub still: bool,
+    pub replay: f32,
+    pub delay: i32,
     pub audio: bool,
     pub rate: u32,
     pub w: usize,
@@ -171,6 +175,8 @@ impl Playback {
             failure: None,
             video: !media.frames.is_empty(),
             still: false,
+            replay: 0.,
+            delay: 0,
             audio: !media.samples.is_empty(),
             rate: media.rate,
             w: media.w,
@@ -234,7 +240,11 @@ impl Playback {
         self.end = false;
         self.failure = None;
         self.waiting = true;
-        let _ = self.tx.send(Seek { time, output });
+        let _ = self.tx.send(Seek {
+            time,
+            output,
+            delay: self.delay as i64 * self.rate as i64 / 1000,
+        });
     }
     pub fn buffered(&self) -> usize {
         self.queue.len()
@@ -345,7 +355,12 @@ fn produce(
             let end = ((until * rate).ceil() as usize).min(sample + 4096);
             pcm.reserve(end.saturating_sub(sample));
             while sample < end {
-                pcm.push(media.sample(sample)?);
+                let source = sample as i64 - job.delay;
+                pcm.push(if source < 0 || source as f64 >= duration * rate {
+                    [0.; 2]
+                } else {
+                    media.sample(source as usize)?
+                });
                 sample += 1;
             }
         }

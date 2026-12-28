@@ -52,7 +52,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
 | SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem sidecars are detected. Drop a subtitle file to select it. Styling and positioning are not rendered |
 
-Audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
+Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -64,7 +64,17 @@ There is no single file duration cap. MP4 indexes up to 4 million samples per tr
 
 The Linux suite exercises pause, forward and backward seek, resume, and track switching on sparse files larger than 4 GiB. The MP4 fixture places real video, AAC and timed text samples above the 32-bit offset limit using co64. RF64 and Y4M tests read known samples or frames past that boundary. An additional opt-in test runs a fully allocated 274-second MP4 through desktop playback, pause, seek and resume. See Verification below.
 
-When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and playback speed changes pitch.
+When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Other formats and the Media::open test API still use whole-file decoding with separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and unusual content can produce audible artifacts at extreme speeds.
+
+## Audio
+
+Under **Audio → Equalizer and effects**, scroll to choose an octave or third-octave equalizer, then click the increase or decrease rows for each frequency. The 10-band and 31-band settings are independent. Bass and treble apply broad filters. Normalization adjusts gain gradually from recent signal power. ReplayGain uses a track gain tag when found in the first MiB of ID3, FLAC or Ogg metadata. Dynamics cycles through off, compression and night mode. The spectrum replaces the waveform for audio-only tracks.
+
+Use Earlier and Later for 50 ms audio adjustments up to five seconds. Audio outside the playback interval becomes silence. Speed changes use waveform similarity overlap-add for pitch preservation. This works best on sustained signals and can smear sharp transients.
+
+**Audio → Output and channels** selects an SDL device or requests mono, stereo, 5.1 or 7.1 output. Surround is a stereo matrix upmix with a silent LFE channel. This does not decode discrete surround sources. The previous output stays active if the device rejects the new configuration.
+
+Ordered audio-only queues preload the next entry at normal speed with zero audio offset and no A–B loop. Ready tracks share the output queue across the transition. Press Z to cycle through 1, 3 or 5 seconds of linear crossfade and off. The overlap is limited to half of either track. A slow open, encoder padding or an unavailable successor can still produce gaps.
 
 ## Slideshows
 
@@ -92,6 +102,7 @@ Chapters appear on the timeline and in the J menu. The player reads MP4 chpl, to
 | Toggle playback diagnostics | F3 |
 | Previous, next, cycle repeat | P, N, R |
 | Seek five seconds | Left, Right |
+| Cycle audio crossfade | Z |
 | Volume, mute | Up, Down, M |
 | Speed 0.25–3× | Minus, Equals |
 | Picture options, cycle deinterlacing | V, D |

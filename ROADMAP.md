@@ -24,11 +24,11 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [x] PNG screenshots, timeline thumbnails and contact sheets
 - [x] Picture-in-picture and always-on-top
 - [x] Selectable deinterlacing algorithms beyond adaptive and weave
-- [ ] 10/31-band equalizer, bass and treble
-- [ ] Normalization, ReplayGain, compression and night mode
-- [ ] Pitch-preserving speed and audio synchronization adjustment
-- [ ] Mono, stereo, 5.1 and 7.1 devices and output selection
-- [ ] Gapless playback, optional crossfade and spectrum
+- [x] 10/31-band equalizer, bass and treble
+- [x] Normalization, ReplayGain, compression and night mode
+- [x] Pitch-preserving speed and audio synchronization adjustment
+- [x] Mono, stereo, 5.1 and 7.1 devices and output selection
+- [x] Gapless playback, optional crossfade and spectrum
 - [ ] ASS/SSA styling and embedded fonts
 - [ ] Subtitle font, size, color, outline, background and position
 - [ ] Dual subtitles, two-point timing correction and automatic language selection
@@ -36,6 +36,8 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [ ] Subtitle search and navigation
 - [ ] Playlist tabs, search, sorting and filters
 - [ ] Named saved and smart playlists
+
+The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
 
 ## 0.8 — Formats
 
@@ -58,7 +60,7 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [ ] Two continuous hours of playback
 - [ ] Dense 4, 10 and 25 GB movies (4 GiB test exists)
 - [ ] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
-- [ ] Thousands of random seeks and repeated pause/resume cycles
+- [x] Thousands of random seeks and repeated pause/resume cycles
 - [ ] Leak monitoring, malformed and truncated inputs, decoder fuzzing
 - [ ] A/V synchronization measurements and reference comparisons for every new codec
 - [ ] Physical Windows and Linux tests

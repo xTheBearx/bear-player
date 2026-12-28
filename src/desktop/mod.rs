@@ -25,6 +25,8 @@ enum Menu {
     Files,
     Recent,
     Audio,
+    Sound,
+    Devices,
     Subtitles,
     Video,
     Chapters,
@@ -39,6 +41,9 @@ enum Action {
     Dialog(Dialog),
     Recent(usize),
     Audio(usize),
+    Sound(dsp::Control),
+    Device(Option<u32>),
+    Channels(u8),
     Chapter(usize),
     Subtitle(usize),
     Accent(usize),
@@ -316,10 +321,36 @@ impl Player {
                     self.ui.menu = Some(m)
                 }
             }
+            Action::Sound(control) => {
+                self.sound.adjust(control);
+                self.seek(self.pos);
+                self.ui.menu = Some(Menu::Sound);
+                self.ui.page = page;
+            }
+            Action::Channels(n) => self.output(self.device.clone(), n),
+            Action::Device(i) => {
+                let name = i
+                    .map(|n| self.audio.subsystem().audio_playback_device_name(n))
+                    .transpose();
+                match name {
+                    Ok(name) => self.output(name, self.audio.spec().channels),
+                    Err(e) => self.msg = e,
+                }
+            }
             Action::Adjust(a) => {
                 self.ui.picture.adjust(a);
                 self.ui.page = page;
                 self.ui.menu = Some(Menu::Video);
+            }
+            Action::Key(K::Z) => {
+                self.fade = match self.fade {
+                    0 => 1,
+                    1 => 3,
+                    3 => 5,
+                    _ => 0,
+                };
+                self.seek(self.pos);
+                self.msg = format!("Audio crossfade · {} s", self.fade);
             }
             Action::Key(K::I) => {
                 self.loader.interval = (self.loader.interval + 1) % 7;
@@ -536,7 +567,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 .filter(|(_, a)| {
                                     matches!(
                                         a,
-                                        Action::Chapter(_)
+                                        Action::Sound(_)
+                                            | Action::Device(_)
+                                            | Action::Chapter(_)
                                             | Action::Adjust(_)
                                             | Action::Recent(_)
                                             | Action::Audio(_)
@@ -749,6 +782,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Files,
         Menu::Recent,
         Menu::Audio,
+        Menu::Sound,
+        Menu::Devices,
         Menu::Subtitles,
         Menu::Video,
         Menu::Chapters,
@@ -811,6 +846,65 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert_eq!(p.idx, 1);
     p.clear();
     p.ui = Desktop::default();
+    let wave = dir.join("song.wav");
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend(9636u32.to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend([1, 0, 1, 0]);
+    bytes.extend(48000u32.to_le_bytes());
+    bytes.extend(96000u32.to_le_bytes());
+    bytes.extend([2, 0, 16, 0]);
+    bytes.extend(b"data");
+    bytes.extend(9600u32.to_le_bytes());
+    bytes.extend([17u8; 9600]);
+    fs::write(&wave, bytes).unwrap();
+    p.ingest(vec![wave.clone()], true);
+    p.wait_ready();
+    p.sound.delay = 50;
+    p.seek(0.);
+    p.wait_ready();
+    let m = p.media.as_ref().unwrap();
+    assert_eq!(m.sample(2399), Some([0.; 2]));
+    assert_ne!(m.sample(2400), Some([0.; 2]));
+    p.sound.delay = -50;
+    p.seek(0.);
+    p.wait_ready();
+    let m = p.media.as_ref().unwrap();
+    assert_eq!(m.sample(2400), Some([0.; 2]));
+    assert_ne!(m.sample(0), Some([0.; 2]));
+    p.sound.delay = 0;
+    p.seek(0.);
+    p.wait_ready();
+    for _ in 0..2000 {
+        p.key(K::Space);
+        let before = (p.pos, p.head, p.audio.size());
+        p.tick(0.1).unwrap();
+        assert_eq!(before, (p.pos, p.head, p.audio.size()));
+        p.key(K::Space);
+    }
+    p.clear();
+    for fade in [0, 1] {
+        p.fade = fade;
+        p.ingest(vec![wave.clone(), wave.clone()], true);
+        p.wait_ready();
+        let start = Instant::now();
+        while !p.next_ready() {
+            p.preload();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.tick(0.).unwrap();
+        assert_eq!(p.idx, 1);
+        assert!(p.queued() > 0);
+        if fade == 1 {
+            assert!((p.head - 0.05).abs() < 0.001)
+        } else {
+            assert_eq!(p.head, 0.)
+        }
+        p.clear();
+    }
+    p.fade = 0;
     if let Some(path) = std::env::var_os("BEAR_TEST_MOVIE") {
         p.ingest(vec![path.into()], true);
         p.wait_ready();

@@ -1,0 +1,422 @@
+// Two-channel processing at the SDL output rate. Keep all filter history
+// independent between channels and reset it on transport discontinuities.
+const BANDS: [f32; 31] = [
+    20., 25., 31.5, 40., 50., 63., 80., 100., 125., 160., 200., 250., 315., 400., 500., 630., 800.,
+    1000., 1250., 1600., 2000., 2500., 3150., 4000., 5000., 6300., 8000., 10000., 12500., 16000.,
+    20000.,
+];
+type Pair = [f32; 2];
+#[derive(Clone, Copy)]
+pub enum Control {
+    Bands,
+    Gain(usize, i8),
+    Bass(i8),
+    Treble(i8),
+    Level,
+    Replay,
+    Dynamics,
+    Reset,
+    Delay(i32),
+    Spectrum,
+}
+#[derive(Default)]
+struct Section {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [Pair; 2],
+}
+impl Section {
+    fn peak(hz: f32, db: i8, q: f32, rate: f32) -> Self {
+        let theta = std::f32::consts::TAU * hz.min(rate * 0.48) / rate;
+        let gain = 10f32.powf(db as f32 / 40.);
+        let alpha = theta.sin() / (2. * q);
+        let middle = -2. * theta.cos();
+        let norm = 1. + alpha / gain;
+        Self {
+            b: [1. + alpha * gain, middle, 1. - alpha * gain].map(|v| v / norm),
+            a: [middle / norm, (1. - alpha / gain) / norm],
+            ..Self::default()
+        }
+    }
+    fn apply(&mut self, x: Pair) -> Pair {
+        std::array::from_fn(|i| {
+            let v = self.b[0] * x[i] + self.z[0][i];
+            self.z[0][i] = self.b[1] * x[i] - self.a[0] * v + self.z[1][i];
+            self.z[1][i] = self.b[2] * x[i] - self.a[1] * v;
+            v
+        })
+    }
+}
+#[derive(Default)]
+pub struct Sound {
+    fine: bool,
+    settings: [[i8; 31]; 2],
+    bass: i8,
+    treble: i8,
+    sections: Vec<Section>,
+    power: f32,
+    gain: f32,
+    peak: f32,
+    level: bool,
+    dynamics: usize,
+    replay: bool,
+    tag_gain: f32,
+    pub delay: i32,
+    pub spectrum: bool,
+    buffer: Vec<f32>,
+    pub bars: [f32; 31],
+}
+impl Sound {
+    fn frequency(&self, i: usize) -> f32 {
+        BANDS[if self.fine { i } else { 2 + 3 * i }]
+    }
+    pub fn set_track(&mut self, db: f32) {
+        self.tag_gain = 10f32.powf(db.clamp(-24., 24.) / 20.)
+    }
+    pub fn reset(&mut self, rate: f32) {
+        self.sections.clear();
+        for i in 0..if self.fine { 31 } else { 10 } {
+            let db = self.settings[self.fine as usize][i];
+            if db != 0 {
+                self.sections.push(Section::peak(
+                    self.frequency(i),
+                    db,
+                    if self.fine { 4.32 } else { 1.41 },
+                    rate,
+                ))
+            }
+        }
+        for (f, db) in [(90., self.bass), (9000., self.treble)] {
+            if db != 0 {
+                self.sections.push(Section::peak(f, db, 0.55, rate))
+            }
+        }
+        self.gain = 1.;
+        self.power = 0.;
+        self.peak = 0.;
+        self.buffer.clear();
+        self.bars.fill(0.);
+    }
+    pub fn adjust(&mut self, c: Control) {
+        use Control::*;
+        match c {
+            Bands => self.fine = !self.fine,
+            Gain(i, d) => {
+                let v = &mut self.settings[self.fine as usize][i];
+                *v = (*v + d).clamp(-12, 12)
+            }
+            Bass(d) => self.bass = (self.bass + d).clamp(-12, 12),
+            Treble(d) => self.treble = (self.treble + d).clamp(-12, 12),
+            Level => self.level = !self.level,
+            Replay => self.replay = !self.replay,
+            Dynamics => self.dynamics = (self.dynamics + 1) % 3,
+            Delay(d) => self.delay = (self.delay + d).clamp(-5000, 5000),
+            Spectrum => self.spectrum = !self.spectrum,
+            Reset => {
+                let gain = self.tag_gain;
+                *self = Self::default();
+                self.tag_gain = gain;
+            }
+        }
+    }
+    pub fn choices(&self) -> Vec<(String, Control, bool)> {
+        use Control::*;
+        let mut v = vec![
+            ("Reset sound".into(), Reset, false),
+            ("Normalize loudness".into(), Level, self.level),
+            ("ReplayGain track".into(), Replay, self.replay),
+            (
+                format!(
+                    "Dynamics    {}",
+                    ["Off", "Compress", "Night"][self.dynamics]
+                ),
+                Dynamics,
+                self.dynamics > 0,
+            ),
+            ("Show spectrum".into(), Spectrum, self.spectrum),
+            (format!("Earlier    {:+} ms", self.delay), Delay(-50), false),
+            (format!("Later    {:+} ms", self.delay), Delay(50), false),
+            (
+                format!("Equalizer    {} bands", if self.fine { 31 } else { 10 }),
+                Bands,
+                self.fine,
+            ),
+        ];
+        for d in [-1, 1] {
+            let s = if d == 1 { "+" } else { "−" };
+            v.push((format!("{s}  Bass    {:+} dB", self.bass), Bass(d), false));
+            v.push((
+                format!("{s}  Treble    {:+} dB", self.treble),
+                Treble(d),
+                false,
+            ));
+        }
+        for i in 0..if self.fine { 31 } else { 10 } {
+            for d in [-1, 1] {
+                let db = self.settings[self.fine as usize][i];
+                v.push((
+                    format!(
+                        "{}  {} Hz    {db:+} dB",
+                        if d == 1 { "+" } else { "−" },
+                        self.frequency(i)
+                    ),
+                    Gain(i, d),
+                    db != 0,
+                ));
+            }
+        }
+        v
+    }
+    pub fn process(&mut self, mut x: Pair, rate: f32) -> Pair {
+        for f in &mut self.sections {
+            x = f.apply(x)
+        }
+        if self.replay && self.tag_gain > 0. {
+            x = x.map(|v| v * self.tag_gain);
+        }
+        if self.level {
+            self.power += ((x[0] * x[0] + x[1] * x[1]) * 0.5 - self.power) * (2. / rate);
+            if self.power > 0.00001 {
+                let target = (0.125 / self.power.sqrt()).clamp(0.2, 4.);
+                self.gain +=
+                    (target - self.gain) * (if target < self.gain { 15. } else { 0.6 } / rate);
+            }
+            x = x.map(|v| v * self.gain);
+        }
+        if self.dynamics != 0 {
+            let p = x[0].abs().max(x[1].abs());
+            self.peak += (p - self.peak) * (if p > self.peak { 400. } else { 7. } / rate);
+            let (threshold, ratio, makeup) = if self.dynamics == 1 {
+                (0.35, 0.67, 1.25)
+            } else {
+                (0.09, 0.87, 1.9)
+            };
+            let g = makeup * (threshold / self.peak.max(threshold)).powf(ratio);
+            x = x.map(|v| v * g);
+        }
+        if self.spectrum {
+            self.buffer.push((x[0] + x[1]) * 0.5);
+            if self.buffer.len() == 2048 {
+                for (i, v) in self.buffer.iter_mut().enumerate() {
+                    *v *= 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 2048.).cos();
+                }
+                for (i, &freq) in BANDS.iter().enumerate() {
+                    let k = 2. * (std::f32::consts::TAU * freq / rate).cos();
+                    let (mut a, mut b) = (0., 0.);
+                    for &value in &self.buffer {
+                        let c = value + k * a - b;
+                        b = a;
+                        a = c;
+                    }
+                    let power = (a * a + b * b - k * a * b).max(0.);
+                    self.bars[i] = (self.bars[i] * 0.76)
+                        .max((1. + (power / 262144.).max(1e-6).log10() / 6.).clamp(0., 1.));
+                }
+                self.buffer.clear();
+            }
+        }
+        x
+    }
+}
+pub fn route([l, r]: Pair, n: u8, data: &mut Vec<f32>) {
+    let mid = (l + r) * 0.5;
+    let side = (l - r) * 0.5;
+    match n {
+        1 => data.push(mid),
+        6 => data.extend([l, r, mid, 0., side, -side]),
+        8 => data.extend([l, r, mid, 0., side, -side, l * 0.5, r * 0.5]),
+        _ => data.extend([l, r]),
+    }
+}
+#[test]
+fn audio_modes() {
+    let mut dsp = Sound::default();
+    dsp.adjust(Control::Bands);
+    dsp.adjust(Control::Gain(17, 6));
+    dsp.adjust(Control::Spectrum);
+    dsp.reset(48000.);
+    let mut peak = 0f32;
+    for i in 0..4800 {
+        let x = (std::f32::consts::TAU * 1000. * i as f32 / 48000.).sin() * 0.2;
+        let y = dsp.process([x, x], 48000.);
+        peak = peak.max(y[0]);
+    }
+    assert!((peak - 0.4).abs() < 0.02);
+    assert!(dsp.bars[17] > dsp.bars[5]);
+    for n in [1, 2, 6, 8] {
+        let mut data = vec![];
+        route([1., -1.], n, &mut data);
+        assert_eq!(data.len(), n as usize);
+    }
+    dsp.adjust(Control::Reset);
+    dsp.adjust(Control::Level);
+    dsp.adjust(Control::Dynamics);
+    dsp.adjust(Control::Dynamics);
+    dsp.reset(48000.);
+    let mut y = [0.; 2];
+    for _ in 0..48000 {
+        y = dsp.process([1.; 2], 48000.);
+    }
+    assert!(y[0] > 0. && y[0] < 0.4);
+}
+// Read a bounded prefix of tagged audio. Handle UTF-8 FLAC/Vorbis comments
+// and ID3 user-text frames in Latin-1, UTF-8 and ASCII-range UTF-16.
+pub fn replay_db(path: &std::path::Path) -> Option<f32> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head).ok()?;
+    let limit = if head.starts_with(b"ID3") {
+        head[6..]
+            .iter()
+            .try_fold(0usize, |n, &b| (b < 128).then_some(n * 128 + b as usize))?
+    } else if head.starts_with(b"fLaC") || head.starts_with(b"OggS") {
+        1 << 20
+    } else {
+        return None;
+    };
+    let mut bytes = head.to_vec();
+    f.take(limit.min(1 << 20) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse_gain(&bytes)
+}
+fn parse_gain(bytes: &[u8]) -> Option<f32> {
+    let field = b"replaygain_track_gain";
+    let flat: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(|v| !matches!(*v, 0 | 254 | 255))
+        .map(|v| v.to_ascii_lowercase())
+        .collect();
+    let pos = flat.windows(field.len()).position(|w| w == field)? + field.len();
+    let tail = &flat[pos..];
+    let i = tail.iter().position(|v| !matches!(*v, b' ' | b'='))?;
+    let end = tail[i..]
+        .iter()
+        .take_while(|v| matches!(**v, b'+' | b'-' | b'.' | b'0'..=b'9'))
+        .count();
+    let db = std::str::from_utf8(&tail[i..i + end])
+        .ok()?
+        .parse::<f32>()
+        .ok()?;
+    db.is_finite().then_some(db)
+}
+#[test]
+fn gain_fields() {
+    assert_eq!(parse_gain(b"REPLAYGAIN_TRACK_GAIN=-7.35 dB"), Some(-7.35));
+    assert_eq!(parse_gain(b"replaygain_track_gain\0+3.2 dB"), Some(3.2));
+}
+
+// Waveform similarity overlap-add. Anchor each output hop to the transport
+// clock, search a small neighborhood for the best phase match, then blend
+// adjacent grains. Source-rate conversion stays independent of playback speed.
+#[derive(Default)]
+pub struct Stretch {
+    tail: Vec<Pair>,
+    grain: Vec<Pair>,
+    offset: usize,
+}
+impl Stretch {
+    pub fn next(
+        &mut self,
+        time: f64,
+        speed: f64,
+        rate: u32,
+        output: u32,
+        source: impl Fn(usize) -> Option<Pair>,
+    ) -> Option<Pair> {
+        let center = time * rate as f64;
+        let read = |pos: f64| -> Option<Pair> {
+            if pos < 0. {
+                return None;
+            }
+            let i = pos as usize;
+            let a = source(i)?;
+            let b = source(i + 1).unwrap_or(a);
+            let t = pos.fract() as f32;
+            Some(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
+        };
+        if speed == 1. {
+            return read(center);
+        }
+        if self.offset >= self.grain.len() {
+            let ratio = rate as f64 / output as f64;
+            let hop = (output as usize / 80).max(1);
+            let mut best = center;
+            let mut min = f32::INFINITY;
+            if self.tail.len() == hop {
+                let radius = (output / 200) as i32;
+                for delta in (-radius..=radius).step_by(2) {
+                    let start = center + delta as f64 * ratio;
+                    if start < 0. || read(start + ratio * (hop - 1) as f64).is_none() {
+                        continue;
+                    }
+                    let mut err = 0.;
+                    for i in (0..hop).step_by(8) {
+                        let Some(x) = read(start + i as f64 * ratio) else {
+                            err = f32::INFINITY;
+                            break;
+                        };
+                        let [a, b] = self.tail[i];
+                        err += (x[0] - a).powi(2) + (x[1] - b).powi(2);
+                        if err > min {
+                            break;
+                        }
+                    }
+                    // A slight preference for the nominal start avoids drift in silence.
+                    err += delta.unsigned_abs() as f32 * 1e-8;
+                    if err < min {
+                        best = start;
+                        min = err;
+                    }
+                }
+            }
+            read(center)?;
+            self.grain.clear();
+            self.offset = 0;
+            for i in 0..hop {
+                let Some(mut x) = read(best + i as f64 * ratio) else {
+                    break;
+                };
+                if let Some(old) = self.tail.get(i) {
+                    let t = (i + 1) as f32 / self.tail.len() as f32;
+                    for k in 0..2 {
+                        x[k] = old[k] + t * (x[k] - old[k]);
+                    }
+                }
+                self.grain.push(x)
+            }
+            self.tail.clear();
+            for i in self.grain.len()..self.grain.len() + hop {
+                let Some(x) = read(best + i as f64 * ratio) else {
+                    break;
+                };
+                self.tail.push(x)
+            }
+        }
+        let x = *self.grain.get(self.offset)?;
+        self.offset += 1;
+        Some(x)
+    }
+}
+#[test]
+fn pitch_at_different_speeds() {
+    for speed in [0.25, 0.5, 1., 1.5, 2., 3.] {
+        let mut synth = Stretch::default();
+        let mut prev = 0.;
+        let mut rises = 0;
+        for i in 0..24000 {
+            let x = synth
+                .next(i as f64 * speed / 48000., speed, 44100, 48000, |j| {
+                    Some([(j as f64 * std::f64::consts::TAU * 440. / 44100.).sin() as f32; 2])
+                })
+                .unwrap()[0];
+            if prev < 0. && x >= 0. {
+                rises += 1
+            }
+            prev = x;
+        }
+        assert!((218..=221).contains(&rises), "{speed}x {rises}");
+    }
+}

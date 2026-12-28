@@ -48,24 +48,36 @@ fn stage(
                     GRAY,
                     w - 60,
                 );
-                for i in 0..(w - 64) / 5 {
-                    let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
-                    let v = m.samples[n..]
-                        .iter()
-                        .take(128)
-                        .map(|x| x[0].abs())
-                        .fold(0., f32::max)
-                        .min(1.);
-                    let a = (v * 55.) as i32;
-                    fill(
-                        c,
-                        Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
-                        if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
-                            accent
-                        } else {
-                            GRAY
-                        },
-                    )
+                if p.sound.spectrum {
+                    let width = (w - 64) / 31;
+                    for (i, &v) in p.sound.bars.iter().enumerate() {
+                        let height = (v * h as f32 * 0.32) as i32;
+                        fill(
+                            c,
+                            rect(32 + i as i32 * width, h * 4 / 5 - height, width - 3, height),
+                            accent,
+                        );
+                    }
+                } else {
+                    for i in 0..(w - 64) / 5 {
+                        let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
+                        let v = m.samples[n..]
+                            .iter()
+                            .take(128)
+                            .map(|x| x[0].abs())
+                            .fold(0., f32::max)
+                            .min(1.);
+                        let a = (v * 55.) as i32;
+                        fill(
+                            c,
+                            Rect::new(32 + 5 * i, h * 3 / 5 - a, 3, (2 * a + 2) as u32),
+                            if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
+                                accent
+                            } else {
+                                GRAY
+                            },
+                        )
+                    }
                 }
             }
         } else {
@@ -438,7 +450,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             m.stalls,
             m.dropped,
             m.recovered,
-            p.audio.size() as f64 * 125. / p.audio.spec().freq as f64,
+            p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
             if let Some(i) = m.shown
                 && m.audio
             {
@@ -446,7 +458,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                     "A−V {:+.1} ms",
                     1000.
                         * (p.head
-                            - p.speed * p.audio.size() as f64 / 8. / p.audio.spec().freq as f64
+                            - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
                             - m.timeline.start(i, m.fps))
                 )
             } else {
@@ -532,7 +544,35 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                 }
                 163
             }
+            super::Menu::Sound => {
+                for (name, control, active) in p.sound.choices() {
+                    items.push((name, Sound(control), active));
+                }
+                w - 332
+            }
+            super::Menu::Devices => {
+                for (n, label) in [
+                    (1, "Mono"),
+                    (2, "Stereo"),
+                    (6, "5.1 matrix"),
+                    (8, "7.1 matrix"),
+                ] {
+                    items.push((label.into(), Channels(n), p.audio.spec().channels == n));
+                }
+                items.push(("Default output".into(), Device(None), p.device.is_none()));
+                let audio = p.audio.subsystem();
+                for i in 0..audio.num_audio_playback_devices().unwrap_or(0) {
+                    if let Ok(name) = audio.audio_playback_device_name(i) {
+                        let active = p.device.as_ref() == Some(&name);
+                        items.push((name, Device(Some(i)), active));
+                    }
+                }
+                w - 332
+            }
             super::Menu::Audio => {
+                item(&format!("Crossfade    {} s    Z", p.fade), Key(K::Z));
+                item("Equalizer and effects…", Menu(super::Menu::Sound));
+                item("Output and channels…", Menu(super::Menu::Devices));
                 let count = p.media.as_ref().map_or(0, Playback::audio_tracks);
                 if count == 0 {
                     item("No audio tracks", Hide)
