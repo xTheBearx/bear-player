@@ -1393,14 +1393,17 @@ with tempfile.TemporaryDirectory() as temp:
     print("ASF fragmented and packed audio, PCM comparison and seek OK")
     # Fixed-size WMA Standard frames. Cross multiple indexed read windows
     # with two distinct channels, fragmented payloads and mono noise.
-    for version,rate,ch in [(1,8000,1),(1,22050,2),(1,44100,2),(2,22050,1),
+    fixed=[(1,8000,1),(1,22050,2),(1,44100,2),(2,22050,1),
                             (1,11025,1),(1,12000,2),(1,16000,1),(1,24000,2),(1,32000,2),(1,48000,1),
                             (2,11025,2),(2,12000,1),(2,16000,2),(2,24000,1),
-                            (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]:
-        name=f"audio-v{version}-{rate}-{ch}"
+                            (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]
+    low=[(1,r,c,k) for r in (8000,11025,12000,16000,22050,24000,44100,48000)
+         for c in (1,2) for k in (24,28)]+[(1,32000,2,56),(1,22050,2,32),(1,24000,2,40)]
+    for version,rate,ch,k in [(v,r,c,128) for v,r,c in fixed]+low:
+        name=f"audio-v{version}-{rate}-{ch}"+(f"-{k}" if k!=128 else "")
         source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
                 f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1")
-        ff("-f","lavfi","-i",source,"-c:a",f"wmav{version}","-b:a","128k",name+".wav")
+        ff("-f","lavfi","-i",source,"-c:a",f"wmav{version}","-b:a",f"{k}k",name+".wav")
         ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
         actual=array.array("f",example("pcm",name+".wma"))
         ref=array.array("f",ff("-i",name+".wma","-f","f32le","-"))
