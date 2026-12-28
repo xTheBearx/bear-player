@@ -3257,6 +3257,42 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Lossless cross-channel prediction for three through eight speakers OK")
+    # High-amplitude 24-bit impulses exercise the prefilter accumulator before
+    # the shift. The final reset ends exactly at a packet boundary.
+    for mode in ("fixed","fixed-pair"):
+        stem=f"wide-{mode}"
+        frames=[]
+        for i,weight in enumerate((8192,16384,32767,32768)*2):
+            first=7000000 if i<4 else -7000000
+            coefficients=[weight] if mode=="fixed" else [weight,16384]
+            body="0010100"+f"{len(coefficients)-1:04b}1111"
+            body+="".join(f"{k-1:015b}" for k in coefficients)+"0"
+            body+="00000000011111"+"0"*11+"0100"+"0"*24
+            body+=format(first%2**24,"024b")+"0"*511
+            frames.extend([body+"00","0000100"+"0"*512+"00"])
+        # End on a reset so all frames fit the same packet size.
+        frames.pop()
+        width=max(map(len,frames)).bit_length()
+        stride=(6+2*width+max(map(len,frames))+7)//8
+        assert width==(stride*8).bit_length()
+        spare=stride*8-6-2*width-len(frames[-1])
+        # Each -1 residual with a zero Rice parameter occupies one extra bit.
+        frames[-1]=frames[-1][:-2-spare]+"10"*spare+"00"
+        fmt=pack("<HHIIHHHHIIII",0x163,1,8000,stride*8000//512,stride,24,18,24,4,0,0,64)
+        data=bytearray()
+        for i,body in enumerate(frames):
+            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(ref)==512*len(frames) and len(actual)==2*len(ref)
+        assert actual[::2]==actual[1::2]==ref,mode
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        print(f"WMA Lossless 24-bit {mode} predictor accumulator and seeks OK")
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
     for n,flags,base,peak,depth,joint,mode in [(512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),

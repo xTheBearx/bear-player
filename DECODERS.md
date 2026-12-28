@@ -393,7 +393,11 @@ channels at the current sample time. Tests include a six-channel stream
 with 87 explicit starting weights.
 A fixed predictor can follow stereo reconstruction, alone or in combination
 with the adaptive filter. Its one to 16 coefficients use a shared shift
-of zero to 15 bits. A single unit coefficient with no shift integrates
+of zero to 15 bits. The fixed filter interprets the incremented coefficient
+as a signed 16-bit word, so the maximum code at shift 15 gives −32768.
+It keeps the low 32 bits of the dot product before the signed shift.
+Tests include one- and two-tap filters with positive and negative
+24-bit impulses, resets and continuation frames. A single unit coefficient with no shift integrates
 first differences. Both filters preserve history across reads and seeks.
 Tests compare three through eight channels with a separate downmix of
 reference PCM. This includes inactive planes, resets, both sample depths

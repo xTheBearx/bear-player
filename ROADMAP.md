@@ -112,7 +112,9 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 short-window VLC steps and active noise substitution checked against fixed-window PCM at half rate
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
-- [ ] Decode WMA Lossless arithmetic-coded residuals and remaining prefilter configurations
+- [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
+- [ ] WMA Lossless adaptive prefilter accumulation at high amplitudes
+- [ ] Decode WMA Lossless arithmetic-coded residuals
 - [ ] Verify WMA Lossless prediction and seeking against original encoder output
 - [x] Experimental ten- and sixteen-pole WMA Voice comfort noise with spectral and level comparisons, trimmed durations and WAV/ASF seeks
 - [x] WMA Voice type 1 fixed-codebook speech and transitions to and from comfort noise in WAV and ASF

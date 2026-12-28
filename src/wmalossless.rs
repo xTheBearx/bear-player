@@ -73,7 +73,7 @@ pub(crate) struct State {
 #[derive(Clone)]
 struct FixedFilter {
     shift: usize,
-    coefficients: Vec<i64>,
+    coefficients: Vec<i16>,
     history: Vec<std::collections::VecDeque<i32>>,
 }
 impl FixedFilter {
@@ -81,7 +81,7 @@ impl FixedFilter {
         let count = 1 + b.get(4)?;
         let shift = b.get(4)?;
         let coefficients = (0..count)
-            .map(|_| Some(1 + b.get(shift)? as i64))
+            .map(|_| Some((1 + b.get(shift)?) as i16))
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             shift,
@@ -92,14 +92,15 @@ impl FixedFilter {
     fn apply(&mut self, ch: usize, values: &mut [i32]) -> Option<()> {
         let history = self.history.get_mut(ch)?;
         for sample in values {
-            // At most 16 products of 32-bit samples and 16-bit gains.
-            let sum: i64 = history
+            // The filter shifts the signed low word of the dot product.
+            let sum: i32 = history
                 .iter()
                 .rev()
                 .zip(&self.coefficients)
-                .map(|(&x, &k)| i64::from(x) * k)
-                .sum();
-            *sample = i32::try_from(i64::from(*sample) + (sum >> self.shift)).ok()?;
+                .fold(0i32, |sum, (&x, &k)| {
+                    sum.wrapping_add(x.wrapping_mul(i32::from(k)))
+                });
+            *sample = sample.checked_add(sum >> self.shift)?;
             if history.len() == self.coefficients.len() {
                 history.pop_front();
             }
