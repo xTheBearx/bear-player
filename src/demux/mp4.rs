@@ -527,9 +527,8 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             (Codec::Mpeg, None)
         }
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
-        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420" => {
-            (Codec::Raw(name.try_into().unwrap()), None)
-        }
+        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420"
+        | b"v210" => (Codec::Raw(name.try_into().unwrap()), None),
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {

@@ -145,7 +145,7 @@ pub(super) fn raw(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
         luma.extend(red);
         return m.picture(&luma, 8, C422, m.signal);
     }
-    if tag == b"v210" {
+    if tag.eq_ignore_ascii_case(b"v210") {
         // Three samples of ten bits in a word, rows of 48 pixels.
         let stride = w.div_ceil(48) * 128;
         let half = w.div_ceil(2);

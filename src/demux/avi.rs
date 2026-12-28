@@ -18,7 +18,9 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"AV01" => Codec::Av1,
         b"WVC1" | b"WMV3" => Codec::Vc1,
         b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" | b"YUYV" | b"NV12" | b"Y800" | b"GREY"
-        | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" => Codec::Raw(upper),
+        | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" | b"V210" | b"UYNV"
+        | b"YUNV" | b"Y42B" | b"I422" | b"422P" | b"YV24" | b"I444" | b"444P" | b"Y41B"
+        | b"P010" | b"P210" | b"Y8  " => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         [3, 0, 0, 0] => Codec::Raw([0; 4]),
         b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2" => {

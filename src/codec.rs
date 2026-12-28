@@ -3,7 +3,7 @@
 use crate::{
     Media, aac, ac3, av1, avc,
     demux::{Codec, Track, frames, raw},
-    flac, hevc, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
+    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
     wmv::vc1,
 };
 pub(crate) enum Picture {
@@ -202,9 +202,6 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
         b"NV21" => {
             m.yuv(&pairs(1)?, b"420")?;
         }
-        b"Y800" | b"GREY" => {
-            m.yuv(d, b"mono")?;
-        }
         b"YUY2" | b"YUYV" | b"YUVS" => {
             m.yuv(&packed([0, 1, 2, 3])?, b"422")?;
         }
@@ -219,6 +216,14 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
             let mut v = packed([0, 1, 2, 3])?;
             v[w * h..].iter_mut().for_each(|c| *c ^= 128);
             m.yuv(&v, b"422")?;
+        }
+        [0, 0, 0, 0] if header.len() >= 40 => {
+            m.room()?;
+            let rgb = images::dib(header, d)?;
+            if rgb.len() != w * h * 3 {
+                return None;
+            }
+            m.frames.push(rgb)
         }
         [0, 0, 0, 0] | b"RAW " => {
             let quick = four == b"raw ";
@@ -277,7 +282,7 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
             }
             m.frames.push(rgb)
         }
-        _ => return None,
+        _ => images::raw(m, &upper, d)?,
     }
     Some(())
 }
