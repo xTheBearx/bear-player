@@ -260,11 +260,11 @@ fn large(r: &mut crate::range::Reader, p: &[u8; 8], depth: usize) -> (i32, u8) {
         return (3 + r.bit(p[2]) as i32, 3);
     }
     let (class, first) = if !r.bit(p[3]) {
-        r.bit(p[4]).then_some((1, 7)).unwrap_or((0, 5))
+        if r.bit(p[4]) { (1, 7) } else { (0, 5) }
     } else if !r.bit(p[5]) {
-        r.bit(p[6]).then_some((3, 19)).unwrap_or((2, 11))
+        if r.bit(p[6]) { (3, 19) } else { (2, 11) }
     } else {
-        r.bit(p[7]).then_some((5, 67)).unwrap_or((4, 35))
+        if r.bit(p[7]) { (5, 67) } else { (4, 35) }
     };
     let mut v = 0;
     if class == 5 {
