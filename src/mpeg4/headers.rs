@@ -36,6 +36,20 @@ pub struct Encoder {
     pub packed: bool,
 }
 
+impl Encoder {
+    /// For display, without the one that signs with its full name.
+    pub fn name(&self) -> String {
+        match (self.xvid, self.divx) {
+            (Some(n), _) if n > 0 => format!("Xvid build {n}"),
+            (_, Some((v, n))) if n < u32::MAX => {
+                let part = |by: u32| v / by % 10;
+                format!("DivX {}.{}.{} build {n}", v / 100, part(10), part(1))
+            }
+            _ => String::new(),
+        }
+    }
+}
+
 /// What a stream says about all its pictures.
 #[derive(Clone)]
 pub struct Stream {
@@ -404,6 +418,40 @@ impl Stream {
             part(b, &[(0, 8), (1, 8)])?
         }
         Some(())
+    }
+    /// Profile and level for display.
+    pub fn profile_name(&self) -> String {
+        let level = self.profile & 15;
+        let (name, level) = match self.profile {
+            8 => ("Simple", "0".into()),
+            4 => ("Simple", "4a".into()),
+            0xf7 => ("Advanced Simple", "3b".into()),
+            0 => {
+                let name = match self.kind {
+                    1 => "Simple",
+                    4 => "Main",
+                    17 => "Advanced Simple",
+                    _ => "",
+                };
+                return name.into();
+            }
+            v => (
+                match v >> 4 {
+                    0 => "Simple",
+                    1 => "Simple Scalable",
+                    2 => "Core",
+                    3 => "Main",
+                    4 => "N-Bit",
+                    9 => "Advanced Real Time Simple",
+                    11 => "Advanced Coding Efficiency",
+                    14 => "Studio",
+                    15 => "Advanced Simple",
+                    _ => return String::new(),
+                },
+                level.to_string(),
+            ),
+        };
+        format!("{name}, level {level}")
     }
     /// Encoders sign their streams.
     fn user(&mut self, b: &mut Bits) {

@@ -31,6 +31,11 @@ FILES = {
     "mpeg2.mpg": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "mp2"],
     "mpeg2.ts": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "ac3"],
     "h264.avi": X264 + ["-c:a", "libmp3lame"],
+    "xvid.avi": ["-c:v", "libxvid", "-bf", "2", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame"],
+    "mpeg4.mp4": ["-c:v", "mpeg4", "-g", "25", "-b:v", "1M", "-movflags", "faststart"] + AAC,
+    "mpeg4.ts": ["-c:v", "mpeg4", "-g", "25", "-bf", "2", "-b:v", "1M", "-c:a", "mp2"],
+    "div3.avi": ["-c:v", "msmpeg4", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame"],
+    "spark.flv": ["-c:v", "flv", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame", "-ar", "44100"],
     "h264.flv": X264 + AAC + ["-ar", "44100"],
     "h264.h264": X264 + ["-an"],
     "mp3.mp3": ["-vn", "-c:a", "libmp3lame"],
@@ -41,7 +46,8 @@ FILES = {
 # Least share of the time line that must be right, for pictures and sound.
 LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55, "blocks": 0.3}
 # Without its index such a file cannot be read; only a clear message is due.
-INDEX = {("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
+INDEX = {("xvid.avi", "start"), ("div3.avi", "start"), ("mpeg4.mp4", "start"), ("spark.flv", "start"),
+         ("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
          ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
          ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start")}
 # These play what is there but do not show how much is missing behind it.
@@ -52,7 +58,7 @@ MUTE = {("vp8.webm", "start"), ("h264-inband.mp4", "cut"), ("h264-inband.mp4", "
 # Such files have no times, or none that say how much is missing in front, so
 # places on the time line are estimated.
 CLOCKLESS = {"h264.h264", "mp3.mp3"}
-ADRIFT = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "opus.opus"}
+ADRIFT = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "mpeg4.ts", "opus.opus"}
 
 
 def damage(data):

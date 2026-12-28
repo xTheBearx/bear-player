@@ -394,19 +394,18 @@ impl Decoder {
     }
     fn ms_macroblock(&mut self, b: &mut Bits, version: u8) -> Option<()> {
         (b.pos < b.data.len() * 8).then_some(())?;
-        let coded;
-        if self.head.kind == Kind::P {
+        let coded = if self.head.kind == Kind::P {
             if self.ms.skips && b.flag()? {
                 self.ms_skip();
                 return Some(());
             }
             let v = TYPES[self.ms.type_book - 102].read(b)?;
             self.mb.intra = v & 64 != 0;
-            coded = v & 63
+            v & 63
         } else {
             self.mb.intra = true;
-            coded = self.ms_coded(b)?
-        }
+            self.ms_coded(b)?
+        };
         if self.mb.intra {
             self.ms_intra(b, coded)?
         } else {
@@ -431,8 +430,7 @@ impl Decoder {
     fn windows_macroblock(&mut self, b: &mut Bits) -> Option<()> {
         self.ms.windows.kinds = [0; 6];
         self.ms.windows.shift = false;
-        let coded;
-        if self.head.kind == Kind::P {
+        let coded = if self.head.kind == Kind::P {
             if self.ms.windows.map.get(self.index()) == Some(&true) {
                 self.ms_skip();
                 return Some(());
@@ -440,12 +438,12 @@ impl Decoder {
             (b.pos < b.data.len() * 8).then_some(())?;
             let v = TYPES[self.ms.type_book - 102].read(b)?;
             self.mb.intra = v & 64 != 0;
-            coded = v & 63
+            v & 63
         } else {
             self.mb.intra = true;
             (b.pos < b.data.len() * 8).then_some(())?;
-            coded = self.ms_coded(b)?
-        }
+            self.ms_coded(b)?
+        };
         if self.mb.intra {
             self.ms_intra(b, coded)?;
             for n in 0..6 {

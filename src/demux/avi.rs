@@ -563,7 +563,8 @@ fn guess(b: &[u8]) -> Option<Track> {
     if b.starts_with(&[0, 0, 1, 0xb3]) {
         return Some(Track::new(Codec::Mpeg, "recovered"));
     }
-    if b.starts_with(&[0, 0, 1]) && raw::is_part_2(b) {
+    // The code of a picture cannot begin a unit of the codecs below.
+    if b.starts_with(&[0, 0, 1, 0xb6]) || b.starts_with(&[0, 0, 1]) && raw::is_part_2(b) {
         return Some(Track::new(
             Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
             "recovered",

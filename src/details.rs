@@ -4,7 +4,7 @@ use crate::{
     Media, aac, ac3,
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
-    le, short,
+    le, mpeg4, short,
 };
 use std::{fs::File, path::Path};
 /// Titled groups of names and values.
@@ -175,6 +175,17 @@ fn samples(chroma: Chroma) -> &'static str {
         Chroma::Rgb => "RGB",
     }
 }
+/// Headers of an MPEG-4 Part 2 stream.
+fn part_2(t: &Track, heads: &[Vec<u8>]) -> Option<mpeg4::Stream> {
+    let Codec::Mpeg4(f @ mpeg4::Flavour::Mpeg4(_)) = t.codec else {
+        return None;
+    };
+    let mut scan = mpeg4::Scan::new(f, &t.private);
+    for b in heads {
+        scan.read(b);
+    }
+    Some(scan.stream)
+}
 /// Name, profile and level of a video stream.
 fn video(t: &Track, first: &[u8]) -> (String, String) {
     let mut name = t.codec.name().to_string();
@@ -297,6 +308,11 @@ fn video(t: &Track, first: &[u8]) -> (String, String) {
             } else if let Some(v) = t.private.first() {
                 name = "Windows Media Video 9 (VC-1)".into();
                 profile = if v >> 6 == 0 { "Simple" } else { "Main" }.into()
+            }
+        }
+        Codec::Mpeg4(_) => {
+            if let Some(s) = part_2(t, &[first.to_vec()]) {
+                profile = s.profile_name()
             }
         }
         Codec::Raw(four) if four != [0; 4] => {
@@ -631,6 +647,12 @@ pub(crate) fn layout(
         }
         for text in &names {
             encoder(&mut s, text)
+        }
+        if let Some(v) = part_2(t, &heads) {
+            s.row("Encoder", v.encoder.name());
+            if v.aspect.0 != v.aspect.1 {
+                s.row("Pixel shape", format!("{} : {}", v.aspect.0, v.aspect.1));
+            }
         }
         s.row("Code in the file", t.tag.as_str());
         out.sections.push(s)

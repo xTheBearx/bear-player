@@ -162,3 +162,42 @@ pub fn variance(near: &[u8]) -> i32 {
     }
     16 * squares - sum * sum >> 8
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flat_blocks_stay_flat() {
+        let mut block = [0; 64];
+        block[0] = 320;
+        let mut out = [0; 64];
+        inverse(&mut out, 8, &block, 1, true);
+        assert_eq!(out, [138; 64]);
+        inverse(&mut out, 8, &block, 2, false);
+        assert_eq!(out, [148; 64]);
+        let near = [77; 192];
+        for x in 0..8 {
+            for set in &super::super::FILTERS {
+                sharp(&mut out, &near, 34, &set[x], &set[7 - x]);
+                assert_eq!(out, [77; 64]);
+            }
+            linear(&mut out, &near[34..], x as u16, 7 - x as u16);
+            assert_eq!(out, [77; 64]);
+        }
+        assert_eq!(variance(&near[34..]), 0);
+    }
+    #[test]
+    fn small_steps_are_smoothed() {
+        let mut near = [100; 192];
+        for row in near.chunks_mut(16) {
+            row[7..].fill(108)
+        }
+        let strong = near;
+        deblock(&mut near, [3, 0], 8);
+        assert_eq!(near[4..10], [100, 100, 102, 106, 108, 108]);
+        near = strong;
+        // Half the strength of a step is too much for this limit.
+        deblock(&mut near, [3, 0], 1);
+        assert_eq!(near, strong);
+    }
+}

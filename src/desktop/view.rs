@@ -447,12 +447,13 @@ impl Bar<'_> {
                 picker.group == i,
             )
         }
-        for (j, (i, item)) in associations::TYPES
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.group == picker.group)
-            .enumerate()
-        {
+        let types = || {
+            let all = associations::TYPES.iter().enumerate();
+            all.filter(|(_, t)| t.group == picker.group)
+        };
+        // Six comfortable rows, or eight narrow ones.
+        let pitch = if types().count() > 24 { 30 } else { 37 };
+        for (j, (i, item)) in types().enumerate() {
             let selected = picker.selected.contains(&i);
             let text = format!(
                 "{}  {}",
@@ -462,9 +463,9 @@ impl Bar<'_> {
             self.button(
                 rect(
                     x + 22 + (j % 4) as i32 * 190,
-                    y + 122 + (j / 4) as i32 * 37,
+                    y + 122 + (j / 4) as i32 * pitch,
                     184,
-                    33,
+                    pitch - 4,
                 ),
                 &text,
                 Action::FileType(i),

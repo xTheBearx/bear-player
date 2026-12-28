@@ -30,6 +30,10 @@ impl Scan {
     pub fn read(&mut self, data: &[u8]) -> Option<Shot> {
         let mut b = Bits::new(data);
         b.end += SLACK;
+        if let (Flavour::Mpeg4(_), true) = (self.flavour, !self.stream.ready && short_header(data))
+        {
+            self.flavour = SHORT
+        }
         if let Flavour::Mpeg4(_) = self.flavour {
             return Some(match self.stream.read(&mut b)? {
                 Header::Picture(v) => Shot {

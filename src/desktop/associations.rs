@@ -36,8 +36,12 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (0, "rf64", "audio/x-rf64"),
     (0, "wav", "audio/vnd.wave"),
     (0, "wma", "audio/x-ms-wma"),
+    (1, "3gp", "video/3gpp"),
+    (1, "3g2", "video/3gpp2"),
     (1, "asf", "application/vnd.ms-asf"),
-    (1, "avi", "video/vnd.avi"),
+    (1, "avi divx", "video/vnd.avi"),
+    (1, "flv", "video/x-flv"),
+    (1, "h263 263", "video/h263"),
     (1, "h264 264 avc", "video/x-h264"),
     (1, "h265 265 hevc", "video/x-h265"),
     (1, "ifo", "application/x-dvd-ifo"),
@@ -45,7 +49,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "m1v m2v mpg mpeg vob", "video/mpeg"),
     (1, "mkv", "video/x-matroska"),
     (1, "mov", "video/quicktime"),
-    (1, "mp4", "video/mp4"),
+    (1, "mp4 m4v", "video/mp4"),
     (1, "ts mts m2ts", "video/mp2t"),
     (1, "webm", "video/webm"),
     (1, "wmv", "video/x-ms-wmv"),
@@ -316,7 +320,7 @@ mod tests {
             assert!(f.mimes.split_whitespace().all(|mime| mimes.insert(mime)));
         }
         for group in 0..GROUPS.len() {
-            assert!(windows.iter().filter(|v| v.group == group).count() <= 24);
+            assert!(windows.iter().filter(|v| v.group == group).count() <= 32);
         }
         let selected: Vec<_> = windows
             .into_iter()

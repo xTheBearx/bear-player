@@ -13,7 +13,8 @@ mod transform;
 mod x8;
 
 use crate::{Media, bits::Bits, color, simd::vectorized};
-use headers::{Bugs, Header, Stream, Vop};
+pub(crate) use headers::Stream;
+use headers::{Bugs, Header, Vop};
 use motion::{Block as Prediction, Motion, Plane, Vector, Warp};
 pub(crate) use scan::{Scan, Shot};
 use std::sync::Arc;
@@ -75,6 +76,12 @@ const INTRA: u8 = 1;
 const SKIPPED: u8 = 2;
 const FOUR: u8 = 4;
 const FIELDS: u8 = 8;
+/// How streams with short headers are read.
+const SHORT: Flavour = Flavour::H263(*b"s263");
+fn short_header(data: &[u8]) -> bool {
+    let first = data.first_chunk().map(|b| u32::from_be_bytes(*b));
+    first.is_some_and(|v| v >> 10 == 32)
+}
 /// Without content, though its prediction may move.
 const EMPTY: u8 = 16;
 
@@ -262,11 +269,8 @@ impl Decoder {
     pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {
         if let Flavour::Mpeg4(_) = self.flavour {
             // Old phones put plain H.263 where MPEG-4 is expected.
-            if !self.stream.ready
-                && data.len() > 4
-                && u32::from_be_bytes(*data.first_chunk()?) >> 10 == 32
-            {
-                self.flavour = Flavour::H263(*b"s263");
+            if !self.stream.ready && short_header(data) {
+                self.flavour = SHORT;
                 return self.packet(m, data);
             }
             return self.part_2(m, data);
@@ -329,7 +333,7 @@ impl Decoder {
     /// Make room for pictures of the current size.
     fn resize(&mut self, m: &mut Media) -> Option<()> {
         let [w, h] = self.size;
-        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        if w == 0 || h == 0 || w * h > 1 << 26 {
             return None;
         }
         if m.w == 0 {
