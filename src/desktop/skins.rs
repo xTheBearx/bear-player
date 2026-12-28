@@ -8,6 +8,7 @@ use sdl2::video::WindowContext;
 pub(super) enum Skin {
     #[default]
     Northern,
+    Deco,
 }
 
 #[derive(Clone, Copy)]
@@ -32,15 +33,22 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
     Color::RGB(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
 }
 impl Skin {
-    pub const ALL: &'static [Self] = &[Self::Northern];
+    pub const ALL: &'static [Self] = &[Self::Northern, Self::Deco];
     pub fn name(self) -> &'static str {
         match self {
             Self::Northern => "Northern Lights",
+            Self::Deco => "Art Deco",
         }
     }
     pub fn theme(self, custom: Option<usize>) -> Theme {
         // Panel, control, hover, text, secondary, highlight, divider.
         let (colors, radius) = match self {
+            Self::Deco => (
+                [
+                    0x071f1c, 0x0d3029, 0x19433a, 0xfff2d4, 0xcabc96, 0xf2c678, 0x937445,
+                ],
+                1,
+            ),
             Self::Northern => (
                 [
                     0x0b2426, 0x183b3c, 0x285353, 0xeffff9, 0xa0c6bf, 0x7ff5bf, 0x366361,
@@ -143,6 +151,14 @@ impl Theme {
                             let y = if top { row } else { row - 56 };
                             let t = y as f32 / if top { 56. } else { 112. };
                             let color = match self.skin {
+                                Skin::Deco => {
+                                    let glint = (1. - (u - 0.63).abs() * 4.).max(0.);
+                                    mix(
+                                        rgb(0x030f0f),
+                                        rgb(0x12513e),
+                                        0.16 + 0.4 * glint + 0.2 * (1. - t),
+                                    )
+                                }
                                 Skin::Northern => {
                                     let delta = wave - t;
                                     let light = if delta < 0. {
@@ -188,8 +204,39 @@ impl Theme {
         }
         self.ornament(c, w, bottom);
     }
-    fn ornament(self, c: &mut WindowCanvas, w: i32, _bottom: i32) {
+    fn ornament(self, c: &mut WindowCanvas, w: i32, bottom: i32) {
         match self.skin {
+            Skin::Deco => {
+                let gold = self.accent;
+                for y in [2, 5, 51, bottom + 106, bottom + 109] {
+                    line(c, (12, y), (w - 13, y), self.edge);
+                }
+                for (x, dx) in [(3, 1), (w - 4, -1)] {
+                    for (y, dy) in [(2, 1), (bottom + 109, -1)] {
+                        for i in 0..3 {
+                            let j = i * 4;
+                            line(
+                                c,
+                                (x + j * dx, y + (12 - j) * dy),
+                                (x + j * dx, y + (21 - j) * dy),
+                                gold,
+                            );
+                            line(
+                                c,
+                                (x + j * dx, y + (12 - j) * dy),
+                                (x + (j + 5) * dx, y + (12 - j) * dy),
+                                gold,
+                            );
+                        }
+                    }
+                }
+                if w >= 960 {
+                    fan(c, (w + 378) / 2, 51, 42, gold);
+                }
+                if w > 1060 {
+                    fan(c, w - 75, bottom + 69, 37, self.edge)
+                }
+            }
             Skin::Northern => {
                 for i in 1..w / 14 {
                     let x = i * 14;
@@ -206,6 +253,25 @@ impl Theme {
         let x = w * 3 / 4;
         let y = h / 3;
         match self.skin {
+            Skin::Deco => {
+                let gold = self.accent;
+                for i in [5, 10] {
+                    c.set_draw_color(self.edge);
+                    let _ = c.draw_rect(Rect::new(i, i, (w - 2 * i) as u32, (h - 2 * i) as u32));
+                }
+                let r = (w / 6).min(h / 3).min(132);
+                fan(c, x, h / 2, r, gold);
+                for i in 0..6 {
+                    let dx = 12 + i * 9;
+                    line(
+                        c,
+                        (x - dx, h / 2 + i * 6),
+                        (x + dx, h / 2 + i * 6),
+                        self.edge,
+                    )
+                }
+                diamond(c, x, h / 2, 8, gold);
+            }
             Skin::Northern => {
                 for i in 0..h {
                     let t = i as f32 / h as f32;
@@ -291,6 +357,11 @@ impl Theme {
         );
     }
     pub fn thumb(self, c: &mut WindowCanvas, x: i32, y: i32) {
+        if self.skin == Skin::Deco {
+            diamond(c, x, y, 10, self.panel);
+            diamond(c, x, y, 8, self.accent);
+            return;
+        }
         disc(c, x, y, 9, self.panel);
         disc(c, x, y, 7, self.accent);
     }
@@ -298,7 +369,15 @@ impl Theme {
         let x = r.center().x;
         let y = r.center().y;
         let primary = key == K::Space;
-        if primary {
+        if self.skin == Skin::Deco && primary {
+            disc(c, x, y, 22, self.accent);
+            disc(c, x, y, 21, self.panel);
+            for i in 0..40 {
+                let a = i as f32 * std::f32::consts::TAU / 40.;
+                line(c, polar(x, y, 12, a), polar(x, y, 20, a), self.accent);
+            }
+            disc(c, x, y, 13, if hover { self.ink } else { self.accent });
+        } else if primary {
             disc(c, x, y, 22, if hover { self.ink } else { self.edge });
             disc(c, x, y, 19, self.accent);
         } else {
@@ -326,5 +405,29 @@ impl Theme {
                 fill(c, Rect::new(x + 8 * dir - 1, y - 7, 2, 15), fg)
             }
         }
+    }
+}
+
+fn polar(x: i32, y: i32, r: i32, angle: f32) -> (i32, i32) {
+    (
+        x + (angle.cos() * r as f32).round() as i32,
+        y + (angle.sin() * r as f32).round() as i32,
+    )
+}
+fn fan(c: &mut WindowCanvas, x: i32, y: i32, r: i32, gold: Color) {
+    let mut last = (x - r, y);
+    for i in 0i32..=18 {
+        let a = std::f32::consts::PI * (1. + i as f32 / 18.);
+        let end = polar(x, y, r - (i - 9).abs() * r / 40, a);
+        line(c, last, (end.0, last.1), gold);
+        line(c, (end.0, last.1), end, gold);
+        line(c, (x, y), end, gold);
+        last = end;
+    }
+}
+fn diamond(c: &mut WindowCanvas, x: i32, y: i32, r: i32, color: Color) {
+    for j in -r..=r {
+        let w = r - j.abs();
+        line(c, (x - w, y + j), (x + w, y + j), color)
     }
 }
