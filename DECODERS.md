@@ -684,13 +684,23 @@ the optional scheduling hints. Filters operate on output only, leaving
 pitch and LPC feedback unchanged. Checkpoints include filter history,
 gain and high-pass state, even when seeking past trimmed samples.
 
-This is an original approximation. In 24 synthetic fixed-speech tests
-across all twelve strength settings at 8 and 16 kHz, RMS error relative
-to reference signal RMS ranged from 2.3% to 20.7%. Each was closer to
-the independent output than unfiltered speech. These measurements do
-not establish fidelity on actual recordings or adaptive speech. A
-separate test compares every returned sample after repeated seeks
-through mixed speech and comfort noise with a continuous decode.
+Fixed speech uses strength-dependent bandwidth expansion and derives
+tilt from the first two coefficients of the Wiener filter. Gain follows
+the target with a 150-sample smoothing time. Adaptive blocks and noise
+use faster gain tracking. The filter preserves history across mode
+changes. The settings were fitted with synthetic excitation and
+evaluated on separate inputs.
+
+The enhancement stage remains an approximation. In 24 synthetic
+fixed-speech comparisons at 8 and 16 kHz, error relative to reference
+RMS ranged from 2.3% to 18.0% across all twelve strengths. The mean
+fell from 11.8% to 10.6%. Each case was closer to the reference than
+unfiltered speech. In 24 mixed adaptive speech comparisons the mean
+was 26.3%. The largest difference, 46.0%, occurred with 16 kHz
+asymmetric pulses and maximum strength. These statistics describe
+synthetic signals only. Tests also verify sample-exact seeks against
+continuous playback across changes between fixed and adaptive speech,
+and between speech and comfort noise.
 
 Packets can select independent or shared spectral parameters. Shared
 coding uses 48 or 60 bits for the three frames. The first two interpolate

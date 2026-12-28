@@ -590,7 +590,7 @@ impl Synth {
                 if let Some(post) = &mut self.post {
                     #[cfg(feature = "wma-trace")]
                     crate::wma_trace::record("voice-postfilter");
-                    post.apply(&a[..self.order], &mut samples[..size]);
+                    post.apply(&a[..self.order], &mut samples[..size], frame & SPEECH != 0);
                 }
                 for (n, &x) in samples[..size].iter().enumerate() {
                     if !x.is_finite() {

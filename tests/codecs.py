@@ -1539,6 +1539,28 @@ with tempfile.TemporaryDirectory() as temp:
             print(stem,"RMS error",rms)
             assert rms<0.00002 and max(ref)>0.01
 
+            # Use the same pitch transitions and inserted fixed speech
+            # to test enhancement and state recovery across checkpoints.
+            if mode>=17 and rate in (8000,16000):
+                for preset in (0,5,10,11):
+                    flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
+                    key=f"{stem}-post-{preset}"
+                    wave=bytearray((root/(stem+".wav")).read_bytes())
+                    wave[56:60]=pack("<I",flags|(4096 if wide else 0))
+                    (root/(key+".wav")).write_bytes(wave)
+                    actual=array.array("f",example("pcm",key+".wav"))[::2]
+                    ref=array.array("f",ff("-i",key+".wav","-f","f32le","-"))
+                    assert len(actual)==len(ref)==132*480
+                    ref=[max(-1,min(1,b)) for b in ref]
+                    ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
+                    print(key,"relative RMS",ratio)
+                    assert ratio<(0.48 if wide and mode==18 else 0.30),key
+                    if preset==11 and mode==19:
+                        check_modes(key+".wav","voice-adaptive","voice-fixed","voice-postfilter")
+                        ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
+                        assert example("pcm",key+".wav")==example("pcm",key+".wma")
+                        example("seek",key+".wav",key+".wma")
+
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
     for rate in [8000,11025,12000,16000,22050]:
         for case in ["steady","vary","low","high","mixed"]:
@@ -1660,6 +1682,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Compare postfiltered speech with a reference decode, and with
     # the same speech decoded without enhancement.
+    post_errors=[]
     for wide in [False,True]:
         for preset in range(12):
             flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
@@ -1699,7 +1722,9 @@ with tempfile.TemporaryDirectory() as temp:
             err=relative_error(actual)
             baseline=relative_error(dry)
             print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
-            assert err<0.22 and err<baseline and max(ref)>0.01
+            assert err<0.19 and err<baseline and max(ref)>0.01
+            post_errors.append(err)
+    assert len(post_errors)==24 and sum(post_errors)/len(post_errors)<0.11
 
     check_modes("post-1.wma", "voice-fixed", "voice-postfilter")
     check_modes("dry.wav", "voice-fixed")

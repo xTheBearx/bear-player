@@ -27,14 +27,19 @@ impl Post {
         })
     }
 
-    fn kernel(&self, a: &[f64]) -> [f64; TAPS] {
+    fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
         // Expand the bandwidth to keep narrow resonances from dominating
         // the covariance. A finite impulse response also bounds the work.
         let mut damped = [0.; 16];
-        let mut weight = 0.9;
+        let damping = if fixed {
+            0.86 + 0.007 * self.strength
+        } else {
+            0.9
+        };
+        let mut weight = damping;
         for (d, &c) in damped.iter_mut().zip(a) {
             *d = c * weight;
-            weight *= 0.9;
+            weight *= damping;
         }
         let mut impulse = [0.; 80];
         impulse[0] = 1.;
@@ -48,7 +53,12 @@ impl Post {
         let mut r: [f64; TAPS] =
             std::array::from_fn(|lag| impulse[lag..].iter().zip(impulse).map(|(x, y)| x * y).sum());
         // Relative noise power curve fitted to synthetic fixed speech.
-        let noise = r[0] * (0.015 + self.strength * (0.024 + 0.0027 * self.strength));
+        let noise = r[0]
+            * if fixed {
+                0.01 + self.strength * (0.03 + 0.0018 * self.strength)
+            } else {
+                0.015 + self.strength * (0.024 + 0.0027 * self.strength)
+            };
         r[0] += noise;
         // Solve (R + noise I) b = R e0 via the first inverse column.
         // Levinson recursion gives that column as predictor / error.
@@ -75,12 +85,16 @@ impl Post {
         b
     }
 
-    pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64]) {
-        let b = self.kernel(a);
-        let tilt = if self.tilt {
-            0.1 + 0.018 * self.strength
-        } else {
+    pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64], fixed: bool) {
+        let b = self.kernel(a, fixed);
+        let tilt = if !self.tilt {
             0.
+        } else if fixed {
+            // Adapt the tilt to the first two filter taps. A fixed tilt
+            // overemphasizes low frequencies on flatter envelopes.
+            (0.11 + 0.013 * self.strength + 0.15 * b[1] / b[0].max(1e-12)).clamp(0., 0.5)
+        } else {
+            0.1 + 0.018 * self.strength
         };
         let mut before = 0.;
         let mut after = 0.;
@@ -94,8 +108,11 @@ impl Post {
             after += *x * *x;
         }
         let target = ((before + 1e-20) / (after + 1e-20)).sqrt().clamp(0.5, 3.);
+        // Fixed speech benefits from gain smoothing over nearly one
+        // frame. Keep faster tracking for short adaptive pulse blocks.
+        let speed = if fixed { 1. / 150. } else { 0.05 };
         for x in samples {
-            self.gain += 0.05 * (target - self.gain);
+            self.gain += speed * (target - self.gain);
             *x *= self.gain;
             if self.high_pass {
                 // Two-pole response estimated from paired mode 0/9 probes.
