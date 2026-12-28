@@ -11,6 +11,7 @@ mod filters;
 mod inter;
 mod intra;
 mod intrabc;
+mod modes;
 mod motion;
 mod overlap;
 mod palette;
@@ -237,6 +238,8 @@ struct Sequence {
     restoration: bool,
     inter_intra: bool,
     dual: bool,
+    masked: bool,
+    joint: bool,
     grain: bool,
     warped: bool,
     ref_mvs: bool,
@@ -308,13 +311,15 @@ impl Sequence {
         let mut choose_integer = true;
         let inter_intra = !reduced && b.flag()?;
         let mut dual = false;
+        let mut joint = false;
+        let mut masked = false;
         if !reduced {
-            b.skip(1)?;
+            masked = b.flag()?;
             warped = b.flag()?;
             dual = b.flag()?;
             let order = b.flag()?;
             if order {
-                b.skip(1)?;
+                joint = b.flag()?;
                 ref_mvs = b.flag()?
             }
             if !b.flag()? {
@@ -366,6 +371,8 @@ impl Sequence {
         Some(Self {
             inter_intra,
             dual,
+            joint,
+            masked,
             grain,
             warped,
             ref_mvs,
@@ -648,6 +655,8 @@ impl Decoder {
             seq.edge,
             seq.inter_intra,
             seq.dual,
+            seq.joint,
+            seq.masked,
             post,
             select,
             compound,

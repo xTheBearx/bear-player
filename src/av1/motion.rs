@@ -86,6 +86,40 @@ impl Motion {
     }
 }
 
+// AV1 7.10.2.14. Clamp the predictor before adding a coded difference.
+// An out-of-frame vector can look correct after edge extension but change
+// later temporal candidates if it is stored without this adjustment.
+pub(super) fn clamp_candidate(
+    mv: &mut [i32; 2],
+    b: super::partition::Block,
+    width: usize,
+    height: usize,
+) {
+    mv[0] = mv[0].clamp(
+        -128 - 8 * (b.y + b.h) as i32,
+        128 + 8 * (height - b.y) as i32,
+    );
+    mv[1] = mv[1].clamp(
+        -128 - 8 * (b.x + b.w) as i32,
+        128 + 8 * (width - b.x) as i32,
+    );
+}
+
+#[test]
+fn edge_candidate_before_temporal_scaling() {
+    let b = super::partition::Block {
+        x: 192,
+        y: 32,
+        w: 8,
+        h: 8,
+    };
+    let mut mv = [-456, 2048];
+    clamp_candidate(&mut mv, b, 320, 240);
+    assert_eq!(mv, [-448, 1152]);
+    let projected = Sample { mv, span: 19 }.scale(-10);
+    assert_eq!(projected[0] / 2 * 2, 236);
+}
+
 // AV1 7.9. Save one displacement and its time span per 8x8 cell.
 // Project into the new picture before scaling to a chosen reference.
 #[derive(Default, Clone, Copy)]

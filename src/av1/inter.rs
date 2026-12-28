@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub(super) struct Model {
     pub(super) quant: Option<super::quant_inter::State>,
     skip_mode: [[usize; 3]; 3],
+    modes: super::modes::Modes,
     comp_mode: [[usize; 3]; 5],
     tree: Tree,
     blend: super::blend::Model,
@@ -34,6 +35,7 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             quant: None,
+            modes: Default::default(),
             skip_mode: [32621, 20708, 8127].map(binary),
             comp_mode: [26828, 24035, 12031, 10640, 2901].map(binary),
             tree: Default::default(),
@@ -166,6 +168,8 @@ impl Model {
         edge: bool,
         inter_intra: bool,
         dual: bool,
+        joint: bool,
+        masked: bool,
         post: super::filters::Filters,
         select: bool,
         compound: bool,
@@ -180,16 +184,11 @@ impl Model {
         let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
         let mut uv_top = vec![false; width / 8 + 16];
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
-        let mut secondary = vec![
-            [0i32; 2];
-            if skip_pair.is_some() {
-                width * height / 16
-            } else {
-                0
-            }
-        ];
+        let mut secondary = vec![[0i32; 2]; if compound { width * height / 16 } else { 0 }];
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
+        let mut masks = vec![false; grid.len()];
+        let mut average = vec![false; grid.len()];
         let mut skipped = vec![false; grid.len()];
         let mut sizes = vec![[1u8; 2]; grid.len()];
         let mut blended = vec![false; grid.len()];
@@ -300,9 +299,29 @@ impl Model {
                     let (cx, cy, w, h) = (b.x / 4, b.y / 4, b.w / 4, b.h / 4);
                     let up = at(cx, cy.wrapping_sub(1));
                     let side_ref = at(cx.wrapping_sub(1), cy);
-                    if pair_mode {
-                        let [first, second] = skip_pair?;
-                        let pair = super::compound::nearest(
+                    let chosen = if pair_mode {
+                        skip_pair
+                    } else if compound && b.w.min(b.h) >= 8 {
+                        let ctx = if adjacent == 0 {
+                            1
+                        } else {
+                            match (up.count_ones() > 1, side_ref.count_ones() > 1) {
+                                (true, true) => 4,
+                                (true, false) => 2 + usize::from(side_ref == 0 || side_ref > 8),
+                                (false, true) => 2 + usize::from(up == 0 || up > 8),
+                                (false, false) => usize::from((up > 8) ^ (side_ref > 8)),
+                            }
+                        };
+                        if s.read(&mut self.comp_mode[ctx])? != 0 {
+                            Some(self.modes.select(&mut s, up, side_ref, adjacent == 2)?)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some([first, second]) = chosen {
+                        let (stack, ctx) = super::compound::candidates(
                             b,
                             width,
                             height,
@@ -315,14 +334,123 @@ impl Model {
                             &vectors,
                             &secondary,
                         );
-                        let selected = [if filter == 4 { 0 } else { filter as u8 }; 2];
+                        let mut pair = stack[0].0;
+                        let mut selected = [if filter == 4 { 0 } else { filter as u8 }; 2];
+                        let mut weight = 8;
+                        let mut map = Vec::new();
+                        let mut invert = false;
+                        let mut diff = false;
+                        let mut is_new = false;
+                        let mut avg = true;
+                        if !pair_mode {
+                            let mode = s.read(&mut self.modes.mode[ctx])?;
+                            let mut idx = usize::from(matches!(mode, 1 | 4 | 5));
+                            if mode == 7 || idx == 1 {
+                                for _ in 0..2 {
+                                    if idx + 1 >= stack.len() {
+                                        break;
+                                    }
+                                    let z = usize::from(stack[idx].1 < 1024)
+                                        + usize::from(stack[idx + 1].1 < 1024);
+                                    if s.read(&mut self.drl[z])? == 0 {
+                                        break;
+                                    }
+                                    idx += 1;
+                                }
+                            }
+                            pair = stack[idx].0;
+                            if mode == 6 {
+                                pair = [first, second].map(|r| transforms[r].vector(b, precision));
+                            }
+                            for l in 0..2 {
+                                if mode == 7
+                                    || (l == 1 && matches!(mode, 2 | 4))
+                                    || (l == 0 && matches!(mode, 3 | 5))
+                                {
+                                    let d = self.vectors.read(&mut s, precision)?;
+                                    for i in 0..2 {
+                                        pair[l][i] += d[i];
+                                        if pair[l][i].abs() >= 16384 {
+                                            return None;
+                                        }
+                                    }
+                                    is_new = true;
+                                }
+                            }
+                            let group = (3 * usize::from(up == 64)
+                                + 3 * usize::from(side_ref == 64)
+                                + usize::from(cy > 0 && masks[index - pitch])
+                                + usize::from(cx > 0 && masks[index - 1]))
+                            .min(5);
+                            if masked && s.read(&mut self.modes.group[group])? != 0 {
+                                let size = match (b.w, b.h) {
+                                    (8, 8) => 0,
+                                    (8, 16) => 1,
+                                    (16, 8) => 2,
+                                    (16, 16) => 3,
+                                    (16, 32) => 4,
+                                    (32, 16) => 5,
+                                    (32, 32) => 6,
+                                    (8, 32) => 7,
+                                    (32, 8) => 8,
+                                    _ => 9,
+                                };
+                                diff = size == 9 || s.read(&mut self.modes.wedge[size])? != 0;
+                                map = if diff {
+                                    vec![0; b.w * b.h]
+                                } else {
+                                    super::blend::mask(
+                                        b.w,
+                                        b.h,
+                                        s.read(&mut self.blend.indices[size])?,
+                                    )
+                                };
+                                invert = s.read(&mut [16384, 32768, 0])? != 0;
+                            } else if joint {
+                                let a = field.distance[first];
+                                let c = field.distance[second];
+                                let ctx = 3 * usize::from(a.abs() == c.abs())
+                                    + usize::from(up == 64 || cy > 0 && average[index - pitch])
+                                    + usize::from(side_ref == 64 || cx > 0 && average[index - 1]);
+                                avg = s.read(&mut self.modes.avg[ctx])? != 0;
+                                if !avg {
+                                    weight = super::modes::weight(a, c);
+                                }
+                            }
+                            if filter == 4 {
+                                for d in 0..if dual { 2 } else { 1 } {
+                                    let a = if up & (1 << first) != 0 {
+                                        filters[index - pitch][d]
+                                    } else {
+                                        3
+                                    };
+                                    let l = if side_ref & (1 << first) != 0 {
+                                        filters[index - 1][d]
+                                    } else {
+                                        3
+                                    };
+                                    let ctx = if a == l || l == 3 {
+                                        a
+                                    } else if a == 3 {
+                                        l
+                                    } else {
+                                        3
+                                    };
+                                    selected[d] =
+                                        s.read(&mut self.interp[8 * d + 4 + ctx as usize])? as u8;
+                                }
+                                if !dual {
+                                    selected[1] = selected[0];
+                                }
+                            }
+                        }
                         let a = frames[refs[first]].as_ref()?;
                         let c = frames[refs[second]].as_ref()?;
                         let dst = Arc::make_mut(
                             image.get_or_insert_with(|| Arc::new(vec![0; pixels * 3 / 2])),
                         );
                         if let Some(q) = quant.as_mut() {
-                            q.begin(&mut s, self.quant.as_mut()?, b, true)?;
+                            q.begin(&mut s, self.quant.as_mut()?, b, skip)?;
                         }
                         for plane in 0..3 {
                             let sub = usize::from(plane != 0);
@@ -338,11 +466,14 @@ impl Model {
                                 for tx in (x0..end).step_by(64) {
                                     let tw = (end - tx).min(64);
                                     let th = (bottom - ty).min(64);
-                                    values[..tw * th].fill(0);
-                                    for (src, mv) in [(a, pair[0]), (c, pair[1])] {
+
+                                    let mut second_pred = [0i32; 4096];
+                                    for (src, mv, out) in
+                                        [(a, pair[0], &mut values), (c, pair[1], &mut second_pred)]
+                                    {
                                         super::subpel::compound(
                                             &src[base..],
-                                            &mut values,
+                                            out,
                                             stride,
                                             height >> sub,
                                             tx,
@@ -357,12 +488,36 @@ impl Model {
                                     }
                                     for j in 0..th {
                                         for i in 0..tw {
-                                            dst[base + (ty + j) * stride + tx + i] = ((values
-                                                [j * tw + i]
-                                                + (1 << extra))
-                                                >> (extra + 1))
-                                                .clamp(0, (1 << depth) - 1)
-                                                as u16;
+                                            let a = values[j * tw + i];
+                                            let c = second_pred[j * tw + i];
+                                            let mut m = weight * 4;
+                                            if !map.is_empty() {
+                                                let k = ((ty + j - y0) << sub) * b.w
+                                                    + ((tx + i - x0) << sub);
+                                                if sub == 0 && diff {
+                                                    let sh = depth - 8 + extra;
+                                                    let d = ((a - c).abs() + (1 << (sh - 1))) >> sh;
+                                                    map[k] = (38 + d / 16).min(64);
+                                                }
+                                                m = if sub == 0 {
+                                                    map[k]
+                                                } else {
+                                                    (map[k]
+                                                        + map[k + 1]
+                                                        + map[k + b.w]
+                                                        + map[k + b.w + 1]
+                                                        + if invert { 1 } else { 2 })
+                                                        >> 2
+                                                };
+                                                if invert {
+                                                    m = 64 - m;
+                                                }
+                                            }
+                                            dst[base + (ty + j) * stride + tx + i] =
+                                                ((m * a + (64 - m) * c + (32 << extra))
+                                                    >> (6 + extra))
+                                                    .clamp(0, (1 << depth) - 1)
+                                                    as u16;
                                         }
                                     }
                                 }
@@ -372,7 +527,15 @@ impl Model {
                                 done[plane][k + x0 / 4..k + end / 4].fill(true);
                             }
                             if let Some(q) = quant.as_mut() {
-                                q.plane(&mut s, self.quant.as_mut()?, plane, b, true, None, depth)?;
+                                q.plane(
+                                    &mut s,
+                                    self.quant.as_mut()?,
+                                    plane,
+                                    b,
+                                    skip,
+                                    Some(&mut dst[base..]),
+                                    depth,
+                                )?;
                             } else {
                                 return None;
                             }
@@ -380,21 +543,24 @@ impl Model {
                         for row in cy..(cy + h).min(height / 4) {
                             let span = row * pitch + cx..row * pitch + (cx + w).min(pitch);
                             grid[span.clone()].fill((1 << first) | (1 << second));
-                            skipped[span.clone()].fill(true);
-                            vectors[span.clone()].fill((pair[0], false));
+                            skipped[span.clone()].fill(pair_mode);
+                            average[span.clone()].fill(avg);
+                            masks[span.clone()].fill(!map.is_empty());
+                            vectors[span.clone()].fill((pair[0], is_new));
                             secondary[span.clone()].fill(pair[1]);
                             filters[span.clone()].fill(selected);
                             sizes[span].fill([w as u8, h as u8]);
                             if row % 2 != 0 {
                                 for col in (cx | 1..(cx + w).min(pitch)).step_by(2) {
                                     field.store(col, row, first, pair[0]);
+                                    field.store(col, row, second, pair[1]);
                                 }
                             }
                         }
                         uv_top[b.x / 8..(b.x + b.w) / 8].fill(false);
                         uv_side[b.y % sb / 8..(b.y % sb + b.h) / 8].fill(false);
                         let ctx = Context {
-                            skip: true,
+                            skip,
                             width: b.w,
                             height: b.h,
                             ..Default::default()
@@ -402,17 +568,6 @@ impl Model {
                         above[cx..cx + w].fill(ctx.clone());
                         left[cy % (sb / 4)..cy % (sb / 4) + h].fill(ctx);
                         continue;
-                    }
-                    if compound && b.w.min(b.h) >= 8 {
-                        let ctx = match (up.count_ones() > 1, side_ref.count_ones() > 1) {
-                            (true, true) => 4,
-                            (true, false) => 2 + usize::from(side_ref == 0 || side_ref > 8),
-                            (false, true) => 2 + usize::from(up == 0 || up > 8),
-                            (false, false) => usize::from((up > 8) ^ (side_ref > 8)),
-                        };
-                        if s.read(&mut self.comp_mode[ctx])? != 0 {
-                            return None;
-                        }
                     }
                     let mut pick = |index: usize, first: usize, other: usize| -> Option<usize> {
                         let mut count = 0i32;
@@ -554,9 +709,14 @@ impl Model {
                                 break;
                             }
                             let k = y * (width / 4) + x;
-                            if grid[k] != 0 {
-                                let mut v = vectors[k].0;
-                                let other = grid[k].trailing_zeros() as usize;
+                            let mut sources = grid[k];
+                            for l in 0..2 {
+                                if sources == 0 {
+                                    break;
+                                }
+                                let mut v = if l == 0 { vectors[k].0 } else { secondary[k] };
+                                let other = sources.trailing_zeros() as usize;
+                                sources &= sources - 1;
                                 if (field.distance[other] < 0) != (field.distance[r] < 0) {
                                     v = v.map(|a| -a)
                                 }
@@ -566,6 +726,9 @@ impl Model {
                             }
                             i += sizes[k][axis] as usize;
                         }
+                    }
+                    for (mv, _) in &mut stack {
+                        super::motion::clamp_candidate(mv, b, width, height);
                     }
                     let new_ctx =
                         [total.min(1), 3 - new_near as usize, 5 - new_near as usize][near];
@@ -983,6 +1146,7 @@ impl Model {
                 );
             }
         }
+        self.modes.reset();
         self.tree.reset_counts();
         self.vectors.reset();
         self.blend.reset();

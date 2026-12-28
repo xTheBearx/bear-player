@@ -197,7 +197,7 @@ pub(super) fn compound(
         filter,
         depth,
         true,
-        |i, j, v| dst[j * w + i] += v,
+        |i, j, v| dst[j * w + i] = v,
     )
 }
 fn interpolate(

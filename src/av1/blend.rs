@@ -81,7 +81,7 @@ const SMOOTH: [i32; 60] = [
 pub(super) struct Model {
     modes: [[usize; 5]; 3],
     flags: [[usize; 3]; 7],
-    indices: [[usize; 17]; 7],
+    pub(super) indices: [[usize; 17]; 9],
 }
 impl Default for Model {
     fn default() -> Self {
@@ -129,6 +129,14 @@ impl Default for Model {
                     1727, 3948, 6101, 7796, 9841, 12344, 15766, 18944, 20638, 22038, 23963, 25311,
                     26988, 28766, 31012, 32768, 0,
                 ],
+                [
+                    154, 987, 1925, 2051, 2088, 2111, 2151, 23033, 23703, 24284, 24985, 25684,
+                    27259, 28883, 30911, 32768, 0,
+                ],
+                [
+                    1135, 1322, 1493, 2635, 2696, 2737, 2770, 21016, 22935, 25057, 27251, 29173,
+                    30089, 30960, 31933, 32768, 0,
+                ],
             ],
         }
     }
@@ -164,7 +172,7 @@ impl Model {
         Some(Blend { mode, wedge })
     }
 }
-fn mask(w: usize, h: usize, index: usize) -> Vec<i32> {
+pub(super) fn mask(w: usize, h: usize, index: usize) -> Vec<i32> {
     let shape = if h > w {
         0
     } else if h < w {
