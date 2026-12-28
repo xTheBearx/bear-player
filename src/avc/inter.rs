@@ -233,10 +233,15 @@ fn bilinear<P: Sample, const W: usize>(
     out: &mut Block<P>,
 ) {
     let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy].map(P::Mid::of);
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
+    if fx | fy == 0 {
+        return whole::<P, W>(s, stride, h, out);
+    }
+    let mut lines = s.chunks(stride);
+    let mut a = &lines.next().unwrap()[..W + 1];
+    let rows = out.as_chunks_mut::<16>().0.iter_mut().take(h);
+    for (o, b) in rows.zip(lines) {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
-        let a = &s[y * stride..][..W + 1];
-        let b = &s[(y + 1) * stride..][..W + 1];
+        let b = &b[..W + 1];
         for x in 0..W {
             let v = a[x].mid() * k[0]
                 + a[x + 1].mid() * k[1]
@@ -244,6 +249,7 @@ fn bilinear<P: Sample, const W: usize>(
                 + b[x + 1].mid() * k[3];
             o[x] = P::clip_mid((v + P::Mid::of(32)) >> 6, i32::MAX)
         }
+        a = b
     }
 }
 /// Chroma prediction. The position is in eighths of a sample.

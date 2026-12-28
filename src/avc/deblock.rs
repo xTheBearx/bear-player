@@ -419,13 +419,11 @@ impl<P: Sample> Filter<'_, P> {
                 self.mixed_left(x, y, rule)
             } else if near(at - 1) {
                 let p = at - 1;
-                let bs = std::array::from_fn(|k| {
-                    if intra || self.solid(p) {
-                        4
-                    } else {
-                        self.strength((at, 0, k), (p, 3, k), limit)
-                    }
-                });
+                let bs = if intra || self.solid(p) {
+                    [4; 4]
+                } else {
+                    self.outside(at, p, true, limit)
+                };
                 self.vertical(x, y, 0, bs, p, rule)
             }
         }
@@ -484,18 +482,14 @@ impl<P: Sample> Filter<'_, P> {
         let m = self.motion;
         let at = y * self.cols + x;
         let field = |i: usize| m.kind[i] & FIELD != 0;
-        let intra = self.solid(at) || self.solid(p);
-        let bs = std::array::from_fn(|k| {
-            if intra {
-                if field(at) || field(p) { 3 } else { 4 }
-            } else if self.coded(at, k, 0) || self.coded(p, k, 3) {
-                2
-            } else if field(at) != field(p) {
-                1
-            } else {
-                self.strength((at, k, 0), (p, k, 3), limit)
-            }
-        });
+        let mixed = field(at) != field(p);
+        let bs = if self.solid(at) || self.solid(p) {
+            [if field(at) || field(p) { 3 } else { 4 }; 4]
+        } else if mixed {
+            std::array::from_fn(|k| 1 + (self.coded(at, k, 0) || self.coded(p, k, 3)) as u8)
+        } else {
+            self.outside(at, p, false, limit)
+        };
         self.horizontal((x, y), 0, bs, p, rule, None)
     }
     fn strength(
@@ -509,6 +503,36 @@ impl<P: Sample> Filter<'_, P> {
         } else {
             Self::differs(&self.motion(a, ax, ay), &self.motion(b, bx, by), limit) as u8
         }
+    }
+    /// Strengths of an edge to a macroblock at the left or above.
+    fn outside(&self, at: usize, p: usize, vertical: bool, limit: i16) -> Strengths {
+        let kinds = self.motion.kind[at] | self.motion.kind[p];
+        // Blocks with the same motion share one comparison.
+        let step = match kinds & (SPLIT | FINE) {
+            0 => 4,
+            SPLIT => 2,
+            _ => 1,
+        };
+        let mut moved = false;
+        std::array::from_fn(|k| {
+            let (a, b) = if vertical {
+                ((at, 0, k), (p, 3, k))
+            } else {
+                ((at, k, 0), (p, k, 3))
+            };
+            if k % step == 0 {
+                moved = Self::differs(
+                    &self.motion(a.0, a.1, a.2),
+                    &self.motion(b.0, b.1, b.2),
+                    limit,
+                )
+            }
+            if self.coded(a.0, a.1, a.2) || self.coded(b.0, b.1, b.2) {
+                2
+            } else {
+                moved as u8
+            }
+        })
     }
     /// Strengths of an edge inside a macroblock.
     fn inside(&self, at: usize, e: usize, vertical: bool, intra: bool, limit: i16) -> Strengths {
