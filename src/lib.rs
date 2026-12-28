@@ -1,3 +1,5 @@
+#[macro_use]
+mod wide;
 mod aac;
 mod ac3;
 pub mod av1;
@@ -242,11 +244,8 @@ impl Media {
             [0, 0, 1, 186] => transport::program(&mut m, b)?,
             [0, 0, 1, 179] => mpeg::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
-                if b.windows(5)
-                    .take(128)
-                    .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66) && x[4] == 1)
-                {
-                    hevc::annex(&mut m, b)?
+                if movie::Movie::is_hevc(b) {
+                    movie::Movie::decode(&mut m, b)?
                 } else {
                     avc::annex(&mut m, b)?
                 }

@@ -2,6 +2,8 @@
 mod fragments;
 #[path = "movie_mkv.rs"]
 mod mkv;
+#[path = "movie_hevc.rs"]
+mod stream;
 // ISO BMFF timestamped AVC + AAC. Only the metadata and sample offsets
 // remain resident. Audio and video have independent cursors and seek state.
 use super::{
@@ -148,6 +150,8 @@ pub(super) struct Movie {
     vp9: Option<Box<vp9::Decoder>>,
     vp8: Option<Box<vp8::Decoder>>,
     hidden: Vec<(usize, Packet)>,
+    /// Parameter sets of a byte stream and the picture they precede.
+    parameters: Vec<(usize, Packet)>,
     video_decoder: avc::Decoder,
     hevc: Option<hevc::Decoder>,
     config: Vec<u8>,
@@ -521,18 +525,26 @@ impl Movie {
                 self.shown = Some(index);
                 return Some(());
             }
+            // Leading pictures shown before a key picture need the group before it.
+            let place = |k: usize| self.display.get(k).copied().unwrap_or(k);
             let key = if self.keys.is_empty() {
                 index
             } else {
-                self.keys[self.keys.partition_point(|&x| x <= index) - 1]
+                self.keys[self
+                    .keys
+                    .partition_point(|&k| place(k) <= index)
+                    .saturating_sub(1)]
             };
             if self.shown.is_some_and(|shown| index < shown) || key > self.vcursor {
                 self.vcursor = key;
                 self.group_start = key;
                 self.pending.clear();
+                self.hevc_restart(r, m, key)?;
             }
             self.pending.retain(|&k, _| k >= index);
         }
+        // The requested picture turned out not to exist.
+        let mut absent = false;
         while self.vcursor < self.video.len() {
             if !retain {
                 m.frames.clear()
@@ -544,7 +556,27 @@ impl Movie {
                 m.room()?;
                 m.frames.push(jpeg::decode(&data, m.w, m.h)?);
             } else if let Some(dec) = &mut self.hevc {
-                dec.packet(m, &data, self.size)?
+                let start = self.hidden.partition_point(|(n, _)| *n < self.vcursor);
+                for &(_, packet) in self.hidden[start..]
+                    .iter()
+                    .take_while(|(n, _)| *n == self.vcursor)
+                {
+                    dec.packet(m, &read(r, packet)?, self.size)?;
+                }
+                dec.packet(m, &data, self.size)?;
+                if dec.hidden {
+                    // Nothing to show at this time: keep the last picture or
+                    // wait for the next one.
+                    if retain {
+                        m.frames.push(vec![]);
+                        self.vcursor += 1;
+                        return Some(());
+                    }
+                    let display = self.display.get(self.vcursor).copied();
+                    self.vcursor += 1;
+                    absent |= display == Some(index);
+                    continue;
+                }
             } else if let Some(dec) = self.av1.as_mut() {
                 dec.packet(m, &data)?
             } else if self.vp8.is_some() || self.vp9.is_some() {
@@ -582,10 +614,7 @@ impl Movie {
             if let Some(info) = m.info.as_mut() {
                 std::sync::Arc::make_mut(info).bytes = data.len()
             }
-            let offset = self
-                .hevc
-                .as_ref()
-                .map_or(self.video_decoder.poc / 2, |d| d.poc);
+            let offset = self.video_decoder.poc / 2;
             if offset == 0 {
                 self.group_start = self.vcursor
             }
@@ -600,6 +629,14 @@ impl Movie {
             }
             if display == index {
                 self.shown = Some(index);
+                return Some(());
+            }
+            if absent && display > index {
+                self.shown = Some(index);
+                self.pending.insert(
+                    display,
+                    (m.frames[0].clone(), m.first_field, m.info.clone()),
+                );
                 return Some(());
             }
             if display > index {
@@ -672,6 +709,8 @@ impl Movie {
             Self::ivf(m, &mut r)?
         } else if b.starts_with(&[26, 69, 223, 163]) {
             Self::mkv(m, &mut r, 0)?
+        } else if (b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1])) && Self::is_hevc(b) {
+            Self::annex(m, &mut r)?
         } else {
             Self::iso(m, &mut r, 0)?
         };
@@ -693,6 +732,17 @@ impl Movie {
                 .collect::<Vec<_>>();
             sorted.sort_by_key(|x| x.0);
             m.frames = sorted.into_iter().map(|x| x.1).collect();
+            // Pictures that are never shown repeat their neighbour.
+            let first = m.frames.iter().find(|f| !f.is_empty())?.clone();
+            let mut last = &first;
+            let mut filled = vec![];
+            for f in &m.frames {
+                if !f.is_empty() {
+                    last = f
+                }
+                filled.push(last.clone())
+            }
+            m.frames = filled
         }
         Some(())
     }
@@ -795,6 +845,10 @@ impl Movie {
             }
         }
         starts.push((pos, pos));
+        let head = read(file, (0, 65536.min(pos as usize)))?;
+        if Self::is_hevc(&head) {
+            return Self::hevc_stream(file, &starts);
+        }
         let mut params: [Option<Vec<u8>>; 2] = [None, None];
         let mut field = None;
         for pair in starts.windows(2) {
@@ -805,39 +859,6 @@ impl Movie {
                 continue;
             }
             let header = read(file, (start, 1))?[0];
-            if header == 64 || header == 66 {
-                movie.hevc.get_or_insert_with(Default::default);
-            }
-            if let Some(dec) = &mut movie.hevc {
-                let ty = header >> 1;
-                match ty {
-                    33 | 34 => {
-                        let data = read(file, (start, size))?;
-                        let old = &mut params[(ty - 33) as usize];
-                        if old.as_ref().is_some_and(|b| *b != data) {
-                            return None;
-                        }
-                        dec.nal(m, &data)?;
-                        *old = Some(data)
-                    }
-                    0..=31 => {
-                        if size < 3 {
-                            return None;
-                        }
-                        if read(file, (start + 2, 1))?[0] & 128 == 0 {
-                            let packet = movie.video.last_mut()?;
-                            packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
-                            continue;
-                        }
-                        if (16..=21).contains(&ty) {
-                            movie.keys.push(movie.video.len())
-                        }
-                        movie.video.push((start, size))
-                    }
-                    _ => (),
-                }
-                continue;
-            }
             let id = header & 31;
             match id {
                 7 | 8 => {

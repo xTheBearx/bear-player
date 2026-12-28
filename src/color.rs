@@ -425,6 +425,38 @@ impl Signal {
         }
     }
 }
+/// Bilinear scaling of interleaved RGB, for streams that change their size.
+pub(crate) fn resize(rgb: &[u8], (w, h): (usize, usize), (tw, th): (usize, usize)) -> Vec<u8> {
+    let place = |i: usize, from: usize, to: usize| {
+        let at = ((2 * i + 1) * from * 128 / to).saturating_sub(128);
+        let a = (at >> 8).min(from - 1);
+        (a, (a + 1).min(from - 1), at & 255)
+    };
+    let columns: Vec<_> = (0..tw).map(|x| place(x, w, tw)).collect();
+    let mut out = Vec::with_capacity(tw * th * 3);
+    for y in 0..th {
+        let (a, b, v) = place(y, h, th);
+        let (a, b) = (&rgb[a * w * 3..][..w * 3], &rgb[b * w * 3..][..w * 3]);
+        for &(l, r, u) in &columns {
+            for c in 0..3 {
+                let mix =
+                    |row: &[u8]| row[3 * l + c] as usize * (256 - u) + row[3 * r + c] as usize * u;
+                out.push(((mix(a) * (256 - v) + mix(b) * v + (1 << 15)) >> 16) as u8)
+            }
+        }
+    }
+    out
+}
+#[test]
+fn resizing_keeps_flat_areas_and_edges() {
+    let rgb: Vec<u8> = (0..4 * 2)
+        .flat_map(|i| [i as u8 % 4 * 80, 7, 255])
+        .collect();
+    assert_eq!(resize(&rgb, (4, 2), (4, 2)), rgb);
+    let big = resize(&rgb, (4, 2), (9, 5));
+    assert!(big.chunks(3).all(|p| p[1] == 7 && p[2] == 255));
+    assert_eq!((big[0], big[8 * 3]), (0, 240));
+}
 use std::sync::LazyLock;
 fn transfer(f: impl Fn(f64) -> f64) -> Vec<f32> {
     (0..4096).map(|v| f(v as f64 / 4095.) as f32).collect()

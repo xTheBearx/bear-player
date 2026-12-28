@@ -1,175 +1,221 @@
-use super::*;
-pub fn modes(
-    r: &mut Reader,
-    pic: &mut Picture,
-    x: usize,
-    y: usize,
+// Intra sample prediction, H.265 8.4.4.2. Neighbouring samples are kept in
+// one line that runs from the bottom of the left column to the corner and
+// on to the end of the top row, so filtering needs no special cases.
+const ANGLE: [i32; 33] = [
+    32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26, -32, -26, -21, -17, -13, -9,
+    -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32,
+];
+const INVERSE: [i32; 15] = [
+    -4096, -1638, -910, -630, -482, -390, -315, -256, -315, -390, -482, -630, -910, -1638, -4096,
+];
+pub type Line = [u16; 129];
+/// How one block is predicted.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub n: usize,
+    pub mode: usize,
+    pub depth: usize,
+    /// The block is luma: boundary samples may be filtered.
+    pub luma: bool,
+    /// Neighbours may be smoothed.
+    pub smooth: bool,
+    /// Large flat luma blocks interpolate their neighbours.
+    pub strong: bool,
+    /// Keep the edges of horizontal and vertical prediction exact.
+    pub exact: bool,
+}
+/// Collect the neighbours of a block. `known` tells which units of `unit`
+/// samples exist, in line order. Missing ones repeat the nearest known one.
+pub fn gather(
+    plane: &[u16],
+    stride: usize,
+    at: usize,
     n: usize,
-    small: bool,
-    ctb: usize,
-) -> Option<usize> {
-    let count = if small { 4 } else { 1 };
-    let step = if small { n / 2 } else { n };
-    let mut flags = [0; 4];
-    for f in &mut flags[..count] {
-        *f = r.bin(PREV)?
-    }
-    let mut first = 0;
-    for (i, &f) in flags[..count].iter().enumerate() {
-        let xx = x + i % 2 * step;
-        let yy = y + i / 2 * step;
-        let a = if xx > 0 && pic.cell(xx - 1, yy).region == pic.cell(xx, yy).region {
-            pic.cell(xx - 1, yy).mode
-        } else {
-            1
-        };
-        let b = if yy % ctb != 0 {
-            pic.cell(xx, yy - 1).mode
-        } else {
-            1
-        };
-        let mut pred = if a == b {
-            if a < 2 {
-                [0, 1, 26]
-            } else {
-                [a, 2 + ((a + 29) % 32), 2 + ((a - 1) % 32)]
+    unit: usize,
+    known: &[bool],
+    depth: usize,
+) -> Line {
+    let mut line = [1 << (depth - 1); 129];
+    let side = 2 * n / unit;
+    let Some(first) = known.iter().position(|&v| v) else {
+        return line;
+    };
+    let fill = |i: usize, line: &mut Line| -> (usize, usize) {
+        if i < side {
+            let start = i * unit;
+            for k in 0..unit {
+                // Position 2n - 1 - start - k down the left column.
+                line[start + k] = plane[at + (2 * n - 1 - start - k) * stride - 1]
             }
+            (start, start + unit)
+        } else if i == side {
+            line[2 * n] = plane[at - stride - 1];
+            (2 * n, 2 * n + 1)
         } else {
-            [
-                a,
-                b,
-                if a != 0 && b != 0 {
-                    0
-                } else if a != 1 && b != 1 {
-                    1
-                } else {
-                    26
-                },
-            ]
-        };
-        let mode = if f != 0 {
-            let k = if r.bypass()? != 0 { 1 + r.bypass()? } else { 0 };
-            pred[k]
-        } else {
-            let mut m = r.raw(5)?;
-            pred.sort();
-            for v in pred {
-                if m >= v {
-                    m += 1
-                }
-            }
-            m
-        };
-        if i == 0 {
-            first = mode
+            let start = (i - side - 1) * unit;
+            let to = 2 * n + 1 + start;
+            line[to..to + unit].copy_from_slice(&plane[at - stride + start..][..unit]);
+            (to, to + unit)
         }
-        pic.fill(xx, yy, step, |v| v.mode = mode)
+    };
+    let mut last = 0;
+    for i in first..known.len() {
+        if known[i] {
+            let (a, b) = fill(i, &mut line);
+            if i == first {
+                let v = line[a];
+                line[..a].fill(v)
+            }
+            last = b
+        } else {
+            let end = last + if i == side { 1 } else { unit };
+            let v = line[last - 1];
+            line[last..end].fill(v);
+            last = end
+        }
     }
-    if r.bin(UV)? == 0 {
-        Some(first)
-    } else {
-        let v = [0, 26, 10, 1][r.raw(2)?];
-        Some(if v == first { 34 } else { v })
+    line
+}
+fn smooth(line: &mut Line, s: &Shape) {
+    let n = s.n;
+    let far = (s.mode as i32 - 26).abs().min((s.mode as i32 - 10).abs());
+    if !s.smooth
+        || s.mode == 1
+        || match n {
+            8 => far <= 7,
+            16 => far <= 1,
+            32 => far == 0,
+            _ => true,
+        }
+    {
+        return;
+    }
+    let v = |i: usize| line[i] as i32;
+    let (start, corner, end) = (v(0), v(2 * n), v(4 * n));
+    if s.strong
+        && n == 32
+        && (corner + end - 2 * v(3 * n)).abs() < 1 << (s.depth - 5)
+        && (corner + start - 2 * v(n)).abs() < 1 << (s.depth - 5)
+    {
+        for i in 1..64 {
+            let k = i as i32;
+            line[64 - i] = (((64 - k) * corner + k * start + 32) >> 6) as u16;
+            line[64 + i] = (((64 - k) * corner + k * end + 32) >> 6) as u16;
+        }
+        return;
+    }
+    let old = *line;
+    for (o, w) in line[1..4 * n].iter_mut().zip(old.windows(3)) {
+        *o = ((w[0] as u32 + 2 * w[1] as u32 + w[2] as u32 + 2) >> 2) as u16
     }
 }
-pub fn predict(
-    p: &mut Plane,
-    x: usize,
-    y: usize,
-    n: usize,
-    mode: usize,
-    depth: usize,
-    luma: bool,
-    strong: bool,
-) {
-    let mut refs = [-1; 129];
-    let start = 2 * n;
-    for i in 0..=4 * n {
-        let xx = (x + if i > start { i - start } else { 0 }).wrapping_sub(1);
-        let yy = (y + start.saturating_sub(i)).wrapping_sub(1);
-        if xx < p.w && yy < p.h && p.done[yy / 4 * (p.w / 4) + xx / 4] == p.region {
-            refs[i] = p.data[yy * p.w + xx]
-        }
-    }
-    let mut prev = refs
-        .iter()
-        .find(|&&v| v >= 0)
-        .copied()
-        .unwrap_or(1 << (depth - 1));
-    for v in &mut refs[..=4 * n] {
-        if *v < 0 { *v = prev } else { prev = *v }
-    }
-    if luma
-        && n >= 8
-        && mode != 1
-        && mode.abs_diff(10).min(mode.abs_diff(26))
-            > match n {
-                8 => 7,
-                16 => 1,
-                _ => 0,
-            }
-    {
-        let old = refs;
-        let linear = n == 32
-            && strong
-            && (old[0] + old[64] - 2 * old[32]).abs() < 1 << (depth - 5)
-            && (old[128] + old[64] - 2 * old[96]).abs() < 1 << (depth - 5);
-        for i in 1..4 * n {
-            refs[i] = if linear {
-                let a = i / 64 * 64;
-                let t = (i % 64) as i32;
-                ((64 - t) * old[a] + t * old[a + 64] + 32) >> 6
+wide! {
+    fn angular(out: &mut [u16; 1024], reference: &[u16; 98], n: usize, angle: i32) {
+        for (y, row) in out.chunks_exact_mut(n).enumerate().take(n) {
+            let k = (y as i32 + 1) * angle;
+            let start = (33 + (k >> 5)) as usize;
+            let f = (k & 31) as u32;
+            let source = &reference[start..start + n + 1];
+            if f == 0 {
+                row.copy_from_slice(&source[..n])
             } else {
-                (old[i - 1] + 2 * old[i] + old[i + 1] + 2) >> 2
+                for (o, w) in row.iter_mut().zip(source.windows(2)) {
+                    *o = (((32 - f) * w[0] as u32 + f * w[1] as u32 + 16) >> 5) as u16
+                }
             }
         }
     }
-    let a = |i: usize| refs[start + 1 + i];
-    let l = |i: usize| refs[start - 1 - i];
-    let dc = ((0..n).map(|k| a(k) + l(k)).sum::<i32>() + n as i32) / (2 * n as i32);
-    let vertical = mode >= 18;
-    let dir = if vertical {
-        mode as i32 - 26
-    } else {
-        10 - mode as i32
-    };
-    let abs = dir.unsigned_abs().min(8) as usize;
-    let angle = dir.signum() * [0, 2, 5, 9, 13, 17, 21, 26, 32][abs];
-    let inv = [0, 4096, 1638, 910, 630, 482, 390, 315, 256][abs];
-    let sample = |k: i32| {
-        let off = if k < 0 { -((-k * inv + 128) >> 8) } else { k };
-        refs[(start as i32 + if vertical { off } else { -off }) as usize]
-    };
-    for j in 0..n {
-        for i in 0..n {
-            let (u, v) = if vertical { (i, j) } else { (j, i) };
-            let val = match mode {
-                0 => {
-                    ((n - 1 - i) as i32 * l(j)
-                        + (i + 1) as i32 * a(n)
-                        + (n - 1 - j) as i32 * a(i)
-                        + (j + 1) as i32 * l(n)
-                        + n as i32)
-                        / (2 * n as i32)
+}
+/// Predict a block from its neighbours into the plane.
+pub fn predict(plane: &mut [u16], stride: usize, at: usize, line: &mut Line, s: Shape) {
+    smooth(line, &s);
+    let n = s.n;
+    let max = (1 << s.depth) - 1;
+    let corner = 2 * n;
+    let left = |i: usize| line[corner - 1 - i] as i32;
+    let top = |i: usize| line[corner + 1 + i] as i32;
+    let shift = n.ilog2();
+    match s.mode {
+        0 => {
+            let (right, bottom) = (top(n), left(n));
+            for y in 0..n {
+                let row = &mut plane[at + y * stride..][..n];
+                let above = &line[corner + 1..][..n];
+                let l = left(y);
+                let k = y as i32 + 1;
+                for (x, (o, &t)) in row.iter_mut().zip(above).enumerate() {
+                    let j = x as i32 + 1;
+                    let m = n as i32;
+                    *o = (((m - j) * l + j * right + (m - k) * t as i32 + k * bottom + m)
+                        >> (shift + 1)) as u16
                 }
-                1 if !luma || n == 32 || i * j != 0 => dc,
-                1 if i + j == 0 => (a(0) + 2 * dc + l(0) + 2) >> 2,
-                1 => ((if i == 0 { l(j) } else { a(i) }) + 3 * dc + 2) >> 2,
-                _ if luma && n < 32 && u == 0 && angle == 0 => {
-                    sample(1) + (((if vertical { l(v) } else { a(v) }) - refs[start]) >> 1)
+            }
+        }
+        1 => {
+            let sum: i32 = (0..n).map(|i| left(i) + top(i)).sum();
+            let dc = (sum + n as i32) >> (shift + 1);
+            for row in plane[at..].chunks_mut(stride).take(n) {
+                row[..n].fill(dc as u16)
+            }
+            if s.luma && n < 32 {
+                plane[at] = ((left(0) + 2 * dc + top(0) + 2) >> 2) as u16;
+                for i in 1..n {
+                    plane[at + i] = ((top(i) + 3 * dc + 2) >> 2) as u16;
+                    plane[at + i * stride] = ((left(i) + 3 * dc + 2) >> 2) as u16
                 }
-                _ => {
-                    let d = (v as i32 + 1) * angle;
-                    let k = u as i32 + 1 + (d >> 5);
-                    let f = d & 31;
-                    if f == 0 {
-                        sample(k)
-                    } else {
-                        ((32 - f) * sample(k) + f * sample(k + 1) + 16) >> 5
+            }
+        }
+        mode => {
+            let angle = ANGLE[mode - 2];
+            let vertical = mode >= 18;
+            // Entry 32 holds the corner. Horizontal modes mirror the line.
+            let mut reference = [0; 98];
+            for i in 0..=n {
+                reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
+            }
+            if angle < 0 {
+                let last = (n as i32 * angle) >> 5;
+                if last < -1 {
+                    let inverse = INVERSE[mode - 11];
+                    for i in last..0 {
+                        let k = ((i * inverse + 128) >> 8) as usize;
+                        reference[(32 + i) as usize] =
+                            line[if vertical { corner - k } else { corner + k }]
                     }
                 }
-            };
-            p.data[(y + j) * p.w + x + i] = val.clamp(0, (1 << depth) - 1)
+            } else {
+                for i in n + 1..=2 * n {
+                    reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
+                }
+            }
+            let mut block = [0; 1024];
+            angular(&mut block, &reference, n, angle);
+            if vertical {
+                for (o, b) in plane[at..]
+                    .chunks_mut(stride)
+                    .zip(block.chunks_exact(n))
+                    .take(n)
+                {
+                    o[..n].copy_from_slice(b)
+                }
+            } else {
+                for (y, o) in plane[at..].chunks_mut(stride).take(n).enumerate() {
+                    for (x, o) in o[..n].iter_mut().enumerate() {
+                        *o = block[x * n + y]
+                    }
+                }
+            }
+            if angle == 0 && s.luma && n < 32 && !s.exact {
+                let c = line[corner] as i32;
+                for i in 0..n {
+                    if vertical {
+                        plane[at + i * stride] =
+                            (top(0) + ((left(i) - c) >> 1)).clamp(0, max) as u16
+                    } else {
+                        plane[at + i] = (left(0) + ((top(i) - c) >> 1)).clamp(0, max) as u16
+                    }
+                }
+            }
         }
     }
 }

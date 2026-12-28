@@ -26,6 +26,31 @@ pub const GROUP: usize = 78;
 pub const SIG: usize = 82;
 pub const GT1: usize = 124;
 pub const GT2: usize = 148;
+// Contexts added by the range extensions and the fifth chroma flag context.
+pub const DEEP: usize = 154;
+pub const SIGSKIP: usize = 155;
+pub const RDPCM: usize = 157;
+pub const RDPCMDIR: usize = 159;
+pub const RES: usize = 161;
+pub const RESSIGN: usize = 169;
+pub const UVQP: usize = 171;
+pub const UVQPI: usize = 172;
+pub const COUNT: usize = 173;
+const EXTRA: [[u8; 19]; 3] = {
+    let mut v = [[154; 19]; 3];
+    let mut i = 0;
+    while i < 3 {
+        v[i][1] = if i == 0 { 141 } else { 140 };
+        v[i][2] = if i == 0 { 111 } else { 140 };
+        let mut j = 3;
+        while j < 7 {
+            v[i][j] = 139;
+            j += 1
+        }
+        i += 1
+    }
+    v
+};
 // Use Table 9-29 from the 01/2026 edition for sig_coeff_flag.
 // B-slice 4x4 luma context 7 is 63. The 04/2013 edition lists 107,
 // which desynchronizes CABAC when this context is first encountered.
@@ -65,7 +90,21 @@ pub const INIT: [[u8; 154]; 3] = [
     ],
 ];
 
-pub const COS: [i32; 32] = [
-    64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50, 46, 43, 38,
-    36, 31, 25, 22, 18, 13, 9, 4,
-];
+/// Context states packed as twice the skew rank plus the likely bin.
+pub fn initial(kind: usize, qp: i32) -> [u8; COUNT] {
+    std::array::from_fn(|i| {
+        let v = if i < DEEP {
+            INIT[kind][i]
+        } else {
+            EXTRA[kind][i - DEEP]
+        } as i32;
+        let slope = (v >> 4) * 5 - 45;
+        let offset = ((v & 15) << 3) - 16;
+        let state = (((slope * qp.clamp(0, 51)) >> 4) + offset).clamp(1, 126);
+        if state > 63 {
+            2 * (127 - state) as u8 + 1
+        } else {
+            2 * state as u8
+        }
+    })
+}

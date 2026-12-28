@@ -8,7 +8,12 @@ pub fn native_pictures(on: bool) {
 }
 impl Media {
     pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
-        if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
+        if w == 0
+            || h == 0
+            || w.max(h) > 16888
+            || w * h > 1 << 26
+            || !(0.001..=1000.).contains(&fps)
+        {
             return None;
         }
         self.w = w;
@@ -27,13 +32,27 @@ impl Media {
         chroma: color::Chroma,
         signal: color::Signal,
     ) -> Option<()> {
+        self.picture_sized(data, depth, chroma, signal, (self.w, self.h))
+    }
+    /// Queue a picture whose size may differ from the first one's.
+    pub(super) fn picture_sized(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+        (w, h): (usize, usize),
+    ) -> Option<()> {
         self.room()?;
         if NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
             self.frames.push(data.to_vec());
             return Some(());
         }
-        self.frames
-            .push(signal.convert(data, self.w, self.h, depth, chroma)?);
+        let mut rgb = signal.convert(data, w, h, depth, chroma)?;
+        if (w, h) != (self.w, self.h) {
+            rgb = color::resize(&rgb, (w, h), (self.w, self.h))
+        }
+        self.frames.push(rgb);
         Some(())
     }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {

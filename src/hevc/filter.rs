@@ -1,191 +1,499 @@
+// Deblocking and sample adaptive offset, H.265 8.7. Both run over rows of
+// the finished picture, split between threads.
 use super::*;
-const TC: [i32; 54] = [
+const BETA: [u8; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+];
+const TC: [u8; 54] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3,
     3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24,
 ];
-fn deblock(p: &mut Plane, x: usize, y: usize, hor: bool, beta: i32, tc: i32, max: i32, ch: bool) {
-    if tc == 0 {
+/// Everything the filters read besides samples.
+pub struct Map<'a> {
+    pub s: &'a Sequence,
+    pub p: &'a Parameters,
+    pub pic: &'a Canvas,
+}
+impl Map<'_> {
+    fn slice(&self, x: usize, y: usize) -> &SliceInfo {
+        let i = self.pic.slice[(y >> self.s.ctb) * self.pic.ctbs + (x >> self.s.ctb)];
+        &self.pic.slices[i as usize]
+    }
+    /// Boundary strength between a cell and its left or upper neighbour.
+    fn strength(&self, x: usize, y: usize, down: bool) -> usize {
+        let pic = self.pic;
+        let q = pic.cell(x, y);
+        let (unit, part) = if down {
+            (Canvas::UNITS << 1, Canvas::PARTS << 1)
+        } else {
+            (Canvas::UNITS, Canvas::PARTS)
+        };
+        let info = pic.info[q];
+        if info & (unit | part) == 0 {
+            return 0;
+        }
+        let (px, py, p) = if down {
+            (x, y - 1, q - pic.cols)
+        } else {
+            (x - 1, y, q - 1)
+        };
+        let slice = self.slice(x, y);
+        if slice.disabled {
+            return 0;
+        }
+        let l = self.s.ctb;
+        if (if down { y } else { x }) & ((1 << l) - 1) == 0 {
+            let at = |x: usize, y: usize| (y >> l) * pic.ctbs + (x >> l);
+            if !slice.across && self.slice(px, py).first != slice.first {
+                return 0;
+            }
+            if pic.tile[at(x, y)] != pic.tile[at(px, py)]
+                && !self.p.tiles.as_ref().is_some_and(|t| t.across)
+            {
+                return 0;
+            }
+        }
+        if (info | pic.info[p]) & Canvas::INTRA != 0 {
+            return 2;
+        }
+        if info & unit != 0 && (info | pic.info[p]) & Canvas::CODED != 0 {
+            return 1;
+        }
+        let (a, b) = (pic.motion[p], pic.motion[q]);
+        let other = self.slice(px, py);
+        if a == b && std::ptr::eq(slice, other) {
+            return 0;
+        }
+        usize::from(different(a, other, b, slice))
+    }
+}
+fn different(a: Motion, sa: &SliceInfo, b: Motion, sb: &SliceInfo) -> bool {
+    let poc = |m: Motion, s: &SliceInfo, i: usize| {
+        (m.refs[i] >= 0).then(|| s.refs[i][m.refs[i] as usize & 15].0)
+    };
+    let (p, q) = (
+        [poc(a, sa, 0), poc(a, sa, 1)],
+        [poc(b, sb, 0), poc(b, sb, 1)],
+    );
+    let far = |a: Vector, b: Vector| {
+        (a.x as i32 - b.x as i32).abs() >= 4 || (a.y as i32 - b.y as i32).abs() >= 4
+    };
+    let count = |v: &[Option<i32>; 2]| v.iter().flatten().count();
+    if count(&p) != count(&q) {
+        return true;
+    }
+    if count(&p) == 1 {
+        let (i, j) = (p[0].is_none() as usize, q[0].is_none() as usize);
+        return p[i] != q[j] || far(a.v[i], b.v[j]);
+    }
+    let straight = p == q;
+    let crossed = p[0] == q[1] && p[1] == q[0];
+    let near = !far(a.v[0], b.v[0]) && !far(a.v[1], b.v[1]);
+    let swapped = !far(a.v[0], b.v[1]) && !far(a.v[1], b.v[0]);
+    match (straight, crossed) {
+        (false, false) => true,
+        (true, true) => !near && !swapped,
+        (true, false) => !near,
+        (false, true) => !swapped,
+    }
+}
+/// Four lines across a luma edge. `a` steps over the edge, `b` along it.
+fn luma(
+    d: &mut [u16],
+    at: usize,
+    a: usize,
+    b: usize,
+    beta: i32,
+    tc: i32,
+    max: i32,
+    exact: [bool; 2],
+) {
+    let v = |d: &[u16], line: usize, i: isize| {
+        d[(at + line * b).wrapping_add_signed(i * a as isize)] as i32
+    };
+    let second = |i: isize, line: usize| {
+        let s = if i < 0 { -1 } else { 1 };
+        (v(d, line, i + 2 * s) - 2 * v(d, line, i + s) + v(d, line, i)).abs()
+    };
+    let (p0, p3, q0, q3) = (second(-1, 0), second(-1, 3), second(0, 0), second(0, 3));
+    if p0 + p3 + q0 + q3 >= beta {
         return;
     }
-    let (step, along) = if hor { (p.w, 1) } else { (1, p.w) };
-    let at = |j: usize, i: usize| y * p.w + x + j * along + step * i - 4 * step;
-    let get = |j| std::array::from_fn::<_, 8, _>(|i| p.data[at(j, i)]);
-    let mut strong = true;
-    let mut dp = 0;
-    let mut dq = 0;
-    if !ch {
-        for j in [0, 3] {
-            let [p3, p2, p1, p0, q0, q1, q2, q3] = get(j);
-            let u = (p2 - 2 * p1 + p0).abs();
-            let v = (q2 - 2 * q1 + q0).abs();
-            dp += u;
-            dq += v;
-            strong &= 2 * (u + v) < beta >> 2
-                && (p3 - p0).abs() + (q3 - q0).abs() < beta >> 3
-                && (p0 - q0).abs() < (5 * tc + 1) >> 1;
+    let flat = |line: usize, sum: i32| {
+        2 * sum < beta >> 2
+            && (v(d, line, -4) - v(d, line, -1)).abs() + (v(d, line, 0) - v(d, line, 3)).abs()
+                < beta >> 3
+            && (v(d, line, -1) - v(d, line, 0)).abs() < (5 * tc + 1) >> 1
+    };
+    let strong = flat(0, p0 + q0) && flat(3, p3 + q3);
+    let side = (beta + (beta >> 1)) >> 3;
+    let (more_p, more_q) = (p0 + p3 < side, q0 + q3 < side);
+    for line in 0..4 {
+        let start = at + line * b;
+        let [p3, p2, p1, p0, q0, q1, q2, q3]: [i32; 8] =
+            std::array::from_fn(|i| d[start + i * a - 4 * a] as i32);
+        let mut set = |i: isize, v: i32| {
+            if !exact[usize::from(i >= 0)] {
+                d[start.wrapping_add_signed(i * a as isize)] = v as u16
+            }
+        };
+        if strong {
+            let near = |v: i32, old: i32| v.clamp(old - 2 * tc, old + 2 * tc);
+            set(-1, near((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3, p0));
+            set(-2, near((p2 + p1 + p0 + q0 + 2) >> 2, p1));
+            set(-3, near((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, p2));
+            set(0, near((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3, q0));
+            set(1, near((p0 + q0 + q1 + q2 + 2) >> 2, q1));
+            set(2, near((p0 + q0 + q1 + 3 * q2 + 2 * q3 + 4) >> 3, q2));
+            continue;
         }
-        if dp + dq >= beta {
-            return;
+        let delta = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
+        if delta.abs() >= 10 * tc {
+            continue;
         }
-    }
-    let limit = (beta + beta / 2) >> 3;
-    for j in 0..4 {
-        let v: [i32; 8] = std::array::from_fn(|i| p.data[at(j, i)]);
-        let [_, _, p1, p0, q0, q1, _, _] = v;
-        let mut change = |i: usize, d: i32| p.data[at(j, i)] = (v[i] + d).clamp(0, max);
-        if ch {
-            let d = ((4 * (q0 - p0) + p1 - q1 + 4) >> 3).clamp(-tc, tc);
-            change(3, d);
-            change(4, -d)
-        } else if strong {
-            for s in [false, true] {
-                let ix = |i| if s { 7 - i } else { i };
-                let [a, b, c, d, e, f, _, _] = std::array::from_fn(|i| v[ix(i)]);
-                for (k, t) in [
-                    (3, (b + 2 * c + 2 * d + 2 * e + f + 4) >> 3),
-                    (2, (b + c + d + e + 2) >> 2),
-                    (1, (2 * a + 3 * b + c + d + e + 4) >> 3),
-                ] {
-                    change(ix(k), (t - v[ix(k)]).clamp(-2 * tc, 2 * tc))
-                }
-            }
-        } else {
-            let d = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
-            if d.abs() >= 10 * tc {
-                continue;
-            }
-            let d = d.clamp(-tc, tc);
-            change(3, d);
-            change(4, -d);
-            let half = tc / 2;
-            if dp < limit {
-                change(
-                    2,
-                    ((((v[1] + p0 + 1) >> 1) - p1 + d) >> 1).clamp(-half, half),
-                )
-            }
-            if dq < limit {
-                change(
-                    5,
-                    ((((v[6] + q0 + 1) >> 1) - q1 - d) >> 1).clamp(-half, half),
-                )
-            }
+        let delta = delta.clamp(-tc, tc);
+        set(-1, (p0 + delta).clamp(0, max));
+        set(0, (q0 - delta).clamp(0, max));
+        let half = tc >> 1;
+        if more_p {
+            let e = ((((p2 + p0 + 1) >> 1) - p1 + delta) >> 1).clamp(-half, half);
+            set(-2, (p1 + e).clamp(0, max))
+        }
+        if more_q {
+            let e = ((((q2 + q0 + 1) >> 1) - q1 - delta) >> 1).clamp(-half, half);
+            set(1, (q1 + e).clamp(0, max))
         }
     }
 }
-pub fn apply(f: &mut Frame) {
-    let s = f.s;
-    let max = (1 << s.depth) - 1;
-    let scale = 1 << (s.depth - 8);
-    let cols = s.w.div_ceil(1 << s.ctb);
-    let settings = |x: usize, y: usize| f.sao[(y >> s.ctb) * cols + (x >> s.ctb)];
-    let across = |a: BlockSettings, b: BlockSettings| {
-        (a.tile == b.tile || f.p.tiles.as_ref().is_some_and(|t| t.across))
-            && (a.slice == b.slice || b.across)
-    };
-    if f.sao.iter().any(|v| !v.disabled) {
-        for hor in [false, true] {
-            for y in (0..s.h).step_by(4) {
-                for x in (0..s.w).step_by(4) {
-                    let coord = if hor { y } else { x };
-                    if coord == 0 || coord % 8 != 0 {
-                        continue;
-                    }
-                    let a = f.pic.cell(x - usize::from(!hor), y - usize::from(hor));
-                    let b = f.pic.cell(x, y);
-                    let tu = coord % b.tu == 0;
-                    let intra = a.mv == [None; 2] || b.mv == [None; 2];
-                    let ops = settings(x, y);
-                    if ops.disabled
-                        || !across(settings(x - usize::from(!hor), y - usize::from(hor)), ops)
-                        || a.loss
-                        || b.loss
-                        || !tu && !b.edge[hor as usize]
-                        || !intra && !(tu && (a.coded || b.coded) || motion::different(a.mv, b.mv))
-                    {
-                        continue;
-                    }
-                    let qp = (a.qp + b.qp + 1) >> 1;
-                    let idx = (qp + ops.beta).clamp(0, 51);
-                    let beta = if idx < 16 {
-                        0
-                    } else if idx < 29 {
-                        idx - 10
-                    } else {
-                        2 * idx - 38
-                    };
-                    let tc = TC[(qp + ops.tc + if intra { 2 } else { 0 }).clamp(0, 53) as usize];
-                    deblock(
-                        &mut f.pic.planes[0],
-                        x,
-                        y,
-                        hor,
-                        beta * scale,
-                        tc * scale,
+#[allow(clippy::too_many_arguments)]
+fn chroma(
+    d: &mut [u16],
+    at: usize,
+    a: usize,
+    b: usize,
+    lines: usize,
+    tc: i32,
+    max: i32,
+    exact: [bool; 2],
+) {
+    for line in 0..lines {
+        let i = at + line * b;
+        let [p1, p0, q0, q1] = [i - 2 * a, i - a, i, i + a].map(|i| d[i] as i32);
+        let delta = ((((q0 - p0) << 2) + p1 - q1 + 4) >> 3).clamp(-tc, tc);
+        if !exact[0] {
+            d[i - a] = (p0 + delta).clamp(0, max) as u16
+        }
+        if !exact[1] {
+            d[i] = (q0 - delta).clamp(0, max) as u16
+        }
+    }
+}
+impl Map<'_> {
+    /// Filter the edges of one direction that lie in some rows of a plane.
+    /// `data` starts at row `first`, which counts samples of the plane.
+    fn edges(
+        &self,
+        c: usize,
+        down: bool,
+        data: &mut [u16],
+        stride: usize,
+        first: usize,
+        rows: usize,
+    ) {
+        let s = self.s;
+        let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
+        let depth = s.depth[c.min(1)];
+        let max = (1i32 << depth) - 1;
+        // Chroma edges lie on a grid of eight chroma samples.
+        let grid = 8 * if down { dy } else { dx };
+        let (step_x, step_y) = if down { (4, grid) } else { (grid, 4) };
+        let top = first * dy;
+        let bottom = (first + rows) * dy;
+        let start = if down {
+            top.next_multiple_of(grid).max(grid)
+        } else {
+            top
+        };
+        for y in (start..bottom.min(s.h)).step_by(step_y) {
+            for x in (if down { 0 } else { grid }..s.w).step_by(step_x) {
+                let bs = self.strength(x, y, down);
+                if bs == 0 || c > 0 && bs < 2 {
+                    continue;
+                }
+                let q = self.pic.cell(x, y);
+                let p = if down { q - self.pic.cols } else { q - 1 };
+                let slice = self.slice(x, y);
+                let qp = (self.pic.qp[q] as i32 + self.pic.qp[p] as i32 + 1) >> 1;
+                let exact = [p, q].map(|i| self.pic.info[i] & Canvas::EXACT != 0);
+                let at = (y / dy - first) * stride + x / dx;
+                let (a, b) = if down { (stride, 1) } else { (1, stride) };
+                let scale = 1 << (depth - 8);
+                if c == 0 {
+                    let beta = BETA[(qp + slice.beta).clamp(0, 51) as usize] as i32 * scale;
+                    let i = (qp + 2 * (bs as i32 - 1) + slice.tc).clamp(0, 53);
+                    luma(
+                        data,
+                        at,
+                        a,
+                        b,
+                        beta,
+                        TC[i as usize] as i32 * scale,
                         max,
-                        false,
-                    );
-                    if intra && x % 8 == 0 && y % 8 == 0 && coord % 16 == 0 {
-                        for i in 1..3 {
-                            let tc = TC[(chroma(qp + f.p.chroma[i - 1]) + ops.tc + 2).clamp(0, 53)
-                                as usize];
-                            deblock(
-                                &mut f.pic.planes[i],
-                                x / 2,
-                                y / 2,
-                                hor,
-                                0,
-                                tc * scale,
-                                max,
-                                true,
-                            )
+                        exact,
+                    )
+                } else {
+                    let qp = qp + self.p.chroma[c - 1];
+                    let qp = if s.format == 1 && qp >= 30 {
+                        if qp > 43 {
+                            qp - 6
+                        } else {
+                            [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37]
+                                [qp as usize - 30]
+                        }
+                    } else {
+                        qp.min(51)
+                    };
+                    let i = (qp + 2 + slice.tc).clamp(0, 53);
+                    let lines = 4 / if down { dx } else { dy };
+                    chroma(
+                        data,
+                        at,
+                        a,
+                        b,
+                        lines,
+                        TC[i as usize] as i32 * scale,
+                        max,
+                        exact,
+                    )
+                }
+            }
+        }
+    }
+    /// Apply sample adaptive offset to one row of tree blocks.
+    fn offset(&self, c: usize, row: usize, source: &[u16], out: &mut [u16], stride: usize) {
+        let s = self.s;
+        let pic = self.pic;
+        let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
+        let (w, h) = (s.w / dx, s.h / dy);
+        let (sw, sh) = ((1 << s.ctb) / dx, (1 << s.ctb) / dy);
+        let depth = s.depth[c.min(1)];
+        let max = ((1u32 << depth) - 1) as i32;
+        let y0 = row * sh;
+        let height = sh.min(h - y0);
+        for col in 0..pic.ctbs {
+            let k = row * pic.ctbs + col;
+            let sao = pic.sao[k][c];
+            if sao.kind == 0 {
+                continue;
+            }
+            let x0 = col * sw;
+            let width = sw.min(w - x0);
+            if sao.kind == 1 {
+                let mut table = [0i32; 32];
+                for i in 0..4 {
+                    table[(sao.start as usize + i) % 32] = sao.offset[i] as i32
+                }
+                let shift = depth - 5;
+                for y in 0..height {
+                    let at = y * stride + x0;
+                    let from = &source[(y0 + y) * stride + x0..][..width];
+                    for (o, &v) in out[at..at + width].iter_mut().zip(from) {
+                        *o = (v as i32 + table[(v >> shift) as usize & 31]).clamp(0, max) as u16
+                    }
+                }
+            } else {
+                let (ax, ay) = [(1, 0), (0, 1), (1, 1), (-1, 1)][sao.start as usize];
+                let (ax, ay): (isize, isize) = (ax, ay);
+                // Whether the filter may look into each neighbouring block.
+                let open: [[bool; 3]; 3] = std::array::from_fn(|j| {
+                    std::array::from_fn(|i| self.open(k, col + i, row + j))
+                });
+                let table = [
+                    sao.offset[0] as i32,
+                    sao.offset[1] as i32,
+                    0,
+                    sao.offset[2] as i32,
+                    sao.offset[3] as i32,
+                ];
+                let mut line = |y: usize, a: usize, b: usize| {
+                    let from = (y0 + y) * stride + x0;
+                    let side = ay * stride as isize + ax;
+                    let mid = &source[from + a..from + b];
+                    let p = &source[(from + a).wrapping_add_signed(-side)..][..b - a];
+                    let q = &source[(from + a).wrapping_add_signed(side)..][..b - a];
+                    let to = &mut out[y * stride + x0 + a..][..b - a];
+                    for (((o, &v), &p), &q) in to.iter_mut().zip(mid).zip(p).zip(q) {
+                        let sum = 2 + (v > p) as usize + (v > q) as usize
+                            - (v < p) as usize
+                            - (v < q) as usize;
+                        // Valleys come first in the table.
+                        *o = (v as i32 + table[sum]).clamp(0, max) as u16
+                    }
+                };
+                for y in 0..height {
+                    let zone = |i: isize, n: usize| {
+                        if i < 0 {
+                            0
+                        } else if i as usize >= n {
+                            2
+                        } else {
+                            1
+                        }
+                    };
+                    let edge = y == 0 || y + 1 == height;
+                    let fits = |x: usize| {
+                        [(-ax, -ay), (ax, ay)].iter().all(|&(i, j)| {
+                            open[zone(y as isize + j, height)][zone(x as isize + i, width)]
+                        })
+                    };
+                    let (mut a, mut b) = (0, width);
+                    if ax != 0 {
+                        if !fits(0) {
+                            a = 1
+                        }
+                        if width > 1 && !fits(width - 1) {
+                            b = width - 1
+                        }
+                    }
+                    if (!edge || ay == 0 || fits(width / 2)) && a < b {
+                        line(y, a, b)
+                    } else if edge && ax != 0 {
+                        // Only a corner block may be reachable here.
+                        if a == 0 {
+                            line(y, 0, 1)
+                        }
+                        if b == width && width > 1 {
+                            line(y, width - 1, width)
                         }
                     }
                 }
             }
-        }
-    }
-    for (plane, p) in f.pic.planes.iter_mut().enumerate() {
-        if !f.sao.iter().any(|v| v.sao[plane].kind != 0) {
-            continue;
-        }
-        let src = p.data.clone();
-
-        let d = if plane == 0 { 1 } else { 2 };
-        for y in 0..p.h {
-            for x in 0..p.w {
-                let op = settings(x * d, y * d).sao[plane];
-                if op.kind == 0 || f.pic.grid[(y * d / 4) * f.pic.cols + x * d / 4].loss {
-                    continue;
-                }
-                let k = y * p.w + x;
-                let v = src[k];
-                let delta = if op.kind == 1 {
-                    let cat = ((v >> (s.depth - 5)) as usize + 32 - op.start) & 31;
-                    if cat >= 4 {
-                        continue;
-                    }
-                    op.offset[cat]
-                } else {
-                    let (dx, dy) = [(1, 0), (0, 1), (1, 1), (-1, 1)][op.start];
-                    if dx != 0 && (x == 0 || x + 1 == p.w) || dy != 0 && (y == 0 || y + 1 == p.h) {
-                        continue;
-                    }
-                    let a = (dy * p.w as i32 + dx) as usize;
-                    let at = |j: usize| settings(j % p.w * d, j / p.w * d);
-                    if !across(at(k - a), at(k)) || !across(at(k), at(k + a)) {
-                        continue;
-                    }
-                    match (v - src[k - a]).signum() + (v - src[k + a]).signum() {
-                        -2 => op.offset[0],
-                        -1 => op.offset[1],
-                        1 => op.offset[2],
-                        2 => op.offset[3],
-                        _ => 0,
-                    }
-                };
-                p.data[k] = (v + delta).clamp(0, max)
+            if self.p.loss || s.pcm.is_some_and(|p| p.unfiltered) {
+                self.restore(source, out, stride, (dx, dy), (x0, y0, width, height))
             }
         }
     }
+    /// Put back samples of lossless blocks, which no filter may change.
+    fn restore(
+        &self,
+        source: &[u16],
+        out: &mut [u16],
+        stride: usize,
+        (dx, dy): (usize, usize),
+        (x0, y0, width, height): (usize, usize, usize, usize),
+    ) {
+        let (w, h) = (4 / dx, 4 / dy);
+        for y in (0..height).step_by(h) {
+            for x in (0..width).step_by(w) {
+                let cell = self.pic.cell((x0 + x) * dx, (y0 + y) * dy);
+                if self.pic.info[cell] & Canvas::EXACT != 0 {
+                    for j in y..y + h {
+                        out[j * stride + x0 + x..][..w]
+                            .copy_from_slice(&source[(y0 + j) * stride + x0 + x..][..w])
+                    }
+                }
+            }
+        }
+    }
+    /// May block `k` use samples of the block one left of and above (col, row)?
+    fn open(&self, k: usize, col: usize, row: usize) -> bool {
+        let pic = self.pic;
+        if col == 0 || row == 0 || col > pic.ctbs || row > pic.slice.len() / pic.ctbs {
+            return false;
+        }
+        let other = (row - 1) * pic.ctbs + col - 1;
+        if other == k {
+            return true;
+        }
+        if pic.tile[k] != pic.tile[other] && !self.p.tiles.as_ref().is_some_and(|t| t.across) {
+            return false;
+        }
+        let (a, b) = (
+            &pic.slices[pic.slice[k] as usize],
+            &pic.slices[pic.slice[other] as usize],
+        );
+        if a.first == b.first {
+            return true;
+        }
+        // The slice decoded later decides.
+        if pic.slice[k] > pic.slice[other] {
+            a.across
+        } else {
+            b.across
+        }
+    }
+}
+/// Run `work` over parts of a plane, each with its first row.
+fn split(
+    data: &mut [u16],
+    stride: usize,
+    size: usize,
+    shift: usize,
+    threads: usize,
+    work: impl Fn(usize, &mut [u16]) + Sync,
+) {
+    // The first part is longer by `shift` rows less than the others so that
+    // boundaries fall between edges.
+    let head = (size - shift) * stride;
+    let head = head.min(data.len());
+    let (first, rest) = data.split_at_mut(head);
+    let mut parts = vec![(0, first)];
+    for (i, part) in rest.chunks_mut(size * stride).enumerate() {
+        parts.push(((i + 1) * size - shift, part))
+    }
+    if threads < 2 || parts.len() < 2 {
+        for (row, part) in parts {
+            work(row, part)
+        }
+        return;
+    }
+    let mut groups: Vec<Vec<_>> = (0..threads).map(|_| vec![]).collect();
+    for (i, part) in parts.into_iter().enumerate() {
+        groups[i % threads].push(part)
+    }
+    std::thread::scope(|scope| {
+        for group in groups {
+            let work = &work;
+            scope.spawn(move || {
+                for (row, part) in group {
+                    work(row, part)
+                }
+            });
+        }
+    })
+}
+pub fn apply(s: &Sequence, p: &Parameters, pic: &mut Canvas, spare: &mut Vec<Vec<u16>>) {
+    let threads = if s.w * s.h < 1 << 18 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    let mut planes = std::mem::take(&mut pic.planes);
+    let map = Map { s, p, pic };
+    let deblock = map.pic.slices.iter().any(|h| !h.disabled);
+    for (c, plane) in planes.iter_mut().enumerate() {
+        let dy = if c == 0 { 1 } else { s.sub().1 };
+        let size = (1 << s.ctb) / dy;
+        let stride = plane.stride;
+        if deblock {
+            split(&mut plane.data, stride, size, 0, threads, |row, part| {
+                map.edges(c, false, part, stride, row, part.len() / stride)
+            });
+            // Horizontal edges change three rows above and below them.
+            split(&mut plane.data, stride, size, 4, threads, |row, part| {
+                map.edges(c, true, part, stride, row, part.len() / stride)
+            })
+        }
+        if map.pic.sao.iter().any(|v| v[c].kind != 0) {
+            let mut copy = spare.pop().unwrap_or_default();
+            copy.clear();
+            copy.extend_from_slice(&plane.data);
+            split(&mut plane.data, stride, size, 0, threads, |row, part| {
+                map.offset(c, row / size, &copy, part, stride)
+            });
+            spare.push(copy)
+        }
+    }
+    pic.planes = planes
 }

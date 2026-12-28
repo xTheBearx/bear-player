@@ -1,366 +1,330 @@
-use super::*;
-fn order(n: usize, scan: usize) -> Vec<(usize, usize)> {
-    if scan != 0 {
-        return (0..n * n)
-            .map(|i| {
-                if scan == 1 {
-                    (i % n, i / n)
-                } else {
-                    (i / n, i % n)
-                }
-            })
-            .collect();
-    }
-    let mut result = Vec::with_capacity(n * n);
-    for s in 0..2 * n - 1 {
-        for x in s.saturating_sub(n - 1)..=s.min(n - 1) {
-            result.push((x, s - x))
+// Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3.
+use super::{cabac::Cabac, context::*, params::*, transform::Block};
+/// Scan positions packed as x + 4 * y or x + 8 * y, by scan and group size.
+static ORDER: [[[u8; 16]; 3]; 1] = [[
+    [0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15],
+]];
+static GROUPS: [[u8; 64]; 3] = [scan(2), scan(4), scan(8)];
+const fn scan(n: usize) -> [u8; 64] {
+    let mut v = [0; 64];
+    let mut i = 0;
+    let mut sum = 0;
+    while sum < 2 * n - 1 {
+        let mut x = 0;
+        while x <= sum {
+            if x < n && sum - x < n {
+                v[i] = (x + 8 * (sum - x)) as u8;
+                i += 1
+            }
+            x += 1
         }
+        sum += 1
     }
-    result
+    v
 }
-fn prefix(r: &mut Reader, idx: usize, l: usize, ch: bool) -> Option<usize> {
-    let (base, shift) = if ch {
+// 8x8 blocks also scan their four groups by rows or columns.
+static PAIRS: [[u8; 4]; 3] = [[0, 8, 1, 9], [0, 1, 8, 9], [0, 8, 1, 9]];
+/// Significance context by coded neighbour groups and position in the group.
+static NEAR: [[u8; 16]; 4] = [
+    [2, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+    [2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0],
+    [2; 16],
+];
+static SMALL: [u8; 16] = [0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8];
+pub struct Coding<'a> {
+    pub l: usize,
+    pub c: usize,
+    /// Zero diagonal, one horizontal and two vertical.
+    pub scan: usize,
+    pub inter: bool,
+    pub lossless: bool,
+    /// Intra direction, when one is defined.
+    pub mode: usize,
+    pub hide: bool,
+    /// Largest block that may skip its transform.
+    pub skip: Option<usize>,
+    pub qp: i32,
+    pub depth: usize,
+    pub scaling: Option<&'a [u8]>,
+    pub range: Range,
+}
+#[derive(Default)]
+pub struct Outcome {
+    pub skipped: bool,
+    /// Accumulate the residual horizontally (false) or vertically (true).
+    pub steps: Option<bool>,
+    pub cols: usize,
+    pub rows: usize,
+}
+const LEVELS: [i64; 6] = [40, 45, 51, 57, 64, 72];
+fn prefix(r: &mut Cabac, base: usize, l: usize, chroma: bool) -> usize {
+    let (offset, shift) = if chroma {
         (15, l - 2)
     } else {
         (3 * (l - 2) + ((l - 1) >> 2), (l + 1) >> 2)
     };
-    let mut v = 0;
-    while v < 2 * l - 1 && r.bin(idx + base + (v >> shift))? != 0 {
-        v += 1
-    }
-    Some(v)
-}
-fn suffix(r: &mut Reader, n: usize) -> Option<usize> {
-    if n < 4 {
-        return Some(n);
-    }
-    let bits = (n >> 1) - 1;
-    Some(((2 + n % 2) << bits) + r.raw(bits)?)
-}
-fn remaining(r: &mut Reader, rice: usize) -> Option<i32> {
     let mut n = 0;
-    while r.bypass()? != 0 {
-        n += 1;
-        if n > 19 {
+    while n < 2 * l - 1 && r.bin(base + offset + (n >> shift)) {
+        n += 1
+    }
+    n
+}
+fn suffix(r: &mut Cabac, n: usize) -> usize {
+    if n < 4 {
+        return n;
+    }
+    let bits = n / 2 - 1;
+    ((2 + n % 2) << bits) + r.raw(bits) as usize
+}
+fn remaining(r: &mut Cabac, rice: usize, limit: Option<usize>) -> i32 {
+    let longest = limit.map_or(32, |range| 29 - range);
+    let mut n = 0;
+    while n < longest && r.bypass() {
+        n += 1
+    }
+    if n <= 3 {
+        return ((n << rice) + r.raw(rice) as usize) as i32;
+    }
+    let extra = n - 3;
+    let bits = match limit {
+        Some(range) if n == longest => range,
+        _ => (extra + rice).min(32),
+    };
+    ((((1i64 << extra) + 2) << rice) + r.raw(bits) as i64).min(i32::MAX as i64) as i32
+}
+impl Coding<'_> {
+    /// Read one block into zeroed coefficients, scaled unless lossless.
+    pub fn read(&self, r: &mut Cabac, out: &mut Block) -> Option<Outcome> {
+        let l = self.l;
+        let chroma = self.c > 0;
+        let uv = chroma as usize;
+        let mut o = Outcome {
+            skipped: self.skip.is_some_and(|n| !self.lossless && l <= n) && r.bin(TSKIP + uv),
+            ..Outcome::default()
+        };
+        let plain = o.skipped || self.lossless;
+        let explicit = self.inter && self.range.explicit && plain && r.bin(RDPCM + uv);
+        if explicit {
+            o.steps = Some(r.bin(RDPCMDIR + uv))
+        } else if !self.inter && self.range.implicit && plain && matches!(self.mode, 10 | 26) {
+            o.steps = Some(self.mode == 26)
+        }
+        let hide = self.hide && !self.lossless && o.steps.is_none();
+        let px = prefix(r, LASTX, l, chroma);
+        let py = prefix(r, LASTY, l, chroma);
+        let mut last = (suffix(r, px), 0);
+        last.1 = suffix(r, py);
+        if self.scan == 2 {
+            last = (last.1, last.0)
+        }
+        let n = 1 << l;
+        if last.0 >= n || last.1 >= n {
             return None;
         }
-    }
-    let v = if n < 3 {
-        (n << rice) + r.raw(rice)?
-    } else {
-        ((2 + (1 << (n - 3))) << rice) + r.raw(n - 3 + rice)?
-    };
-    (v <= 65535).then_some(v as i32)
-}
-fn sig(x: usize, y: usize, prev: usize, l: usize, scan: usize, ch: bool) -> usize {
-    let base = SIG + if ch { 27 } else { 0 };
-    if l == 2 {
-        return base + [0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8][4 * y + x];
-    }
-    if x + y == 0 {
-        return base;
-    }
-    let (a, b) = (x % 4, y % 4);
-    let v = match prev {
-        0 => {
-            if a + b == 0 {
-                2
-            } else {
-                usize::from(a + b < 3)
-            }
-        }
-        1 => 2usize.saturating_sub(b),
-        2 => 2usize.saturating_sub(a),
-        _ => 2,
-    };
-    base + v
-        + if ch {
-            if l == 3 { 9 } else { 12 }
-        } else {
-            3 * usize::from(x >= 4 || y >= 4)
-                + if l != 3 {
-                    21
-                } else if scan == 0 {
-                    9
-                } else {
-                    15
-                }
-        }
-}
-pub fn read(r: &mut Reader, l: usize, ch: bool, mode: usize, hide: bool) -> Option<Vec<i32>> {
-    let n = 1 << l;
-    let scan = if l > 3 || ch && l == 3 {
-        0
-    } else {
-        match mode {
-            6..=14 => 2,
-            22..=30 => 1,
-            _ => 0,
-        }
-    };
-    let px = prefix(r, LASTX, l, ch)?;
-    let py = prefix(r, LASTY, l, ch)?;
-    let mut last = (suffix(r, px)?, suffix(r, py)?);
-    if scan == 2 {
-        last = (last.1, last.0)
-    }
-    let mut out = vec![0; n * n];
-    let groups = order(n / 4, scan);
-    let pattern = order(4, scan);
-    let end = groups.iter().position(|&p| p == (last.0 / 4, last.1 / 4))?;
-    let mut flags = [[0; 9]; 9];
-    let mut c1 = 1usize;
-    for k in (0..=end).rev() {
-        let (gx, gy) = groups[k];
-        let prev = flags[gy][gx + 1] + 2 * flags[gy + 1][gx];
-        let implicit = k == 0 || k == end;
-        if !implicit && r.bin(GROUP + 2 * ch as usize + usize::from(prev != 0))? == 0 {
-            continue;
-        }
-        flags[gy][gx] = 1;
-        let mut entries = vec![];
-        let limit = if k == end {
-            pattern
-                .iter()
-                .position(|&p| p == (last.0 % 4, last.1 % 4))?
+        let pattern = &ORDER[0][self.scan];
+        let groups: &[u8] = match l {
+            2 => &[0],
+            3 => &PAIRS[self.scan],
+            _ => &GROUPS[l - 3],
+        };
+        let target = (last.0 / 4 + last.1 / 4 * 8) as u8;
+        let end = groups.iter().position(|&g| g == target)?;
+        let target = (last.0 % 4 + last.1 % 4 * 4) as u8;
+        let tail = pattern.iter().position(|&g| g == target)?;
+        // Scaling. The range extensions may widen the coefficients.
+        let range = if self.range.extended {
+            15.max(self.depth + 6)
         } else {
             15
         };
-        for j in (0..=limit).rev() {
-            let (a, b) = pattern[j];
-            let (x, y) = (4 * gx + a, 4 * gy + b);
-            if (x, y) == last
-                || j == 0 && !implicit && entries.is_empty()
-                || r.bin(sig(x, y, prev, l, scan, ch))? != 0
-            {
-                entries.push((j, y * n + x))
-            }
-        }
-        if entries.is_empty() {
-            continue;
-        }
-        let set = if ch {
-            4
-        } else if k > 0 {
-            2
+        let shift = self.depth + l + 10 - range;
+        let level = LEVELS[self.qp as usize % 6] << (self.qp / 6);
+        let matrix = self.scaling.filter(|_| !(o.skipped && l > 2));
+        let flat = level * 16;
+        let half = 1i64 << (shift - 1);
+        let limit = 1i64 << range;
+
+        let same = self.range.context && plain;
+        let wide = self.range.extended.then_some(range);
+        let kind = 2 * usize::from(!chroma) + plain as usize;
+        let base = if chroma {
+            SIG + 27 + if l == 3 { 9 } else { 12 }
         } else {
-            0
-        } + usize::from(c1 == 0);
-        c1 = 1;
-        let mut vals = [1; 16];
-        let mut big = None;
-        for (i, v) in vals.iter_mut().enumerate().take(entries.len().min(8)) {
-            if r.bin(GT1 + 4 * set + c1)? != 0 {
-                c1 = 0;
-                *v = 2;
-                big.get_or_insert(i);
-            } else if c1 != 0 {
-                c1 = (c1 + 1).min(3)
-            }
-        }
-        if let Some(i) = big {
-            vals[i] += r.bin(GT2 + set)? as i32
-        }
-        let hidden = hide && entries[0].0 - entries.last()?.0 > 3;
-        let count = entries.len() - hidden as usize;
-        let signs = r.raw(count)?;
-        let mut rice = 0;
-        let mut sum = 0;
-        for (i, &(_, pos)) in entries.iter().enumerate() {
-            let mut v = vals[i];
-            if v == if i >= 8 {
-                1
-            } else if big == Some(i) {
-                3
+            SIG + if l == 3 {
+                if self.scan == 0 { 9 } else { 15 }
             } else {
-                2
-            } {
-                v += remaining(r, rice)?;
-                if v > 3 << rice {
-                    rice = (rice + 1).min(4)
-                }
+                21
             }
-            sum += v;
-            let neg = if i == count {
-                sum % 2 != 0
+        };
+        let mut flags = [0u8; 81];
+        let mut one = 1usize;
+        for k in (0..=end).rev() {
+            let g = groups[k] as usize;
+            let (gx, gy) = (g % 8, g / 8);
+            let at = gy * 9 + gx;
+            let near = (flags[at + 1] | flags[at + 9] << 1) as usize;
+            let implied = k == 0 || k == end;
+            if !implied && !r.bin(GROUP + 2 * uv + usize::from(near != 0)) {
+                continue;
+            }
+            flags[at] = 1;
+            let mut list = [0u8; 16];
+            let mut count = 0;
+            let mut j = if k == end {
+                list[0] = tail as u8;
+                count = 1;
+                tail
             } else {
-                (signs >> (count - i - 1)) & 1 != 0
+                16
             };
-            out[pos] = if neg { -v } else { v }
-        }
-    }
-    Some(out)
-}
-pub fn inverse(
-    mut a: Vec<i32>,
-    l: usize,
-    qp: usize,
-    dst: bool,
-    skip: bool,
-    depth: usize,
-    scaling: Option<&[u8]>,
-) -> Vec<i32> {
-    let n = 1 << l;
-    let shift = depth + l - 5;
-    let scale = ([40, 45, 51, 57, 64, 72][qp % 6] as i64) << (qp / 6);
-    for (i, v) in a.iter_mut().enumerate() {
-        let w = scaling.map_or(16, |sc| sc[i] as i64);
-        *v = (((*v as i64 * scale * w + (1 << (shift - 1))) >> shift).clamp(-32768, 32767)) as i32
-    }
-    if skip {
-        let s = 15 - depth - l;
-        return a.into_iter().map(|v| (v + (1 << (s - 1))) >> s).collect();
-    }
-    let weight = |k: usize, i: usize| -> i32 {
-        if dst {
-            return [
-                [29, 55, 74, 84],
-                [74, 74, 0, -74],
-                [84, -29, -74, 55],
-                [55, -84, 74, -29],
-            ][k][i];
-        }
-        if k == 0 {
-            return 64;
-        }
-        let v = (k * (2 * i + 1) * (32 / n)) % 128;
-        let t = v.min(128 - v);
-        if t == 32 {
-            0
-        } else if t < 32 {
-            COS[t]
-        } else {
-            -COS[64 - t]
-        }
-    };
-    let mut tmp = vec![0; n * n];
-    for shift in [7, 20 - depth] {
-        tmp.fill(0);
-        for x in 0..n {
-            for k in 0..n {
-                let v = a[k * n + x];
-                if v == 0 {
-                    continue;
-                }
-                for i in 0..n {
-                    tmp[x * n + i] += weight(k, i) * v
+            let table = &NEAR[near];
+            let offset = base + if g != 0 && !chroma { 3 } else { 0 };
+            while j > 1 {
+                j -= 1;
+                let p = pattern[j] as usize;
+                let context = if same {
+                    SIGSKIP + uv
+                } else if l == 2 {
+                    SIG + 27 * uv + SMALL[p] as usize
+                } else {
+                    offset + table[p] as usize
+                };
+                if r.bin(context) {
+                    list[count] = j as u8;
+                    count += 1
                 }
             }
-        }
-        for v in &mut tmp {
-            *v = ((*v + (1 << (shift - 1))) >> shift).clamp(-32768, 32767)
-        }
-        std::mem::swap(&mut a, &mut tmp)
-    }
-    a
-}
-
-// H.265 §7.4.5. Keep the expanded matrices in transform raster order.
-#[derive(Clone)]
-pub struct Scaling(pub [Vec<Vec<u8>>; 4]);
-impl Scaling {
-    pub fn parse(r: &mut Bits, explicit: bool) -> Option<Self> {
-        const DEFAULT: [[u8; 64]; 2] = [
-            [
-                16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18, 17, 18, 18, 17, 18,
-                21, 19, 20, 21, 20, 19, 21, 24, 22, 22, 24, 24, 22, 22, 24, 25, 25, 27, 30, 27, 25,
-                25, 29, 31, 35, 35, 31, 29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88,
-                115,
-            ],
-            [
-                16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18,
-                20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25,
-                25, 28, 28, 28, 28, 28, 28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71,
-                91,
-            ],
-        ];
-        let mut out = Self(std::array::from_fn(|_| Vec::new()));
-        for (size, row) in out.0.iter_mut().enumerate() {
-            let n = 4usize << size;
-            let side = n.min(8);
-            let step = n / side;
-            let scan = order(side, 0);
-            for id in 0usize..if size == 3 { 2 } else { 6 } {
-                let custom = explicit && r.flag()?;
-                if explicit && !custom {
-                    let delta = r.ue()?;
-                    if delta > 0 {
-                        row.push(row[id.checked_sub(delta)?].clone());
-                        continue;
-                    }
+            if j == 1 {
+                let context = if same {
+                    SIGSKIP + uv
+                } else if g == 0 {
+                    SIG + 27 * uv
+                } else {
+                    offset + 2
+                };
+                if !implied && count == 0 || r.bin(context) {
+                    list[count] = 0;
+                    count += 1
                 }
-                let dc = if n > 8 && custom { 8 + r.se()? } else { 16 };
-                if !(1..=255).contains(&dc) {
-                    return None;
-                }
-                let mut prev = if n > 8 { dc } else { 8 };
-                let mut values = vec![0; n * n];
-                for (i, &(x, y)) in scan.iter().enumerate() {
-                    let v = if custom {
-                        let delta = r.se()?;
-                        if !(-128..128).contains(&delta) {
-                            return None;
-                        }
-                        prev = (prev + delta) & 255;
-                        if prev == 0 {
-                            return None;
-                        }
-                        prev as u8
-                    } else if size == 0 {
-                        16
+            }
+            if count == 0 {
+                continue;
+            }
+            let set = if chroma {
+                4
+            } else if k > 0 {
+                2
+            } else {
+                0
+            } + usize::from(one == 0);
+            one = 1;
+            let mut values = [1i32; 16];
+            let mut big = None;
+            let mut escape = count > 8;
+            for (i, v) in values.iter_mut().enumerate().take(count.min(8)) {
+                if r.bin(GT1 + 4 * set + one) {
+                    one = 0;
+                    *v = 2;
+                    if big.is_none() {
+                        big = Some(i)
                     } else {
-                        DEFAULT[usize::from(id >= if size == 3 { 1 } else { 3 })][i]
-                    };
-                    for j in y * step..(y + 1) * step {
-                        values[j * n + x * step..j * n + (x + 1) * step].fill(v)
+                        escape = true
                     }
+                } else if one != 0 {
+                    one = (one + 1).min(3)
                 }
-                if n > 8 {
-                    values[0] = dc as u8
+            }
+            if let Some(i) = big
+                && r.bin(GT2 + set)
+            {
+                values[i] = 3;
+                escape = true
+            }
+            let hidden = hide && list[0] - list[count - 1] > 3;
+            let signed = count - hidden as usize;
+            if self.range.align && escape {
+                r.align()
+            }
+            let mut signs = r.raw(signed) << (32 - signed);
+            let mut sum = 0;
+            let history = self.range.rice.then_some(kind);
+            let mut rice = history.map_or(0, |k| r.rice[k] as usize / 4);
+            let mut first = true;
+            for i in 0..count {
+                let mut v = values[i];
+                let threshold = if i >= 8 {
+                    1
+                } else if big == Some(i) {
+                    3
+                } else {
+                    2
+                };
+                if v == threshold {
+                    let extra = remaining(r, rice, wide);
+                    v = v.saturating_add(extra);
+                    if v > 3 << rice {
+                        rice += 1;
+                        if history.is_none() {
+                            rice = rice.min(4)
+                        }
+                    }
+                    if first && let Some(k) = history {
+                        let stat = &mut r.rice[k];
+                        if extra >= 3 << (*stat / 4) {
+                            *stat += 1
+                        } else if 2 * extra < 1 << (*stat / 4) && *stat > 0 {
+                            *stat -= 1
+                        }
+                    }
+                    first = false
                 }
-                row.push(values)
+                sum ^= v;
+                let negative = if i == signed {
+                    sum & 1 != 0
+                } else {
+                    let s = signs >> 31 != 0;
+                    signs <<= 1;
+                    s
+                };
+                if negative {
+                    v = -v
+                }
+                let p = pattern[list[i] as usize] as usize;
+                let (x, y) = (4 * gx + p % 4, 4 * gy + p / 4);
+                o.cols = o.cols.max(x + 1);
+                o.rows = o.rows.max(y + 1);
+                let index = y * n + x;
+                out[index] = if self.lossless {
+                    v
+                } else {
+                    let scale = matrix.map_or(flat, |m| level * m[index] as i64);
+                    ((v as i64 * scale + half) >> shift).clamp(-limit, limit - 1) as i32
+                }
             }
         }
-        Some(out)
+        Some(o)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn custom_and_predicted_scaling() {
-        // First matrix at each size uses explicit deltas. Each remaining
-        // matrix predicts from the immediately preceding one (ue(1)).
-        let mut bits = String::new();
-        for size in 0..4 {
-            bits.push('1');
-            if size >= 2 {
-                bits.push_str("010")
-            } // DC = 9
-            bits.push_str("010011"); // +1, -1 in diagonal scan order
-            bits.push_str(&"1".repeat(if size == 0 { 14 } else { 62 }));
-            bits.push_str(&"0010".repeat(if size == 3 { 1 } else { 5 }));
-        }
-        let raw: Vec<_> = bits
-            .as_bytes()
-            .chunks(8)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .enumerate()
-                    .fold(0u8, |v, (k, &b)| v | ((b - 48) << (7 - k)))
-            })
-            .collect();
-        let sc = Scaling::parse(&mut Bits::new(&raw), true).unwrap();
-        for row in &sc.0 {
-            assert!(row.iter().all(|m| m == &row[0]))
-        }
-        assert_eq!(sc.0[0][0][0], 9);
-        assert_eq!(sc.0[1][0][8], 8);
-        assert_eq!(&sc.0[2][0][..3], &[9, 10, 9]);
-        assert_eq!(&sc.0[3][1][..5], &[9, 10, 10, 10, 9]);
-        assert!(Scaling::parse(&mut Bits::new(&raw[..10]), true).is_none());
+#[test]
+fn scans_cover_every_group() {
+    for (i, v) in GROUPS.iter().enumerate() {
+        let n = 2usize << i;
+        assert_eq!(
+            v[..n * n].to_vec(),
+            diagonal(n)
+                .into_iter()
+                .map(|(x, y)| (x + 8 * y) as u8)
+                .collect::<Vec<_>>()
+        )
     }
+    assert_eq!(
+        ORDER[0][0].to_vec(),
+        diagonal(4)
+            .into_iter()
+            .map(|(x, y)| (x + 4 * y) as u8)
+            .collect::<Vec<_>>()
+    );
 }
