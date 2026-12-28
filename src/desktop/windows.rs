@@ -1,7 +1,12 @@
-// A message-only window receives Shell_NotifyIcon callbacks on the same
-// thread as SDL. Leave foreground media keys to SDL.
+// A hidden top-level window receives tray callbacks and the shell's
+// TaskbarCreated broadcast. Leave foreground media keys to SDL.
 use super::{Command, State};
-use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
 type Handle = *mut c_void;
 #[repr(C)]
 struct Class {
@@ -51,6 +56,7 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn RegisterHotKey(window: Handle, id: i32, modifiers: u32, key: u32) -> i32;
     fn UnregisterHotKey(window: Handle, id: i32) -> i32;
     fn RegisterClassW(class: &Class) -> u16;
@@ -106,12 +112,20 @@ fn media_command(key: usize) -> Option<Command> {
     })
 }
 const CALLBACK: u32 = 0x8001;
-thread_local! {static QUEUE:RefCell<Vec<Command>>=const{RefCell::new(vec![])};}
+thread_local! {
+    static QUEUE: RefCell<Vec<Command>> = const { RefCell::new(vec![]) };
+    static TASKBAR: Cell<u32> = const { Cell::new(0) };
+    static RECREATE: Cell<bool> = const { Cell::new(false) };
+}
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
+        if msg != 0 && msg == TASKBAR.get() {
+            RECREATE.set(true);
+            return 0;
+        }
         if msg == WM_HOTKEY {
             if let Some(action) = media_command(w) {
                 QUEUE.with_borrow_mut(|q| q.push(action));
@@ -165,6 +179,7 @@ extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
 }
 pub(super) struct Native {
     icon: Notify,
+    retry_icon: Option<Instant>,
     background: bool,
     registered: [bool; 4],
     module: Handle,
@@ -190,16 +205,18 @@ impl Native {
             if RegisterClassW(&class) == 0 {
                 return None;
             }
+            TASKBAR.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+            RECREATE.set(false);
             let h = CreateWindowExW(
-                0,
+                0x80, // WS_EX_TOOLWINDOW, excluded from the taskbar and Alt+Tab
                 name.as_ptr(),
                 name.as_ptr(),
+                0x80000000, // WS_POPUP, initially hidden
                 0,
                 0,
                 0,
                 0,
-                0,
-                (-3isize) as Handle,
+                null_mut(),
                 null_mut(),
                 module,
                 null_mut(),
@@ -218,17 +235,21 @@ impl Native {
             for (d, v) in data.tip.iter_mut().zip(wide("Bear Player")) {
                 *d = v
             }
-            let tray = Self {
+            let mut tray = Self {
                 icon: data,
+                retry_icon: None,
                 module,
                 background: false,
                 registered: [false; 4],
             };
-            if Shell_NotifyIconW(0, &tray.icon) == 0 {
-                return None;
-            }
+            tray.add_icon();
             Some(tray)
         }
+    }
+    fn add_icon(&mut self) {
+        // Retain the hotkey window even if Explorer is not ready.
+        self.retry_icon = (unsafe { Shell_NotifyIconW(0, &self.icon) } == 0)
+            .then(|| Instant::now() + Duration::from_secs(5));
     }
     pub(super) fn background_keys(&mut self, enable: bool) {
         if self.background == enable {
@@ -258,6 +279,9 @@ impl Native {
                 DispatchMessageW(&msg);
             }
         }
+        if RECREATE.replace(false) || self.retry_icon.is_some_and(|t| Instant::now() >= t) {
+            self.add_icon();
+        }
         QUEUE.with_borrow_mut(std::mem::take)
     }
 }
@@ -275,6 +299,17 @@ impl Drop for Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn taskbar_restart_coalesces_without_transport_commands() {
+        TASKBAR.set(0xc037);
+        for _ in 0..2 {
+            handle(null_mut(), 0xc037, 0, 0);
+        }
+        assert!(RECREATE.replace(false));
+        assert!(!RECREATE.replace(false));
+        assert!(QUEUE.with_borrow(Vec::is_empty));
+        TASKBAR.set(0);
+    }
     #[test]
     fn media_messages_route_once_and_ignore_unrelated_ids() {
         for key in MEDIA.into_iter().chain([0x41]) {

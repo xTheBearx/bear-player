@@ -37,6 +37,16 @@ unsafe extern "C" {
         free: P,
     ) -> u32;
     fn g_bus_unown_name(id: u32);
+    fn g_bus_watch_name_on_connection(
+        conn: P,
+        name: S,
+        flags: i32,
+        appeared: extern "C" fn(P, S, S, P),
+        vanished: P,
+        data: P,
+        free: P,
+    ) -> u32;
+    fn g_bus_unwatch_name(id: u32);
     fn g_dbus_node_info_new_for_xml(xml: S, error: P) -> P;
     fn g_dbus_node_info_lookup_interface(info: P, name: S) -> P;
     fn g_dbus_node_info_unref(info: P);
@@ -106,9 +116,15 @@ fn send(cmd: Command) {
 extern "C" fn call(_: P, _: S, _: S, _: S, method: S, args: P, inv: P, _: P) {
     // GLib validates all incoming signatures against mpris.xml.
     unsafe {
+        send(command(method, args));
+        g_dbus_method_invocation_return_value(inv, null_mut());
+    }
+}
+unsafe fn command(method: S, args: P) -> Command {
+    unsafe {
         let mut n = 0i64;
         let mut text: S = std::ptr::null();
-        let command = match string(method).as_str() {
+        match string(method).as_str() {
             "Play" => Command::Play,
             "Pause" => Command::Pause,
             "PlayPause" | "SecondaryActivate" => Command::Toggle,
@@ -133,14 +149,12 @@ extern "C" fn call(_: P, _: S, _: S, _: S, method: S, args: P, inv: P, _: P) {
             "Scroll" => {
                 let mut delta = 0i32;
                 g_variant_get_child(args, 0, c"i".as_ptr(), &mut delta);
-                Command::Volume(
-                    STATE.with_borrow(|s| s.volume as f32 + delta.signum() as f32 * 0.05),
-                )
+                // Several wheel events can arrive before the next player
+                // snapshot. Apply each step against the current volume.
+                Command::AdjustVolume(delta.signum() as f32 * 0.05)
             }
             _ => Command::Raise,
-        };
-        send(command);
-        g_dbus_method_invocation_return_value(inv, null_mut());
+        }
     }
 }
 fn text(v: &str) -> P {
@@ -241,9 +255,30 @@ extern "C" fn set(_: P, _: S, _: S, _: S, k: S, v: P, _: P, _: P) -> i32 {
     }
     1
 }
+// The panel may start later than the player or acquire a new bus owner
+// after restarting. Register once for each appearance, targeting that owner.
+extern "C" fn register_tray(conn: P, name: S, owner: S, _: P) {
+    unsafe {
+        g_dbus_connection_call(
+            conn,
+            owner,
+            c"/StatusNotifierWatcher".as_ptr(),
+            name,
+            c"RegisterStatusNotifierItem".as_ptr(),
+            g_variant_new(c"(s)".as_ptr(), ITEM.as_ptr()),
+            null_mut(),
+            0,
+            3000,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+    }
+}
 pub(super) struct Native {
     conn: P,
     owner: u32,
+    watcher: u32,
     ids: Vec<u32>,
     old: State,
 }
@@ -260,6 +295,7 @@ impl Native {
             let mut service = Self {
                 conn,
                 owner: 0,
+                watcher: 0,
                 ids: vec![],
                 old: State::default(),
             };
@@ -302,17 +338,11 @@ impl Native {
                 null_mut(),
                 null_mut(),
             );
-            let watcher = c"org.kde.StatusNotifierWatcher".as_ptr();
-            g_dbus_connection_call(
+            service.watcher = g_bus_watch_name_on_connection(
                 conn,
-                watcher,
-                c"/StatusNotifierWatcher".as_ptr(),
-                watcher,
-                c"RegisterStatusNotifierItem".as_ptr(),
-                g_variant_new(c"(s)".as_ptr(), ITEM.as_ptr()),
-                null_mut(),
+                c"org.kde.StatusNotifierWatcher".as_ptr(),
                 0,
-                3000,
+                register_tray,
                 null_mut(),
                 null_mut(),
                 null_mut(),
@@ -381,6 +411,9 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         unsafe {
+            if self.watcher != 0 {
+                g_bus_unwatch_name(self.watcher)
+            }
             if self.owner != 0 {
                 g_bus_unown_name(self.owner)
             }
@@ -388,6 +421,66 @@ impl Drop for Native {
                 g_dbus_connection_unregister_object(self.conn, id);
             }
             g_object_unref(self.conn)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_and_transport_commands_preserve_order() {
+        for name in [
+            c"Activate",
+            c"SecondaryActivate",
+            c"PlayPause",
+            c"Next",
+            c"Previous",
+            c"Stop",
+        ] {
+            send(unsafe { command(name.as_ptr(), null_mut()) });
+        }
+        let events = QUEUE.with_borrow_mut(std::mem::take);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Command::ToggleWindow,
+                Command::Toggle,
+                Command::Toggle,
+                Command::Next,
+                Command::Previous,
+                Command::Stop
+            ]
+        ));
+    }
+
+    #[test]
+    fn decode_scroll_and_position_variants() {
+        unsafe extern "C" {
+            fn g_variant_unref(value: P);
+        }
+        unsafe {
+            let mut volume = 0.5;
+            for delta in [120i32, 120, -120, 120] {
+                let args = g_variant_new(c"(is)".as_ptr(), delta, c"vertical".as_ptr());
+                let event = command(c"Scroll".as_ptr(), args);
+                g_variant_unref(args);
+                let Command::AdjustVolume(step) = event else {
+                    panic!()
+                };
+                volume += step;
+            }
+            assert!((volume - 0.6).abs() < 1e-6);
+            let path = c"/org/mpris/MediaPlayer2/track/3";
+            let args = g_variant_new(c"(ox)".as_ptr(), path.as_ptr(), 12_345_000i64);
+            let event = command(c"SetPosition".as_ptr(), args);
+            g_variant_unref(args);
+            let Command::Position(id, t) = event else {
+                panic!()
+            };
+            assert_eq!(id, path.to_str().unwrap());
+            assert_eq!(t, 12.345);
         }
     }
 }

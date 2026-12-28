@@ -50,6 +50,12 @@ sleep 0.1
 call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/1 21000000
 sleep 0.1
 call_player "$prop.Get" "$player" Position | grep 21000000
+# The first item is no longer current. Out-of-range positions on
+# the current item must also leave the paused timeline unchanged.
+call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 1000000
+call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/1 31000000
+sleep 0.1
+call_player "$prop.Get" "$player" Position | grep 21000000
 call_player "$player.Play"
 sleep 0.1
 call_player "$prop.Get" "$player" PlaybackStatus | grep Playing

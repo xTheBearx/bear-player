@@ -18,6 +18,7 @@ pub(super) enum Command {
     Jump(f64),
     Position(String, f64),
     Volume(f32),
+    AdjustVolume(f32),
     Speed(f64),
     Shuffle(bool),
     Repeat(bool, bool),
@@ -37,6 +38,9 @@ struct State {
     speed: f64,
     shuffle: bool,
     repeat: &'static str,
+}
+fn accepts_position(track: &str, current: usize, time: f64, duration: f64) -> bool {
+    time >= 0. && time <= duration && track == format!("/org/mpris/MediaPlayer2/track/{current}")
 }
 fn snapshot(p: &Player, private: bool) -> State {
     let m = p.media.as_ref();
@@ -112,8 +116,18 @@ impl Controls {
                     Command::Stop => p.key(K::S),
                     Command::Previous => p.key(K::P),
                     Command::Next => p.key(K::N),
-                    Command::Jump(delta) if state.seek => p.seek(p.pos + delta),
-                    Command::Position(id, t) if id == state.track && state.seek => p.seek(t),
+                    // Earlier commands in this batch can switch tracks.
+                    Command::Jump(delta) if p.media.as_ref().is_some_and(|m| !m.live) => {
+                        p.seek(p.pos + delta)
+                    }
+                    Command::Position(id, t)
+                        if p.media.as_ref().is_some_and(|m| {
+                            !m.live && accepts_position(&id, p.idx, t, m.duration())
+                        }) =>
+                    {
+                        p.seek(t)
+                    }
+                    Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., 1.),
                     Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., 1.),
                     Command::Speed(v) if v.is_finite() => {
                         p.speed = v.clamp(0.5, 2.);
@@ -175,4 +189,14 @@ fn uris() {
         PathBuf::from("/tmp/movie clip.mp4")
     );
     assert!(file_uri("file://example.com/foo").is_none());
+}
+
+#[test]
+fn positions_require_the_current_track_and_a_valid_time() {
+    let track = "/org/mpris/MediaPlayer2/track/7";
+    assert!(accepts_position(track, 7, 0., 20.));
+    assert!(accepts_position(track, 7, 20., 20.));
+    assert!(!accepts_position(track, 8, 1., 20.));
+    assert!(!accepts_position(track, 7, -1., 20.));
+    assert!(!accepts_position(track, 7, 21., 20.));
 }
