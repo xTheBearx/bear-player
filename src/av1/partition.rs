@@ -17,6 +17,7 @@ pub(super) struct Block {
     pub w: usize,
     pub h: usize,
 }
+#[derive(Clone)]
 pub(super) struct Tree {
     cdf: [[[usize; 11]; 4]; 4],
     large: [[usize; 9]; 4],
@@ -145,5 +146,17 @@ impl Tree {
             }
         }
         Some(None)
+    }
+}
+impl Tree {
+    pub(super) fn reset_counts(&mut self) {
+        for (i, rows) in self.cdf.iter_mut().enumerate() {
+            for row in rows {
+                row[if i == 0 { 4 } else { 10 }] = 0
+            }
+        }
+        for row in &mut self.large {
+            row[8] = 0
+        }
     }
 }

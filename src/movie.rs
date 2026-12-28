@@ -140,7 +140,7 @@ pub(super) struct Movie {
         (Vec<u8>, Option<usize>, Option<std::sync::Arc<FrameInfo>>),
     >,
     audio_decoder: aac::Decoder,
-    av1: bool,
+    av1: Option<Box<av1::Decoder>>,
     vp9: Option<Box<vp9::Decoder>>,
     vp8: Option<Box<vp8::Decoder>>,
     hidden: Vec<(usize, Packet)>,
@@ -475,7 +475,7 @@ impl Movie {
             if config.len() < 4 || config[0] != 0x81 {
                 return None;
             }
-            self.av1 = true;
+            self.av1 = Some(Box::default());
             return Some(());
         }
         let hevc = matches!(codec, b"hvc1" | b"hev1");
@@ -531,8 +531,8 @@ impl Movie {
             m.info = None;
             if let Some(dec) = &mut self.hevc {
                 dec.packet(m, &data, self.size)?
-            } else if self.av1 {
-                av1::packet(m, &data)?
+            } else if let Some(dec) = self.av1.as_mut() {
+                dec.packet(m, &data)?
             } else if self.vp8.is_some() || self.vp9.is_some() {
                 let mut decode = |m: &mut Media, bytes: &[u8]| {
                     if let Some(d) = self.vp9.as_mut() {
@@ -826,7 +826,7 @@ impl Movie {
                     match element(track, 0x86)? {
                         id_code @ (b"V_VP8" | b"V_VP9" | b"V_AV1") if video.is_none() => {
                             if id_code == b"V_AV1" {
-                                movie.av1 = true
+                                movie.av1 = Some(Box::default())
                             } else if id_code == b"V_VP9" {
                                 movie.vp9 = Some(Box::default())
                             } else {
@@ -1244,7 +1244,7 @@ impl Movie {
         }
         m.fps = fps;
         let mut movie = Self {
-            av1,
+            av1: av1.then(Box::default),
             vp8: (!nine && !av1).then(Box::default),
             vp9: nine.then(Box::default),
             ..Default::default()
@@ -1267,7 +1267,17 @@ impl Movie {
                 return None;
             }
             let tag = if av1 {
-                16
+                // Temporal delimiter and metadata can precede a sequence header.
+                let prefix = read(file, (packet.0, n.min(4096)))?;
+                let mut data = &prefix[..];
+                loop {
+                    match data.first()? >> 3 {
+                        1 => break 16,
+                        2 | 5 | 15 => data = av1::Obu::parse(data)?.1,
+                        3 | 6 => break 17,
+                        _ => return None,
+                    }
+                }
             } else {
                 frame_tag(file, packet, h[12], nine)?
             };

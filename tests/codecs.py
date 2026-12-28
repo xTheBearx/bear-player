@@ -349,6 +349,22 @@ with tempfile.TemporaryDirectory() as temp:
         compare_video(name,2)
         example("seek",name)
 
+    # Two independent libaom lossless GOPs (blue, yellow), five frames
+    # each. The non-key frames use inherited CDFs and zero-motion skips.
+    (root/"reuse.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4AAoAAAABAAAACgAAAAAAAAArAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIbEACAAAAA"
+        "SxfEmyO1MhbAGQ8vuHnMzxnWiZ+AEwAAAAEAAAAAAAAAEgAyDzADwIAAAEaAAEAAmSaxahMAAAACAAAAAAAAABIA"
+        "Mg8wBAEEAABGgABAAJ0NY8ASAAAAAwAAAAAAAAASADIOMAYCCIAARoAAQACfFnwTAAAABAAAAAAAAAASADIPMAnE"
+        "DRAARoAAQACdDI0vKgAAAAUAAAAAAAAAEgAKCgAAAAO0/3Nr5AEyGhAAgAAAAEsPxgnWta8dSGhtL6zBVLRhqxmD"
+        "EwAAAAYAAAAAAAAAEgAyDzADwIAAAEaAAEAAmSaxahMAAAAHAAAAAAAAABIAMg8wBAEEAABGgABAAJ0NY8ASAAAA"
+        "CAAAAAAAAAASADIOMAYCCIAARoAAQACfFnwTAAAACQAAAAAAAAASADIPMAnEDRAARoAAQACdDI0v"
+    ))
+    for name in ("reuse.ivf","reuse.webm","reuse.mp4"):
+        if name!="reuse.ivf":
+            ff("-i","reuse.ivf","-c","copy",name)
+        compare_video(name,10)
+        example("seek",name)
+
     # Check both combined FRAME and separate FRAME_HEADER + TILE_GROUP OBUs.
     for groups in (1,4):
         name=f"tilegroups-{groups}.ivf"

@@ -1,5 +1,6 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
 mod directional;
+mod inter;
 mod intra;
 mod palette;
 mod partition;
@@ -95,6 +96,9 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    warped: bool,
+    ref_mvs: bool,
+    integer: bool,
     display: (usize, usize),
     depth: usize,
     sb: usize,
@@ -157,20 +161,24 @@ impl Sequence {
         let filter = b.flag()?;
         let edge = b.flag()?;
         let mut hint = 0;
+        let (mut warped, mut ref_mvs, mut integer) = (false, false, false);
         let mut screen = 2;
         let mut choose_integer = true;
         if !reduced {
-            b.skip(4)?;
+            b.skip(2)?;
+            warped = b.flag()?;
+            b.skip(1)?;
             let order = b.flag()?;
             if order {
-                b.skip(2)?
+                b.skip(1)?;
+                ref_mvs = b.flag()?
             }
             if !b.flag()? {
                 screen = b.get(1)?
             }
             if screen != 0 && !b.flag()? {
                 choose_integer = false;
-                b.skip(1)?
+                integer = b.flag()?
             }
             if order {
                 hint = b.get(3)? + 1
@@ -210,6 +218,9 @@ impl Sequence {
             return None;
         }
         Some(Self {
+            warped,
+            ref_mvs,
+            integer,
             display,
             depth,
             sb,
@@ -225,7 +236,7 @@ impl Sequence {
             separate,
         })
     }
-    fn frame(&self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u16>> {
+    fn frame(&self, data: &[u8], groups: &[&[u8]], order: &mut usize) -> Option<Vec<u16>> {
         let mut b = Bits::new(data);
         // Visible key frame, no override dimensions, no inter references.
         if !self.reduced && b.get(4)? != 1 {
@@ -239,7 +250,7 @@ impl Sequence {
         if !self.reduced && b.flag()? {
             return None;
         }
-        b.skip(self.hint)?;
+        *order = b.get(self.hint)?;
         if self.superres && b.flag()? || b.flag()? || screen && b.flag()? {
             return None;
         }
@@ -264,66 +275,187 @@ impl Sequence {
         tiles.decode(self, &[data.get(b.pos / 8..)?], update, screen)
     }
 }
-pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
-    let mut seq = None;
-    let mut header = None;
-    let mut separate = false;
-    let mut groups = vec![];
-    while !data.is_empty() {
-        let (obu, tail) = Obu::parse(data)?;
-        data = tail;
-        if obu.temporal_id != 0 || obu.spatial_id != 0 {
+
+#[derive(Default)]
+pub(crate) struct Decoder {
+    seq: Option<Sequence>,
+    frames: [Option<std::sync::Arc<Vec<u16>>>; 8],
+    models: [Option<Box<inter::Model>>; 8],
+    inter: [bool; 8],
+    order: [usize; 8],
+    saved_alt: [usize; 8],
+}
+impl Decoder {
+    fn inter_frame(&mut self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u16>> {
+        let seq = self.seq.as_ref()?;
+        let mut b = Bits::new(data);
+        if b.get(4)? != 3 || b.flag()? {
             return None;
         }
-        match obu.kind {
-            1 if seq.is_none() => seq = Some(Sequence::read(obu.payload)?),
-            2 if obu.payload.is_empty() => {}
-            5 | 15 => {}
-            3 | 6 if header.is_none() && seq.is_some() => {
-                header = Some(obu.payload);
-                separate = obu.kind == 3
-            }
-            4 if separate && groups.len() < 512 => groups.push(obu.payload),
-            _ => return None,
+        let update = !b.flag()?;
+        let screen = seq.screen == 1 || seq.screen == 2 && b.flag()?;
+        let integer = screen
+            && if seq.choose_integer {
+                b.flag()?
+            } else {
+                seq.integer
+            };
+        if b.flag()? {
+            return None;
         }
-    }
-    let seq = seq?;
-    if separate && groups.is_empty() || m.w != 0 && seq.display != (m.w, m.h) {
-        return None;
-    }
-    (m.w, m.h) = seq.display;
-    m.room()?;
-    let mut planes = seq.frame(header?, &groups)?;
-    // Coded dimensions round up to pairs of 4x4 units. Crop each plane
-    // independently so odd visible sizes retain the final chroma sample.
-    if seq.display != (seq.width, seq.height) {
-        let mut src = 0;
-        let mut dst = 0;
-        for scale in [1, 2, 2] {
-            let stride = seq.width / scale;
-            let n = m.w.div_ceil(scale);
-            for row in 0..m.h.div_ceil(scale) {
-                let start = src + row * stride;
-                planes.copy_within(start..start + n, dst);
-                dst += n;
-            }
-            src += stride * (seq.height / scale);
+        let order = b.get(seq.hint)?;
+        let primary = b.get(3)?;
+        let refresh = b.get(8)?;
+        if seq.hint > 0 && b.flag()? {
+            return None;
         }
-        planes.truncate(dst);
+        let mut refs = [0usize; 7];
+        for r in &mut refs {
+            *r = b.get(3)?
+        }
+        if seq.superres && b.flag()? || b.flag()? {
+            return None;
+        }
+        if !integer {
+            b.skip(1)?
+        }
+        if !b.flag()? {
+            b.skip(2)?
+        }
+        let switchable = b.flag()?;
+        // 7.9. Every accepted reference currently has zero motion.
+        // LAST is suppressed when its saved ALTREF matches GOLDEN.
+        // LAST2 can still supply the projected zero vector.
+        let use_last = self.saved_alt[refs[0]] != self.order[refs[3]];
+        let projected = use_last && self.inter[refs[0]] || self.inter[refs[1]];
+        let temporal = seq.ref_mvs && b.flag()? && !projected;
+        let keep = update && !b.flag()?;
+        let tiles = tiles::Tiles::parse(&mut b, seq)?;
+        if !tiles.single() || b.get(9)? != 0 || seq.separate && b.flag()? || b.get(5)? != 0 {
+            return None;
+        }
+        let warped = seq.warped && b.flag()? && !integer;
+        b.skip(1)?;
+        if b.get(7)? != 0 {
+            return None;
+        }
+        let tile = if groups.is_empty() {
+            if b.get((8 - b.pos % 8) % 8)? != 0 {
+                return None;
+            }
+            data.get(b.pos / 8..)?
+        } else {
+            if groups.len() != 1 || !b.flag()? || b.get(b.end - b.pos)? != 0 {
+                return None;
+            }
+            groups[0]
+        };
+        let mut model = if primary == 7 {
+            Box::default()
+        } else {
+            self.models[refs[primary]].clone()?
+        };
+        let original = (!keep).then(|| model.clone());
+        let chosen = model.validate(
+            tile, update, seq.width, seq.height, seq.sb, temporal, switchable, warped,
+        )?;
+        let frame = self.frames[refs[chosen]].clone()?;
+        let alt = self.order[refs[6]];
+        for i in 0..8 {
+            if refresh & (1 << i) != 0 {
+                self.frames[i] = Some(frame.clone());
+                self.inter[i] = true;
+                self.order[i] = order;
+                self.saved_alt[i] = alt;
+                self.models[i] = Some(original.as_ref().unwrap_or(&model).clone());
+            }
+        }
+        Some((*frame).clone())
     }
-    let shift = seq.depth - 8;
-    if shift > 0 && m.signal.custom() {
-        let bytes = planes
-            .into_iter()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        m.frames.push(m.signal.rgb(&bytes, m.w, m.h, shift)?);
-    } else {
-        let bytes = planes
-            .into_iter()
-            .map(|v| (v >> shift) as u8)
-            .collect::<Vec<_>>();
-        m.yuv(&bytes, b"420")?;
+    pub(crate) fn packet(&mut self, m: &mut Media, mut data: &[u8]) -> Option<()> {
+        let mut seq = None;
+        let mut header = None;
+        let mut separate = false;
+        let mut groups = vec![];
+        while !data.is_empty() {
+            let (obu, tail) = Obu::parse(data)?;
+            data = tail;
+            if obu.temporal_id != 0 || obu.spatial_id != 0 {
+                return None;
+            }
+            match obu.kind {
+                1 if seq.is_none() => seq = Some(Sequence::read(obu.payload)?),
+                2 if obu.payload.is_empty() => {}
+                5 | 15 => {}
+                3 | 6 if header.is_none() && (seq.is_some() || self.seq.is_some()) => {
+                    header = Some(obu.payload);
+                    separate = obu.kind == 3
+                }
+                4 if separate && groups.len() < 512 => groups.push(obu.payload),
+                _ => return None,
+            }
+        }
+        let fresh = seq.is_some();
+        if fresh {
+            self.seq = seq;
+        }
+        let seq = self.seq.as_ref()?;
+        if separate && groups.is_empty() || m.w != 0 && seq.display != (m.w, m.h) {
+            return None;
+        }
+        (m.w, m.h) = seq.display;
+        m.room()?;
+        let header = header?;
+        let mut planes = if !seq.reduced && *header.first()? >> 4 == 3 {
+            if fresh {
+                return None;
+            }
+            self.inter_frame(header, &groups)?
+        } else {
+            if !fresh {
+                return None;
+            }
+            let mut order = 0;
+            let frame = seq.frame(header, &groups, &mut order)?;
+            self.order.fill(order);
+            self.saved_alt.fill(order);
+            self.frames.fill(Some(std::sync::Arc::new(frame.clone())));
+            self.inter.fill(false);
+            self.models.fill(None);
+            frame
+        };
+        let seq = self.seq.as_ref()?;
+        // Coded dimensions round up to pairs of 4x4 units. Crop each plane
+        // independently so odd visible sizes retain the final chroma sample.
+        if seq.display != (seq.width, seq.height) {
+            let mut src = 0;
+            let mut dst = 0;
+            for scale in [1, 2, 2] {
+                let stride = seq.width / scale;
+                let n = m.w.div_ceil(scale);
+                for row in 0..m.h.div_ceil(scale) {
+                    let start = src + row * stride;
+                    planes.copy_within(start..start + n, dst);
+                    dst += n;
+                }
+                src += stride * (seq.height / scale);
+            }
+            planes.truncate(dst);
+        }
+        let shift = seq.depth - 8;
+        if shift > 0 && m.signal.custom() {
+            let bytes = planes
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            m.frames.push(m.signal.rgb(&bytes, m.w, m.h, shift)?);
+        } else {
+            let bytes = planes
+                .into_iter()
+                .map(|v| (v >> shift) as u8)
+                .collect::<Vec<_>>();
+            m.yuv(&bytes, b"420")?;
+        }
+        Some(())
     }
-    Some(())
 }

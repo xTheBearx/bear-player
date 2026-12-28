@@ -38,6 +38,9 @@ fn explicit(b: &mut Bits, size: usize, limit: usize) -> Option<Vec<usize>> {
     Some(v)
 }
 impl Tiles {
+    pub fn single(&self) -> bool {
+        self.x.len() == 2 && self.y.len() == 2
+    }
     pub fn parse(b: &mut Bits, seq: &Sequence) -> Option<Self> {
         let sb = seq.sb;
         let cols = seq.width.div_ceil(sb);
