@@ -129,11 +129,7 @@ impl Picture {
                 }
                 d.as_mut()?.packet(m, data)?
             }
-            Self::Jpeg => {
-                m.room()?;
-                let rgb = jpeg::decode(data, m.w, m.h)?;
-                m.frames.push(rgb)
-            }
+            Self::Jpeg => jpeg::frame(m, data)?,
             Self::Raw(four, header, bits) => plain(m, four, header, *bits, data)?,
         }
         // One packet shows one picture at most.
