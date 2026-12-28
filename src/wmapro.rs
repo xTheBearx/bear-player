@@ -363,12 +363,23 @@ impl Track {
                 Some((available, prefix)) => {
                     // The packet boundary may even bisect the length prefix.
                     let missing = width.saturating_sub(available);
-                    if available + carry < width + 6
-                        || carry == 0
-                        || carry < missing
-                        || (prefix << missing | bits.get(missing)?) != available + carry
-                    {
+                    let capacity = bits.end - bits.pos;
+                    if carry == 0 || carry < missing {
                         return None;
+                    }
+                    let length = prefix << missing | bits.get(missing)?;
+                    let total = available + carry;
+                    if length < width + 6 || total > length {
+                        return None;
+                    }
+                    if total < length {
+                        // An intermediate packet must be all continuation.
+                        // Keep the original frame start as the only index entry.
+                        if carry != capacity {
+                            return None;
+                        }
+                        pending = Some((total, length));
+                        continue;
                     }
                     bits.skip(carry - missing)?;
                     // A final packet can consist only of the continuation
@@ -769,16 +780,34 @@ impl Track {
                 cached = Some(packet);
             }
             let pos = offset as usize;
-            let mut b = Bits::new(&data);
-            b.pos = pos;
-            if b.end - pos < width || pos + b.get(width)? > b.end {
+            // Reassemble payload bits without inserting byte-alignment
+            // gaps between continuation packets. The prefix bounds storage
+            // even when the first packet ends inside the prefix itself.
+            let mut end = self.stride * 8;
+            loop {
+                let mut b = Bits::new(&data);
+                b.pos = pos;
+                b.end = end;
+                let length = b.get(width);
+                if length.is_some_and(|n| n <= end - pos) {
+                    break;
+                }
                 r.read_exact(&mut extra).ok()?;
                 let mut tail = Bits::new(&extra);
                 tail.skip(6)?;
                 let mut left = tail.get(width)?;
+                if left == 0
+                    || left > tail.end - tail.pos
+                    || end - pos + left > length.unwrap_or((1 << width) - 1)
+                {
+                    return None;
+                }
+                data.resize((end + left).div_ceil(8), 0);
                 while left > 0 {
-                    let take = left.min(8);
-                    data.push((tail.get(take)? << (8 - take)) as u8);
+                    let room = 8 - end % 8;
+                    let take = left.min(room);
+                    data[end / 8] |= (tail.get(take)? << (room - take)) as u8;
+                    end += take;
                     left -= take;
                 }
             }
@@ -976,6 +1005,32 @@ mod tests {
         assert!(track(&fmt[..35], &data).is_none());
         assert!(track(&fmt, &data[..128]).is_none());
         assert!(track(&fmt, &data[..255]).is_none());
+    }
+    #[test]
+    fn intermediate_packets_must_be_full_and_complete() {
+        let mut packets = Vec::new();
+        // 11-bit length = 2020. Two full payloads (1007 each)
+        // leave six bits before the next frame.
+        for (i, carry) in [0, 1007, 6].into_iter().enumerate() {
+            let mut bits = format!("{i:04b}00{carry:011b}");
+            if i == 0 {
+                bits.push_str(&format!("{:011b}", 2020));
+            }
+            if i == 2 {
+                bits.push_str("00000000000010001000000");
+            }
+            bits.push_str(&"0".repeat(1024 - bits.len()));
+            packets.extend(
+                bits.as_bytes()
+                    .chunks(8)
+                    .map(|chunk| chunk.iter().fold(0u8, |v, b| (v << 1) | (b & 1))),
+            );
+        }
+        let t = track(&header(), &packets).unwrap();
+        assert_eq!(t.starts, [(0, 17), (2, 23)]);
+        assert!(track(&header(), &packets[..256]).is_none());
+        packets[130] ^= 0x80; // one-bit hole in the intermediate packet
+        assert!(track(&header(), &packets).is_none());
     }
     #[test]
     fn reject_orphaned_or_inconsistent_continuations() {

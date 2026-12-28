@@ -372,8 +372,15 @@ absolute quantizers above 255 to bound synthesis gain. Tests compare
 each overlapping block separately, including quiet frames and mixed
 nominal and valid depths at 44.1 and 48 kHz.
 The index stores up to four million frame locations. Packets can hold
-multiple frames. A frame can cross one packet boundary, including within
-its length prefix. Seeking reads one predecessor and up to 16 output frames, capped at 65,536 samples per channel.
+multiple frames. A frame may span multiple packets and its length prefix
+may straddle a boundary. Intermediate packets must use their full payload
+for the continuation. The index keeps one entry per frame, and the reader
+joins only the indicated bits, bounded by the frame length. Tests repack
+identical frames into three and four packets and compare WAV and ASF
+playback and seeking. Reference PCM comes from the same frames repacked
+with a larger stride because the local reference decoder reports bit
+errors on the small packets. Seeking reads one predecessor and up to 16 output
+frames, capped at 65,536 samples per channel.
 
 The two coefficient tables (books 123 and 124) contain 270 and 242
 run/level pairs measured with isolated synthetic pulses of both signs.
@@ -410,8 +417,7 @@ a band mask. Inactive bands pass through unchanged. This interpretation
 is experimental. The local reference decoder rejects this mode, so the
 test rotates independently decoded PCM for constant matrices and uses
 single-band signals to check mask selection. Commercial streams have
-not been verified. Frames extending across more than two packets remain
-unsupported.
+not been verified.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
 The decoder accepts shared and independent channel layouts, including unequal

@@ -1915,6 +1915,42 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional long mono frames, PCM and seeks OK")
+    # A two-bit prefix fragment followed by two full continuation
+    # packets and a partial one. Repacketize the same frames at a
+    # larger stride for an independent PCM comparison.
+    def spanning(stride):
+        width=(stride*8).bit_length()
+        capacity=stride*8-6-width
+        data=bytearray()
+        tail=""
+        i=0
+        while i<60 or tail:
+            carry=min(len(tail),capacity)
+            while i<60 and len(tail)<capacity:
+                bins=(57,147,96,135)[i%4]
+                body="00011"+"0"*10+f"{i%12:06b}00"+"1"*26+"0"
+                body+=("00"+str(i%2))*bins+"01010110"
+                length=width+len(body)+1
+                assert length<1<<width
+                more=i<59 and len(tail)+length<capacity
+                tail+=f"{length:0{width}b}"+body+str(int(more))
+                i+=1
+            packet=f"{len(data)//stride%16:04b}00{carry:0{width}b}"+tail[:capacity]
+            tail=tail[capacity:]
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,stride,16,18,16,4,0,0,64)
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/f"span-{stride}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    spanning(128)
+    spanning(32)
+    ref=array.array("f",ff("-i","span-128.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","span-32.wav"))
+    assert len(actual)==2*len(ref)==59*4096 and max(map(abs,ref))>0.001
+    assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002
+    ff("-i","span-32.wav","-c","copy","-packet_size","512","span-32.wma")
+    assert actual.tobytes()==example("pcm","span-32.wma")==example("pcm","span-128.wav")
+    example("seek","span-32.wav","span-32.wma")
+    print("WMA Professional frames across three and four packets OK")
     # Repack the same coded frames without changing any samples. Full
     # packets split a frame, including splits inside its length prefix.
     for stride in (128,130,174):
