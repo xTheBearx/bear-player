@@ -199,7 +199,9 @@ Interlaced frame P and B macroblocks can switch between frame prediction
 and independent top and bottom vectors. B blocks can change direction
 between fields or interpolate both references. Direct prediction uses the
 top anchor vector for frame motion and both anchor vectors for field motion.
-Four-vector P macroblocks in interlaced frames remain unsupported.
+Four-vector P macroblocks in interlaced frames support both frame and field
+motion. Each vector predicts an 8×8 luma and two 4×4 chroma regions.
+Direct B prediction uses the left column of the co-located macroblock.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,

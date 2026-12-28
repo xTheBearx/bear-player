@@ -2511,6 +2511,28 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Four frame or field vectors, mixed neighbors and two-field direct B.
+    for case in range(8):
+        stream=inter_sequence+unit(14,"0100000000011000")
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            bits="10010"+"10011"+"10"+"00000"+"0"*11+"110"
+            for mb in range(80):
+                kind=case%2 if case<4 else (mb+i)% (2 if case<6 else 4)
+                if kind==3:
+                    bits+="1"
+                    continue
+                bits+=("01000010010","0101110110","01111")[kind]
+                for j in range(2 if kind==2 else 4):
+                    axis=case//2 if case<4 else (j+i+case)%2
+                    bits+=("101","00")[axis]+str((j+mb+i)%2)
+            stream+=unit(13,bits)
+            stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"+"0"*8+"00000"+"0"*11+"110"+"011"*80)
+        name=f"interquad{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",24)
+        example("seek",name+".wmv")
     # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
     # BI pairs are coded after their following reference.
     for name in ("fpair","fbottom","fref","fbi"):

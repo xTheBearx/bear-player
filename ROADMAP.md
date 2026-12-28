@@ -110,7 +110,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Interlaced frame 1-MV prediction, four differential code tables, direct scaling, paired B motion vectors and field deblocking
 - [x] VC-1 interlaced frame residuals with all eight CBPCY tables, field transforms, split transform scans and subblock filtering
 - [x] VC-1 interlaced frame P and B two-field motion with per-field directions, interpolation and direct prediction
-- [ ] VC-1 separate-field residuals, four-vector interlaced frame prediction and remaining B modes
+- [x] Four-vector VC-1 frame and field motion in interlaced P frames, including mixed neighbors and direct B references
+- [ ] VC-1 separate-field residuals and remaining B modes
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files
