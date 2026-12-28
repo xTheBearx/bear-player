@@ -737,6 +737,35 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wav")
         example("seek",stem+".wav",stem+".wma")
     print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
+    # Exercise the two low-rate run/level table pairs, including a
+    # mid/side channel with magnitudes greater than 255.
+    for version,rate,br in [(1,44100,32),(2,44100,32),(2,44100,36),
+                            (2,44100,48),(2,48000,32),(2,48000,64)]:
+        stem=f"low-{version}-{rate}-{br}"
+        ff("-f","lavfi","-i",f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1",
+           "-c:a",f"wmav{version}","-b:a",f"{br}k",stem+".wav")
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        expected=array.array("f",ff("-i",stem+".wma","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wma"))
+        assert len(actual)==len(expected) and max(expected)>0.05
+        assert max(abs(x-y) for x,y in zip(actual,expected))<0.00002,stem
+        example("seek",stem+".wav",stem+".wma")
+    # Force several substituted high bands and differential gains.
+    # A low-rate encoder can leave every substitution flag clear.
+    wave=bytearray((root/"low-2-44100-32.wav").read_bytes())
+    start=wave.index(b"data")+8
+    stride=int.from_bytes(wave[32:34],"little")
+    for i,offset in enumerate(range(start,len(wave),stride)):
+        flags,gains=[("1000",""),("1111","0011"*3),("1010","0111"),("0011","111")][i%4]
+        packet="010"+"1001000"+flags+"0101010"+gains+"0"*21+"1010"+"100"*3+"111101"
+        wave[offset:offset+stride]=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+    (root/"substitute.wav").write_bytes(wave)
+    expected=array.array("f",ff("-i","substitute.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","substitute.wav"))
+    assert max(expected)>0.00001 and len(actual)==len(expected)
+    assert max(abs(x-y) for x,y in zip(actual,expected))<0.000001
+    example("seek","substitute.wav")
+    print("Low-bitrate WMA and high-band noise substitution OK")
     # Exercise all block sizes down to 128 samples. Use both fresh and reused
     # scale factors, crossing the 128-packet random access checkpoint.
     for rate,counts in [(44100,[25,25,17,15]),(8000,[18,18,17]),(22050,[23,23,14,10]),(32000,[25,25,16,15,11]),

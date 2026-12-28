@@ -131,8 +131,13 @@ The first supported unencrypted audio stream in a finite, fixed-packet ASF file 
 
 WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
 Both accept 8, 22.05 and 44.1 kHz. Version 2 also accepts 32 and 48 kHz.
-This subset requires VLC exponents, no noise substitution and
-at least two coded bits per sample across the stream (minimum 32 kb/s).
+This subset requires VLC exponents and at least 32 kb/s. Below 44.1 kHz
+it requires at least two coded bits per sample across the stream.
+At 44.1 and 48 kHz it selects among three pairs of coefficient tables,
+restores high-frequency bands using the transmitted differential gains
+and tracks dither phase across seeks. Books 108 through 111 were measured
+with isolated coefficients of opposite sign, and book 112 with pairs of
+substituted bands. The tests include explicitly selected noise bands.
 Both versions support a bit reservoir. The reader indexes the number of
 frames and the bit offset in each packet, then joins the split frame to the
 continuation in the next packet before applying overlap. It requires a complete

@@ -1,12 +1,14 @@
 // WMA Standard blocks. The run/level prefix maps (books 89
-// and 90) were measured with synthetic single-coefficient test packets.
+// and 90, 108 through 111) were measured with synthetic single-coefficient test packets.
 // Values 0 and 1 terminate and escape, respectively. The remaining
-// entries pack (run << 8 | magnitude) + 1. Book 17 is the AAC scale VLC.
+// entries pack a run and an 8-bit (9-bit for 108..111) magnitude, plus
+// one. Book 17 is the AAC scale VLC and 112 codes high-band gain deltas.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 #[derive(Default, Clone)]
 struct History {
+    noise_pos: usize,
     sizes: Option<(usize, usize)>,
     scales: [Vec<i32>; 2],
 }
@@ -56,7 +58,59 @@ fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
         _ => return None,
     })
 }
+// One cycle of normalized WMA dither in our inverse transform's polarity.
+static NOISE: std::sync::LazyLock<Vec<f64>> = std::sync::LazyLock::new(|| {
+    let mut seed = 1u32;
+    (0..8192)
+        .map(|_| {
+            seed = seed.wrapping_mul(314159).wrapping_add(1);
+            -(seed as i32 as f64) * 3f64.sqrt() / 2147483648.
+        })
+        .collect()
+});
+// Substituted bands occupy no run/level positions. Restore them while
+// reading the compacted values from right to left, then add dither at
+// the absolute transform bin. Gain is relative to the last replaced band.
+fn substitute(
+    spectrum: &mut [f64],
+    bands: &[(usize, usize, i32)],
+    start: usize,
+    level: f64,
+    scale: impl Fn(usize) -> f64,
+) {
+    let n = spectrum.len();
+    let stop = n - n * 9 / 100;
+    let energy = |&(a, b, _): &(usize, usize, i32)| {
+        (a..b).map(|i| scale(i).powi(2)).sum::<f64>() / (b - a) as f64
+    };
+    let reference = bands.last().map(energy).unwrap_or(1.);
+    let mut source = stop - bands.iter().map(|(a, b, _)| b - a).sum::<usize>();
+    let noise = |j: usize| NOISE[(start + j) % 8192];
+    let mut j = stop;
+    for band in bands.iter().rev() {
+        let &(a, b, gain) = band;
+        while j > b {
+            j -= 1;
+            source -= 1;
+            spectrum[j] = (spectrum[source] + noise(j) * 0.02) * level * scale(j);
+        }
+        let weight = (energy(band) / reference).sqrt() * 10f64.powf(gain as f64 / 20.) / 32768.;
+        while j > a {
+            j -= 1;
+            spectrum[j] = noise(j) * weight * scale(j)
+        }
+    }
+    for (i, x) in spectrum[..j].iter_mut().enumerate() {
+        *x = (*x + noise(i) * 0.02) * level * scale(i);
+    }
+    let tail = level * scale(stop - 1) * 0.02;
+    for (i, x) in spectrum[stop..].iter_mut().enumerate() {
+        *x = noise(i + stop) * tail
+    }
+}
 pub(crate) struct Track {
+    book: usize,
+    noise: bool,
     rate: usize,
     channels: usize,
     stride: usize,
@@ -98,12 +152,22 @@ impl Track {
             32000 | 48000 if !v1 => 2048,
             _ => return None,
         };
-        // Below these rates the encoder can use different entropy tables
-        // or noise substitution. Do not misinterpret those bits as levels.
         let bitrate = le(fmt, 8)? as u64 * 8;
-        if bitrate < (rate as u64 * 2).max(32000) {
+        // WMA selects a pair of run/level tables using the bit budget
+        // per channel, with a stereo allowance for mid/side coding.
+        let budget = bitrate * if channels == 2 { 80 } else { 100 };
+        let hz = rate as u64;
+        if bitrate < 32000 || (rate < 44100 && bitrate < hz * 2) {
             return None;
         }
+        let book = if rate < 44100 || budget >= 116 * hz {
+            89
+        } else if budget >= 72 * hz {
+            110
+        } else {
+            108
+        };
+        let noise = budget < 61 * hz && rate >= 44100;
         let packets = usize::try_from(bytes / stride as u64).ok()?;
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
@@ -171,6 +235,8 @@ impl Track {
             .min(n.ilog2() as usize - 7)
         };
         Some(Self {
+            book,
+            noise,
             n,
             channels,
             rate,
@@ -270,12 +336,41 @@ impl Track {
         let level = 10f64.powf(gain as f64 / 20.) / 32768.
             * if self.v1 { (n as f64 / 2.).sqrt() } else { 1. };
         let scales = &mut h.scales;
-        let fresh = n == self.n || b.flag()?;
         let bands = if n == self.n {
             &self.bands[..]
         } else {
             short_bands(self.rate, n)?
         };
+        let stop = n - n * 9 / 100;
+        let mut high = [vec![], vec![]];
+        if self.noise {
+            for c in 0..self.channels {
+                if used[c] {
+                    let mut start = (n * 2 + 2) / 5;
+                    for &end in bands {
+                        let end = end.min(stop);
+                        if start < end {
+                            if b.flag()? {
+                                high[c].push((start, end, 0i32))
+                            }
+                            start = end;
+                        }
+                    }
+                }
+            }
+            for group in &mut high {
+                let mut value = 0;
+                for (i, (_, _, v)) in group.iter_mut().enumerate() {
+                    value = if i == 0 {
+                        b.get(7)? as i32 - 19
+                    } else {
+                        value + b.code(112)? as i32 - 18
+                    };
+                    *v = value;
+                }
+            }
+        }
+        let fresh = n == self.n || b.flag()?;
         for c in 0..self.channels {
             if !used[c] || !fresh {
                 continue;
@@ -299,14 +394,15 @@ impl Track {
                 let peak = *scales[c].iter().max()?;
                 let mut spectrum = vec![0.; if render { n } else { 0 }];
                 let mut k = if self.v1 { 3 } else { 0 };
-                let stop = n - n * 9 / 100;
+                let stop = stop - high[c].iter().map(|&(a, b, _)| b - a).sum::<usize>();
                 while k < stop {
-                    let (run, mag) = match b.code(89 + usize::from(ms && c == 1))? {
+                    let (run, mag) = match b.code(self.book + usize::from(ms && c == 1))? {
                         0 => break,
                         1 => {
                             let mag = b.get(width)?;
                             (b.get(n.ilog2() as usize)?, mag)
                         }
+                        symbol if self.book >= 108 => ((symbol - 1) >> 9, (symbol - 1) & 511),
                         symbol => ((symbol - 1) >> 8, (symbol - 1) & 255),
                     };
                     k += run;
@@ -315,13 +411,25 @@ impl Track {
                     }
                     let sign = if b.flag()? { -1. } else { 1. };
                     if render {
-                        let exponent = scales[c][k * scales[c].len() / n];
-                        spectrum[k] =
-                            sign * mag as f64 * level * 10f64.powf((exponent - peak) as f64 / 16.);
+                        spectrum[k] = sign * mag as f64;
                     }
                     k += 1;
                 }
+                let start = h.noise_pos;
+                if self.noise {
+                    h.noise_pos = (start + n) % 8192;
+                }
                 if render {
+                    let scale = |j: usize| {
+                        10f64.powf((scales[c][j * scales[c].len() / n] - peak) as f64 / 16.)
+                    };
+                    if self.noise {
+                        substitute(&mut spectrum, &high[c], start, level, scale);
+                    } else {
+                        for (i, x) in spectrum.iter_mut().enumerate() {
+                            *x *= level * scale(i)
+                        }
+                    }
                     for (j, x) in aac::inverse(&spectrum).into_iter().enumerate() {
                         out[j][c] = x * 2.;
                     }
@@ -374,7 +482,7 @@ impl Track {
                 .partition_point(|&(f, _)| f <= first + 1)
                 .saturating_sub(1)
         };
-        let (mut packet, mut history) = if self.size_bits == 0 {
+        let (mut packet, mut history) = if self.size_bits == 0 && !self.noise {
             (target, History::default())
         } else {
             self.checkpoints
@@ -399,7 +507,7 @@ impl Track {
         .ok()?;
         while frame <= end {
             crate::index::active()?;
-            if self.size_bits > 0
+            if (self.size_bits > 0 || self.noise)
                 && packet.is_multiple_of(128)
                 && self.checkpoints.len() < 4096
                 && blocks < self.frames
