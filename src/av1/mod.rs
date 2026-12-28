@@ -14,6 +14,7 @@ mod subpel;
 mod symbol;
 mod tables;
 mod tiles;
+mod warp;
 pub use symbol::Symbols;
 
 #[derive(Debug, PartialEq, Eq)]

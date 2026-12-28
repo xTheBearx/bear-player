@@ -430,6 +430,31 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("mixed.ivf",4)
     example("seek","mixed.ivf")
 
+    # Diagonal motion over a noisy 64x64 picture. Includes a local
+    # warp and a vector taken from another reference with libaom 3.12.1.
+    rng=random.Random(102)
+    raw=[bytearray() for _ in range(4)]
+    for size in (64,32,32):
+        plane=rng.randbytes(size*size)
+        for j in range(4):
+            shift=6*j if size==64 else 3*j
+            raw[j].extend(plane[min(size-1,y+shift)*size+min(size-1,x+shift)]
+                          for y in range(size) for x in range(size))
+    (root/"diag.yuv").write_bytes(b"".join(raw))
+    ff("-f","rawvideo","-pix_fmt","yuv420p","-s","64x64","-i","diag.yuv",
+       "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
+       "-cpu-used","6","diag.ivf")
+    expected=bytearray()
+    for frame in raw:
+        for i in range(4096):
+            j=4096+(i//128)*32+(i%64)//2
+            y=298*(frame[i]-16)+128
+            u,v=frame[j]-128,frame[j+1024]-128
+            expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+    assert example("rgb","diag.ivf")==expected
+    example("seek","diag.ivf")
+    print("AV1 diagonal motion and seeking OK")
+
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.
     (root/"reuse.ivf").write_bytes(base64.b64decode(

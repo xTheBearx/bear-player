@@ -140,6 +140,7 @@ impl Model {
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
+        let mut sizes = vec![[1u8; 2]; grid.len()];
         let mut vectors = vec![([0i32; 2], false); grid.len()];
         let mut s = Symbols::new(data, update)?;
         let mut above = vec![Context::default(); width / 4 + 32];
@@ -237,7 +238,7 @@ impl Model {
                     };
                     let mut sides = [false; 2];
                     let mut near = 0;
-                    let mut top_left = false;
+
                     for d in [1, 3, 5] {
                         for axis in 0..2 {
                             let (a, b, n, other) = if axis == 0 {
@@ -270,7 +271,7 @@ impl Model {
                                 sides[0] |= add(cx + w, cy.wrapping_sub(1), true, 4)
                             }
                             near = sides[0] as usize + sides[1] as usize;
-                            top_left = add(cx.wrapping_sub(1), cy.wrapping_sub(1), false, 4);
+                            let top_left = add(cx.wrapping_sub(1), cy.wrapping_sub(1), false, 4);
                             sides[0] |= top_left;
                         }
                     }
@@ -308,14 +309,38 @@ impl Model {
                         }
                     }
                     stack.sort_by_key(|e| std::cmp::Reverse(e.1));
+                    // Extend a short stack with motion from other past references.
+                    let limit = w.min(h).min(16).min(width / 4 - cx).min(height / 4 - cy);
+                    for axis in 0..2 {
+                        let mut i = 0;
+                        while i < limit && stack.len() < 2 {
+                            let (x, y) = if axis == 0 {
+                                (cx + i, cy.wrapping_sub(1))
+                            } else {
+                                (cx.wrapping_sub(1), cy + i)
+                            };
+                            if x >= width / 4 || y >= height / 4 {
+                                break;
+                            }
+                            let k = y * (width / 4) + x;
+                            if grid[k] != 0 {
+                                let mut v = vectors[k].0;
+                                let other = grid[k].trailing_zeros() as usize;
+                                if (field.distance[other] < 0) != (field.distance[r] < 0) {
+                                    v = v.map(|a| -a)
+                                }
+                                if !stack.iter().any(|e| e.0 == v) {
+                                    stack.push((v, 2))
+                                }
+                            }
+                            i += sizes[k][axis] as usize;
+                        }
+                    }
                     let new_ctx =
                         [total.min(1), 3 - new_near as usize, 5 - new_near as usize][near];
                     let new = s.read(&mut self.new_mv[new_ctx])? == 0;
                     let global = !new && s.read(&mut self.zero_mv[temporal as usize])? == 0;
                     let mv = if global {
-                        if transforms[r].affine && b.w.min(b.h) >= 8 {
-                            return None;
-                        }
                         gm
                     } else {
                         let mut idx = if new {
@@ -348,10 +373,74 @@ impl Model {
                         }
                         mv
                     };
-                    if filter == 4 && (mv[0] | mv[1]) & 7 != 0 {
-                        return None;
+                    let global_warp = global && transforms[r].affine && b.w.min(b.h) >= 8;
+                    let mut warp = if global_warp && precision != 0 {
+                        transforms[r].warp()
+                    } else {
+                        None
+                    };
+                    let mut samples = Vec::new();
+                    if warped && switchable && b.w.min(b.h) >= 8 && !global_warp {
+                        let mut first = None;
+                        let mut scanned = 0;
+                        let mut collect = |x: usize, y: usize| {
+                            if at(x, y) != mask || scanned >= 8 {
+                                return;
+                            }
+                            let k = y * (width / 4) + x;
+                            let [w, h] = sizes[k].map(usize::from);
+                            let [dy, dx] = vectors[k].0;
+                            let mid =
+                                |pos: usize, n: usize| ((pos & !(n - 1)) * 4 + n * 2 - 1) as i32;
+                            let sample = [mid(x, w), mid(y, h), dx, dy];
+                            scanned += 1;
+                            first.get_or_insert(sample);
+                            if (dy - mv[0]).abs() + (dx - mv[1]).abs()
+                                <= b.w.max(b.h).clamp(16, 112) as i32
+                            {
+                                samples.push(sample)
+                            }
+                        };
+                        let mut tl = true;
+                        let mut tr = true;
+                        for axis in 0..2 {
+                            let (a, b, n, limit) = if axis == 0 {
+                                (cx, cy, w, width / 4)
+                            } else {
+                                (cy, cx, h, height / 4)
+                            };
+                            if b == 0 {
+                                continue;
+                            }
+                            let mut i = 0;
+                            while i < n && a + i < limit {
+                                let (x, y) = if axis == 0 {
+                                    (a + i, b - 1)
+                                } else {
+                                    (b - 1, a + i)
+                                };
+                                let size = sizes[y * (width / 4) + x][axis] as usize;
+                                if i == 0 && n <= size {
+                                    tl &= a % size == 0;
+                                    if axis == 0 {
+                                        tr &= size - a % size <= n
+                                    }
+                                }
+                                collect(x, y);
+                                i += size;
+                            }
+                        }
+                        if tl {
+                            collect(cx.wrapping_sub(1), cy.wrapping_sub(1))
+                        }
+                        if tr && w.max(h) <= 16 {
+                            collect(cx + w, cy.wrapping_sub(1))
+                        }
+                        if samples.is_empty() {
+                            samples.extend(first)
+                        }
                     }
-                    let has_warp = warped && (near > 0 || top_left);
+                    let has_warp = !samples.is_empty();
                     for row in cy..(cy + h).min(height / 4) {
                         let start = row * width / 4;
                         if row % 2 == 1 {
@@ -359,10 +448,11 @@ impl Model {
                                 field.store(col, row, r, mv)
                             }
                         }
+                        sizes[start + cx..start + (cx + w).min(width / 4)].fill([w as u8, h as u8]);
                         vectors[start + cx..start + (cx + w).min(width / 4)].fill((mv, new));
                         grid[start + cx..start + (cx + w).min(width / 4)].fill(mask as u8)
                     }
-                    if switchable && adjacent > count && b.w.min(b.h) >= 8 {
+                    if switchable && !global_warp && adjacent > count && b.w.min(b.h) >= 8 {
                         let size = match (b.w, b.h) {
                             (8, 8) => 3,
                             (8, 16) => 4,
@@ -383,14 +473,20 @@ impl Model {
                             (64, 16) => 21,
                             _ => return None,
                         };
-                        if s.read(if has_warp {
+                        let motion = s.read(if has_warp {
                             &mut self.motion[size][..]
                         } else {
                             &mut self.obmc[size][..]
-                        })? != 0
-                        {
+                        })?;
+                        if motion == 1 {
                             return None;
                         }
+                        if motion == 2 {
+                            warp = super::warp::Warp::local(b, mv, &samples)
+                        }
+                    }
+                    if filter == 4 && (mv[0] | mv[1]) & 7 != 0 && warp.is_none() {
+                        return None;
                     }
                     if image.is_none() {
                         reference = Some(r);
@@ -417,7 +513,22 @@ impl Model {
                                     let start = row * (stride / 4);
                                     done[plane][start + x0 / 4..start + right / 4].fill(true);
                                 }
-                                if p == 1
+                                if let Some(transform) = warp.as_ref().filter(|_| pw.min(ph) >= 8) {
+                                    let src = frames[refs[r]].as_ref()?;
+                                    let dest = Arc::make_mut(image.as_mut()?);
+                                    transform.predict(
+                                        &src[origin..],
+                                        &mut dest[origin..],
+                                        stride,
+                                        height >> p,
+                                        x0,
+                                        y0,
+                                        right - x0,
+                                        bottom - y0,
+                                        p,
+                                        depth,
+                                    )?;
+                                } else if p == 1
                                     && b.w.min(b.h) < 8
                                     && (y0..bottom).step_by(2).all(|j| {
                                         (x0..right)

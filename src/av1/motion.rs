@@ -197,6 +197,12 @@ fn subexp(b: &mut super::Bits, n: usize) -> Option<usize> {
     None
 }
 impl Global {
+    pub fn warp(self) -> Option<super::warp::Warp> {
+        let mut v = self.values.map(i64::from);
+        v[2] += 65536;
+        v[5] += 65536;
+        super::warp::Warp::new(v)
+    }
     pub fn read(b: &mut super::Bits, prev: Self, hp: bool) -> Option<Self> {
         if !b.flag()? {
             return Some(Self::default());
