@@ -768,11 +768,6 @@ impl Track {
             resumed: None,
         }
     }
-    pub(super) fn private(data: &[u8], m: &mut Media) -> Option<Self> {
-        let (decoder, rate) = Decoder::private(data)?;
-        m.rate = rate;
-        Some(Self::new(decoder))
-    }
     pub(super) fn add(&mut self, offset: (u64, usize), first: u8) -> Option<()> {
         if self.offsets.len() >= 4_000_000 || offset.1 > 16 << 20 {
             return None;

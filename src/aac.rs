@@ -1327,16 +1327,6 @@ pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     }
     Some((idx, setup.code(nc)?))
 }
-/// Sample frames per packet.
-pub fn unit(data: &[u8], idx: usize, nc: usize) -> Option<usize> {
-    let mut out = vec![];
-    Decoder::default().packet(data, idx, nc, &mut out)?;
-    Some(out.len())
-}
-/// Output rate for a packet size of the core or of band replication.
-pub fn rate(idx: usize, unit: usize) -> u32 {
-    (RATES[idx] * if unit > 1024 { 2 } else { 1 }) as u32
-}
 #[test]
 fn configurations() {
     assert_eq!(config(&[0x12, 0x10]), Some((4, 2)));

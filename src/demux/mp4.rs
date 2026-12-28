@@ -290,8 +290,9 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             for p in &mut t.packets {
                 p.time -= t.skip
             }
-            if let Some(p) = t.packets.last_mut() {
-                p.length = (p.length - padding as f32 / rate as f32).max(0.)
+            // The padding can be longer than a packet.
+            if let Some(p) = t.packets.last().filter(|_| !fragmented) {
+                t.end = p.time + p.length as f64 - padding as f64 / rate
             }
         }
         layout.tracks.push(t);
@@ -530,9 +531,8 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             (Codec::Mpeg, None)
         }
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
-        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420" => {
-            (Codec::Raw(name.try_into().unwrap()), None)
-        }
+        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420"
+        | b"v210" => (Codec::Raw(name.try_into().unwrap()), None),
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {

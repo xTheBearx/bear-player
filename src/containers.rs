@@ -88,36 +88,12 @@ impl Media {
         Some(())
     }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
-        use color::Chroma::*;
-        let (chroma, depth) = match format {
-            b"444" => (C444, 8),
-            b"422" => (C422, 8),
-            b"440" => (C440, 8),
-            b"411" => (C411, 8),
-            b"420" | b"420jpeg" | b"420mpeg2" | b"420paldv" => (C420, 8),
-            b"mono" => (Mono, 8),
-            _ => {
-                let text = std::str::from_utf8(format).ok()?;
-                if let Some(depth) = text.strip_prefix("mono") {
-                    (Mono, depth.parse().ok()?)
-                } else {
-                    let (base, depth) = text.split_once('p')?;
-                    let chroma = match base {
-                        "420" => C420,
-                        "422" => C422,
-                        "444" => C444,
-                        _ => return None,
-                    };
-                    (chroma, depth.parse().ok()?)
-                }
-            }
-        };
-        if !(8..=16).contains(&depth) {
-            return None;
-        }
+        let (chroma, depth) = layout(format)?;
         let len = chroma.samples(self.w, self.h) * if depth == 8 { 1 } else { 2 };
         self.picture(b.get(..len)?, depth, chroma, self.signal)?;
-        Some(len)
+        // An alpha plane is of no use here.
+        let more = usize::from(format.ends_with(b"alpha")) * self.w * self.h;
+        Some(len + more)
     }
     pub(super) fn y4m(&mut self, b: &[u8]) -> Option<()> {
         fn line(b: &[u8]) -> Option<(&str, &[u8])> {
@@ -148,9 +124,14 @@ impl Media {
             if tag.split_whitespace().next()? != "FRAME" {
                 return None;
             }
-            rest = &data[self.yuv(data, color.as_bytes())?..]
+            // The last picture may be cut off.
+            let Some(n) = self.yuv(data, color.as_bytes()) else {
+                break;
+            };
+            rest = data.get(n..).unwrap_or(&[])
         }
-        Some(())
+        // A header alone describes the pictures of a stream.
+        (!self.frames.is_empty() || b.len() == header.len() + 1).then_some(())
     }
 }
 pub(super) fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -191,4 +172,28 @@ pub(super) fn elements(mut b: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 }
 pub(super) fn element(b: &[u8], key: usize) -> Option<&[u8]> {
     elements(b).find(|(id, _)| *id == key).map(|(_, d)| d)
+}
+/// Chroma and depth of a YUV4MPEG colour space.
+pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
+    use color::Chroma::*;
+    let text = std::str::from_utf8(format).ok()?;
+    let split = text.find(|c: char| !c.is_ascii_digit());
+    let (base, rest) = text.split_at(split.unwrap_or(text.len()));
+    let chroma = match base {
+        "420" => C420,
+        "422" => C422,
+        "440" => C440,
+        "411" => C411,
+        "444" => C444,
+        "" => Mono,
+        _ => return None,
+    };
+    let depth = match rest {
+        "" | "jpeg" | "mpeg2" | "paldv" | "alpha" | "mono" => 8,
+        _ => {
+            let depth = rest.strip_prefix(if chroma == Mono { "mono" } else { "p" });
+            depth?.parse().ok()?
+        }
+    };
+    (8..=16).contains(&depth).then_some((chroma, depth))
 }

@@ -362,15 +362,6 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     m.samples.truncate(s.count as usize);
     Some(())
 }
-/// Frames of another container. `info` is the STREAMINFO body.
-pub(super) fn frames(m: &mut Media, info: &[u8], mut data: &[u8]) -> Option<()> {
-    let info = Info::new(info)?;
-    m.rate = info.rate as u32;
-    while !data.is_empty() {
-        data = &data[info.frame(data, &mut m.samples)?..]
-    }
-    Some(())
-}
 /// Write the stream description that a frame repeats in its own header.
 pub(super) fn describe(b: &[u8]) -> Option<Vec<u8>> {
     let v = *b.get(3)? as usize;

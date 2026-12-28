@@ -936,19 +936,6 @@ pub(super) struct Track {
     links: Vec<Link>,
 }
 impl Track {
-    pub(super) fn new(b: &[u8]) -> Option<Self> {
-        Some(Self {
-            links: vec![Link::new(b)?],
-        })
-    }
-    pub(super) fn add(
-        &mut self,
-        packet: &[u8],
-        ranges: &[(u64, usize)],
-        padding: u64,
-    ) -> Option<()> {
-        self.links.last_mut()?.add(packet, ranges, padding)
-    }
     pub(super) fn samples(&self) -> Option<usize> {
         let n = self.links.iter().filter_map(Link::samples).sum();
         (n > 0).then_some(n)
