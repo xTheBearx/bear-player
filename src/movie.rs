@@ -105,6 +105,7 @@ fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
 #[derive(Default)]
 pub(super) struct Movie {
     file: Option<File>,
+    vorbis: Option<vorbis::Track>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
     languages: Vec<String>,
@@ -272,6 +273,10 @@ impl Movie {
             }
             self.captions.push(cues)
         }
+        if let Some(t) = &self.vorbis {
+            self.samples = t.samples;
+            return Some(());
+        }
         if self.audio.is_empty() {
             return Some(());
         }
@@ -300,6 +305,9 @@ impl Movie {
         start: usize,
         end: usize,
     ) -> Option<()> {
+        if let Some(t) = &mut self.vorbis {
+            return t.load(r, m, start, end);
+        }
         // End streamed windows at an AAC packet boundary. A partial window
         // would otherwise force a decoder reset on each sequential refill.
         let end = if end < self.samples {
@@ -434,7 +442,14 @@ impl Movie {
             &read(&mut file, (4, 4))?[..],
             b"ftyp" | b"moov" | b"free" | b"mdat" | b"wide" | b"skip"
         );
-        let mut a = if !iso && (magic.starts_with(&[0, 0, 1]) || magic == [0, 0, 0, 1]) {
+        let mut a = if magic == b"OggS" {
+            let t = vorbis::Track::ogg(&mut m, &mut file)?;
+            Self {
+                vorbis: Some(t),
+                tracks: 1,
+                ..Self::default()
+            }
+        } else if !iso && (magic.starts_with(&[0, 0, 1]) || magic == [0, 0, 0, 1]) {
             Self::annex(&mut m, &mut file)?
         } else if magic == [26, 69, 223, 163] {
             Self::mkv(&mut m, &mut file, selected)?
@@ -457,7 +472,11 @@ impl Movie {
     }
     pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
         let mut r = Cursor::new(b);
-        let mut a = Self::parse(m, &metadata(&mut r)?, 0)?;
+        let mut a = if b.starts_with(&[26, 69, 223, 163]) {
+            Self::mkv(m, &mut r, 0)?
+        } else {
+            Self::parse(m, &metadata(&mut r)?, 0)?
+        };
         a.setup(m, &mut r)?;
         if a.samples > LIMIT / 8 {
             return None;
@@ -547,7 +566,7 @@ impl Media {
 fn uint(b: &[u8]) -> Option<u64> {
     (b.len() <= 8).then(|| b.iter().fold(0, |n, &v| n * 256 + v as u64))
 }
-fn ebml(f: &mut File, p: &mut u64, end: u64) -> Option<(usize, u64, u64)> {
+fn ebml<R: Read + Seek>(f: &mut R, p: &mut u64, end: u64) -> Option<(usize, u64, u64)> {
     let header = read(f, (*p, (end.checked_sub(*p)? as usize).min(16)))?;
     let mut s = header.as_slice();
     let id = containers::vint(&mut s, true)?;
@@ -557,9 +576,9 @@ fn ebml(f: &mut File, p: &mut u64, end: u64) -> Option<(usize, u64, u64)> {
     (*p <= end).then_some((id, start, *p))
 }
 impl Movie {
-    fn mkv(m: &mut Media, f: &mut File, selected: usize) -> Option<Self> {
+    fn mkv<R: Read + Seek>(m: &mut Media, f: &mut R, selected: usize) -> Option<Self> {
         use containers::{element, elements, vint};
-        let end = f.metadata().ok()?.len();
+        let end = f.seek(SeekFrom::End(0)).ok()?;
         let mut pos = 0;
         let mut movie = Self::default();
         let mut ignored = vec![];
@@ -628,10 +647,15 @@ impl Movie {
                                 std::str::from_utf8(private.unwrap_or_default()).unwrap_or(""),
                             ));
                         }
-                        b"A_AAC" => {
+                        b"A_VORBIS" | b"A_AAC" => {
                             movie.tracks += 1;
                             if movie.tracks - 1 != selected {
                                 ignored.push(id);
+                                continue;
+                            }
+                            if element(track, 0x86)? == b"A_VORBIS" {
+                                movie.vorbis = Some(vorbis::Track::private(private?, m)?);
+                                audio = Some(id);
                                 continue;
                             }
                             (movie.index, movie.channels) = aac::config(private?)?;
@@ -728,7 +752,11 @@ impl Movie {
                         );
                         movie.video.push(packet)
                     } else if audio == Some(track) {
-                        movie.audio.push(packet)
+                        if let Some(t) = &mut movie.vorbis {
+                            t.add(packet, *b.get(3)?)?
+                        } else {
+                            movie.audio.push(packet)
+                        }
                     } else {
                         return None;
                     }
@@ -741,7 +769,10 @@ impl Movie {
         if !pts.is_empty() {
             (m.timeline, movie.display) = Timeline::ordered(pts, 1. / m.fps)?;
         }
-        movie.samples = movie.audio.len() * 1024;
+        movie.samples = movie
+            .vorbis
+            .as_ref()
+            .map_or(movie.audio.len() * 1024, |t| t.samples);
         (!movie.video.is_empty() || movie.samples > 0).then_some(movie)
     }
 }

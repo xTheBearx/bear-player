@@ -340,7 +340,7 @@ fn window(n: usize, kbd: bool) -> Vec<f64> {
     result
 }
 // Factor the IMDCT into a DCT-IV via a zero-padded, phase-shifted FFT.
-fn inverse(x: &[f64]) -> Vec<f64> {
+pub(super) fn inverse(x: &[f64]) -> Vec<f64> {
     let n = x.len();
     let size = 2 * n;
     let mut z = vec![(0., 0.); size];

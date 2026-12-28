@@ -23,6 +23,7 @@ mod stream;
 pub mod text;
 mod timing;
 mod transport;
+mod vorbis;
 pub use timing::Timeline;
 pub struct Media {
     movie: Option<Box<movie::Movie>>,
@@ -127,7 +128,15 @@ impl Media {
             _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,
             _ if mp2::header(b).is_some() => mp2::decode(&mut m, b)?,
             _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,
-            b"OggS" => flac::ogg(&mut m, b)?,
+            b"OggS" => {
+                if b.get(27 + *b.get(26)? as usize..)?
+                    .starts_with(b"\x01vorbis")
+                {
+                    vorbis::decode(&mut m, b)?
+                } else {
+                    flac::ogg(&mut m, b)?
+                }
+            }
             b"fLaC" => flac::decode(&mut m, b)?,
             b"RIFF" if b.get(8..12)? == b"WAVE" => {
                 let mut fmt = None;
@@ -185,7 +194,12 @@ impl Media {
             }
             b"YUV4" => m.y4m(b)?,
             b"RIFF" if b.get(8..12)? == b"AVI " => m.avi(&b[12..])?,
-            [26, 69, 223, 163] => m.matroska(b)?,
+            [26, 69, 223, 163] => {
+                if movie::Movie::decode(&mut m, b).is_none() {
+                    m = Self::default();
+                    m.matroska(b)?
+                }
+            }
             _ => {
                 if movie::Movie::decode(&mut m, b).is_none() {
                     m = Self::default();

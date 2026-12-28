@@ -44,7 +44,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] PNG, BMP and GIF playback and slideshows
 - [x] MPEG-1/2 video and MPEG-TS
 - [ ] AC-3 and E-AC-3
-- [ ] Vorbis and Opus in Ogg and WebM
+- [x] Vorbis in Ogg and audio-only WebM
+- [ ] Opus in Ogg and WebM
 - [ ] WMA and WMV
 - [ ] Unencrypted DVD navigation, chapters and menus
 

@@ -119,6 +119,7 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                         | "m2ts"
                         | "mts"
                         | "mka"
+                        | "webm"
                         | "avi"
                         | "wav"
                         | "aiff"

@@ -263,6 +263,22 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    for hz in (8000,16000,32000,44100,48000):
+        for nc in (1,2):
+            name=f"noise-{hz}-{nc}.ogg"
+            ff("-f","lavfi","-i",f"anoisesrc=seed=33:r={hz}:d=2.6:a=0.45","-ac",str(nc),"-c:a","libvorbis",name)
+            actual=array.array("f",example("pcm",name))
+            expected=array.array("f",ff("-i",name,"-f","f32le","-"))
+            assert len(actual)==round(hz*2.6)*2 and len(expected)==round(hz*2.6)*nc
+            for channel in range(2):
+                a=actual[channel::2]
+                ref=expected[channel%nc::nc]
+                assert max(abs(x-y) for x,y in zip(a,ref))<0.00001
+            example("seek",name)
+    ff("-i",name,"-c","copy","audio.webm")
+    assert example("pcm","audio.webm").startswith(example("pcm",name))
+    example("seek","audio.webm")
+    print("Vorbis mono/stereo, five rates, Ogg and WebM seek OK")
     for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
         name=f"{hz}-{br}.mp2"
         ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)
