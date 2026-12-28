@@ -89,6 +89,7 @@ impl Filters {
         blocks: &[(usize, usize, usize, usize, usize)],
         coded: &[bool],
         indices: &[Option<usize>],
+        levels: &[[i8; 4]],
         refs: &[u8],
         global: &[bool],
         restore: &super::restoration::Grid,
@@ -114,9 +115,9 @@ impl Filters {
         }
         for pass in 0..2 {
             for &(p, x, y, bw, bh) in blocks {
-                let base_level = self.level[if p == 0 { pass } else { p + 1 }];
-                if (base_level == 0 && !(p == 0 && self.deltas && self.level[..2] != [0, 0]))
-                    || [x, y][pass] == 0
+                let kind = if p == 0 { pass } else { p + 1 };
+                let base_level = self.level[kind];
+                if (base_level == 0 && !(p == 0 && self.level[..2] != [0, 0])) || [x, y][pass] == 0
                 {
                     continue;
                 }
@@ -131,6 +132,8 @@ impl Filters {
                 let step = [1, stride];
                 for i in 0..n {
                     let get_level = |u: usize, v: usize| {
+                        let unit = ((v << sub) / 64) * w.div_ceil(64) + (u << sub) / 64;
+                        let base_level = (base_level + levels[unit][kind] as i32).clamp(0, 63);
                         if !self.deltas {
                             return base_level;
                         }

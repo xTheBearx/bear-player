@@ -43,6 +43,7 @@ pub(super) struct Frame {
     w: usize,
     h: usize,
     cells: [Vec<Cell>; 3],
+    pub levels: Vec<[i8; 4]>,
     pub indices: Vec<Option<usize>>,
     pub coded: Vec<bool>,
     pub edges: Vec<(usize, usize, usize, usize, usize)>,
@@ -55,9 +56,17 @@ impl Frame {
             h,
             select,
             cells: [w * h / 16, w * h / 64, w * h / 64].map(|n| vec![Cell::default(); n]),
+            levels: vec![[0; 4]; w.div_ceil(64) * h.div_ceil(64)],
             indices: vec![None; w.div_ceil(64) * h.div_ceil(64)],
             coded: vec![false; w * h / 64],
             edges: Vec::new(),
+        }
+    }
+    pub fn store_levels(&mut self, b: Block, sb: usize, levels: [i8; 4]) {
+        for y in (b.y..(b.y + sb).min(self.h)).step_by(64) {
+            for x in (b.x..(b.x + sb).min(self.w)).step_by(64) {
+                self.levels[y / 64 * self.w.div_ceil(64) + x / 64] = levels;
+            }
         }
     }
     fn partition(

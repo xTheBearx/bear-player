@@ -183,5 +183,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 explicit two-reference selection, joint motion vectors, distance weighting and difference masks
 - [x] AV1 edge candidate clamping, wedge masks and lookahead comparisons at 8, 10 and 12 bits
 - [x] AV1 single-tile Wiener and self-guided restoration, 128-pixel quantized blocks, narrow chroma palette stride
+- [x] AV1 inherited deblocking deltas, shared and independent superblock filter adjustments
 - [ ] AV1 remaining filter and extended motion conformance
 - [x] HDR tone mapping and automatic color space selection

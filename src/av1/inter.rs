@@ -228,7 +228,9 @@ impl Model {
                         )?;
                     }
                     if let Some(state) = self.quant.as_mut() {
-                        state.coeff.update_index(&mut s, b, sb, skip)?;
+                        state
+                            .coeff
+                            .update_index(&mut s, b, sb, skip, quant.as_mut()?)?;
                     }
                     let count = usize::from(b.y > 0 && above[b.x / 4].intra)
                         + usize::from(b.x > 0 && left[(b.y % sb) / 4].intra);
@@ -1166,6 +1168,7 @@ impl Model {
                     &q.edges,
                     &q.coded,
                     &q.indices,
+                    &q.levels,
                     &grid,
                     &global_mode,
                     &restore,
