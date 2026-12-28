@@ -100,8 +100,24 @@ impl Tiles {
         let mut decode = |d: &[u8], w, h, id| {
             if q > 0 {
                 return super::quant::tile(
-                    d, update, w, h, seq.sb, seq.depth, q, select, reduced_tx, screen, seq.filter,
-                    seq.edge, filters,
+                    d,
+                    update,
+                    w,
+                    h,
+                    seq.sb,
+                    seq.depth,
+                    q,
+                    select,
+                    reduced_tx,
+                    screen,
+                    seq.filter,
+                    seq.edge,
+                    filters,
+                    if id == self.context {
+                        model.take()
+                    } else {
+                        None
+                    },
                 );
             }
             intra::tile(

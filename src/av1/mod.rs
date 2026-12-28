@@ -416,10 +416,8 @@ impl Sequence {
         let tiles = tiles::Tiles::parse(&mut b, self)?;
         // All quantizer deltas zero, no segmentation or quantization matrices.
         let q = b.get(8)?;
-        // Until all quantized contexts can be restored, never substitute
-        // a lossless probability model for a quantized primary reference.
-        if q > 0 && keep {
-            *model = None
+        if let Some(m) = model.as_deref_mut() {
+            m.prediction_only = q != 0;
         }
         let model = if keep { model.as_deref_mut() } else { None };
         if b.flag()? || self.separate && b.flag()? || b.get(4)? != 0 {
@@ -431,7 +429,7 @@ impl Sequence {
             if intrabc || b.flag()? {
                 return None;
             }
-            filters = filters::Filters::read(&mut b, self.cdef)?;
+            filters = filters::Filters::read(&mut b, self.cdef, true)?;
             if self.restoration && b.get(6)? != 0 {
                 return None;
             }
@@ -546,7 +544,22 @@ impl Decoder {
         }
         let keep = update && !b.flag()?;
         let tiles = tiles::Tiles::parse(&mut b, seq)?;
-        if !tiles.single() || b.get(9)? != 0 || seq.separate && b.flag()? || b.get(5)? != 0 {
+        let q = b.get(8)?;
+        if !tiles.single() || b.flag()? || seq.separate && b.flag()? || b.get(4)? != 0 {
+            return None;
+        }
+        let mut post = filters::Filters::default();
+        if q != 0 {
+            if b.flag()? {
+                return None;
+            }
+            post = filters::Filters::read(&mut b, seq.cdef, false)?;
+            if seq.restoration && b.get(6)? != 0 {
+                return None;
+            }
+            b.skip(1)?;
+        }
+        if b.flag()? {
             return None;
         }
         let warped = seq.warped && b.flag()? && !integer;
@@ -577,6 +590,7 @@ impl Decoder {
         } else {
             self.models[refs[primary]].clone()?
         };
+        model.prediction_only |= q != 0;
         let original = (!keep).then(|| model.clone());
         let frame = model.decode(
             tile,
@@ -598,6 +612,7 @@ impl Decoder {
             seq.edge,
             seq.inter_intra,
             seq.dual,
+            post,
         )?;
         let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];

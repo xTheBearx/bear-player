@@ -457,6 +457,15 @@ with tempfile.TemporaryDirectory() as temp:
          "F+lhKmjbEZSp4npmGtvJiXe8eTXPp2dWBgX6q1m9WXPbajj+uvKyyMj/kmfAO6NCho46b4FPXGSWMFpUavbaAfJv"
          "V+Kd7pmrlDT49pSQ2H/+ZGOfhGVX3+q3r8KSRp3bWuc+ZpFf0PANNwGHJtQyl+eJOKJ6uSHioUbwEG0D1+U3kR+Z"
          "gA=="),
+        (8,256,256,
+         "REtJRgAAIABBVjAxAAEAARkAAAABAAAAAQAAAAAAAACwAQAAAAAAAAAAAAASAAoLAAAAA7//+bXyAIAyngMUACMg"
+         "AgiyIlusuugBtdRwvGwSpUtvv4LJUkkte5hzlzlOe63E5WC7j5SZFjlaUt8NM9ZdNgWBqu7Ma6VV3B5f+/I812CC"
+         "Nzk7GC5HsE6IVXQ+RppMv0jifGGtoNE3FArnuPVF7URfcMRq1lpGH57QJk3AyIFKJzPDFd5NQUINnMg8v+YuSpnE"
+         "OJov18MOQSyCQqVepcYtI5CH3tGccTKYkbzVr6d9vnw64Zk9n+YrtIT+/ZpQ+QBFuZJPDyCq0qPr+HazmNtWeROg"
+         "pHw4+6MayemIzF/E/F3mRCHYUOlCpZxYk5nWR0Q1SPv2dcDo1D5pN1IFDv5WlpvCmCW2VJpQ2UVr1KXN8jqm5m9R"
+         "GzkXd1Lr2VnekytNoD167gRrItw5jUi1gTwXNflNFSKGOUP8/L7jWyHL4BAO3VUcmTOu+HNwPgzlt9fPZmeNpJfN"
+         "RQ3M5MM2tcPYvZmn7fU/JLUO+rAKr2Dfbpeabu5U6XfEehp6313vsSYZ+QT0NjkzmB2MqZfRLaOWanFz7LSbeAZd"
+         "VqTr1Q7e5lqZW6UYpPA="),
     ]):
         name=f"quant-{vector}-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))
@@ -473,6 +482,18 @@ with tempfile.TemporaryDirectory() as temp:
         assert example("rgb",name)==expected
         example("seek",name)
         print(name,"quantized AV1 pixels and seeking OK")
+
+    # Quantized SMPTE bars with five prediction-only pictures and deblocking.
+    (root/"predicted.ivf").write_bytes(base64.b64decode(
+         "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABgAAAAAAAADiAAAAAAAAAAAAAAASAAoNAAAAA7T/c2vkQICBQTLOARQA"
+         "INABBAACAICA1/5iAVFi0Mz3Z9ufAtCSWhXQArVe1XpynWIRvpoFXQ4j3+RNtukTH6PYDUuuBpCn7yIjJufwRdBl"
+         "zcegt6sj+OiVoriQ3bMbRtDv3UlXoeH85k/HXv/8kmbnGdXITljqEwv4IS0ngX1It72q8pi0tp3yOQYgSXF59x+x"
+         "bitTx2FVsxwtfJpHWFKB12a1u1Y2IBX/nZaOllTXIl5X7vmzDc1YW53AealZYdlwQcvYI45TD+4XamgWv6RdUZO0"
+         "BzkET36sGgAAAAEAAAAAAAAAEgAyFjMBwEAAAAaOgAQQAAkAAIAAl74SSaAZAAAAAgAAAAAAAAASADIVMwJggAEA"
+         "BooABBAACQAAgACcV8tAGAAAAAMAAAAAAAAAEgAyFDMDYQICAAaKAAQQAAkAAIAAn036GAAAAAQAAAAAAAAAEgAy"
+         "FDMEYgRDAAaKAAQQAAkAAIAAoNYwGAAAAAUAAAAAAAAAEgAyFDMFZAaMAAaKAAQQAAkAAIAAoiGA"))
+    compare_video("predicted.ivf",6)
+    example("seek","predicted.ivf")
 
     # Sparse luma and chroma changes across three predicted pictures.
     # With libaom 3.12.1, blocks select both LAST and GOLDEN references.

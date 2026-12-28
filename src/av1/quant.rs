@@ -500,6 +500,7 @@ pub(super) fn tile(
     filter: bool,
     edge: bool,
     filters: super::filters::Filters,
+    model: Option<&mut super::inter::Model>,
 ) -> Option<Vec<u16>> {
     let mut s = Symbols::new(data, update)?;
     let mut tree = Tree::default();
@@ -542,6 +543,7 @@ pub(super) fn tile(
         ]
     });
     let mut uv_top = vec![false; width.div_ceil(8) + 8];
+    let mut indices = vec![None; width.div_ceil(64) * height.div_ceil(64)];
     let mut coded = vec![false; width.div_ceil(8) * height.div_ceil(8)];
     let pixels = width * height;
     let mut out = vec![0; pixels * 3 / 2];
@@ -565,6 +567,12 @@ pub(super) fn tile(
                 let col = b.x / 4;
                 let ctx = above[b.x / 4].skip as usize + side[row].skip as usize;
                 let skip = s.read(&mut skip_cdf[ctx])? != 0;
+                if !skip {
+                    filters.select(
+                        &mut s,
+                        &mut indices[b.y / 64 * width.div_ceil(64) + b.x / 64],
+                    )?;
+                }
                 let mode = s.read(&mut ymode[above[b.x / 4].mode * 5 + side[row].mode])?;
                 let read_angle =
                     |s: &mut Symbols, angles: &mut [[usize; 8]; 8], m: usize| -> Option<i32> {
@@ -921,7 +929,10 @@ pub(super) fn tile(
         }
     }
     s.finish()?;
-    filters.apply(&mut out, width, height, depth, &blocks, &coded);
+    if let Some(model) = model {
+        model.inherit_partition(tree, skip_cdf);
+    }
+    filters.apply(&mut out, width, height, depth, &blocks, &coded, &indices);
     Some(out)
 }
 

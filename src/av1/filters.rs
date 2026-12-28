@@ -5,12 +5,13 @@ use crate::bits::Bits;
 pub(super) struct Filters {
     level: [i32; 4],
     sharp: i32,
-    strength: [i32; 2],
+    strength: [[i32; 2]; 8],
+    bits: usize,
     damping: usize,
 }
 
 impl Filters {
-    pub fn read(b: &mut Bits<'_>, cdef: bool) -> Option<Self> {
+    pub fn read(b: &mut Bits<'_>, cdef: bool, intra: bool) -> Option<Self> {
         let mut f = Self::default();
         for level in &mut f.level[..2] {
             *level = b.get(6)? as i32;
@@ -27,24 +28,38 @@ impl Filters {
             }
             // Default INTRA_FRAME reference delta is +1.
             for l in &mut f.level {
-                if *l > 0 {
+                if intra && *l > 0 {
                     *l = (*l + (1 << (*l >> 5))).min(63);
                 }
             }
         }
         if cdef {
             f.damping = 3 + b.get(2)?;
-            if b.get(2)? != 0 {
-                return None;
+            f.bits = b.get(2)?;
+            for strength in &mut f.strength[..1 << f.bits] {
+                *strength = [b.get(6)? as i32, b.get(6)? as i32];
             }
-            f.strength = [b.get(6)? as i32, b.get(6)? as i32];
         }
         Some(f)
     }
+    pub fn deblocking(self) -> bool {
+        self.level != [0; 4]
+    }
     pub fn active(self) -> bool {
-        self.level != [0; 4] || self.strength != [0; 2]
+        self.level != [0; 4] || self.strength != [[0; 2]; 8]
     }
 
+    // Read once at the first non-skipped block in each 64x64 filter unit.
+    pub fn select(&self, s: &mut super::Symbols, slot: &mut Option<usize>) -> Option<()> {
+        if slot.is_none() {
+            let mut value = 0;
+            for _ in 0..self.bits {
+                value = value * 2 + s.read(&mut [16384, 32768, 0])?;
+            }
+            *slot = Some(value);
+        }
+        Some(())
+    }
     pub fn apply(
         self,
         img: &mut [u16],
@@ -53,6 +68,7 @@ impl Filters {
         depth: usize,
         blocks: &[(usize, usize, usize, usize, usize)],
         coded: &[bool],
+        indices: &[Option<usize>],
     ) {
         let shift = depth - 8;
         let mut sizes = vec![[0u8; 2]; w * h / 16 + w * h / 64];
@@ -113,7 +129,7 @@ impl Filters {
                 }
             }
         }
-        if self.strength == [0; 2] {
+        if coded.is_empty() || self.strength == [[0; 2]; 8] {
             return;
         }
         let src = img.to_vec();
@@ -125,7 +141,8 @@ impl Filters {
                 let (dir, var) = direction(&src[y * w + x..], w, shift);
                 for p in 0..3 {
                     let sub = usize::from(p != 0);
-                    let s = self.strength[sub];
+                    let s =
+                        self.strength[indices[y / 64 * w.div_ceil(64) + x / 64].unwrap_or(0)][sub];
                     if s == 0 {
                         continue;
                     }

@@ -7,6 +7,7 @@ use super::{
 use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct Model {
+    pub(super) prediction_only: bool,
     tree: Tree,
     blend: super::blend::Model,
     vectors: super::motion::Motion,
@@ -30,6 +31,7 @@ fn binary(x: usize) -> [usize; 3] {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            prediction_only: false,
             tree: Default::default(),
             blend: Default::default(),
             vectors: Default::default(),
@@ -118,19 +120,22 @@ impl Default for Model {
     }
 }
 impl Model {
-    pub(super) fn inherit_key(
-        &mut self,
-        mut tree: Tree,
-        mut skip: [[usize; 3]; 3],
-        mut coef: Residual,
-        mut intra: super::intra::Intra,
-    ) {
+    pub(super) fn inherit_partition(&mut self, mut tree: Tree, mut skip: [[usize; 3]; 3]) {
         tree.reset_counts();
         for c in &mut skip {
-            c[2] = 0
+            c[2] = 0;
         }
         self.tree = tree;
         self.skip = skip;
+    }
+    pub(super) fn inherit_key(
+        &mut self,
+        tree: Tree,
+        skip: [[usize; 3]; 3],
+        mut coef: Residual,
+        mut intra: super::intra::Intra,
+    ) {
+        self.inherit_partition(tree, skip);
         coef.reset_counts();
         self.coef = coef;
         intra.reset();
@@ -157,7 +162,9 @@ impl Model {
         edge: bool,
         inter_intra: bool,
         dual: bool,
+        post: super::filters::Filters,
     ) -> Option<Arc<Vec<u16>>> {
+        let mut edges = Vec::new();
         let mut image: Option<Arc<Vec<u16>>> = None;
         let pixels = width * height;
         let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
@@ -182,6 +189,9 @@ impl Model {
                     let skip_ctx =
                         above[b.x / 4].skip as usize + left[(b.y % sb) / 4].skip as usize;
                     let skip = s.read(&mut self.skip[skip_ctx])? != 0;
+                    if self.prediction_only && !skip {
+                        return None;
+                    }
                     let count = usize::from(b.y > 0 && above[b.x / 4].intra)
                         + usize::from(b.x > 0 && left[(b.y % sb) / 4].intra);
                     let context = match (adjacent, count) {
@@ -191,6 +201,9 @@ impl Model {
                         _ => 3,
                     };
                     if s.read(&mut self.inter[context])? == 0 {
+                        if self.prediction_only {
+                            return None;
+                        }
                         for row in b.y / 4..((b.y + b.h).min(height) / 4) {
                             let start = row * (width / 4);
                             sizes[start + b.x / 4..start + (b.x + b.w).min(width) / 4]
@@ -594,6 +607,24 @@ impl Model {
                         uv_top[b.x / 8..b.x / 8 + (b.w / 8).max(1)].fill(false);
                         uv_side[b.y % sb / 8..b.y % sb / 8 + (b.h / 8).max(1)].fill(false);
                     }
+                    if post.deblocking() {
+                        // Skipped inter blocks only filter prediction boundaries.
+                        if r > 2 {
+                            return None;
+                        }
+                        edges.push((0, b.x, b.y, b.w, b.h));
+                        if chroma {
+                            for p in 1..3 {
+                                edges.push((
+                                    p,
+                                    (b.x / 2) & !3,
+                                    (b.y / 2) & !3,
+                                    (b.w / 2).max(4),
+                                    (b.h / 2).max(4),
+                                ));
+                            }
+                        }
+                    }
                     for dy in (0..b.h.min(height - b.y)).step_by(64) {
                         for dx in (0..b.w.min(width - b.x)).step_by(64) {
                             for plane in 0..if chroma { 3 } else { 1 } {
@@ -755,6 +786,17 @@ impl Model {
             }
         }
         s.finish()?;
+        if !edges.is_empty() {
+            post.apply(
+                Arc::make_mut(image.as_mut()?).as_mut_slice(),
+                width,
+                height,
+                depth,
+                &edges,
+                &[],
+                &[],
+            );
+        }
         self.tree.reset_counts();
         self.vectors.reset();
         self.blend.reset();

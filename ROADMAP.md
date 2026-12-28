@@ -158,5 +158,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 split 8×8 luma DCT/ADST, directional angle deltas and intra edge filtering on quantized key frames
 - [x] AV1 8-pixel intra blocks, quantized palettes, 4-point inverse transforms and short deblocking filters
 - [x] AV1 4-pixel blocks and shared chroma, single-axis and identity transforms, rectangular intra edge extension
-- [ ] AV1 4:1 rectangular blocks, lossy inter frames, remaining filter modes, extended motion prediction and compound prediction with two references
+- [x] AV1 regional CDEF strengths and prediction-only quantized inter pictures with inherited partition probabilities and deblocking
+- [ ] AV1 4:1 rectangular blocks, quantized inter residuals and mixed modes, remaining filter modes, extended motion prediction and compound prediction with two references
 - [x] HDR tone mapping and automatic color space selection
