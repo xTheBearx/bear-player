@@ -544,7 +544,9 @@ fn clock(t: f64) -> String {
 }
 fn main() -> Result<(), String> {
     let (p, c, ctx, font) = initialize()?;
-    desktop::run(p, c, ctx, font)
+    let result = desktop::run(p, c, ctx, font);
+    engine::settle();
+    result
 }
 fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     let font = std::env::var("BEAR_FONT")

@@ -407,17 +407,20 @@ impl Ear {
         // Rounded times and small gaps do not interrupt the sound.
         let slack = (rate as i64 * 60 / 1000).max(1);
         let mut pos = 0i64;
+        // The first packet of some codecs only prepares the second one.
+        let mut silent = true;
         for (i, p) in t.packets.iter().enumerate() {
             if p.time.is_finite() {
                 let want = ((p.time - origin) * rate as f64).round() as i64;
-                if i == 0 {
+                if silent {
                     pos = want
                 } else if want - pos > slack || p.broken && want > pos {
                     pos = want
                 }
             }
             self.starts.push(pos);
-            pos += self.counts[i] as i64
+            pos += self.counts[i] as i64;
+            silent &= self.counts[i] == 0
         }
         if t.end.is_finite() {
             pos = pos.min(((t.end - origin) * rate as f64).round() as i64)
@@ -582,7 +585,8 @@ impl Movie {
         // Everything counts from the first picture or sound.
         let begin = audio.as_ref().and_then(|a| {
             let t = &layout.tracks[a.track];
-            let first = t.packets.iter().find(|p| p.time.is_finite())?;
+            let mut heard = t.packets.iter().zip(&a.counts);
+            let first = heard.find(|(p, n)| p.time.is_finite() && **n > 0)?.0;
             Some(first.time + t.skip)
         });
         let origin = layout.origin.unwrap_or_else(|| {

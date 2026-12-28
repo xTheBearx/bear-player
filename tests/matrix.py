@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory() as folder:
     encoded = bytearray((root / "a.flac").read_bytes())
     encoded[-1] ^= 1
     (root / "bad.flac").write_bytes(encoded)
-    assert "Unsupported" in sp.check_output(["cargo","run","--quiet","--example","check","--",root/"bad.flac"], text=True)
+    # What is in front of a damaged end still plays, but not the damage.
+    assert check("bad.flac")[:3] == [44100, 24255 // 4608 * 4608, 0]
     encode("-f","lavfi","-i","testsrc2=s=160x120:d=0.5","test.y4m")
     assert check("test.y4m")[2] == 13
     for codec in ["rawvideo","mjpeg"]:

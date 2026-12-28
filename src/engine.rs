@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 type OpenResult = Result<Playback, String>;
 struct Request {
@@ -166,6 +166,27 @@ struct Seek {
     output: SyncSender<Output>,
 }
 struct Stop(Arc<AtomicBool>);
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+/// Counts the decoding threads that still hold a file.
+struct Working;
+impl Working {
+    fn new() -> Self {
+        WORKERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+/// Give the threads time to remove temporary files before the program ends.
+pub fn settle() {
+    let start = Instant::now();
+    while WORKERS.load(Ordering::SeqCst) > 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(2))
+    }
+}
 impl Drop for Stop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed)
@@ -284,10 +305,14 @@ impl Playback {
             streamed: media.is_streaming(),
         };
         let (video, audio, duration) = (state.video, state.audio, state.duration);
+        let working = Working::new();
         std::thread::Builder::new()
             .name("bear-decode".into())
             .stack_size(8 << 20)
             .spawn(move || {
+                // The file is closed before the count goes down.
+                let _working = working;
+                let mut media = media;
                 while let Ok(mut job) = commands.recv() {
                     while let Ok(newer) = commands.try_recv() {
                         job = newer
@@ -722,6 +747,8 @@ fn live_segments() {
     }
     assert_eq!(p.dropped, 0);
     assert!((p.duration() - 2.).abs() < 0.001);
+    drop(p);
+    settle()
 }
 #[test]
 #[ignore = "local network server"]

@@ -89,10 +89,14 @@ def fixtures(root,marks,hybrid):
         ref=[next(j for j in range(i*1920-3000,i*1920+3000) if abs(pcm[j])>.25)/48000 for i in marks]
         assert len(aud)==len(vid)==3,(name,aud,vid)
         errors=[round((a-v)*1000,3) for a,v in zip(aud,vid)]
-        delta=max(abs(a-b-skew) for a,b in zip(aud,ref))
+        # Sound in front of the first picture moves the pictures. FFmpeg also
+        # counts 256 priming samples if they come before the start.
+        starts=[v-i/25 for v,i in zip(vid,marks)]
+        assert max(starts)-min(starts)<0.001
+        assert min(abs(starts[0]-v) for v in (0,max(0,-skew-256/48000)))<0.001,(name,starts,skew)
+        delta=max(abs(a-starts[0]-b-skew) for a,b in zip(aud,ref))
         print(name,errors,"ms, max reference difference",round(delta*1000,3),"ms",flush=True)
         assert delta<.001,(name,ref,aud,skew)
-        assert max(abs(v-i/25) for v,i in zip(vid,marks))<0.001
         assert max(abs(e-intentional) for e in errors)<1
         assert max(errors)-min(errors)<1
 
