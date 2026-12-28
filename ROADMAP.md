@@ -94,6 +94,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VC-1 picture-level 8×4, 4×8 and 4×4 transforms with selective subblock filtering
 - [x] VC-1 macroblock and per-block transform selection at all three quantizer ranges
 - [x] VC-1 Main profile B and BI pictures, reference reordering, direct and explicit motion, fixed 8×8 residuals and reverse seeks
+- [x] VC-1 Advanced progressive pictures in sequences flagged for interlaced coding (FCM=0)
 - [ ] VC-1 Advanced B pictures, remaining B modes and interlaced decoding
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles

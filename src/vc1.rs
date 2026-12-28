@@ -10,6 +10,7 @@ struct Advanced {
     post: bool,
     counter: bool,
     pulldown: bool,
+    interlace: bool,
 }
 // Start codes delimit independently escaped units. Do not carry a changed
 // entry point across a seek until the index records its full state.
@@ -49,9 +50,7 @@ impl Advanced {
         let post = b.flag()?;
         let (width, height) = dimensions(&mut b)?;
         let pulldown = b.flag()?;
-        if b.flag()? {
-            return None;
-        }
+        let interlace = b.flag()?;
         let counter = b.flag()?;
         let interp = b.flag()?;
         if !b.flag()? || b.flag()? || interp {
@@ -79,6 +78,7 @@ impl Advanced {
             post,
             counter,
             pulldown,
+            interlace,
         })
     }
     fn entry(self, data: &[u8], w: usize, h: usize) -> Option<Sequence> {
@@ -626,6 +626,10 @@ impl Sequence {
         let mut b = if let Some(adv) = self.advanced {
             payload = self.payload(data, w, h)?;
             let mut b = Bits::new(&payload);
+            // FCM=0 selects a progressive picture in an interlaced sequence.
+            if adv.interlace && b.flag()? {
+                return None;
+            }
             let skipped = b.flag()?;
             if skipped && b.get(3)? != 7 {
                 return None;
@@ -640,6 +644,9 @@ impl Sequence {
                 return self.finish(&mut b);
             }
             rounding = b.flag()?;
+            if adv.interlace {
+                b.skip(1)?;
+            } // UVSAMP
             b
         } else {
             let mut b = Bits::new(data);
@@ -1172,6 +1179,10 @@ impl Sequence {
         let mut b = if let Some(adv) = self.advanced {
             payload = self.payload(data, w, h)?;
             let mut b = Bits::new(&payload);
+            // FCM=0 selects a progressive picture in an interlaced sequence.
+            if adv.interlace && b.flag()? {
+                return None;
+            }
             if b.get(2)? != 3 || (b.flag()? && b.flag()?) {
                 return None;
             }
@@ -1181,7 +1192,7 @@ impl Sequence {
             if adv.pulldown {
                 b.skip(2)?
             }
-            b.skip(1)?;
+            b.skip(1 + usize::from(adv.interlace))?; // RNDCTRL and optional UVSAMP
             b
         } else {
             let mut b = Bits::new(data);
@@ -1809,6 +1820,18 @@ mod tests {
             assert!(transform_code(&mut b, q, false).is_none());
             assert!(submask(&mut b, q, 3).is_none());
         }
+    }
+    #[test]
+    fn interlace_sequence_requires_progressive_frame_mode() {
+        let header = [
+            0, 0, 1, 15, 0xd2, 0xd4, 4, 0xf0, 0x3b, 0x48, 0x80, 0, 0, 1, 14, 0x44, 0x18, 0x80,
+        ];
+        let seq = Sequence::wvc1(&header, 160, 120).unwrap();
+        let skipped = |bits| seq.repeats(&[0, 0, 1, 13, bits], 160, 120);
+        assert!(skipped(0x7c).is_some());
+        // Neither interlaced frame nor field mode may alias a reference.
+        assert!(skipped(0xbe).is_none());
+        assert!(skipped(0xfe).is_none());
     }
     #[test]
     fn vertical_ac_and_rejection() {

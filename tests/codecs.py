@@ -2079,6 +2079,7 @@ with tempfile.TemporaryDirectory() as temp:
         return out
     sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
     entry=unit(14,"0100010000011000")
+    progressive=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")+entry
     movie=sequence+entry
     overlap=sequence+unit(14,"0100110000111000")
     for i,q in enumerate([3,6,8,9,12,19,5,11]):
@@ -2102,6 +2103,11 @@ with tempfile.TemporaryDirectory() as temp:
             picture+=flags+coefficients
             both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
         overlap+=unit(13,both)
+        # FCM=0, UVSAMP after rounding control except on skipped frames.
+        progressive+=unit(13,"0"+picture[:4]+str(i%2)+picture[4:])
+        for packet in predicted("00",i):
+            progressive+=unit(13,"0"+packet[:2]+str(i%2)+packet[2:])
+        progressive+=unit(13,"01111")
         movie+=unit(13,picture)
         for packet in predicted("00",i):
             movie+=unit(13,packet)
@@ -2169,6 +2175,10 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","filtered.vc1","-c","copy","-packet_size","512","filtered.wmv")
     compare_video("filtered.wmv",48)
     example("seek","filtered.wmv")
+    (root/"fcm.vc1").write_bytes(progressive)
+    ff("-r","25","-f","vc1","-i","fcm.vc1","-c","copy","-packet_size","512","fcm.wmv")
+    compare_video("fcm.wmv",40)
+    example("seek","fcm.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
