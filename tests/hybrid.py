@@ -2,7 +2,17 @@
 import random
 
 
-def packet(snr, mode, pointers, checksum):
+def checksum(data):
+    crc=0
+    for byte in data[2:-2]:
+        crc^=byte<<8
+        for _ in range(8):
+            crc=((crc<<1)^(0x8005 if crc&32768 else 0))&65535
+    data[-2:]=crc.to_bytes(2,"big")
+    return bytes(data)
+
+
+def packet(snr, mode, pointers, *, silent=False):
     # Mono 48 kHz, 1024 bytes, no coupling. Use fixed exponent 6 for
     # bins 0..72 so that gain and vector bit counts are deterministic.
     header = (f"{0x0b77:016b}" + "00000" + f"{511:011b}" + "00110010"
@@ -33,5 +43,9 @@ def packet(snr, mode, pointers, checksum):
                 payload += f"{j:01b}" + "01".ljust(length - 1, "0")
             else:
                 payload += f"{rng.randrange(1 << (bits-2)):0{bits}b}"
+    if silent:
+        # Scalar mode zero has fixed-width signed mantissas.
+        assert mode == 0 and min(bins) >= 8
+        payload = "0" * len(payload)
     frame = header + audio + block + payload + "0000" * 5
     return checksum(bytearray(int(frame.ljust(8192, "0"), 2).to_bytes(1024, "big")))

@@ -393,14 +393,7 @@ with tempfile.TemporaryDirectory() as temp:
         data=bytearray(bits.to_bytes(len(dep),"big"))
         data[2]|=stream<<3
         return checksum(data)
-    def checksum(data):
-        crc=0
-        for byte in data[2:-2]:
-            crc^=byte<<8
-            for _ in range(8):
-                crc=((crc<<1)^(0x8005 if crc&32768 else 0))&65535
-        data[-2:]=crc.to_bytes(2,"big")
-        return bytes(data)
+    from hybrid import checksum
     assert mapped(512)==dep
     # E.1.3.2.27. Repackage the stereo core with block offsets just
     # below, at and above the 512-word boundary.
@@ -527,7 +520,7 @@ with tempfile.TemporaryDirectory() as temp:
     for snr,pointers in [(8,(6,3,1)),(9,(8,5,3)),(10,(8,7,5)),(15,(11,10,10)),(35,(19,19,19))]:
         for mode in range(4 if snr==15 else 1):
             name=f"hybrid-{snr}-{mode}.eac3"
-            (root/name).write_bytes(hybrid_packet(snr,mode,pointers,checksum)*4)
+            (root/name).write_bytes(hybrid_packet(snr,mode,pointers)*4)
             ref=array.array("f",ff("-f","eac3","-i",name,"-f","f32le","-"))
             pcm=array.array("f",example("pcm",name))[::2]
             assert len(pcm)==len(ref)==6144

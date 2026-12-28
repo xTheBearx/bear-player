@@ -9,7 +9,12 @@ import wave
 
 
 def check(root):
-    marks=[5,15,25]
+    fixtures(root,[5,15,25],False)
+    # Align the video flashes with 32 ms E-AC-3 packet boundaries.
+    fixtures(root,[4,12,20],True)
+
+
+def fixtures(root,marks,hybrid):
     samples=array.array('h',[0])*(48000*6//5)
     for index in marks:
         for n in range(480):
@@ -21,7 +26,7 @@ def check(root):
         v.write(b"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C420\n")
         for i in range(30):
             v.write(b"FRAME\n"+bytes([235 if i in marks else 16])*19200+b"\x80"*9600)
-    for name,video,audio,flags in [
+    cases=[
         ("avc.mp4","libx264","aac",["-bf","0","-aac_pns","0"]),
         ("hevc.mp4","libx265","aac",["-x265-params","log-level=error:pools=none:wpp=0:open-gop=0","-aac_pns","0"]),
         ("vp8.webm","libvpx","libvorbis",[]),
@@ -36,7 +41,15 @@ def check(root):
         ("eac3.mkv","libx264","eac3",["-bf","0"]),
         ("mpeg1.mpg","mpeg1video","mp2",["-bf","0"]),
         ("mpeg2.ts","mpeg2video","mp2",["-bf","0"]),
-    ]:
+    ]
+    if hybrid:
+        from hybrid import packet
+        quiet=packet(15,0,(11,10,10),silent=True)
+        burst=packet(15,3,(11,10,10))
+        (root/"bursts.eac3").write_bytes(b"".join(
+            burst if i in (5,15,25) else quiet for i in range(38)))
+        cases=[("aht.mkv","libx264","copy",["-bf","0"])]
+    for name,video,audio,flags in cases:
         path=root/name
         def ff(*args):
             return subprocess.check_output(["ffmpeg","-y","-loglevel","error",*args],cwd=root)
@@ -45,7 +58,14 @@ def check(root):
             "celt.webm":("96k",2), "surround.webm":("320k",6),
         }.get(name,("128k",2))
         intentional={"late.mkv":60,"early.mkv":-60}.get(name,0)
-        ff("-i","flash.y4m","-itsoffset",str(intentional/1000),"-i","clicks.wav","-threads","1","-c:v",video,"-c:a",audio,
+        if hybrid:
+            channels=1
+            # The synthesized burst first crosses the threshold at sample 202.
+            intentional=202/48
+            ff("-i","flash.y4m","-f","eac3","-i","bursts.eac3","-threads","1",
+               "-c:v",video,"-c:a",audio,*flags,name)
+        else:
+            ff("-i","flash.y4m","-itsoffset",str(intentional/1000),"-i","clicks.wav","-threads","1","-c:v",video,"-c:a",audio,
            "-b:a",bitrate,"-ac",str(channels),*flags,name)
         output=subprocess.check_output(["target/release/examples/sync",path],text=True)
         def times(tag):
