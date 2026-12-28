@@ -211,10 +211,10 @@ fn wide_chroma_tables() {
     for t in &TABLES.zeros[2] {
         assert!(t.rest.is_empty() && t.first.iter().all(|v| v.1 > 0))
     }
-    // Two coefficients with two trailing ones, 1 and -1, one zero between.
+    // Two coefficients with two trailing ones, 1 and -1, after one zero.
     let data = bits("001010110");
     let mut r = Reader::new(&data);
     let mut out = [0; 8];
     assert_eq!(block(&mut r, 18, 8, |i, v| out[i] = v), Some(2));
-    assert_eq!((out, r.pos), ([-1, 0, 1, 0, 0, 0, 0, 0], 8));
+    assert_eq!((out, r.pos), ([0, -1, 1, 0, 0, 0, 0, 0], 8));
 }
