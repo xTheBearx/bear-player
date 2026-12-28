@@ -114,7 +114,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
 - [x] WMA Lossless 32-bit adaptive filter accumulation and signed 16-bit weight updates at both limits
-- [ ] WMA Lossless seed field widths for small adaptive filter shifts
+- [x] WMA Lossless seed field widths for all 16 shifts in adaptive stages and cross-channel filters
 - [ ] Decode WMA Lossless arithmetic-coded residuals
 - [ ] Verify WMA Lossless prediction and seeking against original encoder output
 - [x] Experimental ten- and sixteen-pole WMA Voice comfort noise with spectral and level comparisons, trimmed durations and WAV/ASF seeks

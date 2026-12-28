@@ -3259,13 +3259,25 @@ with tempfile.TemporaryDirectory() as temp:
     print("WMA Lossless cross-channel prediction for three through eight speakers OK")
     # High-amplitude 24-bit impulses exercise the prefilter accumulator before
     # the shift. The final reset ends exactly at a packet boundary.
-    for mode in ("fixed","fixed-pair","cross","stage"):
+    for mode in ("fixed","fixed-pair","cross","stage","cross-width","stage-width"):
         stem=f"wide-{mode}"
         frames=[]
-        for i,weight in enumerate((8192,16384,32767,32768)*2):
+        cases=range(16) if mode.endswith("-width") else (8192,16384,32767,32768)*2
+        for i,weight in enumerate(cases):
             first=7000000 if i<4 else -7000000
             stage="00000000011111"
-            if mode=="cross":
+            if mode.endswith("-width"):
+                # One reset per shift. The width field is absent at shift
+                # zero. At higher shifts send a nonzero width code.
+                first=1024
+                field="" if i==0 else format(1,f"0{i.bit_length()}b")
+                if mode=="cross-width":
+                    seeds="01"+"00" if i==0 else "001"+"000"
+                    body="0010001"+"0000"+f"{i:04b}"+"1"+field+seeds+"0"
+                else:
+                    body="00100001"
+                    stage="0000000001"+f"{i:04b}"+"0000"+field+("01" if i==0 else "001")
+            elif mode=="cross":
                 # Two previous samples, signed 16-bit seeds, no stage seeds.
                 body="0010001"+"00001111"+"11110"+f"{weight:016b}"+"0"*16+"0"
             elif mode=="stage":

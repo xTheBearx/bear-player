@@ -402,6 +402,13 @@ first differences. Both filters preserve history across reads and seeks.
 Tests compare three through eight channels with a separate downmix of
 reference PCM. This includes inactive planes, resets, both sample depths
 and LFE contributions to prediction before the stereo downmix.
+In both adaptive filters the field giving the seed precision uses the bit
+length of the filter shift. A zero shift implies two bits per seed and
+omits the precision field. For shifts 1, 2–3, 4–7 and 8–15 the field
+occupies one, two, three and four bits respectively. Add two to its
+value to get the number of bits per seed. Generated streams check all
+16 shifts for both filters, including continuation frames and seeks.
+
 Both adaptive filters wrap the dot product, including the rounding bias,
 at 32 bits. Each prediction uses the previous signed 16-bit weights.
 Weight updates wrap at 16 bits, including when a unit residual pushes

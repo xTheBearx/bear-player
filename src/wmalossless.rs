@@ -40,11 +40,18 @@ struct Filter {
     history: Vec<i32>,
 }
 
+// The seed width minus two occupies just enough bits to represent
+// the shift. With shift zero the width is implicitly two.
+fn seed_width(b: &mut Bits, shift: usize) -> Option<usize> {
+    let bits = (usize::BITS - shift.leading_zeros()) as usize;
+    Some(2 + b.get(bits)?)
+}
+
 impl Filter {
     fn read_weights(&mut self, b: &mut Bits) -> Option<()> {
         let bits = self.weights.len().next_power_of_two().ilog2() as usize;
         let count = 1 + b.get(bits)?;
-        let width = 2 + b.get(4)?;
+        let width = seed_width(b, self.shift)?;
         for weight in self.weights.get_mut(..count)? {
             // Align the transmitted fraction to the stage's binary
             // point before interpreting the low word as signed.
@@ -451,7 +458,7 @@ fn decode_block(
             let shift = b.get(4)?;
             let mut weights: Vec<_> = (0..mix.len()).map(|ch| vec![0; order + ch]).collect();
             if b.flag()? {
-                let width = 2 + b.get(4)?;
+                let width = seed_width(b, shift)?;
                 for (ch, row) in weights.iter_mut().enumerate() {
                     // Previous sample times are newest first, but within
                     // each time the channels are written left to right.
@@ -595,6 +602,30 @@ mod tests {
                 assert_eq!(plan.sizes[0][..2], [2, 0]);
                 assert_eq!(plan.sizes[1][..2], [1, 1]);
                 assert!(plan.reset);
+            }
+        }
+    }
+
+    #[test]
+    fn seed_width_boundaries() {
+        for (shift, bits) in [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (4, 3),
+            (7, 3),
+            (8, 4),
+            (15, 4),
+        ] {
+            for end in 0..=bits {
+                let mut b = Bits::new(&[0xff]);
+                b.end = end;
+                assert_eq!(
+                    seed_width(&mut b, shift),
+                    (end == bits).then_some(1 + (1 << bits))
+                );
+                assert_eq!(b.pos, if end == bits { bits } else { 0 });
             }
         }
     }
