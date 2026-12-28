@@ -3,45 +3,227 @@ fn word(b: &[u8], offset: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(offset..offset + 2)?.try_into().ok()?) as usize)
 }
 pub(super) fn bmp(m: &mut Media, b: &[u8]) -> Option<()> {
-    let offset = le(b, 10)?;
-    let dib = le(b, 14)?;
-    if dib < 40 || offset < 14 + dib || word(b, 26)? != 1 || le(b, 30)? != 0 {
+    let header = b.get(14..)?;
+    let h = (le(header, 8)? as i32).unsigned_abs() as usize;
+    m.dimensions(le(header, 4)?, h, 0.2)?;
+    m.frames.push(dib(header, b.get(le(b, 10)?..)?)?);
+    Some(())
+}
+/// Pixels of a Windows bitmap after a BITMAPINFOHEADER, which its masks and
+/// palette follow, as in files and in AVI.
+pub(super) fn dib(f: &[u8], image: &[u8]) -> Option<Vec<u8>> {
+    let size = le(f, 0)?;
+    let (w, rows) = (le(f, 4)?, le(f, 8)? as i32);
+    let h = rows.unsigned_abs() as usize;
+    let (depth, kind) = (word(f, 14)?, le(f, 16)?);
+    let depth = if depth == 15 { 16 } else { depth };
+    if size < 40 || w == 0 || w * h * 3 > crate::LIMIT || f.len() < size {
         return None;
     }
-    let w = le(b, 18)?;
-    let signed = le(b, 22)? as i32;
-    let h = signed.unsigned_abs() as usize;
-    m.dimensions(w, h, 0.2)?;
-    let depth = word(b, 28)?;
-    if !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32) {
-        return None;
-    }
-    let stride = (w * depth).div_ceil(32) * 4;
-    let palette = b.get(14 + dib..offset)?;
-    let image = b.get(offset..offset + stride * h)?;
+    let masks: [usize; 3] = match (depth, kind) {
+        (1 | 4 | 8 | 24, 0) | (8, 1) | (4, 2) => [0; 3],
+        (16, 0) => [31 << 10, 31 << 5, 31],
+        (32, 0) => [255 << 16, 255 << 8, 255],
+        (16 | 32, 3 | 6) => [le(f, 40)?, le(f, 44)?, le(f, 48)?],
+        _ => return None,
+    };
+    // Scale a masked value to 8 bits.
+    let part = |v: usize, mask: usize| {
+        let top = mask >> mask.trailing_zeros().min(31);
+        let v = (v & mask) >> mask.trailing_zeros().min(31);
+        ((v * 255 + top / 2).checked_div(top)).unwrap_or(0) as u8
+    };
+    let palette = f.get(size..).unwrap_or(&[]);
+    let color = |i: usize| match palette.get(4 * i..4 * i + 3) {
+        Some(p) => [p[2], p[1], p[0]],
+        // Without a palette the indices are levels of gray.
+        None if palette.is_empty() => [(i * 255 / ((1 << depth) - 1)) as u8; 3],
+        None => [0; 3],
+    };
+    let unpacked;
+    let (image, depth, stride) = if matches!(kind, 1 | 2) {
+        unpacked = runs(image, w, h, depth == 4);
+        (&unpacked[..], 8, w)
+    } else {
+        (image, depth, (w * depth).div_ceil(32) * 4)
+    };
+    let image = image.get(..stride * h)?;
     let mut pixels = Vec::with_capacity(3 * w * h);
     for y in 0..h {
-        let start = stride * if signed < 0 { y } else { h - 1 - y };
+        let start = stride * if rows < 0 { y } else { h - 1 - y };
         let row = &image[start..start + stride];
         for x in 0..w {
-            let i = x * depth / 8;
-            if depth == 16 {
-                let c = word(row, i)?;
-                pixels
-                    .extend([10, 5, 0].map(|shift| ((((c >> shift) & 31) * 255 + 15) / 31) as u8));
-                continue;
-            }
-            let p = if depth <= 8 {
-                let index = (row[i] as usize >> (8 - depth - x * depth % 8)) & ((1 << depth) - 1);
-                palette.get(4 * index..4 * index + 4)?
-            } else {
-                &row[i..]
-            };
-            pixels.extend([p[2], p[1], p[0]]);
+            pixels.extend(match depth {
+                16 | 32 => {
+                    let v = if depth == 16 {
+                        word(row, 2 * x)?
+                    } else {
+                        le(row, 4 * x)?
+                    };
+                    masks.map(|mask| part(v, mask))
+                }
+                24 => [row[3 * x + 2], row[3 * x + 1], row[3 * x]],
+                _ => {
+                    let v = row[x * depth / 8] as usize >> (8 - depth - x * depth % 8);
+                    color(v & ((1 << depth) - 1))
+                }
+            })
         }
     }
-    m.frames.push(pixels);
-    Some(())
+    Some(pixels)
+}
+// Run lengths of 8-bit or 4-bit indices, from the bottom row up.
+fn runs(mut b: &[u8], w: usize, h: usize, small: bool) -> Vec<u8> {
+    let mut out = vec![0; w * h];
+    let (mut x, mut y) = (0, 0);
+    while let Some((&[n, v], tail)) = b.split_first_chunk::<2>() {
+        b = tail;
+        let mut put = |v: u8| {
+            if x < w && y < h {
+                out[y * w + x] = v;
+                x += 1
+            }
+        };
+        let half = |v: u8, i: usize| {
+            if !small {
+                v
+            } else if i.is_multiple_of(2) {
+                v >> 4
+            } else {
+                v & 15
+            }
+        };
+        match (n, v) {
+            (0, 0) => (x, y) = (0, y + 1),
+            (0, 1) => break,
+            (0, 2) => {
+                let Some((d, tail)) = b.split_first_chunk::<2>() else {
+                    break;
+                };
+                b = tail;
+                (x, y) = (x + d[0] as usize, y + d[1] as usize)
+            }
+            (0, n) => {
+                let n = n as usize;
+                let bytes = if small { n.div_ceil(2) } else { n };
+                for i in 0..n {
+                    let at = if small { i / 2 } else { i };
+                    put(half(*b.get(at).unwrap_or(&0), i))
+                }
+                b = b.get(bytes.next_multiple_of(2)..).unwrap_or(&[])
+            }
+            _ => (0..n as usize).for_each(|i| put(half(v, i))),
+        }
+    }
+    out
+}
+/// Show uncompressed video of AVI, Matroska or QuickTime with a FourCC.
+/// Bitmaps without one go through `dib`.
+pub(super) fn raw(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
+    use color::Chroma::*;
+    let (w, h) = (m.w, m.h);
+    // Positions of both luma samples, blue and red difference in 4:2:2.
+    let packed = match &tag.to_ascii_uppercase()[..] {
+        b"YUY2" | b"YUYV" | b"YUNV" | b"V422" | b"YUVS" => Some([0, 2, 1, 3]),
+        b"UYVY" | b"UYNV" | b"HDYC" | b"2VUY" | b"Y422" | b"AVUI" => Some([1, 3, 0, 2]),
+        b"YVYU" => Some([0, 2, 3, 1]),
+        _ => None,
+    };
+    if let Some([a, b, u, v]) = packed {
+        let stride = w.next_multiple_of(2) * 2;
+        let (mut luma, mut blue, mut red) = (vec![], vec![], vec![]);
+        for row in data.get(..stride * h)?.chunks_exact(stride) {
+            let start = luma.len();
+            for p in row.as_chunks::<4>().0 {
+                luma.extend([p[a], p[b]]);
+                blue.push(p[u]);
+                red.push(p[v])
+            }
+            luma.truncate(start + w)
+        }
+        luma.extend(blue);
+        luma.extend(red);
+        return m.picture(&luma, 8, C422, m.signal);
+    }
+    if tag == b"v210" {
+        // Three samples of ten bits in a word, rows of 48 pixels.
+        let stride = w.div_ceil(48) * 128;
+        let half = w.div_ceil(2);
+        let mut planes = [vec![], vec![], vec![]];
+        for row in data.get(..stride * h)?.chunks_exact(stride) {
+            let values = row.as_chunks::<4>().0.iter().flat_map(|b| {
+                let v = u32::from_le_bytes(*b);
+                [0, 10, 20].map(|s| ((v >> s & 1023) as u16).to_le_bytes())
+            });
+            for (i, v) in values.enumerate() {
+                let (plane, at, n) = match i % 4 {
+                    0 => (1, i / 4, half),
+                    2 => (2, i / 4, half),
+                    _ => (0, i / 2, w),
+                };
+                if at < n {
+                    planes[plane].extend(v)
+                }
+            }
+        }
+        return m.picture(&planes.concat(), 10, C422, m.signal);
+    }
+    // The planes, whether red comes first and samples alternate.
+    let (chroma, swapped, paired, depth) = match &tag.to_ascii_uppercase()[..] {
+        b"I420" | b"IYUV" | b"YV12" => (C420, tag[1] == b'V', false, 8),
+        b"NV12" | b"NV21" => (C420, tag[3] == b'1', true, 8),
+        b"P010" => (C420, false, true, 16),
+        b"P210" => (C422, false, true, 16),
+        b"YV16" | b"422P" | b"I422" | b"Y42B" => (C422, tag[1] == b'V', false, 8),
+        b"YV24" | b"444P" | b"I444" => (C444, tag[1] == b'V', false, 8),
+        b"411P" | b"Y41B" | b"I411" => (C411, false, false, 8),
+        b"Y800" | b"Y8  " | b"GREY" | b"GRAY" => (Mono, false, false, 8),
+        _ => return None,
+    };
+    let bytes = depth / 8;
+    let (dx, dy) = chroma.factors().unwrap_or((w, h));
+    let (cw, ch) = (w.div_ceil(dx) * bytes, h.div_ceil(dy));
+    let total = chroma.samples(w, h) * bytes;
+    // Some writers align rows to four bytes.
+    let aligned = |n: usize| {
+        if data.len() > total && !paired {
+            n.next_multiple_of(4)
+        } else {
+            n
+        }
+    };
+    let (full, small) = (aligned(w * bytes), aligned(cw));
+    let parts = if chroma == Mono { 0 } else { 2 };
+    let packed = data.len() < full * h + parts * small * ch;
+    let (full, small) = if packed {
+        (w * bytes, cw)
+    } else {
+        (full, small)
+    };
+    let mut out = Vec::with_capacity(total);
+    let mut copy = |from: usize, stride: usize, n: usize, rows: usize| {
+        for row in data.get(from..from + stride * rows)?.chunks_exact(stride) {
+            out.extend_from_slice(&row[..n])
+        }
+        Some(())
+    };
+    copy(0, full, w * bytes, h)?;
+    if parts > 0 && !paired {
+        for i in [usize::from(swapped), usize::from(!swapped)] {
+            copy(full * h + i * small * ch, small, cw, ch)?
+        }
+    } else if parts > 0 {
+        let pairs = data.get(full * h..full * h + 2 * cw * ch)?;
+        for i in [usize::from(swapped), usize::from(!swapped)] {
+            for pair in pairs.chunks_exact(2 * bytes) {
+                out.extend_from_slice(&pair[i * bytes..][..bytes])
+            }
+        }
+    }
+    let mut signal = m.signal;
+    // Cameras write luma alone with the full range.
+    signal.full |= chroma == Mono;
+    m.picture(&out, depth, chroma, signal)
 }
 fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
     let (s, tail) = b.split_at_checked(n)?;
@@ -237,4 +419,37 @@ pub(super) fn jpeg(m: &mut Media, data: &[u8]) -> Option<()> {
     p.upright();
     m.dimensions(p.w, p.h, 0.2)?;
     p.show(m)
+}
+
+#[test]
+fn bitmaps_and_raw_video() {
+    let mut f = vec![0; 40];
+    for (at, v) in [(0, 40), (4, 3), (8, 2), (12, 1), (14, 8), (16, 1)] {
+        f[at] = v
+    }
+    f.extend([0, 0, 0, 0, 30, 20, 10, 0]);
+    // A run, a literal with padding, the end of a row and a jump.
+    let data = [2, 1, 1, 0, 0, 0, 0, 2, 1, 0, 1, 1, 0, 1];
+    let row = |v: [usize; 3]| v.into_iter().flat_map(|i| [i * 10, i * 20, i * 30]);
+    let expected: Vec<_> = row([0, 1, 0]).chain(row([1, 1, 0])).collect();
+    let pixels = dib(&f, &data).unwrap();
+    assert!(pixels.iter().map(|&v| v as usize).eq(expected));
+    assert_eq!(dib(&f, &[]).unwrap(), [0; 18]);
+    f[16] = 0;
+    assert!(dib(&f, &[0; 7]).is_none());
+    // Interleaved chroma gives the same picture as planes in either order.
+    let show = |tag: &[u8], data: &[u8]| {
+        let mut m = Media::default();
+        m.dimensions(4, 2, 25.).unwrap();
+        raw(&mut m, tag, data).map(|_| m.frames.remove(0))
+    };
+    let luma = [50, 60, 70, 80, 90, 100, 110, 120];
+    let with = |chroma: [u8; 4]| [&luma[..], &chroma[..]].concat();
+    let planes = show(b"I420", &with([100, 110, 150, 160])).unwrap();
+    assert_eq!(show(b"NV12", &with([100, 150, 110, 160])).unwrap(), planes);
+    assert_eq!(show(b"YV12", &with([150, 160, 100, 110])).unwrap(), planes);
+    assert!(show(b"I420", &luma).is_none());
+    let row = |y: &[u8]| [y[0], 100, y[1], 150, y[2], 110, y[3], 160];
+    let packed = [row(&luma[..4]), row(&luma[4..])].concat();
+    assert_eq!(show(b"YUY2", &packed).unwrap(), planes);
 }

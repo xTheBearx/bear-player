@@ -142,17 +142,14 @@ impl Stream {
                 if w > 8192 || h > 8192 {
                     return None;
                 }
-                let chroma = match field('C').unwrap_or("420") {
-                    "mono" => 0,
-                    "444" => w * h,
-                    "422" => w.div_ceil(2) * h,
-                    "420" | "420jpeg" | "420mpeg2" | "420paldv" => w.div_ceil(2) * h.div_ceil(2),
-                    _ => return None,
-                };
+                let color = field('C').unwrap_or("420");
+                let (chroma, depth) = containers::layout(color.as_bytes())?;
+                let samples = chroma.samples(w, h) * if depth == 8 { 1 } else { 2 };
+                let alpha = usize::from(color.ends_with("alpha")) * w * h;
                 (
                     Layout::Y4(header),
                     p,
-                    6 + w * h + 2 * chroma,
+                    6 + samples + alpha,
                     end.checked_sub(p)?,
                 )
             }
@@ -161,7 +158,9 @@ impl Stream {
         if stride == 0
             || len == 0
             || matches!(layout, Layout::Y4(_)) && base.checked_add(len)? > end
-            || len % stride as u64 != 0
+            // The last picture may be cut off.
+            || len < stride as u64
+            || len % stride as u64 != 0 && !matches!(layout, Layout::Y4(_))
         {
             return None;
         }
