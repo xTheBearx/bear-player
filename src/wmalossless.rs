@@ -22,23 +22,37 @@ fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
         let bits = b.get(5)? + 1;
         q += b.get(bits)? as u64;
     }
+    if q > (u32::MAX >> k) as u64 {
+        return None;
+    }
     let folded = (q << k) | b.get(k)? as u64;
     let v = u32::try_from(folded).ok()?;
     Some(((v >> 1) as i32) ^ -((v & 1) as i32))
 }
 
-fn predict(b: &mut Bits, depth: usize, order: usize, shift: usize, pcm: &mut [i32]) -> Option<()> {
+fn predict(
+    b: &mut Bits,
+    depth: usize,
+    order: usize,
+    shift: usize,
+    decay: usize,
+    pcm: &mut [i32],
+) -> Option<()> {
     if b.flag()? {
         return None;
     }
-    let mut previous = b.get(depth)? as u32;
+    let mut accumulator = (b.get(depth)? as u64) << (decay + 1);
     pcm[0] = signed(b, depth)?;
     let mut weights = [0i32; 256];
     let half = 1i64 << (depth - 1);
     let rounding = (1i64 << shift) / 2;
     for i in 1..pcm.len() {
-        let error = residual(b, previous)?;
-        previous = error.unsigned_abs();
+        // Track the mean of the folded residuals. Round up to the
+        // corresponding magnitude before selecting the Rice parameter.
+        let mean = accumulator >> decay;
+        let error = residual(b, u32::try_from(mean.div_ceil(2)).ok()?)?;
+        let folded = ((error as u32) << 1) ^ ((error >> 31) as u32);
+        accumulator = accumulator - mean + u64::from(folded);
         let mut sum = rounding;
         // Use the old weights for prediction. A sample's contribution
         // to the next update decreases as it ages through the history.
@@ -95,6 +109,8 @@ pub(crate) fn decode_frame(
         1 => true,
         _ => return None,
     };
+    let mut decay = 0;
+    let mut factor = 1i64;
     if reset {
         // One adaptive filter per channel with no optional prefilters.
         if b.get(5)? != 0 {
@@ -110,9 +126,8 @@ pub(crate) fn decode_frame(
             }
             *f = (order, b.get(4)?);
         }
-        if b.get(11)? != 0 {
-            return None;
-        }
+        decay = b.get(3)?;
+        factor += b.get(8)? as i64;
     }
     let mut plane = vec![0; samples.len()];
     if b.flag()? {
@@ -132,13 +147,24 @@ pub(crate) fn decode_frame(
             return None;
         }
         let active = b.get(mix.len())?;
-        if b.flag()? {
+        let omitted = if b.flag()? { b.get(5)? } else { 0 };
+        if omitted >= depth {
             return None;
         }
+        let scale = factor << omitted;
+        let half = 1i64 << (depth - 1);
         for (ch, &weights) in mix.iter().enumerate() {
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
                 let (order, shift) = filters[ch];
-                predict(b, depth, order, shift, &mut plane)?;
+                predict(b, depth, order, shift, decay, &mut plane)?;
+                // Restore the common divisor only after prediction.
+                for sample in &mut plane {
+                    let value = i64::from(*sample) * scale;
+                    if !(-half..half).contains(&value) {
+                        return None;
+                    }
+                    *sample = value as i32;
+                }
                 mix_plane(samples, &plane, depth, weights);
             }
         }

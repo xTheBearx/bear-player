@@ -321,10 +321,12 @@ handling. Every frame contributes samples, including the first.
 
 Predictive frames currently require a reset, one adaptive filter per
 channel (16 to 256 taps in multiples of eight), independent channels,
-no prefilter and default adaptation parameters. The decoder reads the
-initial magnitude and signed sample, then decodes signed Rice residuals
-with an escape for large quotients. Previous sample and residual signs
-control the filter updates. Unsupported modes include carrying filter
+and no prefilter. The decoder reads an initial magnitude and signed
+sample, then decodes signed Rice residuals with an escape for large
+quotients. All eight decay settings update an integer running estimate
+of the folded residual. Previous sample and residual signs control the
+filter updates. After prediction the decoder restores the common factor
+(1 through 256) and any omitted low bits. Unsupported modes include carrying filter
 state between frames, additional filter stages and interchannel prediction.
 The decoder rejects reconstructed samples outside the signed output range.
 

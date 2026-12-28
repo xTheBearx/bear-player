@@ -2437,17 +2437,21 @@ with tempfile.TemporaryDirectory() as temp:
                 order=16+8*((i+c)%31)
                 header+="000"+f"{order//8-1:07b}{15-c%2:04b}"
             active=0 if i==8 else 1 if i==4 else (1<<ch)-1
-            body=header+"0"*12+f"{active:0{ch}b}"+"0"
+            decay=i%8
+            factor=[1,2,3,5,7,10,16,256][decay]
+            omitted=(i//8)%3 if decay else 0
+            body=header+f"{decay:03b}{factor-1:08b}0{active:0{ch}b}"
+            body+=("1"+f"{omitted:05b}") if omitted else "0"
             for c in range(ch):
                 if not active&(1<<(ch-1-c)):
                     continue
-                peak=800 if depth==16 else 90000
+                peak=max(1,(800 if depth==16 else 90000)//(factor<<omitted))
                 initial=rng.randint(-peak,peak)
-                previous=peak
-                body+="0"+f"{previous:0{depth}b}"+format(initial%(1<<depth),f"0{depth}b")
+                average=peak<<(decay+1)
+                body+="0"+f"{peak:0{depth}b}"+format(initial%(1<<depth),f"0{depth}b")
                 for j in range(n-1):
                     error=0 if j%127==0 or j>=n-10 else rng.randint(-peak,peak)
-                    k=max(0,previous-1).bit_length()
+                    k=max(0,((average>>decay)+1)//2-1).bit_length()
                     value=abs(error)*2-int(error<0)
                     q=value>>k
                     if q<32:
@@ -2457,7 +2461,7 @@ with tempfile.TemporaryDirectory() as temp:
                         body+="1"*32+"0"+f"{extra-1:05b}"+format(q-32,f"0{extra}b")
                     if k:
                         body+=format(value%(1<<k),f"0{k}b")
-                    previous=abs(error)
+                    average+=value-(average>>decay)
             frames.append(body+"00")
         # Fill the last packet exactly. Trailing padding at EOF can be
         # mistaken for a partial frame by the reference decoder.
@@ -2470,6 +2474,7 @@ with tempfile.TemporaryDirectory() as temp:
             if spare>=0:
                 break
             stride+=1
+        assert longest%8==0
         assert frames[-1].endswith("0"*10) and spare<=8
         frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
         fmt=pack("<HHIIHHHHIIII",0x163,ch,rate,stride*rate//n,stride,depth,18,depth,mask,0,0,64)

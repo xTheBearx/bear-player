@@ -88,6 +88,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Pro double, half and quarter frame options and ASF timing for 54 rate and frame-length combinations
 - [x] WMA Lossless literal blocks, omitted low bits, 16/24-bit PCM, multichannel downmix and indexed WAV/ASF playback
 - [x] WMA Lossless reset frames with single-stage adaptive prediction, Rice residuals, inactive channels, 16- and 24-bit PCM comparisons and seeks
+- [x] WMA Lossless adaptive Rice decay, common factor restoration and omitted low bits in predictive frames
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
