@@ -1,0 +1,541 @@
+// RIFF AVI with OpenDML extensions. The data chunks are walked directly, so
+// a missing index does not matter.
+use super::*;
+use crate::{le, short, wave_format};
+/// Codec and trailing private data of a bitmap header.
+pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
+    let four: [u8; 4] = f.get(16..20)?.try_into().ok()?;
+    let upper = four.map(|c| c.to_ascii_uppercase());
+    let name = |s: &str| Codec::Other(s.into());
+    let codec = match &upper {
+        b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" => Codec::Avc,
+        b"HEVC" | b"H265" | b"X265" | b"HVC1" | b"HEV1" => Codec::Hevc,
+        b"MJPG" | b"JPEG" | b"AVRN" | b"LJPG" | b"DMB1" | b"IJPG" | b"JPGL" => Codec::Jpeg,
+        b"MPG1" | b"MPG2" | b"MPEG" | b"MPG4" if &upper != b"MPG4" => Codec::Mpeg,
+        [1..=2, 0, 0, 0x10] => Codec::Mpeg,
+        b"VP80" => Codec::Vp8,
+        b"VP90" => Codec::Vp9,
+        b"AV01" => Codec::Av1,
+        b"WVC1" | b"WMV3" => Codec::Vc1,
+        b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" | b"YUYV" | b"NV12" | b"Y800" | b"GREY"
+        | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" => Codec::Raw(upper),
+        [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
+        [3, 0, 0, 0] => Codec::Raw([0; 4]),
+        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2" => {
+            name("MPEG-4 Part 2")
+        }
+        b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
+            name("MS MPEG-4")
+        }
+        b"HFYU" | b"FFVH" => name("HuffYUV"),
+        b"FFV1" => name("FFV1"),
+        b"ULRG" | b"ULRA" | b"ULY0" | b"ULY2" | b"ULY4" | b"ULH0" | b"ULH2" => name("Ut Video"),
+        b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
+        b"CVID" => name("Cinepak"),
+        b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
+        b"WMV1" | b"WMV2" => name("Windows Media Video"),
+        b"FLV1" | b"H263" | b"S263" => name("H.263"),
+        b"AVDN" => name("Avid DNxHD"),
+        b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
+        b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),
+        b"MAGY" | b"M8RG" | b"M8Y0" => name("MagicYUV"),
+        b"LAGS" => name("Lagarith"),
+        b"TSCC" | b"TSC2" => name("TechSmith"),
+        b"THEO" => name("Theora"),
+        b"PNG1" | b"MPNG" => name("PNG"),
+        _ => name("Unknown video"),
+    };
+    Some((codec, f.get(40..).unwrap_or_default().to_vec()))
+}
+/// Codec, private data and sample layout of a WAVE format.
+pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
+    // A plain PCM header may lack the length of its extension.
+    let mut padded = f.to_vec();
+    padded.resize(padded.len().max(18), 0);
+    let format = wave_format(&padded)?;
+    let tail = format.get(18..).unwrap_or_default().to_vec();
+    let name = |s: &str| Codec::Other(s.into());
+    let codec = match short(&format, 0)? {
+        1 | 2 | 3 | 6 | 7 | 0x11 => {
+            return Some(match pcm::Format::wave(&padded) {
+                Some(p) => (Codec::Pcm, tail, Some(p)),
+                None => (name("Unusual PCM"), tail, None),
+            });
+        }
+        0x50 | 0x55 => Codec::Mpa,
+        0x2000 => Codec::Dolby,
+        0xff | 0x1600 | 0x706d | 0xa106 | 0x4143 => Codec::Aac,
+        0xf1ac => Codec::Flac,
+        0x2001 => name("DTS"),
+        0x160..=0x163 | 10 => name("Windows Media Audio"),
+        0x674f..=0x6771 => name("Vorbis in AVI"),
+        _ => name("Unknown audio"),
+    };
+    Some((codec, tail, None))
+}
+const LOST: &str = "Unknown";
+struct State {
+    scale: f64,
+    rate: f64,
+    start: f64,
+    /// Fixed size of a sample, or zero.
+    size: usize,
+    average: usize,
+    units: u64,
+    bytes: u64,
+    length: usize,
+    gaps: usize,
+}
+impl State {
+    /// Add a chunk of a stream with the time that follows from its place.
+    fn chunk(
+        &mut self,
+        t: &mut Track,
+        chunks: &mut Vec<(u64, u64, u32)>,
+        pos: u64,
+        n: usize,
+        broken: bool,
+    ) {
+        let time = self.start
+            + if t.codec.audio() && self.size > 0 {
+                self.bytes as f64 / self.average.max(1) as f64
+            } else {
+                self.units as f64 * self.scale / self.rate
+            };
+        self.units += 1;
+        self.bytes += n as u64;
+        if n == 0 {
+            return;
+        }
+        let mut p = Packet::new(pos, n, time);
+        p.broken = broken;
+        if t.codec.video() {
+            p.length = (self.scale / self.rate) as f32;
+            p.key = t.codec.intra()
+        } else {
+            p.key = true;
+            if let Some(f) = &t.pcm {
+                p.length = (n / f.stride * f.unit) as f32 / f.rate as f32
+            }
+        }
+        let base = chunks.last().map_or(0, |c| c.0 + c.2 as u64);
+        chunks.push((base, pos, n as u32));
+        t.packets.push(p)
+    }
+}
+/// List the chunks again from the old style index of a damaged file.
+fn indexed(
+    input: &mut Input,
+    layout: &mut Layout,
+    states: &mut [State],
+    movi: Option<u64>,
+    place: u64,
+) -> Option<Vec<Vec<(u64, u64, u32)>>> {
+    let index = input
+        .get(place & ((1 << 40) - 1), (place >> 40) as usize)?
+        .to_vec();
+    let entries: Vec<(usize, u64, usize)> = index
+        .chunks_exact(16)
+        .filter_map(|e| {
+            let digit = |v: u8| v.is_ascii_digit().then(|| (v - 48) as usize);
+            let i = digit(e[0])? * 10 + digit(e[1])?;
+            (i < states.len() && &e[2..4] != b"pc").then_some(())?;
+            Some((i, le(e, 8)? as u64, le(e, 12)?))
+        })
+        .collect();
+    let mut holds = |base: i64, e: &(usize, u64, usize)| {
+        let Some(pos) = base.checked_add(e.1 as i64).filter(|&p| p >= 0) else {
+            return false;
+        };
+        let h = input.peek(pos as u64, 8);
+        h.len() == 8
+            && h[..2] == [48 + (e.0 / 10) as u8, 48 + (e.0 % 10) as u8]
+            && le(h, 4) == Some(e.2)
+    };
+    // Offsets count from the list or from the start of the file. If the
+    // start is lost, a chunk that was found tells.
+    let mut bases = vec![movi.unwrap_or(0) as i64, 0];
+    for t in layout.tracks.iter() {
+        for p in t.packets.iter().rev().take(2) {
+            for e in entries
+                .iter()
+                .rev()
+                .filter(|e| e.2 == p.size as usize)
+                .take(20)
+            {
+                bases.push(p.pos as i64 - 8 - e.1 as i64)
+            }
+        }
+    }
+    let step = (entries.len() / 40).max(1);
+    let score = |base: i64, holds: &mut dyn FnMut(i64, &(usize, u64, usize)) -> bool| {
+        entries
+            .iter()
+            .step_by(step)
+            .filter(|e| holds(base, e))
+            .count()
+    };
+    let (best, base) = bases
+        .into_iter()
+        .map(|b| (score(b, &mut holds), b))
+        .max_by_key(|b| b.0)?;
+    if best == 0 {
+        return None;
+    }
+    let mut chunks = vec![vec![]; states.len()];
+    let mut lost = vec![];
+    for (t, s) in layout.tracks.iter_mut().zip(states.iter_mut()) {
+        t.packets.clear();
+        (s.units, s.bytes, s.gaps) = (0, 0, 0)
+    }
+    for (k, e) in entries.iter().enumerate() {
+        if k % 1024 == 0 {
+            index::active()?
+        }
+        let (t, s) = (&mut layout.tracks[e.0], &mut states[e.0]);
+        let pos = (base + e.1 as i64).max(0) as u64 + 8;
+        let there = holds(base, e);
+        if !there {
+            lost.push(pos..pos + e.2 as u64);
+            s.gaps = 1;
+            if t.codec.audio() {
+                s.units += 1;
+                s.bytes += e.2 as u64;
+                continue;
+            }
+        }
+        let broken = there && std::mem::take(&mut s.gaps) > 0;
+        s.chunk(t, &mut chunks[e.0], pos, e.2, broken)
+    }
+    if let Some(last) = lost.pop() {
+        layout.holes.0.extend(lost);
+        layout.holes.add(last)
+    }
+    Some(chunks)
+}
+pub fn parse(input: &mut Input) -> Option<Layout> {
+    let mut layout = Layout::new("AVI");
+    let mut states: Vec<State> = vec![];
+    let end = input.len;
+    let mut pos = 0;
+    let mut frames = 0;
+    let mut gaps = 0;
+    let mut seen = 0usize;
+    let mut chunks: Vec<Vec<(u64, u64, u32)>> = vec![];
+    let mut places = [None; 2];
+    // Lists are entered simply by stepping over their headers.
+    while pos + 8 <= end {
+        index::active()?;
+        let h = input.peek(pos, 12);
+        let id: [u8; 4] = h[..4].try_into().unwrap();
+        let n = le(h, 4)? as u64;
+        let next = pos + 8 + n + n % 2;
+        let kind = h.get(8..12).unwrap_or_default();
+        match &id {
+            b"RIFF" if matches!(kind, b"AVI " | b"AVIX" | b"AVI\x19") => {
+                if n > 4 {
+                    layout.expected = layout.expected.max(pos + 8 + n)
+                }
+                pos += 12;
+                continue;
+            }
+            b"LIST" if matches!(kind, b"movi" | b"rec " | b"hdrl" | b"odml") => {
+                if kind == b"movi" && places[0].is_none() {
+                    places[0] = Some(pos + 8)
+                }
+                pos += 12;
+                continue;
+            }
+            b"avih" if n >= 40 => {
+                let b = input.get(pos + 8, 40)?;
+                frames = le(b, 16)?;
+                pos = next;
+                continue;
+            }
+            b"dmlh" if n >= 4 => {
+                frames = frames.max(le(input.get(pos + 8, 4)?, 0)?);
+                pos = next;
+                continue;
+            }
+            b"LIST" if kind == b"strl" && n < 1 << 24 => {
+                let data = input.get(pos + 12, n as usize - 4)?.to_vec();
+                if let Some((t, s)) = describe(&data) {
+                    layout.tracks.push(t);
+                    states.push(s)
+                } else {
+                    layout
+                        .tracks
+                        .push(Track::new(Codec::Other("Damaged stream".into()), ""));
+                    states.push(State {
+                        scale: 1.,
+                        rate: 25.,
+                        start: 0.,
+                        size: 0,
+                        average: 0,
+                        units: 0,
+                        bytes: 0,
+                        length: 0,
+                        gaps: 0,
+                    })
+                }
+                pos = next;
+                continue;
+            }
+            b"LIST" if kind == b"INFO" && n < 1 << 20 => {
+                let data = input.get(pos + 12, n as usize - 4)?.to_vec();
+                for (k, v) in crate::chunks(&data, false) {
+                    let name = match k {
+                        b"ISFT" => "Encoder",
+                        b"INAM" => "Title",
+                        b"IART" => "Artist",
+                        b"ICMT" => "Comment",
+                        b"ICRD" => "Date",
+                        _ => continue,
+                    };
+                    layout.tag(name, String::from_utf8_lossy(v))
+                }
+                pos = next;
+                continue;
+            }
+            b"idx1" if places[1].is_none() && next <= end + 1 => {
+                places[1] = Some((pos + 8) | n << 40);
+                pos = next;
+                continue;
+            }
+            b"JUNK" | b"LIST" | b"idx1" | b"RIFF" | b"INFO" | b"vprp" | b"strn" | b"indx"
+            | b"IDIT" | b"strh" | b"strf" | b"strd"
+                if next <= end + 1 =>
+            {
+                pos = next;
+                continue;
+            }
+            [b'i', b'x', b'0'..=b'9', b'0'..=b'9'] => {
+                pos = next;
+                continue;
+            }
+            _ => (),
+        }
+        let data = |id: &[u8]| {
+            id[..2].iter().all(u8::is_ascii_digit)
+                && matches!(
+                    &id[2..4],
+                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"AC"
+                )
+        };
+        let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
+        if !data(&id) || i > 99 || !states.is_empty() && i >= states.len() {
+            // Find the next chunk whose successor is plausible too.
+            layout.damaged = true;
+            gaps += 1;
+            let next = input.find(pos + 1, end, 12, |b| {
+                b.len() >= 12
+                    && data(b)
+                    && le(b, 4).is_some_and(|n| {
+                        n < 1 << 24
+                            && b.get(8 + n + n % 2..12 + n + n % 2)
+                                .is_none_or(|c| data(c) || matches!(c, b"LIST" | b"JUNK" | b"idx1"))
+                    })
+            });
+            match next {
+                Some(p) => pos = p,
+                None => break,
+            }
+            continue;
+        }
+        while states.len() <= i {
+            // The headers were in a missing part.
+            layout.damaged = true;
+            layout
+                .tracks
+                .push(Track::new(Codec::Other(LOST.into()), "recovered"));
+            states.push(State {
+                scale: 1.,
+                rate: 25.,
+                start: 0.,
+                size: 0,
+                average: 16000,
+                units: 0,
+                bytes: 0,
+                length: 0,
+                gaps: 0,
+            })
+        }
+        chunks.resize(states.len(), vec![]);
+        let (t, s) = (&mut layout.tracks[i], &mut states[i]);
+        if t.codec == Codec::Other(LOST.into()) && n > 0 {
+            if &id[2..] == b"wb" {
+                t.codec = Codec::Mpa;
+                s.size = 1;
+                // The frames themselves tell the data rate.
+                let head = input.peek(pos + 8, 1 << 14).to_vec();
+                let mut some = Track::new(Codec::Mpa, "");
+                let mut splitter = frames::Splitter::new(&t.codec, false);
+                splitter.push(&head)?;
+                if splitter.finish(&mut some).is_some() {
+                    let bytes: u32 = some.packets.iter().map(|p| p.size).sum();
+                    let time: f32 = some.packets.iter().map(|p| p.length).sum();
+                    s.average = (bytes as f32 / time) as usize
+                }
+            } else {
+                let head = input.peek(pos + 8, (n as usize).min(1 << 16));
+                if let Some(g) = guess(head) {
+                    *t = g
+                }
+                t.fps = 25.
+            }
+        }
+        if &id[2..] == b"pc" {
+            pos = next;
+            continue;
+        }
+        seen += 1;
+        if seen > COUNT {
+            return None;
+        }
+        let n = n as usize;
+        let broken = n > 0 && std::mem::replace(&mut s.gaps, gaps) != gaps;
+        s.chunk(
+            t,
+            &mut chunks[i],
+            pos + 8,
+            n.min((end - pos - 8) as usize),
+            broken,
+        );
+        pos = next
+    }
+    // The index still knows the chunks that are missing.
+    if layout.damaged
+        && let Some(at) = places[1]
+        && let Some(found) = indexed(input, &mut layout, &mut states, places[0], at)
+    {
+        chunks = found
+    }
+    let expected = layout.expected;
+    if frames > 0
+        && let Some(s) = states
+            .iter()
+            .zip(&layout.tracks)
+            .find(|(_, t)| t.codec.video())
+    {
+        let total = frames.max(s.0.length) as f64 * s.0.scale / s.0.rate;
+        if expected > end + 1 || layout.damaged {
+            layout.duration = total
+        }
+    }
+    if expected > end + 1 {
+        layout.truncated(end, expected)
+    }
+    for ((t, s), chunks) in layout.tracks.iter_mut().zip(&states).zip(chunks) {
+        let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby)
+            || t.codec == Codec::Aac && t.private.len() < 2;
+        if framed {
+            t.joined = Some(Joined::Chunks(chunks));
+            let times: Vec<_> = t.packets.iter().map(|p| (p.time, p.broken)).collect();
+            frames::sound(input, t, &times, s.size > 0)?
+        } else if matches!(
+            t.codec,
+            Codec::Avc
+                | Codec::Hevc
+                | Codec::Mpeg
+                | Codec::Vp8
+                | Codec::Vp9
+                | Codec::Av1
+                | Codec::Vc1
+        ) {
+            frames::order(input, t)?
+        }
+    }
+    layout.origin = layout.damaged.then_some(0.);
+    layout
+        .tracks
+        .iter()
+        .any(|t| !t.packets.is_empty())
+        .then_some(layout)
+}
+fn guess(b: &[u8]) -> Option<Track> {
+    if b.starts_with(&[0xff, 0xd8]) {
+        return Some(Track::new(Codec::Jpeg, "recovered"));
+    }
+    if b.starts_with(&[0, 0, 1, 0xb3]) {
+        return Some(Track::new(Codec::Mpeg, "recovered"));
+    }
+    if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) {
+        let codec = if raw::is_hevc(b) {
+            Codec::Hevc
+        } else {
+            Codec::Avc
+        };
+        return Some(Track::new(codec, "recovered"));
+    }
+    None
+}
+fn describe(b: &[u8]) -> Option<(Track, State)> {
+    let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
+    let h = find(b"strh")?;
+    let f = find(b"strf")?;
+    let mut s = State {
+        scale: (le(h, 20)? as f64).max(1.),
+        rate: (le(h, 24)? as f64).max(1.),
+        start: 0.,
+        size: le(h, 44)?,
+        average: 0,
+        units: 0,
+        bytes: 0,
+        length: le(h, 32)?,
+        gaps: 0,
+    };
+    let start = le(h, 28)? as f64 * s.scale / s.rate;
+    if start < 3600. {
+        s.start = start
+    }
+    let kind = h.get(..4)?;
+    let mut t = match kind {
+        b"vids" => {
+            let (codec, private) = picture(f)?;
+            let four = String::from_utf8_lossy(f.get(16..20)?).replace('\0', "");
+            let mut t = Track::new(codec, four);
+            t.private = private;
+            if matches!(t.codec, Codec::Raw(_)) {
+                // Bit depth, row order and palette are needed for display.
+                t.private = f.to_vec()
+            }
+            let height = le(f, 8)? as u32 as i32;
+            t.size = [le(f, 4)?, height.unsigned_abs() as usize];
+            t.bits = short(f, 14)?;
+            t.fps = s.rate / s.scale;
+            if !(0.01..=1000.).contains(&t.fps) {
+                t.fps = 25.;
+                (s.rate, s.scale) = (25., 1.)
+            }
+            t
+        }
+        b"auds" => {
+            let (codec, private, format) = sound(f)?;
+            let mut t = Track::new(codec, format!("{:#06x}", short(f, 0)?));
+            t.private = private;
+            t.pcm = format;
+            t.channels = short(f, 2)?;
+            t.rate = le(f, 4)?;
+            t.bits = short(f, 14)?;
+            s.average = le(f, 8)?;
+            if t.pcm.is_some() || s.size == 1 && s.average == 0 {
+                s.size = s.size.max(1);
+                if let Some(p) = &t.pcm {
+                    s.average = p.stride * p.rate / p.unit.max(1)
+                }
+            }
+            t
+        }
+        _ => Track::new(
+            Codec::Other(match kind {
+                b"txts" => "Subtitles".into(),
+                _ => "Data".into(),
+            }),
+            String::from_utf8_lossy(kind),
+        ),
+    };
+    if let Some(n) = find(b"strn") {
+        t.name = String::from_utf8_lossy(n).trim_matches('\0').into()
+    }
+    Some((t, s))
+}

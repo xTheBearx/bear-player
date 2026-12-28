@@ -1,396 +1,138 @@
-//! AV1 7.11.3.5–8. Local affine estimation and separable warp filtering.
-use super::partition::Block;
-const FILTERS: [[i32; 8]; 193] = [
-    [0, 0, 127, 1, 0, 0, 0, 0],
-    [0, -1, 127, 2, 0, 0, 0, 0],
-    [1, -3, 127, 4, -1, 0, 0, 0],
-    [1, -4, 126, 6, -2, 1, 0, 0],
-    [1, -5, 126, 8, -3, 1, 0, 0],
-    [1, -6, 125, 11, -4, 1, 0, 0],
-    [1, -7, 124, 13, -4, 1, 0, 0],
-    [2, -8, 123, 15, -5, 1, 0, 0],
-    [2, -9, 122, 18, -6, 1, 0, 0],
-    [2, -10, 121, 20, -6, 1, 0, 0],
-    [2, -11, 120, 22, -7, 2, 0, 0],
-    [2, -12, 119, 25, -8, 2, 0, 0],
-    [3, -13, 117, 27, -8, 2, 0, 0],
-    [3, -13, 116, 29, -9, 2, 0, 0],
-    [3, -14, 114, 32, -10, 3, 0, 0],
-    [3, -15, 113, 35, -10, 2, 0, 0],
-    [3, -15, 111, 37, -11, 3, 0, 0],
-    [3, -16, 109, 40, -11, 3, 0, 0],
-    [3, -16, 108, 42, -12, 3, 0, 0],
-    [4, -17, 106, 45, -13, 3, 0, 0],
-    [4, -17, 104, 47, -13, 3, 0, 0],
-    [4, -17, 102, 50, -14, 3, 0, 0],
-    [4, -17, 100, 52, -14, 3, 0, 0],
-    [4, -18, 98, 55, -15, 4, 0, 0],
-    [4, -18, 96, 58, -15, 3, 0, 0],
-    [4, -18, 94, 60, -16, 4, 0, 0],
-    [4, -18, 91, 63, -16, 4, 0, 0],
-    [4, -18, 89, 65, -16, 4, 0, 0],
-    [4, -18, 87, 68, -17, 4, 0, 0],
-    [4, -18, 85, 70, -17, 4, 0, 0],
-    [4, -18, 82, 73, -17, 4, 0, 0],
-    [4, -18, 80, 75, -17, 4, 0, 0],
-    [4, -18, 78, 78, -18, 4, 0, 0],
-    [4, -17, 75, 80, -18, 4, 0, 0],
-    [4, -17, 73, 82, -18, 4, 0, 0],
-    [4, -17, 70, 85, -18, 4, 0, 0],
-    [4, -17, 68, 87, -18, 4, 0, 0],
-    [4, -16, 65, 89, -18, 4, 0, 0],
-    [4, -16, 63, 91, -18, 4, 0, 0],
-    [4, -16, 60, 94, -18, 4, 0, 0],
-    [3, -15, 58, 96, -18, 4, 0, 0],
-    [4, -15, 55, 98, -18, 4, 0, 0],
-    [3, -14, 52, 100, -17, 4, 0, 0],
-    [3, -14, 50, 102, -17, 4, 0, 0],
-    [3, -13, 47, 104, -17, 4, 0, 0],
-    [3, -13, 45, 106, -17, 4, 0, 0],
-    [3, -12, 42, 108, -16, 3, 0, 0],
-    [3, -11, 40, 109, -16, 3, 0, 0],
-    [3, -11, 37, 111, -15, 3, 0, 0],
-    [2, -10, 35, 113, -15, 3, 0, 0],
-    [3, -10, 32, 114, -14, 3, 0, 0],
-    [2, -9, 29, 116, -13, 3, 0, 0],
-    [2, -8, 27, 117, -13, 3, 0, 0],
-    [2, -8, 25, 119, -12, 2, 0, 0],
-    [2, -7, 22, 120, -11, 2, 0, 0],
-    [1, -6, 20, 121, -10, 2, 0, 0],
-    [1, -6, 18, 122, -9, 2, 0, 0],
-    [1, -5, 15, 123, -8, 2, 0, 0],
-    [1, -4, 13, 124, -7, 1, 0, 0],
-    [1, -4, 11, 125, -6, 1, 0, 0],
-    [1, -3, 8, 126, -5, 1, 0, 0],
-    [1, -2, 6, 126, -4, 1, 0, 0],
-    [0, -1, 4, 127, -3, 1, 0, 0],
-    [0, 0, 2, 127, -1, 0, 0, 0],
-    [0, 0, 0, 127, 1, 0, 0, 0],
-    [0, 0, -1, 127, 2, 0, 0, 0],
-    [0, 1, -3, 127, 4, -2, 1, 0],
-    [0, 1, -5, 127, 6, -2, 1, 0],
-    [0, 2, -6, 126, 8, -3, 1, 0],
-    [-1, 2, -7, 126, 11, -4, 2, -1],
-    [-1, 3, -8, 125, 13, -5, 2, -1],
-    [-1, 3, -10, 124, 16, -6, 3, -1],
-    [-1, 4, -11, 123, 18, -7, 3, -1],
-    [-1, 4, -12, 122, 20, -7, 3, -1],
-    [-1, 4, -13, 121, 23, -8, 3, -1],
-    [-2, 5, -14, 120, 25, -9, 4, -1],
-    [-1, 5, -15, 119, 27, -10, 4, -1],
-    [-1, 5, -16, 118, 30, -11, 4, -1],
-    [-2, 6, -17, 116, 33, -12, 5, -1],
-    [-2, 6, -17, 114, 35, -12, 5, -1],
-    [-2, 6, -18, 113, 38, -13, 5, -1],
-    [-2, 7, -19, 111, 41, -14, 6, -2],
-    [-2, 7, -19, 110, 43, -15, 6, -2],
-    [-2, 7, -20, 108, 46, -15, 6, -2],
-    [-2, 7, -20, 106, 49, -16, 6, -2],
-    [-2, 7, -21, 104, 51, -16, 7, -2],
-    [-2, 7, -21, 102, 54, -17, 7, -2],
-    [-2, 8, -21, 100, 56, -18, 7, -2],
-    [-2, 8, -22, 98, 59, -18, 7, -2],
-    [-2, 8, -22, 96, 62, -19, 7, -2],
-    [-2, 8, -22, 94, 64, -19, 7, -2],
-    [-2, 8, -22, 91, 67, -20, 8, -2],
-    [-2, 8, -22, 89, 69, -20, 8, -2],
-    [-2, 8, -22, 87, 72, -21, 8, -2],
-    [-2, 8, -21, 84, 74, -21, 8, -2],
-    [-2, 8, -22, 82, 77, -21, 8, -2],
-    [-2, 8, -21, 79, 79, -21, 8, -2],
-    [-2, 8, -21, 77, 82, -22, 8, -2],
-    [-2, 8, -21, 74, 84, -21, 8, -2],
-    [-2, 8, -21, 72, 87, -22, 8, -2],
-    [-2, 8, -20, 69, 89, -22, 8, -2],
-    [-2, 8, -20, 67, 91, -22, 8, -2],
-    [-2, 7, -19, 64, 94, -22, 8, -2],
-    [-2, 7, -19, 62, 96, -22, 8, -2],
-    [-2, 7, -18, 59, 98, -22, 8, -2],
-    [-2, 7, -18, 56, 100, -21, 8, -2],
-    [-2, 7, -17, 54, 102, -21, 7, -2],
-    [-2, 7, -16, 51, 104, -21, 7, -2],
-    [-2, 6, -16, 49, 106, -20, 7, -2],
-    [-2, 6, -15, 46, 108, -20, 7, -2],
-    [-2, 6, -15, 43, 110, -19, 7, -2],
-    [-2, 6, -14, 41, 111, -19, 7, -2],
-    [-1, 5, -13, 38, 113, -18, 6, -2],
-    [-1, 5, -12, 35, 114, -17, 6, -2],
-    [-1, 5, -12, 33, 116, -17, 6, -2],
-    [-1, 4, -11, 30, 118, -16, 5, -1],
-    [-1, 4, -10, 27, 119, -15, 5, -1],
-    [-1, 4, -9, 25, 120, -14, 5, -2],
-    [-1, 3, -8, 23, 121, -13, 4, -1],
-    [-1, 3, -7, 20, 122, -12, 4, -1],
-    [-1, 3, -7, 18, 123, -11, 4, -1],
-    [-1, 3, -6, 16, 124, -10, 3, -1],
-    [-1, 2, -5, 13, 125, -8, 3, -1],
-    [-1, 2, -4, 11, 126, -7, 2, -1],
-    [0, 1, -3, 8, 126, -6, 2, 0],
-    [0, 1, -2, 6, 127, -5, 1, 0],
-    [0, 1, -2, 4, 127, -3, 1, 0],
-    [0, 0, 0, 2, 127, -1, 0, 0],
-    [0, 0, 0, 1, 127, 0, 0, 0],
-    [0, 0, 0, -1, 127, 2, 0, 0],
-    [0, 0, 1, -3, 127, 4, -1, 0],
-    [0, 0, 1, -4, 126, 6, -2, 1],
-    [0, 0, 1, -5, 126, 8, -3, 1],
-    [0, 0, 1, -6, 125, 11, -4, 1],
-    [0, 0, 1, -7, 124, 13, -4, 1],
-    [0, 0, 2, -8, 123, 15, -5, 1],
-    [0, 0, 2, -9, 122, 18, -6, 1],
-    [0, 0, 2, -10, 121, 20, -6, 1],
-    [0, 0, 2, -11, 120, 22, -7, 2],
-    [0, 0, 2, -12, 119, 25, -8, 2],
-    [0, 0, 3, -13, 117, 27, -8, 2],
-    [0, 0, 3, -13, 116, 29, -9, 2],
-    [0, 0, 3, -14, 114, 32, -10, 3],
-    [0, 0, 3, -15, 113, 35, -10, 2],
-    [0, 0, 3, -15, 111, 37, -11, 3],
-    [0, 0, 3, -16, 109, 40, -11, 3],
-    [0, 0, 3, -16, 108, 42, -12, 3],
-    [0, 0, 4, -17, 106, 45, -13, 3],
-    [0, 0, 4, -17, 104, 47, -13, 3],
-    [0, 0, 4, -17, 102, 50, -14, 3],
-    [0, 0, 4, -17, 100, 52, -14, 3],
-    [0, 0, 4, -18, 98, 55, -15, 4],
-    [0, 0, 4, -18, 96, 58, -15, 3],
-    [0, 0, 4, -18, 94, 60, -16, 4],
-    [0, 0, 4, -18, 91, 63, -16, 4],
-    [0, 0, 4, -18, 89, 65, -16, 4],
-    [0, 0, 4, -18, 87, 68, -17, 4],
-    [0, 0, 4, -18, 85, 70, -17, 4],
-    [0, 0, 4, -18, 82, 73, -17, 4],
-    [0, 0, 4, -18, 80, 75, -17, 4],
-    [0, 0, 4, -18, 78, 78, -18, 4],
-    [0, 0, 4, -17, 75, 80, -18, 4],
-    [0, 0, 4, -17, 73, 82, -18, 4],
-    [0, 0, 4, -17, 70, 85, -18, 4],
-    [0, 0, 4, -17, 68, 87, -18, 4],
-    [0, 0, 4, -16, 65, 89, -18, 4],
-    [0, 0, 4, -16, 63, 91, -18, 4],
-    [0, 0, 4, -16, 60, 94, -18, 4],
-    [0, 0, 3, -15, 58, 96, -18, 4],
-    [0, 0, 4, -15, 55, 98, -18, 4],
-    [0, 0, 3, -14, 52, 100, -17, 4],
-    [0, 0, 3, -14, 50, 102, -17, 4],
-    [0, 0, 3, -13, 47, 104, -17, 4],
-    [0, 0, 3, -13, 45, 106, -17, 4],
-    [0, 0, 3, -12, 42, 108, -16, 3],
-    [0, 0, 3, -11, 40, 109, -16, 3],
-    [0, 0, 3, -11, 37, 111, -15, 3],
-    [0, 0, 2, -10, 35, 113, -15, 3],
-    [0, 0, 3, -10, 32, 114, -14, 3],
-    [0, 0, 2, -9, 29, 116, -13, 3],
-    [0, 0, 2, -8, 27, 117, -13, 3],
-    [0, 0, 2, -8, 25, 119, -12, 2],
-    [0, 0, 2, -7, 22, 120, -11, 2],
-    [0, 0, 1, -6, 20, 121, -10, 2],
-    [0, 0, 1, -6, 18, 122, -9, 2],
-    [0, 0, 1, -5, 15, 123, -8, 2],
-    [0, 0, 1, -4, 13, 124, -7, 1],
-    [0, 0, 1, -4, 11, 125, -6, 1],
-    [0, 0, 1, -3, 8, 126, -5, 1],
-    [0, 0, 1, -2, 6, 126, -4, 1],
-    [0, 0, 0, -1, 4, 127, -3, 1],
-    [0, 0, 0, 0, 2, 127, -1, 0],
-    [0, 0, 0, 0, 2, 127, -1, 0],
-];
-const ONE: i64 = 65536;
-fn round(x: i64, n: u32) -> i64 {
-    if n == 0 {
-        return x;
-    }
-    x.signum() * ((x.abs() + (1 << (n - 1))) >> n)
+//! Warped motion (sections 7.11.3.5 to 7.11.3.8 of the specification).
+use super::block::Block;
+use super::mvpred::round_signed;
+use super::tables::*;
+use crate::simd::vectorized;
+
+/// Shears equivalent to an affine transformation.
+#[derive(Clone, Copy)]
+pub struct Shear {
+    alpha: i32,
+    beta: i32,
+    gamma: i32,
+    delta: i32,
 }
-// The reciprocal uses an eight-bit normalized mantissa. Generate the
-// specified rounded lookup value directly.
-fn divide(x: i64, d: i64, frac: u32) -> i64 {
-    let n = d.abs().ilog2();
-    let rem = d.abs() - (1 << n);
+fn round_signed_wide(v: i64, n: u32) -> i64 {
+    let r = v.wrapping_abs().wrapping_add(1 << n >> 1) >> n;
+    if v < 0 { -r } else { r }
+}
+/// Shift and factor that stand for a division.
+fn divisor(d: i64) -> (u32, i64) {
+    let a = d.unsigned_abs().max(1);
+    let n = a.ilog2();
+    let e = a - (1 << n);
     let f = if n > 8 {
-        round(rem, n - 8)
+        (e + (1 << (n - 8) >> 1)) >> (n - 8)
     } else {
-        rem << (8 - n)
+        e << (8 - n)
     };
-    let divisor = 256 + f;
-    let a = x * d.signum() * (((1 << 22) + divisor / 2) / divisor);
-    if n + 14 >= frac {
-        round(a, n + 14 - frac)
-    } else {
-        a << (frac - n - 14)
-    }
+    let v = DIV_LUT[f as usize] as i64;
+    (n + 14, if d < 0 { -v } else { v })
 }
-pub(super) struct Warp {
-    params: [i64; 6],
-    shear: [i64; 4],
+/// Split a transformation, or nothing when it is too strong.
+pub fn shear(p: &[i32; 6]) -> Option<Shear> {
+    if p[2] <= 0 {
+        return None;
+    }
+    let limit = |v: i64| v.clamp(-32768, 32767) as i32;
+    let reduce = |v: i32| round_signed(v, 6) << 6;
+    let (shift, factor) = divisor(p[2] as i64);
+    let v = (p[4] as i64) << 16;
+    let gamma = limit(round_signed_wide(v.wrapping_mul(factor), shift));
+    let w = p[3] as i64 * p[4] as i64;
+    let delta = p[5] as i64 - round_signed_wide(w.wrapping_mul(factor), shift) - 65536;
+    let s = Shear {
+        alpha: reduce(limit(p[2] as i64 - 65536)),
+        beta: reduce(limit(p[3] as i64)),
+        gamma: reduce(gamma),
+        delta: reduce(limit(delta)),
+    };
+    let valid = 4 * s.alpha.abs() + 7 * s.beta.abs() < 65536
+        && 4 * s.gamma.abs() + 4 * s.delta.abs() < 65536;
+    valid.then_some(s)
 }
-impl Warp {
-    pub fn new(params: [i64; 6]) -> Option<Self> {
-        let [_, _, a, b, c, d] = params;
-        if a <= 0 {
-            return None;
+/// Fit a transformation to the motion of neighbouring blocks.
+pub fn estimate(b: &Block, samples: &[[i32; 4]]) -> Option<[i32; 6]> {
+    let mid_y = (b.row * 4 + b.h4 * 2) as i32 - 1;
+    let mid_x = (b.col * 4 + b.w4 * 2) as i32 - 1;
+    let mv = b.mi.mv[0];
+    let (suy, sux) = (mid_y * 8, mid_x * 8);
+    let (duy, dux) = (suy + mv.y as i32, sux + mv.x as i32);
+    let mut a = [0i32; 3];
+    let (mut bx, mut by) = ([0i32; 2], [0i32; 2]);
+    for v in samples {
+        let (sy, sx, dy, dx) = (v[0] - suy, v[1] - sux, v[2] - duy, v[3] - dux);
+        if (sx - dx).abs() >= 256 || (sy - dy).abs() >= 256 {
+            continue;
         }
-        let shear = [a - ONE, b, divide(c, a, 16), d - ONE - divide(b * c, a, 0)]
-            .map(|v| round(v.clamp(-32768, 32767), 6) << 6);
-        let [alpha, beta, gamma, delta] = shear.map(i64::abs);
-        if 4 * alpha + 7 * beta >= ONE || 4 * (gamma + delta) >= ONE {
-            return None;
-        }
-        Some(Self { params, shear })
+        let product = |a: i32, b: i32| ((a * b) >> 2) + a + b;
+        a[0] += product(sx, sx) + 8;
+        a[1] += product(sx, sy) + 4;
+        a[2] += product(sy, sy) + 8;
+        bx[0] += product(sx, dx) + 8;
+        bx[1] += product(sy, dx) + 4;
+        by[0] += product(sx, dy) + 4;
+        by[1] += product(sy, dy) + 8;
     }
-    pub fn local(block: Block, mv: [i32; 2], samples: &[[i32; 4]]) -> Option<Self> {
-        let mx = (block.x + block.w / 2 - 1) as i64;
-        let my = (block.y + block.h / 2 - 1) as i64;
-        let [vy, vx] = mv.map(i64::from);
-        let product = |x: i64, y: i64| ((x * y) >> 2) + x + y;
-        let (mut a, mut b, mut d) = (0, 0, 0);
-        let (mut u, mut v, mut t, mut z) = (0, 0, 0, 0);
-        for sample in samples {
-            let [x, y, dx, dy] = sample.map(i64::from);
-            let (x, y) = (8 * (x - mx), 8 * (y - my));
-            if (dx - vx).abs() >= 256 || (dy - vy).abs() >= 256 {
-                continue;
-            }
-            let (i, j) = (x + dx - vx, y + dy - vy);
-            a += product(x, x) + 8;
-            b += product(x, y) + 4;
-            d += product(y, y) + 8;
-            u += product(x, i) + 8;
-            v += product(y, i) + 4;
-            t += product(x, j) + 4;
-            z += product(y, j) + 8;
-        }
-        let det = a * d - b * b;
-        if det == 0 {
-            return None;
-        }
-        let solve = |value, center| divide(value, det, 16).clamp(center - 8191, center + 8191);
-        let xx = solve(d * u - b * v, ONE);
-        let xy = solve(a * v - b * u, 0);
-        let yx = solve(d * t - b * z, 0);
-        let yy = solve(a * z - b * t, ONE);
-        let tx = (vx * 8192 - mx * (xx - ONE) - my * xy).clamp(-(1 << 23), (1 << 23) - 1);
-        let ty = (vy * 8192 - mx * yx - my * (yy - ONE)).clamp(-(1 << 23), (1 << 23) - 1);
-        Self::new([tx, ty, xx, xy, yx, yy])
+    let (a, bx, by) = (
+        a.map(|v| v as i64),
+        bx.map(|v| v as i64),
+        by.map(|v| v as i64),
+    );
+    let det = a[0] * a[2] - a[1] * a[1];
+    if det == 0 {
+        return None;
     }
-    pub fn predict(
-        &self,
-        src: &[u16],
-        dst: &mut [u16],
-        stride: usize,
-        height: usize,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        p: usize,
-        depth: usize,
-    ) -> Option<()> {
-        self.interpolate(
-            src,
-            stride,
-            height,
-            x,
-            y,
-            w,
-            h,
-            p,
-            depth,
-            false,
-            |i, j, v| dst[(y + j) * stride + x + i] = v.clamp(0, (1 << depth) - 1) as u16,
-        )
+    let (shift, mut factor) = divisor(det);
+    let mut shift = shift as i32 - 16;
+    if shift < 0 {
+        factor <<= -shift;
+        shift = 0;
     }
-    pub fn compound(
-        &self,
-        src: &[u16],
-        dst: &mut [i32],
-        stride: usize,
-        height: usize,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        p: usize,
-        depth: usize,
-    ) -> Option<()> {
-        self.interpolate(
-            src,
-            stride,
-            height,
-            x,
-            y,
-            w,
-            h,
-            p,
-            depth,
-            true,
-            |i, j, v| dst[j * w + i] = v,
-        )
-    }
-    fn interpolate(
-        &self,
-        src: &[u16],
-        stride: usize,
-        height: usize,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        p: usize,
-        depth: usize,
-        compound: bool,
-        mut emit: impl FnMut(usize, usize, i32),
-    ) -> Option<()> {
-        let [tx, ty, a, b, c, d] = self.params;
-        let [alpha, beta, gamma, delta] = self.shear;
-        let shift = if depth == 12 { 5 } else { 3 };
-        for by in (y..y + h).step_by(8) {
-            for bx in (x..x + w).step_by(8) {
-                let (cx, cy) = (((bx + 4) << p) as i64, ((by + 4) << p) as i64);
-                let u = (tx + a * cx + b * cy) >> p;
-                let v = (ty + c * cx + d * cy) >> p;
-                let mut tmp = [[0i32; 8]; 15];
-                for (j, row) in tmp.iter_mut().enumerate() {
-                    let yy = j as i64 - 7;
-                    let base = ((v >> 16) + yy).clamp(0, height as i64 - 1) as usize * stride;
-                    for (i, value) in row.iter_mut().enumerate() {
-                        let xx = i as i64 - 4;
-                        let phase = ((u & 65535) + alpha * xx + beta * yy + 512) >> 10;
-                        let coeff = FILTERS.get((phase + 64) as usize)?;
-                        let sum = coeff
-                            .iter()
-                            .enumerate()
-                            .map(|(k, t)| {
-                                let pos =
-                                    ((u >> 16) + xx - 3 + k as i64).clamp(0, stride as i64 - 1);
-                                t * src[base + pos as usize] as i32
-                            })
-                            .sum::<i32>();
-                        *value = (sum + (1 << (shift - 1))) >> shift;
-                    }
-                }
-                for j in 0..8.min(y + h - by) {
-                    for i in 0..8.min(x + w - bx) {
-                        let phase =
-                            ((v & 65535) + gamma * (i as i64 - 4) + delta * (j as i64 - 4) + 512)
-                                >> 10;
-                        let coeff = FILTERS.get((phase + 64) as usize)?;
-                        let sum = coeff
-                            .iter()
-                            .enumerate()
-                            .map(|(k, t)| t * tmp[j + k][i])
-                            .sum::<i32>();
-                        // Compound predictions retain fractional precision until blending.
-                        let vertical = if compound { 7 } else { 14 - shift };
-                        emit(
-                            bx + i - x,
-                            by + j - y,
-                            (sum + (1 << (vertical - 1))) >> vertical,
-                        );
-                    }
-                }
+    let divide = |v: i64, around: i32| {
+        // The product may need more than 64 bits.
+        let v = v as i128 * factor as i128;
+        let r = (v.abs() + (1 << shift >> 1)) >> shift;
+        let r = if v < 0 { -r } else { r };
+        r.clamp((around - 8191) as i128, (around + 8191) as i128) as i32
+    };
+    let mut p = [0; 6];
+    p[2] = divide(a[2] * bx[0] - a[1] * bx[1], 65536);
+    p[3] = divide(-a[1] * bx[0] + a[0] * bx[1], 0);
+    p[4] = divide(a[2] * by[0] - a[1] * by[1], 0);
+    p[5] = divide(-a[1] * by[0] + a[0] * by[1], 65536);
+    let (mx, my) = (mid_x as i64, mid_y as i64);
+    let vx = mv.x as i64 * 8192 - (mx * (p[2] - 65536) as i64 + my * p[3] as i64);
+    let vy = mv.y as i64 * 8192 - (mx * p[4] as i64 + my * (p[5] - 65536) as i64);
+    p[0] = vx.clamp(-(1 << 23), (1 << 23) - 1) as i32;
+    p[1] = vy.clamp(-(1 << 23), (1 << 23) - 1) as i32;
+    shear(&p).map(|_| p)
+}
+vectorized! {
+    /// Predict 8x8 samples from 15 rows of 15 reference samples. The result
+    /// keeps `14 - round[0] - round[1]` fractional bits.
+    pub fn block(src: &[u16], stride: usize, frac: [i32; 2], s: Shear, round: [u32; 2], out: &mut [[i32; 8]; 8]) {
+        let mut middle = [[0i32; 8]; 15];
+        let half = 1 << round[0] >> 1;
+        for (y, line) in middle.iter_mut().enumerate() {
+            let src = &src[y * stride..][..15];
+            let sx = frac[0] + s.beta * (y as i32 - 7);
+            for (x, v) in line.iter_mut().enumerate() {
+                let at = ((sx + s.alpha * (x as i32 - 4) + 512) >> 10) + 64;
+                let f = &WARPED[at as usize];
+                let sum: i32 = (0..8).map(|i| f[i] as i32 * src[x + i] as i32).sum();
+                *v = (sum + half) >> round[0];
             }
         }
-        Some(())
+        let half = 1 << round[1] >> 1;
+        for (y, line) in out.iter_mut().enumerate() {
+            let sy = frac[1] + s.delta * (y as i32 - 4);
+            for (x, v) in line.iter_mut().enumerate() {
+                let at = ((sy + s.gamma * (x as i32 - 4) + 512) >> 10) + 64;
+                let f = &WARPED[at as usize];
+                let sum: i32 = (0..8).map(|i| f[i] as i32 * middle[y + i][x]).sum();
+                *v = (sum + half) >> round[1];
+            }
+        }
     }
 }

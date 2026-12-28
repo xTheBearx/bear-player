@@ -1,0 +1,200 @@
+// Inter sample prediction, H.265 8.5.3.3. Predicted samples keep 14 bits
+// until both directions are combined.
+const LUMA: [[i32; 8]; 4] = [
+    [0, 0, 0, 64, 0, 0, 0, 0],
+    [-1, 4, -10, 58, 17, -5, 1, 0],
+    [-1, 4, -11, 40, 40, -11, 4, -1],
+    [0, 1, -5, 17, 58, -10, 4, -1],
+];
+const CHROMA: [[i32; 4]; 8] = [
+    [0, 64, 0, 0],
+    [-2, 58, 10, -2],
+    [-4, 54, 16, -2],
+    [-6, 46, 28, -4],
+    [-4, 36, 36, -4],
+    [-4, 28, 46, -6],
+    [-2, 16, 54, -4],
+    [-2, 10, 58, -2],
+];
+pub const ROW: usize = 64;
+pub type Samples = [i16; ROW * ROW];
+#[inline(always)]
+fn rows<const T: usize, S: Copy + Into<i32>>(
+    src: &[S],
+    stride: usize,
+    step: usize,
+    out: &mut [i16],
+    (w, h): (usize, usize),
+    taps: &[i32; T],
+    shift: u32,
+) {
+    for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
+        let from = &src[y * stride..];
+        let lines: [&[S]; T] = std::array::from_fn(|t| &from[t * step..][..w]);
+        for (x, o) in o[..w].iter_mut().enumerate() {
+            let mut sum = 0;
+            for t in 0..T {
+                sum += taps[t] * lines[t][x].into()
+            }
+            *o = (sum >> shift) as i16
+        }
+    }
+}
+wide! {
+    fn copy(src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize, shift: u32) {
+        for (o, s) in out.chunks_mut(ROW).zip(src.chunks(stride)).take(h) {
+            for (o, s) in o[..w].iter_mut().zip(&s[..w]) {
+                *o = (s << shift) as i16
+            }
+        }
+    }
+}
+wide! {
+    fn along<const T: usize>(
+        src: &[u16], stride: usize, step: usize, out: &mut [i16], w: usize, h: usize,
+        taps: &[i32; T], shift: u32,
+    ) {
+        rows(src, stride, step, out, (w, h), taps, shift)
+    }
+}
+wide! {
+    fn both<const T: usize>(
+        src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize,
+        across: &[i32; T], down: &[i32; T], shift: u32,
+    ) {
+        let mut temp = [0i16; ROW * (ROW + 7)];
+        rows(src, stride, 1, &mut temp, (w, h + T - 1), across, shift);
+        rows(&temp, ROW, ROW, out, (w, h), down, 6)
+    }
+}
+/// A plane of a reference picture.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub data: &'a [u16],
+    pub stride: usize,
+    pub w: usize,
+    pub h: usize,
+    pub depth: usize,
+}
+impl Source<'_> {
+    fn filter<const T: usize>(
+        &self,
+        (x, y): (i32, i32),
+        (w, h): (usize, usize),
+        taps: [Option<&[i32; T]>; 2],
+        out: &mut Samples,
+    ) {
+        let before = T as i32 / 2 - 1;
+        let (left, up) = (
+            if taps[0].is_some() { before } else { 0 },
+            if taps[1].is_some() { before } else { 0 },
+        );
+        let (bw, bh) = (
+            w + if taps[0].is_some() { T - 1 } else { 0 },
+            h + if taps[1].is_some() { T - 1 } else { 0 },
+        );
+        let (x0, y0) = (x - left, y - up);
+        // Blocks that reach outside the picture read repeated edge samples.
+        let mut edge = [0u16; (ROW + 7) * (ROW + 7)];
+        let (src, stride) =
+            if x0 >= 0 && y0 >= 0 && x0 as usize + bw <= self.w && y0 as usize + bh <= self.h {
+                (
+                    &self.data[y0 as usize * self.stride + x0 as usize..],
+                    self.stride,
+                )
+            } else {
+                for (j, row) in edge.chunks_exact_mut(ROW + 7).take(bh).enumerate() {
+                    let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
+                    let line = &self.data[line..line + self.w];
+                    for (i, v) in row[..bw].iter_mut().enumerate() {
+                        *v = line[(x0 + i as i32).clamp(0, self.w as i32 - 1) as usize]
+                    }
+                }
+                (&edge[..], ROW + 7)
+            };
+        let shift = (self.depth as u32 - 8).min(4);
+        match taps {
+            [None, None] => copy(src, stride, out, w, h, 14 - self.depth as u32),
+            [Some(a), None] => along(src, stride, 1, out, w, h, a, shift),
+            [None, Some(b)] => along(src, stride, stride, out, w, h, b, shift),
+            [Some(a), Some(b)] => both(src, stride, out, w, h, a, b, shift),
+        }
+    }
+    /// Quarter sample position.
+    pub fn luma(&self, x: i32, y: i32, size: (usize, usize), out: &mut Samples) {
+        let taps = [x & 3, y & 3].map(|f| (f != 0).then(|| &LUMA[f as usize]));
+        self.filter((x >> 2, y >> 2), size, taps, out)
+    }
+    /// Position as whole samples and eighths.
+    pub fn chroma(&self, x: (i32, i32), y: (i32, i32), size: (usize, usize), out: &mut Samples) {
+        let taps = [x.1, y.1].map(|f| (f != 0).then(|| &CHROMA[f as usize]));
+        self.filter((x.0, y.0), size, taps, out)
+    }
+}
+wide! {
+    pub fn single(
+        plane: &mut [u16], stride: usize, a: &Samples, w: usize, h: usize, depth: usize,
+    ) {
+        let shift = 14 - depth as i32;
+        let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
+        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+            for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
+                *o = ((a as i32 + add) >> shift).clamp(0, max) as u16
+            }
+        }
+    }
+}
+wide! {
+    pub fn average(
+        plane: &mut [u16], stride: usize, a: &Samples, b: &Samples, w: usize, h: usize,
+        depth: usize,
+    ) {
+        let shift = 15 - depth as i32;
+        let (add, max) = (1 << (shift - 1), (1 << depth) - 1);
+        for ((o, a), b) in plane
+            .chunks_mut(stride)
+            .zip(a.chunks_exact(ROW))
+            .zip(b.chunks_exact(ROW))
+            .take(h)
+        {
+            for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
+                *o = ((a as i32 + b as i32 + add) >> shift).clamp(0, max) as u16
+            }
+        }
+    }
+}
+wide! {
+    pub fn weighted(
+        plane: &mut [u16], stride: usize, a: &Samples, w: usize, h: usize, depth: usize,
+        denom: usize, weight: (i32, i32),
+    ) {
+        let shift = (denom + 14 - depth) as i32;
+        let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
+        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+            for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
+                *o = (((a as i32 * weight.0 + add) >> shift) + weight.1).clamp(0, max) as u16
+            }
+        }
+    }
+}
+wide! {
+    pub fn blended(
+        plane: &mut [u16], stride: usize, a: &Samples, b: &Samples, w: usize, h: usize,
+        depth: usize, denom: usize, weights: [(i32, i32); 2],
+    ) {
+        let shift = (denom + 14 - depth) as i32;
+        let max = (1 << depth) - 1;
+        let [(p, m), (q, n)] = weights;
+        let add = (m + n + 1) << shift;
+        for ((o, a), b) in plane
+            .chunks_mut(stride)
+            .zip(a.chunks_exact(ROW))
+            .zip(b.chunks_exact(ROW))
+            .take(h)
+        {
+            for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
+                *o = ((a as i32 * p + b as i32 * q + add) >> (shift + 1)).clamp(0, max) as u16
+            }
+        }
+    }
+}

@@ -84,6 +84,10 @@ fn dynamic(r: &mut Reader) -> Option<(Codes, Codes)> {
     Some((Codes::new(&lens[..nl])?, Codes::new(&lens[nl..])?))
 }
 pub(super) fn unpack(data: &[u8], size: usize) -> Option<Vec<u8>> {
+    expand(data, size).filter(|out| out.len() == size)
+}
+/// Unpack data of unknown size up to a limit.
+pub(super) fn expand(data: &[u8], size: usize) -> Option<Vec<u8>> {
     if data.len() < 6
         || data[0] & 15 != 8
         || data[0] >> 4 > 7
@@ -163,8 +167,7 @@ pub(super) fn unpack(data: &[u8], size: usize) -> Option<Vec<u8>> {
             break;
         }
     }
-    (out.len() == size
-        && r.bit.div_ceil(8) == r.bytes.len()
+    (r.bit.div_ceil(8) == r.bytes.len()
         && super::png::adler(&out) == u32::from_be_bytes(data[data.len() - 4..].try_into().ok()?))
     .then_some(out)
 }

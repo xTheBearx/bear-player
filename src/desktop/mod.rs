@@ -8,9 +8,9 @@ mod deinterlace;
 pub mod files;
 mod integration;
 mod library;
+mod look;
 pub(super) mod picture;
-mod skins;
-use skins::Skin;
+use look::Look;
 mod updates;
 mod upnp;
 mod view;
@@ -56,7 +56,8 @@ enum Menu {
     Video,
     Chapters,
     Color,
-    Skins,
+    View,
+    Play,
     Defaults,
     Updates,
 }
@@ -93,7 +94,12 @@ enum Action {
     Jump(usize),
     Sync(usize),
     Accent(Option<usize>),
-    SelectSkin(Skin),
+    SelectLook(Look),
+    Details,
+    Copy,
+    Reload,
+    Remember(bool),
+    SkipMissing,
     Group(usize),
     FileType(usize),
     ApplyDefaults,
@@ -105,7 +111,7 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
-    VolumeDial,
+    Volume,
     Clear,
     Forget,
 }
@@ -151,7 +157,14 @@ pub struct Desktop {
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
     scrub: bool,
-    dial: Option<(i32, f32)>,
+    /// Left end and width of the volume control while it is held.
+    dial: Option<(i32, i32)>,
+    /// The side panel shows what the file is.
+    facts: bool,
+    scroll: usize,
+    /// Size and time of a file with missing parts when it was opened.
+    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    tried: Option<(f64, Instant)>,
     hidden: bool,
 }
 impl Player {
@@ -181,6 +194,11 @@ impl Player {
     }
     pub fn advance(&mut self, manual: bool) {
         if self.list.is_empty() {
+            return;
+        }
+        // The end of an incomplete file may have arrived by now.
+        let reloading = self.loader.busy() && self.ui.tried.is_some_and(|t| t.0 == self.pos);
+        if !manual && (reloading || self.grown()) {
             return;
         }
         if !manual
@@ -754,9 +772,14 @@ impl Player {
             }
             Action::View(v) => {
                 self.ui.layout = v;
+                self.ui.facts &= v != Layout::Cinema;
                 self.ui.collapsed = v == Layout::Cinema
             }
-            Action::ToggleQueue => self.ui.collapsed = !self.ui.collapsed,
+            Action::ToggleQueue => {
+                // From the details the first press goes back to the queue.
+                self.ui.collapsed = !self.ui.collapsed && !self.ui.facts;
+                self.ui.facts = false
+            }
             Action::Chapter(i) => {
                 if let Some((t, _)) = self.media.as_ref().and_then(|m| m.chapters.get(i)) {
                     self.seek(*t)
@@ -834,21 +857,43 @@ impl Player {
                 self.ui.updates.install();
                 self.ui.menu = old;
             }
-            Action::SelectSkin(skin) => {
-                if skin != self.ui.history.skin {
-                    self.ui.history.skin = skin;
-                    self.ui.history.accent = None;
-                    self.remember();
-                }
+            Action::SelectLook(look) => {
+                self.ui.history.look = look;
+                self.store()
             }
             Action::Accent(i) => {
                 self.ui.history.accent = i;
-                self.remember()
+                self.store()
             }
+            Action::SkipMissing => {
+                self.ui.history.skip = !self.ui.history.skip;
+                self.store()
+            }
+            Action::Remember(on) => {
+                if let Err(e) = self.ui.history.remember(on) {
+                    self.msg = format!("Settings error · {e}")
+                } else if on {
+                    self.remember()
+                }
+                self.ui.menu = Some(Menu::Recent)
+            }
+            Action::Details => {
+                self.ui.facts = !self.ui.facts;
+                self.ui.scroll = 0
+            }
+            Action::Copy => {
+                if let Some(d) = self.loader.details() {
+                    let clipboard = c.window().subsystem().clipboard();
+                    self.msg = match clipboard.set_clipboard_text(&d.text()) {
+                        Ok(()) => "Details copied".into(),
+                        Err(e) => e,
+                    }
+                }
+            }
+            Action::Reload => self.reload(),
             Action::Clear => self.clear(),
             Action::Forget => {
-                self.ui.history.recent.clear();
-                if let Err(e) = self.ui.history.write() {
+                if let Err(e) = self.ui.history.forget() {
                     self.msg = e.to_string()
                 }
             }
@@ -890,9 +935,51 @@ impl Player {
             .find(|(r, _)| r.contains_point((x, y)))
             .map(|t| t.1)
     }
-    fn turn_dial(&mut self, y: i32) {
-        if let Some((start, volume)) = self.ui.dial {
-            self.volume = (volume + (start - y) as f32 / 160.).clamp(0., 1.);
+    fn slide(&mut self, x: i32) {
+        if let Some((left, width)) = self.ui.dial {
+            self.volume = ((x - left) as f32 / width as f32).clamp(0., 1.);
+        }
+    }
+    /// Open the current file again, for example after more of it has arrived.
+    fn reload(&mut self) {
+        if let Some(p) = self.list.get(self.idx).cloned() {
+            if self.media.is_none() {
+                self.start(self.idx, false);
+                return;
+            }
+            self.loader.open(p, self.ui.audio_index, false)
+        }
+    }
+    pub(super) fn watch_growth(&mut self, m: &Playback) {
+        let partial = !m.missing.is_empty() || m.notice.is_some();
+        self.ui.stamp = self.current_stamp().filter(|_| partial)
+    }
+    fn current_stamp(&self) -> Option<(u64, Option<std::time::SystemTime>)> {
+        let path = self.list.get(self.idx)?;
+        if bear_player::network::remote(path) {
+            return None;
+        }
+        let meta = path.metadata().ok()?;
+        Some((meta.len(), meta.modified().ok()))
+    }
+    /// Open an incomplete file again if it has changed since.
+    pub(super) fn grown(&mut self) -> bool {
+        // While a download runs, one look at each place is enough for a while.
+        let wait = Duration::from_secs(5);
+        let recent = |(t, at): (f64, Instant)| (t - self.pos).abs() < 1. && at.elapsed() < wait;
+        let changed = !self.ui.tried.is_some_and(recent)
+            && self.ui.stamp.is_some()
+            && self.current_stamp() != self.ui.stamp;
+        if changed {
+            self.ui.tried = Some((self.pos, Instant::now()));
+            self.ui.stamp = None;
+            self.reload()
+        }
+        changed
+    }
+    fn store(&mut self) {
+        if let Err(e) = self.ui.history.save() {
+            self.msg = format!("Settings error · {e}")
         }
     }
     fn scrub(&mut self, x: i32, w: u32) {
@@ -959,7 +1046,13 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let private = std::env::args_os().any(|s| s == "--private");
     let portable = std::env::args_os().any(|s| s == "--portable");
     if !private {
-        p.ui.history = History::read(portable);
+        let old;
+        (p.ui.history, old) = History::read(portable);
+        if old {
+            p.msg = "Recently played files are no longer kept unless you turn that on under Recent"
+                .into();
+            p.store()
+        }
         if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
             let _ = bear_player::set_index_directory(dir.join("indexes"));
             if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
@@ -1158,7 +1251,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 p.remember();
                                 return Ok(());
                             }
-                            K::K if ctrl => Action::Menu(Menu::Skins),
+                            K::K if ctrl => Action::Menu(Menu::View),
+                            K::I if ctrl => Action::Details,
+                            K::R if ctrl => Action::Reload,
                             K::L if ctrl => Action::Menu(Menu::Library),
                             K::F if ctrl => Action::Menu(Menu::Search),
                             K::B if ctrl => Action::Menu(Menu::Bookmark),
@@ -1187,10 +1282,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
                 Event::MouseWheel { y, .. }
                     if y != 0
-                        && matches!(
-                            p.hit(p.ui.mouse.0, p.ui.mouse.1),
-                            Some(Action::VolumeDial)
-                        ) =>
+                        && matches!(p.hit(p.ui.mouse.0, p.ui.mouse.1), Some(Action::Volume)) =>
                 {
                     Action::Key(if y > 0 { K::Up } else { K::Down })
                 }
@@ -1227,6 +1319,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         if y > 0 || n > 0 {
                             p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(4096)
                         }
+                    } else if p.ui.facts {
+                        // The view limits this to the length of the text.
+                        p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
                     } else {
                         p.ui.offset =
                             p.ui.offset
@@ -1240,7 +1335,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 } => {
                     p.ui.mouse = (x, y);
                     if mousestate.left() {
-                        p.turn_dial(y)
+                        p.slide(x)
                     } else {
                         p.ui.dial = None
                     }
@@ -1266,8 +1361,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         p.ui.hover = Some(i);
                         continue;
                     }
-                    Some(Action::VolumeDial) => {
-                        p.ui.dial = Some((y, p.volume));
+                    Some(Action::Volume) => {
+                        let area = p.ui.buttons.iter().find(|b| matches!(b.1, Action::Volume));
+                        p.ui.dial = area.map(|(r, _)| (r.x() + 4, r.width() as i32 - 8));
+                        p.slide(x);
                         continue;
                     }
                     Some(Action::Seek) => {
@@ -1466,37 +1563,39 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     let creator = c.texture_creator();
     let mut surface = view::Surface::new(&creator);
     c.window_mut().set_size(860, 480).unwrap();
-    let mut appearances = std::collections::HashSet::new();
-    for &skin in Skin::ALL {
+    let press = |p: &mut Player, c: &mut WindowCanvas, wanted: &dyn Fn(&Action) -> bool| {
+        let area = p.ui.buttons.iter().rev().find(|b| wanted(&b.1)).unwrap().0;
+        let action = p.hit(area.center().x, area.center().y).unwrap();
+        assert!(wanted(&action));
+        p.action(action, c).unwrap()
+    };
+    for look in Look::ALL {
         view::present(&mut surface, &mut c, &font, p).unwrap();
-        let picker = p.hit(580, 25).unwrap();
-        assert!(matches!(picker, Action::Menu(Menu::Skins)));
-        p.action(picker, &mut c).unwrap();
+        press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::View)));
         view::present(&mut surface, &mut c, &font, p).unwrap();
-        let entry =
-            p.ui.buttons
-                .iter()
-                .find(|(_, a)| matches!(a, Action::SelectSkin(v) if *v==skin))
-                .unwrap()
-                .0;
-        let select = p.hit(entry.center().x, entry.center().y).unwrap();
-        p.action(select, &mut c).unwrap();
-        assert_eq!(p.ui.history.skin, skin);
+        press(
+            p,
+            &mut c,
+            &|a| matches!(a, Action::SelectLook(v) if *v == look),
+        );
+        assert_eq!(p.ui.history.look, look);
         assert!(p.ui.menu.is_none());
-        let t = skin.theme(None);
-        assert!(appearances.insert((t.panel.rgb(), t.accent.rgb())));
+        let t = look.theme(None);
         for v in [Layout::Cinema, Layout::Compact, Layout::Split] {
-            p.action(Action::View(v), &mut c).unwrap();
             view::present(&mut surface, &mut c, &font, p).unwrap();
-            assert!(
-                p.ui.buttons
-                    .iter()
-                    .any(|(_, a)| matches!(a, Action::Track(_)))
-                    == (v != Layout::Cinema)
-            );
+            press(p, &mut c, &|a| matches!(a, Action::View(l) if *l == v));
+            view::present(&mut surface, &mut c, &font, p).unwrap();
+            let tracks = |p: &Player| p.ui.buttons.iter().any(|b| matches!(b.1, Action::Track(_)));
+            assert!(tracks(p) == (v != Layout::Cinema));
+            press(p, &mut c, &|a| matches!(a, Action::Details));
+            view::present(&mut surface, &mut c, &font, p).unwrap();
+            assert!(p.ui.facts && !tracks(p));
+            assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
+            press(p, &mut c, &|a| matches!(a, Action::Details));
             if v == Layout::Split {
+                view::present(&mut surface, &mut c, &font, p).unwrap();
                 let pixel = c
-                    .read_pixels(Rect::new(859, 240, 1, 1), PixelFormatEnum::RGB24)
+                    .read_pixels(Rect::new(845, 300, 1, 1), PixelFormatEnum::RGB24)
                     .unwrap();
                 assert_eq!(pixel, [t.panel.r, t.panel.g, t.panel.b]);
             }
@@ -1504,6 +1603,9 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.pos, 6.);
         }
     }
+    let facts = p.loader.details().unwrap();
+    assert_eq!(facts.get("File", "Name"), Some("a.y4m"));
+    assert_eq!(facts.get("Video", "Picture size"), Some("2 × 1"));
     p.action(Action::Menu(Menu::Defaults), &mut c).unwrap();
     for group in 0..associations::GROUPS.len() {
         p.action(Action::Group(group), &mut c).unwrap();
@@ -1536,19 +1638,25 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert!(!p.ui.defaults.busy());
     p.action(Action::Hide, &mut c).unwrap();
     c.window_mut().set_size(1100, 680).unwrap();
-    p.action(Action::SelectSkin(Skin::HiFi), &mut c).unwrap();
     view::present(&mut surface, &mut c, &font, p).unwrap();
-    assert!(matches!(p.hit(1061, 617), Some(Action::VolumeDial)));
     let before = p.volume;
-    p.ui.dial = Some((617, 0.5));
-    p.turn_dial(500);
+    let area =
+        p.ui.buttons
+            .iter()
+            .find(|b| matches!(b.1, Action::Volume))
+            .unwrap()
+            .0;
+    assert!(matches!(
+        p.hit(area.center().x, area.center().y),
+        Some(Action::Volume)
+    ));
+    p.ui.dial = Some((area.x(), area.width() as i32));
+    p.slide(area.right() + 50);
     assert_eq!(p.volume, 1.);
-    p.turn_dial(750);
+    p.slide(area.left() - 50);
     assert_eq!(p.volume, 0.);
     p.volume = before;
     p.ui.dial = None;
-    p.action(Action::SelectSkin(Skin::Northern), &mut c)
-        .unwrap();
     c.window_mut().set_size(1000, 580).unwrap();
     for m in [
         Menu::Disc,
@@ -1572,6 +1680,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Video,
         Menu::Chapters,
         Menu::Color,
+        Menu::View,
+        Menu::Play,
     ] {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
@@ -1608,9 +1718,14 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.load(2);
     p.wait_ready();
     assert_eq!(p.pos, 6.);
+    // Positions are kept for this session, but stored only on request.
     p.action(Action::Accent(Some(2)), &mut c).unwrap();
+    assert!(!dir.join("history.txt").exists());
+    p.action(Action::Remember(true), &mut c).unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
-    assert!(persisted.starts_with("2\n6\t"));
+    assert!(persisted.starts_with("6\t"));
+    let settings = fs::read_to_string(dir.join("settings.txt")).unwrap();
+    assert!(settings.contains("accent=2") && settings.contains("recent=on"));
     p.ui.lib.input = "Scene".into();
     p.save_named(true).unwrap();
     p.discover();

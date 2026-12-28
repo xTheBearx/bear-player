@@ -750,6 +750,9 @@ pub(super) struct Track {
     last: usize,
     base: usize,
     pub(super) samples: usize,
+    /// Granule position at the start, and the first packet after a gap.
+    zero: Option<u64>,
+    resumed: Option<usize>,
 }
 impl Track {
     fn new(decoder: Decoder) -> Self {
@@ -761,6 +764,8 @@ impl Track {
             last: 0,
             base: 0,
             samples: 0,
+            zero: None,
+            resumed: None,
         }
     }
     pub(super) fn private(data: &[u8], m: &mut Media) -> Option<Self> {
@@ -781,6 +786,31 @@ impl Track {
         self.offsets.push(offset);
         Some(())
     }
+    /// Fill a gap with silence once a position after it is known.
+    fn place(&mut self, granule: u64) {
+        let have = (self.samples - self.base) as u64;
+        let Some(zero) = self.zero else {
+            self.zero = Some(granule.saturating_sub(have));
+            return;
+        };
+        let missing = granule.saturating_sub(zero).saturating_sub(have) as usize;
+        let Some(at) = self.resumed.take().filter(|_| missing > 0) else {
+            return;
+        };
+        let start = self.ends[..at].last().copied().unwrap_or(0);
+        let Some(steps) = silence(missing, start) else {
+            return;
+        };
+        for end in &mut self.ends[at..] {
+            *end += missing
+        }
+        self.samples += missing;
+        let later = self.splits.split_off(&at);
+        self.splits
+            .extend(later.into_iter().map(|(k, v)| (k + steps.len(), v)));
+        self.offsets.splice(at..at, steps.iter().map(|_| (0, 0)));
+        self.ends.splice(at..at, steps);
+    }
     // The final granule position of a complete stream trims its last packet.
     fn finish(&mut self, granule: Option<u64>) {
         let first = self.links.last().map_or(0, |l| l.0);
@@ -792,6 +822,8 @@ impl Track {
         }
         self.base = self.samples;
         self.last = 0;
+        self.zero = None;
+        self.resumed = None;
     }
     pub(super) fn load<R: Read + Seek>(
         &mut self,
@@ -812,6 +844,17 @@ impl Track {
         let mut packet = vec![];
         for j in i..self.offsets.len() {
             crate::index::active()?;
+            if self.offsets[j].1 == 0 {
+                // Silence in place of missing packets.
+                for link in &mut self.links {
+                    link.1.reset()
+                }
+                m.samples.resize(self.ends[j] - self.ends[i], [0.; 2]);
+                if self.ends[j] >= end {
+                    break;
+                }
+                continue;
+            }
             packet.clear();
             for &(pos, n) in
                 std::iter::once(&self.offsets[j]).chain(self.splits.get(&j).into_iter().flatten())
@@ -876,6 +919,17 @@ impl Track {
                         t.splits.insert(at, ranges[1..].to_vec());
                     }
                 }
+                Ogg::Gap => {
+                    if let Some(t) = &mut track {
+                        t.resumed = Some(t.offsets.len());
+                        t.last = 0
+                    }
+                }
+                Ogg::Position(n) => {
+                    if let Some(t) = &mut track {
+                        t.place(n)
+                    }
+                }
                 Ogg::End(granule) => {
                     if let Some(t) = &mut track {
                         t.finish(granule)
@@ -887,9 +941,23 @@ impl Track {
         track.filter(|t| t.samples > 0)
     }
 }
+/// Ends of silent stretches which fill a gap of any plausible length.
+pub(super) fn silence(missing: usize, start: usize) -> Option<Vec<usize>> {
+    const STEP: usize = 1 << 15;
+    (missing < 1 << 33).then(|| {
+        (1..=missing.div_ceil(STEP))
+            .map(|k| start + (k * STEP).min(missing))
+            .collect()
+    })
+}
 pub(super) enum Ogg<'a> {
     /// Packet number within its logical stream, data and file ranges.
     Packet(usize, &'a [u8], &'a [(u64, usize)]),
+    /// Pages are missing here.
+    Gap,
+    /// Granule position after the packets so far, given for the first ones
+    /// and those that follow a gap.
+    Position(u64),
     /// Last granule position if the stream was closed properly.
     End(Option<u64>),
 }
@@ -915,6 +983,7 @@ pub(super) fn scan_ogg<R: Read + Seek>(
     let mut ranges = vec![];
     let mut count = 0;
     let mut open = false;
+    let mut gap = false;
     while pos + 27 <= len {
         crate::index::active()?;
         r.seek(SeekFrom::Start(pos)).ok()?;
@@ -975,6 +1044,11 @@ pub(super) fn scan_ogg<R: Read + Seek>(
             packet.clear();
             ranges.clear();
         }
+        if count > 0 && seq != Some(number) {
+            gap = true;
+            visit(Ogg::Gap)?
+        }
+        gap |= count == 0;
         seq = Some(number.wrapping_add(1));
         // The first packet continues one whose beginning was lost.
         let mut orphan = page[5] & 1 != 0 && packet.is_empty();
@@ -1004,9 +1078,14 @@ pub(super) fn scan_ogg<R: Read + Seek>(
             ranges.clear();
         }
         pos += size as u64;
+        let n = u64::from_le_bytes(page[6..14].try_into().ok()?);
+        // Headers end pages whose position is zero.
+        if gap && n != 0 && n != u64::MAX {
+            gap = false;
+            visit(Ogg::Position(n))?
+        }
         if page[5] & 4 != 0 {
             open = false;
-            let n = u64::from_le_bytes(page[6..14].try_into().ok()?);
             visit(Ogg::End((n != u64::MAX).then_some(n)))?;
         }
     }

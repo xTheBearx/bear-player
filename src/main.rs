@@ -25,7 +25,7 @@ const GOLD: Color = Color::RGB(255, 184, 92);
 const WHITE: Color = Color::RGB(241, 245, 251);
 const GRAY: Color = Color::RGB(162, 176, 196);
 const PANEL: Color = Color::RGB(25, 33, 47);
-const BG: Color = Color::RGB(12, 17, 26);
+const BG: Color = Color::RGB(14, 14, 14);
 struct Player {
     ui: desktop::Desktop,
     list: Vec<PathBuf>,
@@ -75,6 +75,27 @@ impl Player {
                 self.msg = format!("Output · {} channels", channels);
             }
             Err(e) => self.msg = format!("Could not switch output · {e}"),
+        }
+    }
+    /// Go on behind parts of the file that are missing, unless they have
+    /// arrived in the meantime.
+    fn pass_gaps(&mut self) {
+        let pos = self.pos;
+        let Some(m) = &self.media else { return };
+        let end = m.duration();
+        let mut gaps = m.missing.iter();
+        let Some(&(from, to)) = gaps.find(|g| g.0 <= pos + 0.02 && pos < g.1 - 0.5) else {
+            return;
+        };
+        if self.loader.busy() || self.grown() {
+            return;
+        }
+        if self.ui.history.skip {
+            self.msg = format!(
+                "Skipped {} that is missing in the file",
+                clock((to - from).ceil())
+            );
+            self.seek(to.min(end))
         }
     }
     fn stop(&mut self) {
@@ -150,6 +171,10 @@ impl Player {
                 }
 
                 let switching = self.media.is_some();
+                if !switching {
+                    self.ui.picture.turn(media.turns)
+                }
+                self.watch_growth(&media);
                 self.media = Some(media);
                 if switching {
                     self.ui.audio_index = track;
@@ -221,6 +246,7 @@ impl Player {
             return Ok(());
         }
         self.preload();
+        self.pass_gaps();
         let queued = self.queued();
         let Some(m) = &mut self.media else {
             return Ok(());
@@ -526,6 +552,10 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         .chain(
             [
                 "C:/Windows/Fonts/segoeui.ttf",
+                "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             ]

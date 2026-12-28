@@ -1,15 +1,26 @@
+#[macro_use]
+mod wide;
 mod aac;
 mod ac3;
+mod asf;
 pub mod av1;
 mod avc;
 pub mod bitmap;
 mod bits;
 pub mod chapters;
+mod codec;
+#[cfg(test)]
+mod codec_tests;
 mod coeff;
 mod color;
 mod containers;
+mod demux;
+mod details;
 #[doc(hidden)]
 pub use containers::native_pictures;
+#[doc(hidden)]
+pub use demux::dump;
+pub use details::{Details, details};
 pub mod dvd;
 mod flac;
 mod hevc;
@@ -22,6 +33,7 @@ mod range;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};
+mod mc;
 mod mdct;
 mod mix;
 mod movie;
@@ -32,14 +44,16 @@ pub mod network;
 mod opus;
 mod packets;
 mod pcm;
+mod pieces;
+mod planar;
 pub mod png;
 mod qmf;
 mod rtp;
 mod sbr;
+mod simd;
 mod stream;
 pub mod text;
 mod timing;
-mod transport;
 mod vorbis;
 mod wma;
 #[cfg(feature = "wma-trace")]
@@ -86,11 +100,12 @@ pub struct Media {
     pub info: Option<std::sync::Arc<FrameInfo>>,
     capture_info: bool,
     movie: Option<Box<movie::Movie>>,
-    system: Option<Box<transport::System>>,
     stream: Option<stream::Stream>,
     origin: usize,
     pub rate: u32,
     signal: color::Signal,
+    /// Depth, sample layout and colours of the last picture.
+    native: Option<(usize, color::Chroma, color::Signal)>,
     pub samples: Vec<[f32; 2]>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
@@ -167,11 +182,11 @@ impl Default for Media {
             movie: None,
             info: None,
             capture_info: false,
-            system: None,
             stream: None,
             origin: 0,
             rate: 48000,
             signal: Default::default(),
+            native: None,
             samples: vec![],
             first_field: None,
             frames: vec![],
@@ -194,9 +209,6 @@ impl Media {
         self.recovery = true;
     }
     pub fn duration(&self) -> f64 {
-        if let Some(s) = &self.system {
-            return s.duration(self);
-        }
         if let Some(movie) = &self.movie {
             return movie.duration(self);
         }
@@ -234,29 +246,11 @@ impl Media {
         let mut m = Self::default();
         match b.get(..4)? {
             _ if b.starts_with(&[255, 216, 255]) => images::jpeg(&mut m, b)?,
-            [0x30, 0x26, 0xb2, 0x75] => transport::asf::decode(&mut m, b)?,
-            b"DKIF" => movie::Movie::decode(&mut m, b)?,
+            [0x30, 0x26, 0xb2, 0x75] => asf::decode(&mut m, b)?,
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
             b"\x89PNG" => png::decode(&mut m, b)?,
-            _ if (b[0] == 71 && b.get(188) == Some(&71) && b.len() % 188 == 0)
-                || (b.get(4) == Some(&71) && b.get(196) == Some(&71) && b.len() % 192 == 0) =>
-            {
-                transport::decode(&mut m, b)?
-            }
-            [0, 0, 1, 186] => transport::program(&mut m, b)?,
-            _ if mpeg::probe(b) => mpeg::decode(&mut m, b)?,
             _ if wmv::vc1::probe(b) => wmv::vc1::decode(&mut m, b)?,
-            _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
-                if b.windows(5)
-                    .take(128)
-                    .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66) && x[4] == 1)
-                {
-                    hevc::annex(&mut m, b)?
-                } else {
-                    avc::annex(&mut m, b)?
-                }
-            }
             b"ID3\x02" | b"ID3\x03" | b"ID3\x04"
                 if b.get(mp3::offset(b)?..)?.starts_with(b"fLaC") =>
             {
@@ -278,7 +272,11 @@ impl Media {
                 if has(b"\x01vorbis") {
                     vorbis::decode(&mut m, b)?
                 } else if has(b"OpusHead") {
-                    movie::Movie::decode(&mut m, b)?
+                    let mut r = std::io::Cursor::new(b);
+                    let mut t = opus::Track::ogg(&mut r)?;
+                    let n = t.samples().filter(|&n| n <= LIMIT / 8)?;
+                    m.rate = 48000;
+                    t.load(&mut r, &mut m, 0, n)?
                 } else {
                     flac::ogg(&mut m, b)?
                 }
@@ -287,22 +285,12 @@ impl Media {
             b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => pcm::decode(&mut m, b)?,
             b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(&mut m, b)?,
             b"YUV4" => m.y4m(b)?,
-            b"RIFF" if b.get(8..12)? == b"AVI " => m.avi(&b[12..])?,
-            [26, 69, 223, 163] => {
-                if movie::Movie::decode(&mut m, b).is_none() {
-                    m = Self::default();
-                    m.matroska(b)?
-                }
-            }
             _ => {
                 if movie::Movie::decode(&mut m, b).is_none() {
+                    packets::searchable(b).then_some(())?;
+                    // Self-framing sound may follow unrelated bytes.
                     m = Self::default();
-                    if m.mov(b).is_none() {
-                        packets::searchable(b).then_some(())?;
-                        // Self-framing sound may follow unrelated bytes.
-                        m = Self::default();
-                        packets::decode(&mut m, b)?
-                    }
+                    packets::decode(&mut m, b)?
                 }
             }
         }

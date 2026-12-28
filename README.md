@@ -79,13 +79,13 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |
 | MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
 | AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, mixed MBAFF pairs and complementary fields within the [tested subset](DECODERS.md) |
+| H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
 | WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
-| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Quantized 4–128 pixel blocks, single and compound inter prediction, hidden reference pictures, loop restoration and film grain on supported streams. See [decoder limits](DECODERS.md). |
+| AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, WebM, Matroska and MP4, including fragmented MP4 |
 | VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
-| VP9 | Profiles 0–3 in IVF and WebM, including indexed keyframe seeking and superframes |
+| VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM and Matroska, including indexed keyframe seeking and superframes |
 | HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
 | Vorbis | Ogg, WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |

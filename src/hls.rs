@@ -215,9 +215,7 @@ impl Media {
             .map_err(|e| e.to_string())
     }
     pub fn segment_frames(&self) -> usize {
-        if let Some(s) = &self.system {
-            s.count
-        } else if let Some(m) = &self.movie {
+        if let Some(m) = &self.movie {
             m.frame_count()
         } else {
             self.frames.len()

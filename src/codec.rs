@@ -1,0 +1,431 @@
+// One interface to all decoders. Pictures come one per packet in decoding
+// order. Sound packets append their sample frames.
+use crate::{
+    Media, aac, ac3, av1, avc,
+    demux::{Codec, Track, frames, raw},
+    flac, hevc, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
+    wmv::vc1,
+};
+pub(crate) enum Picture {
+    /// The second value is the width of length fields, zero for start codes.
+    Avc(Box<avc::Decoder>, usize),
+    Hevc(Box<hevc::Decoder>, usize),
+    Vp8(Box<vp8::Decoder>),
+    Vp9(Box<vp9::Decoder>),
+    Av1(Box<av1::Decoder>),
+    Mpeg(Box<mpeg::Decoder>),
+    /// Set up by the first headers, which containers may not repeat.
+    Vc1(Option<Box<vc1::Decoder>>),
+    Jpeg,
+    Raw([u8; 4], Vec<u8>, usize),
+}
+impl Picture {
+    pub fn new(m: &mut Media, t: &Track) -> Option<Self> {
+        let mut p = match t.codec {
+            Codec::Avc => Self::Avc(Box::default(), frames::nal_size(t)),
+            Codec::Hevc => Self::Hevc(Box::default(), frames::nal_size(t)),
+            Codec::Vp8 => Self::Vp8(Box::default()),
+            Codec::Vp9 => Self::Vp9(Box::default()),
+            Codec::Av1 => Self::Av1(Box::default()),
+            Codec::Mpeg => Self::Mpeg(Box::default()),
+            Codec::Vc1 => {
+                let d = vc1::Decoder::new(&t.private, t.size[0], t.size[1]);
+                return Some(Self::Vc1(d.map(Box::new)));
+            }
+            Codec::Jpeg => Self::Jpeg,
+            Codec::Raw(four) => Self::Raw(four, t.private.clone(), t.bits),
+            _ => return None,
+        };
+        if !t.private.is_empty() {
+            p.configure(m, &t.private)
+        }
+        Some(p)
+    }
+    /// Apply a configuration record or one parameter set. Damaged ones are
+    /// left to be replaced by those between the pictures.
+    pub fn configure(&mut self, m: &mut Media, data: &[u8]) {
+        let record = |first: &[u8]| first.contains(&data[0]) && data.len() > 6;
+        match self {
+            _ if data.is_empty() => (),
+            Self::Avc(d, size) => {
+                if record(&[1]) {
+                    if let Some(n) = d.config(m, data) {
+                        *size = n
+                    }
+                } else if data.starts_with(&[0, 0]) {
+                    for set in raw::sets(&Codec::Avc, data) {
+                        d.nal(m, &set);
+                    }
+                } else {
+                    d.nal(m, data);
+                }
+            }
+            Self::Hevc(d, size) => {
+                if record(&[0, 1]) && !data.starts_with(&[0, 0]) && data.len() > 22 {
+                    if let Some(n) = d.config(m, data) {
+                        *size = n
+                    }
+                } else if data.starts_with(&[0, 0]) {
+                    for set in raw::sets(&Codec::Hevc, data) {
+                        d.nal(m, &set);
+                    }
+                } else {
+                    d.nal(m, data);
+                }
+            }
+            Self::Av1(d) => {
+                // Only the sequence header; it shows nothing.
+                d.packet(m, data);
+            }
+            Self::Mpeg(d) => {
+                d.picture(m, data);
+            }
+            _ => (),
+        }
+    }
+    /// Forget earlier pictures, before decoding goes on elsewhere.
+    pub fn reset(&mut self) {
+        match self {
+            Self::Avc(d, _) => d.reset(),
+            Self::Hevc(d, _) => d.reset(),
+            Self::Vp8(d) => d.reset(),
+            Self::Vc1(Some(d)) => d.reset(),
+            Self::Vc1(None) => (),
+            Self::Vp9(d) => d.reset(),
+            Self::Av1(d) => d.reset(),
+            Self::Mpeg(d) => d.reset(),
+            Self::Jpeg | Self::Raw(..) => (),
+        }
+    }
+    /// Decode a packet. Returns whether it has a picture to show, which is
+    /// then the last frame of the media.
+    pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {
+        let before = m.frames.len();
+        match self {
+            Self::Avc(d, size) => {
+                d.packet(m, data, *size)?;
+                if d.hidden {
+                    m.frames.truncate(before)
+                }
+            }
+            Self::Hevc(d, size) => {
+                d.packet(m, data, *size)?;
+                if d.hidden {
+                    m.frames.truncate(before)
+                }
+            }
+            Self::Vp8(d) => {
+                d.frame(m, data)?;
+                if d.hidden {
+                    m.frames.truncate(before)
+                }
+            }
+            Self::Vp9(d) => d.packet(m, data)?,
+            Self::Av1(d) => d.packet(m, data)?,
+            Self::Mpeg(d) => d.picture(m, data)?,
+            Self::Vc1(d) => {
+                if d.is_none() {
+                    *d = vc1::Decoder::new(data, m.w, m.h).map(Box::new)
+                }
+                d.as_mut()?.packet(m, data)?
+            }
+            Self::Jpeg => jpeg::frame(m, data)?,
+            Self::Raw(four, header, bits) => plain(m, four, header, *bits, data)?,
+        }
+        // One packet shows one picture at most.
+        let n = m.frames.len();
+        if n > before + 1 {
+            m.frames.drain(before..n - 1);
+        }
+        Some(n > before)
+    }
+}
+/// Uncompressed pictures of AVI, QuickTime and Matroska files.
+fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) -> Option<()> {
+    let (w, h) = (m.w, m.h);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let upper = four.map(|c| c.to_ascii_uppercase());
+    let packed = |order: [usize; 4]| -> Option<Vec<u8>> {
+        // Two pixels share four bytes. Rows may be padded.
+        let stride = if d.len() >= h * (cw * 4).next_multiple_of(4) && h > 0 {
+            (d.len() / h / 4 * 4)
+                .min((cw * 4).next_multiple_of(16))
+                .max(cw * 4)
+        } else {
+            return None;
+        };
+        let stride = if d.len() == h * stride {
+            stride
+        } else {
+            cw * 4
+        };
+        let mut out = vec![0; w * h + 2 * cw * h];
+        let (y, c) = out.split_at_mut(w * h);
+        let (u, v) = c.split_at_mut(cw * h);
+        for (r, row) in d.chunks(stride).take(h).enumerate() {
+            for (i, p) in row[..cw * 4].chunks_exact(4).enumerate() {
+                y[r * w + 2 * i] = p[order[0]];
+                if 2 * i + 1 < w {
+                    y[r * w + 2 * i + 1] = p[order[2]]
+                }
+                u[r * cw + i] = p[order[1]];
+                v[r * cw + i] = p[order[3]]
+            }
+        }
+        Some(out)
+    };
+    let swap = |n: usize| -> Option<Vec<u8>> {
+        // Red difference comes before blue difference.
+        let y = d.get(..w * h)?;
+        let c = d.get(w * h..w * h + 2 * n)?;
+        Some([y, &c[n..], &c[..n]].concat())
+    };
+    let pairs = |first: usize| -> Option<Vec<u8>> {
+        let y = d.get(..w * h)?;
+        let c = d.get(w * h..w * h + 2 * cw * ch)?;
+        let half = |k: usize| c.iter().skip(k).step_by(2).copied().collect::<Vec<_>>();
+        Some([y, &half(first), &half(1 - first)].concat())
+    };
+    match &upper {
+        b"I420" | b"IYUV" | b"J420" => {
+            m.yuv(d, b"420")?;
+        }
+        b"YV12" => {
+            m.yuv(&swap(cw * ch)?, b"420")?;
+        }
+        b"YV16" => {
+            m.yuv(&swap(cw * h)?, b"422")?;
+        }
+        b"NV12" => {
+            m.yuv(&pairs(0)?, b"420")?;
+        }
+        b"NV21" => {
+            m.yuv(&pairs(1)?, b"420")?;
+        }
+        b"Y800" | b"GREY" => {
+            m.yuv(d, b"mono")?;
+        }
+        b"YUY2" | b"YUYV" | b"YUVS" => {
+            m.yuv(&packed([0, 1, 2, 3])?, b"422")?;
+        }
+        b"YVYU" => {
+            m.yuv(&packed([0, 3, 2, 1])?, b"422")?;
+        }
+        b"UYVY" | b"HDYC" | b"2VUY" | b"Y422" => {
+            m.yuv(&packed([1, 0, 3, 2])?, b"422")?;
+        }
+        b"YUV2" => {
+            // QuickTime stores signed colour differences here.
+            let mut v = packed([0, 1, 2, 3])?;
+            v[w * h..].iter_mut().for_each(|c| *c ^= 128);
+            m.yuv(&v, b"422")?;
+        }
+        [0, 0, 0, 0] | b"RAW " => {
+            let quick = four == b"raw ";
+            let bits = if quick {
+                bits & 63
+            } else {
+                short(header, 14).filter(|&b| b > 0).unwrap_or(24)
+            };
+            let line = (w * bits).div_ceil(8);
+            let stride = if quick {
+                (d.len() / h).max(line)
+            } else {
+                line.next_multiple_of(4)
+            };
+            let flip = !quick && le(header, 8).is_none_or(|h| (h as u32 as i32) > 0);
+            m.room()?;
+            let palette = header.get(40..).unwrap_or_default();
+            let mut rgb = vec![0; w * h * 3];
+            for (r, out) in rgb.chunks_exact_mut(w * 3).enumerate() {
+                let r = if flip { h - 1 - r } else { r };
+                let row = d.get(r * stride..r * stride + line)?;
+                for (x, p) in out.chunks_exact_mut(3).enumerate() {
+                    let value = match (bits, quick) {
+                        (24, false) => [row[3 * x + 2], row[3 * x + 1], row[3 * x]],
+                        (24, true) => [row[3 * x], row[3 * x + 1], row[3 * x + 2]],
+                        (32, false) => [row[4 * x + 2], row[4 * x + 1], row[4 * x]],
+                        (32, true) => [row[4 * x + 1], row[4 * x + 2], row[4 * x + 3]],
+                        (16, _) => {
+                            let b = [row[2 * x], row[2 * x + 1]];
+                            let v = if quick {
+                                u16::from_be_bytes(b)
+                            } else {
+                                u16::from_le_bytes(b)
+                            };
+                            // Mode 3 names its masks: five or six bits of green.
+                            if le(header, 16) == Some(3) && le(header, 44) == Some(0x7e0) {
+                                let [r, g, b] = [v >> 11, v >> 5 & 63, v & 31];
+                                [r * 255 / 31, g * 255 / 63, b * 255 / 31].map(|v| v as u8)
+                            } else {
+                                [v >> 10 & 31, v >> 5 & 31, v & 31].map(|v| (v * 255 / 31) as u8)
+                            }
+                        }
+                        (1 | 2 | 4 | 8, false) => {
+                            let per = 8 / bits;
+                            let v =
+                                row[x / per] >> (8 - bits - x % per * bits) & (255 >> (8 - bits));
+                            let c = palette.get(v as usize * 4..v as usize * 4 + 3)?;
+                            [c[2], c[1], c[0]]
+                        }
+                        // Shades of grey from white to black.
+                        (40 | 8, true) => [if bits == 40 { 255 - row[x] } else { row[x] }; 3],
+                        _ => return None,
+                    };
+                    p.copy_from_slice(&value)
+                }
+            }
+            m.frames.push(rgb)
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+pub(crate) enum Sound {
+    /// Rate index and channel layout, absent when packets have headers.
+    Aac(Box<aac::Decoder>, Option<(usize, usize)>),
+    Mpa(Box<mp2::Decoder>, Box<mp3::Decoder>),
+    Dolby(Box<ac3::Decoder>),
+    Opus(Box<opus::Stream>),
+    Vorbis(Box<vorbis::Decoder>),
+    Flac(flac::Info),
+    Pcm(pcm::Format),
+}
+impl Sound {
+    /// The decoder and its output rate. `first` holds some packets.
+    pub fn new(t: &Track, first: &[Vec<u8>]) -> Option<(Self, usize)> {
+        Some(match t.codec {
+            Codec::Aac => {
+                let config = if t.private.len() < 2 {
+                    None
+                } else {
+                    Some(aac::config(&t.private)?)
+                };
+                let mut d = Self::Aac(Box::default(), config);
+                // Band replication shows in the packets only.
+                let mut rate = None;
+                for b in first {
+                    let core = match config {
+                        Some(c) => c.0,
+                        None => match aac::header(b) {
+                            Some(h) => h.0,
+                            None => continue,
+                        },
+                    };
+                    if d.packet(b, &mut vec![]).is_some()
+                        && let Self::Aac(d, _) = &d
+                    {
+                        rate = Some(aac::RATES[core] << d.enhanced as usize);
+                        break;
+                    }
+                }
+                d.reset();
+                let rate = rate.or(config.map(|c| aac::RATES[c.0]))?;
+                (d, rate)
+            }
+            Codec::Mpa => {
+                let rate = first.iter().find_map(|b| {
+                    mp2::header(b)
+                        .map(|h| h.0)
+                        .or_else(|| mp3::header(b).map(|h| h.0))
+                })?;
+                (Self::Mpa(Box::default(), Box::default()), rate)
+            }
+            Codec::Dolby => {
+                let rate = first.iter().find_map(|b| ac3::header(b))?.0;
+                (Self::Dolby(Box::default()), rate)
+            }
+            Codec::Opus => (Self::Opus(Box::new(opus::Stream::new(&t.private)?)), 48000),
+            Codec::Vorbis => {
+                let (d, rate) = vorbis::Decoder::private(&t.private)?;
+                (Self::Vorbis(Box::new(d)), rate as usize)
+            }
+            Codec::Flac => {
+                let info = flac::Info::new(&t.private)?;
+                let rate = info.rate;
+                (Self::Flac(info), rate)
+            }
+            Codec::Pcm => {
+                let f = t.pcm.clone()?;
+                let rate = f.rate;
+                (Self::Pcm(f), rate)
+            }
+            _ => return None,
+        })
+    }
+    pub fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        match self {
+            Self::Aac(d, Some((i, n))) => d.packet(data, *i, *n, out),
+            Self::Aac(d, None) => d.adts(data, out),
+            Self::Mpa(low, high) => {
+                // A packet of some files holds several frames.
+                let mut b = data;
+                while b.len() > 4 {
+                    let n = if let Some((_, n, _)) = mp2::header(b) {
+                        low.frame(b.get(..n)?, out)?;
+                        n
+                    } else {
+                        let (_, n) = mp3::header(b)?;
+                        high.frame(b.get(..n)?, out)?;
+                        n
+                    };
+                    b = &b[n..]
+                }
+                Some(())
+            }
+            Self::Dolby(d) => d.frame(data, out),
+            Self::Opus(d) => d.packet(data, out),
+            Self::Vorbis(d) => d.packet(data, out),
+            Self::Flac(d) => d.frame(data, out).map(|_| ()),
+            Self::Pcm(f) => f.decode(data, out),
+        }
+    }
+    /// Sample frames of a packet, as far as its first bytes tell.
+    pub fn length(&self, b: &[u8]) -> Option<usize> {
+        match self {
+            Self::Mpa(..) => {
+                if let Some((_, _, table)) = mp2::header(b) {
+                    return Some(if table == 5 { 384 } else { 1152 });
+                }
+                let (rate, _) = mp3::header(b)?;
+                Some(if rate >= 32000 { 1152 } else { 576 })
+            }
+            Self::Dolby(_) => ac3::unit(b),
+            Self::Opus(_) => opus::duration(b),
+            _ => None,
+        }
+    }
+    /// Whether the packets before the first one after a jump matter.
+    pub fn preroll(&self, unit: usize) -> usize {
+        match self {
+            // Replicated bands build on the packets since their last header.
+            Self::Aac(d, _) if d.adaptive() => 128,
+            Self::Aac(..) | Self::Vorbis(_) => 2,
+            Self::Mpa(..) => 48,
+            Self::Dolby(_) => ac3::preroll(unit),
+            Self::Opus(_) => 3840usize.div_ceil(unit.max(120)),
+            Self::Flac(_) | Self::Pcm(_) => 0,
+        }
+    }
+    pub fn reset(&mut self) {
+        match self {
+            Self::Aac(d, _) => d.restart(),
+            Self::Mpa(a, b) => {
+                a.reset();
+                **b = Default::default()
+            }
+            Self::Dolby(d) => **d = Default::default(),
+            Self::Opus(d) => d.reset(),
+            Self::Vorbis(d) => d.reset(),
+            Self::Flac(_) | Self::Pcm(_) => (),
+        }
+    }
+    /// After a damaged packet. The bit reservoir of MP3 stays valid.
+    pub fn stumble(&mut self) {
+        match self {
+            Self::Mpa(_, d) => d.reset_signal(),
+            d => d.reset(),
+        }
+    }
+}

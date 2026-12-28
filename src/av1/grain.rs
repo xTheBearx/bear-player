@@ -1,251 +1,247 @@
-//! AV1 7.18.3. Apply film grain to display samples only, never to references.
-use super::{Bits, gaussian::GAUSSIAN};
-#[derive(Clone, Default)]
-pub(super) struct Grain {
-    seed: usize,
-    scales: [Vec<i32>; 3],
-    from_y: bool,
-    scaling: usize,
-    lag: usize,
-    coeff: [Vec<i32>; 3],
-    ar_shift: usize,
-    shift: usize,
-    mix: [[i32; 3]; 3],
-    overlap: bool,
-    limited: bool,
-}
-fn random(seed: &mut usize, bits: usize) -> usize {
-    let v = *seed;
-    let feedback = (v ^ (v >> 1) ^ (v >> 3) ^ (v >> 12)) & 1;
-    *seed = (v >> 1) | (feedback << 15);
-    *seed >> (16 - bits)
-}
-fn round(v: i32, n: usize) -> i32 {
-    if n == 0 { v } else { (v + (1 << (n - 1))) >> n }
-}
-fn curve(b: &mut Bits, limit: usize) -> Option<Vec<i32>> {
-    let n = b.get(4)?;
-    if n > limit {
-        return None;
+//! Film grain synthesis (section 7.18.3 of the specification).
+use super::header::{Grain, Sequence};
+use super::tables::GAUSSIAN;
+use crate::planar::Plane;
+use crate::simd::vectorized;
+
+const ROWS: usize = 73;
+const COLS: usize = 82;
+type Template = [[i16; COLS]; ROWS];
+
+struct Random(u32);
+impl Random {
+    fn get(&mut self, bits: u32) -> usize {
+        let r = self.0;
+        let bit = (r ^ (r >> 1) ^ (r >> 3) ^ (r >> 12)) & 1;
+        self.0 = (r >> 1) | (bit << 15);
+        ((self.0 >> (16 - bits)) & ((1 << bits) - 1)) as usize
     }
-    let mut result = Vec::new();
-    let mut last = None;
-    for _ in 0..n {
-        let x = b.get(8)?;
-        let y = b.get(8)? as i32;
-        if let Some((start, base)) = last {
-            if x <= start {
-                return None;
+}
+fn round(v: i32, n: u32) -> i32 {
+    (v + (1 << n >> 1)) >> n
+}
+/// White noise of the size of a template.
+fn noise(g: &Grain, depth: usize, seed: u32, used: bool, [w, h]: [usize; 2]) -> Box<Template> {
+    let mut out = Box::new([[0; COLS]; ROWS]);
+    let mut random = Random(seed);
+    let shift = 12 - depth as u32 + g.scale_shift;
+    if used {
+        for line in &mut out[..h] {
+            for v in &mut line[..w] {
+                *v = round(GAUSSIAN[random.get(11)] as i32, shift) as i16;
             }
-            let span = (x - start) as i32;
-            let slope = (y - base) * ((65536 + span / 2) / span);
-            for i in 0..span {
-                result.push(base + round(i * slope, 16))
-            }
-        } else {
-            result.resize(x, y)
         }
-        last = Some((x, y));
     }
-    if let Some((_, y)) = last {
-        result.resize(256, y)
-    }
-    Some(result)
+    out
 }
-impl Grain {
-    pub fn read(
-        b: &mut Bits,
-        present: bool,
-        refs: Option<(&[Grain; 8], &[usize; 7])>,
-    ) -> Option<Self> {
-        if !present || !b.flag()? {
-            return Some(Self::default());
+/// Table from sample values, a value per step of 1/256, to noise scale.
+fn scaling(points: &[[u8; 2]], depth: usize) -> Vec<u8> {
+    let mut coarse = [0i32; 257];
+    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+        coarse[..first[0] as usize].fill(first[1] as i32);
+        for pair in points.windows(2) {
+            let [x0, y0] = pair[0].map(|v| v as i32);
+            let [x1, y1] = pair[1].map(|v| v as i32);
+            let dx = (x1 - x0).max(1);
+            let delta = (y1 - y0) * ((65536 + (dx >> 1)) / dx);
+            for x in 0..dx {
+                coarse[(x0 + x) as usize & 255] = y0 + ((x * delta + 32768) >> 16);
+            }
         }
-        let seed = b.get(16)?;
-        if let Some((saved, indices)) = refs {
-            if !b.flag()? {
-                let i = b.get(3)?;
-                if !indices.contains(&i) {
-                    return None;
+        coarse[last[0] as usize..].fill(last[1] as i32);
+    }
+    let up = depth as u32 - 8;
+    (0..256usize << up)
+        .map(|v| {
+            let (x, rest) = (v >> up, (v & ((1 << up) - 1)) as i32);
+            let next = coarse[(x + 1).min(255)];
+            (coarse[x] + round((next - coarse[x]) * rest, up)) as u8
+        })
+        .collect()
+}
+/// Add grain to a picture of the given size.
+pub fn apply(g: &Grain, s: &Sequence, planes: &mut [Plane; 3], w: usize, h: usize) {
+    let depth = s.depth;
+    let up = depth as u32 - 8;
+    let low = -(128 << up);
+    let limit = move |v: i32| v.clamp(low, -low - 1);
+    let (sx, sy) = (s.sx, s.sy);
+    let used: [bool; 3] = std::array::from_fn(|p| {
+        p < s.planes() && (!g.points[p].is_empty() || p > 0 && g.from_luma)
+    });
+    let size = [
+        if sx == 1 { 44 } else { COLS },
+        if sy == 1 { 38 } else { ROWS },
+    ];
+    let mut luma = noise(g, depth, g.seed, !g.points[0].is_empty(), [COLS, ROWS]);
+    let lag = g.lag;
+    // Coefficients of the rows above and of the samples to the left.
+    let regress = |t: &Template, c: &[i8; 25], y: usize, x: usize| {
+        let mut sum = 0;
+        let mut c = c.iter();
+        for (dy, line) in t[y - lag..=y].iter().enumerate() {
+            let n = if dy == lag { lag } else { 2 * lag + 1 };
+            for (v, c) in line[x - lag..][..n].iter().zip(&mut c) {
+                sum += *v as i32 * *c as i32;
+            }
+        }
+        sum
+    };
+    if !g.points[0].is_empty() {
+        for y in 3..ROWS {
+            for x in 3..COLS - 3 {
+                let v =
+                    luma[y][x] as i32 + round(regress(&luma, &g.coeffs[0], y, x), g.coeff_shift);
+                luma[y][x] = limit(v) as i16;
+            }
+        }
+    }
+    let mut chroma = [1, 2].map(|p| {
+        let seed = g.seed ^ [0xb524, 0x49d8][p - 1];
+        let mut t = noise(g, depth, seed, used[p], size);
+        let c = &g.coeffs[p];
+        for y in 3..size[1] {
+            for x in 3..size[0] - 3 {
+                if !used[p] {
+                    break;
                 }
-                return Some(Self {
-                    seed,
-                    ..saved[i].clone()
-                });
-            }
-        }
-        let mut g = Self {
-            seed,
-            ..Default::default()
-        };
-        g.scales[0] = curve(b, 14)?;
-        g.from_y = b.flag()?;
-        if !g.scales[0].is_empty() && !g.from_y {
-            for p in 1..3 {
-                g.scales[p] = curve(b, 10)?
-            }
-        }
-        g.scaling = b.get(2)? + 8;
-        g.lag = b.get(2)?;
-        let count = 2 * g.lag * (g.lag + 1);
-        for p in 0..3 {
-            if !g.scales[p].is_empty() || p > 0 && g.from_y {
-                for _ in 0..count + usize::from(p > 0 && !g.scales[0].is_empty()) {
-                    g.coeff[p].push(b.get(8)? as i32 - 128);
+                let mut sum = regress(&t, c, y, x);
+                if !g.points[0].is_empty() {
+                    let (lx, ly) = (((x - 3) << sx) + 3, ((y - 3) << sy) + 3);
+                    let mut v = 0;
+                    for line in &luma[ly..=ly + sy] {
+                        v += line[lx..=lx + sx].iter().map(|&v| v as i32).sum::<i32>();
+                    }
+                    let v = round(v, (sx + sy) as u32);
+                    sum += v * c[2 * lag * (lag + 1)] as i32;
                 }
+                t[y][x] = limit(t[y][x] as i32 + round(sum, g.coeff_shift)) as i16;
             }
         }
-        g.ar_shift = b.get(2)? + 6;
-        g.shift = b.get(2)?;
-        for p in 1..3 {
-            if !g.scales[p].is_empty() {
-                g.mix[p] = [
-                    b.get(8)? as i32 - 128,
-                    b.get(8)? as i32 - 128,
-                    b.get(9)? as i32 - 256,
-                ];
-            }
+        t
+    });
+    let tables: [Vec<u8>; 3] =
+        std::array::from_fn(|p| scaling(&g.points[if g.from_luma { 0 } else { p }], depth));
+    let [max_y, max_uv] = if g.clip {
+        let rgb = s.color.is_some_and(|c| c[2] == 0);
+        [235, if rgb { 235 } else { 240 }].map(|v| v << up)
+    } else {
+        [(256 << up) - 1; 2]
+    };
+    let min = if g.clip { 16 << up } else { 0 };
+    let [cb, cr] = &mut chroma;
+    let templates = [&*luma, &**cb, &**cr];
+    // Noise of two consecutive stripes; the overlap needs both.
+    let wide = w + 64;
+    let mut stripes = [0, 1, 2].map(|_| [vec![0i16; wide * 34], vec![0i16; wide * 34]]);
+    let mut average = vec![0u16; w + 2];
+    for (n, top) in (0..h).step_by(32).enumerate() {
+        let mut random = Random(
+            g.seed ^ ((((n * 37 + 178) & 255) << 8) as u32) ^ ((n * 173 + 105) & 255) as u32,
+        );
+        for s in &mut stripes {
+            s.swap(0, 1);
         }
-        g.overlap = b.flag()?;
-        g.limited = b.flag()?;
-        Some(g)
-    }
-    fn noise(&self, p: usize, depth: usize, luma: &[i32]) -> Vec<i32> {
-        let mut seed = self.seed ^ [0, 0xb524, 0x49d8][p];
-        let (w, h) = if p == 0 { (82, 73) } else { (44, 38) };
-        let mut buf: Vec<_> = (0..w * h)
-            .map(|_| {
-                round(
-                    GAUSSIAN[random(&mut seed, 11)] as i32,
-                    12 - depth + self.shift,
-                )
-            })
-            .collect();
-        let mid = 1 << (depth - 1);
-        let lag = self.lag;
-        for y in 3..h {
-            for x in 3..w - 3 {
-                let k = y * w + x;
-                let mut sum = 0;
-                let mut cs = self.coeff[p].iter();
-                for row in y - lag..=y {
-                    let end = if row == y { x } else { x + lag + 1 };
-                    for col in x - lag..end {
-                        sum += buf[row * w + col] * cs.next().unwrap();
+        for x in (0..w.div_ceil(2)).step_by(16) {
+            let r = random.get(8);
+            let (ox, oy) = (r >> 4, r & 15);
+            for p in 0..3 {
+                if !used[p] {
+                    continue;
+                }
+                let (sx, sy) = if p > 0 { (sx, sy) } else { (0, 0) };
+                let from_x = if sx == 1 { 6 + ox } else { 9 + ox * 2 };
+                let from_y = if sy == 1 { 6 + oy } else { 9 + oy * 2 };
+                let at = x * 2 >> sx;
+                for i in 0..34 >> sy {
+                    let src = &templates[p][from_y + i][from_x..][..34 >> sx];
+                    let line = &mut stripes[p][1][i * wide + at..][..34 >> sx];
+                    let mut keep = [0i16; 2];
+                    let overlap = if g.overlap && x > 0 { 2 >> sx } else { 0 };
+                    keep[..overlap].copy_from_slice(&line[..overlap]);
+                    line.copy_from_slice(src);
+                    for j in 0..overlap {
+                        line[j] = limit(mix(keep[j], src[j], j, sx)) as i16;
                     }
                 }
-                if let Some(c) = cs.next() {
-                    let j = (2 * y - 3) * 82 + 2 * x - 3;
-                    sum += c * round(luma[j] + luma[j + 1] + luma[j + 82] + luma[j + 83], 2);
-                }
-                buf[k] = (buf[k] + round(sum, self.ar_shift)).clamp(-mid, mid - 1);
             }
         }
-        buf
-    }
-    pub fn apply(&self, out: &mut [u16], width: usize, height: usize, depth: usize) {
-        if self.scales[0].is_empty() {
-            return;
-        }
-        let luma = self.noise(0, depth, &[]);
-        let shift = depth - 8;
-        let max = (1 << depth) - 1;
-        let mid = 1 << (depth - 1);
-        // Chroma scaling reads clean luma. Finish both chroma planes first.
+        // Chroma scaling depends on luma without grain.
         for p in [1, 2, 0] {
-            let table = &self.scales[if self.from_y { 0 } else { p }];
-            if table.is_empty() {
+            if !used[p] {
                 continue;
             }
-            let noise;
-            let pattern = if p == 0 {
-                &luma
-            } else {
-                noise = self.noise(p, depth, &luma);
-                &noise
-            };
-            let stride = if p == 0 { 82 } else { 44 };
-            let sub = usize::from(p > 0);
-            let w = (width + sub) >> sub;
-            let h = (height + sub) >> sub;
-            let offset = [0, width * height, width * height + w * h][p];
-            let (minval, maxval) = if self.limited {
-                (16 << shift, (if p == 0 { 235 } else { 240 }) << shift)
-            } else {
-                (0, max)
-            };
-            let block = 32 >> sub;
-            let extra = 2 >> sub;
-            let blend = |a: i32, b: i32, i: usize| {
-                let (left, right) = if sub == 1 {
-                    (23, 22)
-                } else if i == 0 {
-                    (27, 17)
+            let (sx, sy) = if p > 0 { (sx, sy) } else { (0, 0) };
+            let (pw, ph) = ((w + sx) >> sx, (h + sy) >> sy);
+            let first = top >> sy;
+            for i in 0..(32 >> sy).min(ph - first) {
+                let y = first + i;
+                let [old, new] = &mut stripes[p];
+                let grain = &mut new[i * wide..][..pw];
+                if g.overlap && n > 0 && i < 2 >> sy {
+                    let old = &old[(i + (32 >> sy)) * wide..][..pw];
+                    for (v, o) in grain.iter_mut().zip(old) {
+                        *v = limit(mix(*o, *v, i, sy)) as i16;
+                    }
+                }
+                let table = &tables[p];
+                if p == 0 {
+                    let line = &mut planes[0].row_mut(y)[..w];
+                    add(line, None, grain, table, g.scaling_shift, [min, max_y]);
+                    continue;
+                }
+                let (y_plane, rest) = planes.split_first_mut().unwrap();
+                let source = &y_plane.row((y << sy).min(h - 1))[..w];
+                if sx == 1 {
+                    for (x, a) in average[..pw].iter_mut().enumerate() {
+                        let next = source[(2 * x + 1).min(w - 1)];
+                        *a = (source[2 * x] + next + 1) >> 1;
+                    }
                 } else {
-                    (17, 27)
-                };
-                round(left * a + right * b, 5).clamp(-mid, mid - 1)
-            };
-            let mut stripe = vec![0; (block + extra) * w];
-            let mut prev = vec![0; extra * w];
-            for (row, by) in (0..h).step_by(block).enumerate() {
-                let mut seed =
-                    self.seed ^ (((row * 37 + 178) & 255) << 8) ^ ((row * 173 + 105) & 255);
-                for bx in (0..w).step_by(block) {
-                    let v = random(&mut seed, 8);
-                    let start = |a: usize| if p == 0 { 9 + 2 * a } else { 6 + a };
-                    let pos = start(v & 15) * stride + start(v >> 4);
-                    for i in 0..block + extra {
-                        for j in 0..(block + extra).min(w - bx) {
-                            let k = i * w + bx + j;
-                            let g = pattern[pos + i * stride + j];
-                            stripe[k] = if self.overlap && bx > 0 && j < extra {
-                                blend(stripe[k], g, j)
-                            } else {
-                                g
-                            };
-                        }
+                    average[..pw].copy_from_slice(&source[..pw]);
+                }
+                let line = &mut rest[p - 1].row_mut(y)[..pw];
+                if !g.from_luma {
+                    let [own, other, offset] = g.mult[p - 1];
+                    let (own, other, offset) = (own - 128, other - 128, offset - 256);
+                    let max = (256 << up) - 1;
+                    for (a, v) in average[..pw].iter_mut().zip(line.iter()) {
+                        let sum = *a as i32 * other + *v as i32 * own;
+                        *a = ((sum >> 6) + (offset << up)).clamp(0, max) as u16;
                     }
                 }
-                for i in 0..block.min(h - by) {
-                    for x in 0..w {
-                        let k = i * w + x;
-                        let g = if self.overlap && row > 0 && i < extra {
-                            blend(prev[k], stripe[k], i)
-                        } else {
-                            stripe[k]
-                        };
-                        let dst = offset + by * w + k;
-                        let orig = out[dst] as i32;
-                        let idx = if p == 0 {
-                            orig
-                        } else {
-                            let a = 2 * ((by + i) * width + x);
-                            let y = round(
-                                out[a] as i32 + out[a + usize::from(2 * x + 1 < width)] as i32,
-                                1,
-                            );
-                            let [m, n, c] = self.mix[p];
-                            if self.from_y {
-                                y
-                            } else {
-                                (((orig * m + y * n) >> 6) + (c << shift)).clamp(0, max)
-                            }
-                        } as usize;
-                        let bin = idx >> shift;
-                        let mut scale = table[bin];
-                        if shift != 0 && bin < 255 {
-                            scale += round(
-                                (table[bin + 1] - scale) * (idx - (bin << shift)) as i32,
-                                shift,
-                            )
-                        }
-                        out[dst] =
-                            (orig + round(scale * g, self.scaling)).clamp(minval, maxval) as u16;
-                    }
-                }
-                prev.copy_from_slice(&stripe[block * w..]);
+                add(
+                    line,
+                    Some(&average[..pw]),
+                    grain,
+                    table,
+                    g.scaling_shift,
+                    [min, max_uv],
+                );
             }
+        }
+    }
+}
+/// Blend grain of overlapping blocks; `i` is the distance into the newer one.
+fn mix(old: i16, new: i16, i: usize, sub: usize) -> i32 {
+    let (a, b) = match (sub, i) {
+        (1, _) => (23, 22),
+        (_, 0) => (27, 17),
+        _ => (17, 27),
+    };
+    round(old as i32 * a + new as i32 * b, 5)
+}
+vectorized! {
+    fn add(line: &mut [u16], by: Option<&[u16]>, grain: &[i16], table: &[u8], shift: u32, range: [i32; 2]) {
+        let half = 1 << shift >> 1;
+        let mask = table.len() - 1;
+        for (i, (v, g)) in line.iter_mut().zip(grain).enumerate() {
+            let at = match by {
+                Some(b) => b[i],
+                None => *v,
+            };
+            let noise = (table[at as usize & mask] as i32 * *g as i32 + half) >> shift;
+            *v = (*v as i32 + noise).clamp(range[0], range[1]) as u16;
         }
     }
 }

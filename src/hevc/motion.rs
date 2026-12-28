@@ -1,189 +1,228 @@
-// ITU-T H.265 8.5.3. Motion vectors use quarter-luma sample units.
-use super::*;
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+// Motion vector prediction and inter blocks, H.265 7.3.8.6 and 8.5.3.
+use super::{context::*, predict, *};
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Vector {
-    pub poc: i32,
-    dx: i32,
-    dy: i32,
+    pub x: i16,
+    pub y: i16,
 }
-pub type Motion = [Option<Vector>; 2];
-type Block = (usize, usize, usize, usize);
-const Y: [[i32; 8]; 4] = [
-    [0, 0, 0, 64, 0, 0, 0, 0],
-    [-1, 4, -10, 58, 17, -5, 1, 0],
-    [-1, 4, -11, 40, 40, -11, 4, -1],
-    [0, 1, -5, 17, 58, -10, 4, -1],
-];
-const C: [[i32; 4]; 8] = [
-    [0, 64, 0, 0],
-    [-2, 58, 10, -2],
-    [-4, 54, 16, -2],
-    [-6, 46, 28, -4],
-    [-4, 36, 36, -4],
-    [-4, 28, 46, -6],
-    [-2, 16, 54, -4],
-    [-2, 10, 58, -2],
-];
-fn sample(p: &Plane, x: usize, y: usize, v: Vector, d: usize, depth: usize) -> i32 {
-    let taps = |a: i32| -> &[i32] {
-        if d == 1 {
-            &Y[(a & 3) as usize]
-        } else {
-            &C[(a & 7) as usize]
-        }
+/// Vector and reference index per list. A negative index means unused.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Motion {
+    pub v: [Vector; 2],
+    pub refs: [i8; 2],
+}
+impl Motion {
+    pub const INTRA: Self = Self {
+        v: [Vector { x: 0, y: 0 }; 2],
+        refs: [-1; 2],
     };
-    let x = x as i32 + (v.dx >> (1 + d));
-    let y = y as i32 + (v.dy >> (1 + d));
-    let get = |x: i32, y: i32| {
-        p.data[y.clamp(0, p.h as i32 - 1) as usize * p.w + x.clamp(0, p.w as i32 - 1) as usize]
-    };
-    let u = taps(v.dx);
-    let a = u.len() as i32 / 2 - 1;
-    let row = |y| {
-        if u[a as usize] == 64 {
-            get(x, y) << (14 - depth)
-        } else {
-            u.iter()
-                .enumerate()
-                .map(|(i, k)| k * get(x + i as i32 - a, y))
-                .sum::<i32>()
-                >> (depth - 8)
-        }
-    };
-    let t = taps(v.dy);
-    if t[a as usize] == 64 {
-        row(y)
-    } else {
-        t.iter()
-            .enumerate()
-            .map(|(i, k)| k * row(y + i as i32 - a))
-            .sum::<i32>()
-            >> 6
+    pub fn inter(self) -> bool {
+        self.refs != [-1; 2]
     }
 }
 impl Vector {
-    fn scale(self, from: i32, now: i32, target: i32) -> Self {
-        let td = from.saturating_sub(self.poc).clamp(-128, 127);
-        let tb = now.saturating_sub(target).clamp(-128, 127);
-        let f = |v: i32| {
-            if td == 0 || td == tb {
-                return v;
-            }
-            let tx = (16384 + td.abs() / 2) / td;
-            let a = ((tb * tx + 32) >> 6).clamp(-4096, 4095) * v;
-            (a.signum() * ((a.abs() + 127) >> 8)).clamp(-32768, 32767)
+    fn scale(self, from: i32, to: i32) -> Self {
+        let td = from.clamp(-128, 127);
+        let tb = to.clamp(-128, 127);
+        if td == 0 {
+            return self;
+        }
+        let tx = (16384 + td.abs() / 2) / td;
+        let factor = ((tb * tx + 32) >> 6).clamp(-4096, 4095);
+        let f = |v: i16| {
+            let n = factor * v as i32;
+            (n.signum() * ((n.abs() + 127) >> 8)).clamp(-32768, 32767) as i16
         };
         Self {
-            poc: target,
-            dx: f(self.dx),
-            dy: f(self.dy),
+            x: f(self.x),
+            y: f(self.y),
         }
     }
 }
-fn delta(r: &mut Reader) -> Option<[i32; 2]> {
-    let mut v = [r.bin(MVD)? as i32, r.bin(MVD)? as i32];
-    for a in &mut v {
-        if *a != 0 {
-            *a += r.bin(MVD + 1)? as i32
-        }
+/// A prediction block inside its coding block.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    /// Coding block position and size.
+    pub cb: (usize, usize, usize),
+    pub mode: usize,
+    pub index: usize,
+}
+fn difference(r: &mut Cabac) -> [i32; 2] {
+    let some = [r.bin(MVD), r.bin(MVD)];
+    let more = some.map(|v| v);
+    let mut big = [false; 2];
+    for i in 0..2 {
+        big[i] = more[i] && r.bin(MVD + 1)
     }
-    for a in &mut v {
-        if *a == 2 {
+    std::array::from_fn(|i| {
+        if !some[i] {
+            return 0;
+        }
+        let mut v = 1i32;
+        if big[i] {
             let mut k = 1;
-            while r.bypass()? != 0 {
-                k += 1;
-                if k > 16 {
-                    return None;
-                }
+            let mut base = 0i32;
+            while k < 17 && r.bypass() {
+                base += 1 << k;
+                k += 1
             }
-            *a = (1 << k) + r.raw(k)? as i32;
+            v = 2 + base + r.raw(k) as i32
         }
-        if *a != 0 && r.bypass()? != 0 {
-            *a = -*a
-        }
-    }
-    Some(v)
+        if r.bypass() { -v } else { v }
+    })
 }
-impl Frame<'_> {
-    fn ref_pic(&self, poc: i32) -> Option<&Picture> {
-        self.refs.iter().rev().find(|a| a.0 == poc).map(|a| &a.1)
-    }
-    fn neighbors(&self, (x, y, w, h): Block) -> [Option<Motion>; 5] {
-        [
-            (x, y + h),
-            (x + w, y),
-            (x + w + 1, y),
-            (x, y + h + 1),
-            (x, y),
-        ]
-        .map(|(a, b)| {
-            if a == 0 || b == 0 || a > self.s.w || b > self.s.h {
-                return None;
-            }
-            let cell = self.pic.cell(a - 1, b - 1);
-            if cell.region != self.region {
-                return None;
-            }
-            let m = cell.mv;
-            (m != [None; 2]).then_some(m)
-        })
-    }
-    fn temporal(&self, (x, y, w, h): Block, list: usize, target: i32) -> Option<Vector> {
-        if !self.h.temporal {
+impl Worker<'_> {
+    fn neighbour(&self, p: &Part, x: isize, y: isize) -> Option<Motion> {
+        let (cx, cy, n) = p.cb;
+        if x < 0 || y < 0 {
             return None;
         }
-        // H.265 8.5.3.2.8 uses the flag value, the complement of the list index.
-        let (col, poc) = self.h.col?;
-        let pic = self.ref_pic(poc)?;
-        let choice = if self.h.refs.iter().flatten().all(|p| *p <= self.h.poc) {
-            list
+        let (ux, uy) = (x as usize, y as usize);
+        let inside = ux >= cx && uy >= cy && ux < cx + n && uy < cy + n;
+        let known = if inside {
+            // The third quarter follows the second one.
+            !(2 * p.w == n && 2 * p.h == n && p.index == 1 && p.y + p.h <= uy && p.x + p.w > ux)
         } else {
-            1 - col
+            self.known(p.x, p.y, x, y)
         };
-        for (a, b) in [(x + w, y + h), (x + w / 2, y + h / 2)] {
-            if a >= self.s.w || b >= self.s.h || b >> self.s.ctb != y >> self.s.ctb {
-                continue;
-            }
-            let m = pic.cell(a & !15, b & !15).mv;
-            if let Some(v) = m[choice].or(m[1 - choice]) {
-                return Some(v.scale(poc, self.h.poc, target));
-            }
-        }
-        None
+        let m = known.then(|| self.pic.motion[self.pic.cell(ux, uy)])?;
+        m.inter().then_some(m)
     }
-    fn merge(&self, b: Block, idx: usize, no_left: bool, no_top: bool) -> Option<Motion> {
-        let [mut a, mut t, r, l, tl] = self.neighbors(b);
-        if no_left {
-            a = None
+    fn temporal(&self, p: &Part, list: usize, index: usize) -> Option<Vector> {
+        let (from, i) = self.h.col?;
+        let source = self.refs[from].get(i)?;
+        let current = self.refs[list].get(index)?;
+        let read = |x: usize, y: usize| -> Option<Vector> {
+            let (x, y) = (x & !15, y & !15);
+            let m = *source.pic.motion.get(source.pic.cell(x, y))?;
+            if !m.inter() {
+                return None;
+            }
+            let side = if m.refs[0] < 0 {
+                1
+            } else if m.refs[1] < 0 {
+                0
+            } else if self.forward {
+                list
+            } else {
+                1 - from
+            };
+            let slice = source.pic.slice_at(x, y)?;
+            let (poc, long) = slice.refs[side][m.refs[side] as usize];
+            if long != current.long {
+                return None;
+            }
+            let (a, b) = (
+                source.pic.poc.wrapping_sub(poc),
+                self.h.poc.wrapping_sub(current.pic.poc),
+            );
+            Some(if long || a == b {
+                m.v[side]
+            } else {
+                m.v[side].scale(a, b)
+            })
+        };
+        let (x, y) = (p.x + p.w, p.y + p.h);
+        let near = p.y >> self.s.ctb == y >> self.s.ctb && x < self.s.w && y < self.s.h;
+        near.then(|| read(x, y))
+            .flatten()
+            .or_else(|| read(p.x + p.w / 2, p.y + p.h / 2))
+    }
+    fn merge(&self, part: &Part, index: usize) -> Motion {
+        let mut p = *part;
+        let level = self.p.parallel;
+        if level > 2 && p.cb.2 == 8 {
+            (p.x, p.y, p.w, p.h) = (p.cb.0, p.cb.1, 8, 8);
+            p.index = 0;
+            p.mode = 0
         }
-        if no_top {
-            t = None
+        let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
+        let get = |nx: isize, ny: isize| {
+            if x >> level == nx >> level && y >> level == ny >> level {
+                return None;
+            }
+            self.neighbour(&p, nx, ny)
+        };
+        let second = p.index == 1;
+        let mut list = [Motion::INTRA; 6];
+        let mut n = 0;
+        let mut push = |m: Motion| {
+            list[n] = m;
+            n += 1;
+            n > index
+        };
+        let a1 = if second && matches!(p.mode, 2 | 6 | 7) {
+            None
+        } else {
+            get(x - 1, y + h - 1)
+        };
+        if let Some(m) = a1
+            && push(m)
+        {
+            return m;
         }
-        let mut v = Vec::with_capacity(5);
-        for (m, ok) in [
-            (a, true),
-            (t, t != a),
-            (r, r != t),
-            (l, l != a),
-            (tl, tl != a && tl != t),
-        ] {
-            if let Some(m) = m
-                && ok
-                && v.len() < 4
-            {
-                v.push(m)
+        let b1 = if second && matches!(p.mode, 1 | 4 | 5) {
+            None
+        } else {
+            get(x + w - 1, y - 1)
+        };
+        if let Some(m) = b1
+            && b1 != a1
+            && push(m)
+        {
+            return m;
+        }
+        let b0 = get(x + w, y - 1);
+        if let Some(m) = b0
+            && b0 != b1
+            && push(m)
+        {
+            return m;
+        }
+        let a0 = get(x - 1, y + h);
+        if let Some(m) = a0
+            && a0 != a1
+            && push(m)
+        {
+            return m;
+        }
+        let four = [
+            a1.is_some(),
+            b1.is_some() && b1 != a1,
+            b0.is_some() && b0 != b1,
+        ]
+        .iter()
+        .all(|&v| v)
+            && a0.is_some()
+            && a0 != a1;
+        if !four
+            && let Some(m) = get(x - 1, y - 1)
+            && Some(m) != a1
+            && Some(m) != b1
+            && push(m)
+        {
+            return m;
+        }
+        let both = self.h.kind == 0;
+        if self.h.col.is_some() {
+            let mut m = Motion::INTRA;
+            for i in 0..if both { 2 } else { 1 } {
+                if let Some(v) = self.temporal(&p, i, 0) {
+                    m.v[i] = v;
+                    m.refs[i] = 0
+                }
+            }
+            if m.inter() && push(m) {
+                return m;
             }
         }
-        let refs = &self.h.refs;
-        if v.len() <= idx && self.h.temporal {
-            let mv = std::array::from_fn(|i| self.temporal(b, i, *refs[i].first()?));
-            if mv != [None; 2] {
-                v.push(mv)
-            }
-        }
-        let n = v.len();
-        if self.h.kind == 0 && n <= idx {
-            for (i, j) in [
+        if both && n > 1 && n < self.h.merge {
+            let base = n;
+            for (a, b) in [
                 (0, 1),
                 (1, 0),
                 (0, 2),
@@ -196,225 +235,303 @@ impl Frame<'_> {
                 (3, 1),
                 (2, 3),
                 (3, 2),
-            ] {
-                if i >= n || j >= n {
-                    break;
+            ]
+            .into_iter()
+            .take(base * (base - 1))
+            {
+                let (p, q) = (list[a], list[b]);
+                if p.refs[0] < 0 || q.refs[1] < 0 {
+                    continue;
                 }
-                if let (Some(x), Some(y)) = (v[i][0], v[j][1])
-                    && x != y
-                {
-                    v.push([Some(x), Some(y)])
-                }
-                if v.len() > idx {
-                    break;
-                }
-            }
-        }
-        if let Some(m) = v.get(idx) {
-            return Some(*m);
-        }
-        let k = idx - v.len();
-        let k = if refs.iter().take(2 - self.h.kind).all(|l| l.len() > k) {
-            k
-        } else {
-            0
-        };
-        Some(std::array::from_fn(|i| {
-            Some(Vector {
-                poc: *refs[i].get(k)?,
-                ..Default::default()
-            })
-        }))
-    }
-    fn predictor(&self, b: Block, i: usize, poc: i32, idx: usize) -> Vector {
-        let [a, t, r, l, tl] = self.neighbors(b);
-        let select = |group: &[Option<Motion>], scaled: bool| {
-            group.iter().flatten().find_map(|m| {
-                [m[i], m[1 - i]]
-                    .into_iter()
-                    .flatten()
-                    .find(|v| scaled || v.poc == poc)
-                    .map(|v| v.scale(self.h.poc, self.h.poc, poc))
-            })
-        };
-        let left = [l, a];
-        let top = [r, t, tl];
-        let mut v = vec![];
-        if let Some(m) = select(&left, false).or_else(|| select(&left, true)) {
-            v.push(m)
-        }
-        if let Some(m) = select(&top, false)
-            && v.first() != Some(&m)
-        {
-            v.push(m)
-        }
-        if l.is_none()
-            && a.is_none()
-            && let Some(m) = select(&top, true)
-            && v.first() != Some(&m)
-        {
-            v.push(m)
-        }
-        v.get(idx)
-            .copied()
-            .or_else(|| {
-                if idx == v.len() {
-                    self.temporal(b, i, poc)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(Vector {
-                poc,
-                ..Default::default()
-            })
-    }
-    fn predict_block(&mut self, b: Block, m: Motion) -> Option<()> {
-        let (x, y, w, h) = b;
-        let depth = self.s.depth;
-        for c in 0..3 {
-            let d = if c == 0 { 1 } else { 2 };
-            let mut pred = vec![0; w * h / (d * d)];
-            let mut offset = 0;
-            let scale = 14 - depth + self.h.denom[c];
-            for (i, entry) in m.into_iter().enumerate() {
-                let Some(v) = entry else { continue };
-                let idx = self.h.refs[i].iter().position(|&p| p == v.poc)?;
-                let (weight, add) = self.h.weights[i].get(idx).map_or((1, 0), |w| w[c]);
-                offset += add << scale;
-                let p = &self.ref_pic(v.poc)?.planes[c];
-                for j in 0..h / d {
-                    for i in 0..w / d {
-                        pred[j * (w / d) + i] +=
-                            weight * sample(p, x / d + i, y / d + j, v, d, depth)
+                if self.count(0, p.refs[0]) != self.count(1, q.refs[1]) || p.v[0] != q.v[1] {
+                    let m = Motion {
+                        v: [p.v[0], q.v[1]],
+                        refs: [p.refs[0], q.refs[1]],
+                    };
+                    list[n] = m;
+                    n += 1;
+                    if n > index {
+                        return m;
+                    }
+                    if n == self.h.merge {
+                        break;
                     }
                 }
             }
-            let p = &mut self.pic.planes[c];
-            let shift = scale + usize::from(m.iter().all(Option::is_some));
-            for (index, v) in pred.into_iter().enumerate() {
-                let a = x / d + index % (w / d);
-                let j = y / d + index / (w / d);
-                p.data[j * p.w + a] =
-                    ((v + offset + (1 << (shift - 1))) >> shift).clamp(0, (1 << depth) - 1);
-                p.done[(j / 4) * (p.w / 4) + a / 4] = if self.p.constrained { 0 } else { p.region };
+        }
+        let refs = if both {
+            self.h.count[0].min(self.h.count[1])
+        } else {
+            self.h.count[0]
+        };
+        let i = index - n;
+        let i = if i < refs { i as i8 } else { 0 };
+        Motion {
+            v: Default::default(),
+            refs: [i, if both { i } else { -1 }],
+        }
+    }
+    /// Picture order count of a reference in the current slice.
+    fn count(&self, list: usize, index: i8) -> i32 {
+        self.table[list][index as usize & 15].0
+    }
+    fn predictor(&self, p: &Part, list: usize, index: usize, second: bool) -> Vector {
+        let (poc, long) = self.table[list][index];
+        let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
+        let same = |m: &Motion| {
+            [list, 1 - list]
+                .into_iter()
+                .find(|&l| m.refs[l] >= 0 && self.count(l, m.refs[l]) == poc)
+                .map(|l| m.v[l])
+        };
+        let scaled = |m: &Motion| {
+            [list, 1 - list]
+                .into_iter()
+                .find(|&l| m.refs[l] >= 0 && self.table[l][m.refs[l] as usize & 15].1 == long)
+                .map(|l| {
+                    if long {
+                        return m.v[l];
+                    }
+                    m.v[l].scale(
+                        self.h.poc.wrapping_sub(self.count(l, m.refs[l])),
+                        self.h.poc.wrapping_sub(poc),
+                    )
+                })
+        };
+        let left = [
+            self.neighbour(p, x - 1, y + h),
+            self.neighbour(p, x - 1, y + h - 1),
+        ];
+        let above = [
+            self.neighbour(p, x + w, y - 1),
+            self.neighbour(p, x + w - 1, y - 1),
+            self.neighbour(p, x - 1, y - 1),
+        ];
+        let has = left.iter().any(Option::is_some);
+        let mut a = left.iter().flatten().find_map(same);
+        if a.is_none() {
+            a = left.iter().flatten().find_map(scaled)
+        }
+        let mut b = above.iter().flatten().find_map(same);
+        if !has {
+            if b.is_some() {
+                a = b
+            }
+            b = above.iter().flatten().find_map(scaled)
+        }
+        if b == a {
+            b = None
+        }
+        let mut list_of = [Vector::default(); 3];
+        let mut n = 0;
+        for v in [a, b].into_iter().flatten() {
+            list_of[n] = v;
+            n += 1
+        }
+        if n < 2
+            && n <= second as usize
+            && self.h.temporal
+            && let Some(v) = self.temporal(p, list, index)
+        {
+            list_of[n] = v;
+        }
+        list_of[second as usize]
+    }
+    fn explicit(&mut self, p: &Part, depth: usize) -> Option<Motion> {
+        let both = self.h.kind == 0;
+        let lists = if !both {
+            [true, false]
+        } else if p.w + p.h != 12 && self.r.bin(IDC + depth) {
+            [true; 2]
+        } else if self.r.bin(IDC + 4) {
+            [false, true]
+        } else {
+            [true, false]
+        };
+        let mut m = Motion::INTRA;
+        for i in 0..2 {
+            if !lists[i] {
+                continue;
+            }
+            let last = self.h.count[i] - 1;
+            let mut index = 0;
+            while index < last
+                && if index < 2 {
+                    self.r.bin(REF + index)
+                } else {
+                    self.r.bypass()
+                }
+            {
+                index += 1
+            }
+            let d = if i == 1 && lists[0] && self.h.mvd_zero {
+                [0; 2]
+            } else {
+                difference(&mut self.r)
+            };
+            let second = self.r.bin(MVP);
+            let v = self.predictor(p, i, index, second);
+            m.refs[i] = index as i8;
+            m.v[i] = Vector {
+                x: v.x.wrapping_add(d[0] as i16),
+                y: v.y.wrapping_add(d[1] as i16),
             }
         }
-        for j in (y..y + h).step_by(4) {
-            for i in (x..x + w).step_by(4) {
-                let cell = &mut self.pic.grid[j / 4 * self.pic.cols + i / 4];
-                cell.mv = m;
-                cell.mode = 1;
-                cell.edge = [i == x, j == y];
+        Some(m)
+    }
+    fn merge_index(&mut self) -> usize {
+        let max = self.h.merge - 1;
+        if max == 0 || !self.r.bin(MERGEI) {
+            return 0;
+        }
+        let mut n = 1;
+        while n < max && self.r.bypass() {
+            n += 1
+        }
+        n
+    }
+    fn block(&mut self, p: &Part, skip: bool, depth: usize) -> Option<bool> {
+        let merged = skip || self.r.bin(MERGE);
+        let m = if merged {
+            let index = self.merge_index();
+            let mut m = self.merge(p, index);
+            if m.refs[0] >= 0 && m.refs[1] >= 0 && p.w + p.h == 12 {
+                m.refs[1] = -1;
+                m.v[1] = Vector::default()
+            }
+            m
+        } else {
+            self.explicit(p, depth)?
+        };
+        let cols = self.pic.cols;
+        for y in p.y / 4..(p.y + p.h) / 4 {
+            self.pic.motion[y * cols + p.x / 4..][..p.w / 4].fill(m)
+        }
+        self.compensate(p, m)?;
+        Some(merged)
+    }
+    fn compensate(&mut self, p: &Part, m: Motion) -> Option<()> {
+        let (dx, dy) = self.s.sub();
+        for c in 0..self.pic.planes.len() {
+            let (sx, sy) = if c == 0 { (1, 1) } else { (dx, dy) };
+            let depth = self.s.depth[c.min(1)];
+            if depth > 12 {
+                return None;
+            }
+            let (w, h) = (p.w / sx, p.h / sy);
+            let mut used = [false; 2];
+            for i in 0..2 {
+                if m.refs[i] < 0 {
+                    continue;
+                }
+                used[i] = true;
+                let reference = self.refs[i].get(m.refs[i] as usize)?;
+                let plane = &reference.pic.planes[c];
+                let source = predict::Source {
+                    data: &plane.data,
+                    stride: plane.stride,
+                    w: plane.w,
+                    h: plane.h,
+                    depth,
+                };
+                let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
+                let out = &mut self.predicted[i];
+                if c == 0 {
+                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), out)
+                } else {
+                    // Vectors are in units of a quarter luma sample.
+                    let split = |at: usize, v: i32, sub: usize| {
+                        let shift = 2 + sub.ilog2();
+                        let eighths = if sub == 1 { 2 * (v & 3) } else { v & 7 };
+                        ((at / sub) as i32 + (v >> shift), eighths)
+                    };
+                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), out)
+                }
+            }
+            let plane = &mut self.pic.planes[c];
+            let stride = plane.stride;
+            let out = &mut plane.data[p.y / sy * stride + p.x / sx..];
+            let [a, b] = &*self.predicted;
+            let denom = self.h.denom[c.min(1)];
+            let weight = |i: usize| self.h.weights[i].get(m.refs[i] as usize).map(|w| w[c]);
+            match (used, self.h.weighted) {
+                ([true, true], false) => predict::average(out, stride, a, b, w, h, depth),
+                ([true, true], true) => {
+                    let weights = [weight(0)?, weight(1)?];
+                    predict::blended(out, stride, a, b, w, h, depth, denom, weights)
+                }
+                ([first, _], weighted) => {
+                    let (a, i) = if first { (a, 0) } else { (b, 1) };
+                    if weighted {
+                        predict::weighted(out, stride, a, w, h, depth, denom, weight(i)?)
+                    } else {
+                        predict::single(out, stride, a, w, h, depth)
+                    }
+                }
             }
         }
         Some(())
     }
-    fn explicit(&self, r: &mut Reader, b: Block, depth: usize) -> Option<Motion> {
-        let both = self.h.kind == 0 && b.2 + b.3 != 12 && r.bin(IDC + depth)? != 0;
-        let list = if !both && self.h.kind == 0 {
-            r.bin(IDC + 4)?
-        } else {
-            0
-        };
-        let mut mv = [None; 2];
-        for i in 0..2 {
-            if !both && list != i {
-                continue;
-            }
-            let refs = &self.h.refs[i];
-            let mut j = 0;
-            while j + 1 < refs.len() && (if j < 2 { r.bin(REF + j)? } else { r.bypass()? }) != 0 {
-                j += 1
-            }
-            let poc = *refs.get(j)?;
-            let d = if i == 1 && both && self.h.mvd_zero {
-                [0, 0]
-            } else {
-                delta(r)?
-            };
-            let mut v = self.predictor(b, i, poc, r.bin(MVP)?);
-            v.dx = (v.dx + d[0]) as i16 as i32;
-            v.dy = (v.dy + d[1]) as i16 as i32;
-            mv[i] = Some(v)
-        }
-        Some(mv)
-    }
+    /// Prediction units of an inter coding unit. Returns whether residual
+    /// data may follow without a flag and the partition mode.
     pub fn inter_block(
         &mut self,
-        r: &mut Reader,
         x: usize,
         y: usize,
         l: usize,
+        depth: usize,
         skip: bool,
-    ) -> Option<()> {
+    ) -> Option<(bool, usize)> {
         let n = 1 << l;
-        let full = skip || r.bin(PART)? != 0;
-        let mut blocks = vec![(x, y, n, n)];
-        if !full {
-            let hor = r.bin(PART + 1)? != 0;
-            if !hor && l == self.s.min && l > 3 && r.bin(PART + 2)? == 0 {
-                blocks = (0..4)
-                    .map(|i| (x + i % 2 * (n / 2), y + i / 2 * (n / 2), n / 2, n / 2))
-                    .collect();
+        let mode = if skip || self.r.bin(PART) {
+            0
+        } else if l == self.s.min {
+            if self.r.bin(PART + 1) {
+                1
+            } else if l == 3 || self.r.bin(PART + 2) {
+                2
             } else {
-                let k = if l > self.s.min && self.s.amp && r.bin(PART + 3)? == 0 {
-                    n / 4 * (1 + 2 * r.bypass()?)
-                } else {
-                    n / 2
-                };
-                blocks = if hor {
-                    vec![(x, y, n, k), (x, y + k, n, n - k)]
-                } else {
-                    vec![(x, y, k, n), (x + k, y, n - k, n)]
-                }
+                3
             }
-        }
+        } else {
+            let rows = self.r.bin(PART + 1);
+            let mode = if rows { 1 } else { 2 };
+            if !self.s.amp || self.r.bin(PART + 3) {
+                mode
+            } else {
+                2 + 2 * mode + self.r.bypass() as usize
+            }
+        };
+        let (half, quarter) = (n / 2, n / 4);
+        let parts: &[[usize; 4]] = match mode {
+            0 => &[[0, 0, n, n]],
+            1 => &[[0, 0, n, half], [0, half, n, half]],
+            2 => &[[0, 0, half, n], [half, 0, half, n]],
+            3 => &[
+                [0, 0, half, half],
+                [half, 0, half, half],
+                [0, half, half, half],
+                [half, half, half, half],
+            ],
+            4 => &[[0, 0, n, quarter], [0, quarter, n, n - quarter]],
+            5 => &[[0, 0, n, n - quarter], [0, n - quarter, n, quarter]],
+            6 => &[[0, 0, quarter, n], [quarter, 0, n - quarter, n]],
+            _ => &[[0, 0, n - quarter, n], [n - quarter, 0, quarter, n]],
+        };
         let mut merged = false;
-        for (part, &b) in blocks.iter().enumerate() {
-            merged = skip || r.bin(MERGE)? != 0;
-            let mut m = if merged {
-                let mut k = 0;
-                if self.h.merge > 1 && r.bin(MERGEI)? != 0 {
-                    k = 1;
-                    while k + 1 < self.h.merge && r.bypass()? != 0 {
-                        k += 1
-                    }
-                }
-                let single = self.p.parallel > 2 && n == 8;
-                let second = !single && blocks.len() == 2 && part == 1;
-                self.merge(
-                    if single { (x, y, n, n) } else { b },
-                    k,
-                    second && b.0 != x,
-                    second && b.1 != y,
-                )?
-            } else {
-                self.explicit(r, b, self.s.ctb - l)?
+        for (index, &[dx, dy, w, h]) in parts.iter().enumerate() {
+            let p = Part {
+                x: x + dx,
+                y: y + dy,
+                w,
+                h,
+                cb: (x, y, n),
+                mode,
+                index,
             };
-            if b.2 + b.3 == 12 && m[0].is_some() {
-                m[1] = None
-            }
-            self.predict_block(b, m)?;
+            self.pic.mark(p.x, p.y, w, h, Canvas::PARTS);
+            merged = self.block(&p, skip, depth)?;
         }
-        self.small = !full && self.s.max_split[0] == 0;
-        self.pic.fill(x, y, n, |c| {
-            c.tu = n;
-            c.skip = skip;
-            c.loss = self.loss
-        });
-        if !skip && (full && merged || r.bin(ROOT)? != 0) {
-            self.transform(r, x, y, l, 0, [true; 2])?
-        }
-        Some(())
+        Some((mode == 0 && merged, mode))
     }
-}
-
-pub fn different(a: Motion, b: Motion) -> bool {
-    let close = |x: Option<Vector>, y: Option<Vector>| match (x, y) {
-        (Some(x), Some(y)) => x.poc == y.poc && (x.dx - y.dx).abs() < 4 && (x.dy - y.dy).abs() < 4,
-        (None, None) => true,
-        _ => false,
-    };
-    !(close(a[0], b[0]) && close(a[1], b[1]) || close(a[0], b[1]) && close(a[1], b[0]))
 }

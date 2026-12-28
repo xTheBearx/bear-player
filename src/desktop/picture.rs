@@ -81,6 +81,11 @@ impl Picture {
         }
         items.push(("Reset picture".into(), Action::Adjust(Reset), false))
     }
+    /// The turn a new file asks for.
+    pub fn turn(&mut self, turns: usize) {
+        self.turns = turns;
+        self.last = None
+    }
     pub fn update(&mut self, index: usize, w: usize, h: usize, raw: &[u8]) {
         if self.last == Some(index) {
             return;

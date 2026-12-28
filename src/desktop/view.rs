@@ -1,4 +1,17 @@
 use super::*;
+use look::{Icon, Theme};
+/// Size of ordinary text.
+const TEXT: f32 = 12.;
+/// Menus over the picture and their titles.
+const TITLES: [(super::Menu, &str); 7] = [
+    (super::Menu::Files, "File"),
+    (super::Menu::View, "View"),
+    (super::Menu::Play, "Playback"),
+    (super::Menu::Audio, "Audio"),
+    (super::Menu::Subtitles, "Captions"),
+    (super::Menu::Video, "Video"),
+    (super::Menu::Recent, "Recent"),
+];
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)
 }
@@ -7,7 +20,6 @@ pub(super) struct Surface<'a> {
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
-    chrome: Option<skins::Chrome<'a>>,
     second: Option<sdl2::render::Texture<'a>>,
 }
 impl<'a> Surface<'a> {
@@ -20,7 +32,6 @@ impl<'a> Surface<'a> {
             uploaded: None,
             disc: None,
             second: None,
-            chrome: None,
         }
     }
 }
@@ -31,10 +42,12 @@ fn stage(
     p: &Player,
     w: i32,
     h: i32,
-    accent: Color,
+    theme: Theme,
 ) -> Result<(), String> {
+    let accent = theme.accent;
     if let Some(m) = &p.media {
         if m.frames.is_empty() {
+            fill(c, rect(0, 0, w, h), theme.window);
             if h < 210 {
                 label(
                     c,
@@ -43,7 +56,7 @@ fn stage(
                     24,
                     h / 2,
                     19.,
-                    WHITE,
+                    theme.ink,
                     w - 48,
                 )
             } else {
@@ -79,7 +92,7 @@ fn stage(
                     left,
                     h / 3 - 34,
                     13.,
-                    accent,
+                    theme.muted,
                     w - left - 28,
                 );
                 label(
@@ -92,17 +105,19 @@ fn stage(
                     left,
                     h / 3,
                     26.,
-                    WHITE,
+                    theme.ink,
                     w - left - 28,
                 );
                 label(
                     c,
                     f,
-                    &format!("{} Hz", m.rate),
+                    &p.loader
+                        .details()
+                        .map_or_else(|| format!("{} Hz", m.rate), |d| d.summary.join("  ·  ")),
                     left,
                     h / 3 + 33,
-                    15.,
-                    GRAY,
+                    14.,
+                    theme.muted,
                     w - left - 28,
                 );
                 if p.sound.spectrum {
@@ -131,7 +146,7 @@ fn stage(
                             if (n + m.origin()) as f64 / m.rate as f64 <= p.pos {
                                 accent
                             } else {
-                                GRAY
+                                theme.faint
                             },
                         )
                     }
@@ -255,29 +270,63 @@ fn stage(
             captions::draw(p, c, f, w, h);
         }
     } else {
-        label(c, f, "Drop media here", 36, h / 2 - 12, 32., WHITE, w - 60);
-        label(
-            c,
-            f,
-            "Add files, a playlist or subtitles",
-            36,
-            h / 2 + 24,
-            18.,
-            GRAY,
-            w - 60,
-        );
-        if p.ui.hidden {
-            label(c, f, &p.msg, 36, h / 2 + 64, 15., accent, w - 60)
+        fill(c, rect(0, 0, w, h), theme.window);
+        let mut center = |text: &str, y: i32, px: f32, color: Color| {
+            let n = measure(f, text, px).min(w - 24);
+            label(c, f, text, (w - n) / 2, y, px, color, n + 4)
+        };
+        let name = p.list.get(p.idx).map(|v| filename(v));
+        match name {
+            Some(name) if !p.msg.is_empty() => {
+                center(&name, h / 2 - 8, 18., theme.ink);
+                center(&p.msg, h / 2 + 18, 13., theme.warn)
+            }
+            Some(name) => center(&name, h / 2 - 8, 18., theme.ink),
+            None => {
+                center("Drop media here", h / 2 - 8, 22., theme.ink);
+                let hint = "Files, folders, playlists or subtitles";
+                center(hint, h / 2 + 18, 13., theme.muted)
+            }
         }
     }
     Ok(())
+}
+/// Width of a text in pixels.
+fn measure(f: &Font, s: &str, px: f32) -> i32 {
+    let advance = |ch| f.metrics(ch, px).advance_width.round() as i32;
+    s.chars().take(300).map(advance).sum()
+}
+/// Break a text into lines of a limited width, between words if possible.
+fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for word in s.split_inclusive(' ').take(2000) {
+        let n: i32 = word
+            .chars()
+            .map(|ch| f.metrics(ch, px).advance_width.round() as i32)
+            .sum();
+        if used > 0 && used + n > width {
+            lines.push(String::new());
+            used = 0
+        }
+        for ch in word.chars() {
+            let n = f.metrics(ch, px).advance_width.round() as i32;
+            if used + n > width {
+                lines.push(String::new());
+                used = 0
+            }
+            lines.last_mut().unwrap().push(ch);
+            used += n
+        }
+    }
+    lines
 }
 struct Bar<'a> {
     c: &'a mut WindowCanvas,
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
-    theme: skins::Theme,
+    theme: Theme,
 }
 impl Bar<'_> {
     fn defaults(&mut self, w: i32, h: i32, picker: &associations::Picker) {
@@ -385,46 +434,289 @@ impl Bar<'_> {
         )
     }
     fn button(&mut self, r: Rect, s: &str, a: Action, active: bool) {
-        let hover = r.contains_point(self.mouse);
         let theme = self.theme;
-        theme.keycap(self.c, r, active, hover);
-        let fg = if active { theme.on_accent } else { theme.ink };
+        theme.button(self.c, r, active, r.contains_point(self.mouse));
+        let fg = if active { theme.on_chip } else { theme.ink };
         let width = r.width() as i32;
-        let px = if width < 85 { 13. } else { 14. };
-        let text_width: i32 = s
-            .chars()
-            .take(100)
-            .map(|ch| self.f.metrics(ch, px).advance_width.round() as i32)
-            .sum();
-        let inset = if width > 160 {
-            12
+        let n = measure(self.f, s, TEXT);
+        let inset = if width > 160 && n < width - 24 {
+            10
         } else {
-            ((width - text_width) / 2).max(5)
+            ((width - n) / 2).max(5)
         };
+        let y = r.center().y + 4;
         label(
             self.c,
             self.f,
             s,
             r.x() + inset,
-            r.center().y + 5,
-            px,
+            y,
+            TEXT,
             fg,
             width - inset - 4,
         );
-        if let Action::SelectSkin(skin) = a {
-            let sample = skin.theme(None);
-            fill(
-                self.c,
-                rect(r.right() - 55, r.y() + 7, 42, 19),
-                sample.panel,
-            );
-            fill(
-                self.c,
-                rect(r.right() - 34, r.y() + 7, 21, 19),
-                sample.accent,
-            );
-        }
         self.buttons.push((r, a))
+    }
+    /// A tab with a line under the chosen one. Returns its width.
+    fn tab(&mut self, x: i32, y: i32, icon: Icon, s: &str, a: Action, active: bool) -> i32 {
+        let theme = self.theme;
+        let r = rect(x, y, measure(self.f, s, TEXT) + 40, 27);
+        if active || r.contains_point(self.mouse) {
+            fill(self.c, r, theme.hover)
+        }
+        if active {
+            fill(
+                self.c,
+                rect(x, r.bottom() - 2, r.width() as i32, 2),
+                theme.accent,
+            )
+        }
+        let color = if active { theme.ink } else { theme.muted };
+        theme.icon(self.c, icon, x + 17, y + 13, color);
+        label(
+            self.c,
+            self.f,
+            s,
+            x + 31,
+            y + 18,
+            TEXT,
+            color,
+            r.width() as i32 - 31,
+        );
+        self.buttons.push((r, a));
+        r.width() as i32
+    }
+    /// A button without a frame until the mouse is over it.
+    fn flat(&mut self, r: Rect, icon: Icon, a: Action, active: bool) {
+        let theme = self.theme;
+        if active {
+            fill(self.c, r, theme.chip)
+        } else if r.contains_point(self.mouse) {
+            fill(self.c, r, theme.hover)
+        }
+        let color = if active { theme.on_chip } else { theme.ink };
+        theme.icon(self.c, icon, r.center().x, r.center().y, color);
+        self.buttons.push((r, a))
+    }
+    /// One line of a menu. Long gaps separate a value or key from the name.
+    fn entry(&mut self, r: Rect, s: &str, a: Action, active: bool) {
+        let theme = self.theme;
+        if r.contains_point(self.mouse) {
+            fill(self.c, r, theme.selection)
+        }
+        if active {
+            for i in 0..3 {
+                look::line(
+                    self.c,
+                    (r.x() + 9 + i, r.center().y + i),
+                    (r.x() + 9 + i, r.center().y + 1 + i),
+                    theme.accent,
+                )
+            }
+            for i in 0..6 {
+                look::line(
+                    self.c,
+                    (r.x() + 12 + i, r.center().y + 2 - i),
+                    (r.x() + 12 + i, r.center().y + 3 - i),
+                    theme.accent,
+                )
+            }
+        }
+        let width = r.width() as i32;
+        let y = r.center().y + 4;
+        let (name, more) = s.split_once("    ").unwrap_or((s, ""));
+        let more = more.trim();
+        let n = measure(self.f, more, TEXT).min(width / 2);
+        label(
+            self.c,
+            self.f,
+            name.trim(),
+            r.x() + 26,
+            y,
+            TEXT,
+            theme.ink,
+            width - 40 - n,
+        );
+        label(
+            self.c,
+            self.f,
+            more,
+            r.right() - n - 12,
+            y,
+            TEXT,
+            theme.muted,
+            n + 4,
+        );
+        self.buttons.push((r, a))
+    }
+    /// What the current file is, in the side panel.
+    fn details(&mut self, x: i32, y: i32, w: i32, h: i32, p: &Player) -> usize {
+        let theme = self.theme;
+        let Some(d) = p.loader.details() else {
+            let text = if p.loader.busy() {
+                "Reading…"
+            } else {
+                "No file is open"
+            };
+            label(
+                self.c,
+                self.f,
+                text,
+                x + 14,
+                y + 22,
+                TEXT,
+                theme.muted,
+                w - 28,
+            );
+            return 0;
+        };
+        self.button(rect(x + w - 82, y + 5, 70, 24), "Copy", Action::Copy, false);
+        const NAME: i32 = 110;
+        let mut lines: Vec<(bool, &str, String)> = vec![];
+        for s in &d.sections {
+            if !lines.is_empty() {
+                lines.push((false, "", String::new()))
+            }
+            lines.push((true, "", s.title.to_uppercase()));
+            for (name, value) in &s.rows {
+                let mut name = name.as_str();
+                for part in wrap(self.f, value, TEXT, w - NAME - 30) {
+                    lines.push((false, name, part));
+                    name = ""
+                }
+            }
+        }
+        let title = d.get("File", "Name").unwrap_or("File details");
+        label(
+            self.c,
+            self.f,
+            title,
+            x + 14,
+            y + 21,
+            TEXT,
+            theme.name,
+            w - 104,
+        );
+        look::line(self.c, (x, y + 34), (x + w, y + 34), theme.edge);
+        let (y, h) = (y + 34, h - 34);
+        let rows = ((h - 10) / 18).max(1) as usize;
+        let scroll = p.ui.scroll.min(lines.len().saturating_sub(rows));
+        for (i, (head, name, value)) in lines.iter().skip(scroll).take(rows).enumerate() {
+            let y = y + 18 + i as i32 * 18;
+            if *head {
+                label(self.c, self.f, value, x + 14, y, 11., theme.muted, w - 28);
+                look::line(self.c, (x + 14, y + 5), (x + w - 15, y + 5), theme.edge);
+                continue;
+            }
+            label(self.c, self.f, name, x + 14, y, TEXT, theme.muted, NAME - 6);
+            label(
+                self.c,
+                self.f,
+                value,
+                x + NAME + 14,
+                y,
+                TEXT,
+                theme.ink,
+                w - NAME - 20,
+            )
+        }
+        self.scrollbar(rect(x + w - 8, y + 2, 6, h - 4), scroll, rows, lines.len());
+        scroll
+    }
+    fn queue(&mut self, x: i32, y: i32, width: i32, bottom: i32, p: &Player) {
+        let (ui, theme) = (&p.ui, self.theme);
+        self.button(
+            rect(x + 10, y + 8, width - 170, 24),
+            &format!("{}  {}  ▾", ui.lib.title(), p.list.len()),
+            Action::Menu(Menu::Library),
+            ui.menu == Some(Menu::Library),
+        );
+        self.button(
+            rect(x + width - 154, y + 8, 62, 24),
+            "Add…",
+            Action::Dialog(Dialog::Add),
+            false,
+        );
+        self.button(
+            rect(x + width - 86, y + 8, 74, 24),
+            "Remove",
+            Action::Remove,
+            false,
+        );
+        let mut at = x + 10;
+        for (i, name) in ui
+            .lib
+            .tabs()
+            .enumerate()
+            .take(((width - 100) / 95).max(0) as usize)
+        {
+            self.button(rect(at, y + 38, 92, 22), name, Action::Tab(Some(i)), false);
+            at += 96;
+        }
+        self.button(rect(at, y + 38, 30, 22), "+", Action::Tab(None), false);
+        self.button(
+            rect(at + 34, y + 38, 30, 22),
+            "…",
+            Action::Menu(Menu::Tabs),
+            false,
+        );
+        look::line(self.c, (x, y + 66), (x + width, y + 66), theme.edge);
+        let rows = ((bottom - y - 68) / 24).max(0) as usize;
+        let visible = p.list.iter().enumerate();
+        let visible: Vec<_> = visible.filter(|(_, p)| ui.lib.accepts(p)).collect();
+        for (row, &(i, path)) in visible.iter().skip(ui.offset).take(rows).enumerate() {
+            let r = rect(x + 1, y + 67 + 24 * row as i32, width - 1, 24);
+            let active = i == p.idx;
+            if active {
+                fill(self.c, r, theme.selection)
+            } else if r.contains_point(ui.mouse) {
+                fill(self.c, r, theme.hover)
+            }
+            if ui.hover == Some(i) {
+                fill(self.c, rect(r.x(), r.y(), width - 1, 2), theme.accent)
+            }
+            let base = r.y() + 16;
+            label(
+                self.c,
+                self.f,
+                &format!("{}", i + 1),
+                x + 12,
+                base,
+                11.,
+                theme.muted,
+                32,
+            );
+            let name = match library::episode(path) {
+                Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
+                None => filename(path),
+            };
+            label(
+                self.c,
+                self.f,
+                &name,
+                x + 42,
+                base,
+                TEXT,
+                theme.ink,
+                width - 56,
+            );
+            self.buttons.push((r, Action::Track(i)))
+        }
+        let bar = rect(x + width - 7, y + 69, 5, bottom - y - 71);
+        self.scrollbar(bar, ui.offset, rows, visible.len())
+    }
+    fn scrollbar(&mut self, r: Rect, first: usize, shown: usize, all: usize) {
+        if all <= shown {
+            return;
+        }
+        let h = r.height() as i32;
+        let size = (h * shown as i32 / all as i32).max(16);
+        let top = (h - size) * first as i32 / (all - shown) as i32;
+        fill(
+            self.c,
+            rect(r.x(), r.y() + top, r.width() as i32, size),
+            self.theme.edge,
+        )
     }
 }
 #[cfg(test)]
@@ -448,12 +740,12 @@ pub(super) fn present(
     let menu_changed = p.ui.menu == Some(super::Menu::Disc)
         && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
     let ui = &p.ui;
-    let theme = ui.history.skin.theme(ui.history.accent);
+    let theme = ui.history.look.theme(ui.history.accent);
     let accent = theme.accent;
     let hidden = ui.hidden;
     let top = if hidden { 0 } else { 56 };
     let bottom = if hidden { h } else { h - 112 };
-    let show = !hidden && !ui.collapsed;
+    let show = !hidden && (!ui.collapsed || ui.facts);
     let compact = ui.layout == Layout::Compact && show;
     let side = if show && ui.layout == Layout::Split {
         300
@@ -466,10 +758,7 @@ pub(super) fn present(
         bottom - top
     };
     c.set_viewport(rect(0, top, w - side, vh));
-    if p.media.is_none() && !hidden {
-        theme.idle(c, w - side, vh);
-    }
-    stage(surface, c, f, p, w - side, vh, theme.stage_accent())?;
+    stage(surface, c, f, p, w - side, vh, theme)?;
     c.set_viewport(None);
     if hidden {
         p.ui.buttons.clear();
@@ -483,78 +772,66 @@ pub(super) fn present(
         mouse: ui.mouse,
         theme,
     };
-    theme.strips(b.c, surface.creator, &mut surface.chrome, w as u32, bottom);
-    theme.bear(b.c, 24, 28);
-    label(b.c, f, "BEAR", 44, 33, 15., theme.ink, 48);
-    for (x, width, name, a, active) in [
+    fill(b.c, rect(0, 0, w, 56), theme.chrome);
+    look::line(b.c, (0, 27), (w, 27), theme.edge);
+    look::line(b.c, (0, 55), (w, 55), theme.edge);
+    let mut x = 4;
+    let mut places = vec![];
+    for (menu, name) in TITLES {
+        let r = rect(x, 1, measure(f, name, TEXT) + 18, 26);
+        places.push((menu, x));
+        if ui.menu == Some(menu) {
+            fill(b.c, r, theme.selection)
+        } else if r.contains_point(ui.mouse) {
+            fill(b.c, r, theme.hover)
+        }
+        label(b.c, f, name, x + 9, 18, TEXT, theme.ink, r.width() as i32);
+        x += r.width() as i32;
+        b.buttons.push((r, Action::Menu(menu)))
+    }
+    if let Some(path) = p.list.get(p.idx) {
+        let name = filename(path);
+        let n = measure(f, &name, TEXT).min(w - x - 40);
+        label(b.c, f, &name, w - n - 12, 18, TEXT, theme.name, n + 4)
+    }
+    let mut x = 0;
+    for (icon, name, a, active) in [
         (
-            94,
-            63,
-            "File",
-            Action::Menu(Menu::Files),
-            ui.menu == Some(Menu::Files),
-        ),
-        (
-            163,
-            72,
-            "Recent",
-            Action::Menu(Menu::Recent),
-            ui.menu == Some(Menu::Recent),
-        ),
-        (
-            243,
-            55,
+            Icon::Split,
             "Split",
             Action::View(Layout::Split),
             ui.layout == Layout::Split,
         ),
         (
-            303,
-            72,
+            Icon::Cinema,
             "Cinema",
             Action::View(Layout::Cinema),
             ui.layout == Layout::Cinema,
         ),
         (
-            380,
-            85,
+            Icon::Compact,
             "Compact",
             Action::View(Layout::Compact),
             ui.layout == Layout::Compact,
         ),
-        (472, 74, "Queue", Action::ToggleQueue, show),
-        (
-            w - 238,
-            73,
-            "Audio",
-            Action::Menu(Menu::Audio),
-            ui.menu == Some(Menu::Audio),
-        ),
-        (
-            w - 160,
-            79,
-            "Captions",
-            Action::Menu(Menu::Subtitles),
-            ui.menu == Some(Menu::Subtitles),
-        ),
-        (
-            w - 76,
-            65,
-            "Video",
-            Action::Menu(Menu::Video),
-            ui.menu == Some(Menu::Video),
-        ),
     ] {
-        b.button(rect(x, 11, width, 34), name, a, active)
+        x += b.tab(x, 28, icon, name, a, active);
+        look::line(b.c, (x, 28), (x, 54), theme.edge);
+        x += 1
     }
-    if w >= 860 {
-        b.button(
-            rect(551, 11, 65, 34),
-            "Skins",
-            Action::Menu(Menu::Skins),
-            ui.menu == Some(Menu::Skins),
-        );
-    }
+    let n = measure(f, "Details", TEXT) + 40;
+    b.tab(
+        w - n,
+        28,
+        Icon::Details,
+        "Details",
+        Action::Details,
+        ui.facts,
+    );
+    let n = n + measure(f, "Queue", TEXT) + 40;
+    let queue = show && !ui.facts;
+    b.tab(w - n, 28, Icon::Queue, "Queue", Action::ToggleQueue, queue);
+    let mut scroll = ui.scroll;
     if show {
         let (x, y, width) = if compact {
             (0, top + vh, w)
@@ -562,200 +839,116 @@ pub(super) fn present(
             (w - 300, top, 300)
         };
         fill(b.c, rect(x, y, width, bottom - y), theme.panel);
-        b.button(
-            rect(x + 9, y + 9, width - 183, 32),
-            &format!("{}  {}  ▾", ui.lib.title(), p.list.len()),
-            Action::Menu(Menu::Library),
-            ui.menu == Some(Menu::Library),
-        );
-        let mut at = x + 10;
-        for (i, name) in ui
-            .lib
-            .tabs()
-            .enumerate()
-            .take(((width - 100) / 95).max(0) as usize)
-        {
-            b.button(rect(at, y + 46, 92, 27), name, Action::Tab(Some(i)), false);
-            at += 95;
+        if compact {
+            look::line(b.c, (x, y), (x + width, y), theme.edge)
+        } else {
+            look::line(b.c, (x, y), (x, bottom), theme.edge)
         }
-        b.button(rect(at, y + 46, 34, 27), "+", Action::Tab(None), false);
-        b.button(
-            rect(at + 37, y + 46, 40, 27),
-            "…",
-            Action::Menu(Menu::Tabs),
-            false,
-        );
-        b.button(
-            rect(x + width - 165, y + 9, 64, 32),
-            "+ Add",
-            Action::Dialog(Dialog::Add),
-            false,
-        );
-        b.button(
-            rect(x + width - 96, y + 9, 84, 32),
-            "Remove",
-            Action::Remove,
-            false,
-        );
-        let rows = ((bottom - y - 81) / 34).max(0) as usize;
-        for (row, (i, path)) in p
-            .list
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| ui.lib.accepts(p))
-            .skip(ui.offset)
-            .take(rows)
-            .enumerate()
-        {
-            let r = rect(x + 10, y + 80 + 34 * row as i32, width - 20, 32);
-            let active = i == p.idx;
-            let solid = active && theme.skin == Skin::Swiss;
-            if solid {
-                fill(b.c, r, accent)
-            } else if active || r.contains_point(ui.mouse) {
-                fill(b.c, r, if active { theme.hover } else { theme.key })
-            }
-            if ui.hover == Some(i) {
-                fill(b.c, rect(r.x(), r.y(), width - 20, 2), accent)
-            }
-            if active {
-                fill(b.c, rect(r.x(), r.y(), 3, 32), accent)
-            }
-            label(
-                b.c,
-                f,
-                &format!("{:02}", i + 1),
-                x + 21,
-                r.y() + 21,
-                13.,
-                if solid { theme.on_accent } else { theme.muted },
-                38,
-            );
-            label(
-                b.c,
-                f,
-                &if let Some((s, e)) = library::episode(path) {
-                    format!("S{s:02}E{e:02}  {}", filename(path))
-                } else {
-                    filename(path)
-                },
-                x + 59,
-                r.y() + 21,
-                15.,
-                if solid {
-                    theme.on_accent
-                } else if active {
-                    accent
-                } else {
-                    theme.ink
-                },
-                width - 78,
-            );
-            b.buttons.push((r, Action::Track(i)))
+        if ui.facts {
+            scroll = b.details(x, y, width, bottom - y, p)
+        } else {
+            b.queue(x, y, width, bottom, p)
         }
     }
-
+    fill(b.c, rect(0, bottom, w, 112), theme.chrome);
+    look::line(b.c, (0, bottom), (w, bottom), theme.edge);
+    look::line(b.c, (0, bottom + 84), (w, bottom + 84), theme.edge);
     let duration = p.media.as_ref().map_or(0., Playback::duration);
     let progress = if duration > 0. {
         (p.pos / duration).clamp(0., 1.)
     } else {
         0.
     };
+    let place = |t: f64| 20 + ((w - 40) as f64 * (t / duration).clamp(0., 1.)) as i32;
     let x = ((w - 40) as f64 * progress) as i32;
-    fill(b.c, rect(20, bottom + 13, w - 40, 4), theme.muted);
-    fill(b.c, rect(20, bottom + 13, x, 4), accent);
-    theme.thumb(b.c, 20 + x, bottom + 15);
-    if duration > 0. {
-        if let Some(m) = &p.media {
-            for (t, _) in &m.chapters {
-                fill(
-                    b.c,
-                    rect(
-                        19 + ((w - 40) as f64 * t / duration) as i32,
-                        bottom + 10,
-                        2,
-                        10,
-                    ),
-                    accent,
-                );
+    fill(b.c, rect(20, bottom + 14, w - 40, 3), theme.outline);
+    if x > 0 {
+        fill(b.c, rect(20, bottom + 14, x, 3), accent)
+    }
+    if duration > 0.
+        && let Some(m) = &p.media
+    {
+        // Parts of the file that are not there.
+        for &(a, z) in &m.missing {
+            let (a, z) = (place(a), place(z).max(place(a) + 2));
+            fill(b.c, rect(a, bottom + 11, z - a, 9), theme.chrome);
+            for x in (a..z).step_by(4) {
+                fill(b.c, rect(x, bottom + 12, 2.min(z - x), 7), theme.warn)
             }
         }
+        for (t, _) in &m.chapters {
+            fill(b.c, rect(place(*t) - 1, bottom + 10, 2, 11), theme.muted)
+        }
         for t in p.marks.into_iter().flatten() {
-            fill(
-                b.c,
-                rect(
-                    19 + ((w - 40) as f64 * t / duration) as i32,
-                    bottom + 6,
-                    3,
-                    18,
-                ),
-                theme.ink,
-            );
+            fill(b.c, rect(place(t) - 1, bottom + 7, 3, 17), theme.ink)
         }
     }
+    theme.thumb(b.c, 20 + x, bottom + 15, 6);
     b.buttons.push((rect(12, bottom, w - 24, 28), Action::Seek));
-    let mut x = 18;
-    for (name, key, width, active) in [
-        ("Prev", K::P, 58, false),
-        (if p.playing { "Pause" } else { "Play" }, K::Space, 68, true),
-        ("Next", K::N, 58, false),
-        ("Stop", K::S, 60, false),
-        ("Shuffle", K::X, 75, ui.shuffle),
-        (
-            if p.repeat {
-                "Repeat 1"
-            } else if ui.repeat_all {
-                "Repeat all"
-            } else {
-                "Repeat"
-            },
-            K::R,
-            93,
-            p.repeat || ui.repeat_all,
-        ),
-        ("CC", K::C, 47, p.cc && !p.cues.is_empty()),
-        ("Mute", K::M, 61, p.volume == 0.),
-        ("Full", K::F, 53, false),
+    let mut x = 14;
+    let play = if p.playing { Icon::Pause } else { Icon::Play };
+    for (icon, key, active) in [
+        (Icon::Previous, K::P, false),
+        (play, K::Space, false),
+        (Icon::Next, K::N, false),
+        (Icon::Stop, K::S, false),
+        (Icon::Shuffle, K::X, ui.shuffle),
+        (Icon::Repeat, K::R, p.repeat || ui.repeat_all),
     ] {
-        let r = rect(x, bottom + 32, width, 34);
-        if matches!(key, K::P | K::N | K::S | K::Space) {
-            theme.transport(b.c, r, key, p.playing, r.contains_point(b.mouse));
-            let hit = if key == K::Space {
-                rect(r.x(), bottom + 27, width, 44)
-            } else {
-                r
-            };
-            b.buttons.push((hit, Action::Key(key)));
-        } else {
-            b.button(r, name, Action::Key(key), active);
+        let size = if key == K::Space { 40 } else { 32 };
+        if key == K::X {
+            look::line(b.c, (x + 5, bottom + 42), (x + 5, bottom + 66), theme.edge);
+            x += 12
         }
-        x += width + 5
+        let r = rect(x, bottom + 54 - size / 2, size, size);
+        b.flat(r, icon, Action::Key(key), active);
+        if key == K::R && p.repeat {
+            label(b.c, f, "1", x + 25, bottom + 66, 10., theme.on_chip, 8)
+        }
+        x += size + 2
     }
-    label(
-        b.c,
-        f,
-        &format!(
-            "{} / {}    {:.0}%   {:.2}×",
-            clock(p.pos),
-            if p.media.as_ref().is_some_and(|m| m.live) {
-                "LIVE".to_string()
-            } else {
-                clock(duration)
-            },
-            p.volume * 100.,
-            p.speed
-        ),
-        x + 6,
-        bottom + 54,
-        if w < 940 { 12. } else { 15. },
-        theme.ink,
-        w - x - 12,
+    let captions = p.cc && !p.cues.is_empty();
+    let r = rect(x, bottom + 38, 32, 32);
+    if captions {
+        fill(b.c, r, theme.chip)
+    } else if r.contains_point(ui.mouse) {
+        fill(b.c, r, theme.hover)
+    }
+    let color = if captions { theme.on_chip } else { theme.ink };
+    label(b.c, f, "CC", x + 8, bottom + 58, TEXT, color, 24);
+    b.buttons.push((r, Action::Key(K::C)));
+    x += 44;
+    let time = format!(
+        "{} / {}",
+        clock(p.pos),
+        if p.media.as_ref().is_some_and(|m| m.live) {
+            "LIVE".to_string()
+        } else {
+            clock(duration)
+        }
     );
-    if theme.skin == Skin::HiFi && w >= 1100 {
-        theme.stereo(b.c, w - 175, bottom + 49, p);
-        b.buttons
-            .push((rect(w - 63, bottom + 26, 48, 47), Action::VolumeDial));
+    label(b.c, f, &time, x, bottom + 59, 14., theme.ink, w - 200 - x);
+    let r = rect(w - 46, bottom + 38, 32, 32);
+    b.flat(r, Icon::Full, Action::Key(K::F), false);
+    let icon = if p.volume == 0. {
+        Icon::Muted
+    } else {
+        Icon::Volume
+    };
+    b.flat(
+        rect(w - 190, bottom + 38, 32, 32),
+        icon,
+        Action::Key(K::M),
+        false,
+    );
+    fill(b.c, rect(w - 152, bottom + 53, 92, 3), theme.outline);
+    let level = (92. * p.volume) as i32;
+    if level > 0 {
+        fill(b.c, rect(w - 152, bottom + 53, level, 3), accent)
     }
+    theme.thumb(b.c, w - 152 + level, bottom + 54, 5);
+    b.buttons
+        .push((rect(w - 156, bottom + 40, 100, 28), Action::Volume));
     let status = if p.loader.busy() {
         "Opening media…".into()
     } else if p.diagnostics
@@ -788,30 +981,58 @@ pub(super) fn present(
         "Buffering…".into()
     } else if !p.msg.is_empty() {
         p.msg.clone()
+    } else if let Some(notice) = p.media.as_ref().and_then(|m| m.notice.as_ref()) {
+        notice.clone()
     } else if p.media.is_none() {
-        "Ctrl+O   Open files       Ctrl+D   Folder       Ctrl+A   Add       Ctrl+S   Save playlist"
-            .into()
+        "Ctrl+O opens files, Ctrl+D a folder".into()
+    } else if p.playing {
+        "Playing".into()
     } else {
-        format!(
-            "{}     ·     Audio {}     ·     CC {:+.1}s     ·     Space   Play / pause      ← →   Seek      ↑ ↓   Volume",
-            p.list.get(p.idx).map(|p| filename(p)).unwrap_or_default(),
-            ui.audio_index + 1,
-            p.delay
-        )
+        "Paused".into()
     };
+    let mut parts = vec![];
+    if let Some(d) = p.loader.details() {
+        let short = |s: &String| s.split(" (").next().unwrap_or_default().to_string();
+        parts.extend(d.summary.iter().map(short))
+    }
+    if p.media.as_ref().is_some_and(|m| m.audio_tracks() > 1) {
+        parts.push(format!("Track {}", ui.audio_index + 1))
+    }
+    if p.delay.abs() > 0.01 {
+        parts.push(format!("Captions {:+.1} s", p.delay))
+    }
+    if p.speed != 1. {
+        parts.push(format!("{:.2}×", p.speed))
+    }
+    let mut end = w - 8;
+    for part in parts.iter().rev().filter(|_| !p.diagnostics) {
+        let n = measure(f, part, TEXT);
+        if end - n < w / 2 {
+            break;
+        }
+        label(
+            b.c,
+            f,
+            part,
+            end - n - 8,
+            bottom + 103,
+            TEXT,
+            theme.muted,
+            n + 4,
+        );
+        end -= n + 17;
+        look::line(b.c, (end, bottom + 90), (end, bottom + 106), theme.edge)
+    }
+    let warn = !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.notice.is_some());
     label(
         b.c,
         f,
         &status,
-        20,
-        bottom + 94,
-        14.,
-        if p.msg.is_empty() {
-            theme.muted
-        } else {
-            accent
-        },
-        w - 40,
+        14,
+        bottom + 103,
+        TEXT,
+        if warn { theme.warn } else { theme.muted },
+        end - 22,
     );
     if let Some(tile) = &ui.capture.tile
         && w >= 260
@@ -825,14 +1046,15 @@ pub(super) fn present(
         tex.update(None, &tile.data, 224 * 3)
             .map_err(|e| e.to_string())?;
         fill(b.c, rect(x - 3, bottom - 160, 230, 156), theme.panel);
+        look::frame(b.c, rect(x - 4, bottom - 161, 232, 158), theme.edge);
         b.c.copy(&tex, None, rect(x, bottom - 157, 224, 126))?;
         label(
             b.c,
             f,
             &clock(tile.time),
-            x + 75,
-            bottom - 11,
-            15.,
+            x + 92,
+            bottom - 13,
+            TEXT,
             theme.ink,
             144,
         );
@@ -971,31 +1193,108 @@ pub(super) fn present(
                 94
             }
             super::Menu::Files => {
-                item("Check for updates…", CheckUpdate);
-                item("Default apps…", Menu(super::Menu::Defaults));
-                item("Local media servers…", Browse(None));
-                item("Open network…    Ctrl+N", Menu(super::Menu::Network));
-                item(
-                    "Playlists and bookmarks    Ctrl+L",
-                    Menu(super::Menu::Library),
-                );
                 for (s, d) in [
-                    ("Open files       Ctrl+O", D::Open),
-                    ("Open folder    Ctrl+D", D::Folder),
-                    ("Add files         Ctrl+A", D::Add),
-                    ("Open playlist", D::Playlist),
-                    ("Save playlist   Ctrl+S", D::Save),
-                    ("Load subtitles", D::Subtitle),
+                    ("Open files…    Ctrl+O", D::Open),
+                    ("Open folder…    Ctrl+D", D::Folder),
+                    ("Add files…    Ctrl+A", D::Add),
                 ] {
                     item(s, Dialog(d))
                 }
+                item(
+                    "Open network address…    Ctrl+N",
+                    Menu(super::Menu::Network),
+                );
+                item("Local media servers…", Browse(None));
+                item("Reload this file    Ctrl+R", Reload);
+                item("File details    Ctrl+I", Details);
+                item("Open playlist…", Dialog(D::Playlist));
+                item("Save playlist…    Ctrl+S", Dialog(D::Save));
+                item(
+                    "Playlists and bookmarks…    Ctrl+L",
+                    Menu(super::Menu::Library),
+                );
+                item("Load subtitles…", Dialog(D::Subtitle));
                 item("Clear queue", Clear);
-                94
+                item("Default apps…", Menu(super::Menu::Defaults));
+                item("Check for updates…", CheckUpdate);
+                0
+            }
+            super::Menu::View => {
+                for (name, v) in [
+                    ("Split    1", Layout::Split),
+                    ("Cinema    2", Layout::Cinema),
+                    ("Compact    3", Layout::Compact),
+                ] {
+                    items.push((name.into(), View(v), ui.layout == v))
+                }
+                items.push(("Queue    Q".into(), ToggleQueue, show && !ui.facts));
+                items.push(("File details    Ctrl+I".into(), Details, ui.facts));
+                for v in Look::ALL {
+                    items.push((
+                        format!("{} colours", v.name()),
+                        SelectLook(v),
+                        v == ui.history.look,
+                    ))
+                }
+                items.push(("Accent colour…".into(), Menu(super::Menu::Color), false));
+                items.push(("Full screen    F".into(), Key(K::F), false));
+                items.push((
+                    "Picture in picture    Y".into(),
+                    Key(K::Y),
+                    ui.pip.is_some(),
+                ));
+                let top = b.c.window().is_always_on_top();
+                items.push(("Always on top    U".into(), Key(K::U), top));
+                items.push((
+                    "Playback statistics    F3".into(),
+                    Key(K::F3),
+                    p.diagnostics,
+                ));
+                0
+            }
+            super::Menu::Play => {
+                item(
+                    if p.playing {
+                        "Pause    Space"
+                    } else {
+                        "Play    Space"
+                    },
+                    Key(K::Space),
+                );
+                item("Stop    S", Key(K::S));
+                item("Next    N", Key(K::N));
+                item("Previous    P", Key(K::P));
+                item("Chapters…    J", Menu(super::Menu::Chapters));
+                item("Next picture    .", Key(K::Period));
+                item("Previous picture    ,", Key(K::Comma));
+                item("Faster    =", Key(K::Equals));
+                item("Slower    -", Key(K::Minus));
+                item("Loop from here    [", Key(K::LeftBracket));
+                item("Loop until here    ]", Key(K::RightBracket));
+                item("Clear loop    \\", Key(K::Backslash));
+                items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
+                let repeat = if p.repeat {
+                    "one"
+                } else if ui.repeat_all {
+                    "all"
+                } else {
+                    "off"
+                };
+                items.push((
+                    format!("Repeat    {repeat}    R"),
+                    Key(K::R),
+                    p.repeat || ui.repeat_all,
+                ));
+                items.push(("Skip missing parts".into(), SkipMissing, ui.history.skip));
+                0
             }
             super::Menu::Continue => {
                 for (i, (path, time)) in ui.history.recent.iter().enumerate().filter(|v| v.1.1 > 0.)
                 {
-                    item(&format!("{}  {}", clock(*time), filename(path)), Recent(i));
+                    item(
+                        &format!("{}    {}", filename(path), clock(*time)),
+                        Recent(i),
+                    );
                 }
                 if !ui.history.recent.iter().any(|v| v.1 > 0.) {
                     item("No unfinished tracks", Hide)
@@ -1003,15 +1302,37 @@ pub(super) fn present(
                 163
             }
             super::Menu::Recent => {
-                item("Continue watching…", Menu(super::Menu::Continue));
-                item("Clear history", Forget);
-                for (path, (name, time)) in ui.history.recent.iter().enumerate() {
-                    item(
-                        &format!("{}   {}", clock(*time), filename(name)),
-                        Recent(path),
-                    )
+                let keep = ui.history.keep;
+                items.push((
+                    "Remember recently played files".into(),
+                    Remember(!keep),
+                    keep,
+                ));
+                if keep {
+                    for (i, (name, time)) in ui.history.recent.iter().enumerate() {
+                        items.push((
+                            format!("{}    {}", filename(name), clock(*time)),
+                            Recent(i),
+                            false,
+                        ))
+                    }
+                    items.push((
+                        "Continue watching…".into(),
+                        Menu(super::Menu::Continue),
+                        false,
+                    ));
+                    items.push(("Clear the list".into(), Forget, false))
+                } else {
+                    items.push(("No list is kept while this is off".into(), Hide, false));
+                    if ui.history.leftover {
+                        items.push((
+                            "Delete the list of an earlier version".into(),
+                            Forget,
+                            false,
+                        ))
+                    }
                 }
-                163
+                0
             }
             super::Menu::Sound => {
                 for (name, control, active) in p.sound.choices() {
@@ -1140,9 +1461,6 @@ pub(super) fn present(
                 {
                     item("DVD menu…", Menu(super::Menu::Disc))
                 }
-                item("Chapters    J", Menu(super::Menu::Chapters));
-                item("Skins…    Ctrl+K", Menu(super::Menu::Skins));
-                item("Interface color…", Menu(super::Menu::Color));
                 item(
                     &format!("Slideshow    {} s    I", p.loader.seconds()),
                     Key(K::I),
@@ -1158,15 +1476,6 @@ pub(super) fn present(
                 item("Frame inspector    F10", Key(K::F10));
                 item("Save frame PNG    F8", Key(K::F8));
                 item("Save contact sheet    F9", Key(K::F9));
-                item("Picture in picture    Y", Key(K::Y));
-                item(
-                    if b.c.window().is_always_on_top() {
-                        "Unpin window    U"
-                    } else {
-                        "Always on top    U"
-                    },
-                    Key(K::U),
-                );
                 item(
                     &format!("Deinterlace    {}    D", ui.adaptive.name()),
                     Key(K::D),
@@ -1174,23 +1483,8 @@ pub(super) fn present(
                 ui.picture.menu(&mut items);
                 w - 332
             }
-            super::Menu::Skins => {
-                for &skin in Skin::ALL {
-                    items.push((
-                        skin.name().into(),
-                        SelectSkin(skin),
-                        skin == ui.history.skin,
-                    ));
-                }
-                items.push(("Interface color…".into(), Menu(super::Menu::Color), false));
-                w - 332
-            }
             super::Menu::Color => {
-                items.push((
-                    "Skin default".into(),
-                    Accent(None),
-                    ui.history.accent.is_none(),
-                ));
+                items.push(("Blue".into(), Accent(None), ui.history.accent.is_none()));
                 for (i, s) in ["Amber", "Mint", "Sky", "Violet", "Rose", "Lime"]
                     .iter()
                     .enumerate()
@@ -1200,7 +1494,25 @@ pub(super) fn present(
                 w - 332
             }
         };
-        let rows = ((h - 72) / 36) as usize;
+        use super::Menu as M;
+        let home = match menu {
+            M::Disc => M::Disc,
+            M::Network | M::Servers | M::Updates | M::Files => M::Files,
+            M::View | M::Color => M::View,
+            M::Chapters | M::Play => M::Play,
+            M::Audio | M::Sound | M::Devices => M::Audio,
+            M::Subtitles | M::Style | M::Secondary | M::Find | M::Align => M::Subtitles,
+            M::Video => M::Video,
+            M::Recent | M::Continue => M::Recent,
+            _ => M::Library,
+        };
+        let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
+        let (x, y) = match home {
+            Some(x) => (x.min(w - 326), 28),
+            None if menu == M::Disc => (x, 54),
+            None => (w - 326, 90),
+        };
+        let rows = ((h - y - 14) / 26).max(1) as usize;
         let page = ui.page.min(items.len().saturating_sub(rows));
         b.buttons.push((rect(0, 0, w, h), Hide));
         if menu == super::Menu::Disc
@@ -1272,16 +1584,19 @@ pub(super) fn present(
                 }
             }
         }
-        fill(
-            b.c,
-            rect(x, 54, 318, (rows.min(items.len()) * 36 + 12) as i32),
-            theme.panel,
-        );
+        let area = rect(x, y, 318, (rows.min(items.len()) * 26 + 8) as i32);
+        fill(b.c, area, theme.panel);
+        look::frame(b.c, area, theme.outline);
+        let all = items.len();
         for (i, (name, a, active)) in items.into_iter().skip(page).take(rows).enumerate() {
-            b.button(rect(x + 6, 60 + i as i32 * 36, 306, 33), &name, a, active)
+            let y = y + 4 + i as i32 * 26;
+            b.entry(rect(x + 1, y, 316, 26), &name, a, active)
         }
+        let bar = rect(x + 311, y + 4, 5, area.height() as i32 - 8);
+        b.scrollbar(bar, page, rows, all);
         p.ui.page = page;
     }
+    p.ui.scroll = scroll;
     p.ui.buttons = b.buttons;
     b.c.present();
     Ok(())

@@ -6,9 +6,18 @@ static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 pub fn native_pictures(on: bool) {
     NATIVE.store(on, std::sync::atomic::Ordering::Relaxed)
 }
+/// Whether pictures are delivered as decoded, whatever their size.
+pub(crate) fn native() -> bool {
+    NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
 impl Media {
     pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
-        if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
+        if w == 0
+            || h == 0
+            || w.max(h) > 16888
+            || w * h > 1 << 26
+            || !(0.001..=1000.).contains(&fps)
+        {
             return None;
         }
         self.w = w;
@@ -27,13 +36,55 @@ impl Media {
         chroma: color::Chroma,
         signal: color::Signal,
     ) -> Option<()> {
+        self.picture_sized(data, depth, chroma, signal, (self.w, self.h))
+    }
+    /// Queue a picture whose size may differ from the first one's.
+    pub(super) fn picture_sized(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+        (w, h): (usize, usize),
+    ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
         self.room()?;
-        if NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        if native() {
             self.frames.push(data.to_vec());
             return Some(());
         }
-        self.frames
-            .push(signal.convert(data, self.w, self.h, depth, chroma)?);
+        let mut rgb = signal.convert(data, w, h, depth, chroma)?;
+        if (w, h) != (self.w, self.h) {
+            rgb = color::resize(&rgb, (w, h), (self.w, self.h))
+        }
+        self.frames.push(rgb);
+        Some(())
+    }
+    /// Queue a picture whose size may differ from the size of the video, for
+    /// streams that change their resolution.
+    pub(super) fn sized_picture(
+        &mut self,
+        data: &[u8],
+        (w, h): (usize, usize),
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
+        let (width, height) = (self.w, self.h);
+        if (w, h) == (width, height) || NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.picture(data, depth, chroma, signal);
+        }
+        self.room()?;
+        let rgb = signal.convert(data, w, h, depth, chroma)?;
+        let mut out = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            let line = &rgb[y * h / height * w * 3..][..w * 3];
+            for x in 0..width {
+                out.extend_from_slice(&line[x * w / width * 3..][..3])
+            }
+        }
+        self.frames.push(out);
         Some(())
     }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
@@ -81,284 +132,6 @@ impl Media {
         }
         // A header alone describes the pictures of a stream.
         (!self.frames.is_empty() || b.len() == header.len() + 1).then_some(())
-    }
-    pub(super) fn avi(&mut self, b: &[u8]) -> Option<()> {
-        let mut streams = vec![];
-        for (k, s) in chunks(b, false).filter(|(k, _)| *k == b"LIST") {
-            let _ = k;
-            match s.get(..4)? {
-                b"hdrl" => {
-                    for (_, l) in chunks(&s[4..], false)
-                        .filter(|(k, v)| *k == b"LIST" && v.starts_with(b"strl"))
-                    {
-                        let find = |name: &[u8]| {
-                            chunks(&l[4..], false)
-                                .find(|(k, _)| *k == name)
-                                .map(|(_, d)| d)
-                        };
-                        let hdr = find(b"strh")?;
-                        let f = find(b"strf")?;
-                        let video = match hdr.get(..4)? {
-                            b"vids" => {
-                                self.dimensions(
-                                    le(f, 4)?,
-                                    // Negative from the top row down.
-                                    (le(f, 8)? as i32).unsigned_abs() as usize,
-                                    le(hdr, 24)? as f64 / le(hdr, 20)? as f64,
-                                )?;
-                                true
-                            }
-                            b"auds" => false,
-                            _ => return None,
-                        };
-                        if streams.iter().any(|(v, _)| *v == video) {
-                            return None;
-                        }
-                        streams.push((video, f))
-                    }
-                }
-                b"movi" => {
-                    for (id, d) in chunks(&s[4..], false) {
-                        if id == b"JUNK" || d.is_empty() {
-                            continue;
-                        }
-                        let index = std::str::from_utf8(&id[..2]).ok()?.parse::<usize>().ok()?;
-                        let &(video, f) = streams.get(index)?;
-                        if video {
-                            match f.get(16..20)? {
-                                b"MJPG" | b"JPEG" => jpeg::frame(self, d)?,
-                                [0 | 3, 0, 0, 0] => {
-                                    self.room()?;
-                                    let frame = images::dib(f, d)?;
-                                    self.frames.push(frame)
-                                }
-                                tag => images::raw(self, tag, d)?,
-                            }
-                        } else {
-                            self.wave(f, d)?
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        Some(())
-    }
-    // Constant-rate, non-fragmented files. Respect chunk offsets instead of guessing mdat layout.
-    pub(super) fn mov(&mut self, b: &[u8]) -> Option<()> {
-        let moov = atom(b, b"moov")?;
-        for (_, track) in atoms(moov).filter(|(k, _)| *k == b"trak") {
-            let mdia = atom(track, b"mdia")?;
-            self.mov_track(b, mdia)?;
-        }
-        Some(())
-    }
-    fn mov_track(&mut self, b: &[u8], mdia: &[u8]) -> Option<()> {
-        let kind = atom(mdia, b"hdlr")?.get(8..12)?;
-        if !matches!(kind, b"vide" | b"soun") {
-            return None;
-        }
-        let table = atom(atom(mdia, b"minf")?, b"stbl")?;
-        let (codec, f) = atoms(atom(table, b"stsd")?.get(8..)?).next()?;
-        let offsets = atom(table, b"stco")?;
-        let sizes = atom(table, b"stsz")?;
-        let map = atom(table, b"stsc")?;
-        let fixed = be(sizes, 4)?;
-        let count = be(sizes, 8)?;
-        let (mut run, mut index) = (0, 0);
-        let mut bytes = vec![];
-        for chunk in 1..=be(offsets, 4)? {
-            if run + 1 < be(map, 4)? && be(map, 20 + 12 * run)? == chunk {
-                run += 1
-            }
-            let offset = be(offsets, 4 + chunk * 4)?;
-            let n = be(map, 12 + run * 12)?;
-            if index + n > count {
-                return None;
-            }
-            let length = if fixed != 0 {
-                fixed.checked_mul(n)?
-            } else {
-                if index + n > sizes.len() / 4 {
-                    return None;
-                }
-                let mut len = 0;
-                for i in index..index + n {
-                    len += be(sizes, 12 + i * 4)?
-                }
-                len
-            };
-            if length == 0 || length > LIMIT - bytes.len() {
-                return None;
-            }
-            bytes.extend_from_slice(b.get(offset..offset + length)?);
-            index += n
-        }
-        if count != index {
-            return None;
-        }
-        if kind == b"vide" {
-            if !self.frames.is_empty() || !matches!(codec, b"jpeg" | b"mjpa" | b"mp4v" | b"mjpg") {
-                return None;
-            }
-            let times = atom(table, b"stts")?;
-            if be(times, 4)? != 1 {
-                return None;
-            }
-            let mdhd = atom(mdia, b"mdhd")?;
-            let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
-            self.dimensions(
-                be(f, 24)? >> 16,
-                be(f, 24)? & 65535,
-                scale as f64 / be(times, 12)? as f64,
-            )?;
-            let mut pos = 0;
-            for i in 0..count {
-                let n = if fixed == 0 {
-                    be(sizes, 12 + 4 * i)?
-                } else {
-                    fixed
-                };
-                jpeg::frame(self, bytes.get(pos..pos + n)?)?;
-                pos += n;
-            }
-            return Some(());
-        }
-        if !self.samples.is_empty() {
-            return None;
-        }
-        if codec == b"fLaC" {
-            return flac::frames(self, atom(f.get(28..)?, b"dfLa")?.get(8..)?, &bytes);
-        }
-        let (tag, bits, big) = match codec {
-            b"sowt" => (1, 16, false),
-            b"twos" => (1, 16, true),
-            b"raw " => (1, 8, false),
-            b"ulaw" => (7, 8, true),
-            b"alaw" => (6, 8, true),
-            _ => return None,
-        };
-        self.pcm(&bytes, be(f, 24)? >> 16, be(f, 16)? >> 16, bits, tag, big)
-    }
-    pub(super) fn matroska(&mut self, b: &[u8]) -> Option<()> {
-        let seg = element(b, 0x18538067)?;
-        let tracks = element(seg, 0x1654ae6b)?;
-        fn number(b: &[u8]) -> Option<usize> {
-            if b.len() > 8 {
-                return None;
-            }
-            Some(b.iter().fold(0, |a, &x| a * 256 + x as usize))
-        }
-        let mut avc = avc::Decoder::default();
-        let mut size = None;
-        let mut aac = aac::Decoder::default();
-        let mut cfg = None;
-        let (mut atr, mut vtr) = (None, None);
-        for (_, t) in elements(tracks).filter(|(k, _)| *k == 174) {
-            let id = number(element(t, 215)?)?;
-            if matches!(element(t, 0x86)?, b"V_MJPEG" | b"V_MPEG4/ISO/AVC") && vtr.is_none() {
-                if element(t, 0x86)? != b"V_MJPEG" {
-                    size = Some(avc.config(self, element(t, 0x63a2)?)?)
-                }
-                let v = element(t, 224)?;
-                self.dimensions(
-                    number(element(v, 176)?)?,
-                    number(element(v, 186)?)?,
-                    1e9 / number(element(t, 0x23e383)?)? as f64,
-                )?;
-                vtr = Some(id);
-            } else if element(t, 0x86)?.starts_with(b"A_") && atr.is_none() {
-                if element(t, 0x86)? == b"A_AAC" {
-                    let (idx, nc) = aac::config(element(t, 0x63a2)?)?;
-                    self.rate = aac::RATES[idx] as u32;
-                    cfg = Some((idx, nc))
-                }
-                atr = Some((id, t))
-            } else {
-                return None;
-            }
-        }
-        let mut packets = vec![];
-        let scale = element(seg, 0x1549a966)
-            .and_then(|b| element(b, 0x2ad7b1))
-            .and_then(number)
-            .unwrap_or(1_000_000) as f64
-            / 1e9;
-        let mut pts = vec![];
-        for (_, cluster) in elements(seg).filter(|(id, _)| *id == 0x1f43b675) {
-            let clock = number(element(cluster, 0xe7)?)? as f64;
-            for (id, d) in elements(cluster) {
-                let mut block = match id {
-                    0xa3 => d,
-                    0xa0 => element(d, 0xa1)?,
-                    _ => continue,
-                };
-                let id = vint(&mut block, false)?;
-                if block.get(2)? & 6 != 0 {
-                    return None;
-                }
-                if vtr == Some(id) {
-                    pts.push(
-                        (clock + i16::from_be_bytes(block.get(..2)?.try_into().ok()?) as f64)
-                            * scale,
-                    );
-                    self.room()?;
-                    if let Some(n) = size {
-                        avc.packet(self, &block[3..], n)?
-                    } else {
-                        jpeg::frame(self, &block[3..])?
-                    }
-                } else if atr.map(|v| v.0) == Some(id) {
-                    if let Some((idx, nc)) = cfg {
-                        aac.packet(&block[3..], idx, nc, &mut self.samples)?
-                    } else {
-                        packets.extend_from_slice(&block[3..])
-                    }
-                } else {
-                    return None;
-                }
-            }
-        }
-        if !pts.is_empty() {
-            self.timeline = Timeline::ordered(pts, 1. / self.fps)?.0;
-        }
-        if aac.enhanced {
-            self.rate *= 2
-        }
-        if cfg.is_some() {
-            return Some(());
-        }
-        let Some((_, tr)) = atr else { return Some(()) };
-        let codec = element(tr, 0x86)?;
-        if codec == b"A_FLAC" {
-            return flac::frames(self, element(tr, 0x63a2)?.get(8..)?, &packets);
-        }
-        let audio = element(tr, 0xe1)?;
-        let freq = element(audio, 0xb5)?;
-        let rate = match freq.len() {
-            4 => f32::from_be_bytes(freq.try_into().ok()?) as usize,
-            8 => f64::from_be_bytes(freq.try_into().ok()?) as usize,
-            _ => return None,
-        };
-        let channels = element(audio, 0x9f).unwrap_or(&[1]);
-        let bits = element(audio, 0x6264)?;
-        if bits.len() != 1 || channels.len() != 1 {
-            return None;
-        }
-        let (tag, big) = match codec {
-            b"A_PCM/INT/LIT" => (1, false),
-            b"A_PCM/INT/BIG" => (1, true),
-            b"A_PCM/FLOAT/IEEE" => (3, false),
-            _ => return None,
-        };
-        self.pcm(
-            &packets,
-            rate,
-            channels[0] as usize,
-            bits[0] as usize,
-            tag,
-            big,
-        )
     }
 }
 pub(super) fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
