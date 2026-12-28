@@ -462,7 +462,7 @@ impl Sequence {
         let cbpbook = 119 + b.get(2)?;
         let fixed = !self.variable_transform || (b.flag()? && b.get(2)? == 0);
         let selector = table(&mut b)?;
-        b.skip(1)?;
+        let dc = 92 + 2 * b.get(1)?;
         if let Some((frame, _)) = target {
             let bilinear = mode == if q <= 12 { 4 } else { 0 };
             let halfpel = bilinear || mode == 2;
@@ -498,6 +498,11 @@ impl Sequence {
                 vec![Prediction::default(); if self.filter { frame.len() / 64 } else { 0 }];
             let mut vectors = vec![[[0i32, 0]; 4]; mw + 2];
             let mut escape = Escape::default();
+            // Three rows retain the top predictors while both rows of
+            // the new macroblock overwrite the previous macroblock row.
+            let mut history = [2 * mw, mw, mw].map(|cols| vec![None::<Neighbor>; 3 * cols]);
+            let mut intra_map = vec![false; mw * mh];
+            let mut wide = Vec::new();
             for y in 0..mh {
                 let mut diagonal = [0, 0];
                 for x in 0..mw {
@@ -512,6 +517,8 @@ impl Sequence {
                     };
                     let mut pattern = if four && !skip { b.code(cbpbook)? } else { 0 };
                     let mut current = [[0i32; 2]; 4];
+                    let mut intra = false;
+                    let mut ac = false;
                     let above = vectors[x + 1];
                     let previous = vectors[x];
                     let right = vectors[x + 2];
@@ -521,6 +528,18 @@ impl Sequence {
                         } else {
                             b.code(mvbook)? + 1
                         };
+                        if symbol % 37 == 36 && !four {
+                            intra = true;
+                            ac = b.flag()?;
+                            if symbol >= 37 {
+                                pattern = b.code(cbpbook)?;
+                            }
+                            intra_map[y * mw + x] = true;
+                            if self.overlap && q >= 9 && wide.is_empty() {
+                                wide.resize(frame.len(), 0i16);
+                            }
+                            break;
+                        }
                         let delta = difference(&mut b, symbol % 37, range, halfpel)?;
                         // Neighbours are indexed in raster order within each
                         // macroblock. For a single vector, use its top-left cell.
@@ -586,7 +605,7 @@ impl Sequence {
                             }
                         }
                     }
-                    if !fixed && pattern != 0 {
+                    if !intra && !fixed && pattern != 0 {
                         return None;
                     }
                     diagonal = above[3];
@@ -602,7 +621,7 @@ impl Sequence {
                     let nominal = chroma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
                     for j in 0..6 {
                         let mut residual = [0; 64];
-                        if mask & (32 >> j) != 0 {
+                        if !intra && mask & (32 >> j) != 0 {
                             let mut k = 0;
                             loop {
                                 let (last, run, v) = escape.read(&mut b, book, q)?;
@@ -643,9 +662,62 @@ impl Sequence {
                         if self.filter {
                             predictions[start / 64 + by / 8 * (stride / 8) + bx / 8] = Prediction {
                                 vector: if j < 4 { v } else { nominal }.map(|c| c as i16),
-                                coded: mask & (32 >> j) != 0,
+                                coded: intra || mask & (32 >> j) != 0,
                             };
                         }
+                        let cache = &mut history[if j < 4 { 0 } else { j - 3 }];
+                        let cols = stride / 8;
+                        let (col, row) = (bx / 8, by / 8);
+                        let slot = (row % 3) * cols + col;
+                        if intra {
+                            let top = ((row + 2) % 3) * cols + col;
+                            let left = if col > 0 { cache[slot - 1] } else { None };
+                            let up = if row > 0 { cache[top] } else { None };
+                            let diag = if col > 0 && row > 0 {
+                                cache[top - 1].map_or(0, |v| v.dc)
+                            } else {
+                                0
+                            };
+                            let above = match (left, up) {
+                                (Some(l), Some(u)) => (l.dc - diag).abs() < (diag - u.dc).abs(),
+                                _ => up.is_some(),
+                            };
+                            let pred = if above { up } else { left };
+                            let active = ac && pred.is_some();
+                            let default = Neighbor {
+                                dc: 0,
+                                coded: false,
+                                edges: [[0; 7]; 2],
+                            };
+                            let (block, a) = Intra {
+                                q,
+                                half,
+                                uniform,
+                                dc,
+                                in_p_picture: true,
+                            }
+                            .read(
+                                &mut b,
+                                &mut escape,
+                                book - usize::from(j < 4),
+                                j >= 4,
+                                mask & (32 >> j) != 0,
+                                active,
+                                above,
+                                pred.unwrap_or(default),
+                            )?;
+                            cache[slot] = Some(block);
+                            for (i, v) in inverse(a).iter().enumerate() {
+                                let pos = start + (by + i / 8) * stride + bx + i % 8;
+                                if wide.is_empty() {
+                                    output[pos] = (v + 128).clamp(0, 255) as u8;
+                                } else {
+                                    wide[pos] = *v as i16;
+                                }
+                            }
+                            continue;
+                        }
+                        cache[slot] = None;
                         let src = &frame[start..start + stride * rows];
                         // Advanced profile extends the coded picture edges,
                         // not the macroblock padding used by Simple and Main.
@@ -685,6 +757,20 @@ impl Sequence {
                 }
             }
             self.finish(&mut b)?;
+            if !wide.is_empty() {
+                for (start, len, stride, mb) in [
+                    (0, area, width, 16),
+                    (area, area / 4, width / 2, 8),
+                    (area + area / 4, area / 4, width / 2, 8),
+                ] {
+                    overlap_edges(&mut wide[start..start + len], stride, mb, &intra_map);
+                    for (i, v) in wide[start..start + len].iter().enumerate() {
+                        if intra_map[i / stride / mb * mw + (i % stride) / mb] {
+                            output[start + i] = (v + 128).clamp(0, 255) as u8;
+                        }
+                    }
+                }
+            }
             if self.filter {
                 for (start, len, stride) in [
                     (0, area, width),
@@ -807,11 +893,7 @@ impl Sequence {
         let chroma = table(&mut b)?;
         let luma = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
-        let step = match q {
-            1 | 2 => 2 * q,
-            3 | 4 => 8,
-            _ => q / 2 + 6,
-        } as i32;
+        let step = dc_step(q);
         let default = Neighbor {
             dc: if self.advanced.is_some() || overlap {
                 0
@@ -869,70 +951,30 @@ impl Sequence {
                             left.coded
                         }
                     }
-                    let mut delta = b.code(dc + color as usize)?;
-                    if delta != 0 {
-                        let extra = 3usize.saturating_sub(q);
-                        delta = if delta == 119 {
-                            b.get(8 + extra)?
-                        } else {
-                            ((delta - 1) << extra) + 1 + b.get(extra)?
-                        };
+                    let selector = if color { chroma } else { luma };
+                    let book = if index <= 8 && selector == 0 {
+                        113
+                    } else {
+                        96 + 2 * selector
+                    } + color as usize;
+                    let (block, a) = Intra {
+                        q,
+                        half,
+                        uniform,
+                        dc,
+                        in_p_picture: false,
                     }
-                    let d = pred.dc
-                        + if delta != 0 && b.flag()? {
-                            -(delta as i32)
-                        } else {
-                            delta as i32
-                        };
-                    let mut block = Neighbor {
-                        dc: d,
+                    .read(
+                        &mut b,
+                        &mut escape,
+                        book,
+                        color,
                         coded,
-                        ..default
-                    };
-                    let mut a = [0i32; 64];
-                    if coded {
-                        let selector = if color { chroma } else { luma };
-                        // At low quantizer indices selector zero switches
-                        // to ST 421 tables 219–232 (books 113 and 114).
-                        let book = if index <= 8 && selector == 0 {
-                            113
-                        } else {
-                            96 + selector * 2
-                        } + color as usize;
-                        let scan = if !ac {
-                            &SCAN
-                        } else if above {
-                            &FROM_TOP
-                        } else {
-                            &FROM_LEFT
-                        };
-                        let mut k = 1;
-                        loop {
-                            let (last, run, v) = escape.read(&mut b, book, q)?;
-                            k += run;
-                            a[*scan.get(k)?] = v;
-                            if last {
-                                break;
-                            }
-                            k += 1;
-                        }
-                    }
-                    for i in 1..8 {
-                        if ac {
-                            a[if above { i } else { i * 8 }] += pred.edges[above as usize][i - 1]
-                        }
-                        block.edges[0][i - 1] = a[i * 8];
-                        block.edges[1][i - 1] = a[i];
-                    }
+                        ac,
+                        above,
+                        pred,
+                    )?;
                     plane.blocks[pos] = block;
-                    for v in &mut a {
-                        *v = *v * (2 * q as i32 + half as i32)
-                            + if uniform { 0 } else { v.signum() * q as i32 };
-                    }
-                    a[0] = d * step;
-                    if a.iter().any(|v| !(-2048..=2047).contains(v)) {
-                        return None;
-                    }
                     plane.write(
                         x,
                         y,
@@ -972,6 +1014,102 @@ impl Sequence {
             }
         }
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
+    }
+}
+fn dc_step(q: usize) -> i32 {
+    (match q {
+        1 | 2 => 2 * q,
+        3 | 4 => 8,
+        _ => q / 2 + 6,
+    }) as i32
+}
+struct Intra {
+    q: usize,
+    half: bool,
+    uniform: bool,
+    dc: usize,
+    in_p_picture: bool,
+}
+impl Intra {
+    fn read(
+        &self,
+        b: &mut Bits,
+        escape: &mut Escape,
+        book: usize,
+        color: bool,
+        coded: bool,
+        ac: bool,
+        above: bool,
+        pred: Neighbor,
+    ) -> Option<(Neighbor, [i32; 64])> {
+        let Self {
+            q,
+            half,
+            uniform,
+            dc,
+            in_p_picture,
+        } = *self;
+        let step = dc_step(q);
+        let mut delta = b.code(dc + color as usize)?;
+        if delta != 0 {
+            let extra = 3usize.saturating_sub(q);
+            delta = if delta == 119 {
+                b.get(8 + extra)?
+            } else {
+                ((delta - 1) << extra) + 1 + b.get(extra)?
+            };
+        }
+        let d = pred.dc
+            + if delta != 0 && b.flag()? {
+                -(delta as i32)
+            } else {
+                delta as i32
+            };
+        let mut block = Neighbor {
+            dc: d,
+            coded,
+            edges: [[0; 7]; 2],
+        };
+        let mut a = [0i32; 64];
+        if coded {
+            let scan = if in_p_picture {
+                &super::INTER
+            } else if !ac {
+                &SCAN
+            } else if above {
+                &FROM_TOP
+            } else {
+                &FROM_LEFT
+            };
+            let mut k = 1;
+            loop {
+                let (last, run, v) = escape.read(b, book, q)?;
+                k += run;
+                a[*scan.get(k)?] = v;
+                if last {
+                    break;
+                }
+                k += 1;
+            }
+        }
+        for i in 1..8 {
+            if ac {
+                a[if above { i } else { i * 8 }] += pred.edges[above as usize][i - 1]
+            }
+            block.edges[0][i - 1] = a[i * 8];
+            block.edges[1][i - 1] = a[i];
+        }
+
+        for v in &mut a {
+            *v =
+                *v * (2 * q as i32 + half as i32) + if uniform { 0 } else { v.signum() * q as i32 };
+        }
+        a[0] = d * step;
+        if a.iter().any(|v| !(-2048..=2047).contains(v)) {
+            return None;
+        }
+
+        Some((block, a))
     }
 }
 // ST 421 progressive MVDATA and coded block patterns, books 115..122.

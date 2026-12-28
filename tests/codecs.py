@@ -1858,6 +1858,30 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","mixed.avi","-c","copy","-packet_size","512","mixed-vc1.wmv")
     compare_video("mixed-vc1.wmv",12)
     example("seek","mixed-vc1.wmv")
+    # Intra refresh inside P pictures alongside skipped macroblocks.
+    refresh=[]
+    header[extra:extra+4]=bytes.fromhex("46a9820d")
+    movie=bytearray(header)
+    for i,q in enumerate([6,8,9,11,12,19]):
+        fields=f"{q:05b}"+("0" if q<=8 else "")+"1"+"00000"+"0000110"
+        for mb in range(80):
+            if mb%5==3:
+                fields+="1"
+                continue
+            fields+="0"+("001101" if i<2 else "111")+str(i%2)
+            if i>=2:
+                fields+="11"
+            for j in range(6):
+                fields+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
+                if i>=2:
+                    fields+="0000011001"+("000111" if mb==j==0 else "")
+                    fields+=f"{(mb+j)%63:06b}{j%2}00101"
+        refresh.append("00"+fields)
+        movie+=chunk(picture)+chunk("001"+fields)
+    (root/"refresh.avi").write_bytes(movie)
+    ff("-i","refresh.avi","-c","copy","-packet_size","512","refresh.wmv")
+    compare_video("refresh.wmv",12)
+    example("seek","refresh.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -1947,6 +1971,13 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","four.vc1","-c","copy","-packet_size","512","four.wmv")
     compare_video("four.wmv",12)
     example("seek","four.wmv")
+    pintra=sequence+unit(14,"0100110000111000")
+    for fields in refresh:
+        pintra+=unit(13,picture)+unit(13,fields)
+    (root/"pintra.vc1").write_bytes(pintra)
+    ff("-r","25","-f","vc1","-i","pintra.vc1","-c","copy","-packet_size","512","pintra.wmv")
+    compare_video("pintra.wmv",12)
+    example("seek","pintra.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)

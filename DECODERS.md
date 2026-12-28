@@ -156,7 +156,9 @@ Intensity compensation remaps luma and chroma before motion interpolation.
 It also applies when all macroblocks are skipped.
 Four-vector blocks derive chroma motion from the middle two luma vectors
 on each axis. Deblocking uses the nominal vector before FASTUVMC rounding.
-Unsupported features include intra macroblocks in P pictures,
+In one-vector P pictures, intra macroblocks support differential DC, AC
+prediction, overlap smoothing and deblocking beside inter blocks.
+Unsupported features include intra blocks within four-vector macroblocks,
 variable block sizes, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
