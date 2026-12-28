@@ -848,6 +848,10 @@ impl Sequence {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
         }
+        if !self.b_picture(data) {
+            decoder.field_anchors = Default::default();
+            decoder.field_distance = 0;
+        }
         if self.advanced.is_some_and(|a| a.interlace)
             && data
                 .windows(5)
@@ -868,8 +872,9 @@ impl Sequence {
             && matches!(self.advanced_type(data), Some(0 | 12))
             && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
         {
-            let (frame, refdist) = self.field_pair(data, pos, w, h, Some(decoder))?;
+            let (frame, refdist, anchors) = self.field_pair(data, pos, w, h, Some(decoder))?;
             decoder.field_distance = refdist;
+            decoder.field_anchors = anchors;
             decoder.past = decoder.reference.take();
             decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
             return decoder.present(frame, w, h);
@@ -1788,7 +1793,7 @@ impl Sequence {
         w: usize,
         h: usize,
         decoder: Option<&super::Decoder>,
-    ) -> Option<(Vec<u8>, usize)> {
+    ) -> Option<(Vec<u8>, usize, super::FieldAnchors)> {
         let adv = self.advanced?;
         let first = self.payload(&data[..pos], w, h)?;
         let mut rest = &data[pos..];
@@ -1816,11 +1821,13 @@ impl Sequence {
         let rounding = b.flag()?;
         b.skip(1)?;
         let mut refdist = 0;
+        let mut anchors: super::FieldAnchors = Default::default();
         let mut distances = [0; 2];
+        let mut fraction = 0;
         if pair >= 4 {
             let code = b.get(3)?;
             let code = if code == 7 { 7 + b.get(4)? } else { code };
-            let fraction = *B_SCALE.get(code)? as usize;
+            fraction = *B_SCALE.get(code)? as usize;
             let span = decoder.map_or(0, |d| d.field_distance);
             distances[0] = (span * fraction) >> 8;
             distances[1] = span.saturating_sub(distances[0] + 1);
@@ -1846,9 +1853,20 @@ impl Sequence {
                 None,
                 decoder.and_then(|d| d.reference.as_deref()),
                 refdist,
+                &mut anchors[usize::from(!top_first)],
             )?
         } else if matches!(pair, 4 | 5) {
-            self.b_field(b, w, h, !top_first, rounding, None, decoder?, distances)?
+            self.b_field(
+                b,
+                w,
+                h,
+                !top_first,
+                rounding,
+                None,
+                decoder?,
+                distances,
+                fraction as i32,
+            )?
         } else {
             self.intra_plane_set(b, w, fh, false)?
         };
@@ -1862,6 +1880,7 @@ impl Sequence {
                 Some(&first),
                 decoder?,
                 distances,
+                fraction as i32,
             )?
         } else if matches!(pair, 1 | 3) {
             self.predict_field(
@@ -1873,6 +1892,7 @@ impl Sequence {
                 Some(&first),
                 decoder.and_then(|d| d.reference.as_deref()),
                 refdist,
+                &mut anchors[usize::from(top_first)],
             )?
         } else {
             self.intra_plane_set(Bits::new(&second), w, fh, false)?
@@ -1892,7 +1912,7 @@ impl Sequence {
             }
             start += stride * (fh.next_multiple_of(16) / factor);
         }
-        Some((output, refdist))
+        Some((output, refdist, anchors))
     }
     // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
     // can average same-parity anchors when the future motion is zero.
@@ -1906,6 +1926,7 @@ impl Sequence {
         paired: Option<&[u8]>,
         decoder: &super::Decoder,
         distances: [usize; 2],
+        fraction: i32,
     ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
@@ -2008,9 +2029,26 @@ impl Sequence {
                     .filter_map(|i| polarity[dir][i])
                     .map(|v| if v { 1 } else { -1 })
                     .sum::<i32>();
-                let same = direct || (votes > 0) ^ flip;
+                // ST 421 Figure 126. Use the co-located field, independent of decode order.
+                let (source, source_same) = decoder.field_anchors[usize::from(bottom)]
+                    .get(k)
+                    .copied()
+                    .unwrap_or(([0; 2], true));
+                let same = if direct {
+                    source_same
+                } else {
+                    (votes > 0) ^ flip
+                };
                 polarity[dir][k] = Some(same);
                 if direct {
+                    let scale = fraction - 256 * dir as i32;
+                    vectors[dir][k] = source.map(|v| {
+                        if halfpel {
+                            (v * scale + 255) >> 9
+                        } else {
+                            (v * scale + 128) >> 8
+                        }
+                    });
                     continue;
                 }
                 let candidate = |i: Option<usize>| {
@@ -2137,6 +2175,7 @@ impl Sequence {
         paired: Option<&[u8]>,
         previous: Option<&[u8]>,
         refdist: usize,
+        anchor: &mut Vec<([i32; 2], bool)>,
     ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
@@ -2168,6 +2207,7 @@ impl Sequence {
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
         let mut vectors = vec![[0i32; 2]; mw * mh];
         let mut polarity = vec![None; mw * mh];
+        anchor.resize(mw * mh, ([0; 2], true));
         let mut out = vec![0; mw * mh * 384];
         for k in 0..mw * mh {
             let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
@@ -2251,6 +2291,7 @@ impl Sequence {
             }
             vectors[k] = v;
             let luma = v.map(|x| x << halfpel as usize);
+            anchor[k] = (luma, same);
             let chroma = luma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
             let mut base = 0;
             let mut prev_base = 0;

@@ -166,7 +166,7 @@ Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
 including UVSAMP and skipped-picture syntax. Interlaced intra frames
 (FCM=10) support raw or compressed field transform maps, interlaced scans,
 field-aware deblocking and vertical overlap smoothing. B/B, BI/B and B/BI pairs
-support direct B fields with stationary anchors, including
+support direct B fields, including
 raw and compressed FORWARDMB maps. Stationary B fields also support
 forward, backward and interpolated macroblocks in the same field. The second
 field uses the already reconstructed first field for forward prediction.
@@ -182,7 +182,10 @@ Tests cover all eight two-reference tables, both field positions and the
 four distance ranges. B fields decode signed motion differences in all eight two-reference tables
 and maintain independent forward and backward vector histories. The first
 backward field uses the distinct scaling constants in ST 421 Table 115.
-Direct B fields still require stationary anchors.
+Direct B fields retain the top and bottom anchor vectors in quarter-sample
+units and their reference parity. Each B macroblock scales the vector from
+the corresponding anchor field by its temporal fraction. Tests cover I/P,
+P/I and P/P anchors, both field orders and half- and quarter-sample motion.
 Intra refresh in P and B fields supports all eight one-vector mode
 tables, optional coded patterns, DC and AC prediction, field-local
 coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.

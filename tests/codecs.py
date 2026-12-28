@@ -2926,6 +2926,33 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # P/I, P/P and I/P anchors in both orders. Vary the temporal
+    # fraction, vector precision and reference parity.
+    for variant in range(16):
+        case=variant%8
+        precision="01" if variant>=8 else "1"
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100000000011000")
+        order=str(case%2)+"010"
+        for i in range(8):
+            kind=[0,2,3,1][i%4]
+            for j in range(2):
+                prefix="11"+f"{kind:03b}"+order if not j else ""
+                if kind & (2>>j):
+                    same=case//2%2 if kind!=1 else 0
+                    body="100110"+str(same)+precision+"0"*8+"110"
+                    for mb in range(40):
+                        body+="001"+("101" if case<4 else "00")+str((i+j+mb)%2)
+                else:
+                    body=field_body(2*i+j)
+                stream+=unit(13-j,prefix+body)
+            if i:
+                body="10011"+precision+"00000"+"0"*9+"110"+"1010"*40
+                stream+=unit(13,"11100"+order+f"{i%7:03b}"+body)+unit(12,body)
+        name=f"bdirect{variant}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):
