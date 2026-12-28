@@ -1,4 +1,4 @@
-// Experimental WMA Voice independent ten-pole comfort-noise frames.
+// Experimental WMA Voice independent ten- and sixteen-pole comfort-noise frames.
 // The numerical estimates and their derivation live in tests/voice_calibration.py.
 use crate::{LIMIT, Media, bits::Bits, le, short};
 use std::{
@@ -9,11 +9,11 @@ include!("wmavoice_tables.rs");
 
 struct Group {
     start: usize,
-    frames: [u32; 3],
+    frames: [u64; 3],
     keep: usize,
 }
 
-fn parse(bits: &mut Bits, start: usize) -> Option<Group> {
+fn parse(bits: &mut Bits, start: usize, wide: bool) -> Option<Group> {
     if bits.get(1)? != 1 {
         return None;
     }
@@ -27,11 +27,12 @@ fn parse(bits: &mut Bits, start: usize) -> Option<Group> {
     }
     let mut frames = [0; 3];
     for f in &mut frames {
-        let index = bits.get(24)?;
+        let high = if wide { bits.get(10)? as u64 } else { 0 };
+        let index = (high << 24) | bits.get(24)? as u64;
         if bits.get(2)? != 0 {
             return None;
         }
-        *f = ((index << 8) | bits.get(8)?) as u32;
+        *f = (index << 8) | bits.get(8)? as u64;
     }
     Some(Group {
         start,
@@ -42,38 +43,57 @@ fn parse(bits: &mut Bits, start: usize) -> Option<Group> {
 
 #[derive(Clone)]
 struct Synth {
-    previous: [f64; 10],
-    history: [f64; 10],
+    previous: [f64; 16],
+    history: [f64; 16],
     seed: u64,
+    order: usize,
     noise: [f64; 64],
 }
 
-fn angles(index: usize, alternate: bool) -> [f64; 10] {
-    let rows = [
-        index >> 16,
-        256 + (index >> 10 & 63),
-        320 + (index >> 5 & 31),
-        352 + (index & 31),
-    ];
+fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
+    let wide = order == 16;
     let mut floor = PI * 0.0015;
     std::array::from_fn(|i| {
-        let raw =
-            rows.iter().map(|&r| BOOK[r][i]).sum::<f64>() + if alternate { SHIFT[i] } else { 0. };
-        let v = raw.max(floor).min(PI * (0.9985 - (9 - i) as f64 / 80.));
+        if i >= order {
+            return 0.;
+        }
+        let raw = if wide {
+            let rows = [
+                code >> 26,
+                256 + (code >> 20 & 63),
+                320 + (code >> 13 & 127),
+                448 + (code >> 7 & 63),
+                512 + (code & 127),
+            ];
+            rows.iter().map(|&r| WIDE[r as usize][i]).sum::<f64>()
+                + if alternate { OFFSET[i] } else { 0. }
+        } else {
+            let rows = [
+                code >> 16,
+                256 + (code >> 10 & 63),
+                320 + (code >> 5 & 31),
+                352 + (code & 31),
+            ];
+            rows.iter().map(|&r| BOOK[r as usize][i]).sum::<f64>()
+                + if alternate { SHIFT[i] } else { 0. }
+        };
+        let v = raw
+            .max(floor)
+            .min(PI * (0.9985 - (order - 1 - i) as f64 / 80.));
         floor = v + PI / 80.;
         v
     })
 }
 
-fn predictor(previous: &[f64; 10], current: &[f64; 10]) -> [f64; 10] {
+fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize) -> [f64; 16] {
     // Pair conjugate roots of the symmetric and antisymmetric polynomials.
-    let mut polys = [[0.; 12]; 2];
+    let mut polys = [[0.; 18]; 2];
     for (side, p) in polys.iter_mut().enumerate() {
         p[0] = 1.;
         p[1] = if side == 0 { 1. } else { -1. };
-        for j in (side..10).step_by(2) {
+        for j in (side..order).step_by(2) {
             let c = -2. * ((previous[j] + current[j]) * 0.5).cos();
-            for k in (1..12).rev() {
+            for k in (1..order + 2).rev() {
                 p[k] += c * p[k - 1] + if k >= 2 { p[k - 2] } else { 0. };
             }
         }
@@ -89,8 +109,8 @@ impl Synth {
         mut out: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<()> {
         for (j, &frame) in g.frames.iter().enumerate() {
-            let current = angles((frame >> 8) as usize, alternate);
-            let a = predictor(&self.previous, &current);
+            let current = angles(frame >> 8, alternate, self.order);
+            let a = predictor(&self.previous, &current, self.order);
             self.previous = current;
             let level = GAIN[(frame & 255) as usize];
             for n in 0..160 {
@@ -108,7 +128,7 @@ impl Synth {
                 self.noise.rotate_right(1);
                 self.noise[0] = colored;
                 let mut x = colored * level;
-                for (&c, &y) in a.iter().zip(&self.history) {
+                for (&c, &y) in a[..self.order].iter().zip(&self.history) {
                     x -= c * y
                 }
                 if !x.is_finite() || x.abs() > 1e6 {
@@ -152,7 +172,7 @@ impl Track {
             || !(8000..=22050).contains(&rate)
             || stride < 4
             || bytes % stride as u64 != 0
-            || flags & !0x4000 != 0
+            || flags & !0x5000 != 0
         {
             return None;
         }
@@ -167,7 +187,11 @@ impl Track {
         let width = (stride * 8 - 1).ilog2() as usize + 1;
         let mut groups = Vec::new();
         let mut count = 0usize;
-        let mut pending = [0u8; 15];
+        let wide = flags & 4096 != 0;
+        let order = if wide { 16 } else { 10 };
+        let normal = if wide { 134 } else { 104 };
+        let trimmed = normal + 12;
+        let mut pending = [0u8; 19];
         let mut used = 0;
         for _ in 0..bytes / stride as u64 {
             crate::index::active()?;
@@ -186,7 +210,10 @@ impl Track {
                 }
             }
             let carry = b.get(width)?;
-            if (carry == 0) != (used == 0) || used + carry > 116 || starts > stride * 8 / 104 + 1 {
+            if (carry == 0) != (used == 0)
+                || used + carry > trimmed
+                || starts > stride * 8 / normal + 1
+            {
                 return None;
             }
             if used > 0 {
@@ -199,13 +226,13 @@ impl Track {
                     pos: 0,
                     end: used,
                 };
-                if used < 104 || (pending[0] & 64 != 0 && used < 116) {
+                if used < normal || (pending[0] & 64 != 0 && used < trimmed) {
                     if starts != 0 || b.pos != b.end {
                         return None;
                     }
                     continue;
                 }
-                let g = parse(&mut joined, count)?;
+                let g = parse(&mut joined, count, wide)?;
                 if joined.pos != used {
                     return None;
                 }
@@ -219,7 +246,7 @@ impl Track {
             }
             for i in 0..starts {
                 let left = b.end - b.pos;
-                if left < 104 || (left < 116 && b.clone().get(2)? & 1 != 0) {
+                if left < normal || (left < trimmed && b.clone().get(2)? & 1 != 0) {
                     if i + 1 != starts || left == 0 {
                         return None;
                     }
@@ -229,7 +256,7 @@ impl Track {
                     used = left;
                     break;
                 }
-                let g = parse(&mut b, count)?;
+                let g = parse(&mut b, count, wide)?;
                 count = count.checked_add(g.keep)?;
                 groups.push(g);
             }
@@ -238,8 +265,9 @@ impl Track {
             return None;
         }
         let initial = Synth {
-            previous: std::array::from_fn(|i| PI * (i + 1) as f64 / 11.),
-            history: [0.; 10],
+            previous: std::array::from_fn(|i| PI * (i + 1) as f64 / (order + 1) as f64),
+            order,
+            history: [0.; 16],
             seed: 0xe6f237c79a0155bd,
             noise: [0.; 64],
         };
@@ -345,6 +373,33 @@ mod tests {
         assert_eq!(m.samples, other.samples);
     }
     #[test]
+    fn wide_group_spans_three_packets() {
+        let mut g = format!("11{:012b}", 417);
+        for (index, gain) in [(0x355555555u64, 64), (0x123456789, 87), (0x3b4567890, 134)] {
+            g.push_str(&format!("{index:034b}00{gain:08b}"));
+        }
+        // 10-byte packets have 62 usable bits after the header.
+        let mut packets = Vec::new();
+        for (i, part) in [&g[..62], &g[62..124], &g[124..]].iter().enumerate() {
+            let starts = usize::from(i == 0);
+            let carry = if i == 0 { 0 } else { part.len() };
+            packets.extend(bytes(&format!(
+                "{i:04b}0{starts:06b}{carry:07b}{part:0<62}"
+            )));
+        }
+        let mut fmt = format(10);
+        fmt[37] = 0x50;
+        let mut split = Media::default();
+        assert!(decode(&mut split, &fmt, &packets[..20]).is_none());
+        decode(&mut split, &fmt, &packets).unwrap();
+        fmt[12] = 21;
+        let mut full = Media::default();
+        let joined = bytes(&format!("0000000000100000000{g}000"));
+        decode(&mut full, &fmt, &joined).unwrap();
+        assert_eq!(full.samples.len(), 417);
+        assert_eq!(split.samples, full.samples);
+    }
+    #[test]
     fn reject_other_modes() {
         let mut m = Media::default();
         let mut data = packet(0, 1, 0, "10");
@@ -353,7 +408,7 @@ mod tests {
             assert!(decode(&mut m, &format(16), &data).is_none());
             data[bit / 8] ^= 128 >> (bit % 8);
         }
-        for (i, v) in [(36, 1), (37, 16), (40, 32)] {
+        for (i, v) in [(36, 1), (37, 32), (40, 32)] {
             let mut f = format(16);
             f[i] = v;
             assert!(decode(&mut m, &f, &data).is_none());

@@ -27,7 +27,8 @@ def pcm(values, gains=None, flags=0):
         bits = f"{i%16:04b}0000001" + "0"*9 + "10"
         for j in range(3):
             gain = gains[i*3+j] if gains is not None else 100
-            bits += f"{index:024b}00{gain:08b}"
+            width = 34 if flags & 4096 else 24
+            bits += f"{index:0{width}b}00{gain:08b}"
         data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
     body = b"WAVEfmt " + pack("<I", len(fmt)) + fmt + b"data" + pack("<I", len(data)) + data
     wav = b"RIFF" + pack("<I", len(body)) + body
@@ -36,48 +37,58 @@ def pcm(values, gains=None, flags=0):
     return np.frombuffer(output, "<f4").astype(float)
 
 
-def lags(samples):
-    return np.lib.stride_tricks.sliding_window_view(samples, 11)[:, ::-1]
+def lags(samples, order):
+    return np.lib.stride_tricks.sliding_window_view(samples, order+1)[:, ::-1]
 
 
 def excitation(n, flags=0):
     a = pcm([0]*n, flags=flags)
     b = pcm([0x555555]*n, flags=flags)
-    x, y = lags(a[160:]), lags(b[160:])
+    order = 16 if flags & 4096 else 10
+    x, y = lags(a[160:], order), lags(b[160:], order)
     mat = np.column_stack((x[:, 1:], -y[:, 1:]))
     coeff = np.linalg.lstsq(mat, y[:, 0]-x[:, 0], rcond=None)[0]
-    return np.r_[1, coeff[10:]], b
+    return np.r_[1, coeff[order:]], b
 
 
 def infer(values, flags=0):
     coeff, b = excitation(len(values), flags)
     e = np.convolve(b, coeff)[:len(b)]
     data = pcm(values, flags=flags)
+    order = len(coeff)-1
     out = []
     for i in range(len(values)):
         # The first frame interpolates from the preceding filter.
         p = i*480 + 180
-        mat = lags(data[p-10:p+290])
+        mat = lags(data[p-order:p+290], order)
         c = np.linalg.lstsq(mat[:, 1:], e[p:p+290]-mat[:, 0], rcond=None)[0]
         a = np.r_[1., c, 0.]
         roots = np.r_[np.roots(a+a[::-1]), np.roots(a-a[::-1])]
-        out.append(np.sort(np.angle(roots))[11:-1])
+        out.append(np.sort(np.angle(roots))[order+1:-1])
     return np.array(out)
 
 
-def fit():
-    v = np.random.default_rng(9876).integers(0, 1 << 24, 12000)
-    obs = infer(v)
-    cols = [v >> 16, 256+((v >> 10)&63), 320+((v >> 5)&31), 352+(v&31)]
-    design = ss.csr_matrix((np.ones(len(v)*4), (np.repeat(np.arange(len(v)), 4),
-                            np.stack(cols, axis=1).flatten())), shape=(len(v), 384))
+def spectral(wide):
+    order, width, size, flags = (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
+    v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
+    obs = infer(v, flags)
+    if wide:
+        cols = [v >> 26, 256+((v >> 20)&63), 320+((v >> 13)&127),
+                448+((v >> 7)&63), 512+(v&127)]
+    else:
+        cols = [v >> 16, 256+((v >> 10)&63), 320+((v >> 5)&31), 352+(v&31)]
+    design = ss.csr_matrix((np.ones(len(v)*len(cols)),
+                            (np.repeat(np.arange(len(v)), len(cols)),
+                             np.stack(cols, axis=1).flatten())), shape=(len(v), size))
     book = []
-    for j in range(10):
+    for j in range(order):
         # Exclude enforced minimum gaps and reserve 1000 indices for validation.
         valid = np.arange(len(v)) < len(v)-1000
         if j > 0:
             valid &= obs[:, j]-obs[:, j-1] > np.pi/80+1e-5
-        if j < 9:
+        if wide and j == 0:
+            valid &= obs[:, 0] > np.pi*.0015+1e-4
+        if not wide and j < 9:
             valid &= obs[:, j+1]-obs[:, j] > np.pi/80+1e-5
         for threshold in [0.002, 0.0002, 0.00005]:
             c = sl.lsqr(design[valid], obs[valid, j], atol=1e-10, btol=1e-10)[0]
@@ -85,14 +96,19 @@ def fit():
         book.append(c)
     book = np.stack(book).T
     pred = design@book
-    shift = np.median(infer(v[:120], 16384)-pred[:120], axis=0)
-    for j in range(10):
+    n = 256 if wide else 120
+    shift = np.median(infer(v[:n], flags | 16384)-pred[:n], axis=0)
+    for j in range(order):
         lower = np.pi*.0015 if j == 0 else pred[:, j-1]+np.pi/80
-        pred[:, j] = np.clip(pred[:, j], lower, np.pi*(.9985-(9-j)/80))
+        pred[:, j] = np.clip(pred[:, j], lower, np.pi*(.9985-(order-1-j)/80))
     error = abs(pred[-1000:]-obs[-1000:]).max()
     print("Held-out maximum angle error", error, file=sys.stderr)
     assert error < 1e-5
 
+    return book, shift
+
+
+def fit():
     coeff, _ = excitation(12)
     b = pcm([0x555555]*90)
     g = pcm([0x555555]*90, list(range(256))+[0]*14)
@@ -106,10 +122,10 @@ def fit():
     corr = np.array([e[:len(e)-k]@e[k:] for k in range(65)])
     corr /= corr[0]
     ar = solve_toeplitz(corr[:-1], corr[1:])
-    return book, shift, gains, np.r_[np.sqrt(1-corr[1:]@ar), ar]
+    return gains, np.r_[np.sqrt(1-corr[1:]@ar), ar]
 
 
-def tables(co,shift,gains,noise):
+def tables(co,shift,gains,noise,wide,offset):
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
     print("// Estimated from synthetic comfort noise by tests/voice_calibration.py")
@@ -128,5 +144,12 @@ def tables(co,shift,gains,noise):
     print("];")
 
 
+    print("#[rustfmt::skip]\nconst WIDE: [[f64; 16]; 640] = [")
+    for r in wide:
+        print("    "+row(r)+",")
+    print("];")
+    print("#[rustfmt::skip]\nconst OFFSET: [f64; 16] = "+row(offset)+";")
+
+
 if __name__ == "__main__":
-    tables(*fit())
+    tables(*spectral(False), *fit(), *spectral(True))

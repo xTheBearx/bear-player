@@ -584,10 +584,10 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 
 ### WMA Voice comfort noise
 
-The experimental tag 0x000a reader accepts mono, independent ten-pole
+The experimental tag 0x000a reader accepts mono, independent ten- and sixteen-pole
 comfort-noise frames in WAV and ASF with the identity frame-type mapping
 and either spectral offset. It checks the entire stream before playback.
-Speech, embedded music, residual coding, sixteen-pole filters, other type
+Speech, embedded music, residual coding, other type
 mappings and postfiltering remain unsupported. Real encoder interoperability
 is unverified.
 

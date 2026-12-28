@@ -1474,15 +1474,20 @@ with tempfile.TemporaryDirectory() as temp:
     # energy and normalized autocorrelation across a range of lag times.
     for vi,(idx,gain,flags,keep) in enumerate([
             (0,0,0,480),(0x555555,64,0,480),(0xabcdef,100,16384,480),
-            (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479)]):
+            (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479),
+            (0,64,4096,480),(0x355555555,114,4096,480),
+            (0x123456789,134,20480,480),(0xabcdef12,73,4096,321),
+            (0x3b4567890,100,4096,480)]):
         stem="comfort"+str(vi)
         private=bytearray(46)
         private[18:22]=pack("<I",flags)
         groups="".join(f"{j//3:03b}" for j in range(17))
         private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
-        fmt=pack("<HHIIHHH",10,1,8000,1000,60,16,46)+private
+        rate=16000 if flags&4096 else 8000
+        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
         header="10" if keep==480 else f"11{keep:012b}"
-        payload=header+3*f"{idx:024b}00{gain:08b}"
+        width=34 if flags&4096 else 24
+        payload=header+3*f"{idx:0{width}b}00{gain:08b}"
         data=b"".join(int((f"{i%16:04b}0000001"+"0"*9+payload).ljust(480,"0"),2)
                       .to_bytes(60,"big") for i in range(135))
         body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
