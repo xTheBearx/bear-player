@@ -63,7 +63,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Standard fixed blocks at 11.025, 12, 16 and 24 kHz, plus WMA1 at 32 and 48 kHz
 - [x] WMA2 variable blocks and exponent reuse at all nine sample rates
 - [x] WMA Standard v1 and v2 line spectral pair exponents and indexed playback
-- [ ] WMA1 variable blocks and other WMA profiles
+- [x] WMA1 variable blocks with LSP exponents and no noise substitution
+- [ ] WMA1 variable blocks with VLC exponents or noise substitution, and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

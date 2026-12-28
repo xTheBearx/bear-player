@@ -806,6 +806,37 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(actual)==2*len(expected) and max(expected)>0.00001
             assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
             example("seek",stem+".wav",stem+".wma")
+            if rate!=44100:
+                continue
+            # The short-block LSP curve uses the full-frame frequency grid.
+            # Alternate new envelopes with reuse through the smallest windows.
+            wave[40 if version==1 else 42]=20
+            sequence=[0,1,2,3,4,1,0]*4
+            sizes=[s for s in sequence for _ in range(1<<s)]+[0]
+            frames=bytearray()
+            pos=0
+            for shift in sequence:
+                packet="000000" if pos==0 else ""
+                for sub in range(1<<shift):
+                    packet+=f"{sizes[pos+1]:03b}"+"10110000"
+                    if shift:
+                        packet+="1" if sub==0 else "0"
+                    if sub==0:
+                        packet+="".join(format(pos%8,f"0{width}b") for width in [3]+[4]*7+[3]*2)
+                    packet+="000"*32+"011110"
+                    pos+=1
+                frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+            wave[start:]=frames
+            wave[start-4:start]=len(frames).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            stem+="-short"
+            (root/(stem+".wav")).write_bytes(wave)
+            ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            expected=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            actual=array.array("f",example("pcm",stem+".wma"))
+            assert len(actual)==2*len(expected) and max(expected)>0.00001
+            assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.000002,stem
+            example("seek",stem+".wav",stem+".wma")
     print("WMA1 and WMA2 line spectral pairs and indexed seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.

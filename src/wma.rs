@@ -342,7 +342,7 @@ impl Track {
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if !(flags <= 3 || (!v1 && matches!(flags, 4..=7 | 20..=23 | 28..=31)))
+        if !(flags <= 3 || ((!v1 || flags & 1 == 0) && matches!(flags, 4..=7 | 20..=23 | 28..=31)))
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -382,6 +382,9 @@ impl Track {
             44100 | 48000 if budget < 61 * hz => Some(40),
             _ => None,
         };
+        if v1 && flags & 4 != 0 && noise.is_some() {
+            return None;
+        }
         let packets = usize::try_from(bytes / stride as u64).ok()?;
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
