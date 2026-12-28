@@ -1,5 +1,9 @@
+//! Modes of predicted macroblocks and motion compensation (RFC 6386 sections
+//! 16 to 18).
 use super::*;
-pub(super) type Mv = [i32; 2];
+use crate::mc::{self, Place};
+
+pub(super) type Mv = [i16; 2];
 const UPDATE_MV: [[u8; 19]; 2] = [
     [
         237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254,
@@ -47,58 +51,47 @@ impl Default for Context {
     }
 }
 impl Context {
-    pub fn header(&mut self, r: &mut Bool) -> Option<()> {
+    pub fn header(&mut self, r: &mut Reader) {
         for p in &mut self.choice {
-            *p = r.take(8)? as u8
+            *p = r.take(8) as u8
         }
         for a in [&mut self.y[..], &mut self.uv[..]] {
-            if r.flag()? {
+            if r.flag() {
                 for p in a {
-                    *p = r.take(8)? as u8
+                    *p = r.take(8) as u8
                 }
             }
         }
         for (a, u) in self.mv.iter_mut().zip(UPDATE_MV) {
             for (p, prob) in a.iter_mut().zip(u) {
-                if r.bit(prob)? {
-                    *p = ((r.take(7)? as u8) * 2).max(1)
+                if r.bit(prob) {
+                    *p = ((r.take(7) as u8) * 2).max(1)
                 }
             }
         }
-        Some(())
     }
-    fn delta(&self, r: &mut Bool, mut mv: Mv) -> Option<Mv> {
+    fn delta(&self, r: &mut Reader, mut mv: Mv) -> Mv {
         for (v, p) in mv.iter_mut().zip(self.mv) {
             let mut mag = 0;
-            if r.bit(p[0])? {
+            if r.bit(p[0]) {
                 for k in [0, 1, 2, 9, 8, 7, 6, 5, 4] {
-                    mag |= (r.bit(p[9 + k])? as i32) << k;
+                    mag |= (r.bit(p[9 + k]) as i32) << k;
                 }
-                if mag < 16 || r.bit(p[12])? {
+                if mag < 16 || r.bit(p[12]) {
                     mag |= 8
                 }
             } else {
                 mag = r.tree(
                     &[2, 8, 4, 6, 0, -1, -2, -3, 10, 12, -4, -5, -6, -7],
                     &p[2..],
-                )? as i32
+                ) as i32
             }
-            *v += if mag != 0 && r.bit(p[1])? {
-                -2 * mag
-            } else {
-                2 * mag
-            };
+            let mag = if mag != 0 && r.bit(p[1]) { -mag } else { mag };
+            *v = v.wrapping_add(2 * mag as i16);
         }
-        Some(mv)
+        mv
     }
-    pub fn modes(
-        &self,
-        r: &mut Bool,
-        mb: &mut Mb,
-        before: &[Mb],
-        cols: usize,
-        rows: usize,
-    ) -> Option<()> {
+    pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], cols: usize, rows: usize) {
         let idx = before.len();
         let x = idx % cols;
         let y = idx / cols;
@@ -112,10 +105,10 @@ impl Context {
         };
         let top = neighbor(0, 1);
         let left = neighbor(1, 0);
-        mb.reference = if !r.bit(self.choice[1])? {
+        mb.reference = if !r.bit(self.choice[1]) {
             1
         } else {
-            2 + r.bit(self.choice[2])? as usize
+            2 + r.bit(self.choice[2]) as u8
         };
         let mut weight = [0; 4];
         let mut cand = [[0; 2]; 4];
@@ -129,8 +122,8 @@ impl Context {
                 split += w
             }
             let mut mv = b.mv[15];
-            if self.bias[b.reference] != self.bias[mb.reference] {
-                mv = mv.map(|n| -n)
+            if self.bias[b.reference as usize] != self.bias[mb.reference as usize] {
+                mv = mv.map(i16::wrapping_neg)
             }
             if mv == [0; 2] {
                 weight[0] += w;
@@ -151,8 +144,10 @@ impl Context {
             cand.swap(1, 2)
         }
         for mv in &mut cand[1..3] {
-            mv[0] = mv[0].clamp(-128 * (y as i32 + 1), 128 * (rows - y) as i32);
-            mv[1] = mv[1].clamp(-128 * (x as i32 + 1), 128 * (cols - x) as i32);
+            let limit = |v: i16, at: usize, all: usize| {
+                (v as i32).clamp(-128 * (at as i32 + 1), 128 * (all - at) as i32) as i16
+            };
+            *mv = [limit(mv[0], y, rows), limit(mv[1], x, cols)];
         }
         let best = if weight[1] >= weight[0] {
             cand[1]
@@ -160,21 +155,21 @@ impl Context {
             [0; 2]
         };
         let probs: [u8; 4] = std::array::from_fn(|i| MODES[weight[i]][i]);
-        mb.mode = r.tree(&[-5, 2, -6, 4, -7, 6, -8, -9], &probs)?;
+        mb.mode = r.tree(&[-5, 2, -6, 4, -7, 6, -8, -9], &probs) as u8;
         if mb.mode != 9 {
             mb.mv.fill(match mb.mode {
                 5 => [0, 0],
                 6 => cand[1],
                 7 => cand[2],
-                _ => self.delta(r, best)?,
+                _ => self.delta(r, best),
             });
-            return Some(());
+            return;
         }
-        let (w, h) = if !r.bit(110)? {
+        let (w, h) = if !r.bit(110) {
             (1, 1)
-        } else if !r.bit(111)? {
+        } else if !r.bit(111) {
             (2, 2)
-        } else if !r.bit(150)? {
+        } else if !r.bit(150) {
             (4, 2)
         } else {
             (2, 4)
@@ -204,97 +199,106 @@ impl Context {
                     [223, 1, 34],
                     [208, 1, 1],
                 ][c];
-                let v = if !r.bit(p[0])? {
+                let v = if !r.bit(p[0]) {
                     l
-                } else if !r.bit(p[1])? {
+                } else if !r.bit(p[1]) {
                     a
-                } else if !r.bit(p[2])? {
+                } else if !r.bit(p[2]) {
                     [0, 0]
                 } else {
-                    self.delta(r, best)?
+                    self.delta(r, best)
                 };
                 for t in 0..h {
                     mb.mv[k + 4 * t..k + 4 * t + w].fill(v)
                 }
             }
         }
-        Some(())
     }
 }
-const FILTER: [[i32; 6]; 8] = [
-    [0, 0, 128, 0, 0, 0],
-    [0, -6, 123, 12, -1, 0],
-    [2, -11, 108, 36, -8, 1],
-    [0, -9, 93, 50, -6, 0],
-    [3, -16, 77, 77, -16, 3],
-    [0, -6, 50, 93, -9, 0],
-    [1, -8, 36, 108, -11, 2],
-    [0, -1, 12, 123, -6, 0],
+/// Filters by eighths of a sample, starting 3 samples before.
+static SIX: [[i16; 8]; 8] = [
+    [0, 0, 0, 128, 0, 0, 0, 0],
+    [0, 0, -6, 123, 12, -1, 0, 0],
+    [0, 2, -11, 108, 36, -8, 1, 0],
+    [0, 0, -9, 93, 50, -6, 0, 0],
+    [0, 3, -16, 77, 77, -16, 3, 0],
+    [0, 0, -6, 50, 93, -9, 0, 0],
+    [0, 1, -8, 36, 108, -11, 2, 0],
+    [0, 0, -1, 12, 123, -6, 0, 0],
 ];
+static LINEAR: [[i16; 8]; 8] = {
+    let mut t = [[0; 8]; 8];
+    let mut i = 0;
+    while i < 8 {
+        t[i][3] = 128 - 16 * i as i16;
+        t[i][4] = 16 * i as i16;
+        i += 1;
+    }
+    t
+};
+/// Predict the macroblock at column x and row y. The reference has a size of
+/// `size` luma samples.
 pub(super) fn inter(
-    dst: &mut Plane,
-    src: &Plane,
+    out: &mut [Plane; 3],
+    from: &[Plane; 3],
+    size: [usize; 2],
     x: usize,
     y: usize,
     m: &Mb,
-    j: usize,
-    n: usize,
-    version: usize,
+    version: u32,
+    b: &mut mc::Buffers,
 ) {
-    let [dy, dx] = if n == 16 {
-        m.mv[j]
-    } else {
-        let k = j % 2 * 2 + j / 2 * 8;
+    let taps = if version == 0 { &SIX } else { &LINEAR };
+    let mut put = |plane: usize, at: [usize; 2], n: usize, [dy, dx]: Mv| {
+        let place = Place {
+            at,
+            size: [n; 2],
+            second: false,
+            max: 255,
+        };
+        let filter = |v: i16| (v & 7 != 0).then(|| &taps[v as usize & 7]);
+        mc::put(
+            &from[plane],
+            if plane == 0 {
+                size
+            } else {
+                size.map(|v| v / 2)
+            },
+            &mut out[plane],
+            place,
+            [dx as i32 >> 3, dy as i32 >> 3],
+            [filter(dx), filter(dy)],
+            b,
+        );
+    };
+    let chroma = |v: [Mv; 4]| -> Mv {
         std::array::from_fn(|i| {
-            let sum = [0, 1, 4, 5]
-                .iter()
-                .map(|&offset| m.mv[k + offset][i])
-                .sum::<i32>();
+            let sum: i32 = v.iter().map(|v| v[i] as i32).sum();
             let v = (sum + sum.signum() * 4) / 8;
-            if version == 3 { v & !7 } else { v }
+            (if version == 3 { v & !7 } else { v }) as i16
         })
     };
-    let (sx, sy) = (x as i32 + (dx >> 3), y as i32 + (dy >> 3));
-    let stride = src.stride;
-    let height = src.data.len() / stride;
-    let read = |x: i32, y: i32| {
-        src.data[y.clamp(0, height as i32 - 1) as usize * stride
-            + x.clamp(0, stride as i32 - 1) as usize] as i32
-    };
-    let taps = |d: i32| {
-        if version == 0 {
-            FILTER[(d & 7) as usize]
-        } else {
-            let t = (d & 7) * 16;
-            [0, 0, 128 - t, t, 0, 0]
+    if m.mode != SPLIT {
+        put(0, [16 * x, 16 * y], 16, m.mv[0]);
+        for plane in 1..3 {
+            put(plane, [8 * x, 8 * y], 8, chroma([m.mv[0]; 4]));
         }
-    };
-    let h = taps(dx);
-    let v = taps(dy);
+        return;
+    }
     for i in 0..4 {
-        let mut lines = [0; 9];
-        for (a, value) in lines.iter_mut().enumerate() {
-            let row = sy + a as i32 - 2;
-            *value = if dx & 7 == 0 {
-                read(sx + i, row)
-            } else {
-                predict::clip(
-                    (64 + h
-                        .iter()
-                        .enumerate()
-                        .map(|(k, &c)| c * read(sx + i + k as i32 - 2, row))
-                        .sum::<i32>())
-                        >> 7,
-                ) as i32
-            };
+        let (col, row) = (i % 2, i / 2);
+        let k = col * 2 + row * 8;
+        let mv = [0, 1, 4, 5].map(|j| m.mv[k + j]);
+        let at = [16 * x + 8 * col, 16 * y + 8 * row];
+        if mv == [mv[0]; 4] {
+            put(0, at, 8, mv[0]);
+        } else {
+            for (j, mv) in mv.into_iter().enumerate() {
+                put(0, [at[0] + j % 2 * 4, at[1] + j / 2 * 4], 4, mv);
+            }
         }
-        for b in 0..4 {
-            let z = if dy & 7 == 0 {
-                lines[b + 2]
-            } else {
-                (64 + v.iter().zip(&lines[b..]).map(|(c, s)| c * s).sum::<i32>()) >> 7
-            };
-            dst.data[(y + b) * stride + x + i as usize] = predict::clip(z)
+        for plane in 1..3 {
+            put(plane, [8 * x + 4 * col, 8 * y + 4 * row], 4, chroma(mv));
         }
     }
 }

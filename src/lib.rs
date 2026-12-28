@@ -9,6 +9,8 @@ pub mod bitmap;
 mod bits;
 pub mod chapters;
 mod codec;
+#[cfg(test)]
+mod codec_tests;
 mod coeff;
 mod color;
 mod containers;
@@ -31,6 +33,7 @@ mod vp9;
 pub use index::{open_interruptible, set_index_directory};
 mod mdct;
 mod mix;
+mod mc;
 mod movie;
 mod mp2;
 mod mp3;

@@ -1,88 +1,156 @@
+//! Intra prediction (RFC 6386 section 12).
 use super::*;
-pub(super) fn clip(n: i32) -> u8 {
-    n.clamp(0, 255) as u8
-}
-pub(super) fn intra(p: &mut Plane, x: usize, y: usize, n: usize, mode: usize) {
-    let stride = p.stride;
-    let val = |x: usize, y: usize| p.data[y * stride + x] as i32;
-    let corner = if y == 0 {
-        127
-    } else if x == 0 {
-        129
+use crate::simd::vectorized;
+
+/// Predict N x N samples of a macroblock from the ones around it.
+pub(super) fn whole(p: &mut Plane, x: usize, y: usize, n: usize, mode: u8) {
+    if n == 16 {
+        fill::<16>(&mut p.data, p.stride, x, y, mode);
     } else {
-        val(x - 1, y - 1)
-    };
-    let mut a = [127; 16];
-    let mut l = [129; 16];
-    if y > 0 {
-        for (i, v) in a.iter_mut().take(n.max(8)).enumerate() {
-            let row = if n == 4 && x % 16 == 12 && i >= 4 {
-                y / 16 * 16
-            } else {
-                y
-            };
-            if row > 0 {
-                *v = val((x + i).min(stride - 1), row - 1)
+        fill::<8>(&mut p.data, p.stride, x, y, mode);
+    }
+}
+vectorized! {
+    fn fill<const N: usize>(data: &mut [u16], stride: usize, x: usize, y: usize, mode: u8) {
+        let at = y * stride + x;
+        let (mut above, mut left) = ([127i16; N], [129i16; N]);
+        let mut corner = if y == 0 { 127 } else { 129 };
+        if y > 0 {
+            for (a, v) in above.iter_mut().zip(&data[at - stride..]) {
+                *a = *v as i16;
+            }
+        }
+        if x > 0 {
+            for (l, line) in left.iter_mut().zip(data[at - 1..].chunks(stride)) {
+                *l = line[0] as i16;
+            }
+            if y > 0 {
+                corner = data[at - stride - 1] as i16;
+            }
+        }
+        let (mut sum, mut count) = (0, 0);
+        for (values, present) in [(&above, y > 0), (&left, x > 0)] {
+            if present {
+                sum += values.iter().sum::<i16>();
+                count += N as i16;
+            }
+        }
+        let average = if count > 0 { (sum + count / 2) / count } else { 128 };
+        for (line, l) in data[at..].chunks_mut(stride).zip(left) {
+            let line = &mut line[..N];
+            match mode {
+                DC_PRED => line.fill(average as u16),
+                V_PRED => {
+                    for (o, a) in line.iter_mut().zip(above) {
+                        *o = a as u16;
+                    }
+                }
+                H_PRED => line.fill(l as u16),
+                _ => {
+                    for (o, a) in line.iter_mut().zip(above) {
+                        *o = (l + a - corner).clamp(0, 255) as u16;
+                    }
+                }
             }
         }
     }
-    if x > 0 {
-        for (i, v) in l.iter_mut().take(n).enumerate() {
-            *v = val(x - 1, y + i)
-        }
+}
+/// Position in the averages of the samples around a 4x4 block. Samples are
+/// numbered from the corner, up to 8 for those above and down for the left.
+const fn source(mode: usize, x: i32, y: i32) -> u8 {
+    const fn blur(i: i32) -> u8 {
+        (i + 6) as u8
     }
-    let mut sum = 0;
-    let mut den = 0;
-    for (values, available) in [(&a, y > 0), (&l, x > 0)] {
-        if n == 4 || available {
-            sum += values[..n].iter().sum::<i32>();
-            den += n as i32
-        }
+    const fn average(i: i32) -> u8 {
+        (16 + i + 6) as u8
     }
-    let dc = if den > 0 { (sum + den / 2) / den } else { 128 };
-    let edge = |i: i32| {
-        if i == 0 {
-            corner
-        } else if i > 0 {
-            a[(i - 1).min(7) as usize]
-        } else {
-            l[(-i - 1).min(3) as usize]
-        }
-    };
-    let avg = |i| (edge(i) + edge(i + 1) + 1) >> 1;
-    let blur = |i| (edge(i - 1) + 2 * edge(i) + edge(i + 1) + 2) >> 2;
-    let tilt = |z: i32, s: i32| {
+    const fn tilt(z: i32, s: i32) -> u8 {
         if z < 0 {
             blur(s * (z + 1))
         } else if z % 2 == 1 {
             blur(s * ((z + 1) / 2))
         } else if s > 0 {
-            avg(z / 2)
+            average(z / 2)
         } else {
-            avg(-z / 2 - 1)
+            average(-z / 2 - 1)
         }
-    };
-    for j in 0..n {
-        for i in 0..n {
-            let (u, v) = (i as i32, j as i32);
-            let prediction = match mode {
-                0 => dc,
-                1 => l[j] + a[i] - corner,
-                2 if n > 4 => a[i],
-                3 if n > 4 => l[j],
-                2 => blur(u + 1),
-                3 => blur(-v - 1),
-                4 => blur(u + v + 2),
-                5 => blur(u - v),
-                6 => tilt(2 * u - v, 1),
-                7 if i == 3 && j >= 2 => blur(v + 4),
-                7 if j % 2 == 0 => avg(u + v / 2 + 1),
-                7 => blur(u + v / 2 + 2),
-                8 => tilt(2 * v - u, -1),
-                _ if i % 2 == 0 => avg(-v - u / 2 - 2),
-                _ => blur(-v - u / 2 - 2),
-            };
-            p.data[(y + j) * stride + x + i] = clip(prediction);
+    }
+    match mode {
+        2 => blur(x + 1),
+        3 => blur(-y - 1),
+        4 => blur(x + y + 2),
+        5 => blur(x - y),
+        6 => tilt(2 * x - y, 1),
+        7 if x == 3 && y >= 2 => blur(y + 4),
+        7 if y % 2 == 0 => average(x + y / 2 + 1),
+        7 => blur(x + y / 2 + 2),
+        8 => tilt(2 * y - x, -1),
+        _ if x % 2 == 0 => average(-y - x / 2 - 2),
+        _ => blur(-y - x / 2 - 2),
+    }
+}
+static SOURCES: [[u8; 16]; 10] = {
+    let mut t = [[0; 16]; 10];
+    let mut i = 32;
+    while i < 160 {
+        t[i / 16][i % 16] = source(i / 16, i as i32 % 4, i as i32 % 16 / 4);
+        i += 1;
+    }
+    t
+};
+/// Predict a 4x4 block of a picture that is `width` samples wide.
+pub(super) fn small(p: &mut Plane, x: usize, y: usize, width: usize, mode: u8) {
+    let (stride, data) = (p.stride, &mut p.data);
+    let at = y * stride + x;
+    // From the lowest sample on the left to the last one above, with both
+    // ends repeated.
+    let mut e = [127u16; 17];
+    for i in 0..4 {
+        e[6 - i] = if x == 0 {
+            129
+        } else {
+            data[at + i * stride - 1]
+        };
+    }
+    if y > 0 {
+        e[7] = if x == 0 { 129 } else { data[at - stride - 1] };
+        e[8..12].copy_from_slice(&data[at - stride..][..4]);
+        // Blocks on the right side all use the macroblock above.
+        let row = if x % 16 == 12 { y / 16 * 16 } else { y };
+        if row > 0 {
+            let line = &data[(row - 1) * stride..][..width];
+            for i in 4..8 {
+                e[8 + i] = line[(x + i).min(width - 1)];
+            }
         }
+    }
+    let [low, high] = [e[3], e[15]];
+    e[..3].fill(low);
+    e[16] = high;
+    let mut out = [0; 16];
+    match mode {
+        DC_PRED => {
+            let sum: u16 = e[3..7].iter().chain(&e[8..12]).sum();
+            out.fill((sum + 4) >> 3);
+        }
+        TM_PRED => {
+            for (i, o) in out.iter_mut().enumerate() {
+                let v = e[6 - i / 4] as i32 + e[8 + i % 4] as i32 - e[7] as i32;
+                *o = v.clamp(0, 255) as u16;
+            }
+        }
+        _ => {
+            let mut t = [0; 32];
+            for k in 0..15 {
+                t[k] = (e[k] + 2 * e[k + 1] + e[k + 2] + 2) >> 2;
+                t[16 + k] = (e[k + 1] + e[k + 2] + 1) >> 1;
+            }
+            for (o, s) in out.iter_mut().zip(&SOURCES[mode as usize % 10]) {
+                *o = t[*s as usize & 31];
+            }
+        }
+    }
+    for (line, o) in data[at..].chunks_mut(stride).zip(out.chunks_exact(4)) {
+        line[..4].copy_from_slice(o);
     }
 }
