@@ -3,24 +3,35 @@ use super::block::Mi;
 use super::header::{Header, Sequence};
 use super::tables::{CDEF_DIRECTIONS, CDEF_UV_DIR};
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
+use std::ops::Range;
 
 /// Marks samples that must not be used.
 const OUTSIDE: u16 = u16::MAX;
 const ROW: usize = 16;
 
-/// Filter from `src` to `out`, which starts as a copy of it.
+/// Filter some lines, a multiple of 8, from `src` to `out`, which starts as a
+/// copy of it.
+#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
-    src: &[Plane; 3],
-    out: &mut [Plane; 3],
+    src: &[Plane<Writer<u16>>; 3],
+    out: &mut [&mut Plane<Writer<u16>>],
     mi: &[Mi],
     stride: usize,
     index: &[i8],
+    lines: Range<usize>,
 ) {
     let up = s.depth - 8;
-    for row in (0..h.mi_rows).step_by(2) {
+    for (i, (p, o)) in src.iter().zip(&mut *out).enumerate().take(s.planes()) {
+        let sy = if i > 0 { s.sy } else { 0 };
+        let range = (lines.start >> sy) * p.stride..(lines.end >> sy) * p.stride;
+        let n = range.len();
+        o.data.from(range.start)[..n].copy_from_slice(&p.data[range])
+    }
+    for row in (lines.start / 4..lines.end / 4).step_by(2) {
         for col in (0..h.mi_cols).step_by(2) {
             let i = index[row / 16 * stride.div_ceil(16) + col / 16];
             let at = row * stride + col;

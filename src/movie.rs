@@ -53,6 +53,8 @@ struct Flight {
     /// The decoder and the count of descriptions before it.
     before: Picture,
     applied: usize,
+    /// The picture size before it, which the first picture may set.
+    size: (usize, usize),
 }
 struct Ear {
     track: usize,
@@ -277,8 +279,9 @@ impl View {
         }
     }
     /// Go back to the state before the packets under way.
-    fn recall(&mut self) {
+    fn recall(&mut self, m: &mut Media) {
         if let Some(f) = self.flights.pop_front() {
+            (m.w, m.h) = f.size;
             self.decoder = f.before;
             self.applied = f.applied;
             self.next = f.packet;
@@ -307,7 +310,7 @@ impl View {
             let Some(before) = self.decoder.save() else {
                 break;
             };
-            let applied = self.applied;
+            let (applied, size) = (self.applied, (m.w, m.h));
             self.ready(m, t, i);
             let rank = self.ranks[i];
             let wanted = rank != NONE && rank as usize >= index;
@@ -321,6 +324,7 @@ impl View {
             let Some(shot) = shot else {
                 self.decoder = before;
                 self.applied = applied;
+                (m.w, m.h) = size;
                 break;
             };
             self.flights.push_back(Flight {
@@ -329,6 +333,7 @@ impl View {
                 shot,
                 before,
                 applied,
+                size,
             });
             self.next += 1
         }
@@ -347,7 +352,7 @@ impl View {
             }
             // Decode it once more as it always was before there were jobs.
             // Damage seldom comes alone.
-            self.recall();
+            self.recall(m);
             self.careful = 8
         }
         self.careful = self.careful.saturating_sub(1);
@@ -381,7 +386,7 @@ impl View {
         // Pictures shown in order let the threads work ahead.
         let on = self.shown.is_some_and(|s| s + 1 == index);
         if self.recovery != m.recovery {
-            self.recall();
+            self.recall(m);
             self.recovery = m.recovery
         }
         if let Some((pixels, field, info)) = self.pending.remove(&index) {
