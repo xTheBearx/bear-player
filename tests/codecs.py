@@ -1821,6 +1821,51 @@ with tempfile.TemporaryDirectory() as temp:
             assert abs(pcm[512-n+2*t]-expected)<1e-8,(n,t,pcm[512-n+2*t],expected)
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-block noise and direct IMDCT comparison OK")
+    # Match the transform length and noise cutoff at two different rates.
+    # Step the envelope at 100 Hz in the control and 200 Hz in the short
+    # block so both change at the same bin. Alternate no substitution and
+    # complete substitution with equal gains (0011 encodes a zero delta).
+    for rate,n,kbps,bands,control_flags,short_flags in [
+            (16000,512,16,22,4,3),(24000,1024,128,23,2,1)]:
+        stem=f"legacy-noise-{rate*2}"
+        ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
+           "-c:a","wmav1","-b:a","128k",stem+"-base.wav")
+        wave=bytearray((root/(stem+"-base.wav")).read_bytes())
+        start=wave.index(b"data")+8
+        stride=kbps*125*n//rate
+        wave[28:32]=(kbps*125).to_bytes(4,"little")
+        wave[32:34]=stride.to_bytes(2,"little")
+        for short in (False,True):
+            frames=bytearray()
+            for i in range(12):
+                count=short_flags if short else control_flags
+                header="1"+f"{40+i:07b}"+str(i%2)*count
+                if i%2:
+                    header+=f"{54+i:07b}"+"0011"*(count-1)
+                envelope="01010"+"0"*short+"1010"+"0"*(bands-2-short)
+                packet=header+("1" if short else "")+envelope
+                if short:
+                    packet=("0101" if i==0 else "")+"01001"+packet+"0"*(25-bands)
+                else:
+                    frames+=bytes(stride)
+                packet+="000"*12+("111101" if short and kbps==16 else "011110")
+                frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+            wave[24:28]=(rate<<short).to_bytes(4,"little")
+            wave[40]=(13 if kbps==16 else 5) if short else 1
+            wave[start:]=frames
+            wave[start-4:start]=len(frames).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            (root/(stem+(".wav" if short else "-fixed.wav"))).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+"-fixed.wav","-f","f32le","-"))
+        # Two discarded packets and the half-window centering offset.
+        expected=ref[3*n//2:]+array.array("f",[0])*(n//2)
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        assert len(actual)==2*len(expected) and max(expected)>0.005
+        assert max(abs(x-y) for x,y in zip(actual[::2],expected))<1e-7,stem
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 short-window VLC and noise against fixed-window PCM OK")
     # Preserve real encoder VLC payloads under variable window headers.
     # Compare against decoding the original fixed-window streams, since
     # the reference decoder disagrees on variable WMA1 band layouts.

@@ -311,8 +311,19 @@ repacked as short windows match independently decoded fixed transforms.
 One-bit window indices at 28 kb/s per channel are checked at 22.05 kHz
 with mono and right-channel-only stereo, including byte alignment after
 an uncoded channel. These tests cover WAV and ASF playback and seeking.
-FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
-encoder interoperability, including short-window noise, remains unverified.
+At 32 and 48 kHz the short-window tests also compare stepped VLC envelopes
+and alternating high-band replacement with independent fixed-window PCM at
+half the rate. The control and test packets use different band counts but
+place the exponent step and noise cutoff at the same transform bins.
+
+A 44.1 kHz zero-delta sweep isolated a packet parsing difference with
+FFmpeg 7.1.6. For 2048, 1024, 512, 256 and 128 samples under variable
+headers, its first silent end-of-block marker followed 126, 101, 76, 51
+and 26 zero deltas respectively. With fixed headers it followed 24 for
+2048 samples. Moving the marker and six unit coefficients to the measured
+positions in the reference packets gives matching PCM at all five sizes.
+Those counts are diagnostic results for this reference build. The player
+keeps the frequency grid pending verification with legacy encoder output.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 

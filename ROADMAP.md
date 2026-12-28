@@ -107,6 +107,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless first differences and adaptive interleaved prediction, including joint stereo, inactive planes and seek history
 - [x] WMA Lossless fixed prediction with one to 16 coefficients and combined adaptive, joint stereo and fixed filters
 - [x] WMA Lossless initial weights for individual prediction stages and the adaptive channel filter, with stereo and six-channel comparisons, bounds and short-read tests
+- [x] WMA1 short-window VLC steps and active noise substitution checked against fixed-window PCM at half rate
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [ ] Decode WMA Lossless arithmetic-coded residuals and remaining prefilter configurations
