@@ -701,9 +701,12 @@ impl Movie {
         partial: bool,
         selected: usize,
     ) -> Result<Option<Self>, String> {
-        let Some(layout) = demux::open(&mut input, name, partial)? else {
+        let Some(mut layout) = demux::open(&mut input, name, partial)? else {
             return Ok(None);
         };
+        for t in &mut layout.tracks {
+            demux::frames::unshown(&mut input, t).ok_or("Open cancelled")?
+        }
         Self::new(m, input, layout, selected).map(Some)
     }
     /// Decode the first picture and sound.

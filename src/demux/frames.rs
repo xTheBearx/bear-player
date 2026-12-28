@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, avc, hevc, mp2, mp3};
+use crate::{aac, ac3, avc, hevc, mp2, mp3, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -684,7 +684,7 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
             };
             let key = match t.codec {
                 Codec::Vp8 => b.first().map(|v| v & 1 == 0),
-                Codec::Vp9 => vp9_key(&b),
+                Codec::Vp9 => vp9::key(&b),
                 Codec::Av1 => Some(av1_key(&b)),
                 _ => Some(true),
             };
@@ -750,11 +750,40 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
     t.packets = units.into_iter().map(|u| u.packet).collect();
     Some(())
 }
-fn vp9_key(b: &[u8]) -> Option<bool> {
-    let v = *b.first()?;
-    let profile = (v >> 5 & 1) | (v >> 3 & 2);
-    let v = if profile == 3 { v << 1 } else { v };
-    Some(v >> 6 == 2 && v & 12 == 0)
+/// Mark VP8 and VP9 packets which only prepare references.
+pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
+    let vp8 = t.codec == Codec::Vp8;
+    if !vp8 && t.codec != Codec::Vp9 || t.joined.is_some() || !t.prefix.is_empty() {
+        return Some(());
+    }
+    for (i, p) in t.packets.iter_mut().enumerate() {
+        if i % 1024 == 0 {
+            index::active()?
+        }
+        if p.first == 0 {
+            p.first = input.peek(p.pos, 1).first().copied().unwrap_or(0)
+        }
+        if vp8 {
+            p.hidden |= p.first & 16 == 0;
+            continue;
+        }
+        let shown = |v: u8| vp9::flags(v) & 8 != 0 || vp9::flags(v) & 2 != 0;
+        if p.first >> 6 != 2 || shown(p.first) {
+            continue;
+        }
+        // The last of several frames in a packet is usually shown.
+        let n = p.size.min(34);
+        let tail = input.peek(p.pos + (p.size - n) as u64, n as usize);
+        let sizes = vp9::sizes(tail, p.size as usize).unwrap_or_default();
+        let (mut at, mut any) = (p.pos, false);
+        for n in sizes.into_iter().filter(|&n| n > 0) {
+            let v = input.peek(at, 1).first().copied().unwrap_or(0);
+            any |= shown(v);
+            at += n as u64
+        }
+        p.hidden |= !any
+    }
+    Some(())
 }
 /// A temporal unit which repeats the sequence header can be an entry.
 fn av1_key(mut b: &[u8]) -> bool {

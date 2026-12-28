@@ -82,7 +82,7 @@ impl Picture {
             Self::Avc(d, _) => d.reset(),
             Self::Hevc(d, _) => d.reset(),
             Self::Vp8(d) => **d = Default::default(),
-            Self::Vp9(d) => **d = Default::default(),
+            Self::Vp9(d) => d.reset(),
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
             Self::Jpeg | Self::Raw(..) => (),

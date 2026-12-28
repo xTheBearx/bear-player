@@ -546,9 +546,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 {
                     p.length = (v as f64 * scale) as f32
                 }
+                let head = input.peek(at, n.min(16));
+                p.first = head.first().copied().unwrap_or(0);
                 if t.codec.audio() {
-                    let head = input.peek(at, n.min(16));
-                    p.first = head.first().copied().unwrap_or(0);
                     if let Some(v) = frames::length(t, head) {
                         p.length = v as f32
                     }
