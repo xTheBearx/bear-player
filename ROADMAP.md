@@ -72,6 +72,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Low-bitrate WMA1 mono and stereo at 24 and 28 kb/s at all nine sample rates, including 32 kHz noise bands
 - [x] WMA1 short VLC blocks with one-bit window indices and stereo channel alignment at 28 kb/s per channel
 - [x] WMA1 mixed 512- and 1024-sample VLC windows with reused exponents across packet boundaries
+- [x] Experimental WMA Pro long mono run/level frames at 44.1 and 48 kHz in WAV and ASF
 - [x] Split initial WMA1 and WMA2 frames, including WMA1 variable-window packet continuations across seek checkpoints
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio

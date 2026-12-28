@@ -14,6 +14,7 @@ enum Layout {
     Audio(Box<Compressed>),
     Wave(Vec<u8>),
     Wma(wma::Track),
+    Pro(wmapro::Track),
     Au(Vec<u8>),
     Y4(Vec<u8>),
 }
@@ -126,7 +127,7 @@ impl Stream {
                         b"fmt " if n <= 4096 => fmt = Some(read(&mut file, p, n)?),
                         b"data" => {
                             let fmt = fmt?;
-                            if matches!(short(&fmt, 0)?, 0x160 | 0x161) {
+                            if matches!(short(&fmt, 0)?, 0x160..=0x162) {
                                 let bytes = if n == u32::MAX as usize {
                                     data64?
                                 } else {
@@ -134,6 +135,11 @@ impl Stream {
                                 };
                                 if p.checked_add(bytes)? > end {
                                     return None;
+                                }
+                                if short(&fmt, 0)? == 0x162 {
+                                    let t = wmapro::Track::new(&fmt, bytes)?;
+                                    let count = t.count();
+                                    break (Layout::Pro(t), p, 1, count as u64);
                                 }
                                 let track = wma::Track::new(&fmt, bytes, &mut file, p)?;
                                 let count = track.count();
@@ -218,6 +224,7 @@ impl Stream {
                     | Layout::Flac(_)
                     | Layout::Asf(_)
                     | Layout::Wmv(_)
+                    | Layout::Pro(_)
                     | Layout::Wma(_)
             ) && base.checked_add(len)? > end)
             || len % stride as u64 != 0
@@ -234,6 +241,9 @@ impl Stream {
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let n = n.min(self.count - 1);
+        if let Layout::Pro(t) = &self.layout {
+            return t.load(&mut self.file, self.base, m, n);
+        }
         if let Layout::Wma(t) = &mut self.layout {
             return t.load(&mut self.file, self.base, m, n);
         }
@@ -274,6 +284,7 @@ impl Stream {
             | Layout::Flac(_)
             | Layout::Asf(_)
             | Layout::Wmv(_)
+            | Layout::Pro(_)
             | Layout::Wma(_) => unreachable!(),
             Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
             Layout::Au(h) => {

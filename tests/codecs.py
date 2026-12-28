@@ -1746,6 +1746,36 @@ with tempfile.TemporaryDirectory() as temp:
             assert not any(actual[::2])
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-window encoder payload comparisons OK")
+    # One long mono WMA Professional frame per packet. Exercise the
+    # two run/level tables, varying scale steps, silence and overlap.
+    from struct import pack
+    for rate,stride in ((44100,128),(48000,256)):
+        stem=f"pro-{rate}"
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,stride,16,18,16,4,0,0,64)
+        width=(8*stride).bit_length()
+        data=bytearray()
+        for i in range(39):
+            if i%7==0:
+                body="000000"
+            else:
+                book=i%2
+                scales="".join(("1","01","001","00000","00010")[(j+i)%5] for j in range(26))
+                body="00011"+"0"*10+f"{(i-18)%64:06b}{i%4:02b}"+scales+str(book)
+                codes=[("00","011","110","1110","101001"),("00","010","011","1000","1010")][book]
+                body+="".join(codes[(j+i)%5]+str((j+i)%2) for j in range(35))
+                body+=("0101011","1111111")[book]+"00"
+            packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        reference=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==2*len(reference)==38*4096 and max(reference)>0.001
+        assert max(abs(a-b) for a,b in zip(actual[::2],reference))<0.00002,stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional long mono frames, PCM and seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

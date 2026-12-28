@@ -303,9 +303,25 @@ with mono and right-channel-only stereo, including byte alignment after
 an uncoded channel. These tests cover WAV and ASF playback and seeking.
 FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
 encoder interoperability, including short-window noise, remains unverified.
-WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
+WMA Lossless and Voice remain unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
+
+WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
+16-bit mono audio, 44.1 or 48 kHz, 18 bytes of extended format data and
+encode options 0x40. It decodes one length-prefixed 2048-sample frame per
+packet, including silence, signed quantizers from −31 to 30, four scale
+steps and explicit run/level coding. The first frame primes the overlap.
+Seeking reads one predecessor and up to 16 output frames.
+
+The two coefficient tables (books 123 and 124) contain 257 and 207
+run/level pairs measured with isolated synthetic pulses of both signs.
+Book 125 stores scale differences from −6 to +10 with a bias of 16.
+Stepped spectra locate the 26 band boundaries independently at each rate.
+The regression streams exercise both tables, scaling, overlap, silence
+and seeking against independent PCM. Unsupported tools include stereo,
+multichannel coupling, shorter subframes, vector-coded coefficients,
+escapes, packet continuations and multiple frames per packet.
 
 The two run/level tables in books 89 and 90 were measured with synthetic
 packets. Each candidate prefix was tested with opposite signs and an end

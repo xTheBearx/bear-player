@@ -35,6 +35,7 @@ mod timing;
 mod transport;
 mod vorbis;
 mod wma;
+mod wmapro;
 mod wmv;
 pub use timing::Timeline;
 #[derive(Clone, Debug)]
@@ -264,6 +265,9 @@ impl Media {
     }
     fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
         let mut tag = short(f, 0)?;
+        if tag == 0x162 {
+            return wmapro::decode(self, f, d);
+        }
         if matches!(tag, 0x160 | 0x161) {
             return wma::decode(self, f, d);
         }

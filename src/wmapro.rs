@@ -1,0 +1,225 @@
+// WMA Professional, long mono transforms with run/level coding.
+// Measured using synthetic single-bin pulses, stepped scale envelopes and
+// independent PCM comparisons. See DECODERS.md for the supported subset.
+use crate::{LIMIT, Media, aac, bits::Bits, le, short};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+
+pub(crate) const N: usize = 2048;
+const ENDS: [[usize; 26]; 2] = [
+    [
+        8, 20, 28, 36, 48, 60, 72, 84, 100, 116, 136, 160, 184, 216, 252, 292, 344, 408, 492, 596,
+        716, 884, 1116, 1440, 1920, N,
+    ],
+    [
+        8, 16, 24, 36, 44, 52, 64, 80, 92, 108, 128, 148, 172, 196, 232, 268, 316, 376, 452, 548,
+        656, 812, 1024, 1324, 1764, N,
+    ],
+];
+pub(crate) struct Track {
+    rate: usize,
+    stride: usize,
+    frames: usize,
+    window: Vec<f64>,
+}
+impl Track {
+    pub(crate) fn new(fmt: &[u8], len: u64) -> Option<Self> {
+        let stride = short(fmt, 12)?;
+        let rate = le(fmt, 4)?;
+        if short(fmt, 0)? != 0x162
+            || short(fmt, 2)? != 1
+            || !matches!(rate, 44100 | 48000)
+            || short(fmt, 14)? != 16
+            || short(fmt, 16)? != 18
+            || short(fmt, 18)? != 16
+            || !matches!(le(fmt, 20)?, 0 | 4)
+            || short(fmt, 32)? != 0x40
+            || fmt.len() < 36
+            || stride < 4
+            || !len.is_multiple_of(stride as u64)
+        {
+            return None;
+        }
+        let frames = usize::try_from(len / stride as u64).ok()?;
+        if frames < 2 || frames.checked_mul(N).is_none() {
+            return None;
+        }
+        Some(Self {
+            rate,
+            stride,
+            frames,
+            window: aac::window(N, false),
+        })
+    }
+    pub(crate) fn count(&self) -> usize {
+        (self.frames - 1) * N
+    }
+
+    fn packet(&self, data: &[u8]) -> Option<Vec<f64>> {
+        let mut b = Bits::new(data);
+        let width = b.end.ilog2() as usize + 1;
+        b.skip(4)?;
+        // No continuation from the preceding packet.
+        if b.get(2 + width)? != 0 {
+            return None;
+        }
+        let start = b.pos;
+        let length = b.get(width)?;
+        let end = start.checked_add(length)?;
+        if end > b.end || end < b.pos + 6 {
+            return None;
+        }
+        b.end = end;
+        if b.get(3)? != 0 {
+            return None;
+        }
+        let mut spectrum = vec![0.; N];
+        if b.flag()? {
+            // Explicit zero vector-coded coefficients. All remaining
+            // coefficients are encoded as run, magnitude and sign.
+            if !b.flag()? || b.get(10)? != 0 {
+                return None;
+            }
+            let raw = b.get(6)? as i32;
+            let quant = if raw >= 32 { raw - 64 } else { raw };
+            if matches!(quant, -32 | 31) {
+                return None;
+            }
+            let step = b.get(2)? as i32 + 1;
+            let mut scale = [0i32; 26];
+            let mut level = 0;
+            for v in &mut scale {
+                level += b.code(125)? as i32 - 16;
+                *v = level;
+            }
+            let peak = *scale.iter().max()?;
+            let book = 123 + b.get(1)?;
+            let ends = &ENDS[usize::from(self.rate == 48000)];
+            let mut pos = 0;
+            while pos < N {
+                let symbol = b.code(book)?;
+                if symbol == 0 {
+                    break;
+                }
+                pos += symbol >> 8;
+                let bin = spectrum.get_mut(pos)?;
+                let band = ends.partition_point(|&end| end <= pos);
+                let db = 90 + quant + (scale[band] - peak) * step;
+                let gain = 10f64.powf(db as f64 / 20.) / 32768.;
+                let mag = (symbol & 255) as f64;
+                *bin = if b.flag()? { -mag } else { mag } * gain;
+                pos += 1;
+            }
+        }
+        // Reserved bit and no additional frame in this packet.
+        if b.get(2)? != 0 || b.pos != end {
+            return None;
+        }
+        let mut pcm = aac::inverse(&spectrum);
+        for (i, x) in pcm.iter_mut().enumerate() {
+            *x *= 2. * self.window[i.min(2 * N - 1 - i)];
+        }
+        Some(pcm)
+    }
+
+    pub(crate) fn load(
+        &self,
+        r: &mut (impl Read + Seek),
+        base: u64,
+        m: &mut Media,
+        sample: usize,
+    ) -> Option<()> {
+        self.range(r, base, m, sample / N, 16)
+    }
+    fn range(
+        &self,
+        r: &mut (impl Read + Seek),
+        base: u64,
+        m: &mut Media,
+        first: usize,
+        count: usize,
+    ) -> Option<()> {
+        if first >= self.frames - 1 {
+            return None;
+        }
+        r.seek(SeekFrom::Start(base.checked_add(
+            (first as u64).checked_mul(self.stride as u64)?,
+        )?))
+        .ok()?;
+        m.origin = first * N;
+        m.rate = self.rate as u32;
+        m.samples.clear();
+        let mut data = vec![0; self.stride];
+        let mut previous: Option<Vec<f64>> = None;
+        // The first packet supplies the overlap for the requested frame.
+        for _ in first..=(first + count).min(self.frames - 1) {
+            crate::index::active()?;
+            r.read_exact(&mut data).ok()?;
+            let block = self.packet(&data)?;
+            if let Some(last) = previous {
+                m.samples.extend(
+                    last[N..]
+                        .iter()
+                        .zip(&block)
+                        .map(|(x, y)| [(x + y) as f32; 2]),
+                );
+            }
+            previous = Some(block);
+        }
+        Some(())
+    }
+}
+pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
+    let t = Track::new(fmt, audio.len() as u64)?;
+    if t.count() > LIMIT / 8 {
+        return None;
+    }
+    t.range(&mut Cursor::new(audio), 0, m, 0, t.frames - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn header() -> Vec<u8> {
+        let mut f = vec![0u8; 36];
+        for (offset, value) in [
+            (0, 0x162u16),
+            (2, 1),
+            (4, 44100),
+            (12, 128),
+            (14, 16),
+            (16, 18),
+            (18, 16),
+            (20, 4),
+            (32, 64),
+        ] {
+            f[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        f
+    }
+    #[test]
+    fn reject_unsupported_layouts() {
+        let fmt = header();
+        for offset in [2, 12, 14, 16, 18, 20, 32] {
+            let mut bad = fmt.clone();
+            bad[offset] = 3;
+            assert!(Track::new(&bad, 256).is_none());
+        }
+        assert!(Track::new(&fmt[..35], 256).is_none());
+        assert!(Track::new(&fmt, 128).is_none());
+        assert!(Track::new(&fmt, 257).is_none());
+    }
+
+    #[test]
+    fn frame_bounds_and_unsupported_tools() {
+        let t = Track::new(&header(), 256).unwrap();
+        let mut packet = [0; 128];
+        packet[3] = 0x10;
+        packet[2] = 1;
+        assert!(t.packet(&packet).unwrap().iter().all(|x| *x == 0.));
+        for bit in [4, 6, 17, 27, 28, 29, 30, 31, 32, 33] {
+            let mut bad = packet;
+            bad[bit / 8] ^= 128 >> (bit % 8);
+            assert!(t.packet(&bad).is_none(), "{bit}");
+        }
+    }
+}
