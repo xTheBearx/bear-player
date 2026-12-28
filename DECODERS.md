@@ -620,11 +620,11 @@ The library parses low-overhead OBUs from bounded samples and decodes tile symbo
 
 The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ratios up to 4:1, DC, directional, smooth and Paeth prediction, filtered luma and chroma-from-luma prediction, palette maps and optional single-tile deblocking and directional enhancement (CDEF). It decodes DC and AC coefficients, including magnitude extensions, end-of-block positions and adaptive neighbor contexts. It applies separable integer inverse DCTs of length 4, 8, 16, 32 or 64 and 4-, 8- or 16-point asymmetric sine transforms, identity transforms and single-axis DCTs at 8, 10 and 12 bits. The fixed regression vectors cover the three depths, including rectangular blocks at the right edge, two-dimensional gradients, split 8×8 luma transforms, filtered diagonal predictors, independent chroma changes, test patterns and Mandelbrot renders. Four-pixel blocks share chroma prediction across the corresponding 8×8 luma region. The decoder supports signed frame-header DC offsets for luma and shared or independent DC and AC offsets for chroma. Quantizer changes at superblock boundaries carry forward within the tile. Reference and mode deblocking adjustments are inherited from the primary reference and updated selectively. Superblocks support a shared loop-filter adjustment or four independent adjustments for the two luma directions and two chroma planes. The decoder rejects quantization matrices, segmentation and unsupported transforms. CDEF strength selection is per 64×64 region. Quantized key frames pass adaptive probability tables to subsequent single-tile inter pictures. The inter path handles mixed intra and single-reference prediction, recursive transform partitions, quantized residuals, flipped transforms and per-reference deblocking. Fixed four-frame gradients and a 12-frame moving test pattern exercise playback and seeking. A temporal unit may include up to 32 hidden single-reference inter pictures before the displayed picture. A show-existing-frame header can display a showable stored inter picture. The motion field accepts future references. Quantized skip mode predicts two moving references from spatial and temporal candidates. It preserves extra precision through subpixel interpolation and averaging. Global compound prediction evaluates both affine models at the current block and retains fractional precision through blending. Explicit compound blocks can select past and future references, predict or code motion for each, and combine them with equal, distance or difference-based weights. Wedge masks use the same index tables as inter/intra prediction. Motion candidates are clamped before applying coded differences and saving vectors for future pictures. Single-tile restoration supports Wiener and self-guided filtering in stripes, including access to deblocked pixels across stripe boundaries. Restoration is limited to single-tile pictures. Multi-tile inter pictures, super-resolution, monochrome and 4:2:2 or 4:4:4 input remain unsupported. See [AV1 sections 5.3, 7.12–7.15 and 8.2](https://aomediacodec.github.io/av1-spec/).
 
-### WMA Voice comfort noise and fixed-codebook speech
+### WMA Voice speech and comfort noise
 
 The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
-comfort-noise and fixed-codebook frames in WAV and ASF with either spectral
-offset. It checks the entire stream before playback. Adaptive speech,
+comfort noise, fixed and Hamming adaptive frames in WAV and ASF with either spectral
+offset. It checks the entire stream before playback. Asymmetric speech (types 2–7),
 embedded music and postfiltering remain
 unsupported. Real encoder interoperability is unverified.
 
@@ -644,8 +644,18 @@ noise and speech. Comparisons clip reference samples to the player's
 output range. The mixed test checks the end of each speech run after
 the independently generated noise has decayed.
 
+Types 8–16 support two, four and eight blocks per frame with zero,
+two or five double pulses. Each block combines signed pulses with
+delayed excitation. Quarter-sample interpolation uses a 16-tap filter.
+The decoder retains six 20-sample gain intervals and 424 excitation
+samples at seek checkpoints. The optional tests/voice_adaptive_calibration.py
+reconstructs the gain and phase tables from synthetic pulse measurements.
+Randomized tests exercise every Hamming mode at 8 and 16 kHz, plus
+transitions between adaptive and fixed speech at 8, 11.025, 12, 16 and
+22.05 kHz. These comparisons use synthetic inputs only.
+
 The index stores three packed spectral and excitation records per superframe, trimmed
-sample counts and offsets, up to four million superframes. A first seek
+sample counts and offsets, up to four million superframes and 16 million adaptive blocks. A first seek
 runs synthesis from the nearest available checkpoint, which can take time
 on a long recording. Each 64-superframe checkpoint preserves the random
 generator and both filter histories. Split packets and partial final

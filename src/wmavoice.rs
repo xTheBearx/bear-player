@@ -1,4 +1,4 @@
-// Experimental WMA Voice ten- and sixteen-pole comfort-noise and fixed speech frames.
+// Experimental WMA Voice ten- and sixteen-pole noise, fixed and adaptive speech frames.
 // The numerical estimates and their derivation live in tests/voice_calibration.py.
 use crate::{LIMIT, Media, bits::Bits, le, short};
 use std::{
@@ -8,7 +8,13 @@ use std::{
 include!("wmavoice_tables.rs");
 include!("wmavoice_residual.rs");
 
+include!("wmavoice_adaptive.rs");
+
+const ADAPTIVE: u64 = 1 << 27;
+const HISTORY: usize = 424;
+
 struct Group {
+    adaptive: Box<[u64]>,
     start: usize,
     frames: [u64; 3],
     keep: usize,
@@ -28,7 +34,8 @@ fn parse(
     start: usize,
     wide: bool,
     residual: bool,
-    codes: &[usize; 2],
+    codes: &[usize; 17],
+    rate: usize,
 ) -> Result<Group, Issue> {
     let mut read = |n| bits.get(n).ok_or(Issue::Short);
     if read(1)? != 1 {
@@ -44,6 +51,7 @@ fn parse(
         frames[2] = ((high << 24) | read(24)? as u64) << 29;
         frames[0] = RESIDUAL | ((read(if wide { 26 } else { 24 })? as u64) << 29);
     }
+    let mut adaptive = Vec::new();
     for f in &mut frames {
         if !residual {
             let high = if wide { read(10)? as u64 } else { 0 };
@@ -60,16 +68,53 @@ fn parse(
                 return Err(Issue::Invalid);
             }
         }
-        let payload = if code == codes[0] {
-            read(8)? as u64
-        } else if code == codes[1] {
-            SPEECH | read(28)? as u64
-        } else {
-            return Err(Issue::Invalid);
+        let payload = match codes[code] {
+            0 => read(8)? as u64,
+            1 => SPEECH | read(28)? as u64,
+            mode @ 8..=16 => {
+                let blocks: usize = 2 << ((mode - 8) / 3);
+                let doubles = [0, 2, 5][(mode - 8) % 3];
+                let positions = 5 - blocks.ilog2() as usize;
+                let min = rate * 25 / 10000;
+                let max = (rate * 185 + 5000) / 10000;
+                let range = max - min;
+                let low = range * 25 / 64;
+                let high = range * 44 / 64;
+                let limit = max + high + low * 2 - 4 * min;
+                let delta = (range >> 7) << 5;
+                let mut last = 0;
+                for block in 0..blocks {
+                    let pitch = if block == 0 {
+                        read((limit - 1).ilog2() as usize + 1)?
+                    } else {
+                        last + read((delta - 1).ilog2() as usize + 1)? - delta / 2
+                    };
+                    last = pitch.clamp(delta / 2, limit - delta / 2);
+                    let t1 = (low - min) * 4;
+                    let t2 = t1 + (high - low) * 2;
+                    let lag = if pitch < t1 {
+                        4 * min + pitch
+                    } else if pitch < t2 {
+                        4 * low + 2 * (pitch - t1)
+                    } else {
+                        4 * (high + pitch - t2).min(max - 1)
+                    };
+                    // Pack up to 45 pulse bits, 7 gain bits and a quarter-sample lag.
+                    let mut packed = 0u64;
+                    for i in 0..5 {
+                        let n = 1 + positions * (1 + usize::from(i < doubles));
+                        packed = (packed << n) | read(n)? as u64;
+                    }
+                    adaptive.push(packed | (read(7)? as u64) << 45 | (lag as u64) << 52);
+                }
+                ADAPTIVE | mode as u64
+            }
+            _ => return Err(Issue::Invalid),
         };
         *f |= payload;
     }
     Ok(Group {
+        adaptive: adaptive.into_boxed_slice(),
         start,
         frames,
         keep,
@@ -84,6 +129,8 @@ struct Synth {
     order: usize,
     second: bool,
     noise: [f64; 64],
+    gains: [f64; 6],
+    excitation: [f64; HISTORY],
 }
 
 fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
@@ -189,6 +236,65 @@ fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize, t: f64) ->
 }
 
 impl Synth {
+    fn adaptive_block(&mut self, mode: usize, packed: u64, size: usize) -> [f64; 80] {
+        let pitch = (packed >> 52) as usize;
+        let gain = ((packed >> 45) & 127) as usize;
+        let lag = pitch / 4;
+        let phase = pitch % 4;
+        // Within a block a short lag repeats the unscaled prediction.
+        let mut work = [0.; HISTORY + 80];
+        work[..HISTORY].copy_from_slice(&self.excitation);
+        for i in HISTORY..HISTORY + size {
+            let src = i - lag;
+            work[i] = if phase == 0 {
+                work[src]
+            } else {
+                PHASE[(phase - 1) * 16..phase * 16]
+                    .iter()
+                    .zip(&work[src - 8..src + 8])
+                    .map(|(a, b)| a * b)
+                    .sum()
+            };
+        }
+        let mut signal = [0.; 80];
+        for i in 0..size {
+            signal[i] = work[HISTORY + i] * PITCH_GAIN[gain]
+        }
+        let level = PULSE_GAIN[gain]
+            * self
+                .gains
+                .iter()
+                .zip(GAIN_WEIGHTS)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                .exp();
+        let slots = size / 20;
+        self.gains.rotate_right(slots);
+        self.gains[..slots].fill(GAIN_HISTORY[gain]);
+        let doubles = [0, 2, 5][(mode - 8) % 3];
+        let bits = (size / 5).ilog2();
+        let mask = (1 << bits) - 1;
+        let mut data = packed;
+        for track in (0..5).rev() {
+            let second = if track < doubles {
+                let v = (data & mask) as usize;
+                data >>= bits;
+                Some(v * 5 + track)
+            } else {
+                None
+            };
+            let first = (data & mask) as usize * 5 + track;
+            data >>= bits;
+            let pulse = if data & 1 == 1 { level } else { -level };
+            data >>= 1;
+            signal[first] += pulse;
+            if let Some(pos) = second {
+                signal[pos] += if first < pos { -pulse } else { pulse }
+            }
+        }
+        signal
+    }
+
     fn render(
         &mut self,
         g: &Group,
@@ -196,18 +302,36 @@ impl Synth {
         mut out: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<()> {
         let vectors = filters(g, &self.previous, self.order, alternate, self.second);
+        let mut adaptive = g.adaptive.iter();
         for (j, &frame) in g.frames.iter().enumerate() {
             let current = vectors[j];
-            let blocks = if frame & SPEECH != 0 { 2 } else { 1 };
+            let mode = (frame & 255) as usize;
+            let use_pitch = frame & SPEECH == 0 && frame & ADAPTIVE != 0;
+            let blocks = if use_pitch {
+                2 << ((mode - 8) / 3)
+            } else if frame & SPEECH != 0 {
+                2
+            } else {
+                1
+            };
             let size = 160 / blocks;
             for block in 0..blocks {
                 let t = (block as f64 + 0.5) / blocks as f64;
                 let a = predictor(&self.previous, &current, self.order, t);
-                let pair = (frame >> (14 * (1 - block))) as usize;
+                let prediction = if use_pitch {
+                    Some(self.adaptive_block(mode, *adaptive.next()?, size))
+                } else {
+                    self.gains.fill(0.);
+                    None
+                };
+                self.excitation.copy_within(size.., 0);
+                let pair = (frame >> (14 * (1 - block.min(1)))) as usize;
                 let offset = (pair >> 6) & 255;
 
                 for n in 0..size {
-                    let mut x = if blocks == 2 {
+                    let mut x = if let Some(signal) = &prediction {
+                        signal[n]
+                    } else if blocks == 2 {
                         FIXED[offset + n] * SCALE[pair & 63]
                     } else {
                         // xorshift64* scaled to unit variance. Preserve state across trims.
@@ -225,6 +349,7 @@ impl Synth {
                         self.noise[0] = colored;
                         colored * GAIN[(frame & 255) as usize]
                     };
+                    self.excitation[HISTORY - size + n] = x;
                     for (&c, &y) in a[..self.order].iter().zip(&self.history) {
                         x -= c * y
                     }
@@ -277,7 +402,7 @@ impl Track {
         }
         let mut types = Bits::new(&fmt[40..]);
         // Frame types are assigned consecutive slots within each VLC group.
-        let mut codes = [0; 2];
+        let mut codes = [0; 17];
         let mut next = [0usize; 6];
         for i in 0..17 {
             let group = types.get(3)?;
@@ -285,9 +410,7 @@ impl Track {
             if *slot >= 3 || group * 3 + *slot >= 17 {
                 return None;
             }
-            if i < 2 {
-                codes[i] = group * 3 + *slot
-            }
+            codes[group * 3 + *slot] = i;
             *slot += 1;
         }
         r.seek(SeekFrom::Start(base)).ok()?;
@@ -297,8 +420,9 @@ impl Track {
         let mut count = 0usize;
         let wide = flags & 4096 != 0;
         let order = if wide { 16 } else { 10 };
-        // At most 14 header bits and three 34+12+28 bit frames.
-        let mut pending = [0u8; 30];
+        // Includes three eight-block frames, spectral indices and optional duration.
+        let mut pending = [0u8; 160];
+        let mut block_count = 0;
         let mut used = 0;
         let mut pending_mode = false;
         for _ in 0..bytes / stride as u64 {
@@ -316,7 +440,10 @@ impl Track {
                 }
             }
             let carry = b.get(width)?;
-            if (carry == 0) != (used == 0) || used + carry > 237 || starts > stride * 8 / 80 + 1 {
+            if (carry == 0) != (used == 0)
+                || used + carry > pending.len() * 8
+                || starts > stride * 8 / 80 + 1
+            {
                 return None;
             }
             if used > 0 {
@@ -329,7 +456,14 @@ impl Track {
                     pos: 0,
                     end: used,
                 };
-                let g = match parse(&mut joined, count, wide, pending_mode, &codes) {
+                let g = match parse(
+                    &mut joined,
+                    count,
+                    wide,
+                    pending_mode,
+                    &codes,
+                    rate as usize,
+                ) {
                     Ok(g) => g,
                     Err(Issue::Short) if starts == 0 && b.pos == b.end => continue,
                     Err(_) => return None,
@@ -341,6 +475,10 @@ impl Track {
                     return None;
                 }
                 count = count.checked_add(g.keep)?;
+                block_count += g.adaptive.len();
+                if block_count > 16_000_000 {
+                    return None;
+                }
                 groups.push(g);
                 used = 0;
                 pending.fill(0);
@@ -351,9 +489,9 @@ impl Track {
             for i in 0..starts {
                 let left = b.end - b.pos;
                 let mut trial = b.clone();
-                let g = match parse(&mut trial, count, wide, residual, &codes) {
+                let g = match parse(&mut trial, count, wide, residual, &codes, rate as usize) {
                     Ok(g) => g,
-                    Err(Issue::Short) if i + 1 == starts && (1..236).contains(&left) => {
+                    Err(Issue::Short) if i + 1 == starts && (1..1280).contains(&left) => {
                         for k in 0..left {
                             pending[k / 8] |= (b.get(1)? as u8) << (7 - k % 8)
                         }
@@ -370,6 +508,10 @@ impl Track {
                     return None;
                 }
                 count = count.checked_add(g.keep)?;
+                block_count += g.adaptive.len();
+                if block_count > 16_000_000 {
+                    return None;
+                }
                 groups.push(g);
             }
         }
@@ -383,6 +525,8 @@ impl Track {
             history: [0.; 16],
             seed: 0xe6f237c79a0155bd,
             noise: [0.; 64],
+            gains: [0.; 6],
+            excitation: [0.; HISTORY],
         };
         Some(Self {
             groups,
@@ -590,6 +734,37 @@ mod tests {
         decode(&mut full, &format(20), &[a, b].concat()).unwrap();
         assert_eq!(full.samples.len(), 960);
         assert_eq!(full.samples, split.samples);
+    }
+    #[test]
+    fn adaptive_pulses_split_across_multiple_packets() {
+        // Type 16 has eight blocks with ten pulses each. Use a fractional
+        // starting lag and two pulses sharing each position.
+        let mut frame = format!("{:024b}111111111101", 0x555555);
+        for j in 0..8 {
+            frame.push_str(if j == 0 { "01010001" } else { "10000" });
+            frame.push_str(&"10000".repeat(5));
+            frame.push_str("0101000");
+        }
+        let g = format!("10{}", frame.repeat(3));
+        let mut packets = Vec::new();
+        for (i, chunk) in g.as_bytes().chunks(110).enumerate() {
+            let part = std::str::from_utf8(chunk).unwrap();
+            packets.extend(packet(
+                i as u8,
+                u8::from(i == 0),
+                if i == 0 { 0 } else { chunk.len() as u8 },
+                part,
+            ));
+        }
+        let mut split = Media::default();
+        assert!(decode(&mut split, &format(16), &packets[..packets.len() - 16]).is_none());
+        decode(&mut split, &format(16), &packets).unwrap();
+        let mut full = Media::default();
+        let contiguous = bytes(&format!("0000000000100000000000{g:0<1130}"));
+        decode(&mut full, &format(144), &contiguous).unwrap();
+        assert_eq!(full.samples.len(), 480);
+        assert_eq!(split.samples, full.samples);
+        assert!(split.samples.iter().any(|x| x[0].abs() > 0.001));
     }
     #[test]
     fn reject_other_modes() {
