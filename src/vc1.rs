@@ -476,7 +476,8 @@ impl Sequence {
         } else {
             97 + 2 * selector
         };
-        b.skip(1)?;
+        let dc = 92 + 2 * b.get(1)?;
+        let mut edges = [2 * mw, mw, mw].map(|n| vec![None::<Neighbor>; n * 3]);
         let mut escape = Escape::new(q, quant_map);
         escape.interlaced = true;
         let mut fields = vec![false; mw * mh];
@@ -525,6 +526,61 @@ impl Sequence {
                     },
                 )?
             };
+            let intra = kind == if four && !bidir { 14 } else { 8 };
+            if intra {
+                fields[k] = b.flag()?;
+                let mask = if b.flag()? {
+                    inter_symbol(&mut b, &INTER_CBP[cbpbook])?
+                } else {
+                    0
+                };
+                let ac = b.flag()?;
+                let mq = quant_map.block(&mut b, q, k % mw, k / mw, mw, mh)?;
+                for dir in 0..=bidir as usize {
+                    motion[dir][k].intra = true;
+                }
+                for j in 0..6 {
+                    let (plane, cols, col, row) = if j < 4 {
+                        (0, mw * 2, 2 * (k % mw) + j % 2, 2 * (k / mw) + j / 2)
+                    } else {
+                        (j - 3, mw, k % mw, k / mw)
+                    };
+                    let slot = row % 3 * cols + col;
+                    let r = inverse(intra_coefficients(
+                        &mut b,
+                        &mut escape,
+                        &mut edges[plane],
+                        cols,
+                        col,
+                        row,
+                        slot,
+                        mq,
+                        half && mq == q && !matches!(quant_map, QuantMap::Explicit),
+                        uniform,
+                        dc,
+                        j,
+                        mask,
+                        book,
+                        ac,
+                    )?);
+                    let base = [0, area, area + area / 4][plane];
+                    let field = j < 4 && fields[k];
+                    for (i, v) in r.into_iter().enumerate() {
+                        let y = if field {
+                            16 * (k / mw) + 2 * (i / 8) + j / 2
+                        } else {
+                            8 * row + i / 8
+                        };
+                        out[base + 8 * cols * y + 8 * col + i % 8] = (128 + v).clamp(0, 255) as u8;
+                    }
+                }
+                continue;
+            }
+            for j in 0..2 {
+                let start = (2 * (k / mw) + j) % 3 * mw * 2 + 2 * (k % mw);
+                edges[0][start..start + 2].fill(None);
+                edges[j + 1][k % (mw * 3)] = None;
+            }
             let quad = kind >= 8;
             let two = matches!(kind,5..=7 | 11..=13);
             fields[k] = matches!(kind, 1 | 4 | 6 | 7 | 9 | 12);
@@ -2642,7 +2698,7 @@ fn intra_coefficients(
         uniform,
         dc,
         in_p_picture: true,
-        interlaced: false,
+        interlaced: escape.interlaced,
     }
     .read(
         b,
@@ -2717,7 +2773,7 @@ impl Intra {
         };
         let mut a = [0i32; 64];
         if coded {
-            let scan = if in_p_picture {
+            let scan = if in_p_picture && !interlaced {
                 &super::INTER
             } else if interlaced && !ac {
                 INTER_SCAN
@@ -2827,19 +2883,23 @@ const QUAD_MASK: [[u32; 16]; 4] = [
         4, 27, 28, 20, 29, 21, 62, 48, 30, 63, 22, 49, 23, 50, 51, 26,
     ],
 ];
-// Tables 164–167 followed by 160–163, excluding the final intra symbol.
-const INTER_ONE: [[u32; 8]; 4] = [
-    [25, 54, 4, 49, 48, 26, 5, 7],
-    [15, 16, 69, 6, 9, 5, 14, 35],
-    [5, 4, 26, 55, 108, 24, 7, 25],
-    [23, 353, 3, 10, 177, 45, 89, 4],
+// Tables 164–167 followed by 160–163.
+const INTER_ONE: [[u32; 9]; 4] = [
+    [25, 54, 4, 49, 48, 26, 5, 7, 55],
+    [15, 16, 69, 6, 9, 5, 14, 35, 68],
+    [5, 4, 26, 55, 108, 24, 7, 25, 109],
+    [23, 353, 3, 10, 177, 45, 89, 4, 352],
 ];
-const INTER_FOUR: [[u32; 14]; 4] = [
-    [54, 49, 4, 111, 96, 26, 5, 7, 195, 389, 388, 220, 51, 221],
-    [11, 109, 8, 15, 55, 14, 9, 10, 26, 103, 108, 24, 50, 205],
-    [31, 14, 60, 41, 169, 22, 6, 47, 46, 40, 168, 61, 4, 85],
+const INTER_FOUR: [[u32; 15]; 4] = [
     [
-        23, 710, 3, 10, 705, 45, 89, 4, 353, 5695, 354, 1422, 2846, 704,
+        54, 49, 4, 111, 96, 26, 5, 7, 195, 389, 388, 220, 51, 221, 50,
+    ],
+    [
+        11, 109, 8, 15, 55, 14, 9, 10, 26, 103, 108, 24, 50, 205, 204,
+    ],
+    [31, 14, 60, 41, 169, 22, 6, 47, 46, 40, 168, 61, 4, 85, 43],
+    [
+        23, 710, 3, 10, 705, 45, 89, 4, 353, 5695, 354, 1422, 2846, 704, 5694,
     ],
 ];
 fn inter_symbol(b: &mut Bits, codes: &[u32]) -> Option<usize> {
@@ -2925,6 +2985,7 @@ fn interlace_delta(b: &mut Bits, book: usize, range: usize, extend: usize) -> Op
 struct FrameMotion {
     mv: [[i32; 2]; 4],
     field: bool,
+    intra: bool,
 }
 // ST 421 figures 134–147. Frame candidates average both fields of
 // the adjacent column. Field candidates retain the selected parity.
@@ -2933,6 +2994,9 @@ fn motion_predictor(p: &[FrameMotion], k: usize, w: usize, slot: usize, field: b
     let mut n = 0;
     let mut add = |index: usize, position: usize| {
         let m = &p[index];
+        if m.intra {
+            return;
+        }
         a[n] = if !m.field {
             m.mv[position]
         } else if field {

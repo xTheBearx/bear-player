@@ -202,6 +202,10 @@ top anchor vector for frame motion and both anchor vectors for field motion.
 Four-vector P macroblocks in interlaced frames support both frame and field
 motion. Each vector predicts an 8×8 luma and two 4×4 chroma regions.
 Direct B prediction uses the left column of the co-located macroblock.
+Intra-coded macroblocks in interlaced P and B frames support field or
+frame transforms, differential DC, AC prediction and skipped neighbors.
+The motion predictor excludes intra neighbors. Inter blocks clear their
+DC and AC predictor slots before the next intra block.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,

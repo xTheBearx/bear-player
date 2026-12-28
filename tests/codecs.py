@@ -2533,6 +2533,35 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",24)
         example("seek",name+".wmv")
+    # Intra refresh in P and B frames, frame and field transforms,
+    # with and without neighboring skipped blocks and AC prediction.
+    for variant in range(16):
+        case=variant%8
+        coded=variant<8
+        stream=inter_sequence+unit(14,"0100100000011000" if case%2 else "0100000000011000")
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            if case>=4 and not i:
+                continue
+            bits="10010"+"10011"+"00"+"00000"+"0"*9+"110" if case<4 else "101010"+"10011"+"000"+"0"+"0010"+"0"*8+"00000"+"0"*11+"110"
+            first=True
+            for mb in range(80):
+                if case%4>=2 and (mb+i)%3==1:
+                    bits+="1"+("0" if case>=4 else "")
+                    continue
+                bits+="010111"+str(case%2)+("11" if coded else "0")+str(i%2)
+                for j in range(6):
+                    bits+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
+                    if not coded:
+                        continue
+                    bits+="0000011001"+("000111" if first else "")+f"{(mb+j)%63:06b}{j%2}00101"
+                    first=False
+            stream+=unit(13,bits)
+        name=f"interrefresh{variant}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",16 if case<4 else 15)
+        example("seek",name+".wmv")
     # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
     # BI pairs are coded after their following reference.
     for name in ("fpair","fbottom","fref","fbi"):
