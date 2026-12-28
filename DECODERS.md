@@ -158,7 +158,9 @@ Four-vector blocks derive chroma motion from the middle two luma vectors
 on each axis. Deblocking uses the nominal vector before FASTUVMC rounding.
 In one-vector P pictures, intra macroblocks support differential DC, AC
 prediction, overlap smoothing and deblocking beside inter blocks.
-Unsupported features include intra blocks within four-vector macroblocks,
+Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
+only inter predictors and switches to intra when fewer than two remain.
+Unsupported features include
 variable block sizes, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes

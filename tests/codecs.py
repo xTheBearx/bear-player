@@ -1882,6 +1882,33 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","refresh.avi","-c","copy","-packet_size","512","refresh.wmv")
     compare_video("refresh.wmv",12)
     example("seek","refresh.wmv")
+    # Vary the number of intra luma blocks, crossing the threshold
+    # for chroma intra coding. Only signal AC prediction with a neighbour.
+    partial=[]
+    movie=bytearray(header)
+    for i,count in enumerate([1,2,3,4,2,3]):
+        fields="0101101"+"1010"+"0"*8+"00000"+"0000110"
+        for mb in range(80):
+            fields+="0"+"010"
+            for j in range(4):
+                if j<count:
+                    fields+="111" if i>=4 else "001101"
+                else:
+                    fields+="000000"+f"{(mb+j)%4:02b}"
+            if count>=2:
+                fields+=str(i%2)
+            for j in range(6):
+                if j<count or (j>=4 and count>=3):
+                    fields+="01"+str((mb+j)%2)
+                    if i>=4 and j<4:
+                        fields+="0000011001"+("000111" if mb==j==0 else "")
+                        fields+=f"{(mb+j)%63:06b}{j%2}00101"
+        partial.append("00"+fields)
+        movie+=chunk(picture)+chunk("001"+fields)
+    (root/"partial.avi").write_bytes(movie)
+    ff("-i","partial.avi","-c","copy","-packet_size","512","partial.wmv")
+    compare_video("partial.wmv",12)
+    example("seek","partial.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -1978,6 +2005,13 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","pintra.vc1","-c","copy","-packet_size","512","pintra.wmv")
     compare_video("pintra.wmv",12)
     example("seek","pintra.wmv")
+    parts=sequence+unit(14,"0100110000111000")
+    for fields in partial:
+        parts+=unit(13,picture)+unit(13,fields)
+    (root/"parts.vc1").write_bytes(parts)
+    ff("-r","25","-f","vc1","-i","parts.vc1","-c","copy","-packet_size","512","parts.wmv")
+    compare_video("parts.wmv",12)
+    example("seek","parts.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)

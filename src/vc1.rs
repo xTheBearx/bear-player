@@ -501,7 +501,7 @@ impl Sequence {
             // Three rows retain the top predictors while both rows of
             // the new macroblock overwrite the previous macroblock row.
             let mut history = [2 * mw, mw, mw].map(|cols| vec![None::<Neighbor>; 3 * cols]);
-            let mut intra_map = vec![false; mw * mh];
+            let mut intra_map = vec![false; frame.len() / 64];
             let mut wide = Vec::new();
             for y in 0..mh {
                 let mut diagonal = [0, 0];
@@ -517,7 +517,7 @@ impl Sequence {
                     };
                     let mut pattern = if four && !skip { b.code(cbpbook)? } else { 0 };
                     let mut current = [[0i32; 2]; 4];
-                    let mut intra = false;
+                    let mut local = [false; 6];
                     let mut ac = false;
                     let above = vectors[x + 1];
                     let previous = vectors[x];
@@ -528,15 +528,18 @@ impl Sequence {
                         } else {
                             b.code(mvbook)? + 1
                         };
-                        if symbol % 37 == 36 && !four {
-                            intra = true;
+                        if symbol % 37 == 36 {
+                            if four {
+                                local[j] = true;
+                                if symbol < 37 {
+                                    pattern &= !(32 >> j)
+                                }
+                                continue;
+                            }
+                            local.fill(true);
                             ac = b.flag()?;
                             if symbol >= 37 {
                                 pattern = b.code(cbpbook)?;
-                            }
-                            intra_map[y * mw + x] = true;
-                            if self.overlap && q >= 9 && wide.is_empty() {
-                                wide.resize(frame.len(), 0i16);
                             }
                             break;
                         }
@@ -605,21 +608,52 @@ impl Sequence {
                             }
                         }
                     }
-                    if !intra && !fixed && pattern != 0 {
-                        return None;
+                    let count = local[..4].iter().filter(|&&v| !v).count();
+                    local[4] = count < 2;
+                    local[5] = count < 2;
+                    let mut can_predict = false;
+                    for (j, &intra) in local.iter().enumerate() {
+                        if !intra {
+                            if !fixed && pattern & (32 >> j) != 0 {
+                                return None;
+                            }
+                            continue;
+                        }
+                        let (start, bx, by, cols) = if j < 4 {
+                            (0, 2 * x + j % 2, 2 * y + j / 2, 2 * mw)
+                        } else {
+                            ((j - 3) * mw * mh + 3 * mw * mh, x, y, mw)
+                        };
+                        let pos = start + by * cols + bx;
+                        can_predict |=
+                            (bx > 0 && intra_map[pos - 1]) || (by > 0 && intra_map[pos - cols]);
+                        intra_map[pos] = true;
+                    }
+                    if four && can_predict {
+                        ac = b.flag()?;
+                    }
+                    if count < 4 && self.overlap && q >= 9 && wide.is_empty() {
+                        wide.resize(frame.len(), 0i16);
                     }
                     diagonal = above[3];
                     vectors[x + 1] = current;
                     let mask = pattern;
+                    // Take the median only over inter-coded luma blocks.
                     let chroma: [i32; 2] = std::array::from_fn(|axis| {
-                        let mut a = current.map(|v| v[axis]);
+                        if count < 2 {
+                            return 0;
+                        }
+                        let mut a = std::array::from_fn::<_, 4, _>(|j| {
+                            if local[j] { i32::MAX } else { current[j][axis] }
+                        });
                         a.sort_unstable();
-                        (a[1] + a[2]) / 2
+                        (a[(count - 1) / 2] + a[count / 2]) / 2
                     });
                     // Deblocking compares the nominal chroma vector before
                     // FASTUVMC rounds it for sample interpolation.
                     let nominal = chroma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
                     for j in 0..6 {
+                        let intra = local[j];
                         let mut residual = [0; 64];
                         if !intra && mask & (32 >> j) != 0 {
                             let mut k = 0;
@@ -758,14 +792,15 @@ impl Sequence {
             }
             self.finish(&mut b)?;
             if !wide.is_empty() {
-                for (start, len, stride, mb) in [
-                    (0, area, width, 16),
-                    (area, area / 4, width / 2, 8),
-                    (area + area / 4, area / 4, width / 2, 8),
+                for (start, len, stride) in [
+                    (0, area, width),
+                    (area, area / 4, width / 2),
+                    (area + area / 4, area / 4, width / 2),
                 ] {
-                    overlap_edges(&mut wide[start..start + len], stride, mb, &intra_map);
+                    let map = &intra_map[start / 64..(start + len) / 64];
+                    overlap_edges(&mut wide[start..start + len], stride, 8, map);
                     for (i, v) in wide[start..start + len].iter().enumerate() {
-                        if intra_map[i / stride / mb * mw + (i % stride) / mb] {
+                        if map[i / stride / 8 * (stride / 8) + (i % stride) / 8] {
                             output[start + i] = (v + 128).clamp(0, 255) as u8;
                         }
                     }
