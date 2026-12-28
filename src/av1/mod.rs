@@ -95,6 +95,7 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    display: (usize, usize),
     depth: usize,
     sb: usize,
     reduced: bool,
@@ -143,12 +144,10 @@ impl Sequence {
         let y = b.get(4)? + 1;
         let width = b.get(x)? + 1;
         let height = b.get(y)? + 1;
-        if width % 8 != 0
-            || height % 8 != 0
-            || width > 4096
-            || height > 4096
-            || width * height > 4096 * 2304
-        {
+        let display = (width, height);
+        let width = width.next_multiple_of(8);
+        let height = height.next_multiple_of(8);
+        if width > 4096 || height > 4096 || width * height > 4096 * 2304 {
             return None;
         }
         if !reduced && b.flag()? {
@@ -211,6 +210,7 @@ impl Sequence {
             return None;
         }
         Some(Self {
+            display,
             depth,
             sb,
             reduced,
@@ -288,13 +288,29 @@ pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
         }
     }
     let seq = seq?;
-    if separate && groups.is_empty() || m.w != 0 && (seq.width, seq.height) != (m.w, m.h) {
+    if separate && groups.is_empty() || m.w != 0 && seq.display != (m.w, m.h) {
         return None;
     }
-    m.w = seq.width;
-    m.h = seq.height;
+    (m.w, m.h) = seq.display;
     m.room()?;
-    let planes = seq.frame(header?, &groups)?;
+    let mut planes = seq.frame(header?, &groups)?;
+    // Coded dimensions round up to pairs of 4x4 units. Crop each plane
+    // independently so odd visible sizes retain the final chroma sample.
+    if seq.display != (seq.width, seq.height) {
+        let mut src = 0;
+        let mut dst = 0;
+        for scale in [1, 2, 2] {
+            let stride = seq.width / scale;
+            let n = m.w.div_ceil(scale);
+            for row in 0..m.h.div_ceil(scale) {
+                let start = src + row * stride;
+                planes.copy_within(start..start + n, dst);
+                dst += n;
+            }
+            src += stride * (seq.height / scale);
+        }
+        planes.truncate(dst);
+    }
     let shift = seq.depth - 8;
     if shift > 0 && m.signal.custom() {
         let bytes = planes

@@ -315,10 +315,12 @@ with tempfile.TemporaryDirectory() as temp:
     # Exercise frame-edge partitions, chroma-from-luma, palette caching
     # and directional prediction. Keep the comparison independent of
     # the encoder's decisions by using uncompressed source samples.
-    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True)]:
+    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True),(159,117,True),(17,31,True)]:
         import random
         size=w*h
-        raw=(random.Random(201 if w==320 else 205).randbytes(size*3//2)
+        stride=(w+1)//2
+        uv=stride*((h+1)//2)
+        raw=(random.Random(201 if w==320 else 205).randbytes(size+uv*2)
              if noise else ff("-f","lavfi","-i","testsrc2=size=160x120:rate=4",
                               "-frames:v","4","-f","rawvideo","-"))
         name=f"av1-{w}x{h}.ivf"
@@ -327,11 +329,11 @@ with tempfile.TemporaryDirectory() as temp:
            "-c:v","libaom-av1","-crf","0","-g","1","-cpu-used","6","-tiles","1x1",name)
         actual=example("rgb",name)
         expected=bytearray()
-        for start in range(0,len(raw),size*3//2):
+        for start in range(0,len(raw),size+uv*2):
             for i in range(size):
-                j=start+size+(i//w//2)*(w//2)+i%w//2
+                j=start+size+(i//w//2)*stride+i%w//2
                 y=298*(raw[start+i]-16)+128
-                u,v=raw[j]-128,raw[j+size//4]-128
+                u,v=raw[j]-128,raw[j+uv]-128
                 expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
         assert actual==expected,name
         example("seek",name)

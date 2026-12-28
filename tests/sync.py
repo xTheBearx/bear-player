@@ -31,6 +31,8 @@ def fixtures(root,marks,hybrid):
         ("hevc.mp4","libx265","aac",["-x265-params","log-level=error:pools=none:wpp=0:open-gop=0","-aac_pns","0"]),
         ("vp8.webm","libvpx","libvorbis",[]),
         ("vp9.webm","libvpx-vp9","libvorbis",[]),
+        ("av1.webm","libaom-av1","libopus",["-crf","0","-g","1","-cpu-used","6","-application","lowdelay","-frame_duration","5"]),
+        ("av1.mp4","libaom-av1","aac",["-crf","0","-g","1","-cpu-used","6","-aac_pns","0"]),
         ("opus.webm","libvpx","libopus",["-ar","16000","-application","voip"]),
         ("hybrid.webm","libvpx","libopus",["-application","voip"]),
         ("celt.webm","libvpx-vp9","libopus",["-application","lowdelay","-frame_duration","5"]),
