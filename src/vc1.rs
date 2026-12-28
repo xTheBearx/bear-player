@@ -463,7 +463,7 @@ impl Sequence {
         let mvbook = b.get(2)?;
         let cbpbook = b.get(3)?;
         let pair_book = b.get(2)?;
-        b.skip(2 * four as usize)?;
+        let quad_book = if four { b.get(2)? } else { 0 };
         let quant_map = QuantMap::read(&mut b, self.dquant, q)?;
         let fixed = if self.variable_transform {
             if b.flag()? { Some(b.get(2)?) } else { None }
@@ -508,6 +508,7 @@ impl Sequence {
             vec![[0; 2]; mw * mh],
             vec![[0; 2]; if bidir { mw * mh } else { 0 }],
         ];
+        let mut paired = history.each_ref().map(|h| vec![[[0; 2]; 2]; h.len()]);
         for k in 0..mw * mh {
             let skipped = match &skip {
                 Some(v) => v[k],
@@ -518,7 +519,8 @@ impl Sequence {
             } else {
                 inter_symbol(&mut b, &INTER_ONE[modebook + 4 * (four && !bidir) as usize])?
             };
-            fields[k] = matches!(kind, 1 | 4);
+            let two = kind >= 5;
+            fields[k] = matches!(kind, 1 | 4 | 6 | 7);
             let both = bidir
                 && match &direct {
                     Some(v) => v[k],
@@ -535,14 +537,17 @@ impl Sequence {
             } else {
                 2
             };
-            let cbp = if kind == 2 {
+            let flip = two && bidir && mode != 2 && b.flag()?;
+            let cbp = if matches!(kind, 2 | 7) {
                 0
             } else {
                 inter_symbol(&mut b, &INTER_CBP[cbpbook])?
             };
-            let mask = if skipped || both || kind >= 3 {
+            let mask = if skipped || both || matches!(kind, 3 | 4) {
                 0
-            } else if mode == 2 {
+            } else if mode == 2 && two {
+                inter_symbol(&mut b, &QUAD_MASK[quad_book])?
+            } else if mode == 2 || two {
                 // ST 421 tables 120-123. Forward precedes backward.
                 let codes =
                     [[6, 5, 4, 7], [3, 4, 10, 11], [10, 4, 11, 3], [3, 11, 10, 4]][pair_book];
@@ -559,23 +564,50 @@ impl Sequence {
             } else {
                 2 >> mode
             };
-            let mut vectors = [[0; 2]; 2];
-            for dir in 0..=bidir as usize {
-                let mut mv = frame_predictor(&history[dir], k, mw);
-                if both {
-                    let scale = fraction - 256 * dir as i32;
-                    mv = decoder.colocated.get(k)?.map(|d| (d * scale + 128) >> 8);
-                } else if mask & (2 >> dir) != 0 {
-                    let delta = interlace_delta(&mut b, mvbook, range, extend)?;
-                    for axis in 0..2 {
-                        let limit = 1 << (WIDTHS[range][axis] - 1);
-                        mv[axis] = (mv[axis] + delta[axis] + limit).rem_euclid(2 * limit) - limit;
+            for field in 0..=two as usize {
+                for dir in 0..=bidir as usize {
+                    let mut mv = if two {
+                        field_predictor(&paired[dir], k, mw, field)
+                    } else {
+                        frame_predictor(&history[dir], k, mw)
+                    };
+                    let present = if !two {
+                        mask & (2 >> dir) != 0
+                    } else if mode == 2 {
+                        mask & (8 >> (field * 2 + dir)) != 0
+                    } else {
+                        dir == (mode ^ (field * flip as usize)) && mask & (2 >> field) != 0
+                    };
+                    if both {
+                        let scale = fraction - 256 * dir as i32;
+                        let top = decoder.colocated.get(k)?;
+                        let v = if field == 1 {
+                            decoder.colocated.get(k + mw * mh).unwrap_or(top)
+                        } else {
+                            top
+                        };
+                        mv = v.map(|d| (d * scale + 128) >> 8);
+                    } else if present {
+                        let delta = interlace_delta(&mut b, mvbook, range, extend)?;
+                        for a in 0..2 {
+                            let limit = 1 << (WIDTHS[range][a] - 1);
+                            mv[a] = (mv[a] + delta[a] + limit).rem_euclid(2 * limit) - limit;
+                        }
+                    }
+                    if two {
+                        paired[dir][k][field] = mv;
+                    } else {
+                        paired[dir][k] = [mv; 2];
                     }
                 }
-                vectors[dir] = mv;
-                history[dir][k] = mv;
             }
-            if cbp == 0
+            for dir in 0..=bidir as usize {
+                let [a, b] = paired[dir][k];
+                history[dir][k] = std::array::from_fn(|i| (a[i] + b[i] + 1) >> 1);
+            }
+            let vectors = [history[0][k], if bidir { history[1][k] } else { [0; 2] }];
+            if !two
+                && cbp == 0
                 && !self.filter
                 && mode != 2
                 && (!bidir || mode == 1)
@@ -599,6 +631,40 @@ impl Sequence {
                 };
                 for y in k / mw * size..(k / mw + 1) * size {
                     for x in k % mw * size..(k % mw + 1) * size {
+                        if two {
+                            let sample = |dir: usize| -> Option<i32> {
+                                let mut mv = paired[dir][k][y % 2];
+                                if !luma {
+                                    mv[0] = (mv[0] + i32::from(mv[0] & 3 == 3)) >> 1;
+                                    let d = mv[1];
+                                    mv[1] = (d >> 4) * 8
+                                        + [0, 0, 1, 2, 4, 4, 5, 6, 2, 2, 3, 8, 6, 6, 7, 12]
+                                            [(d & 15) as usize];
+                                }
+                                let line = y as i32 + (mv[1] >> 2);
+                                let parity = (line & 1) as usize;
+                                let rows = (bounds[1] + 1 - parity) / 2;
+                                if rows == 0 {
+                                    return None;
+                                }
+                                mv[1] = ((line >> 1) << 2) + (mv[1] & 3);
+                                Some(interpolate(
+                                    &[past, future][dir][base + stride * parity..],
+                                    stride * 2,
+                                    [bounds[0], rows],
+                                    [x, 0],
+                                    mv,
+                                    rounding,
+                                    luma,
+                                ))
+                            };
+                            out[base + y * stride + x] = if mode == 2 {
+                                ((sample(0)? + sample(1)? + 1) >> 1) as u8
+                            } else {
+                                sample(mode ^ ((y % 2) * flip as usize))? as u8
+                            };
+                            continue;
+                        }
                         let sample = |dir: usize| {
                             interpolate_with_parity(
                                 &[past, future][dir][base..],
@@ -693,7 +759,15 @@ impl Sequence {
             }
         }
         if !bidir {
+            // A subsequent one-vector direct B macroblock uses the top
+            // vector. The averaged predictor is only used inside the P frame.
+            for (mv, pair) in history[0].iter_mut().zip(&paired[0]) {
+                *mv = pair[0];
+            }
             decoder.colocated = std::mem::take(&mut history[0]);
+            if paired[0].iter().any(|p| p[0] != p[1]) {
+                decoder.colocated.extend(paired[0].iter().map(|p| p[1]));
+            }
         }
         self.finish(&mut b)?;
         if bidir {
@@ -2693,16 +2767,31 @@ const INTER_CBP: [[u32; 64]; 8] = [
         1470, 1471, 32, 528, 529, 530, 92, 729, 730, 531,
     ],
 ];
-// Tables 160–167, one-vector entries in order of appearance.
-const INTER_ONE: [[u32; 5]; 8] = [
-    [25, 54, 4, 49, 48],
-    [15, 16, 69, 6, 9],
-    [5, 4, 26, 55, 108],
-    [23, 353, 3, 10, 177],
-    [54, 49, 4, 111, 96],
-    [11, 109, 8, 15, 55],
-    [31, 14, 60, 41, 169],
-    [23, 710, 3, 10, 705],
+// Tables 116–119, four motion vector presence flags.
+const QUAD_MASK: [[u32; 16]; 4] = [
+    [
+        46, 122, 123, 57, 44, 58, 47, 31, 45, 56, 59, 8, 60, 9, 10, 6,
+    ],
+    [
+        24, 50, 51, 20, 52, 21, 62, 27, 53, 63, 22, 28, 23, 29, 30, 4,
+    ],
+    [
+        31, 22, 23, 18, 24, 19, 60, 25, 26, 61, 20, 27, 21, 28, 29, 8,
+    ],
+    [
+        4, 27, 28, 20, 29, 21, 62, 48, 30, 63, 22, 49, 23, 50, 51, 26,
+    ],
+];
+// Tables 160–167, one-vector and two-field modes in table order.
+const INTER_ONE: [[u32; 8]; 8] = [
+    [25, 54, 4, 49, 48, 26, 5, 7],
+    [15, 16, 69, 6, 9, 5, 14, 35],
+    [5, 4, 26, 55, 108, 24, 7, 25],
+    [23, 353, 3, 10, 177, 45, 89, 4],
+    [54, 49, 4, 111, 96, 26, 5, 7],
+    [11, 109, 8, 15, 55, 14, 9, 10],
+    [31, 14, 60, 41, 169, 22, 6, 47],
+    [23, 710, 3, 10, 705, 45, 89, 4],
 ];
 fn inter_symbol(b: &mut Bits, codes: &[u32]) -> Option<usize> {
     let mut prefix = 1;
@@ -2783,6 +2872,32 @@ fn interlace_delta(b: &mut Bits, book: usize, range: usize, extend: usize) -> Op
     None
 }
 
+fn field_predictor(p: &[[[i32; 2]; 2]], k: usize, w: usize, dir: usize) -> [i32; 2] {
+    let mut a = [[0; 2]; 3];
+    let mut n = 0;
+    if k % w != 0 {
+        a[n] = p[k - 1][dir];
+        n += 1;
+    }
+    if k >= w {
+        a[n] = p[k - w][dir];
+        n += 1;
+        if w > 1 {
+            a[n] = p[if k % w == w - 1 { k - w - 1 } else { k - w + 1 }][dir];
+            n += 1;
+        }
+    }
+    let same = |mv: &[i32; 2]| mv[1] & 4 == 0;
+    let num = a[..n].iter().filter(|m| same(m)).count();
+    if n == 3 && (num == 0 || num == 3) {
+        return std::array::from_fn(|j| a[0][j].clamp(a[1][j].min(a[2][j]), a[1][j].max(a[2][j])));
+    }
+    a[..n]
+        .iter()
+        .find(|v| same(v) == (num * 2 >= n))
+        .copied()
+        .unwrap_or_default()
+}
 fn frame_predictor(v: &[[i32; 2]], k: usize, mw: usize) -> [i32; 2] {
     if k < mw {
         return if k > 0 { v[k - 1] } else { [0; 2] };
@@ -3306,6 +3421,7 @@ mod syntax_tests {
         for codes in INTER_CBP
             .iter()
             .map(|t| &t[1..])
+            .chain(QUAD_MASK.iter().map(|t| &t[..]))
             .chain(INTER_ONE.iter().map(|t| &t[..]))
         {
             for (idx, &code) in codes.iter().enumerate() {

@@ -2459,6 +2459,58 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","ibres.vc1","-c","copy","-packet_size","512","ibres.wmv")
     compare_video("ibres.wmv",15)
     example("seek","ibres.wmv")
+    # Independent top and bottom vectors, then mixed frame, skipped
+    # and field motion. A direct B frame references each P anchor.
+    for variant in range(8):
+        case=variant%4
+        stream=inter_sequence+unit(14,"0100000000011000")
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            bits="10010"+"10011"+"00"+"00000"+"0"*9+"110"
+            for mb in range(80):
+                if case>=2 and (mb+i)%4==2:
+                    bits+="000101"+str(mb%2)
+                    continue
+                if case>=2 and (mb+i)%4==1:
+                    bits+="1"
+                    continue
+                bits+="01111"
+                for field in range(2):
+                    axis=case%2 if case<2 else (field+i)%2
+                    sign=field if case<2 else (mb+i+field)%2
+                    bits+=("101","00")[axis]+str(sign)
+            stream+=unit(13,bits)
+            if variant>=4:
+                stream+=unit(13,"101010"+"10011"+"000"+"0"+"1010"+"0"*8+"00000"+"0"*11+"110"+"011"*80)
+            else:
+                stream+=unit(13,"101010"+"10011"+"000"+"0"+("1010"+"0"*8)*2+"0"*11+"110")
+        name=f"mixedtwo{variant}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",24)
+        example("seek",name+".wmv")
+    # Forward, backward, switch directions between fields, interpolated and direct.
+    for case in range(5):
+        stream=inter_sequence+unit(14,"0100000000011000")
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            if not i:
+                continue
+            direct=("1010" if case==4 else "0010")+"0"*8
+            bits="101010"+"10011"+"000"+"0"+direct+"00000"+"0"*11+"110"
+            for mb in range(80):
+                bits+="011"
+                if case==4:
+                    continue
+                bits+=("10011","0011","10111","1110")[case]
+                for j in range(4 if case==3 else 2):
+                    bits+=("101","00")[(i+j)%2]+str((mb+j)%2)
+            stream+=unit(13,bits)
+        name=f"btwo{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
     # BI pairs are coded after their following reference.
     for name in ("fpair","fbottom","fref","fbi"):

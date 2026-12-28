@@ -192,7 +192,11 @@ requires ignoring FASTUVMC on interlaced frames. The reference decoder
 changes some chroma samples for interpolated B blocks with that flag set.
 The regression compares against the reference with FASTUVMC clear and
 requires both flag values to produce identical output in Bear Player.
-Mixed field motion and multiple vectors per direction remain unsupported.
+Interlaced frame P and B macroblocks can switch between frame prediction
+and independent top and bottom vectors. B blocks can change direction
+between fields or interpolate both references. Direct prediction uses the
+top anchor vector for frame motion and both anchor vectors for field motion.
+Four-vector P macroblocks in interlaced frames remain unsupported.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,
