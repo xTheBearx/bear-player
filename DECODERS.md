@@ -323,8 +323,12 @@ or 0x46 plus an optional subdivision field in bits 3–5. Values one
 through four allow frames divided into two, four, eight or sixteen
 minimum units of at least 128 samples. Each block can span any positive
 number of remaining units. The last single unit has implicit length.
-The reader accepts shared boundaries and explicit masks selecting all
-channels. Independent lossless channel boundaries remain unsupported.
+Channels can use shared or independent boundaries. Explicit masks select
+a nonempty group among the channels at the earliest unfinished position.
+Channels that rejoin at the same position and length share one payload.
+The decoder reads every coded plane for prediction and mixes only the
+channels assigned to that interval. Tests cover both stereo orders,
+mid-frame joins and unequal groups for three to eight channels.
 Reset, continuation and literal blocks can occur in the same frame.
 Literal channel planes contain 16- or 24-bit signed samples,
 optionally with a common number of trailing zero bits omitted.

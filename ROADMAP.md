@@ -96,6 +96,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless literal blocks, omitted low bits, 16/24-bit PCM, multichannel downmix and indexed WAV/ASF playback
 - [x] WMA Lossless frame tail trimming, suppressed frames, split header parsing and indexed seeking on the trimmed timeline
 - [x] WMA Lossless variable-length shared blocks, explicit all-channel masks, mixed prediction and literal blocks, split layouts and trimmed seeks
+- [x] Independent WMA Lossless block lengths with mid-frame joins, stereo and surround routing, WAV and ASF seek comparisons
 - [x] WMA Lossless reset frames with single-stage adaptive prediction, Rice residuals, inactive channels, 16- and 24-bit PCM comparisons and seeks
 - [x] WMA Lossless adaptive Rice decay, common factor restoration and omitted low bits in predictive frames
 - [x] WMA Lossless optional per-channel position fields in reset and continuation frames

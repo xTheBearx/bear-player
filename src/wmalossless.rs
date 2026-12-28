@@ -296,8 +296,9 @@ fn mix_plane(samples: &mut [[f32; 2]], values: &[i32], width: usize, weights: [f
 // three-unit block is valid, so a transform-size shift is insufficient.
 #[derive(Default)]
 struct Layout {
-    sizes: [usize; 16],
-    count: usize,
+    // A nonzero entry marks the start of a block and gives its
+    // length in units. Each channel covers the complete frame.
+    sizes: [[u8; 16]; 8],
     reset: bool,
     kept: usize,
 }
@@ -308,19 +309,31 @@ fn layout(b: &mut Bits, n: usize, shift: usize, channels: usize) -> Option<Layou
     }
     let shared = b.flag()? || shift == 0 || channels == 1;
     let mut plan = Layout::default();
-    let mut remaining = 1usize << shift;
-    while remaining > 0 {
-        let units = if remaining == 1 {
-            1
-        } else {
-            if !shared && b.get(channels)? != (1 << channels) - 1 {
-                return None;
+    let units = 1usize << shift;
+    let mut cursor = [0usize; 8];
+    let positions = &mut cursor[..channels];
+    while let Some(start) = positions.iter().min().copied().filter(|&p| p < units) {
+        let last = start + 1 == units;
+        let explicit = !shared && !last && positions.iter().filter(|&&p| p == start).count() > 1;
+        let mut selected = 0u8;
+        for (ch, &pos) in positions.iter().enumerate() {
+            if pos == start && (!explicit || b.flag()?) {
+                selected |= 1 << ch;
             }
-            1 + b.get(shift)?
-        };
-        remaining = remaining.checked_sub(units)?;
-        plan.sizes[plan.count] = units * (n >> shift);
-        plan.count += 1;
+        }
+        if selected == 0 {
+            return None;
+        }
+        let len = if last { 1 } else { 1 + b.get(shift)? };
+        if start + len > units {
+            return None;
+        }
+        for (ch, pos) in positions.iter_mut().enumerate() {
+            if selected & (1 << ch) != 0 {
+                plan.sizes[ch][start] = len as u8;
+                *pos += len;
+            }
+        }
     }
     // The optional first position does not remove output samples in
     // reference streams. Only the second count trims the reconstructed tail.
@@ -371,11 +384,34 @@ pub(crate) fn decode_frame(
     b.end = end;
 
     let plan = layout(b, samples.len(), shift, mix.len())?;
-    let mut start = 0;
-    for (i, &n) in plan.sizes[..plan.count].iter().enumerate() {
-        let reset = if i == 0 { plan.reset } else { b.flag()? };
-        decode_block(state, b, reset, mix, depth, &mut samples[start..start + n])?;
-        start += n;
+    let unit = samples.len() >> shift;
+    let mut first = true;
+    for start in 0..1usize << shift {
+        for ch in 0..mix.len() {
+            let size = plan.sizes[ch][start];
+            if size == 0 || plan.sizes[..ch].iter().any(|row| row[start] == size) {
+                continue;
+            }
+            // Each distinct interval has one payload, in channel order.
+            // Read every coded plane for prediction, routing only members
+            // of the interval to the output.
+            let mut routing = [[0.; 2]; 8];
+            for (i, &weights) in mix.iter().enumerate() {
+                if plan.sizes[i][start] == size {
+                    routing[i] = weights;
+                }
+            }
+            let reset = if first { plan.reset } else { b.flag()? };
+            first = false;
+            decode_block(
+                state,
+                b,
+                reset,
+                &routing[..mix.len()],
+                depth,
+                &mut samples[start * unit..(start + size as usize) * unit],
+            )?;
+        }
     }
     if b.pos + 2 != end || b.flag()? {
         return None;
@@ -541,6 +577,26 @@ fn decode_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_layout_bounds() {
+        // Empty masks cannot advance any channel.
+        assert!(layout(&mut Bits::new(&[0; 8]), 512, 2, 2).is_none());
+        // Left uses a full frame. Right selects two halves. The last
+        // ready channel and the last unit both have implicit fields.
+        let data = [0b01010010];
+        for end in 0..=7 {
+            let mut bits = Bits::new(&data);
+            bits.end = end;
+            let parsed = layout(&mut bits, 512, 1, 2);
+            assert_eq!(parsed.is_some(), end == 7);
+            if let Some(plan) = parsed {
+                assert_eq!(plan.sizes[0][..2], [2, 0]);
+                assert_eq!(plan.sizes[1][..2], [1, 1]);
+                assert!(plan.reset);
+            }
+        }
+    }
+
     #[test]
     fn predictor_seed_bounds() {
         let mut filter = Filter {
