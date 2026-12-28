@@ -24,6 +24,13 @@ fn main() {
             let title = bear_player::dvd::titles(path).unwrap().remove(0);
             let buttons = bear_player::dvd::menu(&title);
             assert_eq!(buttons[0].1, title);
+            let disc: Vec<_> = buttons
+                .iter()
+                .filter(|row| row.0.starts_with("Disc "))
+                .collect();
+            assert_eq!(disc.len(), 1);
+            assert_eq!(disc[0].0, "Disc 2 · Title 2 / Chapter 1");
+            assert_eq!(disc[0].1, title);
             assert_eq!(bear_player::dvd::menu_at(&title, 0.199), buttons);
             let later = bear_player::dvd::menu_at(&title, 0.2);
             assert_eq!(later.len(), buttons.len() + 1);
@@ -33,7 +40,7 @@ fn main() {
             assert!(buttons.last().unwrap().0.starts_with("Root 4 "));
             assert!(later.last().unwrap().0.starts_with("Root 4 "));
             if path.parent().unwrap().ends_with("angles") {
-                assert_eq!(buttons.len(), 4);
+                assert_eq!(buttons.len(), 5);
                 let (actions, picture) = bear_player::dvd::presentation(&title, 0.);
                 assert_eq!(actions, buttons);
                 let menu = path.with_file_name("VTS_01_0.VOB");
@@ -43,15 +50,15 @@ fn main() {
                     assert_eq!(pic.rgb, all.frames[0]);
                     assert_eq!(
                         pic.buttons,
-                        vec![(2, [16, 8, 144, 28]), (3, [16, 86, 144, 106])]
+                        vec![(3, [16, 8, 144, 28]), (4, [16, 86, 144, 106])]
                     );
                 } else {
                     assert!(picture.is_none());
                 }
                 assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));
                 let alternate = bear_player::dvd::menu(&buttons[1].1);
-                assert_eq!(alternate[2].1, buttons[1].1);
-                assert_eq!(alternate[2].2, 0.2);
+                assert_eq!(alternate[3].1, buttons[1].1);
+                assert_eq!(alternate[3].2, 0.2);
             }
             assert_eq!(buttons.last().unwrap().2, 0.2);
             assert_eq!(Media::playback(&title).unwrap().duration(), live.duration());

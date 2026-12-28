@@ -12,8 +12,10 @@ def make_disc(root):
     vmg = bytearray(4096)
     vmg[:12] = b"DVDVIDEO-VMG"
     struct.pack_into(">I", vmg, 0xc4, 1)
-    struct.pack_into(">H2xI", vmg, 2048, 1, 19)
-    vmg[2062:2064] = bytes([1, 1])
+    # Disc title one is missing. A valid JumpTT must still reach title two.
+    struct.pack_into(">H2xI", vmg, 2048, 2, 31)
+    vmg[2062:2064] = bytes([99, 1])
+    vmg[2074:2076] = bytes([1, 1])
     (root / "VIDEO_TS.IFO").write_bytes(vmg)
     vts = bytearray(6144)
     vts[:12] = b"DVDVIDEO-VTS"
@@ -53,6 +55,10 @@ def make_disc(root):
     nav[0xbb+46:0xbb+54] = bytes([0x30, 0x35, 0, 1, 0, 1, 0x87, 0])
     nav[0xbb+64:0xbb+72] = bytes([0x20, 4, 0, 0, 0, 0, 0, 1])
     (root / "VTS_01_0.VOB").write_bytes(nav)
+    nav[0x9e] = 2
+    nav[0xbb+10:0xbb+18] = bytes([0x30, 2, 0, 0, 0, 1, 0, 0])
+    nav[0xbb+28:0xbb+36] = bytes([0x30, 0x52, 0, 0, 0, 2, 0x84, 0x85])
+    (root / "VIDEO_TS.VOB").write_bytes(nav)
 
 
 def make_angles(root):
@@ -65,7 +71,7 @@ def make_angles(root):
     (root / "VTS_01_2.VOB").write_bytes(second)
     manager = root / "VIDEO_TS.IFO"
     vmg = bytearray(manager.read_bytes())
-    vmg[2057] = 2
+    vmg[2069] = 2
     manager.write_bytes(vmg)
     path = root / "VTS_01_0.IFO"
     vts = bytearray(path.read_bytes())

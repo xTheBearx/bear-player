@@ -33,6 +33,17 @@ fn sibling(path: &Path, name: String) -> PathBuf {
     }
 }
 pub fn titles(path: &Path) -> Option<Vec<PathBuf>> {
+    Some(
+        numbered_titles(path)?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect(),
+    )
+}
+
+// Keep the VMG title number even when other title sets are unavailable.
+// Queue indices are dense but JumpTT and SPRM 4 use disc numbering.
+fn numbered_titles(path: &Path) -> Option<Vec<(usize, PathBuf)>> {
     let b = read(path)?;
     let mut out = vec![];
     if b.starts_with(b"DVDVIDEO-VMG") {
@@ -42,12 +53,12 @@ pub fn titles(path: &Path) -> Option<Vec<PathBuf>> {
             let n = *t.get(15 + 12 * i)?;
             let ifo = sibling(path, format!("VTS_{set:02}_0.IFO"));
             if ifo.is_file() && set > 0 && set <= 99 && n > 0 && n <= 99 {
-                out.push(ifo.join(format!("Title {n:02}.dvd")))
+                out.push((i + 1, ifo.join(format!("Title {n:02}.dvd"))))
             }
         }
     } else if b.starts_with(b"DVDVIDEO-VTS") {
         for n in 1..=u16at(table(&b, 0xc8)?, 0)?.min(99) {
-            out.push(path.join(format!("Title {n:02}.dvd")))
+            out.push((n, path.join(format!("Title {n:02}.dvd"))))
         }
     }
     (!out.is_empty()).then_some(out)
@@ -501,21 +512,18 @@ fn collect_menu(
     }
     let manager = sibling(ifo, "VIDEO_TS.IFO".into());
     for (global, source) in [(true, manager.as_path()), (false, ifo)] {
-        let Some(titles) = titles(source) else {
+        let Some(titles) = numbered_titles(source) else {
             continue;
         };
         if global {
-            // Do not renumber titles when a referenced title set is absent.
-            registers.volume_title = read(source).and_then(|vmg| {
-                let table = table(&vmg, 0xc4)?;
-                if u16at(table, 0)? != titles.len() {
-                    return None;
-                }
-                titles
-                    .iter()
-                    .position(|p| p.parent() == Some(ifo) && selection(p).map(|v| v.0) == Some(n))
-                    .map(|i| i + 1)
-            });
+            let mut matches = titles
+                .iter()
+                .filter(|(_, p)| p.parent() == Some(ifo) && selection(p).map(|v| v.0) == Some(n));
+            registers.volume_title = matches.next().map(|(number, _)| *number);
+            // Duplicate references cannot be distinguished from the path.
+            if matches.next().is_some() {
+                registers.volume_title = None;
+            }
         }
         let Some(stem) = source.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -564,7 +572,7 @@ fn collect_menu(
                 if title == 0 || chapter == 0 {
                     continue;
                 }
-                let Some(target) = titles.get(title - 1) else {
+                let Some((_, target)) = titles.iter().find(|(id, _)| *id == title) else {
                     continue;
                 };
                 // A chapter button within this title keeps the selected angle.
