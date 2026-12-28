@@ -1,4 +1,4 @@
-"""Optional black-box calibration for the WMA Voice comfort-noise model.
+"""Optional black-box calibration for the WMA Voice noise and fixed speech models.
 
 Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
 and redirect stdout to a temporary file to inspect the Rust tables.
@@ -16,7 +16,7 @@ import scipy.sparse.linalg as sl
 from scipy.linalg import solve_toeplitz
 
 
-def pcm(values, gains=None, flags=0):
+def pcm(values, gains=None, flags=0, fixed=None):
     groups = "".join(f"{i//3:03b}" for i in range(17))
     ext = bytearray(46)
     ext[18:22] = pack("<I", flags)
@@ -28,7 +28,13 @@ def pcm(values, gains=None, flags=0):
         for j in range(3):
             gain = gains[i*3+j] if gains is not None else 100
             width = 34 if flags & 4096 else 24
-            bits += f"{index:0{width}b}00{gain:08b}"
+            if fixed is None:
+                bits += f"{index:0{width}b}00{gain:08b}"
+            else:
+                bits += f"{index:0{width}b}01"
+                first = i*6+j*2
+                for k in (first, first+1):
+                    bits += f"{fixed[0][k]:08b}{fixed[1][k]:06b}"
         data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
     body = b"WAVEfmt " + pack("<I", len(fmt)) + fmt + b"data" + pack("<I", len(data)) + data
     wav = b"RIFF" + pack("<I", len(body)) + body
@@ -128,7 +134,7 @@ def fit():
 def tables(co,shift,gains,noise,wide,offset):
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
-    print("// Estimated from synthetic comfort noise by tests/voice_calibration.py")
+    print("// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py")
     print("#[rustfmt::skip]\nconst BOOK: [[f64; 10]; 384] = [")
     for r in co:
         print("    "+row(r)+",")
@@ -151,5 +157,32 @@ def tables(co,shift,gains,noise,wide,offset):
     print("#[rustfmt::skip]\nconst OFFSET: [f64; 16] = "+row(offset)+";")
 
 
+def fixed_tables():
+    # Invert a known stationary filter, then fit the overlapping 80-tap
+    # excitation windows and relative gains. No decoded audio is stored.
+    coeff, _ = excitation(12)
+    offsets = np.arange(1032) % 256
+    def residual(indices, levels):
+        data = pcm([0x555555]*(len(indices)//6), fixed=(indices, levels))
+        return np.convolve(data, coeff)[:len(data)].reshape(-1, 80)[2:]
+    windows = residual(offsets, np.full(len(offsets), 32))
+    taps = offsets[2:, None] + np.arange(80)
+    shape = np.bincount(taps.ravel(), windows.ravel()) / np.bincount(taps.ravel())
+    assert np.std(windows-shape[taps]) < 1e-7
+    levels = np.arange(1032) % 64
+    measured = residual(np.zeros(len(levels), dtype=int), levels)
+    base = shape[:80]
+    ratios = (measured@base) / (base@base)
+    scales = np.array([np.median(ratios[levels[2:] == k]) for k in range(64)])
+    scales[:2] = 0.0  # Both codes produce zero from a reset filter.
+    assert np.std(measured - scales[levels[2:], None]*base) < 1e-6
+    for name, values in [("FIXED", shape), ("SCALE", scales)]:
+        print(f"#[rustfmt::skip]\nconst {name}: [f64; {len(values)}] = [")
+        for i in range(0, len(values), 8):
+            print("    " + ", ".join(f"{v:.9e}" for v in values[i:i+8]) + ",")
+        print("];")
+
+
 if __name__ == "__main__":
     tables(*spectral(False), *fit(), *spectral(True))
+    fixed_tables()

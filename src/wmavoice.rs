@@ -1,4 +1,4 @@
-// Experimental WMA Voice independent ten- and sixteen-pole comfort-noise frames.
+// Experimental WMA Voice independent ten- and sixteen-pole comfort-noise and fixed speech frames.
 // The numerical estimates and their derivation live in tests/voice_calibration.py.
 use crate::{LIMIT, Media, bits::Bits, le, short};
 use std::{
@@ -13,33 +13,47 @@ struct Group {
     keep: usize,
 }
 
-fn parse(bits: &mut Bits, start: usize, wide: bool, noise_group: usize) -> Option<Group> {
-    if bits.get(1)? != 1 {
-        return None;
+// One packed frame stores a 34-bit spectral index, a speech bit and
+// either two 14-bit position/gain pairs or an 8-bit noise level.
+const SPEECH: u64 = 1 << 28;
+enum Issue {
+    Short,
+    Invalid,
+}
+fn parse(bits: &mut Bits, start: usize, wide: bool, codes: &[usize; 2]) -> Result<Group, Issue> {
+    let mut read = |n| bits.get(n).ok_or(Issue::Short);
+    if read(1)? != 1 {
+        return Err(Issue::Invalid);
     }
-    let keep = if bits.get(1)? == 1 {
-        bits.get(12)?
-    } else {
-        480
-    };
+    let keep = if read(1)? == 1 { read(12)? } else { 480 };
     if !(1..=480).contains(&keep) {
-        return None;
+        return Err(Issue::Invalid);
     }
     let mut frames = [0; 3];
     for f in &mut frames {
-        let high = if wide { bits.get(10)? as u64 } else { 0 };
-        let index = (high << 24) | bits.get(24)? as u64;
-        for _ in 0..noise_group {
-            if bits.get(2)? != 3 {
-                return None;
+        let high = if wide { read(10)? as u64 } else { 0 };
+        let index = (high << 24) | read(24)? as u64;
+        let mut code = 0;
+        loop {
+            let pair = read(2)?;
+            code += pair;
+            if pair != 3 {
+                break;
+            }
+            if code >= 17 {
+                return Err(Issue::Invalid);
             }
         }
-        if bits.get(2)? != 0 {
-            return None;
-        }
-        *f = (index << 8) | bits.get(8)? as u64;
+        let payload = if code == codes[0] {
+            read(8)? as u64
+        } else if code == codes[1] {
+            SPEECH | read(28)? as u64
+        } else {
+            return Err(Issue::Invalid);
+        };
+        *f = (index << 29) | payload;
     }
-    Some(Group {
+    Ok(Group {
         start,
         frames,
         keep,
@@ -90,14 +104,14 @@ fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
     })
 }
 
-fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize) -> [f64; 16] {
+fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize, t: f64) -> [f64; 16] {
     // Pair conjugate roots of the symmetric and antisymmetric polynomials.
     let mut polys = [[0.; 18]; 2];
     for (side, p) in polys.iter_mut().enumerate() {
         p[0] = 1.;
         p[1] = if side == 0 { 1. } else { -1. };
         for j in (side..order).step_by(2) {
-            let c = -2. * ((previous[j] + current[j]) * 0.5).cos();
+            let c = -2. * (previous[j] * (1. - t) + current[j] * t).cos();
             for k in (1..order + 2).rev() {
                 p[k] += c * p[k - 1] + if k >= 2 { p[k - 2] } else { 0. };
             }
@@ -114,39 +128,50 @@ impl Synth {
         mut out: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<()> {
         for (j, &frame) in g.frames.iter().enumerate() {
-            let current = angles(frame >> 8, alternate, self.order);
-            let a = predictor(&self.previous, &current, self.order);
-            self.previous = current;
-            let level = GAIN[(frame & 255) as usize];
-            for n in 0..160 {
-                // xorshift64* scaled to unit variance. Preserve state across trims.
-                self.seed ^= self.seed >> 12;
-                self.seed ^= self.seed << 25;
-                self.seed ^= self.seed >> 27;
-                let r = (self.seed.wrapping_mul(2685821657736338717) >> 32) as i32;
-                // Match the short-lag autocorrelation of the excitation.
-                let white = r as f64 * (3f64.sqrt() / 2147483648.);
-                let colored = COLOR[1..]
-                    .iter()
-                    .zip(&self.noise)
-                    .fold(white * COLOR[0], |sum, (a, b)| sum + a * b);
-                self.noise.rotate_right(1);
-                self.noise[0] = colored;
-                let mut x = colored * level;
-                for (&c, &y) in a[..self.order].iter().zip(&self.history) {
-                    x -= c * y
-                }
-                if !x.is_finite() || x.abs() > 1e6 {
-                    return None;
-                }
-                self.history.rotate_right(1);
-                self.history[0] = x;
-                if j * 160 + n < g.keep
-                    && let Some(dst) = out.as_mut()
-                {
-                    dst.push([x.clamp(-1., 1.) as f32; 2])
+            let current = angles(frame >> 29, alternate, self.order);
+            let blocks = if frame & SPEECH != 0 { 2 } else { 1 };
+            let size = 160 / blocks;
+            for block in 0..blocks {
+                let t = (block as f64 + 0.5) / blocks as f64;
+                let a = predictor(&self.previous, &current, self.order, t);
+                let pair = (frame >> (14 * (1 - block))) as usize;
+                let offset = (pair >> 6) & 255;
+
+                for n in 0..size {
+                    let mut x = if blocks == 2 {
+                        FIXED[offset + n] * SCALE[pair & 63]
+                    } else {
+                        // xorshift64* scaled to unit variance. Preserve state across trims.
+                        self.seed ^= self.seed >> 12;
+                        self.seed ^= self.seed << 25;
+                        self.seed ^= self.seed >> 27;
+                        let r = (self.seed.wrapping_mul(2685821657736338717) >> 32) as i32;
+                        // Match the short-lag autocorrelation of the excitation.
+                        let white = r as f64 * (3f64.sqrt() / 2147483648.);
+                        let colored = COLOR[1..]
+                            .iter()
+                            .zip(&self.noise)
+                            .fold(white * COLOR[0], |sum, (a, b)| sum + a * b);
+                        self.noise.rotate_right(1);
+                        self.noise[0] = colored;
+                        colored * GAIN[(frame & 255) as usize]
+                    };
+                    for (&c, &y) in a[..self.order].iter().zip(&self.history) {
+                        x -= c * y
+                    }
+                    if !x.is_finite() || x.abs() > 1e6 {
+                        return None;
+                    }
+                    self.history.rotate_right(1);
+                    self.history[0] = x;
+                    if j * 160 + block * size + n < g.keep
+                        && let Some(dst) = out.as_mut()
+                    {
+                        dst.push([x.clamp(-1., 1.) as f32; 2])
+                    }
                 }
             }
+            self.previous = current;
         }
         Some(())
     }
@@ -182,14 +207,19 @@ impl Track {
             return None;
         }
         let mut types = Bits::new(&fmt[40..]);
-        // Each VLC group has three slots (the final group has two).
-        // Slots are assigned in frame-type order, so type zero always
-        // uses the first slot of its group, after the 11 escape pairs.
-        let noise_group = types.clone().get(3)?;
-        let mut remaining = [3u8, 3, 3, 3, 3, 2];
-        for _ in 0..17 {
-            let slots = remaining.get_mut(types.get(3)?)?;
-            *slots = slots.checked_sub(1)?;
+        // Frame types are assigned consecutive slots within each VLC group.
+        let mut codes = [0; 2];
+        let mut next = [0usize; 6];
+        for i in 0..17 {
+            let group = types.get(3)?;
+            let slot = next.get_mut(group)?;
+            if *slot >= 3 || group * 3 + *slot >= 17 {
+                return None;
+            }
+            if i < 2 {
+                codes[i] = group * 3 + *slot
+            }
+            *slot += 1;
         }
         r.seek(SeekFrom::Start(base)).ok()?;
         let mut packet = vec![0; stride];
@@ -198,9 +228,8 @@ impl Track {
         let mut count = 0usize;
         let wide = flags & 4096 != 0;
         let order = if wide { 16 } else { 10 };
-        let normal = (if wide { 134 } else { 104 }) + 6 * noise_group;
-        let trimmed = normal + 12;
-        let mut pending = [0u8; 22];
+        // At most 14 header bits and three 34+12+28 bit frames.
+        let mut pending = [0u8; 30];
         let mut used = 0;
         for _ in 0..bytes / stride as u64 {
             crate::index::active()?;
@@ -219,10 +248,7 @@ impl Track {
                 }
             }
             let carry = b.get(width)?;
-            if (carry == 0) != (used == 0)
-                || used + carry > trimmed
-                || starts > stride * 8 / normal + 1
-            {
+            if (carry == 0) != (used == 0) || used + carry > 237 || starts > stride * 8 / 104 + 1 {
                 return None;
             }
             if used > 0 {
@@ -235,13 +261,14 @@ impl Track {
                     pos: 0,
                     end: used,
                 };
-                if used < normal || (pending[0] & 64 != 0 && used < trimmed) {
-                    if starts != 0 || b.pos != b.end {
-                        return None;
-                    }
-                    continue;
+                let g = match parse(&mut joined, count, wide, &codes) {
+                    Ok(g) => g,
+                    Err(Issue::Short) if starts == 0 && b.pos == b.end => continue,
+                    Err(_) => return None,
+                };
+                if joined.pos + 1 == used && joined.get(1)? != 0 {
+                    return None;
                 }
-                let g = parse(&mut joined, count, wide, noise_group)?;
                 if joined.pos != used {
                     return None;
                 }
@@ -255,17 +282,24 @@ impl Track {
             }
             for i in 0..starts {
                 let left = b.end - b.pos;
-                if left < normal || (left < trimmed && b.clone().get(2)? & 1 != 0) {
-                    if i + 1 != starts || left == 0 {
-                        return None;
+                let mut trial = b.clone();
+                let g = match parse(&mut trial, count, wide, &codes) {
+                    Ok(g) => g,
+                    Err(Issue::Short) if i + 1 == starts && (1..236).contains(&left) => {
+                        for k in 0..left {
+                            pending[k / 8] |= (b.get(1)? as u8) << (7 - k % 8)
+                        }
+                        used = left;
+                        break;
                     }
-                    for k in 0..left {
-                        pending[k / 8] |= (b.get(1)? as u8) << (7 - k % 8)
-                    }
-                    used = left;
-                    break;
+                    Err(_) => return None,
+                };
+                b = trial;
+                // Independently encoded superframes have a zero separator.
+                // A carry count already identifies the next start position.
+                if i + 1 < starts && b.get(1)? != 0 {
+                    return None;
                 }
-                let g = parse(&mut b, count, wide, noise_group)?;
                 count = count.checked_add(g.keep)?;
                 groups.push(g);
             }
@@ -377,7 +411,7 @@ mod tests {
         decode(&mut m, &format(16), &[a, b].concat()).unwrap();
         assert_eq!(m.samples.len(), 825);
         let mut other = Media::default();
-        let joined = bytes(&format!("0000000001000000000{g}{h}0"));
+        let joined = bytes(&format!("0000000001000000000{g}0{h}"));
         decode(&mut other, &format(30), &joined).unwrap();
         assert_eq!(m.samples, other.samples);
     }
@@ -442,10 +476,32 @@ mod tests {
         assert!(decode(&mut m, &fmt, &data).is_none());
     }
     #[test]
+    fn fixed_speech_split_and_gain_extremes() {
+        let mut g = String::from("10");
+        for gain in [0, 1, 63] {
+            g.push_str(&format!(
+                "{:024b}01{:08b}{gain:06b}{:08b}{gain:06b}",
+                0x555555, 0, 255
+            ));
+        }
+        let first = packet(0, 1, 0, &g[..110]);
+        let last = packet(1, 0, 54, &g[110..]);
+        let mut m = Media::default();
+        assert!(decode(&mut m, &format(16), &first).is_none());
+        decode(&mut m, &format(16), &[first, last].concat()).unwrap();
+        assert_eq!(m.samples.len(), 480);
+        assert!(m.samples[..320].iter().all(|x| *x == [0., 0.]));
+        assert!(m.samples[320..].iter().any(|x| x[0].abs() > 0.01));
+        let mut complete = Media::default();
+        let data = bytes(&format!("0000000000100000000{g}0"));
+        decode(&mut complete, &format(23), &data).unwrap();
+        assert_eq!(m.samples, complete.samples);
+    }
+    #[test]
     fn reject_other_modes() {
         let mut m = Media::default();
         let mut data = packet(0, 1, 0, "10");
-        for bit in [4, 18, 44, 45, 78, 112] {
+        for bit in [4, 18, 44, 78, 112] {
             data[bit / 8] ^= 128 >> (bit % 8);
             assert!(decode(&mut m, &format(16), &data).is_none());
             data[bit / 8] ^= 128 >> (bit % 8);

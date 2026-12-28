@@ -1470,6 +1470,70 @@ with tempfile.TemporaryDirectory() as temp:
     # The sample rate controls the grid, even when the noise cutoff
     # comes from a neighboring rate.
     from struct import pack
+    # WMA Voice fixed excitation. Vary both position and level within
+    # a frame and change spectral indices at every frame boundary.
+    for flags in (0,4096,16384,20480):
+        stem="fixed-voice-"+str(flags)
+        private=bytearray(46)
+        private[18:22]=pack("<I",flags)
+        mapping=[j//3 for j in range(17)]
+        if flags&16384:
+            mapping[1],mapping[15]=5,0
+        groups="".join(f"{v:03b}" for v in mapping)
+        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+        rate=16000 if flags&4096 else 8000
+        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
+        width=34 if flags&4096 else 24
+        code="111111111100" if flags&16384 else "01"
+        data=bytearray()
+        for i in range(135):
+            bits=f"{i%16:04b}0000001"+"0"*9+"10"
+            for j in range(3):
+                index=((i*3+j)*1442695041)%(1<<width)
+                bits+=f"{index:0{width}b}"+code
+                for k in (i*6+j*2,i*6+j*2+1):
+                    bits+=f"{k*37%256:08b}{k*11%64:06b}"
+            data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        raw=example("pcm",stem+".wav")
+        assert raw==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        actual=array.array("f",raw)[::2]
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        assert len(actual)==len(ref)==135*480
+        err=math.sqrt(sum((a-max(-1,min(1,b)))**2 for a,b in zip(actual,ref))/len(ref))
+        print(stem,"RMS error",err,"peak",max(ref))
+
+        assert err<0.00002 and max(ref)>0.5
+
+    # Variable lengths in a single packet, changing between speech and noise.
+    # A noise frame has independent excitation. Compare the tail of each
+    # speech run after that excitation has decayed.
+    private=bytearray(46)
+    groups="".join(f"{j//3:03b}" for j in range(17))
+    private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+    fmt=pack("<HHIIHHH",10,1,8000,1000,60,16,46)+private
+    noise=f"{0x555555:024b}00{40:08b}"
+    speech=f"{0x555555:024b}01"+f"{237:08b}{37:06b}{121:08b}{32:06b}"
+    data=bytearray()
+    for i in range(75):
+        bits=f"{i%16:04b}0000010"+"0"*9+"10"+noise+2*speech+"010"+3*speech
+        data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+    body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/"mixed-voice.wav").write_bytes(b"RIFF"+pack("<I",len(body))+body)
+    ff("-i","mixed-voice.wav","-c","copy","-packet_size","1024","mixed-voice.wma")
+    raw=example("pcm","mixed-voice.wav")
+    assert raw==example("pcm","mixed-voice.wma")
+    example("seek","mixed-voice.wav","mixed-voice.wma")
+    actual=array.array("f",raw)[::2]
+    ref=array.array("f",ff("-i","mixed-voice.wav","-f","f32le","-"))
+    assert len(actual)==len(ref)==75*960
+    error=max(abs(a-b) for i,(a,b) in enumerate(zip(actual,ref)) if i%960>=800)
+    print("mixed speech tail error",error)
+    assert error<0.00001
+
     # WMA Voice comfort noise. The excitation is stochastic, so compare
     # energy and normalized autocorrelation across a range of lag times.
     for vi,(idx,gain,flags,keep) in enumerate([
