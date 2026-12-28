@@ -32,6 +32,7 @@ pub enum Layout {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
+    Main,
     Disc,
     Servers,
     Network,
@@ -162,6 +163,12 @@ pub struct Desktop {
     /// The side panel shows what the file is.
     facts: bool,
     scroll: usize,
+    /// The window fills the screen and the controls float over the picture.
+    full: bool,
+    /// Panel over the full screen picture: details, or else the queue.
+    over: Option<bool>,
+    /// Left end, width and top of the seek bar as last drawn.
+    track: (i32, i32, i32),
     /// Size and time of a file with missing parts when it was opened.
     stamp: Option<(u64, Option<std::time::SystemTime>)>,
     tried: Option<(f64, Instant)>,
@@ -672,7 +679,11 @@ impl Player {
                 }
                 if m == Menu::Search {
                     self.ui.offset = 0;
-                    self.ui.collapsed = false;
+                    if self.ui.full {
+                        self.ui.over = Some(false)
+                    } else {
+                        self.ui.collapsed = false
+                    }
                 }
 
                 if old != Some(m) {
@@ -774,6 +785,11 @@ impl Player {
                 self.ui.layout = v;
                 self.ui.facts &= v != Layout::Cinema;
                 self.ui.collapsed = v == Layout::Cinema
+            }
+            Action::ToggleQueue | Action::Details if self.ui.full => {
+                let facts = matches!(a, Action::Details);
+                self.ui.over = Some(facts).filter(|_| self.ui.over != Some(facts));
+                self.ui.scroll = 0
             }
             Action::ToggleQueue => {
                 // From the details the first press goes back to the queue.
@@ -982,9 +998,10 @@ impl Player {
             self.msg = format!("Settings error · {e}")
         }
     }
-    fn scrub(&mut self, x: i32, w: u32) {
+    fn scrub(&mut self, x: i32) {
+        let (left, width, _) = self.ui.track;
         if let Some(m) = &self.media {
-            self.seek((x - 20) as f64 / (w as f64 - 40.) * m.duration())
+            self.seek((x - left) as f64 / width.max(1) as f64 * m.duration())
         }
     }
 }
@@ -1114,6 +1131,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             input.start()
         } else if !typing && input.is_active() {
             input.stop()
+        }
+        let full = p.ui.pip.is_none() && c.window().fullscreen_state() != FullscreenType::Off;
+        if full != p.ui.full {
+            p.ui.full = full;
+            p.ui.over = None
         }
         view::present(&mut surface, &mut c, &f, &mut p)?;
         for e in events.poll_iter() {
@@ -1319,7 +1341,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         if y > 0 || n > 0 {
                             p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(4096)
                         }
-                    } else if p.ui.facts {
+                    } else if p.ui.over.unwrap_or(p.ui.facts && !p.ui.full) {
                         // The view limits this to the length of the text.
                         p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
                     } else {
@@ -1340,7 +1362,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         p.ui.dial = None
                     }
                     if p.ui.scrub {
-                        p.scrub(x, w)
+                        p.scrub(x)
                     }
                     if p.ui.drag.is_some() {
                         p.ui.hover = match p.hit(x, y) {
@@ -1369,7 +1391,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     }
                     Some(Action::Seek) => {
                         p.ui.scrub = true;
-                        p.scrub(x, w);
+                        p.scrub(x);
                         continue;
                     }
                     Some(a) => a,
@@ -1404,8 +1426,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         let now = Instant::now();
         p.ui.hidden = p.ui.pip.is_some()
-            || c.window().fullscreen_state() != FullscreenType::Off
+            || p.ui.full
                 && p.playing
+                && p.ui.over.is_none()
                 && activity.elapsed() > Duration::from_secs(3)
                 && p.ui.menu.is_none()
                 && p.ui.drag.is_none()
@@ -1603,6 +1626,36 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.pos, 6.);
         }
     }
+    // Full screen: the controls float, dark in either look.
+    p.ui.history.look = Look::Light;
+    p.ui.full = true;
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(
+        p.ui.buttons
+            .iter()
+            .all(|b| !matches!(b.1, Action::View(_) | Action::Track(_)))
+    );
+    press(p, &mut c, &|a| matches!(a, Action::Details));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
+    press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Track(_))));
+    press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Main)));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Audio)));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Main)));
+    p.action(Action::Hide, &mut c).unwrap();
+    let (left, width, _) = p.ui.track;
+    assert!(left > 40);
+    p.scrub(left + width / 2);
+    assert!((p.pos - 10.).abs() < 0.1);
+    p.seek(6.);
+    p.ui.full = false;
+    p.ui.history.look = Look::Dark;
+    view::present(&mut surface, &mut c, &font, p).unwrap();
     let facts = p.loader.details().unwrap();
     assert_eq!(facts.get("File", "Name"), Some("a.y4m"));
     assert_eq!(facts.get("Video", "Picture size"), Some("2 × 1"));

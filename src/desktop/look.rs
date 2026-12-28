@@ -44,6 +44,8 @@ pub(super) enum Icon {
     Compact,
     Queue,
     Details,
+    Menu,
+    Leave,
 }
 fn rgb(hex: u32) -> Color {
     Color::RGB((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -99,6 +101,24 @@ impl Look {
             warn: c(0xb35c00, 0xe0a040),
         }
     }
+}
+/// Colours of controls that float over a picture.
+pub(super) fn floating(custom: Option<usize>) -> Theme {
+    Theme {
+        chrome: rgb(0x1c1e22),
+        ink: rgb(0xf2f2f2),
+        muted: rgb(0xb4b8bf),
+        edge: rgb(0x4a4e55),
+        outline: rgb(0x70757e),
+        hover: rgb(0x3d4148),
+        ..Look::Dark.theme(custom)
+    }
+}
+/// A plate that lets some of the picture through.
+pub(super) fn glass(c: &mut WindowCanvas, r: Rect) {
+    c.set_blend_mode(sdl2::render::BlendMode::Blend);
+    round(c, r, 6, Color::RGBA(20, 22, 26, 219));
+    c.set_blend_mode(sdl2::render::BlendMode::None)
 }
 pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Color) {
     c.set_draw_color(color);
@@ -223,6 +243,17 @@ impl Theme {
             Icon::Compact => {
                 outline(c, -7, -5, 15, 11);
                 block(c, -7, 0, 15, 5)
+            }
+            Icon::Menu => {
+                for dy in [-5, 0, 5] {
+                    block(c, -8, dy - 1, 16, 2)
+                }
+            }
+            Icon::Leave => {
+                for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                    line(c, (x + 7 * sx, y + 3 * sy), (x + 3 * sx, y + 3 * sy), color);
+                    line(c, (x + 3 * sx, y + 7 * sy), (x + 3 * sx, y + 3 * sy), color)
+                }
             }
             Icon::Queue => {
                 for dy in [-4, 0, 4] {

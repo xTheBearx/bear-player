@@ -119,13 +119,14 @@ impl Player {
             }
         }
         let (x, y) = self.ui.mouse;
+        let (left, width, top) = self.ui.track;
         if self.ui.hidden
             || self.ui.menu.is_some()
             || self.ui.scrub
             || w < 260
             || h < 300
-            || !(h - 112..h - 84).contains(&y)
-            || !(20..w - 20).contains(&x)
+            || !(top..top + 28).contains(&y)
+            || !(left..left + width).contains(&x)
             || !self.media.as_ref().is_some_and(|m| m.video)
         {
             cap.tile = None;
@@ -133,7 +134,7 @@ impl Player {
             return;
         }
         let m = self.media.as_ref().unwrap();
-        let t = (x - 20) as f64 / (w - 40) as f64 * m.duration();
+        let t = (x - left) as f64 / width as f64 * m.duration();
         let index = m.timeline.frame(t, m.fps);
         if cap.requested.is_none_or(|(n, _)| n != index) {
             cap.requested = Some((index, Instant::now()));
