@@ -141,5 +141,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 mixed intra/inter blocks in supported single-reference pictures
 - [x] AV1 local affine fitting, warped filtering and fallback motion candidates
 - [x] AV1 overlapped motion prediction, switchable interpolation filters and intra/inter masked blending
-- [ ] AV1 lossy pictures, extended motion prediction and compound prediction with two references
+- [x] AV1 quantized DC-only key frames with 32/64-pixel blocks, rectangular transforms and split transform sizes
+- [ ] AV1 lossy AC transforms and filters, extended motion prediction and compound prediction with two references
 - [x] HDR tone mapping and automatic color space selection

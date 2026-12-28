@@ -377,6 +377,35 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("grain.ivf",5)
     example("seek","grain.ivf")
 
+    # Fixed libaom 3.12.1 CRF 32 key pictures, 0x67bb9d. Keep the
+    # encoder's transform and filter decisions stable across CI versions.
+    for depth,w,h,encoded in [
+        (8,160,120,
+         "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIWEACQAAAA"
+         "oAAgAcTI3MljTSl8pkZXJg=="),
+        (10,64,64,
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKAAAAAq//m18oCDIQEADAAAAC"
+         "gAAACgGaP5ElEg=="),
+        (12,32,32,
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKQAAAAif+bXyxhDIQEADAAAAC"
+         "gAAAAuWGF2eu9A=="),
+    ]:
+        name=f"dc-{depth}.ivf"
+        (root/name).write_bytes(base64.b64decode(encoded))
+        raw=ff("-i",name,"-f","rawvideo","-")
+        if depth>8:
+            raw=bytes(v>>(depth-8) for v in array.array("H",raw))
+        assert len(raw)==w*h*3//2
+        expected=bytearray()
+        for i in range(w*h):
+            k=w*h+(i//w//2)*(w//2)+(i%w)//2
+            y=298*(raw[i]-16)+128
+            u,v=raw[k]-128,raw[k+w*h//4]-128
+            expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+        assert example("rgb",name)==expected
+        example("seek",name)
+        print(name,"quantized AV1 pixels and seeking OK")
+
     # Sparse luma and chroma changes across three predicted pictures.
     # With libaom 3.12.1, blocks select both LAST and GOLDEN references.
     rng=random.Random(1008)

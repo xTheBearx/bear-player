@@ -11,6 +11,7 @@ mod motion;
 mod overlap;
 mod palette;
 mod partition;
+mod quant;
 mod residual;
 mod subpel;
 mod symbol;
@@ -105,6 +106,8 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    cdef: bool,
+    restoration: bool,
     inter_intra: bool,
     dual: bool,
     grain: bool,
@@ -199,7 +202,8 @@ impl Sequence {
             }
         }
         let superres = b.flag()?;
-        b.skip(2)?;
+        let cdef = b.flag()?;
+        let restoration = b.flag()?;
         let high = b.flag()?;
         let depth = if profile == 2 {
             if !high || !b.flag()? {
@@ -251,6 +255,8 @@ impl Sequence {
             screen,
             choose_integer,
             superres,
+            cdef,
+            restoration,
             separate,
         })
     }
@@ -260,7 +266,7 @@ impl Sequence {
         groups: &[&[u8]],
         order: &mut usize,
         grain: &mut Grain,
-        model: &mut inter::Model,
+        model: &mut Option<Box<inter::Model>>,
     ) -> Option<Vec<u16>> {
         let mut b = Bits::new(data);
         // Visible key frame, no override dimensions, no inter references.
@@ -281,11 +287,38 @@ impl Sequence {
         }
         let intrabc = screen && b.flag()?;
         let keep = !self.reduced && update && !b.flag()?;
-        let model = keep.then_some(model);
+
         let tiles = tiles::Tiles::parse(&mut b, self)?;
         // All quantizer deltas zero, no segmentation or quantization matrices.
-        if b.get(9)? != 0 || self.separate && b.flag()? || b.get(4)? != 0 {
+        let q = b.get(8)?;
+        // Until all quantized contexts can be restored, never substitute
+        // a lossless probability model for a quantized primary reference.
+        if q > 0 && keep {
+            *model = None
+        }
+        let model = if keep { model.as_deref_mut() } else { None };
+        if b.flag()? || self.separate && b.flag()? || b.get(4)? != 0 {
             return None;
+        }
+        let mut select = false;
+        if q > 0 {
+            if intrabc || b.flag()? || b.get(12)? != 0 {
+                return None;
+            }
+            b.skip(3)?;
+            if b.flag()? && b.flag()? {
+                return None;
+            }
+            if self.cdef {
+                b.skip(2)?;
+                if b.get(14)? != 0 {
+                    return None;
+                }
+            }
+            if self.restoration && b.get(6)? != 0 {
+                return None;
+            }
+            select = b.flag()?;
         }
         b.skip(1)?;
         *grain = Grain::read(&mut b, self.grain, None)?;
@@ -293,7 +326,7 @@ impl Sequence {
             if !b.flag()? || b.get(b.end - b.pos)? != 0 {
                 return None;
             }
-            return tiles.decode(self, groups, update, screen, intrabc, model);
+            return tiles.decode(self, groups, update, screen, intrabc, model, q, select);
         }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
             return None;
@@ -305,6 +338,8 @@ impl Sequence {
             screen,
             intrabc,
             model,
+            q,
+            select,
         )
     }
 }
@@ -503,7 +538,7 @@ impl Decoder {
                 return None;
             }
             let mut order = 0;
-            let mut model = Box::default();
+            let mut model = Some(Box::default());
             let frame = seq.frame(header, &groups, &mut order, &mut grain, &mut model)?;
             self.grains.fill(grain.clone());
             self.order.fill(order);
@@ -511,7 +546,7 @@ impl Decoder {
             self.frames.fill(Some(std::sync::Arc::new(frame.clone())));
             self.transforms.fill(Default::default());
             self.fields.fill(None);
-            self.models.fill(Some(model));
+            self.models.fill(model);
             frame
         };
         let seq = self.seq.as_ref()?;
