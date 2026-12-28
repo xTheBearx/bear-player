@@ -1400,6 +1400,8 @@ with tempfile.TemporaryDirectory() as temp:
     low=[(1,r,c,k) for r in (8000,11025,12000,16000,22050,24000,44100,48000)
          for c in (1,2) for k in (24,28)]+[(1,22050,2,32),(1,24000,2,40)]
     low.extend((1,32000,c,k) for c in (1,2) for k in (24,28,32,38,39,40,48,51,52,56))
+    low.extend((2,r,c,k) for r in (8000,11025,12000,16000,22050,24000,32000,44100,48000)
+               for c in (1,2) for k in (24,28))
     for version,rate,ch,k in [(v,r,c,128) for v,r,c in fixed]+low:
         name=f"audio-v{version}-{rate}-{ch}"+(f"-{k}" if k!=128 else "")
         source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
@@ -1464,6 +1466,39 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.00002,name
         example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate noise boundaries and indexed seek OK")
+    # Noise flags measured with low-rate WMA2 line spectral pairs.
+    # The sample rate controls the grid, even when the noise cutoff
+    # comes from a neighboring rate.
+    from struct import pack
+    for rate,kbps,ch,bands in [
+            (8000,8,1,0),(8000,10,2,4),(8000,11,2,3),(8000,13,2,0),
+            (11025,8,1,2),(12000,8,1,3),(16000,8,1,7),(16000,9,1,4),
+            (16000,16,2,7),(16000,17,2,4),(22050,12,1,3),(22050,16,1,2),
+            (24000,14,1,3),(24000,18,1,2),(32000,8,1,2),(32000,20,1,2),
+            (44100,8,1,4),(48000,8,1,3),(48000,28,1,3)]:
+        name=f"low-v2-{rate}-{kbps}-{ch}"
+        n=512 if rate<=16000 else 1024 if rate==22050 else 2048
+        stride=kbps*125*n//rate
+        fmt=pack("<HHIIHHH",0x161,ch,rate,kbps*125,stride,16,10)+bytes(10)
+        frames=bytearray()
+        for j in range(10):
+            packet=("1" if ch==1 else "010")+"0111100"
+            if bands:
+                packet+="1"+"0"*(bands-1)+"0101111"
+            packet+="".join(format((j*(2*k+1)+k*k)%(1<<width),f"0{width}b")
+                            for k,width in enumerate([3]+[4]*7+[3]*2))
+            packet+="000"*5+("011110" if rate<32000 else "111101")
+            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(frames))+frames
+        (root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ref=array.array("f",ff("-i",name+".wav","-f","f32le","-"))
+        samples=array.array("f",example("pcm",name+".wav"))
+        assert len(samples)==18*n and len(ref)==9*n*ch and max(ref)>0.00001
+        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.000002,name
+        ff("-i",name+".wav","-c","copy",name+".wma")
+        assert example("pcm",name+".wma")==samples.tobytes()
+        example("seek",name+".wav",name+".wma")
+    print("WMA2 low-rate noise substitution and indexed seeks OK")
     # Cross the seek checkpoint with three window sizes at 8 kHz.
     for kb,ch in [(8,1),(12,1),(16,1),(20,1),(13,2),(23,2)]:
         name=f"speech-variable-{kb}"

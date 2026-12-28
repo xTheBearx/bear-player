@@ -371,7 +371,7 @@ impl Track {
         // per channel, with a stereo allowance for mid/side coding.
         let budget = bitrate * if channels == 2 { 80 } else { 100 };
         let hz = rate as u64;
-        if bitrate < 8000 || (!v1 && (bitrate < 32000 || (rate < 44100 && bitrate < hz * 2))) {
+        if bitrate < 8000 {
             return None;
         }
         let book = if rate < 32000 || budget >= 116 * hz {
@@ -383,22 +383,27 @@ impl Track {
         };
         // Start of the first replaceable band, as a percentage of Nyquist.
         // WMA2 groups nearby rates. Version 1 uses exact rate matches.
-        let noise = match rate {
-            8000 if v1 && bitrate * 8 <= 5 * hz * channels as u64 => Some(50),
-            8000 if v1 && bitrate * 4 <= 3 * hz * channels as u64 => Some(65),
+        let noise_rate = if v1 {
+            rate
+        } else {
+            match rate {
+                12000 => 11025,
+                24000 | 32000 => 22050,
+                48000 => 44100,
+                _ => rate,
+            }
+        };
+        let noise = match noise_rate {
+            8000 if bitrate * 8 <= 5 * hz * channels as u64 => Some(50),
+            8000 if bitrate * 4 <= 3 * hz * channels as u64 => Some(65),
             11025 => Some(70),
-            12000 if !v1 => Some(70),
-            16000 if v1 && bitrate * 2 <= hz * channels as u64 => Some(30),
+            16000 if bitrate * 2 <= hz * channels as u64 => Some(30),
             16000 => Some(50),
-            22050 if v1 && budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
-            12000 | 24000 | 32000 | 48000 if v1 && bitrate * 5 < 3 * hz * channels as u64 => {
-                Some(50)
-            }
-            12000 | 24000 | 32000 | 48000 if v1 && bitrate * 5 < 4 * hz * channels as u64 => {
-                Some(60)
-            }
-            12000 | 24000 | 32000 | 48000 if v1 => Some(75),
-            44100 | 48000 if budget < 61 * hz => Some(40),
+            22050 if budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
+            12000 | 24000 | 32000 | 48000 if bitrate * 5 < 3 * hz * channels as u64 => Some(50),
+            12000 | 24000 | 32000 | 48000 if bitrate * 5 < 4 * hz * channels as u64 => Some(60),
+            12000 | 24000 | 32000 | 48000 => Some(75),
+            44100 if budget < 61 * hz => Some(40),
             _ => None,
         };
         let packets = usize::try_from(bytes / stride as u64).ok()?;

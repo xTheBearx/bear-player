@@ -78,6 +78,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 and WMA2 fixed LSP streams without private codec data in WAV and ASF
 - [x] Split initial WMA1 and WMA2 frames, including WMA1 variable-window packet continuations across seek checkpoints
 - [x] WMA1 down to 8 kb/s with synthetic mono and stereo noise tests and mixed-window seeking at 8 kHz
+- [x] WMA2 down to 8 kb/s with rate-dependent noise substitution and indexed mono and stereo playback
 - [x] WMA Professional 8–32 valid bits, extended signed quantizers and blockwise PCM checks in WAV and ASF
 - [x] WMA Pro full-length transforms tested at 20 rates from 8 to 192 kHz, extended WAV and ASF format headers and indexed seeks
 - [x] WMA Pro upper scale-band thresholds checked to one hertz with paired sample rates

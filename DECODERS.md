@@ -261,17 +261,20 @@ WMA1 uses 1024 samples at 24 and 32 kHz, WMA2 uses 2048.
 Noise substitution follows the version, rate and per-channel bit budget.
 Both versions accept VLC and line spectral pair (LSP) exponents. The ten
 LSP tables were estimated from synthetic packets using normalized spectral
-envelopes. LSP output is approximate. WMA1 accepts streams from 8 kb/s
+envelopes. LSP output is approximate. Both versions accept streams from 8 kb/s
 at all nine rates. Tests below the encoder's 24 kb/s minimum use synthetic
 packets with explicit LSP indices and compare decoded samples against FFmpeg.
-At 12, 24, 32 and 48 kHz the per-channel bit budget selects 50%, 60% or
+For WMA1 at 12, 24, 32 and 48 kHz the per-channel bit budget selects 50%, 60% or
 75% of Nyquist at thresholds of 0.6 and 0.8 bits per sample. At 8 kHz
 the cutoff is 50% through 0.625 bits per channel sample and 65% through
 0.75, with substitution disabled above that. At 16 kHz the cutoff is 30%
 through 0.5 bits per channel sample and 50% above that. At 22.05 kHz
 the stereo-adjusted budget selects 60%, 70% or no substitution.
-WMA2 requires at least 32 kb/s and, below
-44.1 kHz, at least two coded bits per sample across the stream.
+WMA2 chooses the noise cutoff at 12 kHz using the 11.025 kHz rule,
+at 24 and 32 kHz using the 22.05 kHz rule, and at 48 kHz using the
+44.1 kHz rule. The actual sample rate still controls the bit budget
+and frequency grid. Tests include mono and stereo encoder output at
+24 and 28 kb/s at every supported rate.
 At 32, 44.1 and 48 kHz the decoder selects among three pairs of coefficient tables,
 restores high-frequency bands using the transmitted differential gains
 and tracks dither phase across seeks. Books 108 through 111 were measured
