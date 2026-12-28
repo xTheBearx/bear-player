@@ -1927,6 +1927,39 @@ with tempfile.TemporaryDirectory() as temp:
             assert actual.tobytes()==example("pcm",stem+".wma")
             example("seek",stem+".wav",stem+".wma")
     print("WMA Professional sample precision and extended gains OK")
+    # Cover the entire frequency grid with stepped scales and signed
+    # unit coefficients. The frame length controls both overlap and seek.
+    for rate,n,bands in [
+        (8000,512,18),(11025,512,20),(12000,512,20),(16000,512,22),
+        (22050,1024,23),(24000,2048,23),(32000,2048,25),(44100,2048,26),
+        (48000,2048,26),(64000,4096,27),(88200,4096,28),(96000,4096,28),
+        (176400,8192,28),(192000,8192,28)]:
+        stem=f"pro-spectrum-{rate}"
+        stride=n//2
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,rate//2,stride,16,18,16,4,0,0,64)
+        width=(8*stride).bit_length()
+        data=bytearray()
+        for i in range(19):
+            scales="".join(("01","001")[(i+j)%2] for j in range(bands))
+            body="00011"+"0"*(n.bit_length()-2)+"00000011"+scales+"0"
+            body+=("000001" if i%2 else "001000")*(n//2-1)+"000010101100"
+            packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==2*len(ref)==36*n and max(map(abs,ref))>0.1,stem
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        ext=b"\xfe\xff"+fmt[2:16]+pack("<HHII",40,16,4,0x162)
+        ext+=bytes.fromhex("00001000800000aa00389b71")+fmt[18:]
+        wave=b"WAVEfmt "+pack("<I",len(ext))+ext+b"data"+pack("<I",len(data))+data
+        (root/(stem+"-ext.wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        assert actual.tobytes()==example("pcm",stem+"-ext.wav")
+        example("seek",stem+".wav",stem+".wma",stem+"-ext.wav")
+    print("WMA Professional full spectrum and seeks at 14 sample rates OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

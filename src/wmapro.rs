@@ -4,17 +4,46 @@
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-pub(crate) const N: usize = 2048;
-const ENDS: [[usize; 26]; 2] = [
-    [
-        8, 20, 28, 36, 48, 60, 72, 84, 100, 116, 136, 160, 184, 216, 252, 292, 344, 408, 492, 596,
-        716, 884, 1116, 1440, 1920, N,
-    ],
-    [
-        8, 16, 24, 36, 44, 52, 64, 80, 92, 108, 128, 148, 172, 196, 232, 268, 316, 376, 452, 548,
-        656, 812, 1024, 1324, 1764, N,
-    ],
-];
+pub(crate) fn frame_samples(rate: usize) -> Option<usize> {
+    Some(match rate {
+        8000 | 11025 | 12000 | 16000 => 512,
+        22050 => 1024,
+        24000 | 32000 | 44100 | 48000 => 2048,
+        64000 | 88200 | 96000 => 4096,
+        176400 | 192000 => 8192,
+        _ => return None,
+    })
+}
+
+// Frequency steps shared by transforms with the same bin spacing.
+// Only interior boundaries are needed. The last band ends at Nyquist.
+fn boundaries(rate: usize, n: usize) -> Option<&'static [usize]> {
+    let grid: &[usize] = match rate {
+        8000 | 32000 | 64000 => &[
+            12, 24, 40, 52, 64, 80, 100, 116, 140, 164, 188, 220, 256, 296, 344, 404, 472, 564,
+            680, 820, 984, 1216, 1536, 1984, 2648, 3656,
+        ],
+        11025 | 22050 | 44100 | 88200 | 176400 => &[
+            8, 20, 28, 36, 48, 60, 72, 84, 100, 116, 136, 160, 184, 216, 252, 292, 344, 408, 492,
+            596, 716, 884, 1116, 1440, 1920, 2656, 3844,
+        ],
+        12000 | 48000 | 96000 | 192000 => &[
+            8, 16, 24, 36, 44, 52, 64, 80, 92, 108, 128, 148, 172, 196, 232, 268, 316, 376, 452,
+            548, 656, 812, 1024, 1324, 1764, 2440, 3532,
+        ],
+        16000 => &[
+            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 280, 340, 408,
+            492,
+        ],
+        24000 => &[
+            16, 36, 52, 68, 88, 108, 132, 156, 184, 216, 252, 292, 340, 396, 460, 536, 632, 752,
+            904, 1092, 1316, 1620,
+        ],
+        _ => return None,
+    };
+    Some(&grid[..grid.partition_point(|&x| x < n)])
+}
+
 // Both endpoints of the signed six-bit range introduce five-bit
 // increments. A full increment signals that another group follows.
 fn quantizer(b: &mut Bits<'_>) -> Option<i32> {
@@ -38,6 +67,8 @@ fn quantizer(b: &mut Bits<'_>) -> Option<i32> {
 
 pub(crate) struct Track {
     rate: usize,
+    n: usize,
+    edges: &'static [usize],
     depth: i32,
     stride: usize,
     // Packet number and bit offset of each length prefix.
@@ -48,10 +79,10 @@ impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
+        let n = frame_samples(rate)?;
         let depth = short(fmt, 18)? as i32;
         if short(fmt, 0)? != 0x162
             || short(fmt, 2)? != 1
-            || !matches!(rate, 44100 | 48000)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
             || !(8..=32).contains(&depth)
@@ -133,19 +164,21 @@ impl Track {
                 }
             }
         }
-        if pending.is_some() || starts.len() < 2 || starts.len().checked_mul(N).is_none() {
+        if pending.is_some() || starts.len() < 2 || starts.len().checked_mul(n).is_none() {
             return None;
         }
         Some(Self {
             rate,
+            n,
+            edges: boundaries(rate, n)?,
             depth,
             stride,
             starts,
-            window: aac::window(N, false),
+            window: aac::window(n, false),
         })
     }
     pub(crate) fn count(&self) -> usize {
-        (self.starts.len() - 1) * N
+        (self.starts.len() - 1) * self.n
     }
 
     fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<f64>> {
@@ -161,11 +194,11 @@ impl Track {
         if b.get(3)? != 0 {
             return None;
         }
-        let mut spectrum = vec![0.; N];
+        let mut spectrum = vec![0.; self.n];
         if b.flag()? {
             // Explicit zero vector-coded coefficients. All remaining
             // coefficients are encoded as run, magnitude and sign.
-            if !b.flag()? || b.get(10)? != 0 {
+            if !b.flag()? || b.get(self.n.ilog2() as usize - 1)? != 0 {
                 return None;
             }
             let quant = quantizer(&mut b)?;
@@ -174,24 +207,24 @@ impl Track {
             let base_db = 90 * self.depth / 16 + quant;
             let full_scale = (1u64 << (self.depth - 1)) as f64;
             let step = b.get(2)? as i32 + 1;
-            let mut scale = [0i32; 26];
+            let mut scale = [0i32; 28];
+            let scale = &mut scale[..=self.edges.len()];
             let mut level = 0;
-            for v in &mut scale {
+            for v in scale.iter_mut() {
                 level += b.code(125)? as i32 - 16;
                 *v = level;
             }
             let peak = *scale.iter().max()?;
             let book = 123 + b.get(1)?;
-            let ends = &ENDS[usize::from(self.rate == 48000)];
             let mut pos = 0;
-            while pos < N {
+            while pos < self.n {
                 let symbol = b.code(book)?;
                 if symbol == 0 {
                     break;
                 }
                 pos += symbol >> 8;
                 let bin = spectrum.get_mut(pos)?;
-                let band = ends.partition_point(|&end| end <= pos);
+                let band = self.edges.partition_point(|&end| end <= pos);
                 let db = base_db + (scale[band] - peak) * step;
                 let gain = 10f64.powf(db as f64 / 20.) / full_scale;
                 let mag = (symbol & 255) as f64;
@@ -205,7 +238,7 @@ impl Track {
         }
         let mut pcm = aac::inverse(&spectrum);
         for (i, x) in pcm.iter_mut().enumerate() {
-            *x *= 2. * self.window[i.min(2 * N - 1 - i)];
+            *x *= 2. * self.window[i.min(2 * self.n - 1 - i)];
         }
         Some(pcm)
     }
@@ -217,7 +250,7 @@ impl Track {
         m: &mut Media,
         sample: usize,
     ) -> Option<()> {
-        self.range(r, base, m, sample / N, 16)
+        self.range(r, base, m, sample / self.n, 16.min(65536 / self.n))
     }
     fn range(
         &self,
@@ -230,7 +263,7 @@ impl Track {
         if first >= self.starts.len() - 1 {
             return None;
         }
-        m.origin = first * N;
+        m.origin = first * self.n;
         m.rate = self.rate as u32;
         m.samples.clear();
         let width = (self.stride * 8).ilog2() as usize + 1;
@@ -266,7 +299,7 @@ impl Track {
             let block = self.frame(&data, pos)?;
             if let Some(last) = previous {
                 m.samples.extend(
-                    last[N..]
+                    last[self.n..]
                         .iter()
                         .zip(&block)
                         .map(|(x, y)| [(x + y) as f32; 2]),

@@ -50,7 +50,8 @@ impl Parser {
         let tag = short(&self.fmt, 0)?;
         if tag == 0x162 {
             let rate = le(&self.fmt, 4)?;
-            return t.checked_add((1000 * wmapro::N + rate / 2).checked_div(rate)?);
+            return t
+                .checked_add((1000 * wmapro::frame_samples(rate)? + rate / 2).checked_div(rate)?);
         }
         if matches!(tag, 0x160 | 0x161) {
             let rate = le(&self.fmt, 4)?;
@@ -285,6 +286,10 @@ impl Parser {
                 if correction.first().is_some_and(|v| *v > 1) {
                     continue;
                 }
+                let Some(format) = wave_format(fmt) else {
+                    continue;
+                };
+                let fmt = format.as_ref();
                 if matches!(
                     short(fmt, 0)?,
                     1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 0x160..=0x162

@@ -313,8 +313,12 @@ The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-8- to 32-bit mono audio, 44.1 or 48 kHz, 18 bytes of extended format data and
-encode options 0x40. It decodes length-prefixed 2048-sample frames in each
+8- to 32-bit mono audio, 18 bytes of codec data and encode options 0x40.
+The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
+Long transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
+22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
+and 8192 at 176.4 and 192 kHz. The same length controls overlap, indexed
+seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale
 steps and explicit run/level coding. The first frame primes the overlap.
 The extended header supplies the valid bit count, even when the nominal
@@ -324,15 +328,15 @@ Quantizer endpoints −32 and +31 introduce five-bit increments in the
 same direction. A value of 31 continues the chain. Bear Player rejects
 absolute quantizers above 255 to bound synthesis gain. Tests compare
 each overlapping block separately, including quiet frames and mixed
-nominal and valid depths at both sample rates.
+nominal and valid depths at 44.1 and 48 kHz.
 The index stores up to four million frame locations. Packets can hold
 multiple frames. A frame can cross one packet boundary, including within
-its length prefix. Seeking reads one predecessor and up to 16 output frames.
+its length prefix. Seeking reads one predecessor and up to 16 output frames, capped at 65,536 samples per channel.
 
 The two coefficient tables (books 123 and 124) contain 257 and 207
 run/level pairs measured with isolated synthetic pulses of both signs.
 Book 125 stores scale differences from −6 to +10 with a bias of 16.
-Stepped spectra locate the 26 band boundaries independently at each rate.
+Stepped spectra locate the 18 to 28 scale bands independently at each rate.
 The regression streams exercise both tables, scaling, overlap, silence
 and seeking against independent PCM. Unsupported tools include stereo,
 multichannel coupling, shorter subframes, vector-coded coefficients,

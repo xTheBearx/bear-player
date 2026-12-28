@@ -83,6 +83,44 @@ fn le(b: &[u8], p: usize) -> Option<usize> {
 fn be(b: &[u8], p: usize) -> Option<usize> {
     Some(u32::from_be_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
 }
+// WAVEFORMATEXTENSIBLE wraps the codec tag in a subtype GUID. Keep
+// codec-specific bytes after the 22-byte extension, including WMA flags.
+fn wave_format(f: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if short(f, 0)? != 0xfffe {
+        return Some(std::borrow::Cow::Borrowed(f));
+    }
+    let extra = short(f, 16)?.checked_sub(22)?;
+    if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
+        return None;
+    }
+    let mut fmt = f[..18].to_vec();
+    fmt[..2].copy_from_slice(&f[24..26]);
+    fmt[16..18].copy_from_slice(&(extra as u16).to_le_bytes());
+    fmt.extend_from_slice(f.get(40..40 + extra)?);
+    Some(std::borrow::Cow::Owned(fmt))
+}
+
+#[test]
+fn extended_wave_subtype_preserves_private_data() {
+    let mut header = [0u8; 58];
+    header[..2].copy_from_slice(&0xfffeu16.to_le_bytes());
+    header[16] = 40;
+    header[24..40].copy_from_slice(&[98, 1, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+    header[54] = 64;
+    let f = wave_format(&header).unwrap();
+    assert_eq!(short(&f, 0), Some(0x162));
+    assert_eq!(short(&f, 16), Some(18));
+    assert_eq!(f[18..], header[40..]);
+    for n in 2..header.len() {
+        assert!(wave_format(&header[..n]).is_none());
+    }
+    header[16] = 21;
+    assert!(wave_format(&header).is_none());
+    header[16] = 40;
+    header[39] ^= 1;
+    assert!(wave_format(&header).is_none());
+}
+
 fn short(b: &[u8], p: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
 }
@@ -264,18 +302,14 @@ impl Media {
         (m.duration() > 0. && m.duration().is_finite()).then_some(m)
     }
     fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
-        let mut tag = short(f, 0)?;
+        let format = wave_format(f)?;
+        let f = format.as_ref();
+        let tag = short(f, 0)?;
         if tag == 0x162 {
             return wmapro::decode(self, f, d);
         }
         if matches!(tag, 0x160 | 0x161) {
             return wma::decode(self, f, d);
-        }
-        if tag == 65534 {
-            if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
-                return None;
-            }
-            tag = short(f, 24)?
         }
         self.pcm(d, le(f, 4)?, short(f, 2)?, short(f, 14)?, tag, false)
     }

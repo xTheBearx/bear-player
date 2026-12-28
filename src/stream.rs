@@ -127,6 +127,11 @@ impl Stream {
                         b"fmt " if n <= 4096 => fmt = Some(read(&mut file, p, n)?),
                         b"data" => {
                             let fmt = fmt?;
+                            let fmt = if short(&fmt, 0)? == 0xfffe {
+                                wave_format(&fmt)?.into_owned()
+                            } else {
+                                fmt
+                            };
                             if matches!(short(&fmt, 0)?, 0x160..=0x162) {
                                 let bytes = if n == u32::MAX as usize {
                                     data64?
