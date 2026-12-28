@@ -431,7 +431,7 @@ impl Decoder {
         Some(out)
     }
 }
-use crate::Media;
+use crate::{Media, vorbis::Ogg};
 use std::io::{Read, Seek, SeekFrom};
 
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
@@ -538,7 +538,7 @@ fn streams(mut data: &[u8], count: usize) -> Option<Vec<Frames<'_>>> {
     data.is_empty().then_some(packets)
 }
 
-// RFC 7845 section 5.1.1.5, in Vorbis speaker order. Fold duplicate
+// RFC 7845 section 5.1.1.2, in Vorbis speaker order. Fold duplicate
 // and silent output mappings into a stereo matrix per coded stream.
 type Mix = [[f64; 2]; 2];
 fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
@@ -556,54 +556,10 @@ fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
     if count == 0 || coupled > count || count + coupled > 8 {
         return None;
     }
-    let weights: &[[f64; 2]] = match channels {
-        1 => &[[1., 1.]],
-        2 => &[[1., 0.], [0., 1.]],
-        3 => &[[0.585786, 0.], [0.414214; 2], [0., 0.585786]],
-        4 => &[
-            [0.422650, 0.],
-            [0., 0.422650],
-            [0.366025, 0.211325],
-            [0.211325, 0.366025],
-        ],
-        5 => &[
-            [0.650802, 0.],
-            [0.460186; 2],
-            [0., 0.650802],
-            [0.563611, 0.325401],
-            [0.325401, 0.563611],
-        ],
-        6 => &[
-            [0.529067, 0.],
-            [0.374107; 2],
-            [0., 0.529067],
-            [0.458186, 0.264534],
-            [0.264534, 0.458186],
-            [0.374107; 2],
-        ],
-        7 => &[
-            [0.455310, 0.],
-            [0.321953; 2],
-            [0., 0.455310],
-            [0.394310, 0.227655],
-            [0.227655, 0.394310],
-            [0.278819; 2],
-            [0.321953; 2],
-        ],
-        8 => &[
-            [0.388631, 0.],
-            [0.274804; 2],
-            [0., 0.388631],
-            [0.336565, 0.194316],
-            [0.194316, 0.336565],
-            [0.336565, 0.194316],
-            [0.194316, 0.336565],
-            [0.274804; 2],
-        ],
-        _ => return None,
-    };
+    let weights = crate::mix::weights(crate::mix::vorbis_order(channels));
     let mut mix = vec![[[0.; 2]; 2]; count];
     for (&code, w) in map.iter().zip(weights) {
+        let w = w.map(f64::from);
         let k = code as usize;
         if k == 255 {
             continue;
@@ -819,23 +775,40 @@ impl Track {
             .filter(|&v| v > 0)
     }
     pub(super) fn ogg<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let mut track = None;
-        let granule = crate::vorbis::scan_ogg(r, |i, b, ranges| {
-            match i {
-                0 => track = Some(Self::new(b)?),
-                1 => {
+        let mut track: Option<Self> = None;
+        let mut granule = None;
+        crate::vorbis::scan_ogg(r, |event| {
+            match event {
+                Ogg::Packet(0, b, _) => {
+                    // A chained stream follows. Only the first one is played.
+                    if track.is_some() {
+                        return None;
+                    }
+                    track = Some(Self::new(b)?)
+                }
+                Ogg::Packet(1, b, _) => {
                     b.strip_prefix(b"OpusTags")?;
                 }
-                _ => track.as_mut()?.add(b, ranges, 0)?,
+                Ogg::Packet(_, b, ranges) => {
+                    // Skip a damaged packet, keeping its neighbours.
+                    let _ = track.as_mut()?.add(b, ranges, 0);
+                }
+                Ogg::End(n) => granule = n,
             }
             Some(())
-        })?;
+        });
         let mut t = track?;
-        t.pad = t
-            .packets
-            .last()?
-            .0
-            .checked_sub(usize::try_from(granule).ok()?)?;
+        if let Some(n) = granule.and_then(|n| usize::try_from(n).ok()) {
+            let (last, before) = match t.packets[..] {
+                [.., a, b] => (b.0, a.0),
+                [a] => (a.0, 0),
+                _ => return None,
+            };
+            // Ignore a position from a stream which was cut or joined.
+            if (before..=last).contains(&n) {
+                t.pad = last - n
+            }
+        }
         t.samples()?;
         Some(t)
     }

@@ -6,6 +6,7 @@ with FFmpeg. FFmpeg is only an encoder and an independent reference here.
 
     python tests/compat.py              run every case
     python tests/compat.py h264 aac     run the cases whose name contains a word
+    python tests/compat.py stream.vob   compare files which already exist
     python tests/compat.py --json FILE  also write the results to a file
 """
 import json
@@ -283,9 +284,9 @@ def reference(path, info, tmp):
 
 
 def compare(c, folder):
-    path = folder / c["name"]
+    path = c.get("path") or folder / c["name"]
     result = dict(name=c["name"], ok=False)
-    error = generate(c, path)
+    error = None if c.get("path") else generate(c, path)
     if error:
         return dict(result, skipped="encoder: " + error)
     rgb, pcm, ref = (folder / (c["name"] + ext) for ext in (".rgb", ".f32", ".ref"))
@@ -323,7 +324,9 @@ def compare(c, folder):
         if not info["samples"]:
             problems.append("no sound")
         else:
-            layout = ["-ac", "2"]
+            # The player scales a downmix so that it cannot clip, which is also
+            # FFmpeg's behaviour for integer output but not for float output.
+            layout = ["-af", "aresample=rematrix_maxval=1", "-ac", "2"]
             p = run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:a:0", *layout,
                      "-ar", str(info["rate"]), "-f", "f32le", "-"])
             b = np.frombuffer(p.stdout, np.float32).reshape(-1, 2)
@@ -340,6 +343,13 @@ def compare(c, folder):
     if problems:
         result["error"] = "; ".join(problems)
     return result
+
+
+def kinds(path):
+    """Which streams of an existing file have to be compared."""
+    p = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)])
+    found = p.stdout.decode()
+    return dict(v="video" in found, a="audio" in found)
 
 
 def align(a, b):
@@ -369,7 +379,10 @@ def main():
         dest = args[i + 1]
         del args[i:i + 2]
     sp.run(["cargo", "build", "--release", "--locked", "--quiet", "--example", "survey"], check=True)
-    cases = [c for c in CASES if not args or any(w in c["name"] for w in args)]
+    files = [Path(a) for a in args if Path(a).is_file()]
+    args = [a for a in args if not Path(a).is_file()]
+    cases = [c for c in CASES if any(w in c["name"] for w in args) or not (args or files)]
+    cases += [dict(case(f.name, tol="idct") | kinds(f), path=f.resolve()) for f in files]
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
         results = list(pool.map(lambda c: compare(c, Path(folder)), cases))
     for r in results:

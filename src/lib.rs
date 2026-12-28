@@ -21,6 +21,7 @@ mod range;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};
+mod mix;
 mod movie;
 mod mp2;
 mod mp3;
@@ -256,11 +257,12 @@ impl Media {
             _ if mp2::header(b).is_some() => mp2::decode(&mut m, b)?,
             _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,
             b"OggS" => {
-                if b.get(27 + *b.get(26)? as usize..)?
-                    .starts_with(b"\x01vorbis")
-                {
+                // Video or index streams may precede the sound.
+                let start = &b[..b.len().min(4096)];
+                let has = |key: &[u8]| start.windows(key.len()).any(|w| w == key);
+                if has(b"\x01vorbis") {
                     vorbis::decode(&mut m, b)?
-                } else if b.get(27 + *b.get(26)? as usize..)?.starts_with(b"OpusHead") {
+                } else if has(b"OpusHead") {
                     movie::Movie::decode(&mut m, b)?
                 } else {
                     flac::ogg(&mut m, b)?
