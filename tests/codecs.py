@@ -1481,13 +1481,17 @@ with tempfile.TemporaryDirectory() as temp:
         stem="comfort"+str(vi)
         private=bytearray(46)
         private[18:22]=pack("<I",flags)
-        groups="".join(f"{j//3:03b}" for j in range(17))
+        group=vi%6
+        mapping=[j//3 for j in range(17)]
+        mapping[0],mapping[3*group]=group,0
+        groups="".join(f"{v:03b}" for v in mapping)
         private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
         rate=16000 if flags&4096 else 8000
         fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
         header="10" if keep==480 else f"11{keep:012b}"
         width=34 if flags&4096 else 24
-        payload=header+3*f"{idx:0{width}b}00{gain:08b}"
+        noise_code="11"*group+"00"
+        payload=header+3*f"{idx:0{width}b}{noise_code}{gain:08b}"
         data=b"".join(int((f"{i%16:04b}0000001"+"0"*9+payload).ljust(480,"0"),2)
                       .to_bytes(60,"big") for i in range(135))
         body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data

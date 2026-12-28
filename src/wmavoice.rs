@@ -13,7 +13,7 @@ struct Group {
     keep: usize,
 }
 
-fn parse(bits: &mut Bits, start: usize, wide: bool) -> Option<Group> {
+fn parse(bits: &mut Bits, start: usize, wide: bool, noise_group: usize) -> Option<Group> {
     if bits.get(1)? != 1 {
         return None;
     }
@@ -29,6 +29,11 @@ fn parse(bits: &mut Bits, start: usize, wide: bool) -> Option<Group> {
     for f in &mut frames {
         let high = if wide { bits.get(10)? as u64 } else { 0 };
         let index = (high << 24) | bits.get(24)? as u64;
+        for _ in 0..noise_group {
+            if bits.get(2)? != 3 {
+                return None;
+            }
+        }
         if bits.get(2)? != 0 {
             return None;
         }
@@ -177,10 +182,14 @@ impl Track {
             return None;
         }
         let mut types = Bits::new(&fmt[40..]);
-        for i in 0..17 {
-            if types.get(3)? != i / 3 {
-                return None;
-            }
+        // Each VLC group has three slots (the final group has two).
+        // Slots are assigned in frame-type order, so type zero always
+        // uses the first slot of its group, after the 11 escape pairs.
+        let noise_group = types.clone().get(3)?;
+        let mut remaining = [3u8, 3, 3, 3, 3, 2];
+        for _ in 0..17 {
+            let slots = remaining.get_mut(types.get(3)?)?;
+            *slots = slots.checked_sub(1)?;
         }
         r.seek(SeekFrom::Start(base)).ok()?;
         let mut packet = vec![0; stride];
@@ -189,9 +198,9 @@ impl Track {
         let mut count = 0usize;
         let wide = flags & 4096 != 0;
         let order = if wide { 16 } else { 10 };
-        let normal = if wide { 134 } else { 104 };
+        let normal = (if wide { 134 } else { 104 }) + 6 * noise_group;
         let trimmed = normal + 12;
-        let mut pending = [0u8; 19];
+        let mut pending = [0u8; 22];
         let mut used = 0;
         for _ in 0..bytes / stride as u64 {
             crate::index::active()?;
@@ -232,7 +241,7 @@ impl Track {
                     }
                     continue;
                 }
-                let g = parse(&mut joined, count, wide)?;
+                let g = parse(&mut joined, count, wide, noise_group)?;
                 if joined.pos != used {
                     return None;
                 }
@@ -256,7 +265,7 @@ impl Track {
                     used = left;
                     break;
                 }
-                let g = parse(&mut b, count, wide)?;
+                let g = parse(&mut b, count, wide, noise_group)?;
                 count = count.checked_add(g.keep)?;
                 groups.push(g);
             }
@@ -398,6 +407,39 @@ mod tests {
         decode(&mut full, &fmt, &joined).unwrap();
         assert_eq!(full.samples.len(), 417);
         assert_eq!(split.samples, full.samples);
+    }
+    #[test]
+    fn longest_noise_code_split_inside_gain() {
+        let mut fmt = format(24);
+        fmt[37] = 16;
+        // Swap the first and last type groups for frame types 0 and 15.
+        let table = (0..17)
+            .map(|i| {
+                format!(
+                    "{:03b}",
+                    match i {
+                        0 => 5,
+                        15 => 0,
+                        _ => i / 3,
+                    }
+                )
+            })
+            .collect::<String>();
+        fmt[40..47].copy_from_slice(&bytes(&format!("{table}00000")));
+        let g = format!(
+            "11{:012b}{}",
+            480,
+            format!("{:034b}111111111100{:08b}", 1, 87).repeat(3)
+        );
+        assert_eq!(g.len(), 176);
+        let mut m = Media::default();
+        // 19 bits for the packet header and 173 available payload bits.
+        let mut data = bytes(&format!("0000000000100000000{}", &g[..173]));
+        data.extend(bytes(&format!("0001000000000000011{:0<173}", &g[173..])));
+        decode(&mut m, &fmt, &data).unwrap();
+        assert_eq!(m.samples.len(), 480);
+        data[8] ^= 16; // Corrupt the first escape pair.
+        assert!(decode(&mut m, &fmt, &data).is_none());
     }
     #[test]
     fn reject_other_modes() {
