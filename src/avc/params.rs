@@ -326,7 +326,6 @@ impl Scales {
 }
 
 pub struct Pps {
-    pub sps: usize,
     pub cabac: bool,
     pub bottom_delta: bool,
     pub groups: Option<Groups>,
@@ -460,7 +459,7 @@ pub fn owner(r: &mut Reader) -> Option<(usize, usize)> {
 impl Pps {
     /// Parsing depends on the sequence, so it happens when the set is used.
     pub fn parse(r: &mut Reader, sps: &Sps) -> Option<Self> {
-        let (_, id) = owner(r)?;
+        owner(r)?;
         let cabac = r.flag();
         let bottom_delta = r.flag();
         let count = r.ue() as usize + 1;
@@ -536,7 +535,6 @@ impl Pps {
             }
         }
         Some(Self {
-            sps: id,
             cabac,
             bottom_delta,
             groups,

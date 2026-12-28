@@ -24,6 +24,7 @@ pub(crate) struct Position {
     pub hidden: bool,
     /// Frames until pictures are correct when decoding begins here, for
     /// streams that refresh gradually.
+    #[allow(dead_code)]
     pub refresh: Option<i32>,
 }
 /// Hides pictures after a start without an instantaneous refresh, until the

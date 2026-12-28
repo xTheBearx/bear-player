@@ -20,6 +20,7 @@ def reference(path):
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
+    # Without the flag FFmpeg rounds odd cropping to aligned addresses.
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
          "-flags", "unaligned", "-noautorotate", "-i", path, "-map", "0:v:0",

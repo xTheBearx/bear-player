@@ -25,7 +25,13 @@ fn across<P: Sample, const W: usize>(
     out: &mut Block<P>,
     max: i32,
 ) {
-    for (o, s) in out.chunks_exact_mut(16).zip(s.chunks(stride)).take(h) {
+    for (o, s) in out
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(s.chunks(stride))
+        .take(h)
+    {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
         let s = &s[..W + 5];
         for x in 0..W {
@@ -44,7 +50,7 @@ fn across<P: Sample, const W: usize>(
 /// Vertical half samples. `s` starts two lines above the block.
 #[inline(always)]
 fn down<P: Sample, const W: usize>(s: &[P], stride: usize, h: usize, out: &mut Block<P>, max: i32) {
-    for (y, o) in out.chunks_exact_mut(16).take(h).enumerate() {
+    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
         let line = |i: usize| -> &[P; W] { s[(y + i) * stride..][..W].try_into().unwrap() };
         let l = [line(0), line(1), line(2), line(3), line(4), line(5)];
@@ -85,7 +91,13 @@ fn centre<P: Sample, const W: usize>(
             )
         }
     }
-    for (o, l) in out.chunks_exact_mut(16).zip(t.windows(6)).take(h) {
+    for (o, l) in out
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(t.windows(6))
+        .take(h)
+    {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
         for x in 0..W {
             let v = tap(
@@ -102,13 +114,25 @@ fn centre<P: Sample, const W: usize>(
 }
 #[inline(always)]
 fn whole<P: Sample, const W: usize>(s: &[P], stride: usize, h: usize, out: &mut Block<P>) {
-    for (o, s) in out.chunks_exact_mut(16).zip(s.chunks(stride)).take(h) {
+    for (o, s) in out
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(s.chunks(stride))
+        .take(h)
+    {
         o[..W].copy_from_slice(&s[..W])
     }
 }
 #[inline(always)]
 fn average<P: Sample, const W: usize>(out: &mut Block<P>, other: &Block<P>, h: usize) {
-    for (o, s) in out.chunks_exact_mut(16).zip(other.chunks_exact(16)).take(h) {
+    for (o, s) in out
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(other.as_chunks::<16>().0)
+        .take(h)
+    {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
         for x in 0..W {
             o[x] = o[x].average(s[x])
@@ -172,7 +196,7 @@ fn window<'a, P: Sample>(
     if x >= 0 && y >= 0 && x as usize + w <= s.w && y as usize + h <= s.h {
         return (&s.data[y as usize * s.stride + x as usize..], s.stride);
     }
-    for (i, line) in spare.chunks_exact_mut(24).take(h).enumerate() {
+    for (i, line) in spare.as_chunks_mut::<24>().0.iter_mut().take(h).enumerate() {
         let row = (y as i64 + i as i64).clamp(0, s.h as i64 - 1) as usize * s.stride;
         let row = &s.data[row..row + s.w];
         for (j, v) in line[..w].iter_mut().enumerate() {
@@ -209,10 +233,15 @@ fn bilinear<P: Sample, const W: usize>(
     out: &mut Block<P>,
 ) {
     let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy].map(P::Mid::of);
-    for (y, o) in out.chunks_exact_mut(16).take(h).enumerate() {
+    if fx | fy == 0 {
+        return whole::<P, W>(s, stride, h, out);
+    }
+    let mut lines = s.chunks(stride);
+    let mut a = &lines.next().unwrap()[..W + 1];
+    let rows = out.as_chunks_mut::<16>().0.iter_mut().take(h);
+    for (o, b) in rows.zip(lines) {
         let o: &mut [P; W] = (&mut o[..W]).try_into().unwrap();
-        let a = &s[y * stride..][..W + 1];
-        let b = &s[(y + 1) * stride..][..W + 1];
+        let b = &b[..W + 1];
         for x in 0..W {
             let v = a[x].mid() * k[0]
                 + a[x + 1].mid() * k[1]
@@ -220,6 +249,7 @@ fn bilinear<P: Sample, const W: usize>(
                 + b[x + 1].mid() * k[3];
             o[x] = P::clip_mid((v + P::Mid::of(32)) >> 6, i32::MAX)
         }
+        a = b
     }
 }
 /// Chroma prediction. The position is in eighths of a sample.
@@ -258,7 +288,7 @@ fn single_any<P: Sample>(
     max: i32,
 ) {
     let round = (1 << shift) >> 1;
-    for line in a.chunks_exact_mut(16).take(h) {
+    for line in a.as_chunks_mut::<16>().0.iter_mut().take(h) {
         for p in &mut line[..w] {
             *p = P::clip(((p.int() * gain + round) >> shift) + offset, max)
         }
@@ -273,7 +303,13 @@ fn double_any<P: Sample>(
     (first, second, shift, offset): (i32, i32, u32, i32),
     max: i32,
 ) {
-    for (line, other) in a.chunks_exact_mut(16).zip(b.chunks_exact(16)).take(h) {
+    for (line, other) in a
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(b.as_chunks::<16>().0)
+        .take(h)
+    {
         for (p, q) in line[..w].iter_mut().zip(other) {
             let v = p.int() * first + q.int() * second + (1 << shift);
             *p = P::clip((v >> (shift + 1)) + offset, max)

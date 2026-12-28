@@ -18,6 +18,8 @@ mod sets;
 mod slice;
 mod switching;
 mod tables;
+#[cfg(test)]
+mod tests;
 mod transform;
 mod vlc;
 use super::{Media, bits::Bits, color::Chroma};
@@ -952,8 +954,8 @@ impl View<'_> {
                 let line = &p[y * stride + (left >> sx)..][..width];
                 let at = out.len();
                 out.resize(at + width * N, 0);
-                for (o, &v) in out[at..].chunks_exact_mut(N).zip(line) {
-                    o.copy_from_slice(&bytes(v, k))
+                for (o, &v) in out[at..].as_chunks_mut::<N>().0.iter_mut().zip(line) {
+                    *o = bytes(v, k)
                 }
             }
         }
