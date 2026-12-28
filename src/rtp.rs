@@ -257,7 +257,39 @@ enum Source {
     Socket(UdpSocket),
     Control(Control),
 }
+// Bound both the time spent waiting for a gap and the number of held datagrams.
+const GAP_WAIT: Duration = Duration::from_millis(40);
+const MAX_PENDING: usize = 32;
+#[derive(Default)]
+struct Reorder {
+    pending: Vec<(u16, Instant, Vec<u8>)>,
+}
+impl Reorder {
+    fn push(&mut self, seq: u16, data: Vec<u8>, now: Instant) {
+        if !self.pending.iter().any(|p| p.0 == seq) {
+            self.pending.push((seq, now, data));
+        }
+    }
+    fn ready(&mut self, last: u16, now: Instant) -> Option<Vec<u8>> {
+        let (i, first) = self
+            .pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| p.0.wrapping_sub(last))?;
+        if first.0 == last.wrapping_add(1)
+            || self.pending.len() >= MAX_PENDING
+            || self
+                .pending
+                .iter()
+                .any(|p| now.duration_since(p.1) >= GAP_WAIT)
+        {
+            return Some(self.pending.swap_remove(i).2);
+        }
+        None
+    }
+}
 pub(crate) struct Stream {
+    reorder: Reorder,
     source: Source,
     video: Option<Box<video::Video>>,
     format: Option<Format>,
@@ -302,6 +334,7 @@ impl Stream {
             (Source::Control(control), Some(format), params)
         };
         let mut stream = Self {
+            reorder: Reorder::default(),
             source,
             video: None,
             format,
@@ -363,6 +396,18 @@ impl Stream {
             if start.elapsed() > Duration::from_secs(12) {
                 return Err("Timed out waiting for RTP media".into());
             }
+            if let Some(last) = self.last
+                && let Some(packet) = self.reorder.ready(last, Instant::now())
+            {
+                if self.reorder.pending.is_empty()
+                    && let Source::Socket(socket) = &self.source
+                {
+                    socket
+                        .set_read_timeout(Some(Duration::from_millis(200)))
+                        .map_err(|e| e.to_string())?;
+                }
+                return Ok(Some(packet));
+            }
             let data = match &mut self.source {
                 Source::Control(c) => match c.receive()? {
                     Some(v) => v,
@@ -385,6 +430,22 @@ impl Stream {
                     buf
                 }
             };
+            if let Source::Socket(socket) = &self.source
+                && let Some(last) = self.last
+            {
+                let Some((_, _, seq, _, _)) = self.payload(&data) else {
+                    continue;
+                };
+                if seq != last.wrapping_add(1) {
+                    if self.reorder.pending.is_empty() {
+                        socket
+                            .set_read_timeout(Some(Duration::from_millis(5)))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    self.reorder.push(seq, data, Instant::now());
+                    continue;
+                }
+            }
             return Ok(Some(data));
         }
     }
@@ -456,4 +517,25 @@ impl Media {
         }
         Ok(self.frames.pop())
     }
+}
+
+#[test]
+fn reorder_wrap_duplicate_timeout_and_capacity() {
+    let mut q = Reorder::default();
+    let now = Instant::now();
+    q.push(1, vec![1], now);
+    q.push(1, vec![9], now);
+    assert_eq!(q.ready(65535, now), None);
+    q.push(0, vec![0], now);
+    assert_eq!(q.ready(65535, now), Some(vec![0]));
+    assert_eq!(q.ready(0, now), Some(vec![1]));
+    assert!(q.pending.is_empty());
+    q.push(5, vec![5], now);
+    q.push(3, vec![3], now + GAP_WAIT / 2);
+    assert_eq!(q.ready(1, now + GAP_WAIT), Some(vec![3]));
+    assert_eq!(q.ready(3, now + GAP_WAIT), Some(vec![5]));
+    for i in 0..MAX_PENDING {
+        q.push(10 + i as u16, vec![i as u8], now);
+    }
+    assert_eq!(q.ready(5, now), Some(vec![0]));
 }

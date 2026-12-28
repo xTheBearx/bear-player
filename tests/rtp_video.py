@@ -74,7 +74,18 @@ def check(root, run, env):
     def udp():
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             while not stop.wait(.2):
-                packets(lambda v:sock.sendto(v,dest),True)
+                # Swap two fragments in the complete IDR across sequence wrap.
+                held = None
+                def send(v):
+                    nonlocal held
+                    if v[2:4] == b"\xff\xff":
+                        held = v
+                        return
+                    sock.sendto(v,dest)
+                    if held is not None:
+                        sock.sendto(held,dest)
+                        held = None
+                packets(send,True)
     thread=threading.Thread(target=udp,daemon=True)
     thread.start()
     try:

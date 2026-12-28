@@ -166,3 +166,28 @@ fn udp_audio() {
     assert_eq!(m.radio_packet().unwrap().unwrap(), [[0.5; 2], [-0.5; 2]]);
     job.join().unwrap();
 }
+
+#[test]
+fn udp_audio_reorders_then_conceals_loss() {
+    use std::net::UdpSocket;
+    let addr = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let job = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        for (seq, ts) in [(65534, 0), (0, 4), (0, 4), (65535, 2), (2, 8)] {
+            sender.send_to(&rtp(seq, ts, 11), addr).unwrap();
+        }
+    });
+    let mut m = Media::playback_track(Path::new(&format!("rtp://{addr}")), 0).unwrap();
+    for _ in 0..3 {
+        assert_eq!(m.radio_packet().unwrap().unwrap(), [[0.5; 2], [-0.5; 2]]);
+    }
+    assert_eq!(
+        m.radio_packet().unwrap().unwrap(),
+        [[0.; 2], [0.; 2], [0.5; 2], [-0.5; 2]]
+    );
+    job.join().unwrap();
+}
