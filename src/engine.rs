@@ -149,7 +149,14 @@ struct Seek {
     time: f64,
     output: SyncSender<Output>,
 }
+struct Stop(Arc<AtomicBool>);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed)
+    }
+}
 pub struct Playback {
+    _stop: Stop,
     tx: Sender<Seek>,
     rx: Receiver<Output>,
     queue: VecDeque<Image>,
@@ -194,14 +201,16 @@ impl Playback {
         let size = media.w * media.h * 3;
         let capacity = (48 * 1024 * 1024 / size.max(1)).clamp(1, 6);
         let (tx, commands) = mpsc::channel::<Seek>();
+        let stop = Arc::new(AtomicBool::new(false));
         let mut state = Self {
+            _stop: Stop(stop.clone()),
             tx,
             rx: mpsc::channel().1,
             capacity,
             origin: 0,
             queue: VecDeque::new(),
-            live: media.is_radio(),
-            duration: if media.is_radio() {
+            live: media.is_radio() || media.is_hls_live(),
+            duration: if media.is_radio() || media.is_hls_live() {
                 u32::MAX as f64
             } else {
                 media.duration()
@@ -224,7 +233,11 @@ impl Playback {
             w: media.w,
             h: media.h,
             fps: media.fps,
-            timeline: media.timeline.clone(),
+            timeline: if media.is_hls_live() {
+                Default::default()
+            } else {
+                media.timeline.clone()
+            },
             chapters: media.chapters().to_vec(),
             languages: media.languages().to_vec(),
             fonts: media
@@ -255,7 +268,7 @@ impl Playback {
                     while let Ok(newer) = commands.try_recv() {
                         job = newer
                     }
-                    if let Err(e) = produce(&mut media, &job, video, audio, duration) {
+                    if let Err(e) = produce(&mut media, &job, video, audio, duration, &stop) {
                         let _ = job.output.send(Err(e));
                     }
                 }
@@ -344,7 +357,15 @@ impl Playback {
             }
             self.end = chunk.last;
             if self.live && self.end {
-                self.duration = (self.origin + self.samples.len()) as f64 / self.rate as f64
+                self.duration = if self.video {
+                    self.queue
+                        .back()
+                        .map(|im| im.index)
+                        .or(self.shown)
+                        .map_or(0., |i| (i + 1) as f64 / self.fps)
+                } else {
+                    (self.origin + self.samples.len()) as f64 / self.rate as f64
+                }
             }
         }
         while self
@@ -379,6 +400,7 @@ fn produce(
     video: bool,
     audio: bool,
     duration: f64,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     if media.is_radio() {
         loop {
@@ -397,78 +419,119 @@ fn produce(
             }
         }
     }
-    let rate = media.rate as f64;
-    let mut position = job.time;
-    let mut sample = (position * rate) as usize;
-    let mut frame = media.timeline.frame(position, media.fps);
-    let mut need_image = video;
+    let live = media.is_hls_live();
+    let mut base = 0;
     loop {
-        let start = Instant::now();
-        let image = if need_image {
-            media.prepare(frame)?;
-            let index = frame.saturating_sub(media.origin()).min(
-                media
-                    .frames
-                    .len()
-                    .checked_sub(1)
-                    .ok_or("Missing video frame")?,
-            );
-            Some(Image {
-                index: frame,
-                info: media.info.clone(),
-                field: media.first_field,
-                // Fixed-stride Y4M can always reload the same frame on a seek.
-                pixels: if media.is_streaming()
-                    && media.frames.len() == 1
-                    && !audio
-                    && media.fixed_video()
-                {
-                    media.frames.pop().unwrap()
-                } else {
-                    media.frames[index].clone()
-                },
-            })
+        let pending = if live {
+            Some(media.prefetch_hls(stop.clone())?)
         } else {
             None
         };
-        let next_frame = if video {
-            media.timeline.start(frame + 1, media.fps)
+        let duration = if live && video {
+            media.segment_frames() as f64 / media.fps
+        } else if live {
+            media.duration()
         } else {
             duration
         };
-        let mut until = next_frame.min(duration);
-        if audio {
-            until = until.min((sample + 4096) as f64 / rate)
+        if live {
+            media.timeline = Default::default();
         }
-        let mut pcm = vec![];
-        if audio {
-            let end = ((until * rate).ceil() as usize).min(sample + 4096);
-            pcm.reserve(end.saturating_sub(sample));
-            while sample < end {
-                let source = sample as i64 - job.delay;
-                pcm.push(if source < 0 || source as f64 >= duration * rate {
-                    [0.; 2]
-                } else {
-                    media.sample(source as usize)?
-                });
-                sample += 1;
+        let rate = media.rate as f64;
+        let mut position = job.time;
+        let mut sample = (position * rate) as usize;
+        let mut frame = media.timeline.frame(position, media.fps);
+        let mut need_image = video;
+        loop {
+            let start = Instant::now();
+            let image = if need_image {
+                media.prepare(frame)?;
+                let index = frame.saturating_sub(media.origin()).min(
+                    media
+                        .frames
+                        .len()
+                        .checked_sub(1)
+                        .ok_or("Missing video frame")?,
+                );
+                Some(Image {
+                    index: base + frame,
+                    info: media.info.clone(),
+                    field: media.first_field,
+                    // Fixed-stride Y4M can always reload the same frame on a seek.
+                    pixels: if media.is_streaming()
+                        && media.frames.len() == 1
+                        && !audio
+                        && media.fixed_video()
+                    {
+                        media.frames.pop().unwrap()
+                    } else {
+                        media.frames[index].clone()
+                    },
+                })
+            } else {
+                None
+            };
+            let next_frame = if video {
+                media.timeline.start(frame + 1, media.fps)
+            } else {
+                duration
+            };
+            let mut until = next_frame.min(duration);
+            if audio {
+                until = until.min((sample + 4096) as f64 / rate)
             }
-        }
-        let last = until >= duration;
-        let chunk = Chunk {
-            recovered: media.recovered,
-            image,
-            pcm,
-            elapsed: start.elapsed(),
-            last,
-        };
-        if job.output.send(Ok(chunk)).is_err() || last {
-            return Ok(());
-        }
-        position = until;
-        need_image = video && position >= next_frame;
-        if need_image {
-            frame += 1
+            let mut pcm = vec![];
+            if audio {
+                let end = ((until * rate).ceil() as usize).min(sample + 4096);
+                pcm.reserve(end.saturating_sub(sample));
+                while sample < end {
+                    let source = sample as i64 - job.delay;
+                    pcm.push(if source < 0 || source as f64 >= duration * rate {
+                        [0.; 2]
+                    } else {
+                        media.sample(source as usize)?
+                    });
+                    sample += 1;
+                }
+            }
+            let last = until >= duration;
+            let chunk = Chunk {
+                recovered: media.recovered,
+                image,
+                pcm,
+                elapsed: start.elapsed(),
+                last: last && !live,
+            };
+            if job.output.send(Ok(chunk)).is_err() {
+                return Ok(());
+            }
+            if last {
+                if !live {
+                    return Ok(());
+                }
+                base += media.segment_frames();
+                if let Some(next) = pending
+                    .unwrap()
+                    .join()
+                    .map_err(|_| "Segment worker failed")??
+                {
+                    *media = next;
+                    break;
+                }
+                let _ = job.output.send(Ok(Chunk {
+                    recovered: 0,
+                    image: None,
+                    pcm: vec![],
+                    elapsed: Duration::ZERO,
+                    last: true,
+                }));
+                return Ok(());
+            }
+            position = until;
+            need_image = video && position >= next_frame;
+            if need_image {
+                frame += 1
+            }
         }
     }
 }
@@ -563,4 +626,55 @@ fn cover(path: &std::path::Path) -> Option<Art> {
         }
     }
     None
+}
+
+#[test]
+#[ignore = "loopback HTTPS server supplied by tests/network.py"]
+fn live_segments() {
+    let url = std::env::var_os("BEAR_HLS").unwrap();
+    let file = std::env::var_os("BEAR_EXPECT").unwrap();
+    let mut expected = Media::playback(std::path::Path::new(&file)).unwrap();
+    let m = Media::playback_track(std::path::Path::new(&url), 0).unwrap();
+    assert!(m.is_hls_live());
+    let mut p = Playback::new(m).unwrap();
+    let start = Instant::now();
+    for i in 0..50 {
+        let time = i as f64 / 25.;
+        while !p.poll(time).unwrap() {
+            assert!(start.elapsed().as_secs() < 20);
+            std::thread::sleep(Duration::from_millis(2))
+        }
+        assert_eq!(p.shown, Some(i));
+        expected.prepare(i).unwrap();
+        assert!(p.frames[0] == expected.frames[0], "segment frame {i}");
+        assert!(p.sample(i * 1920).is_some());
+        if i == 15 {
+            p.seek(0.);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(p.shown, Some(i))
+        }
+    }
+    while !p.end {
+        p.poll(1.999).unwrap();
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(2))
+    }
+    assert_eq!(p.dropped, 0);
+    assert!((p.duration() - 2.).abs() < 0.001);
+}
+#[test]
+#[ignore = "local network server"]
+fn cancel_hls() {
+    let url = std::env::var_os("BEAR_HLS").unwrap();
+    let m = Media::playback_track(std::path::Path::new(&url), 0).unwrap();
+    let p = Playback::new(m).unwrap();
+    let flag = p._stop.0.clone();
+    std::thread::sleep(Duration::from_millis(150));
+    drop(p);
+    let now = Instant::now();
+    while Arc::strong_count(&flag) > 1 {
+        assert!(now.elapsed().as_secs() < 4);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(flag.load(Ordering::Relaxed));
 }

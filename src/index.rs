@@ -123,6 +123,12 @@ pub fn open_interruptible(
     track: usize,
     cancel: Arc<AtomicBool>,
 ) -> Result<crate::Media, String> {
+    interruptible(cancel, || crate::Media::playback_track(path, track))
+}
+pub(crate) fn interruptible<T>(
+    cancel: Arc<AtomicBool>,
+    run: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     struct Restore(Option<Arc<AtomicBool>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -131,7 +137,7 @@ pub fn open_interruptible(
     }
     let _guard = Restore(CANCEL.replace(Some(cancel)));
     active().ok_or("Open cancelled")?;
-    let result = crate::Media::playback_track(path, track);
+    let result = run();
     active().ok_or("Open cancelled")?;
     result
 }

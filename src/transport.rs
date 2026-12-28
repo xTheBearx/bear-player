@@ -482,7 +482,7 @@ pub(super) struct System {
     pub(super) chapters: Vec<(f64, String)>,
     video: Option<(Video, Elementary)>,
     audio: Option<(stream::Compressed, BufReader<Elementary>)>,
-    count: usize,
+    pub(crate) count: usize,
     shift: i64,
     samples: usize,
 }

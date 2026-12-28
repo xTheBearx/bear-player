@@ -210,55 +210,8 @@ fn resolve(base: &str, path: &str) -> Result<String, String> {
     }
     Ok(url)
 }
-fn hls(url: &str, file: &mut File, limit: u64, depth: usize) -> Result<(), String> {
-    if depth > 3 {
-        return Err("Nested playlists exceed limit".into());
-    }
-    let mut manifest = vec![];
-    Transfer::copy(url, &mut manifest, 4 << 20)?;
-    let text = std::str::from_utf8(&manifest).map_err(|_| "Invalid HLS playlist")?;
-    if !text.trim_start().starts_with("#EXTM3U") {
-        return Err("Expected an HLS manifest".into());
-    }
-    let mut paths = vec![];
-    let mut variant = false;
-    for line in text.lines().map(str::trim) {
-        if let Some(map) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
-            let (uri, tail) = map.split_once('"').ok_or("Invalid HLS map")?;
-            if !tail.is_empty() {
-                return Err("Unsupported HLS map range".into());
-            }
-            paths.push(resolve(url, uri)?);
-        }
-        if line.starts_with("#EXT-X-STREAM-INF:") {
-            variant = true
-        }
-        if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE")
-            || line.starts_with("#EXT-X-BYTERANGE")
-            || line.starts_with("#EXT-X-DISCONTINUITY")
-        {
-            return Err("Unsupported HLS encryption, map, byte range or discontinuity".into());
-        }
-        if !line.is_empty() && !line.starts_with('#') {
-            let next = resolve(url, line)?;
-            if variant {
-                return hls(&next, file, limit, depth + 1);
-            }
-            if paths.len() >= 10000 {
-                return Err("Too many HLS segments".into());
-            }
-            paths.push(next)
-        }
-    }
-    if !text.contains("#EXT-X-ENDLIST") || paths.is_empty() {
-        return Err("Expected a finite HLS playlist".into());
-    }
-    let mut left = limit;
-    for path in paths {
-        left -= Transfer::copy(&path, file, left)?
-    }
-    Ok(())
-}
+#[path = "hls.rs"]
+pub(crate) mod hls;
 pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
     let url = path.to_str().ok_or("Invalid network path")?;
     if url.starts_with("rtp://") || url.starts_with("rtsp://") {
@@ -276,16 +229,18 @@ pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
         << 20;
     let (guard, mut file) = create()?;
     let name = url.split(['?', '#']).next().unwrap().to_ascii_lowercase();
+    let mut live = None;
     if name.ends_with(".mpd") {
         dash::fetch(url, &mut file, limit)?
     } else if name.ends_with(".m3u8") {
-        hls(url, &mut file, limit, 0)?
+        live = hls::open(url, &mut file, limit)?
     } else {
         Transfer::copy(url, &mut file, limit)?;
     }
     drop(file);
     let mut m = Media::playback_track(&guard.0, track)
         .map_err(|_| "Unsupported or invalid network media")?;
+    m.hls = live;
     m.temporary = Some(guard);
     Ok(m)
 }

@@ -64,6 +64,7 @@ pub struct Media {
     pub recovered: u64,
     rtp: Option<Box<rtp::Stream>>,
     radio: Option<Box<network::Radio>>,
+    hls: Option<network::hls::Live>,
     temporary: Option<network::Temp>,
 }
 const LIMIT: usize = 512 * 1024 * 1024;
@@ -106,6 +107,7 @@ impl Default for Media {
             recovered: 0,
             radio: None,
             rtp: None,
+            hls: None,
             temporary: None,
         }
     }
