@@ -1540,6 +1540,43 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(x-period[(i-1024+n//2)%n]) for i,x in enumerate(pcm[::2][:6*2048]))<1e-7
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 variable VLC blocks and direct IMDCT comparison OK")
+    # Change size twice within a packet, reusing the first envelope across
+    # both transitions. The first band covers 5/1024 or 2/512 of the grid.
+    for sizes in ((1024,512,512),(512,1024,512)):
+        stem=f"v1-transition-{sizes[0]}"
+        wave=bytearray((root/"lsp-1-44100-base.wav").read_bytes())
+        start=wave.index(b"data")+8
+        stride=int.from_bytes(wave[32:34],"little")
+        wave[40]=5
+        frames=bytearray()
+        indices=["01" if n==1024 else "10" for n in sizes]
+        for i in range(132):
+            packet=indices[-1]+indices[0] if i==0 else ""
+            for j in range(3):
+                packet+=indices[(j+1)%3]+"10111011"
+                packet+=("1010101010"+"0"*23) if j==0 and i==0 else "0"
+                packet+="000"*6+"011110"
+            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave[start:]=frames
+        wave[start-4:start]=len(frames).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        period=[0.]*2048
+        for j,n in enumerate(sizes):
+            edge=(5 if sizes[0]==1024 else 2)*n/sizes[0]
+            center=1024+sum(sizes[:j])+n//2
+            for t in range(-n,n):
+                width=min(n,sizes[j-1 if t<0 else (j+1)%3])
+                ramp=max(0.,min(1.,(n+width-abs(2*t+1))/(2*width)))
+                phase=math.pi*(1.5+(t+0.5)/n)
+                value=sum((10**(-1/16) if k<edge else 1)*math.cos(phase*(k+3.5))
+                          for k in range(6))
+                period[(center+t)%2048]+=value*math.sin(math.pi*ramp/2)*1000*math.sqrt(2/n)/32768
+        pcm=array.array("f",example("pcm",stem+".wav"))
+        assert len(pcm)==131*2048*2 and pcm.tobytes()==example("pcm",stem+".wma")
+        assert max(abs(x-period[i%2048]) for i,x in enumerate(pcm[::2][:-2048]))<1e-7
+        example("seek",stem+".wav",stem+".wma")
     # Isolate one WMA1 short transform between silent blocks. Compare
     # dither and a replaced band against a direct cosine sum, including
     # the three omitted coefficients and the high-frequency tail.
@@ -1580,7 +1617,7 @@ with tempfile.TemporaryDirectory() as temp:
     # Preserve real encoder VLC payloads under variable window headers.
     # Compare against decoding the original fixed-window streams, since
     # the reference decoder disagrees on variable WMA1 band layouts.
-    for rate in (11025,12000,16000,22050,24000,32000,44100,48000):
+    for rate in (8000,11025,12000,16000,22050,24000,32000,44100,48000):
         stem=f"legacy-vlc-{rate}"
         source=stem+"-fixed.wav"
         ff("-f","lavfi","-i",f"anoisesrc=seed=31:r={rate}:d=0.6:a=0.2",

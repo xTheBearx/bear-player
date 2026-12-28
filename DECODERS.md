@@ -283,7 +283,10 @@ window’s band boundaries and retains the noise sequence across seeks. Both ver
 frequency grid. Experimental WMA1 variable VLC uses the WMA1 single-bin grid
 for each block size. Synthetic 128, 256, 512 and 1024 sample blocks match a direct
 cosine sum. Full-size mono VLC payloads repacked with variable-window headers
-match the original fixed-window PCM at eight rates from 11.025 to 48 kHz.
+match the original fixed-window PCM at nine rates from 8 to 48 kHz.
+Two 132-packet fixtures reuse one stepped exponent envelope while changing
+between 512- and 1024-sample windows. Their overlapping samples match a
+direct cosine sum in both size orders before the final window drains.
 With flat exponents, 512- and 1024-point encoder coefficient payloads
 repacked as short windows match independently decoded fixed transforms.
 One-bit window indices at 28 kb/s per channel are checked at 22.05 kHz
