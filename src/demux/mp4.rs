@@ -699,7 +699,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
             }
             Some((0x69 | 0x6b, _)) => Codec::Mpa,
             Some((0xa5 | 0xa6, _)) => Codec::Dolby,
-            Some((0xa9..=0xac, _)) => Codec::Other("DTS".into()),
+            Some((0xa9..=0xac, _)) => Codec::Dts,
             Some((0xdd, _)) => Codec::Other("Vorbis in MP4".into()),
             _ => Codec::Other("MPEG-4 audio".into()),
         },
@@ -725,7 +725,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
             t.private = atom(extra, b"alac")?.to_vec();
             Codec::Alac
         }
-        b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Other("DTS".into()),
+        b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Dts,
         b"mlpa" => Codec::Other("Dolby TrueHD".into()),
         b"samr" | b"sawb" => Codec::Other("AMR".into()),
         b"QDM2" | b"QDMC" => Codec::Other("QDesign Music".into()),
@@ -759,6 +759,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
         _ => match (tag, wave.and_then(|w| atom(w, name))) {
             (Some(0x55 | 0x50), _) => Codec::Mpa,
             (Some(0x2000), _) => Codec::Dolby,
+            (Some(0x2001), _) => Codec::Dts,
             (Some(_), Some(f)) => {
                 t.pcm = wave_format(f).and_then(|_| pcm::Format::wave(f));
                 Codec::Pcm

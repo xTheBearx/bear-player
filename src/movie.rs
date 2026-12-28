@@ -385,7 +385,9 @@ impl Ear {
                 }
                 (Codec::Pcm, Some(f)) => p.size as usize / f.stride.max(1) * f.unit,
                 (Codec::Opus | Codec::Flac | Codec::Alac, _) if length > 0 => length,
-                (Codec::Mpa | Codec::Dolby, _) if t.joined.is_some() && length > 0 => length,
+                (Codec::Mpa | Codec::Dolby | Codec::Dts, _) if t.joined.is_some() && length > 0 => {
+                    length
+                }
                 // The end of the last packet may be padding.
                 _ if i + 1 == t.packets.len() && length > 0 => length.min(unit),
                 _ => unit,

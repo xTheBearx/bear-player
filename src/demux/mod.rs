@@ -32,6 +32,10 @@ impl Input {
             start: 0,
         })
     }
+    /// Sound that a WAVE file holds for a digital output.
+    pub fn hidden(&mut self) -> Option<pcm::Hidden> {
+        pcm::Hidden::open(&mut self.source)
+    }
     fn load(&mut self, pos: u64, n: usize) -> Option<()> {
         self.source.seek(SeekFrom::Start(pos)).ok()?;
         self.window.resize(n, 0);
@@ -226,6 +230,8 @@ pub(crate) enum Codec {
     Mpa,
     /// Dolby Digital and Dolby Digital Plus.
     Dolby,
+    /// DTS and DTS-HD.
+    Dts,
     Opus,
     Vorbis,
     Flac,
@@ -259,6 +265,7 @@ impl Codec {
             Self::Aac
                 | Self::Mpa
                 | Self::Dolby
+                | Self::Dts
                 | Self::Opus
                 | Self::Vorbis
                 | Self::Flac
@@ -287,6 +294,7 @@ impl Codec {
             Self::Aac => "AAC",
             Self::Mpa => "MPEG audio",
             Self::Dolby => "Dolby Digital",
+            Self::Dts => "DTS",
             Self::Opus => "Opus",
             Self::Vorbis => "Vorbis",
             Self::Flac => "FLAC",
@@ -537,6 +545,8 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
     let layout =
         if head.starts_with(&[26, 69, 223, 163]) || blank && is(&["mkv", "webm", "mka", "mk3d"]) {
             mkv::parse(input)
+        } else if let Some(layout) = raw::digital(input, &head, is(&["dts", "dtshd", "cpt"])) {
+            Some(layout)
         } else if head.starts_with(b"FLV") || blank && is(&["flv"]) {
             flv::parse(input)
         } else if head.starts_with(b"DKIF") {

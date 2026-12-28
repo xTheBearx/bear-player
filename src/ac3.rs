@@ -840,6 +840,14 @@ pub(super) fn dependent(data: &[u8]) -> bool {
         && data[2] >> 6 == 1
         && (11..=16).contains(&(data[5] >> 3))
 }
+/// The same data with the higher byte of each word first. Samples for a
+/// digital output have it second.
+pub(super) fn ordered(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if data.starts_with(&[0x77, 0x0b]) {
+        return data.chunks_exact(2).flat_map(|w| [w[1], w[0]]).collect();
+    }
+    data.into()
+}
 pub(super) fn header(data: &[u8]) -> Option<(usize, usize)> {
     if dependent(data) || (data.get(5)? >> 3 > 10 && data[2] & 0x38 != 0) {
         return None;

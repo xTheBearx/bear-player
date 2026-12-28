@@ -21,6 +21,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (0, "aif aiff", "audio/x-aiff"),
     (0, "au", "audio/basic"),
     (0, "bw64", "audio/x-bw64"),
+    (0, "dts dtshd", "audio/vnd.dts audio/vnd.dts.hd"),
     (0, "eac3 ec3", "audio/eac3"),
     (0, "flac", "audio/flac"),
     (0, "m4a", "audio/mp4"),

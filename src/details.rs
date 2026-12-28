@@ -4,7 +4,7 @@ use crate::{
     Media, aac, ac3, alac,
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
-    le, short,
+    dts, le, short,
 };
 use std::{fs::File, path::Path};
 /// Titled groups of names and values.
@@ -393,6 +393,20 @@ fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, usize, Stri
                 }
             }
         }
+        Codec::Dts => {
+            if let Some(a) = dts::about(first) {
+                name = a.name.into();
+                rate = a.rate;
+                channels = if a.low && a.channels > 1 {
+                    format!("{}.1", a.channels - 1)
+                } else {
+                    speakers(a.channels)
+                };
+                if a.depth > 0 {
+                    profile = format!("{} bits", a.depth)
+                }
+            }
+        }
         Codec::Opus => {
             rate = 48000;
             if let Some(&n) = t.private.get(9).filter(|_| t.private.starts_with(b"Opus")) {
@@ -753,6 +767,7 @@ fn wave(b: &[u8]) -> Option<(String, Vec<(String, String)>, usize)> {
         if &b[at..at + 4] == b"data"
             && let Some(kind) = crate::pcm::disguised(&body[..body.len().min(1 << 16)])
         {
+            // The other kinds are described by their own stream.
             name = format!("{kind} for a digital output (cannot be played)")
         }
         if &b[at..at + 4] == b"LIST" && body.starts_with(b"INFO") {

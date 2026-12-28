@@ -152,6 +152,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         "A_ALAC" => Codec::Alac,
         "A_AC3" | "A_EAC3" | "A_AC3/BSID9" | "A_AC3/BSID10" => Codec::Dolby,
+        n if n.starts_with("A_DTS") => Codec::Dts,
         "A_MPEG/L1" | "A_MPEG/L2" | "A_MPEG/L3" => Codec::Mpa,
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => Codec::Pcm,
         "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" => Codec::Text,
@@ -185,7 +186,6 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
                 "V_THEORA" => "Theora",
                 "V_PRORES" => "Apple ProRes",
                 "V_FFV1" => "FFV1",
-                "A_DTS" | "A_DTS/EXPRESS" | "A_DTS/LOSSLESS" => "DTS",
                 "A_TRUEHD" => "Dolby TrueHD",
                 "A_ALAC" => "Apple Lossless",
                 "A_WAVPACK4" => "WavPack",
@@ -279,6 +279,8 @@ fn guess(b: &[u8]) -> Option<Track> {
         Codec::Vp9
     } else if crate::ac3::header(b).is_some() {
         Codec::Dolby
+    } else if crate::dts::sync(b).is_some() {
+        Codec::Dts
     } else if crate::mp3::header(b).is_some() || crate::mp2::header(b).is_some() {
         Codec::Mpa
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {

@@ -21,6 +21,7 @@ mod details;
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
+mod dts;
 pub mod dvd;
 mod flac;
 mod hevc;
@@ -294,6 +295,9 @@ impl Media {
                 }
             }
             b"fLaC" => flac::decode(&mut m, b)?,
+            _ if pcm::Hidden::open(&mut std::io::Cursor::new(b)).is_some() => {
+                movie::Movie::decode(&mut m, b)?
+            }
             b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => pcm::decode(&mut m, b)?,
             b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(&mut m, b)?,
             b"YUV4" => m.y4m(b)?,

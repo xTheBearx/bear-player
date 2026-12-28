@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, alac, avc, hevc, mp2, mp3, opus, vp9};
+use crate::{aac, ac3, alac, avc, dts, hevc, mp2, mp3, opus, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -29,6 +29,10 @@ pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
                 number(alac::cookie(&t.private)?.get(..4)?) as usize
             };
             Some(n as f64 / t.rate.max(1) as f64)
+        }
+        Codec::Dts => {
+            let i = dts::sync(b).filter(|i| i.rate > 0)?;
+            Some(i.samples as f64 / i.rate as f64)
         }
         Codec::Flac => {
             let code = *b.get(2)? >> 4;
@@ -116,6 +120,7 @@ pub fn sync(
             let (rate, len) = ac3::header(b)?;
             Some((rate, len, ac3::unit(b)?))
         }
+        Codec::Dts => dts::sync(b).map(|i| (i.rate, i.size, i.samples)),
         _ => None,
     }
 }
@@ -137,6 +142,8 @@ pub struct Splitter {
     broken: bool,
     /// Frames since the last gap.
     run: usize,
+    /// Bytes that belong to no frame since the last one.
+    stray: usize,
 }
 impl Splitter {
     pub fn new(codec: &Codec, constant: bool) -> Self {
@@ -153,6 +160,7 @@ impl Splitter {
             trim: 0,
             broken: false,
             run: 0,
+            stray: 0,
         }
     }
     /// Applies to the first frame that starts in the data after it.
@@ -175,12 +183,19 @@ impl Splitter {
     }
     fn split(&mut self, last: bool) {
         let mut at = 0;
+        let padded = matches!(self.codec, Codec::Dts | Codec::Dolby);
+        // Bytes that identify the next frame.
+        let look = if self.codec == Codec::Dts {
+            dts::HEAD
+        } else {
+            8
+        };
         while let Some(b) = self.buffer.get(at..)
-            && b.len() >= 8
+            && b.len() >= if last { 8 } else { look }
         {
             let frame = sync(&self.codec, &mut self.latm, b).filter(|f| f.1 > 0);
             if let Some((_, n, _)) = frame
-                && b.len() < n + 8
+                && b.len() < n + look
                 && !last
             {
                 break;
@@ -189,15 +204,45 @@ impl Splitter {
             let frame = frame.filter(|f| {
                 let same = self.format == Some((f.0, f.2));
                 let sure = self.run > 4 && same;
-                sure || b
-                    .get(f.1..)
-                    .is_none_or(|n| n.len() < 8 || sync(&self.codec, &mut self.latm, n).is_some())
+                let mut next = |at: usize| {
+                    b.get(at..).is_none_or(|n| {
+                        n.len() < look || sync(&self.codec, &mut self.latm, n).is_some()
+                    })
+                };
+                // Extensions of DTS are aligned. Padding follows both kinds in
+                // the place of samples.
+                sure || next(f.1)
+                    || self.codec == Codec::Dts && next(f.1.next_multiple_of(4))
+                    || padded && b[f.1..f.1 + 8] == [0; 8]
+            });
+            // Not every frame of DTS without a core describes the stream.
+            let frame = frame.and_then(|f| match f.0 {
+                0 => self.format.map(|(rate, unit)| (rate, f.1, unit)),
+                _ => Some(f),
             });
             let Some((rate, mut size, unit)) = frame else {
                 at += 1;
-                self.broken = true;
+                // Headers and padding between bursts are no damage.
+                self.stray += usize::from(b[0] != 0);
+                self.broken |= !padded || self.stray > 8;
                 continue;
             };
+            self.stray = 0;
+            if self.codec == Codec::Dts && !dts::cored(b) && b.get(size..).is_some_and(dts::cored) {
+                // What is left of a frame whose core is missing.
+                at += size;
+                self.broken = true;
+                continue;
+            }
+            if self.codec == Codec::Dts {
+                let core = size;
+                size = dts::whole(b).unwrap_or(core);
+                if last && b.len() < size {
+                    size = core
+                } else if b.len() < size + look && !last {
+                    break;
+                }
+            }
             if self.codec == Codec::Dolby {
                 let mut id = 0;
                 while let Some(n) = b
@@ -267,6 +312,7 @@ impl Splitter {
 }
 fn channels(codec: &Codec, b: &[u8]) -> usize {
     match codec {
+        Codec::Dts => dts::about(b).map_or(0, |a| a.channels),
         Codec::Mpa if b[3] >> 6 == 3 => 1,
         Codec::Mpa => 2,
         Codec::Aac => match (b[2] & 1) << 2 | b[3] >> 6 {
