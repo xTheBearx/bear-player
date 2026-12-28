@@ -8,6 +8,7 @@ use sdl2::video::WindowContext;
 pub(super) enum Skin {
     #[default]
     Northern,
+    Swiss,
     HiFi,
     Alchemy,
     Tech,
@@ -42,10 +43,12 @@ impl Skin {
         Self::Tech,
         Self::Alchemy,
         Self::HiFi,
+        Self::Swiss,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Northern => "Northern Lights",
+            Self::Swiss => "Swiss Modern",
             Self::HiFi => "Analog Hi-Fi",
             Self::Alchemy => "Alchemical",
             Self::Tech => "Technological",
@@ -79,6 +82,12 @@ impl Skin {
                 ],
                 3,
             ),
+            Self::Swiss => (
+                [
+                    0xfaf9f6, 0xfaf9f6, 0xeae5df, 0x131313, 0x565554, 0xc62c09, 0xbcb9b3,
+                ],
+                0,
+            ),
             Self::Northern => (
                 [
                     0x0b2426, 0x183b3c, 0x285353, 0xeffff9, 0xa0c6bf, 0x7ff5bf, 0x366361,
@@ -87,7 +96,7 @@ impl Skin {
             ),
         };
         let [panel, key, hover, ink, muted, native, edge] = colors.map(rgb);
-        let light = self == Skin::HiFi;
+        let light = matches!(self, Skin::HiFi | Skin::Swiss);
         let accent = custom
             .and_then(|i| COLORS.get(i))
             .copied()
@@ -222,6 +231,7 @@ impl Theme {
                                         )
                                     }
                                 }
+                                Skin::Swiss => self.panel,
                                 Skin::Northern => {
                                     let delta = wave - t;
                                     let light = if delta < 0. {
@@ -371,6 +381,22 @@ impl Theme {
                     }
                 }
             }
+            Skin::Swiss => {
+                for x in [238, 548, w - 244] {
+                    line(c, (x, 15), (x, 40), self.edge)
+                }
+                if w > 975 {
+                    let x = (w + 378) / 2;
+                    for i in 0..6 {
+                        fill(
+                            c,
+                            Rect::new(x - 28 + i * 10, 22, 6, 12),
+                            if i == 0 { self.accent } else { self.ink },
+                        );
+                    }
+                }
+                line(c, (0, bottom), (w - 1, bottom), self.ink);
+            }
             Skin::Northern => {
                 for i in 1..w / 14 {
                     let x = i * 14;
@@ -472,6 +498,23 @@ impl Theme {
                 disc(c, x, y, r / 3, rgb(0xe17428));
                 disc(c, x, y, 5, rgb(0x17161a));
             }
+            Skin::Swiss => {
+                let y = h / 2;
+                let r = (w / 7).min(h / 3).min(105);
+                disc(c, x, y, r, self.accent);
+                for dy in -r / 2..=r / 2 {
+                    line(
+                        c,
+                        (x - r / 4, y + dy),
+                        (x + r / 2 - 3 * dy.abs() / 2, y + dy),
+                        self.panel,
+                    )
+                }
+                for j in 0..3 {
+                    let yy = y + r + 10 + j * 5;
+                    line(c, (x - r, yy), (x + r, yy), self.ink)
+                }
+            }
             Skin::Northern => {
                 for i in 0..h {
                     let t = i as f32 / h as f32;
@@ -552,6 +595,18 @@ impl Theme {
             bevel(c, r, border, color);
             return;
         }
+        if self.skin == Skin::Swiss {
+            fill(c, r, color);
+            if hover {
+                line(
+                    c,
+                    (r.left(), r.bottom() - 1),
+                    (r.right() - 1, r.bottom() - 1),
+                    border,
+                )
+            }
+            return;
+        }
         round(c, r, self.radius, border);
         round(
             c,
@@ -577,6 +632,10 @@ impl Theme {
                 line(c, (x + i, y - h), (x + i, y + h), self.accent)
             }
             diamond(c, x, y, 3, self.ink);
+            return;
+        }
+        if self.skin == Skin::Swiss {
+            disc(c, x, y, 8, self.accent);
             return;
         }
         if self.skin == Skin::HiFi {
@@ -610,6 +669,8 @@ impl Theme {
             if primary {
                 line(c, (x - 14, y + 12), (x + 14, y + 12), rgb(0xffad4b))
             }
+        } else if self.skin == Skin::Swiss && primary {
+            disc(c, x, y, 22, if hover { self.ink } else { self.accent });
         } else if self.skin == Skin::Deco && primary {
             disc(c, x, y, 22, self.accent);
             disc(c, x, y, 21, self.panel);

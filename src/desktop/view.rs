@@ -505,7 +505,10 @@ pub(super) fn present(
         {
             let r = rect(x + 10, y + 80 + 34 * row as i32, width - 20, 32);
             let active = i == p.idx;
-            if active || r.contains_point(ui.mouse) {
+            let solid = active && theme.skin == Skin::Swiss;
+            if solid {
+                fill(b.c, r, accent)
+            } else if active || r.contains_point(ui.mouse) {
                 fill(b.c, r, if active { theme.hover } else { theme.key })
             }
             if ui.hover == Some(i) {
@@ -521,7 +524,7 @@ pub(super) fn present(
                 x + 21,
                 r.y() + 21,
                 13.,
-                theme.muted,
+                if solid { theme.on_accent } else { theme.muted },
                 38,
             );
             label(
@@ -535,7 +538,13 @@ pub(super) fn present(
                 x + 59,
                 r.y() + 21,
                 15.,
-                if active { accent } else { theme.ink },
+                if solid {
+                    theme.on_accent
+                } else if active {
+                    accent
+                } else {
+                    theme.ink
+                },
                 width - 78,
             );
             b.buttons.push((r, Action::Track(i)))
@@ -634,7 +643,7 @@ pub(super) fn present(
         ),
         x + 6,
         bottom + 54,
-        15.,
+        if w < 940 { 12. } else { 15. },
         theme.ink,
         w - x - 12,
     );
