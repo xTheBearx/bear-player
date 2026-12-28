@@ -166,5 +166,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 4:1 rectangular blocks, quantized inter residuals, recursive transform partitions, mixed intra/inter modes and reference-dependent deblocking
 - [x] AV1 signed frame-level quantizer offsets, including independent U and V plane indices
 - [x] AV1 transform probability inheritance and 12-frame moving-pattern playback and seeking
+- [x] AV1 hidden single-reference inter pictures and display of stored inter references within a temporal unit
 - [ ] AV1 remaining filter modes, extended motion prediction and compound prediction with two references
 - [x] HDR tone mapping and automatic color space selection

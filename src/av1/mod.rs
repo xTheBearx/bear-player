@@ -475,6 +475,7 @@ pub(crate) struct Decoder {
     fields: [Option<std::sync::Arc<Vec<motion::Sample>>>; 8],
     order: [usize; 8],
     saved_alt: [usize; 8],
+    showable: [bool; 8],
 }
 impl Decoder {
     fn inter_frame(
@@ -485,7 +486,12 @@ impl Decoder {
     ) -> Option<Vec<u16>> {
         let seq = self.seq.as_ref()?;
         let mut b = Bits::new(data);
-        if b.get(4)? != 3 || b.flag()? {
+        if b.get(3)? != 1 {
+            return None;
+        }
+        let visible = b.flag()?;
+        let showable = visible || b.flag()?;
+        if b.flag()? {
             return None;
         }
         let update = !b.flag()?;
@@ -576,7 +582,7 @@ impl Decoder {
             };
             global[i] = motion::Global::read(&mut b, prev, precision == 3)?;
         }
-        *grain = Grain::read(&mut b, seq.grain, Some((&self.grains, &refs)))?;
+        *grain = Grain::read(&mut b, seq.grain && showable, Some((&self.grains, &refs)))?;
         let tile = if groups.is_empty() {
             if b.get((8 - b.pos % 8) % 8)? != 0 {
                 return None;
@@ -629,6 +635,7 @@ impl Decoder {
         let alt = self.order[refs[6]];
         for i in 0..8 {
             if refresh & (1 << i) != 0 {
+                self.showable[i] = showable;
                 self.grains[i] = grain.clone();
                 self.frames[i] = Some(frame.clone());
                 self.transforms[i] = global;
@@ -638,11 +645,16 @@ impl Decoder {
                 self.models[i] = Some(original.as_ref().unwrap_or(&model).clone());
             }
         }
-        Some((*frame).clone())
+        Some(if visible {
+            (*frame).clone()
+        } else {
+            Vec::new()
+        })
     }
     pub(crate) fn packet(&mut self, m: &mut Media, mut data: &[u8]) -> Option<()> {
         let mut seq = None;
-        let mut header = None;
+        let mut header: Option<&[u8]> = None;
+        let mut hidden = 0;
         let mut separate = false;
         let mut groups = vec![];
         while !data.is_empty() {
@@ -651,8 +663,27 @@ impl Decoder {
             if obu.temporal_id != 0 || obu.spatial_id != 0 {
                 return None;
             }
+            // Each temporal unit can decode reference pictures before the
+            // displayed picture. Only the latter consumes a playback slot.
+            if matches!(obu.kind, 3 | 6)
+                && let Some(previous) = header.take()
+            {
+                if seq.is_some()
+                    || self.seq.as_ref()?.reduced
+                    || previous.first()? >> 4 != 2
+                    || (separate && groups.is_empty())
+                    || hidden >= 32
+                {
+                    return None;
+                }
+                self.inter_frame(previous, &groups, &mut Grain::default())?;
+                hidden += 1;
+                groups.clear();
+            }
             match obu.kind {
-                1 if seq.is_none() => seq = Some(Sequence::read(obu.payload)?),
+                1 if seq.is_none() && header.is_none() && hidden == 0 => {
+                    seq = Some(Sequence::read(obu.payload)?)
+                }
                 2 if obu.payload.is_empty() => {}
                 5 | 15 => {}
                 3 | 6 if header.is_none() && (seq.is_some() || self.seq.is_some()) => {
@@ -668,14 +699,31 @@ impl Decoder {
             self.seq = seq;
         }
         let seq = self.seq.as_ref()?;
-        if separate && groups.is_empty() || m.w != 0 && seq.display != (m.w, m.h) {
+        if m.w != 0 && seq.display != (m.w, m.h) {
             return None;
         }
         (m.w, m.h) = seq.display;
         m.room()?;
         let header = header?;
         let mut grain = Grain::default();
-        let mut planes = if !seq.reduced && *header.first()? >> 4 == 3 {
+        let tag = *header.first()? >> 4;
+        let mut planes = if !seq.reduced && tag >= 8 {
+            // No frame IDs or decoder-model timing in supported sequences.
+            let slot = (tag & 7) as usize;
+            if fresh
+                || !separate
+                || !groups.is_empty()
+                || !self.showable[slot]
+                || header.len() != 1
+                || header[0] & 15 != 8
+            {
+                return None;
+            }
+            grain = self.grains[slot].clone();
+            self.frames[slot].as_deref()?.clone()
+        } else if separate && groups.is_empty() {
+            return None;
+        } else if !seq.reduced && tag == 3 {
             if fresh {
                 return None;
             }
@@ -687,6 +735,7 @@ impl Decoder {
             let mut order = 0;
             let mut model = Some(Box::default());
             let frame = seq.frame(header, &groups, &mut order, &mut grain, &mut model)?;
+            self.showable.fill(false);
             self.grains.fill(grain.clone());
             self.order.fill(order);
             self.saved_alt.fill(order);

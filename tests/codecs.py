@@ -653,6 +653,17 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("quant-motion.ivf",12)
     example("seek","quant-motion.ivf")
 
+    # Each inter packet decodes a hidden picture and shows its refreshed slot.
+    (root/"stored.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATI5EACGoAAA"
+        "huAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKykO8u6481sHvRBTd4+Tz134zX4yvgJAAAAAEAAAAAAAAAEgAy"
+        "HSgBwEAAACNHQAQQAASAAEAAEBJHplFB4/9+Y7CAGgGYLQAAAAIAAAAAAAAAEgAyJigCYIABACNFAAQQAASBAEAA"
+        "T3yOdlEiEPRWw3eBqO15Ap9dFFaAGgGoIgAAAAMAAAAAAAAAEgAyGygDYQICACNFAAQQAASXAEAAY1nOPoEX3Dp1"
+        "LBoBuA=="
+    ))
+    compare_video("stored.ivf",4)
+    example("seek","stored.ivf")
+
     # Sparse luma and chroma changes across three predicted pictures.
     # With libaom 3.12.1, blocks select both LAST and GOLDEN references.
     rng=random.Random(1008)
