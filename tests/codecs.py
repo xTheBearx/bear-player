@@ -859,6 +859,42 @@ with tempfile.TemporaryDirectory() as temp:
             assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.000002,stem
             example("seek",stem+".wav",stem+".wma")
     print("WMA1 and WMA2 line spectral pairs and indexed seeks OK")
+    # WMA1 uses single-bin band boundaries. Check the first boundary
+    # directly using the cosine sum, independent of the FFT implementation.
+    for shift in (1,2,3):
+        n=2048>>shift
+        stem=f"v1-vlc-{n}"
+        wave=bytearray((root/"lsp-1-44100-base.wav").read_bytes())
+        start=wave.index(b"data")+8
+        stride=int.from_bytes(wave[32:34],"little")
+        wave[40]=5
+        frames=bytearray()
+        size=f"{shift:02b}"
+        for i in range(8):
+            packet=size*2 if i==0 else ""
+            for block in range(1<<shift):
+                packet+=size+"1"+"0111011"
+                # Absolute exponent 20, then +1 and 23 zero differences.
+                packet+=("1"+"01010"+"1010"+"0"*23) if block==0 else "0"
+                packet+="000"*6+"011110"
+            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave[start:]=frames
+        wave[start-4:start]=len(frames).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        pcm=array.array("f",example("pcm",stem+".wav"))
+        assert len(pcm)==7*2048*2 and pcm.tobytes()==example("pcm",stem+".wma")
+        edge={1024:5,512:2,256:1}[n]
+        def sample(t):
+            phase=math.pi*(t+0.5)/n
+            value=sum((10**(-1/16) if j<edge else 1)*math.cos((phase+math.pi/2)*(j+3.5))
+                      for j in range(6))
+            return value*math.sin(phase/2)*1000*math.sqrt(2/n)/32768
+        period=[sample(i)+sample(i+n) for i in range(n)]
+        assert max(abs(x-period[(i-1024+n//2)%n]) for i,x in enumerate(pcm[::2][:6*2048]))<1e-7
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 variable VLC blocks and direct IMDCT comparison OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:

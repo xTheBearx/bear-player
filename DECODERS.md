@@ -158,9 +158,12 @@ flags 4–7, 20–23 and 28–31. Adjacent window sizes control the overlap ramp
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
 checkpoints). A first seek can scan earlier packets without running their
-inverse transforms. WMA1 accepts variable blocks with LSP exponents when noise substitution
+inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents when noise substitution
 is disabled. Both versions sample short LSP envelopes on the full frame
-frequency grid. WMA1 variable VLC blocks remain unsupported.
+frequency grid. Experimental WMA1 variable VLC uses the WMA1 single-bin grid
+for each block size. Synthetic 256, 512 and 1024 sample blocks match a direct
+cosine sum. FFmpeg does not agree on those packet boundaries, so legacy
+encoder interoperability remains unverified.
 WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
