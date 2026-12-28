@@ -1565,7 +1565,7 @@ with tempfile.TemporaryDirectory() as temp:
                     ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
                     print(key,"relative RMS",ratio)
                     if sustained:
-                        assert ratio<0.17,key
+                        assert ratio<0.14,key
                         sustained_errors.append(ratio)
                     else:
                         assert ratio<(0.47 if wide and mode==18 else 0.30),key
@@ -1576,7 +1576,7 @@ with tempfile.TemporaryDirectory() as temp:
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
 
-    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.12
+    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.106
     assert len(transient_errors)==24 and sum(transient_errors)/24<0.258
 
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
@@ -1646,14 +1646,16 @@ with tempfile.TemporaryDirectory() as temp:
                     ref=[max(-1,min(1,b)) for b in ref]
                     ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
                     print(key,"relative RMS",ratio)
-                    assert ratio<(0.20 if sustained else 0.37),key
+                    assert ratio<(0.16 if sustained else 0.37),key
+                    if sustained and flags==109 and rate==8000:
+                        assert ratio<0.128,key
                     window_errors[sustained].append(ratio)
                     if flags==109 and case=="mixed":
                         ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
     for sustained,errors in window_errors.items():
-        assert len(errors)==30 and sum(errors)/len(errors)<(0.14 if sustained else 0.235)
+        assert len(errors)==30 and sum(errors)/len(errors)<(0.127 if sustained else 0.235)
 
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):
@@ -1806,7 +1808,8 @@ with tempfile.TemporaryDirectory() as temp:
             (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479),
             (0,64,4096,480),(0x355555555,114,4096,480),
             (0x123456789,134,20480,480),(0xabcdef12,73,4096,321),
-            (0x3b4567890,100,4096,480)]):
+            (0x3b4567890,100,4096,480),
+            (0x555555,64,109,480),(0x355555555,114,4096|109,480)]):
         stem="comfort"+str(vi)
         private=bytearray(46)
         private[18:22]=pack("<I",flags)
@@ -1833,6 +1836,24 @@ with tempfile.TemporaryDirectory() as temp:
         ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
         assert len(actual)==270*keep and len(ref)==135*keep
         assert actual[::2]==actual[1::2]
+        if flags&1:
+            # The same noise excitation should be independent of speech
+            # strength and tilt, including with the high-pass stage active.
+            wave=bytearray((root/(stem+".wav")).read_bytes())
+            for hp in (0,9<<7):
+                for preset in (1,109):
+                    wave[56:60]=pack("<I",(flags&4096)|hp|preset)
+                    (root/"noise-preset.wav").write_bytes(wave)
+                    pair=(example("pcm","noise-preset.wav"),
+                          ff("-i","noise-preset.wav","-f","f32le","-"))
+                    if preset==1:
+                        baseline=pair
+                    else:
+                        assert pair==baseline
+                if hp==0:
+                    plain=baseline
+                else:
+                    assert all(a!=b for a,b in zip(plain,baseline))
         def spectrum(x):
             energy=sum(a*a for a in x)
             return math.sqrt(energy/len(x)),[sum(a*b for a,b in zip(x,x[k:]))/energy

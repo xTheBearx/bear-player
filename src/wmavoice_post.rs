@@ -28,7 +28,7 @@ impl Post {
         })
     }
 
-    fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
+    fn kernel(&self, a: &[f64], fixed: bool, comfort: bool) -> [f64; TAPS] {
         // Expand the bandwidth to keep narrow resonances from dominating
         // the covariance. A finite impulse response also bounds the work.
         let mut damped = [0.; 16];
@@ -57,6 +57,8 @@ impl Post {
         let noise = r[0]
             * if fixed {
                 0.01 + self.strength * (0.03 + 0.0018 * self.strength)
+            } else if comfort {
+                0.015
             } else {
                 0.015 + self.strength * (0.024 + 0.0027 * self.strength)
             };
@@ -87,15 +89,20 @@ impl Post {
     }
 
     pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64], fixed: bool) {
-        let b = self.kernel(a, fixed);
-        let tilt = if !self.tilt {
+        // Only comfort noise uses a single 160-sample block. Preserve
+        // the base filter and high-pass state, but ignore speech controls.
+        let comfort = samples.len() == 160;
+        let b = self.kernel(a, fixed, comfort);
+        let tilt = if comfort || !self.tilt {
             0.
         } else if fixed {
             // Adapt the tilt to the first two filter taps. A fixed tilt
             // overemphasizes low frequencies on flatter envelopes.
             (0.11 + 0.013 * self.strength + 0.15 * b[1] / b[0].max(1e-12)).clamp(0., 0.5)
         } else {
-            0.1 + 0.018 * self.strength
+            // Pitch reinforcement already boosts the low harmonics. Limit
+            // additional low-pass smoothing at high enhancement strengths.
+            0.1 + 0.012 * self.strength
         };
         let mut before = 0.;
         let mut after = 0.;

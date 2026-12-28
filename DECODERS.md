@@ -703,7 +703,10 @@ windows. It never needs the next frame to enhance the current one.
 Fixed speech uses strength-dependent bandwidth expansion and derives
 tilt from the first two coefficients of the Wiener filter. Gain follows
 the target with a 150-sample smoothing time. Adaptive blocks and noise
-use faster gain tracking. The filter preserves history across mode
+use faster gain tracking. Adaptive speech limits tilt to avoid amplifying
+low frequencies twice after pitch reinforcement. Comfort noise uses
+the base filter regardless of speech strength or tilt. The optional
+high-pass filter still applies. The filter preserves history across mode
 changes. The settings were fitted with synthetic excitation and
 evaluated on separate inputs.
 
@@ -711,11 +714,11 @@ The enhancement stage remains an approximation. In 24 synthetic
 fixed-speech comparisons at 8 and 16 kHz, error relative to reference
 RMS ranged from 2.3% to 18.0% across all twelve strengths. The mean
 fell from 11.8% to 10.6%. Each case was closer to the reference than
-unfiltered speech. For types 3–16, introducing partial level correction
-and retaining pitch reinforcement during transitions reduced mean
-error from 12.7% to 10.8% in 12 sustained cases and from 26.1% to
-25.1% in 24 cases with abrupt changes. The largest remaining
-difference, 45.5%, occurred with 16 kHz
+unfiltered speech. For types 3–16, partial level correction, reduced tilt
+and sustained pitch reinforcement during transitions reduced mean
+error from 12.7% to 10.3% in 12 sustained cases and from 26.1% to
+25.0% in 24 cases with abrupt changes. The largest remaining
+difference, 45.4%, occurred with 16 kHz
 asymmetric pulses and maximum strength. These statistics describe
 synthetic signals only. Tests also verify sample-exact seeks against
 continuous playback across changes between fixed and adaptive speech,
@@ -747,11 +750,15 @@ varying, low and high pitch and transitions to type 1. They compare
 PCM with an independent decoder and check WAV and ASF seeking at
 five sample rates. Additional tests enable enhancement at 8, 16 and
 22.05 kHz. In 30 type 2 cases with slowly changing spectral parameters,
-partial level correction and the revised pitch blend reduced mean
-relative RMS error from 14.9% to 12.8%. Four sustained 8 kHz cases
-at maximum strength regressed by up to 0.49 percentage points.
-All 30 cases with abrupt changes improved, lowering mean error from
-24.5% to 22.4%. These measurements use synthetic inputs and compare
+the revised pitch blend, partial level correction and reduced tilt
+lowered mean relative RMS error from 14.9% to 12.4%. All 30 improved,
+including four sustained 8 kHz cases that had regressed before tilt
+was reduced. Compared with the preceding filter revision,
+11 abrupt cases across types 2–16 worsened by at most 0.16 percentage
+points.
+Against the original baseline, all 30 type 2 cases with abrupt
+changes improved, lowering mean error from
+24.5% to 22.3%. These measurements use synthetic inputs and compare
 the output with FFmpeg.
 
 Types 3–7 specify one pitch per frame. Two or four blocks combine
@@ -798,6 +805,9 @@ rows using QR factorization. This bounds the matrix workspace while
 retaining all observations. The check tolerates last-digit differences
 between numerical libraries.
 
+With enhancement enabled, the noise regression checks that the lowest
+and highest speech presets produce identical samples in each decoder
+and that enabling the high-pass stage changes the samples in both.
 The noise regression compares level, frame-to-frame RMS variation and
 autocorrelation at ten delays between 1 and 119 samples. In a separate
 40-stream synthetic comparison, the mean of the largest absolute
