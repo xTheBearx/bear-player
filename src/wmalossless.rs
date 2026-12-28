@@ -30,23 +30,84 @@ fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
     Some(((v >> 1) as i32) ^ -((v & 1) as i32))
 }
 
+#[derive(Clone, Default)]
+struct Filter {
+    shift: usize,
+    accumulator: u64,
+    weights: Vec<i32>,
+    history: Vec<i32>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct State {
+    filters: Vec<Filter>,
+    decay: usize,
+    factor: i64,
+}
+
+// Keep the end of the most recent read and a bounded set of seek points.
+// Keys identify the next frame to decode, never a partially decoded frame.
+#[derive(Default)]
+pub(crate) struct Cache {
+    tail: Option<(usize, State)>,
+    points: std::collections::BTreeMap<usize, State>,
+}
+impl Cache {
+    pub(crate) fn resume(&self, reset: usize, first: usize) -> (usize, State) {
+        let mut best = self
+            .points
+            .range(reset..=first)
+            .next_back()
+            .map(|(&i, s)| (i, s));
+        if let Some((i, s)) = &self.tail {
+            if (reset..=first).contains(i) && best.is_none_or(|(j, _)| *i > j) {
+                best = Some((*i, s));
+            }
+        }
+        best.map_or_else(|| (reset, State::default()), |(i, s)| (i, s.clone()))
+    }
+    pub(crate) fn save(&mut self, next: usize, state: &State, last: bool) {
+        if next.is_multiple_of(128) {
+            self.points.insert(next, state.clone());
+            if self.points.len() > 256 {
+                self.points.pop_first();
+            }
+        }
+        if last {
+            self.tail = Some((next, state.clone()));
+        }
+    }
+}
+
 fn predict(
     b: &mut Bits,
     depth: usize,
-    order: usize,
-    shift: usize,
+    filter: &mut Filter,
     decay: usize,
+    reset: bool,
     pcm: &mut [i32],
 ) -> Option<()> {
     if b.flag()? {
         return None;
     }
-    let mut accumulator = (b.get(depth)? as u64) << (decay + 1);
-    pcm[0] = signed(b, depth)?;
-    let mut weights = [0i32; 256];
+    let order = filter.weights.len();
+    let shift = filter.shift;
+    let mut history = std::mem::take(&mut filter.history);
+    let offset = history.len();
+    if reset {
+        filter.accumulator = (b.get(depth)? as u64) << (decay + 1);
+    } else if offset == 0 {
+        return None;
+    }
+    history.resize(offset + pcm.len(), 0);
+    if reset {
+        history[offset] = signed(b, depth)?;
+    }
+    let mut accumulator = filter.accumulator;
+    let weights = &mut filter.weights;
     let half = 1i64 << (depth - 1);
     let rounding = (1i64 << shift) / 2;
-    for i in 1..pcm.len() {
+    for i in offset + usize::from(reset)..history.len() {
         // Track the mean of the folded residuals. Round up to the
         // corresponding magnitude before selecting the Rice parameter.
         let mean = accumulator >> decay;
@@ -56,7 +117,12 @@ fn predict(
         let mut sum = rounding;
         // Use the old weights for prediction. A sample's contribution
         // to the next update decreases as it ages through the history.
-        for (tap, (&x, w)) in pcm[..i].iter().rev().zip(&mut weights[..order]).enumerate() {
+        for (tap, (&x, w)) in history[..i]
+            .iter()
+            .rev()
+            .zip(&mut weights[..order])
+            .enumerate()
+        {
             sum += i64::from(x) * i64::from(*w);
             let step = if tap < order / 16 {
                 16
@@ -65,14 +131,19 @@ fn predict(
             } else {
                 2
             };
-            *w += step * error.signum() * x.signum();
+            // The reset frame adapts at twice the normal rate.
+            let delta = (if reset { step } else { step / 2 }) * error.signum() * x.signum();
+            *w = w.checked_add(delta)?;
         }
         let value = (sum >> shift) + i64::from(error);
         if !(-half..half).contains(&value) {
             return None;
         }
-        pcm[i] = value as i32;
+        history[i] = value as i32;
     }
+    pcm.copy_from_slice(&history[offset..]);
+    filter.accumulator = accumulator;
+    filter.history = history[history.len().saturating_sub(order)..].to_vec();
     Some(())
 }
 
@@ -86,6 +157,7 @@ fn mix_plane(samples: &mut [[f32; 2]], values: &[i32], width: usize, weights: [f
 }
 
 pub(crate) fn decode_frame(
+    state: &mut State,
     b: &mut Bits,
     frame_width: usize,
     mix: &[[f64; 2]],
@@ -103,20 +175,20 @@ pub(crate) fn decode_frame(
         return None;
     }
     b.end = end;
-    let mut filters = [(0, 0); 8];
+
     let reset = match b.get(3)? {
         0 => false,
         1 => true,
         _ => return None,
     };
-    let mut decay = 0;
-    let mut factor = 1i64;
+
     if reset {
         // One adaptive filter per channel with no optional prefilters.
         if b.get(5)? != 0 {
             return None;
         }
-        for f in &mut filters[..mix.len()] {
+        state.filters.clear();
+        for _ in mix {
             if b.get(3)? != 0 {
                 return None;
             }
@@ -124,14 +196,19 @@ pub(crate) fn decode_frame(
             if !(16..=256).contains(&order) {
                 return None;
             }
-            *f = (order, b.get(4)?);
+            state.filters.push(Filter {
+                shift: b.get(4)?,
+                weights: vec![0; order],
+                ..Filter::default()
+            });
         }
-        decay = b.get(3)?;
-        factor += b.get(8)? as i64;
+        state.decay = b.get(3)?;
+        state.factor = 1 + b.get(8)? as i64;
     }
     let mut plane = vec![0; samples.len()];
     if b.flag()? {
         let omitted = if b.flag()? { b.get(5)? } else { 0 };
+        // Literal planes bypass the predictor and leave history intact.
         let width = depth.checked_sub(omitted)?;
         if width == 0 || b.end - b.pos != samples.len() * width * mix.len() + 2 {
             return None;
@@ -143,7 +220,7 @@ pub(crate) fn decode_frame(
             mix_plane(samples, &plane, width, weights);
         }
     } else {
-        if !reset {
+        if state.filters.len() != mix.len() {
             return None;
         }
         let active = b.get(mix.len())?;
@@ -151,12 +228,18 @@ pub(crate) fn decode_frame(
         if omitted >= depth {
             return None;
         }
-        let scale = factor << omitted;
+        let scale = state.factor << omitted;
         let half = 1i64 << (depth - 1);
         for (ch, &weights) in mix.iter().enumerate() {
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
-                let (order, shift) = filters[ch];
-                predict(b, depth, order, shift, decay, &mut plane)?;
+                predict(
+                    b,
+                    depth,
+                    &mut state.filters[ch],
+                    state.decay,
+                    reset,
+                    &mut plane,
+                )?;
                 // Restore the common divisor only after prediction.
                 for sample in &mut plane {
                     let value = i64::from(*sample) * scale;
@@ -178,6 +261,21 @@ pub(crate) fn decode_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn seek_cache_respects_resets_and_limits() {
+        let mut cache = Cache::default();
+        for i in 1..=257 {
+            cache.save(128 * i, &State::default(), false);
+        }
+        assert_eq!(cache.points.len(), 256);
+        assert_eq!(cache.resume(0, 192).0, 0);
+        cache.save(300, &State::default(), true);
+        assert_eq!(cache.resume(0, 299).0, 256);
+        assert_eq!(cache.resume(0, 320).0, 300);
+        assert_eq!(cache.resume(301, 320).0, 301);
+        assert_eq!(cache.resume(301, 384).0, 384);
+    }
+
     #[test]
     fn rice_remainder_and_escape_bounds() {
         // 32 unary ones, terminator, four-bit extension of 9, remainder 2.
@@ -201,15 +299,45 @@ mod tests {
         // Five-bit length, 0001 literal, no omitted bits, one signed word.
         let bytes = 0xE0A00000u32.to_be_bytes();
         let mut samples = [[0.; 2]; 1];
-        assert!(decode_frame(&mut Bits::new(&bytes), 5, &[[1.; 2]], 16, &mut samples).is_some());
+        assert!(
+            decode_frame(
+                &mut State::default(),
+                &mut Bits::new(&bytes),
+                5,
+                &[[1.; 2]],
+                16,
+                &mut samples
+            )
+            .is_some()
+        );
         assert_eq!(samples, [[-1.; 2]]);
         for limit in 0..28 {
             let mut b = Bits::new(&bytes);
             b.end = limit;
-            assert!(decode_frame(&mut b, 5, &[[1.; 2]], 16, &mut samples).is_none());
+            assert!(
+                decode_frame(
+                    &mut State::default(),
+                    &mut b,
+                    5,
+                    &[[1.; 2]],
+                    16,
+                    &mut samples
+                )
+                .is_none()
+            );
         }
         let mut invalid = bytes;
         invalid[1] = 0;
-        assert!(decode_frame(&mut Bits::new(&invalid), 5, &[[1.; 2]], 16, &mut samples).is_none());
+        assert!(
+            decode_frame(
+                &mut State::default(),
+                &mut Bits::new(&invalid),
+                5,
+                &[[1.; 2]],
+                16,
+                &mut samples
+            )
+            .is_none()
+        );
     }
 }

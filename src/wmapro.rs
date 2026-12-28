@@ -265,6 +265,8 @@ impl Coupling {
 
 pub(crate) struct Track {
     lossless: bool,
+    resets: Vec<usize>,
+    prediction: std::sync::Mutex<crate::wmalossless::Cache>,
     rate: usize,
     channels: usize,
     mix: Vec<[f64; 2]>,
@@ -335,6 +337,7 @@ impl Track {
         let width = (stride * 8).ilog2() as usize + 1;
         let mut pending = None;
         r.seek(SeekFrom::Start(base)).ok()?;
+        let mut resets = Vec::new();
         for packet in 0..packets {
             crate::index::active()?;
             r.read_exact(&mut data).ok()?;
@@ -385,6 +388,11 @@ impl Track {
                 if starts.len() >= 4_000_000 {
                     return None;
                 }
+                // If the reset marker itself straddles packets, replay
+                // from an earlier known reset and parse it after joining.
+                if lossless && available >= width + 3 && bits.clone().get(3)? == 1 {
+                    resets.push(starts.len());
+                }
                 starts.push((packet, pos as u32));
                 if available < width || length > available {
                     pending = Some((available, length));
@@ -415,6 +423,8 @@ impl Track {
             depth,
             stride,
             starts,
+            resets,
+            prediction: Default::default(),
             window: (0..=max_shift)
                 .map(|k| aac::window(n >> k, false))
                 .collect(),
@@ -713,7 +723,17 @@ impl Track {
         let mut out = vec![[0.; 2]; 2 * self.n];
         let mut primed = false;
         let limit = (first + count + usize::from(!self.lossless)).min(self.starts.len());
-        for &(packet, offset) in &self.starts[first..limit] {
+        let (start, mut state) = if self.lossless {
+            let reset = self.resets[..self.resets.partition_point(|&i| i <= first)]
+                .last()
+                .copied()
+                .unwrap_or(0);
+            self.prediction.lock().ok()?.resume(reset, first)
+        } else {
+            (first, Default::default())
+        };
+        for index in start..limit {
+            let (packet, offset) = self.starts[index];
             crate::index::active()?;
             if cached != Some(packet) {
                 r.seek(SeekFrom::Start(
@@ -744,12 +764,23 @@ impl Track {
                 let begin = m.samples.len();
                 m.samples.resize(begin + self.n, [0.; 2]);
                 crate::wmalossless::decode_frame(
+                    &mut state,
                     &mut frame,
                     width,
                     &self.mix,
                     self.depth as usize,
                     &mut m.samples[begin..],
                 )?;
+                if index < first {
+                    m.samples.truncate(begin);
+                }
+                let next = index + 1;
+                if next == limit || next.is_multiple_of(128) {
+                    self.prediction
+                        .lock()
+                        .ok()?
+                        .save(next, &state, next == limit);
+                }
                 continue;
             }
             let mut center = self.n / 2;

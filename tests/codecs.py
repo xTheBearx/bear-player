@@ -2499,6 +2499,53 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Lossless adaptive prediction, inactive channels and indexed seeks OK")
+    # A continuous predictor chain crossing read windows and seek points.
+    rng=random.Random(43)
+    frames=[]
+    for i in range(281):
+        if i in (31,128,223):
+            frames.append("00000000")
+            continue
+        if i in (65,255):
+            frames.append("00011"+"01100"+"10110001"*256+"00")
+            continue
+        reset=i in (0,152,280)
+        body="0000100"
+        if reset:
+            decay=3 if i==152 else 0
+            average=0
+            body="001"+"0"*5+"00000000011111"+f"{decay:03b}"+"00000000"+"0100"+"0"*32
+        for j in range(512-int(reset)):
+            error=rng.randint(-12,12) if i!=280 else (rng.randint(-15,15) if j<500 else 0)
+            k=max(0,((average>>decay)+1)//2-1).bit_length()
+            value=2*abs(error)-int(error<0)
+            body+="1"*(value>>k)+"0"
+            if k:
+                body+=format(value%(1<<k),f"0{k}b")
+            average+=value-(average>>decay)
+        frames.append(body+"00")
+    stride=(len(frames[-1])+30+7)//8
+    width=(stride*8).bit_length()
+    spare=stride*8-6-2*width-len(frames[-1])
+    assert 0<=spare<=8
+    frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+    fmt=pack("<HHIIHHHHIIII",0x163,1,8000,stride*8000//512,stride,16,18,16,4,0,0,64)
+    data=bytearray()
+    for i,body in enumerate(frames):
+        packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+        assert len(packet)<=stride*8,(i,len(packet),stride*8)
+        data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/"chain.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ff("-i","chain.wav","-c","copy","-packet_size","1024","chain.wma")
+    ref=array.array("f",ff("-i","chain.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","chain.wav"))
+    assert len(ref)==len(frames)*512
+    assert actual[::2]==actual[1::2]==ref
+    assert actual.tobytes()==example("pcm","chain.wma")
+    example("seek","chain.wav","chain.wma")
+    print("WMA Lossless continuation, predictor checkpoints and resets OK")
+
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.
