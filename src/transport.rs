@@ -118,6 +118,7 @@ impl Track {
             }
             self.pts.push(t);
         }
+        let offset = if self.pid == 0xbd { offset + 4 } else { offset };
         let bytes = b.get(offset..end)?;
         if !bytes.is_empty() {
             if self.indexed {
@@ -222,11 +223,27 @@ fn packets(
                 }
                 let mut i = 12 + (word(&section, 10)? & 4095);
                 while i < section.len() {
-                    let kind = section[i];
+                    let mut kind = section[i];
+                    let next = i + 5 + (word(&section, i + 3)? & 4095);
+                    if kind == 6 {
+                        let mut desc = section.get(i + 5..next)?;
+                        while !desc.is_empty() {
+                            let n = *desc.get(1)? as usize;
+                            let tag = desc[0];
+                            let payload = desc.get(2..2 + n)?;
+                            if tag == 0x6a || tag == 5 && payload.starts_with(b"AC-3") {
+                                kind = 0x81
+                            }
+                            if tag == 0x7a || tag == 5 && payload.starts_with(b"EAC3") {
+                                kind = 0x87
+                            }
+                            desc = &desc[n + 2..]
+                        }
+                    }
                     let stream = word(&section, i + 1)? & 8191;
                     let dest = match kind {
                         0x1b | 1 | 2 => Some(&mut video),
-                        0x0f | 3 | 4 => Some(&mut audio),
+                        0x81 | 0x87 | 0x0f | 3 | 4 => Some(&mut audio),
                         _ => None,
                     };
                     if let Some(dest) = dest
@@ -235,7 +252,7 @@ fn packets(
                         dest.pid = stream;
                         dest.kind = kind;
                     }
-                    i += 5 + (word(&section, i + 3)? & 4095);
+                    i = next;
                 }
             }
         } else if pid == audio.pid {
@@ -261,6 +278,7 @@ fn packs(mut reader: impl Read, size: u64, indexed: bool) -> Option<(Track, Trac
         indexed,
         ..Default::default()
     };
+    let mut substream = None;
     let mut pos = 0;
     let mut packet = Vec::new();
     while pos < size {
@@ -294,6 +312,13 @@ fn packs(mut reader: impl Read, size: u64, indexed: bool) -> Option<(Track, Trac
         let (track, kind) = match id {
             0xe0..=0xef => (&mut video, 2),
             0xc0..=0xdf => (&mut audio, 3),
+            0xbd if packet.get(6).is_some_and(|v| v & 192 == 128) => {
+                let number = *packet.get(9 + *packet.get(8)? as usize)?;
+                if !(0x80..=0x87).contains(&number) || *substream.get_or_insert(number) != number {
+                    continue;
+                }
+                (&mut audio, 0x81)
+            }
             _ => continue,
         };
         if track.pid == 0 {
@@ -318,6 +343,7 @@ fn render(m: &mut Media, audio: Track, video: Track) -> Option<()> {
     match audio.kind {
         0 => (),
         0x0f => aac::decode(m, &audio.data)?,
+        0x81 | 0x87 => ac3::decode(m, &audio.data)?,
         3 | 4 => mp3::decode(m, &audio.data)?,
         _ => return None,
     }

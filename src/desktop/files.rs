@@ -104,7 +104,10 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
             p.is_file()
                 && matches!(
                     extension(p).as_str(),
-                    "mp2"
+                    "ac3"
+                        | "eac3"
+                        | "ec3"
+                        | "mp2"
                         | "mp3"
                         | "mp4"
                         | "mov"

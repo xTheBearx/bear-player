@@ -106,6 +106,7 @@ fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
 pub(super) struct Movie {
     file: Option<File>,
     vorbis: Option<vorbis::Track>,
+    dolby: Option<Box<ac3::Decoder>>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
     languages: Vec<String>,
@@ -273,6 +274,13 @@ impl Movie {
             }
             self.captions.push(cues)
         }
+        if self.dolby.is_some() {
+            let first = read(r, *self.audio.first()?)?;
+            m.rate = ac3::header(&first)?.0 as u32;
+            self.unit = ac3::unit(&first)?;
+            self.samples = self.unit * self.audio.len();
+            return Some(());
+        }
         if let Some(t) = &self.vorbis {
             self.samples = t.samples;
             return Some(());
@@ -305,6 +313,27 @@ impl Movie {
         start: usize,
         end: usize,
     ) -> Option<()> {
+        if let Some(d) = &mut self.dolby {
+            let first = start / self.unit;
+            if first != self.acursor {
+                self.acursor = first.saturating_sub(1);
+                *d = Default::default()
+            }
+            m.samples.clear();
+            m.origin = first * self.unit;
+            while self.acursor < end.div_ceil(self.unit) {
+                let p = read(r, self.audio[self.acursor])?;
+                if ac3::header(&p)? != (m.rate as usize, p.len()) || ac3::unit(&p)? != self.unit {
+                    return None;
+                }
+                d.frame(&p, &mut m.samples)?;
+                if self.acursor < first {
+                    m.samples.clear()
+                }
+                self.acursor += 1;
+            }
+            return Some(());
+        }
         if let Some(t) = &mut self.vorbis {
             return t.load(r, m, start, end);
         }
@@ -647,10 +676,15 @@ impl Movie {
                                 std::str::from_utf8(private.unwrap_or_default()).unwrap_or(""),
                             ));
                         }
-                        b"A_VORBIS" | b"A_AAC" => {
+                        b"A_VORBIS" | b"A_AC3" | b"A_EAC3" | b"A_AAC" => {
                             movie.tracks += 1;
                             if movie.tracks - 1 != selected {
                                 ignored.push(id);
+                                continue;
+                            }
+                            if matches!(element(track, 0x86)?, b"A_AC3" | b"A_EAC3") {
+                                movie.dolby = Some(Default::default());
+                                audio = Some(id);
                                 continue;
                             }
                             if element(track, 0x86)? == b"A_VORBIS" {

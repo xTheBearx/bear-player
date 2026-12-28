@@ -315,7 +315,7 @@ impl Channel {
         }
     }
 }
-fn window(n: usize, kbd: bool) -> Vec<f64> {
+pub(super) fn window(n: usize, kbd: bool) -> Vec<f64> {
     if !kbd {
         return (0..n)
             .map(|i| (PI * (i as f64 + 0.5) / (2 * n) as f64).sin())
@@ -325,7 +325,17 @@ fn window(n: usize, kbd: bool) -> Vec<f64> {
     let mut result = vec![];
     for i in 0..=n {
         let z = 2. * i as f64 / n as f64 - 1.;
-        let a = (PI * if n == 128 { 6. } else { 4. }).powi(2) * (1. - z * z) / 4.;
+        let a = (PI
+            * if n == 128 {
+                6.
+            } else if n == 256 {
+                5.
+            } else {
+                4.
+            })
+        .powi(2)
+            * (1. - z * z)
+            / 4.;
         let (mut v, mut term) = (1., 1.);
         for k in 1..40 {
             term *= a / (k * k) as f64;

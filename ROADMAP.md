@@ -43,7 +43,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 
 - [x] PNG, BMP and GIF playback and slideshows
 - [x] MPEG-1/2 video and MPEG-TS
-- [ ] AC-3 and E-AC-3
+- [x] AC-3 and independent E-AC-3 playback within the [documented subset](DECODERS.md)
+- [ ] Enhanced coupling, dependent streams, spectral extension and adaptive hybrid transforms
 - [x] Vorbis in Ogg and audio-only WebM
 - [ ] Opus in Ogg and WebM
 - [ ] WMA and WMV

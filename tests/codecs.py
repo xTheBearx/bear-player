@@ -263,6 +263,28 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    for codec in ("ac3","eac3"):
+        for hz in (32000,44100,48000):
+            name=f"pair-{hz}.{codec}"
+            ff("-f","lavfi","-i",f"aevalsrc=0.5*sin(440*2*PI*t)|0.3*sin(660*2*PI*t):s={hz}:d=0.6","-c:a",codec,"-b:a","192k",name)
+            compare_audio(name)
+            example("seek",name)
+        for fmt in ("matroska","mpegts"):
+            mux=codec+"."+fmt
+            ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6","-i",name,"-c:v","libx264","-bf","0","-c:a","copy","-f",fmt,mux)
+            example("seek",mux)
+        surround="six."+codec
+        ff("-f","lavfi","-i","aevalsrc=sin(440*2*PI*t)*0.4:s=48000:d=0.6","-ac","6","-b:a","448k","-c:a",codec,surround)
+        example("seek",surround)
+    ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6","-i","pair-48000.ac3","-c:v","mpeg2video","-c:a","copy","-f","vob","audio.vob")
+    example("seek","audio.vob")
+    # Dither is intentionally independent of the reference decoder.
+    ff("-f","lavfi","-i","anoisesrc=seed=33:r=48000:d=0.35:a=0.45","-ac","1","-c:a","ac3","-b:a","96k","dither.ac3")
+    a=array.array("f",example("pcm","dither.ac3"))[::2]
+    ref=array.array("f",ff("-i","dither.ac3","-f","f32le","-"))
+    assert len(a)==len(ref)
+    assert abs(sum(x*x for x in a)/sum(x*x for x in ref)-1)<0.02
+    assert sum(x*y for x,y in zip(a,ref))/sum(x*x for x in ref)>0.90
     for hz in (8000,16000,32000,44100,48000):
         for nc in (1,2):
             name=f"noise-{hz}-{nc}.ogg"

@@ -1,4 +1,5 @@
 mod aac;
+mod ac3;
 mod avc;
 pub mod bitmap;
 mod bits;
@@ -125,6 +126,7 @@ impl Media {
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 avc::annex(&mut m, b)?
             }
+            [11, 119, _, _] => ac3::decode(&mut m, b)?,
             _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,
             _ if mp2::header(b).is_some() => mp2::decode(&mut m, b)?,
             _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,

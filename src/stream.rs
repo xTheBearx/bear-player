@@ -36,6 +36,7 @@ impl Stream {
             _ if h.starts_with(b"ID3")
                 || aac::header(&h).is_some()
                 || mp3::header(&h).is_some()
+                || ac3::header(&h).is_some()
                 || mp2::header(&h).is_some() =>
             {
                 let p = mp3::offset(&h)? as u64;
@@ -352,10 +353,13 @@ pub(super) struct Compressed {
     pos: u64,
     mp: mp3::Decoder,
     layer2: [mp3::Bank; 2],
+    dolby: Box<ac3::Decoder>,
     ad: aac::Decoder,
 }
 fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
-    if let Some((rate, len, _)) = mp2::header(h) {
+    if let Some((rate, len)) = ac3::header(h) {
+        Some((rate, len, ac3::unit(h)?))
+    } else if let Some((rate, len, _)) = mp2::header(h) {
         Some((rate, len, 1152))
     } else if let Some((rate, len)) = mp3::header(h) {
         Some((rate, len, if rate >= 32000 { 1152 } else { 576 }))
@@ -432,6 +436,7 @@ impl Compressed {
             pos: base,
             mp: Default::default(),
             layer2: Default::default(),
+            dolby: Default::default(),
             ad: Default::default(),
         })
     }
@@ -445,6 +450,7 @@ impl Compressed {
         if target != self.next {
             self.mp = Default::default();
             self.layer2 = Default::default();
+            self.dolby = Default::default();
             self.ad = Default::default();
             let warm = if self.unit == 2048 {
                 0
@@ -470,7 +476,9 @@ impl Compressed {
             let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
             let b = read(f, self.pos, len)?;
             let before = m.samples.len();
-            let result = if let Some((_, _, table)) = mp2::header(&b) {
+            let result = if ac3::header(&b).is_some() {
+                self.dolby.frame(&b, &mut m.samples)
+            } else if let Some((_, _, table)) = mp2::header(&b) {
                 mp2::frame(&b, table, &mut self.layer2, m)
             } else if self.unit == 1152 || self.unit == 576 {
                 self.mp.frame(&b, &mut m.samples)
@@ -491,6 +499,7 @@ impl Compressed {
                 // Keep the MP3 bit reservoir for subsequent dependent frames.
                 self.mp.reset_signal();
                 self.layer2 = Default::default();
+                self.dolby = Default::default();
             }
             self.pos += len as u64;
             self.next += 1
