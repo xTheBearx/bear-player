@@ -382,9 +382,6 @@ impl Track {
             44100 | 48000 if budget < 61 * hz => Some(40),
             _ => None,
         };
-        if v1 && flags & 4 != 0 && noise.is_some() {
-            return None;
-        }
         let packets = usize::try_from(bytes / stride as u64).ok()?;
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
@@ -550,6 +547,9 @@ impl Track {
         let normalization = if self.v1 { (n as f64 / 2.).sqrt() } else { 1. } / 32768.;
         let level = 10f64.powf(gain as f64 / 20.) * normalization;
         let scales = &mut h.scales;
+        // Variable WMA1 windows use the same per-window single-bin grid
+        // for high-band flags and exponents. Reused exponents do not
+        // change the number of noise flags in the current window.
         let bands = self.bands.get((self.n / n).ilog2() as usize)?;
         let stop = n - n * 9 / 100;
         let mut high = [vec![], vec![]];

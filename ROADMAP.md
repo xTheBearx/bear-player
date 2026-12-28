@@ -65,7 +65,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Standard v1 and v2 line spectral pair exponents and indexed playback
 - [x] WMA1 variable blocks with LSP exponents and no noise substitution
 - [x] Experimental WMA1 variable VLC blocks without noise substitution, checked against direct IMDCT
-- [ ] WMA1 variable noise substitution, legacy VLC interoperability and other WMA profiles
+- [x] Experimental WMA1 variable-block noise substitution with direct transform checks
+- [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

@@ -1428,6 +1428,43 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(x-period[(i-1024+n//2)%n]) for i,x in enumerate(pcm[::2][:6*2048]))<1e-7
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 variable VLC blocks and direct IMDCT comparison OK")
+    # Isolate one WMA1 short transform between silent blocks. Compare
+    # dither and a replaced band against a direct cosine sum, including
+    # the three omitted coefficients and the high-frequency tail.
+    for shift in (1,2):
+        n=512>>shift
+        stem=f"noise-v1-{n}"
+        wave=bytearray((root/"audio-v1-16000-1.wav").read_bytes())
+        start=wave.index(b"data")+8
+        stride=int.from_bytes(wave[32:34],"little")
+        wave[40]=5
+        size=f"{shift:02b}"
+        silence=(size+"0")*(1<<shift)
+        # 22 bands, flags at 4, 4.4, 5.3 and 6.4 kHz.
+        active=size+"10101000"+"1000"+"0111011"+"1"+"01010"+"0"*21+"011110"
+        packet=active+(size+"0")*((1<<shift)-1)
+        frames=[size*2+silence,silence,packet,silence,silence]
+        wave[start:]=b"".join(int(p.ljust(stride*8,"0"),2).to_bytes(stride,"big") for p in frames)
+        wave[start-4:start]=len(wave[start:]).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        pcm=array.array("f",example("pcm",stem+".wav"))
+        assert len(pcm)==4096 and pcm.tobytes()==example("pcm",stem+".wma")
+        seed=1
+        spectrum=[]
+        for j in range(n):
+            seed=(314159*seed+1)%2**32
+            value=-(seed if seed<2**31 else seed-2**32)*math.sqrt(3)/2**31
+            gain=100 if n//2<=j<round(n*0.55) else 0.02*10**(41/20)
+            spectrum.append(value*gain*math.sqrt(2/n)/32768)
+        for t in range(2*n):
+            phase=math.pi*(t+0.5)/n
+            expected=math.sin(phase/2)*sum(v*math.cos((phase+math.pi/2)*(j+0.5))
+                                          for j,v in enumerate(spectrum))
+            assert abs(pcm[512-n+2*t]-expected)<1e-8,(n,t,pcm[512-n+2*t],expected)
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 short-block noise and direct IMDCT comparison OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:
