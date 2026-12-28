@@ -2529,9 +2529,11 @@ with tempfile.TemporaryDirectory() as temp:
             for c in range(ch):
                 values=[-half,half-1,0,-1]+[((j*719+i*103+c*71)%(2*half))-half for j in range(n-4)]
                 channels.append(values)
-            for l,r in zip(channels[0],channels[-1]):
+            trim=n//3 if i==20 else 0
+            for l,r in zip(channels[0][:n-trim],channels[-1][:n-trim]):
                 expected.extend((l/half,r/half))
-            body="0001"+("0" if not shift else "1"+f"{shift:05b}")
+            prefix="0101"+format(trim,f"0{n.bit_length()}b") if trim else "00"
+            body=prefix+"01"+("0" if not shift else "1"+f"{shift:05b}")
             body+="".join(format(x%(2*half),f"0{bits}b") for values in channels for x in values)+"00"
             packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
@@ -2714,6 +2716,45 @@ with tempfile.TemporaryDirectory() as temp:
     assert actual.tobytes()==example("pcm","chain.wma")
     example("seek","chain.wav","chain.wma")
     print("WMA Lossless continuation, predictor checkpoints and resets OK")
+
+    # Partially trimmed frames still feed the full predictor history. Cover both
+    # position flags, a reset and a partial tail.
+    trims={0:13,15:31,65:17,126:510,127:511,152:41,255:9,279:249}
+    data=bytearray()
+    for i,body in enumerate(frames):
+        if i in trims:
+            body="111"+f"{i:010b}1{trims[i]:010b}"+body[2:]
+        packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+        assert len(packet)<=stride*8
+        data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/"trim.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ff("-i","trim.wav","-c","copy","-packet_size","1024","trim.wma")
+    expected=array.array("f")
+    for i in range(len(frames)):
+        expected.extend(ref[i*512:(i+1)*512-trims.get(i,0)])
+    assert expected.tobytes()==ff("-i","trim.wav","-f","f32le","-")
+    actual=array.array("f",example("pcm","trim.wav"))
+    assert actual[::2]==actual[1::2]==expected
+    assert actual.tobytes()==example("pcm","trim.wma")
+    example("seek","trim.wav","trim.wma")
+    print("WMA Lossless trimmed duration, predictor history and random seeks OK")
+
+    # Fully suppressed frames leave even the predictor state untouched.
+    # Check the following samples against an independent decode.
+    off=126*stride
+    body="0101"+f"{512:010b}"+frames[126][2:]
+    packet="111000"+"0"*width+format(width+len(body),f"0{width}b")+body
+    assert len(packet)<=stride*8
+    data[off:off+stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/"drop.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    reference=array.array("f",ff("-i","drop.wav","-f","f32le","-"))
+    assert len(reference)==len(expected)-2
+    actual=array.array("f",example("pcm","drop.wav"))
+    assert actual[::2]==actual[1::2]==reference
+    example("seek","drop.wav")
+    print("WMA Lossless fully suppressed predictive frame OK")
 
     # Recover all predictors before folding to stereo. In particular,
     # an LFE plane can affect other channels even though its mix is zero.

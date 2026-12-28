@@ -319,7 +319,12 @@ predictive blocks in WAV and ASF, tag 0x0163, options 0x40, 0x42, 0x44
 or 0x46. Literal channel planes contain 16- or 24-bit signed samples,
 optionally with a common number of trailing zero bits omitted.
 The reader shares the WMA Professional packet index and continuation
-handling. Every frame contributes samples, including the first.
+handling. The first frame has no priming delay. Optional frame positions
+can span packet boundaries. The second position is a tail count. A sparse
+index accumulates the removed samples so duration and random seeks follow
+the playable timeline. A partially trimmed frame still updates all predictor
+history. A fully discarded frame advances neither the history nor the clock.
+The reader rejects tail counts larger than the frame.
 Each active predictive plane may carry an optional field with a width
 of log₂(frame length) (nine bits at 512 samples).
 Varying this field did not change the reference PCM in synthetic tests.

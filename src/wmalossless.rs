@@ -292,6 +292,46 @@ fn mix_plane(samples: &mut [[f32; 2]], values: &[i32], width: usize, weights: [f
     }
 }
 
+// The optional first position does not remove output samples in
+// reference streams. Only the second count trims the reconstructed tail.
+pub(crate) fn header(b: &mut Bits, n: usize) -> Option<(bool, usize)> {
+    b.skip(1)?;
+    let mut trim = 0;
+    if b.flag()? {
+        let width = n.checked_ilog2()? as usize + 1;
+        if b.flag()? {
+            b.skip(width)?;
+        }
+        if b.flag()? {
+            trim = b.get(width)?;
+        }
+    }
+    Some((b.flag()?, n.checked_sub(trim)?))
+}
+
+// A packet boundary can split any header field. Keep only the leading
+// payload bits needed for both counts and the predictor reset flag.
+#[derive(Default)]
+pub(crate) struct Prefix {
+    bytes: [u8; 6],
+    len: usize,
+}
+impl Prefix {
+    pub(crate) fn append(&mut self, mut bits: Bits, count: usize) -> Option<()> {
+        let take = count.min(self.bytes.len() * 8 - self.len);
+        for i in self.len..self.len + take {
+            self.bytes[i / 8] |= (bits.get(1)? as u8) << (7 - i % 8);
+        }
+        self.len += take;
+        Some(())
+    }
+    pub(crate) fn parse(&self, n: usize) -> Option<(bool, usize)> {
+        let mut b = Bits::new(&self.bytes);
+        b.end = self.len;
+        header(&mut b, n)
+    }
+}
+
 pub(crate) fn decode_frame(
     state: &mut State,
     b: &mut Bits,
@@ -299,7 +339,7 @@ pub(crate) fn decode_frame(
     mix: &[[f64; 2]],
     depth: usize,
     samples: &mut [[f32; 2]],
-) -> Option<()> {
+) -> Option<usize> {
     let start = b.pos;
     let end = start.checked_add(b.get(frame_width)?)?;
     if end > b.end
@@ -312,12 +352,7 @@ pub(crate) fn decode_frame(
     }
     b.end = end;
 
-    let reset = match b.get(3)? {
-        0 => false,
-        1 => true,
-        _ => return None,
-    };
-
+    let (reset, kept) = header(b, samples.len())?;
     if reset {
         if b.flag()? {
             return None;
@@ -466,11 +501,34 @@ pub(crate) fn decode_frame(
         return None;
     }
     // The packet index already read the final continuation bit.
-    b.skip(1)
+    b.skip(1)?;
+    Some(kept)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_trim_headers() {
+        for trim in [0, 13, 511, 512, 513] {
+            let word = (0b111u32 << 29) | (27 << 19) | (1 << 18) | (trim << 8) | (1 << 7);
+            let bytes = word.to_be_bytes();
+            for cut in 0..=25 {
+                let mut prefix = Prefix::default();
+                let mut bits = Bits::new(&bytes);
+                prefix.append(bits.clone(), cut).unwrap();
+                if cut < 25 {
+                    assert!(prefix.parse(512).is_none());
+                }
+                bits.skip(cut).unwrap();
+                prefix.append(bits, 25 - cut).unwrap();
+                assert_eq!(
+                    prefix.parse(512),
+                    512usize.checked_sub(trim as usize).map(|n| (true, n))
+                );
+            }
+        }
+    }
+
     #[test]
     fn predictor_seed_bounds() {
         let mut filter = Filter {

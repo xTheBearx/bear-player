@@ -274,6 +274,7 @@ impl Coupling {
 pub(crate) struct Track {
     lossless: bool,
     resets: Vec<usize>,
+    trims: Vec<(usize, usize)>,
     prediction: std::sync::Mutex<crate::wmalossless::Cache>,
     rate: usize,
     channels: usize,
@@ -346,6 +347,19 @@ impl Track {
         let mut pending = None;
         r.seek(SeekFrom::Start(base)).ok()?;
         let mut resets = Vec::new();
+        let mut trims = Vec::new();
+        let mut removed = 0usize;
+        let mut prefix_bits = crate::wmalossless::Prefix::default();
+        let mut record = |index, (reset, kept): (bool, usize)| -> Option<()> {
+            if reset && kept != 0 {
+                resets.push(index);
+            }
+            if kept < n {
+                removed = removed.checked_add(n - kept)?;
+                trims.push((index, removed));
+            }
+            Some(())
+        };
         for packet in 0..packets {
             crate::index::active()?;
             r.read_exact(&mut data).ok()?;
@@ -371,6 +385,12 @@ impl Track {
                     let total = available + carry;
                     if length < width + 6 || total > length {
                         return None;
+                    }
+                    if lossless {
+                        prefix_bits.append(bits.clone(), carry - missing)?;
+                        if total == length {
+                            record(starts.len() - 1, prefix_bits.parse(n)?)?;
+                        }
                     }
                     if total < length {
                         // An intermediate packet must be all continuation.
@@ -407,10 +427,15 @@ impl Track {
                 if starts.len() >= 4_000_000 {
                     return None;
                 }
-                // If the reset marker itself straddles packets, replay
-                // from an earlier known reset and parse it after joining.
-                if lossless && available >= width + 3 && bits.clone().get(3)? == 1 {
-                    resets.push(starts.len());
+                if lossless {
+                    if available < width || length > available {
+                        prefix_bits = Default::default();
+                        prefix_bits.append(bits.clone(), available.saturating_sub(width))?;
+                    } else {
+                        let mut head = bits.clone();
+                        head.end = pos + length;
+                        record(starts.len(), crate::wmalossless::header(&mut head, n)?)?;
+                    }
                 }
                 starts.push((packet, pos as u32));
                 if available < width || length > available {
@@ -428,7 +453,7 @@ impl Track {
         }
         if pending.is_some()
             || starts.len() <= usize::from(!lossless)
-            || starts.len().checked_mul(n).is_none()
+            || starts.len().checked_mul(n)? <= removed
         {
             return None;
         }
@@ -443,6 +468,7 @@ impl Track {
             stride,
             starts,
             resets,
+            trims,
             prediction: Default::default(),
             window: (0..=max_shift)
                 .map(|k| aac::window(n >> k, false))
@@ -450,7 +476,32 @@ impl Track {
         })
     }
     pub(crate) fn count(&self) -> usize {
-        (self.starts.len() - usize::from(!self.lossless)) * self.n
+        self.origin(self.starts.len() - usize::from(!self.lossless))
+    }
+    fn origin(&self, index: usize) -> usize {
+        let pos = self.trims.partition_point(|&(frame, _)| frame < index);
+        index * self.n - self.trims[..pos].last().map_or(0, |&(_, removed)| removed)
+    }
+    fn frame_at(&self, sample: usize) -> Option<usize> {
+        if sample >= self.count() {
+            return None;
+        }
+        if self.trims.is_empty() {
+            return Some(sample / self.n);
+        }
+        // Find the last frame beginning at or before the requested
+        // sample, skipping any completely trimmed frames.
+        let mut low = 0;
+        let mut high = self.starts.len();
+        while low + 1 < high {
+            let mid = (low + high) / 2;
+            if self.origin(mid) <= sample {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Some(low)
     }
 
     fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<Vec<Vec<f64>>>> {
@@ -734,7 +785,7 @@ impl Track {
         m: &mut Media,
         sample: usize,
     ) -> Option<()> {
-        self.range(r, base, m, sample / self.n, 16.min(65536 / self.n))
+        self.range(r, base, m, self.frame_at(sample)?, 16.min(65536 / self.n))
     }
     fn range(
         &self,
@@ -744,10 +795,10 @@ impl Track {
         first: usize,
         count: usize,
     ) -> Option<()> {
-        if first >= self.count() / self.n {
+        if first >= self.starts.len() - usize::from(!self.lossless) {
             return None;
         }
-        m.origin = first * self.n;
+        m.origin = self.origin(first);
         m.rate = self.rate as u32;
         m.samples.clear();
         let width = (self.stride * 8).ilog2() as usize + 1;
@@ -768,6 +819,11 @@ impl Track {
             (first, Default::default())
         };
         for index in start..limit {
+            // A fully discarded frame contributes neither PCM nor
+            // predictor state. Partial frames still update all taps.
+            if self.lossless && self.origin(index) == self.origin(index + 1) {
+                continue;
+            }
             let (packet, offset) = self.starts[index];
             crate::index::active()?;
             if cached != Some(packet) {
@@ -816,7 +872,7 @@ impl Track {
                 frame.pos = pos;
                 let begin = m.samples.len();
                 m.samples.resize(begin + self.n, [0.; 2]);
-                crate::wmalossless::decode_frame(
+                let kept = crate::wmalossless::decode_frame(
                     &mut state,
                     &mut frame,
                     width,
@@ -824,9 +880,11 @@ impl Track {
                     self.depth as usize,
                     &mut m.samples[begin..],
                 )?;
-                if index < first {
-                    m.samples.truncate(begin);
+                if kept != self.origin(index + 1) - self.origin(index) {
+                    return None;
                 }
+                m.samples
+                    .truncate(if index < first { begin } else { begin + kept });
                 let next = index + 1;
                 if next == limit || next.is_multiple_of(128) {
                     self.prediction
@@ -862,7 +920,7 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
     if t.count() > LIMIT / 8 {
         return None;
     }
-    t.range(&mut Cursor::new(audio), 0, m, 0, t.count() / t.n)
+    t.range(&mut Cursor::new(audio), 0, m, 0, t.starts.len())
 }
 
 #[cfg(test)]
