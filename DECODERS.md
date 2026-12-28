@@ -582,8 +582,9 @@ Build the release examples pcm and seek, then run
 `python tests/wma_corpus.py /path/to/codec/wmapro/testdata/corpus`.
 Seven original ASF files cover stereo, 5.1 and 7.1 at 44.1–96 kHz.
 The test checks sample counts, peak error after stereo mixing and seeks.
-FFmpeg reports a frame-size warning on the long 5.1 case, so comparisons
-there cover only the 16,384 frames it returns. The 32 kHz low-rate file,
+FFmpeg reports a frame-size warning on the long 5.1 case. Both decoders
+return all 16,384 frames listed in the [signal inventory](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-pro-oracle-corpus.md).
+The 32 kHz low-rate file,
 custom stereo rotations and frames spanning three or more packets remain
 unverified against Windows output.
 
