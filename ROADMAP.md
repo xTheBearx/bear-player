@@ -57,7 +57,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Opus multistream mapping family 1 and stereo downmix through 7.1
 - [x] ASF fixed-packet audio reader with packed and fragmented payloads and indexed seeking
 - [x] WMA Standard v1 and v2 fixed-block playback and indexed seeking in ASF and WAV
-- [ ] WMA reservoir, variable blocks, noise substitution and other WMA profiles
+- [x] WMA Standard v2 fixed-block bit reservoir with indexed seeking in WAV and ASF
+- [ ] WMA v1 reservoir, variable blocks, noise substitution and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [ ] WMV motion compensation, inter residuals, additional prediction modes and WMV3/VC-1

@@ -514,6 +514,43 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
+    # Repack 44.1 kHz WMA2 into superframes. Split every coded frame
+    # after 121 bits, with a silent frame before the first split.
+    for channels,width in [(1,14),(2,13)]:
+        stem=f"reservoir{channels}"
+        ff("-f","lavfi","-i","sine=sample_rate=44100:duration=1.1",
+           "-ac",str(channels),"-c:a","wmav2","-b:a","128k",stem+"-source.wav")
+        wave=bytearray((root/(stem+"-source.wav")).read_bytes())
+        start=wave.index(b"data")+8
+        size=int.from_bytes(wave[32:34],"little")
+        assert size==743 and wave[42]==1
+        wave[42]=3
+        wave[32:34]=(size+3).to_bytes(2,"little")
+        frames=[int.from_bytes(wave[i:i+size],"big") for i in range(start,len(wave),size)]
+        split=121
+        tail=8*size-split
+        padding=16-width
+        output=bytearray()
+        for i,frame in enumerate(frames+[0]):
+            offset=tail+padding-(0 if i else channels+1)
+            header=((i%16)<<4)+(1 if i else 2)
+            bits=((header<<width)+offset)<<(8*size+padding)
+            if i:
+                bits|=(frames[i-1] & ((1<<tail)-1))<<(split+padding)
+            bits|=frame>>tail
+            output+=bits.to_bytes(size+3,"big")
+        wave[start:]=output
+        wave[start-4:start]=len(output).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wma","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wma"))
+        assert len(actual)==2*len(ref)//channels and max(ref)>0.05
+        assert max(abs(x-ref[i//2*channels+i%channels]) for i,x in enumerate(actual))<0.00002
+        assert actual.tobytes()==example("pcm",stem+".wav")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA2 mono and stereo reservoir, PCM and seeks OK")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

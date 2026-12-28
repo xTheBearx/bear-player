@@ -9,21 +9,29 @@ pub(crate) struct Track {
     rate: usize,
     channels: usize,
     stride: usize,
-    packets: usize,
+    frames: usize,
+    // First coded frame and bit offset of each superframe.
+    starts: Vec<(usize, usize)>,
+    header_bits: usize,
     n: usize,
     v1: bool,
     bands: Vec<usize>,
     window: Vec<f64>,
 }
 impl Track {
-    pub(crate) fn new(fmt: &[u8], bytes: u64) -> Option<Self> {
+    pub(crate) fn new(
+        fmt: &[u8],
+        bytes: u64,
+        r: &mut (impl Read + Seek),
+        base: u64,
+    ) -> Option<Self> {
         let v1 = short(fmt, 0)? == 0x160;
         let channels = short(fmt, 2)?;
         let rate = le(fmt, 4)?;
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if flags != 1
+        if !(flags == 1 || (!v1 && flags == 3))
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -47,6 +55,43 @@ impl Track {
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
         }
+        let mut starts = Vec::new();
+        let mut header_bits = 0;
+        let mut frames = packets;
+        if flags == 3 {
+            // The continuation length is in bits. Its width depends on the
+            // nominal frame size, independently of the ASF packet layout.
+            let units = 8 * (rate * channels) as u64;
+            let average = (bitrate * n as u64 + units / 2) / units;
+            let width = average.ilog2() as usize + 5;
+            header_bits = 8 + width;
+            if width > 32 || stride * 8 <= header_bits || packets > 4_000_000 {
+                return None;
+            }
+            let mut buf = [0; 5];
+            frames = 0;
+            for i in 0..packets {
+                crate::index::active()?;
+                r.seek(SeekFrom::Start(base.checked_add((i * stride) as u64)?))
+                    .ok()?;
+                r.read_exact(&mut buf[..header_bits.div_ceil(8)]).ok()?;
+                let mut b = Bits::new(&buf);
+                b.skip(4)?;
+                let count = b.get(4)?;
+                let start = header_bits + b.get(width)?;
+                if count == 0 || (i == 0 && count == 1) || start > stride * 8 {
+                    return None;
+                }
+                starts.push((frames, start));
+                // The last frame starting in each packet is completed in
+                // the next packet. The final unfinished tail is discarded.
+                frames += count;
+            }
+            frames -= 1;
+            if frames < 2 || frames.checked_mul(n).is_none() {
+                return None;
+            }
+        }
         let mut bands = vec![];
         for hz in [
             100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
@@ -66,17 +111,18 @@ impl Track {
             channels,
             rate,
             stride,
-            packets,
+            frames,
+            starts,
+            header_bits,
             v1,
             bands,
             window: aac::window(n, false),
         })
     }
     pub(crate) fn count(&self) -> usize {
-        (self.packets - 1) * self.n
+        (self.frames - 1) * self.n
     }
-    fn block(&self, data: &[u8]) -> Option<Vec<[f64; 2]>> {
-        let mut b = Bits::new(data);
+    fn block(&self, b: &mut Bits) -> Option<Vec<[f64; 2]>> {
         let stereo = self.channels == 2;
         let ms = stereo && b.flag()?;
         let used = [b.flag()?, stereo && b.flag()?];
@@ -181,7 +227,7 @@ impl Track {
         first: usize,
         blocks: usize,
     ) -> Option<()> {
-        if first >= self.packets - 1 {
+        if first >= self.frames - 1 {
             return None;
         }
         m.rate = self.rate as u32;
@@ -189,38 +235,89 @@ impl Track {
         m.samples.clear();
         // Two startup blocks are discarded. Each retained block overlaps
         // exactly one predecessor. At EOF only its windowed tail remains.
+        let mut packet = self
+            .starts
+            .partition_point(|&(f, _)| f <= first + 1)
+            .saturating_sub(1);
+        let mut frame = if self.starts.is_empty() {
+            first + 1
+        } else {
+            self.starts[packet].0
+        };
+        let end = (first + 1 + blocks).min(self.frames);
+        let mut previous: Vec<[f64; 2]> = Vec::new();
+        let mut bytes = vec![0; self.stride];
+        let mut continuation = vec![0; self.stride];
+        let offset = if self.starts.is_empty() {
+            frame
+        } else {
+            packet
+        };
         r.seek(SeekFrom::Start(
-            base.checked_add(((first + 1) * self.stride) as u64)?,
+            base.checked_add((offset * self.stride) as u64)?,
         ))
         .ok()?;
-        let mut bytes = vec![0; self.stride];
-        let mut previous: Vec<[f64; 2]> = Vec::new();
-        for i in first + 1..=(first + 1 + blocks).min(self.packets) {
+        while frame <= end {
             crate::index::active()?;
-            let current = if i == self.packets {
-                vec![[0.; 2]; self.n]
-            } else {
+            let mut start = 0;
+            let mut limit = self.stride * 8;
+            let mut next = frame + 1;
+            if frame < self.frames {
+                bytes.truncate(self.stride);
                 r.read_exact(&mut bytes).ok()?;
-                self.block(&bytes)?
-            };
-            if !previous.is_empty() {
-                for j in 0..self.n {
-                    m.samples.push(std::array::from_fn(|c| {
-                        (previous[self.n + j][c] + current[j][c]) as f32
-                    }));
+                if !self.starts.is_empty() {
+                    start = self.starts.get(packet)?.1;
+                    next = self.frames;
+                    if let Some(&(f, to)) = self.starts.get(packet + 1) {
+                        next = f;
+                        let len = to.div_ceil(8);
+                        r.read_exact(&mut continuation[..len]).ok()?;
+                        r.seek(SeekFrom::Current(-(len as i64))).ok()?;
+                        let mut extra = Bits::new(&continuation[..len]);
+                        extra.skip(self.header_bits)?;
+                        limit += to - self.header_bits;
+                        while extra.pos < to {
+                            let take = 8.min(to - extra.pos);
+                            bytes.push((extra.get(take)? << (8 - take)) as u8);
+                        }
+                    }
+                    packet += 1;
                 }
             }
-            previous = current;
+            let mut bits = Bits {
+                data: &bytes,
+                pos: start,
+                end: limit,
+            };
+            while frame < next && frame <= end {
+                let current = if frame == self.frames {
+                    vec![[0.; 2]; self.n]
+                } else {
+                    self.block(&mut bits)?
+                };
+                frame += 1;
+                if frame <= first + 1 {
+                    continue;
+                }
+                if !previous.is_empty() {
+                    for j in 0..self.n {
+                        m.samples.push(std::array::from_fn(|c| {
+                            (previous[self.n + j][c] + current[j][c]) as f32
+                        }));
+                    }
+                }
+                previous = current;
+            }
         }
         Some(())
     }
 }
 pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
-    let track = Track::new(fmt, audio.len() as u64)?;
+    let track = Track::new(fmt, audio.len() as u64, &mut Cursor::new(audio), 0)?;
     if track.count() > LIMIT / 8 {
         return None;
     }
-    track.range(&mut Cursor::new(audio), 0, m, 0, track.packets)
+    track.range(&mut Cursor::new(audio), 0, m, 0, track.frames)
 }
 
 #[test]
@@ -232,12 +329,34 @@ fn reject_incompatible_headers() {
     fmt[12..14].copy_from_slice(&743u16.to_le_bytes());
     fmt[16] = 10;
     fmt[22] = 1;
-    let t = Track::new(&fmt, 743 * 8).unwrap();
+    let t = Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).unwrap();
     assert_eq!(t.count(), 7 * 2048);
-    assert!(t.block(&[255]).is_none());
-    assert!(Track::new(&fmt, 743 * 8 - 1).is_none());
+    assert!(t.block(&mut Bits::new(&[255])).is_none());
+    assert!(Track::new(&fmt, 743 * 8 - 1, &mut Cursor::new([]), 0).is_none());
     for flags in [0, 2, 3, 5, 7] {
         fmt[22] = flags;
-        assert!(Track::new(&fmt, 743 * 8).is_none());
+        assert!(Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).is_none());
     }
+}
+
+#[test]
+fn reservoir_bounds() {
+    let mut fmt = [0u8; 28];
+    fmt[..4].copy_from_slice(&[0x61, 1, 2, 0]);
+    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
+    fmt[16] = 10;
+    fmt[22] = 3;
+    let mut data = [0u8; 32];
+    data[0] = 2;
+    data[16] = 1;
+    let parse = |d: &[u8]| Track::new(&fmt, 32, &mut Cursor::new(d), 0);
+    assert_eq!(parse(&data).unwrap().count(), 2048);
+    assert!(parse(&data[..18]).is_none());
+    data[17] = 255;
+    assert!(parse(&data).is_none());
+    data[17] = 0;
+    data[16] = 0;
+    assert!(parse(&data).is_none());
 }

@@ -249,7 +249,7 @@ impl Reader {
         let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
         let (audio, count) = match short(&p.fmt, 0)? {
             0x160 | 0x161 => {
-                let t = wma::Track::new(&p.fmt, end)?;
+                let t = wma::Track::new(&p.fmt, end, &mut input, 0)?;
                 let count = t.count();
                 (Audio::Wma(t), count as u64)
             }

@@ -135,7 +135,7 @@ impl Stream {
                                 if p.checked_add(bytes)? > end {
                                     return None;
                                 }
-                                let track = wma::Track::new(&fmt, bytes)?;
+                                let track = wma::Track::new(&fmt, bytes, &mut file, p)?;
                                 let count = track.count();
                                 break (Layout::Wma(track), p, 1, count as u64);
                             }
