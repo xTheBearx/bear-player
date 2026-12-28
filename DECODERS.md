@@ -166,12 +166,13 @@ Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
 including UVSAMP and skipped-picture syntax. Interlaced intra frames
 (FCM=10) support raw or compressed field transform maps, interlaced scans,
 field-aware deblocking and vertical overlap smoothing. B/B, BI/B and B/BI pairs
-support direct B fields with stationary anchors and no residuals, including
+support direct B fields with stationary anchors, including
 raw and compressed FORWARDMB maps. Stationary B fields also support
 forward, backward and interpolated macroblocks in the same field. The second
 field uses the already reconstructed first field for forward prediction.
+Unfiltered B fields accept residuals with all four transform sizes.
 Combining direct and explicit prediction in a field, nonzero field motion
-differences and coded B-field residuals remain unsupported.
+differences and loop filtering of separate-field residuals remain unsupported.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. I/P pairs support a second field referencing

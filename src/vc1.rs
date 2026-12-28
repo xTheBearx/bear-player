@@ -1824,7 +1824,7 @@ impl Sequence {
         paired: Option<&[u8]>,
         decoder: &super::Decoder,
     ) -> Option<Vec<u8>> {
-        let (q, _, _, _) = self.quant(&mut b)?;
+        let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
             b.skip(2)?;
         }
@@ -1846,14 +1846,7 @@ impl Sequence {
         }
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(32));
         let forward = bitplane(&mut b, mw, mh)?;
-        let (code, len) = Self::stationary_code(b.get(3)?);
-        b.skip(6)?;
-        QuantMap::read(&mut b, self.dquant, q)?;
-        if self.variable_transform && b.flag()? {
-            b.skip(2)?;
-        }
-        table(&mut b)?;
-        b.skip(1)?;
+        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, true)?;
         #[derive(Clone, Copy, PartialEq)]
         enum Prediction {
             Forward,
@@ -1861,16 +1854,22 @@ impl Sequence {
             Direct,
             Interpolated,
         }
-        let mut modes = Vec::with_capacity(mw * mh);
+        let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
+        let height = h.next_multiple_of(16);
+        let size = mw * 16 * height * 3 / 2;
+        if past.len() != size || future.len() != size {
+            return None;
+        }
+        let cubic = mode != if q <= 12 { 3 } else { 0 };
+        let mut field = vec![0; mw * mh * 384];
+        let mut direct = None;
         for k in 0..mw * mh {
-            if b.get(len)? != code {
-                return None;
-            }
+            let coded = codes.has_residual(&mut b)?;
             let f = match &forward {
                 Some(flags) => flags[k],
                 None => b.flag()?,
             };
-            modes.push(if f {
+            let prediction = if f {
                 Prediction::Forward
             } else if !b.flag()? {
                 Prediction::Backward
@@ -1880,82 +1879,65 @@ impl Sequence {
                 Prediction::Interpolated
             } else {
                 return None;
-            }); // INTERPMVP carries a second vector.
+            }; // INTERPMVP carries a second vector.
+            // Mixed direct and explicit modes require reference polarity prediction.
+            let is_direct = prediction == Prediction::Direct;
+            if k == 0 && is_direct && decoder.colocated.iter().any(|v| *v != [0, 0]) {
+                return None;
+            }
+            if *direct.get_or_insert(is_direct) != is_direct {
+                return None;
+            }
+            let mut base = 0;
+            let mut dest = 0;
+            for factor in [1, 2, 2] {
+                let side = 16 / factor;
+                let stride = mw * side;
+                let visible = h.div_ceil(2 * factor);
+                // Use doubled strides to read the opposite parity in-place.
+                // The second field predicts forward from the completed first field.
+                let opposite = base + usize::from(!bottom) * stride;
+                let (previous, step) = match paired {
+                    Some(first) => (&first[dest..], stride),
+                    None => (&past[opposite..], stride * 2),
+                };
+                let ahead = &future[opposite..];
+                for row in k / mw * side..(k / mw + 1) * side {
+                    let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom);
+                    for x in k % mw * side..(k % mw + 1) * side {
+                        let sample = |src: &[u8], pitch| {
+                            interpolate(
+                                src,
+                                pitch,
+                                [stride, visible],
+                                [x, row],
+                                [0, if bottom { 2 } else { -2 }],
+                                rounding,
+                                cubic && factor == 1,
+                            )
+                        };
+                        let value = match prediction {
+                            Prediction::Direct => {
+                                let a = base + y * stride + x;
+                                (past[a] as i32 + future[a] as i32 + 1) >> 1
+                            }
+                            Prediction::Forward => sample(previous, step),
+                            Prediction::Backward => sample(ahead, stride * 2),
+                            Prediction::Interpolated => {
+                                (sample(previous, step) + sample(ahead, stride * 2) + 1) >> 1
+                            }
+                        };
+                        field[dest + row * stride + x] = value as u8;
+                    }
+                }
+                base += stride * (height / factor);
+                dest += stride * side * mh;
+            }
+            if coded {
+                codes.add(&mut b, &mut field, k, mw, mh)?;
+            }
         }
         self.finish(&mut b)?;
-        let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
-        let height = h.next_multiple_of(16);
-        let size = mw * 16 * height * 3 / 2;
-        // Mixed direct and explicit motion also requires per-block
-        // reference polarity prediction. Reject it until that is tracked.
-        let direct = modes.contains(&Prediction::Direct);
-        if past.len() != size
-            || future.len() != size
-            || (direct
-                && (modes.iter().any(|m| *m != Prediction::Direct)
-                    || decoder.colocated.iter().any(|v| *v != [0, 0])))
-        {
-            return None;
-        }
-        let cubic = mode != if q <= 12 { 3 } else { 0 };
-        let mut field = Vec::with_capacity(mw * mh * 384);
-        let mut offset = 0;
-        for factor in [1, 2, 2] {
-            let stride = mw * 16 / factor;
-            let rows = mh * 16 / factor;
-            let visible = h.div_ceil(2 * factor);
-            let plane = stride * (height / factor);
-            let opposite = |anchor: &[u8]| -> Vec<u8> {
-                if direct {
-                    return Vec::new();
-                }
-                anchor[offset..offset + plane]
-                    .chunks_exact(stride)
-                    .skip(usize::from(!bottom))
-                    .step_by(2)
-                    .flatten()
-                    .copied()
-                    .collect()
-            };
-            // Forward prediction in the second field references the first
-            // field of this picture, before the two fields are woven.
-            let previous;
-            let forward = if let Some(first) = paired {
-                &first[field.len()..]
-            } else {
-                previous = opposite(past);
-                &previous[..]
-            };
-            let ahead = opposite(future);
-            for row in 0..rows {
-                let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom);
-                let start = offset + y * stride;
-                for x in 0..stride {
-                    let sample = |src: &[u8]| {
-                        interpolate(
-                            src,
-                            stride,
-                            [stride, visible],
-                            [x, row],
-                            [0, if bottom { 2 } else { -2 }],
-                            rounding,
-                            cubic && factor == 1,
-                        )
-                    };
-                    let mb = (row * factor / 16) * mw + x * factor / 16;
-                    let value = match modes[mb] {
-                        Prediction::Direct => {
-                            (past[start + x] as i32 + future[start + x] as i32 + 1) >> 1
-                        }
-                        Prediction::Forward => sample(forward),
-                        Prediction::Backward => sample(&ahead),
-                        Prediction::Interpolated => (sample(forward) + sample(&ahead) + 1) >> 1,
-                    };
-                    field.push(value as u8);
-                }
-            }
-            offset += plane;
-        }
         Some(field)
     }
     // ST 421 Table 88. A one-reference P field can use the preceding
