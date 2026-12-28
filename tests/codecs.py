@@ -523,6 +523,18 @@ with tempfile.TemporaryDirectory() as temp:
             assert abs(measured-(ratio if channel else 1))<0.02
         example("seek",name)
     print("Enhanced coupling, gain ratios and coordinate reuse OK")
+    from hybrid import packet as hybrid_packet
+    for snr,pointers in [(8,(6,3,1)),(9,(8,5,3)),(10,(8,7,5)),(15,(11,10,10)),(35,(19,19,19))]:
+        for mode in range(4 if snr==15 else 1):
+            name=f"hybrid-{snr}-{mode}.eac3"
+            (root/name).write_bytes(hybrid_packet(snr,mode,pointers,checksum)*4)
+            ref=array.array("f",ff("-f","eac3","-i",name,"-f","f32le","-"))
+            pcm=array.array("f",example("pcm",name))[::2]
+            assert len(pcm)==len(ref)==6144
+            error=math.sqrt(sum((a-b)**2 for a,b in zip(pcm,ref))/len(ref))
+            assert error<0.00002,(name,error)
+            example("seek",name)
+    print("E-AC-3 adaptive hybrid transform, vector and all gain modes OK")
     for codec in ("ac3","eac3"):
         for hz in (32000,44100,48000):
             name=f"pair-{hz}.{codec}"

@@ -49,7 +49,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] E-AC-3 transient pre-noise processing across frames and random seeks
 - [x] E-AC-3 spectral extension with attenuation, coordinate reuse and noise blending
 - [x] Enhanced coupling, amplitude reconstruction and coordinate reuse
-- [ ] E-AC-3 adaptive hybrid transforms
+- [x] E-AC-3 adaptive hybrid transforms (see DECODERS.md for the five-bit vector difference)
 - [x] Vorbis in Ogg and audio-only WebM
 - [x] Opus SILK speech in Ogg and WebM, mono and stereo with seeking
 - [x] Opus CELT audio in Ogg and WebM with mono and stereo playback and seeking

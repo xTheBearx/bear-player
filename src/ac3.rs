@@ -1,6 +1,8 @@
 // ETSI TS 102 366, sections 4-7. All allocation arithmetic uses the
 // integer logarithmic domain. Tables 6.14-16 are indexed in bitstream order.
+mod hybrid;
 mod spectral;
+mod vectors;
 use crate::{LIMIT, Media, aac, bits::Bits};
 const H: [[i32; 50]; 3] = [
     [
@@ -42,6 +44,7 @@ const EDGES: [usize; 51] = [
     205, 229, 253,
 ];
 struct Channel {
+    hybrid: Option<Vec<[f64; 6]>>,
     lo: usize,
     end: usize,
     exp: [i32; 256],
@@ -56,6 +59,7 @@ struct Channel {
 impl Default for Channel {
     fn default() -> Self {
         Self {
+            hybrid: None,
             lo: 0,
             end: 0,
             exp: [0; 256],
@@ -98,6 +102,11 @@ impl Allocation {
             c.bap.fill(0);
             return Some(());
         }
+        let pointers = if c.hybrid.is_some() {
+            &hybrid::POINTERS
+        } else {
+            &BAP
+        };
         let first = EDGES.binary_search(&c.lo).ok()?;
         let stop = EDGES.partition_point(|&s| s < c.end);
         let mut power = [0i32; 51];
@@ -140,7 +149,7 @@ impl Allocation {
             let mask = excite.max(H[self.rate][i]) + c.delta[i];
             let floor = ((mask - self.snr - c.fine - self.floor).max(0) & 0x1fe0) + self.floor;
             for j in EDGES[i]..EDGES[i + 1].min(c.end) {
-                c.bap[j] = BAP[((psd(j) - floor) >> 5).clamp(0, 63) as usize]
+                c.bap[j] = pointers[((psd(j) - floor) >> 5).clamp(0, 63) as usize]
             }
         }
         Some(())
@@ -221,7 +230,10 @@ impl Group {
             }
         }
     }
-    fn unpack(&mut self, b: &mut Bits, c: &mut Channel) -> Option<()> {
+    fn unpack(&mut self, b: &mut Bits, c: &mut Channel, block: usize) -> Option<()> {
+        if c.hybrid.is_some() {
+            return hybrid::unpack(b, c, block);
+        }
         c.coeff.fill(0.);
         for i in c.lo..c.end {
             c.coeff[i] = self.value(b, c.bap[i])? * 2f64.powi(-c.exp[i])
@@ -642,7 +654,7 @@ impl Frame {
         let mut grouped = Group::default();
         let mut read = false;
         for j in 1..=last {
-            grouped.unpack(b, &mut self.ch[j])?;
+            grouped.unpack(b, &mut self.ch[j], self.e.block)?;
             if self.ch[j].dither {
                 for i in 0..self.ch[j].end {
                     if self.ch[j].bap[i] == 0 {
@@ -652,7 +664,7 @@ impl Frame {
             }
             if j <= n && self.join[j - 1] {
                 if !read {
-                    grouped.unpack(b, &mut self.ch[0])?;
+                    grouped.unpack(b, &mut self.ch[0], self.e.block)?;
                     read = true
                 }
                 for (k, &lo) in self.bands.iter().enumerate() {
@@ -1054,9 +1066,7 @@ impl Decoder {
             b.skip(8 * len)?
         }
         let explicit = count != 6 || b.flag()?;
-        if count == 6 && b.flag()? {
-            return None;
-        }
+        let aht = count == 6 && b.flag()?;
         let e = &mut f.e;
         e.active = true;
         for k in [9, 11, 13, 15, 16, 17, 19, 20, 21] {
@@ -1105,6 +1115,16 @@ impl Decoder {
         }
         if stream_type == 0 && (count == 6 || b.flag()?) {
             b.skip(n * 5)?
+        }
+        if aht {
+            for j in 0..=n + usize::from(lfe) {
+                if j == 0 && (!e.coupled.iter().all(|v| *v) || e.change[1..].contains(&true)) {
+                    continue;
+                }
+                if e.exponents[1..].iter().all(|row| row[j] == 0) && b.flag()? {
+                    f.ch[j].hybrid = Some(Vec::new())
+                }
+            }
         }
         if e.snr == 0 {
             f.a.snr = (b.get(6)? as i32 - 15) * 64;
