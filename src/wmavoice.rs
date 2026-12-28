@@ -601,14 +601,12 @@ impl Synth {
                     .map(|(p, c)| (p - c) * (p - c))
                     .sum::<f64>()
                     / self.order as f64;
-                // Back off when adjacent line spectral frequencies move
-                // apart. Strong pitch reinforcement can smear a transient.
-                let mix = (1. - change.sqrt() / 0.12).clamp(0., 1.);
-                if mix > 0. {
-                    source[HISTORY..].copy_from_slice(&voiced);
-                    let radius = if (3..=7).contains(&mode) { 9 } else { 3 };
-                    post::enhance_pitch(&source, pitch, radius, mix, &mut voiced);
-                }
+                // Keep some pitch reinforcement across rapid spectral
+                // transitions. The lag search still requires a positive match.
+                let mix = (1. - 5. * change.sqrt()).max(0.4);
+                source[HISTORY..].copy_from_slice(&voiced);
+                let radius = if (3..=7).contains(&mode) { 9 } else { 3 };
+                post::enhance_pitch(&source, pitch, radius, mix, &mut voiced);
             }
             for block in 0..blocks {
                 let t = (block as f64 + 0.5) / blocks as f64;

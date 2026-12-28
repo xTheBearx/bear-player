@@ -1483,6 +1483,7 @@ with tempfile.TemporaryDirectory() as temp:
     # speech, and seeks across both checkpoint boundaries.
     import random
     sustained_errors=[]
+    transient_errors=[]
     for rate in [8000,11025,12000,16000,22050]:
         cases=[(m,False) for m in (range(3,20) if rate in (8000,16000) else [17,18,19])]
         if rate in (8000,16000):
@@ -1567,14 +1568,16 @@ with tempfile.TemporaryDirectory() as temp:
                         assert ratio<0.17,key
                         sustained_errors.append(ratio)
                     else:
-                        assert ratio<(0.48 if wide and mode==18 else 0.30),key
+                        assert ratio<(0.47 if wide and mode==18 else 0.30),key
+                        transient_errors.append(ratio)
                     if preset==11 and mode==19:
                         check_modes(key+".wav","voice-adaptive","voice-fixed","voice-postfilter")
                         ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
 
-    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.14
+    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.12
+    assert len(transient_errors)==24 and sum(transient_errors)/24<0.258
 
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
     window_errors={False:[],True:[]}
@@ -1650,7 +1653,7 @@ with tempfile.TemporaryDirectory() as temp:
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
     for sustained,errors in window_errors.items():
-        assert len(errors)==30 and sum(errors)/len(errors)<(0.16 if sustained else 0.26)
+        assert len(errors)==30 and sum(errors)/len(errors)<(0.14 if sustained else 0.235)
 
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):

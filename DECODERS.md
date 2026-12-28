@@ -690,9 +690,12 @@ pitch for the strongest positive correlation in each 80-sample half.
 It searches up to nine samples either side for types 3–7 and three
 for types 2 and 8–16. The delayed excitation gain is
 proportional to the correlation divided by the delayed signal energy,
-capped at 0.6 before normalization. The blend fades to zero as the RMS
-change in line spectral frequencies reaches 0.12 radians. This reduces
-errors during rapid spectral changes. The adaptive codebook retains
+capped at 0.6 before normalization. The blend drops linearly to 40%
+of its original strength as the RMS change in line spectral frequencies
+reaches 0.12 radians. A negative or zero correlation gives no pitch
+reinforcement. After blending, the decoder moves the RMS level of each
+80-sample half back toward the original level by half the difference.
+This limits changes in loudness. The adaptive codebook retains
 the original excitation. The LPC history follows the enhanced signal.
 Type 2 reads the lag from the same packed entry as its two pulse
 windows. It never needs the next frame to enhance the current one.
@@ -708,10 +711,11 @@ The enhancement stage remains an approximation. In 24 synthetic
 fixed-speech comparisons at 8 and 16 kHz, error relative to reference
 RMS ranged from 2.3% to 18.0% across all twelve strengths. The mean
 fell from 11.8% to 10.6%. Each case was closer to the reference than
-unfiltered speech. For 12 sustained adaptive speech cases with slowly
-changing spectral parameters, mean error fell from 17.2% to 12.7%.
-For 24 cases with abrupt changes, mean error fell from 26.3% to
-26.1%. The largest difference, 45.9%, occurred with 16 kHz
+unfiltered speech. For types 3–16, introducing partial level correction
+and retaining pitch reinforcement during transitions reduced mean
+error from 12.7% to 10.8% in 12 sustained cases and from 26.1% to
+25.1% in 24 cases with abrupt changes. The largest remaining
+difference, 45.5%, occurred with 16 kHz
 asymmetric pulses and maximum strength. These statistics describe
 synthetic signals only. Tests also verify sample-exact seeks against
 continuous playback across changes between fixed and adaptive speech,
@@ -743,9 +747,12 @@ varying, low and high pitch and transitions to type 1. They compare
 PCM with an independent decoder and check WAV and ASF seeking at
 five sample rates. Additional tests enable enhancement at 8, 16 and
 22.05 kHz. In 30 type 2 cases with slowly changing spectral parameters,
-mean relative RMS error fell from 20.9% to 14.9%. In 30 cases with
-abrupt changes, the mean fell from 24.7% to 24.5%. These measurements
-use synthetic inputs and compare the output with FFmpeg.
+partial level correction and the revised pitch blend reduced mean
+relative RMS error from 14.9% to 12.8%. Four sustained 8 kHz cases
+at maximum strength regressed by up to 0.49 percentage points.
+All 30 cases with abrupt changes improved, lowering mean error from
+24.5% to 22.4%. These measurements use synthetic inputs and compare
+the output with FFmpeg.
 
 Types 3–7 specify one pitch per frame. Two or four blocks combine
 signed pulses with a delayed signal using an asymmetric 17-tap filter.

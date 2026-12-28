@@ -160,8 +160,21 @@ pub(super) fn enhance_pitch(
         let energy = past.iter().map(|x| x * x).sum::<f64>();
         let gain = 0.6 * (best / energy.max(1e-24)).min(1.);
         let blend = mix * gain / (1. + gain);
+        // Restore half the change in RMS level. Full normalization
+        // overcompensates on some pulse trains. The positive correlation
+        // and bounded blend keep the output away from cancellation.
+        let mut before = 0.;
+        let mut after = 0.;
         for (x, y) in block.iter_mut().zip(past) {
+            before += *x * *x;
             *x += blend * (y - *x);
+            after += *x * *x;
+        }
+        if after > 1e-20 {
+            let scale = 0.5 * (1. + (before / after).sqrt());
+            for x in block {
+                *x *= scale;
+            }
         }
     }
 }
@@ -183,8 +196,14 @@ mod tests {
         enhance_pitch(&source, 80, 0, 0., &mut out);
         assert_eq!(out, dry);
         enhance_pitch(&source, 80, 0, 1., &mut out);
-        assert!(out[..80].iter().all(|x| (x - 1.625).abs() < 1e-12));
-        assert!(out[80..].iter().all(|x| (x - 1.6 / 1.3).abs() < 1e-12));
+        // The two unnormalized levels are 1.625 and 1.6/1.3. The
+        // correction moves each halfway toward its original level.
+        assert!(out[..80].iter().all(|x| (x - 1.8125).abs() < 1e-12));
+        assert!(
+            out[80..]
+                .iter()
+                .all(|x| (x - (1. + 1.6 / 1.3) * 0.5).abs() < 1e-12)
+        );
     }
 
     #[test]
