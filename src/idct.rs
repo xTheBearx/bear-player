@@ -28,16 +28,29 @@ fn pass(x: [i32; 8], base: i32, shift: u32) -> [i32; 8] {
 }
 /// Coefficients in natural order become samples.
 pub(super) fn inverse(c: &mut [i32; 64]) {
+    both::<11, 20>(c)
+}
+/// For samples of twelve bits, which need more headroom.
+pub(super) fn inverse_wide(c: &mut [i32; 64]) {
+    both::<13, 18>(c)
+}
+/// The value of all samples without any other coefficient.
+pub(super) fn flat(dc: i32) -> i32 {
+    W[4].wrapping_mul(dc.wrapping_mul(8).wrapping_add(32)) >> 20
+}
+fn both<const ROW: u32, const COLUMN: u32>(c: &mut [i32; 64]) {
     for row in c.as_chunks_mut::<8>().0 {
         if row[1..].iter().all(|&v| v == 0) {
-            *row = [row[0].wrapping_mul(8); 8];
+            *row = [row[0].wrapping_mul(1 << (14 - ROW)); 8];
         } else {
-            *row = pass(*row, W[4].wrapping_mul(row[0]).wrapping_add(1 << 10), 11)
+            let base = W[4].wrapping_mul(row[0]).wrapping_add(1 << (ROW - 1));
+            *row = pass(*row, base, ROW)
         }
     }
     for k in 0..8 {
         let x: [i32; 8] = std::array::from_fn(|i| c[i * 8 + k]);
-        let y = pass(x, W[4].wrapping_mul(x[0].wrapping_add(32)), 20);
+        let round = 1 << (COLUMN - 15);
+        let y = pass(x, W[4].wrapping_mul(x[0].wrapping_add(round)), COLUMN);
         for (i, v) in y.into_iter().enumerate() {
             c[i * 8 + k] = v
         }

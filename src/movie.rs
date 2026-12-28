@@ -541,8 +541,7 @@ impl Movie {
             m.capture_info = !retain;
             m.info = None;
             if self.mjpeg {
-                m.room()?;
-                m.frames.push(jpeg::decode(&data, m.w, m.h)?);
+                jpeg::frame(m, &data)?
             } else if let Some(dec) = &mut self.hevc {
                 dec.packet(m, &data, self.size)?
             } else if let Some(dec) = self.av1.as_mut() {

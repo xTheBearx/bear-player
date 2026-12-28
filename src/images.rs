@@ -231,23 +231,10 @@ pub(super) fn gif(m: &mut Media, mut b: &[u8]) -> Option<()> {
     Some(())
 }
 pub(super) fn jpeg(m: &mut Media, data: &[u8]) -> Option<()> {
-    let mut tail = data.get(2..)?;
-    loop {
-        let marker = tail.get(..2)?;
-        if marker[0] != 255 {
-            return None;
-        }
-        let n = u16::from_be_bytes(tail.get(2..4)?.try_into().ok()?) as usize;
-        if n < 2 {
-            return None;
-        }
-        if marker[1] == 192 {
-            let h = u16::from_be_bytes(tail.get(5..7)?.try_into().ok()?) as usize;
-            let w = u16::from_be_bytes(tail.get(7..9)?.try_into().ok()?) as usize;
-            m.dimensions(w, h, 0.2)?;
-            m.frames.push(crate::jpeg::decode(data, w, h)?);
-            return Some(());
-        }
-        tail = tail.get(n + 2..)?;
-    }
+    let mut p = crate::jpeg::decode(data, 0)?;
+    // Show what there is of a file which was cut off.
+    m.recovered += u64::from(p.damaged);
+    p.upright();
+    m.dimensions(p.w, p.h, 0.2)?;
+    p.show(m)
 }

@@ -144,10 +144,7 @@ impl Media {
                         let &(video, f) = streams.get(index)?;
                         if video {
                             match f.get(16..20)? {
-                                b"MJPG" | b"JPEG" => {
-                                    self.room()?;
-                                    self.frames.push(jpeg::decode(d, self.w, self.h)?);
-                                }
+                                b"MJPG" | b"JPEG" => jpeg::frame(self, d)?,
                                 b"I420" | b"IYUV" => {
                                     self.yuv(d, b"420")?;
                                 }
@@ -251,9 +248,7 @@ impl Media {
                 } else {
                     fixed
                 };
-                self.room()?;
-                self.frames
-                    .push(jpeg::decode(bytes.get(pos..pos + n)?, self.w, self.h)?);
+                jpeg::frame(self, bytes.get(pos..pos + n)?)?;
                 pos += n;
             }
             return Some(());
@@ -340,7 +335,7 @@ impl Media {
                     if let Some(n) = size {
                         avc.packet(self, &block[3..], n)?
                     } else {
-                        self.frames.push(jpeg::decode(&block[3..], self.w, self.h)?)
+                        jpeg::frame(self, &block[3..])?
                     }
                 } else if atr.map(|v| v.0) == Some(id) {
                     if let Some((idx, nc)) = cfg {
