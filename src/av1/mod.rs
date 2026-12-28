@@ -2,6 +2,7 @@
 mod directional;
 mod inter;
 mod intra;
+mod intrabc;
 mod palette;
 mod partition;
 mod residual;
@@ -251,9 +252,10 @@ impl Sequence {
             return None;
         }
         *order = b.get(self.hint)?;
-        if self.superres && b.flag()? || b.flag()? || screen && b.flag()? {
+        if self.superres && b.flag()? || b.flag()? {
             return None;
         }
+        let intrabc = screen && b.flag()?;
         if !self.reduced && update {
             b.skip(1)?
         }
@@ -267,12 +269,12 @@ impl Sequence {
             if !b.flag()? || b.get(b.end - b.pos)? != 0 {
                 return None;
             }
-            return tiles.decode(self, groups, update, screen);
+            return tiles.decode(self, groups, update, screen, intrabc);
         }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
             return None;
         }
-        tiles.decode(self, &[data.get(b.pos / 8..)?], update, screen)
+        tiles.decode(self, &[data.get(b.pos / 8..)?], update, screen, intrabc)
     }
 }
 

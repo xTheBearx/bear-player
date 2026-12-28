@@ -315,7 +315,8 @@ with tempfile.TemporaryDirectory() as temp:
     # Exercise frame-edge partitions, chroma-from-luma, palette caching
     # and directional prediction. Keep the comparison independent of
     # the encoder's decisions by using uncompressed source samples.
-    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True),(159,117,True),(17,31,True)]:
+    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True),(159,117,True),(17,31,True),
+                      (384,64,True)]:
         import random
         size=w*h
         stride=(w+1)//2
@@ -323,10 +324,18 @@ with tempfile.TemporaryDirectory() as temp:
         raw=(random.Random(201 if w==320 else 205).randbytes(size+uv*2)
              if noise else ff("-f","lavfi","-i","testsrc2=size=160x120:rate=4",
                               "-frames:v","4","-f","rawvideo","-"))
+        options=["-cpu-used","6","-tiles","1x1"]
+        if w==384:
+            # Six repeated 64-pixel strips. The last strip can copy the
+            # first across the four-column intra block copy delay.
+            rng=random.Random(1022)
+            raw=b"".join(rng.randbytes(n)*6 for n in (64,32,32) for _ in range(n))
+            options=["-cpu-used","2","-enable-intrabc","1",
+                     "-aom-params","tune-content=screen:sb-size=64"]
         name=f"av1-{w}x{h}.ivf"
         (root/"input.yuv").write_bytes(raw)
         ff("-f","rawvideo","-pix_fmt","yuv420p","-s",f"{w}x{h}","-i","input.yuv",
-           "-c:v","libaom-av1","-crf","0","-g","1","-cpu-used","6","-tiles","1x1",name)
+           "-c:v","libaom-av1","-crf","0","-g","1",*options,name)
         actual=example("rgb",name)
         expected=bytearray()
         for start in range(0,len(raw),size+uv*2):

@@ -58,7 +58,7 @@ impl Palette {
         w: usize,
         h: usize,
     ) -> Option<Vec<usize>> {
-        let (w, h) = (w >> p, h >> p);
+        let (w, h) = ((w >> p).max(4), (h >> p).max(4));
         let mut map = vec![0usize; w * h];
         let bits = n.ilog2() as usize;
         let cap = (2 << bits) - n;

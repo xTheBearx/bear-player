@@ -82,11 +82,12 @@ impl Tiles {
         groups: &[&[u8]],
         update: bool,
         screen: bool,
+        intrabc: bool,
     ) -> Option<Vec<u16>> {
         let count = (self.x.len() - 1) * (self.y.len() - 1);
         let decode = |d: &[u8], w, h| {
             intra::tile(
-                d, update, w, h, screen, seq.filter, seq.edge, seq.sb, seq.depth,
+                d, update, w, h, screen, intrabc, seq.filter, seq.edge, seq.sb, seq.depth,
             )
         };
         if groups.is_empty() || groups.len() > count {

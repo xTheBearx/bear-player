@@ -9,6 +9,7 @@ pub(super) fn tile(
     width: usize,
     height: usize,
     screen: bool,
+    intrabc: bool,
     filter: bool,
     edge: bool,
     sb: usize,
@@ -17,6 +18,7 @@ pub(super) fn tile(
     let mut s = Symbols::new(data, update)?;
     use super::partition::*;
     let mut tree = Tree::default();
+    let mut copy = intrabc.then(|| super::intrabc::CopyModel::new(width, height));
     let mut palette = super::palette::Palette::default();
     let mut fmode = [8949, 12776, 17211, 29558, 32768, 0];
     let mut filter_cdf = [
@@ -56,7 +58,16 @@ pub(super) fn tile(
                 let l = &side[(by % sb) / 4];
                 let skip = s.read(&mut skip_cdf[u.skip as usize + l.skip as usize])? != 0;
                 let chroma = (bw >= 8 || bx % 8 != 0) && (bh >= 8 || by % 8 != 0);
-                let mode = s.read(&mut ym[u.mode * 5 + l.mode])?;
+                let mv = if let Some(model) = copy.as_mut() {
+                    model.read(&mut s, block, sb)?
+                } else {
+                    None
+                };
+                let mode = if mv.is_some() {
+                    0
+                } else {
+                    s.read(&mut ym[u.mode * 5 + l.mode])?
+                };
                 let angle =
                     |s: &mut Symbols, angles: &mut [[usize; 8]; 8], m: usize| -> Option<i32> {
                         if !(1..=8).contains(&m) {
@@ -71,7 +82,7 @@ pub(super) fn tile(
                     };
                 let ay = angle(&mut s, &mut angles, mode)?;
                 let mut alpha = [0i32; 3];
-                let uv_mode = if chroma {
+                let uv_mode = if chroma && mv.is_none() {
                     s.read(if bw <= 8 && bh <= 8 {
                         &mut cfl[mode][..]
                     } else {
@@ -99,7 +110,7 @@ pub(super) fn tile(
                     uv_side[by % sb / 8..by % sb / 8 + (bh / 8).max(1)].fill(v);
                 }
                 let mut cache: [Vec<u16>; 2] = Default::default();
-                let colors = if screen && bw.min(bh) >= 8 && bw.max(bh) <= 64 {
+                let colors = if mv.is_none() && screen && bw * bh >= 64 && bw.max(bh) <= 64 {
                     let ctx = usize::from(!u.palette[0].is_empty())
                         + usize::from(!l.palette[0].is_empty());
                     cache.clone_from(&l.palette);
@@ -116,7 +127,7 @@ pub(super) fn tile(
                         bh,
                         ctx,
                         &mut cache,
-                        uv_mode == 0,
+                        chroma && uv_mode == 0,
                         mode == 0,
                         depth,
                     )?
@@ -124,7 +135,7 @@ pub(super) fn tile(
                     Default::default()
                 };
                 let mut filt = None;
-                if mode == 0 && filter && colors[0].is_empty() && bw.max(bh) <= 32 {
+                if mv.is_none() && mode == 0 && filter && colors[0].is_empty() && bw.max(bh) <= 32 {
                     let idx = match (bw, bh) {
                         (4, 4) => 0,
                         (4, 8) => 1,
@@ -225,7 +236,17 @@ pub(super) fn tile(
                                         }
                                     }
                                     let dir = if plane == 0 { ay } else { auv };
-                                    let pred = if dir > 0 {
+                                    let pred = if let Some(v) = mv {
+                                        super::intrabc::predict(
+                                            &out[base..],
+                                            &done[plane],
+                                            w,
+                                            x,
+                                            y,
+                                            p,
+                                            v,
+                                        )?
+                                    } else if dir > 0 {
                                         super::directional::predict(
                                             &out[base..],
                                             x,
