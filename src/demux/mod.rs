@@ -426,6 +426,10 @@ pub(crate) struct Track {
     pub cues: Vec<Cue>,
 }
 impl Track {
+    /// Whether all pictures have the same size, so that some are stuffed.
+    fn steady(&self) -> bool {
+        self.packets.windows(2).all(|p| p[0].size == p[1].size)
+    }
     pub fn new(codec: Codec, tag: impl Into<String>) -> Self {
         Self {
             codec,
@@ -523,7 +527,7 @@ impl Layout {
         self.tracks.iter().filter(|t| t.joined.is_none()).any(|t| {
             let blank = matches!(t.codec, Codec::Pcm | Codec::Raw(_));
             let constant = matches!(t.codec, Codec::Prores | Codec::Dnx | Codec::Dv)
-                || self.format == "MXF" && t.codec.video();
+                || self.format == "MXF" && t.codec.video() && t.steady();
             let i = t.packets.partition_point(|p| p.pos <= r.start);
             i > 0
                 && (blank || constant && t.packets[i - 1].pos < r.start)

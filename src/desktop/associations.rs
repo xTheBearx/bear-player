@@ -38,6 +38,8 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (0, "wma", "audio/x-ms-wma"),
     (1, "asf", "application/vnd.ms-asf"),
     (1, "avi", "video/vnd.avi"),
+    (1, "dnxhd dnxhr", "video/x-dnxhd"),
+    (1, "dv dif", "video/x-dv"),
     (1, "h264 264 avc", "video/x-h264"),
     (1, "h265 265 hevc", "video/x-h265"),
     (1, "ifo", "application/x-dvd-ifo"),
@@ -46,6 +48,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "mkv", "video/x-matroska"),
     (1, "mov", "video/quicktime"),
     (1, "mp4", "video/mp4"),
+    (1, "mxf", "application/mxf"),
     (1, "ts mts m2ts", "video/mp2t"),
     (1, "webm", "video/webm"),
     (1, "wmv", "video/x-ms-wmv"),
@@ -228,6 +231,9 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
                     | "bw64"
                     | "ivf"
                     | "y4m"
+                    | "dnxhd"
+                    | "dnxhr"
+                    | "dif"
                     | "h264"
                     | "264"
                     | "avc"

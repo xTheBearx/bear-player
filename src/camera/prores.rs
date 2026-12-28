@@ -154,7 +154,8 @@ fn coefficients(
         b.pos += n as usize;
         // The sign is relative to that of the difference before.
         sign = if v == 0 { 0 } else { sign ^ -(v as i32 & 1) };
-        dc = dc.wrapping_add((v.div_ceil(2) as i32 ^ sign) - sign);
+        let change = (v.div_ceil(2) as i32 ^ sign).wrapping_sub(sign);
+        dc = dc.wrapping_add(change);
         block[0] = dc.wrapping_mul(weights[0]) as i16;
         last = v
     }

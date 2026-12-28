@@ -18,7 +18,11 @@ fn walk(input: &mut Input, layout: &mut Layout, t: &mut Track, measure: Measure)
             layout.damaged = true;
             broken = true;
             let next = input.find(pos + 1, input.len, HEAD, |b| measure(b).is_some());
-            let Some(next) = next else { break };
+            let Some(next) = next else {
+                // The rest is missing.
+                count += (input.len - pos) / usual;
+                break;
+            };
             count += (next - pos).div_ceil(usual);
             pos = next;
             continue;
@@ -34,6 +38,7 @@ fn walk(input: &mut Input, layout: &mut Layout, t: &mut Track, measure: Measure)
         count += 1;
         pos += n as u64
     }
+    layout.duration = count as f64 / t.fps;
     if pos < input.len {
         // The last frame is not complete.
         layout.damaged = true

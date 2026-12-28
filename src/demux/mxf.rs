@@ -14,6 +14,8 @@ const LABEL: [u8; 4] = [6, 0x0e, 0x2b, 0x34];
 /// The beginning of a partition, except its kind.
 const PARTITION: [u8; 13] = [6, 0x0e, 0x2b, 0x34, 2, 5, 1, 1, 0x0d, 1, 2, 1, 1];
 const RUN_IN: usize = 1 << 16;
+/// Most references of a list and most packages.
+const LIST: usize = 1024;
 /// The key of a part of the file.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -110,10 +112,10 @@ impl Set {
         let words: Vec<_> = words.take_while(|&v| v != 0).take(1024).collect();
         String::from_utf16_lossy(&words)
     }
-    /// The references in a list.
+    /// The references in a list, as far as sensible.
     fn list(&self, tag: u16) -> Vec<&[u8]> {
         let b = self.get(tag).and_then(|b| b.get(8..)).unwrap_or_default();
-        b.chunks_exact(16).collect()
+        b.chunks_exact(16).take(LIST).collect()
     }
 }
 /// Properties with the local numbers and lengths of two bytes each.
@@ -132,8 +134,9 @@ fn values(b: &[u8]) -> HashMap<u16, Vec<u8>> {
 struct Piece {
     pos: u64,
     size: u64,
-    /// Number of the edit unit in a frame wrapped file.
+    /// The package it stands in, later the number of its edit unit.
     unit: u64,
+    /// Follows a gap.
     broken: bool,
 }
 /// All essence with one key in one container of the file.
@@ -142,7 +145,6 @@ struct Stream {
     key: [u8; 16],
     secret: bool,
     pieces: Vec<Piece>,
-    next: u64,
 }
 impl Stream {
     fn number(&self) -> u32 {
@@ -171,47 +173,125 @@ struct Found {
     /// Edit units and seconds which index tables describe.
     units: u64,
     seconds: f64,
+    rate: f64,
     footer: u64,
+    bodies: Vec<Body>,
 }
-/// Follows the number of the edit unit over gaps.
-#[derive(Default)]
-struct Clock {
-    /// Beginning of a gap that has just been passed.
+/// A content package: what belongs to one edit unit of a container.
+struct Package {
+    pos: u64,
+    /// Counter of its system item.
+    count: Option<u16>,
+    /// Its first element: zero for a system item, or one more than the stream.
+    first: usize,
+    /// Beginning of the gap in front.
     gap: Option<u64>,
-    /// Position of the first essence.
-    first: Option<u64>,
-    /// Unit and counter of the last system item.
-    counter: Option<(u64, u16)>,
-    /// One more than the highest unit.
-    units: u64,
 }
-impl Clock {
-    /// The unit at which the file goes on after a gap that ends here.
-    fn resume(&self, start: u64, pos: u64, count: Option<u16>) -> u64 {
-        let first = self.first.unwrap_or(start);
-        let guess = if self.units > 0 && start > first {
-            let pace = (start - first) as f64 / self.units as f64;
-            self.units + ((pos - start) as f64 / pace).round() as u64
+/// The packages of one container.
+#[derive(Default)]
+struct Body {
+    container: usize,
+    packages: Vec<Package>,
+    /// Streams of the last package.
+    seen: Vec<usize>,
+    /// Sum and number of the places of elements in whole packages.
+    places: HashMap<usize, (u64, u64)>,
+    gap: Option<u64>,
+}
+impl Body {
+    /// Add an element and return the number of its package.
+    fn add(&mut self, first: usize, pos: u64, count: Option<u16>) -> usize {
+        let gap = self.gap.take();
+        if first == 0 || gap.is_some() || self.packages.is_empty() || self.seen.contains(&first) {
+            self.seen.clear();
+            self.packages.push(Package {
+                pos,
+                count,
+                first,
+                gap,
+            })
+        }
+        self.seen.push(first);
+        let n = self.packages.len() - 1;
+        let p = &self.packages[n];
+        if p.gap.is_none() {
+            let place = self.places.entry(first).or_default();
+            place.0 += pos - p.pos;
+            place.1 += 1
+        }
+        n
+    }
+    /// Bytes between packages that follow each other.
+    fn pace(&self) -> f64 {
+        let whole = self.packages.windows(2).filter(|w| w[1].gap.is_none());
+        let sum = whole.fold((0, 0), |s, w| (s.0 + w[1].pos - w[0].pos, s.1 + 1));
+        if sum.1 > 0 {
+            sum.0 as f64 / sum.1 as f64
         } else {
-            self.units
+            f64::INFINITY
+        }
+    }
+    /// The edit unit of each package. Counters tell how many are missing in
+    /// a gap, otherwise its size.
+    fn units(&self) -> Vec<u64> {
+        let pace = self.pace();
+        let start = |p: &Package| {
+            let (sum, n) = self.places.get(&p.first).copied().unwrap_or_default();
+            p.pos as f64 - sum as f64 / n.max(1) as f64
         };
-        let (Some(now), Some((unit, before))) = (count, self.counter) else {
-            return guess;
-        };
-        // The counter starts again after 65536 units.
-        let exact = unit + now.wrapping_sub(before) as u64;
-        exact + (guess.saturating_sub(exact) + 32768) / 65536 * 65536
+        let mut out: Vec<u64> = Vec::with_capacity(self.packages.len());
+        // Unit and value of the last counter.
+        let mut counter: Option<(u64, u16)> = None;
+        for (i, p) in self.packages.iter().enumerate() {
+            let last = out.last().copied();
+            let mut unit = last.map_or(0, |n| n + 1);
+            if let Some(gap) = p.gap {
+                let from = if i > 0 {
+                    start(&self.packages[i - 1])
+                } else {
+                    gap as f64
+                };
+                let more = ((start(p) - from) / pace).round().max(0.) as u64;
+                let guess = last.unwrap_or(0) + more;
+                // The first counter after the gap is exact.
+                let run = self.packages[i..].iter().enumerate();
+                let mut run = run.take_while(|(k, p)| *k == 0 || p.gap.is_none());
+                let next = run.find_map(|(k, p)| p.count.map(|c| (k as u64, c)));
+                unit = match (next, counter) {
+                    (Some((k, now)), Some((unit, before))) => {
+                        // It starts again after 65536 units.
+                        let near = unit + now.wrapping_sub(before) as u64;
+                        let turns = (guess + k).saturating_sub(near).saturating_add(32768) >> 16;
+                        (near + (turns << 16)).saturating_sub(k)
+                    }
+                    // Most counters start with zero.
+                    (Some((k, now)), None) if now as u64 >= k => {
+                        let exact = now as u64 - k;
+                        let near = exact.abs_diff(guess) <= 50 + guess / 10;
+                        if near { exact } else { guess }
+                    }
+                    _ => guess,
+                };
+                unit = unit.max(last.unwrap_or(0))
+            }
+            if let Some(c) = p.count {
+                counter = Some((unit, c))
+            }
+            out.push(unit)
+        }
+        out
     }
 }
 fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
     let mut f = Found::default();
-    let mut clock = Clock::default();
     let mut container = 0;
     let head = input.peek(0, RUN_IN + 32);
     let run = start(head).unwrap_or(0) as u64;
     let mut pos = run;
     let mut budget = 256usize << 20;
     let mut total = 0;
+    // A gap in front of all essence.
+    let mut gap = None;
     while pos + 17 <= input.len {
         index::active()?;
         let len = input.len;
@@ -232,11 +312,17 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
                 continue;
             }
             layout.damaged = true;
-            clock.gap.get_or_insert(pos);
-            pos = input.find(pos + 1, input.len, 32, |b| {
+            f.bodies.iter_mut().for_each(|b| {
+                b.gap.get_or_insert(pos);
+            });
+            gap.get_or_insert(pos);
+            let next = input.find(pos + 1, input.len, 32, |b| {
                 let sure = |k| !matches!(k, Kind::Other);
                 header(b).is_some_and(|h| sure(h.0) && h.2 < 1 << 40)
-            })?;
+            });
+            index::active()?;
+            let Some(next) = next else { break };
+            pos = next;
             continue;
         };
         let from = pos + head;
@@ -252,6 +338,11 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
                     f.footer = f.footer.max(number(&b[24..32]));
                     let id = number(&b[60..64]) as usize;
                     if id > 0 {
+                        // Essence after a lost partition has no container.
+                        if container == 0 {
+                            f.streams.iter_mut().for_each(|s| s.container = id);
+                            f.bodies.iter_mut().for_each(|b| b.container = id)
+                        }
                         container = id
                     }
                 }
@@ -267,7 +358,7 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
                         if set.kind == 0x30 && !f.makers.contains(&id) {
                             f.makers.push(id.clone())
                         }
-                        if f.sets.len() < 1 << 18 {
+                        if f.sets.len() < 1 << 16 {
                             f.sets.insert(id, set);
                         }
                     }
@@ -288,6 +379,7 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
                     if let (Some(a), Some(n)) = (length(0x3f0c), length(0x3f0d)) {
                         f.units = f.units.max((a + n) as u64);
                         if let Some(rate) = set.ratio(0x3f0b) {
+                            f.rate = rate;
                             f.seconds = f.seconds.max((a + n) as f64 / rate)
                         }
                     }
@@ -296,54 +388,35 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
             Kind::System if matches!(key[12], 4 | 0x14) && key[13] == 1 && key[14] == 1 => {
                 let count = read(input, 7).filter(|b| key[12] == 4 && b.len() == 7);
                 let count = count.map(|b| u16::from_be_bytes([b[5], b[6]]));
-                if let Some(at) = clock.gap.take() {
-                    clock.units = clock.resume(at, pos, count);
-                    for s in &mut f.streams {
-                        s.next = clock.units
-                    }
-                }
-                if let Some(count) = count {
-                    clock.counter = Some((clock.units, count))
-                }
+                body(&mut f, container, &mut gap).add(0, pos, count);
             }
             Kind::Essence | Kind::Secret => {
-                if let Some(at) = clock.gap.take() {
-                    clock.units = clock.resume(at, pos, None);
-                    for s in &mut f.streams {
-                        s.next = clock.units
-                    }
-                }
-                clock.first.get_or_insert(pos);
                 total += 1;
                 let secret = kind == Kind::Secret;
-                let place = f
-                    .streams
+                let streams = &mut f.streams;
+                let place = streams
                     .iter()
                     .position(|s| s.container == container && s.key == key);
-                let place = match place {
-                    Some(i) => i,
-                    None if f.streams.len() < 256 => {
-                        f.streams.push(Stream {
-                            container,
-                            key,
-                            secret,
-                            pieces: vec![],
-                            next: clock.units.saturating_sub(1),
-                        });
-                        f.streams.len() - 1
-                    }
-                    None => return None,
-                };
-                let s = &mut f.streams[place];
-                let broken = s.pieces.last().is_some_and(|p| p.unit + 1 != s.next);
-                s.pieces.push(Piece {
+                let place = place.unwrap_or(streams.len());
+                if place == 256 {
+                    return None;
+                }
+                if place == streams.len() {
+                    streams.push(Stream {
+                        container,
+                        key,
+                        secret,
+                        pieces: vec![],
+                    })
+                }
+                let body = body(&mut f, container, &mut gap);
+                let unit = body.add(place + 1, pos, None);
+                f.streams[place].pieces.push(Piece {
                     pos: from,
                     size,
-                    unit: s.next,
-                    broken,
-                });
-                s.next += 1;
-                clock.units = clock.units.max(s.next)
+                    unit: unit as u64,
+                    broken: false,
+                })
             }
             Kind::Fill if size > 8192 => layout.padding.push(from..next),
             _ => (),
@@ -353,11 +426,42 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
         }
         pos = next
     }
+    for b in &f.bodies {
+        let units = b.units();
+        // Without counters a gap may have taken more than its size tells.
+        let vague = b.packages.iter().all(|p| p.count.is_none());
+        let streams = f.streams.iter_mut();
+        for s in streams.filter(|s| s.container == b.container) {
+            for p in &mut s.pieces {
+                let package = p.unit as usize;
+                p.broken = vague && b.packages[package].gap.is_some();
+                p.unit = units[package]
+            }
+            for i in 1..s.pieces.len() {
+                s.pieces[i].broken |= s.pieces[i].unit > s.pieces[i - 1].unit + 1
+            }
+        }
+    }
     let end = pos.max(if f.footer > 0 { f.footer + run + 17 } else { 0 });
     if end > input.len {
         layout.truncated(input.len, end)
     }
     Some(f)
+}
+/// The container with this number. A gap at the start belongs to the first.
+fn body<'a>(f: &'a mut Found, container: usize, gap: &mut Option<u64>) -> &'a mut Body {
+    let list = &mut f.bodies;
+    let i = list.iter().position(|b| b.container == container);
+    let i = i.unwrap_or_else(|| {
+        list.push(Body {
+            container,
+            gap: *gap,
+            ..Default::default()
+        });
+        list.len() - 1
+    });
+    *gap = None;
+    &mut list[i]
 }
 /// One track of the file's own package.
 struct Entry<'a> {
@@ -377,7 +481,7 @@ fn entries(f: &Found) -> Vec<Entry<'_>> {
     let mut out: Vec<Entry> = vec![];
     let mut packages: Vec<_> = f.sets.iter().filter(|s| s.1.kind == 0x37).collect();
     packages.sort_by_key(|p| p.0);
-    for (_, package) in packages {
+    for (_, package) in packages.into_iter().take(LIST) {
         let Some(root) = package.get(0x4701).and_then(find) else {
             continue;
         };
@@ -441,7 +545,7 @@ fn entries(f: &Found) -> Vec<Entry<'_>> {
             out.push(Entry {
                 about: None,
                 stream: i,
-                rate: 0.,
+                rate: f.rate,
                 origin: 0.,
                 duration: 0.,
                 name: String::new(),
@@ -478,15 +582,15 @@ fn pictures(about: Option<&Set>, b: &[u8]) -> (Codec, Vec<u8>, &'static str) {
     if b.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
         return named(Codec::Other("JPEG 2000".into()));
     }
-    let codes = b.windows(4).take(64).filter(|w| w[..3] == [0, 0, 1]);
-    let first = codes.map(|w| w[3]).find(|v| *v != 0);
+    let mut codes = b.windows(4).take(64).filter(|w| w[..3] == [0, 0, 1]);
+    let first = codes.next().map(|w| w[3]);
     let hevc = container[..4] == [0x0e, 0x15, 0, 4] || raw::is_hevc(b);
     match (coding, first) {
         ([4, 1, 2, 2, 1, 0x20, ..], _) | (_, Some(0xb0 | 0xb5)) => {
             named(Codec::Other("MPEG-4 Part 2".into()))
         }
         ([4, 1, 2, 2, 1, 0x31 | 0x32, ..], _) => named(Codec::Avc),
-        (_, Some(0xb3 | 0xb8)) => named(Codec::Mpeg),
+        (_, Some(0 | 0xb3 | 0xb8)) => named(Codec::Mpeg),
         (_, Some(_)) if hevc => named(Codec::Hevc),
         ([4, 1, 2, 2, 1, ..], _) => named(Codec::Mpeg),
         ([4, 1, 2, 2, 2, ..], _) => named(Codec::Dv),
@@ -497,6 +601,8 @@ fn pictures(about: Option<&Set>, b: &[u8]) -> (Codec, Vec<u8>, &'static str) {
         ([4, 1, 2, 2, 4, ..], _) => named(Codec::Vc1),
         (_, Some(_)) if container[5] == 0x10 => named(Codec::Avc),
         (_, Some(_)) if container[5] == 4 => named(Codec::Mpeg),
+        // Nothing but the bytes themselves tell the codec.
+        (_, Some(v)) if about.is_none() && matches!(v & 31, 1 | 5..=9) => named(Codec::Avc),
         _ => plain(about, coding, container),
     }
 }
@@ -787,9 +893,17 @@ fn sound(input: &mut Input, f: &Found, e: &Entry) -> Option<Vec<Track>> {
     let rate = rate.unwrap_or(48000.).round() as usize;
     // Elements of D-10 hold eight channels in the words of AES3.
     let digital = s.key[12] == 6 && s.key[14] == 0x10;
-    let channels = word(0x3d07).unwrap_or(if digital { 8 } else { 1 });
-    let channels = channels.clamp(1, 64);
-    let bits = word(0x3d01).filter(|n| (8..=32).contains(n)).unwrap_or(16);
+    // Without a description the size of a unit tells what it holds.
+    let per = |p: &Piece| p.size as f64 * if e.rate > 0. { e.rate } else { 25. } / rate as f64;
+    let whole = s.pieces.first().map_or(0, |p| (per(p) + 0.01) as usize);
+    let (voices, guess) = match whole {
+        n if digital || n == 0 => (if digital { 8 } else { 1 }, 16),
+        n if n % 3 == 0 => (n / 3, 24),
+        n => (n.div_ceil(2), 16),
+    };
+    let channels = word(0x3d07).unwrap_or(voices).clamp(1, 64);
+    let bits = word(0x3d01).filter(|n| (8..=32).contains(n));
+    let bits = bits.unwrap_or(if e.about.is_some() { 16 } else { guess });
     let mut t = Track::new(Codec::Pcm, "");
     t.name = e.name.clone();
     (t.rate, t.channels) = (rate, channels);
@@ -1057,15 +1171,29 @@ fn time_codes() {
     assert_eq!(timecode(17982, 30, true), "00:10:00;00");
 }
 #[test]
-fn counters_bridge_gaps() {
-    let c = Clock {
-        first: Some(0),
-        counter: Some((9, 65530)),
-        units: 10,
-        ..Default::default()
-    };
-    assert_eq!(c.resume(1000, 3000, None), 30);
-    assert_eq!(c.resume(1000, 3000, Some(12)), 27);
+fn gaps_keep_the_time() {
+    let mut b = Body::default();
+    // Whole packages of 100 bytes with the counter in front and two streams.
+    for i in 0..10u16 {
+        let pos = i as u64 * 100;
+        b.add(0, pos, Some(65530u16.wrapping_add(i)));
+        b.add(1, pos + 10, None);
+        b.add(2, pos + 80, None);
+    }
+    // The second element of the package 20, then whole ones without a counter.
+    b.gap = Some(1000);
+    b.add(2, 2080, None);
+    for i in 21..23 {
+        b.add(1, i * 100 + 10, None);
+        b.add(2, i * 100 + 80, None);
+    }
+    // The counter is more exact than the size.
+    b.gap = Some(2300);
+    b.add(1, 3110, None);
+    b.add(0, 3200, Some(65530u16.wrapping_add(33)));
+    let units = b.units();
+    assert_eq!(units[..10], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(units[10..], [20, 21, 22, 32, 33]);
 }
 #[test]
 fn intra_parameter_sets() {

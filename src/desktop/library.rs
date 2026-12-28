@@ -25,7 +25,8 @@ fn category(p: &Path) -> usize {
     match extension(p).as_str() {
         "png" | "bmp" | "gif" | "jpg" | "jpeg" => 3,
         "mp4" | "ivf" | "ts" | "mpg" | "mpeg" | "vob" | "m1v" | "m2v" | "m2ts" | "mts" | "mov"
-        | "mkv" | "avi" | "y4m" | "264" | "h264" | "h265" | "265" | "hevc" | "avc" => 2,
+        | "mkv" | "avi" | "y4m" | "264" | "h264" | "h265" | "265" | "hevc" | "avc" | "mxf"
+        | "dv" | "dif" | "dnxhd" | "dnxhr" => 2,
         _ => 1,
     }
 }
