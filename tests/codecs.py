@@ -2412,6 +2412,29 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","interlace.vc1","-c","copy","-packet_size","512","interlace.wmv")
     compare_video("interlace.wmv",15)
     example("seek","interlace.wmv")
+    # Independently quantized fields, alternating field order and partial final rows.
+    fields=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+    def field_body(i):
+        q=5+i%10
+        body=f"{q:05b}"+("0" if q<=8 else "")+"0010"+"0"*4+"11110"
+        for mb in range(40):
+            body+="011100" if mb==0 else "00101"
+            for j in range(6):
+                body+=("1" if j<4 else "00")+"0000011001"
+                if mb==j==0:
+                    body+=("101" if q<8 else "0001")+"11"
+                body+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+        return body
+    for i in range(8):
+        fields+=unit(13,"11000"+str(i%2)+"010"+field_body(2*i))
+        fields+=unit(12,field_body(2*i+1))
+        if i:
+            fields+=unit(13,"11111"+str(i%2)+"010000"+field_body(2*i+3))
+            fields+=unit(12,field_body(2*i+4))
+    (root/"fields.vc1").write_bytes(fields)
+    ff("-r","25","-f","vc1","-i","fields.vc1","-c","copy","-packet_size","512","fields.wmv")
+    compare_video("fields.wmv",15)
+    example("seek","fields.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
