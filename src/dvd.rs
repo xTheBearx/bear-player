@@ -60,7 +60,7 @@ fn seconds(b: &[u8]) -> Option<f64> {
 #[derive(Default)]
 struct Title {
     angles: usize,
-    ranges: Vec<(u64, u64)>,
+    ranges: Vec<(u64, u64, bool)>,
     chapters: Vec<(f64, String)>,
 }
 fn selection(path: &Path) -> Option<(usize, usize)> {
@@ -123,7 +123,7 @@ fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
         while let Some(mut c) = cells.next() {
             // An angle block is a set of alternatives, not consecutive
             // playback time. Never concatenate interleaved sector ranges.
-            match c[0] & 0xf4 {
+            match c[0] & 0xf0 {
                 0 => {}
                 0x50 => {
                     let mut count = 1;
@@ -136,7 +136,7 @@ fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
                         if count == angle {
                             c = alt
                         }
-                        match alt[0] & 0xf4 {
+                        match alt[0] & 0xf0 {
                             0x90 => {}
                             0xd0 => break,
                             _ => return None,
@@ -154,7 +154,7 @@ fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
             if hi <= lo || title.ranges.len() >= 4096 {
                 return None;
             }
-            title.ranges.push((lo, hi));
+            title.ranges.push((lo, hi, c[0] & 4 != 0));
             elapsed += seconds(&c[4..8])?;
         }
     }
@@ -170,6 +170,46 @@ pub(crate) struct Disc {
     files: Vec<File>,
     spans: Vec<Span>,
     pos: u64,
+}
+// The first NAV pack identifies the selected cell. Interleaving places
+// other VOB/cell pairs inside the same sector interval. Walk complete
+// video object units (VOBUs), never the compressed picture payload.
+fn units(
+    files: &mut [impl Read + Seek],
+    boundaries: &[u64],
+    mut pos: u64,
+    end: u64,
+    budget: &mut usize,
+) -> Option<Vec<(u64, u64)>> {
+    let mut ranges: Vec<(u64, u64)> = vec![];
+    let mut selected = None;
+    let mut nav = [0; 2048];
+    while pos < end {
+        *budget = budget.checked_sub(1)?;
+        crate::index::active()?;
+        let i = boundaries.partition_point(|&n| n <= pos).checked_sub(1)?;
+        let file = files.get_mut(i)?;
+        file.seek(SeekFrom::Start(pos - boundaries[i])).ok()?;
+        file.read_exact(&mut nav).ok()?;
+        if nav[1024..1031] != [0, 0, 1, 0xbf, 3, 0xfa, 1] {
+            return None;
+        }
+        let dsi = &nav[1031..];
+        let cell = (u16at(dsi, 24)?, dsi[27]);
+        let next = pos + (u32at(dsi, 8)? as u64 + 1) * 2048;
+        if cell.0 == 0 || cell.1 == 0 || next > end {
+            return None;
+        }
+        if *selected.get_or_insert(cell) == cell {
+            if let Some(last) = ranges.last_mut().filter(|r| r.1 == pos) {
+                last.1 = next
+            } else {
+                ranges.push((pos, next))
+            }
+        }
+        pos = next;
+    }
+    Some(ranges)
 }
 impl Disc {
     pub fn open(path: &Path) -> Option<(Self, Vec<(f64, String)>)> {
@@ -199,10 +239,19 @@ impl Disc {
         }
         let mut spans = vec![];
         let mut pos = 0;
-        for (lo, hi) in title.ranges {
+        let mut budget = 131072;
+        let mut ranges = Vec::new();
+        for (lo, hi, interleaved) in title.ranges {
             if hi > *boundaries.last()? {
                 return None;
             }
+            if interleaved {
+                ranges.extend(units(&mut files, &boundaries, lo, hi, &mut budget)?)
+            } else {
+                ranges.push((lo, hi))
+            }
+        }
+        for (lo, hi) in ranges {
             for (file, w) in boundaries.windows(2).enumerate() {
                 let start = lo.max(w[0]);
                 let end = hi.min(w[1]);
@@ -348,4 +397,27 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
         }
     }
     rows
+}
+
+#[test]
+fn interleaved_nav_bounds() {
+    use std::io::Cursor;
+    let mut bytes = vec![0; 6144];
+    for (i, nav) in bytes.chunks_exact_mut(2048).enumerate() {
+        nav[1024..1031].copy_from_slice(&[0, 0, 1, 0xbf, 3, 0xfa, 1]);
+        nav[1031 + 25] = 1;
+        nav[1031 + 27] = if i == 1 { 2 } else { 1 };
+    }
+    let scan =
+        |data: &[u8], mut budget| units(&mut [Cursor::new(data)], &[0, 6144], 0, 6144, &mut budget);
+    assert_eq!(scan(&bytes, 3), Some(vec![(0, 2048), (4096, 6144)]));
+    assert!(scan(&bytes, 2).is_none());
+    assert!(scan(&bytes[..6143], 3).is_none());
+    for offset in [1027, 1031 + 25, 1031 + 27, 2048 + 1027] {
+        let mut broken = bytes.clone();
+        broken[offset] = 0;
+        assert!(scan(&broken, 3).is_none())
+    }
+    bytes[1031 + 8..1031 + 12].fill(255);
+    assert!(scan(&bytes, 3).is_none())
 }

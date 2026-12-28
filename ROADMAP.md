@@ -53,7 +53,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] WMA and WMV
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
-- [ ] Authored DVD menu rendering, conditional commands, branching and interleaved camera angles
+- [x] Interleaved DVD angles with NAV-based cell selection across VOB files
+- [ ] Authored DVD menu rendering, conditional commands and branching
 
 ## 0.9 — HD and 4K
 

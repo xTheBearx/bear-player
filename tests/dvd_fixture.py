@@ -55,3 +55,39 @@ def make_angles(root):
     for k,(start,end) in enumerate([(0,a//2),(a,a+b//2),(a//2,a),(a+b//2,a+b)]):
         struct.pack_into(">B3xII8xI", vts, pgc+238+24*k, [0x50,0xd0][k%2], 0x45, start, end-1)
     path.write_bytes(vts)
+
+
+def interleave(root):
+    """Patch the DVD muxer's empty DSI fields and alternate camera units."""
+    make_angles(root)
+    units = []
+    for name in ("audio.vob", "second.vob"):
+        data = (root / name).read_bytes()
+        starts = [i for i in range(0, len(data), 2048)
+                  if data[i+1024:i+1031] == bytes.fromhex("000001bf03fa01")]
+        assert len(starts) >= 4 and starts[0] == 0
+        units.append([bytearray(data[a:b]) for a,b in zip(starts, starts[1:]+[len(data)])])
+    path = root / "VTS_01_0.IFO"
+    vts = bytearray(path.read_bytes())
+    output = bytearray()
+    for chapter in range(2):
+        pieces = [u[:len(u)//2] if chapter == 0 else u[len(u)//2:] for u in units]
+        for i in range(max(map(len, pieces))):
+            for angle, group in enumerate(pieces):
+                if i >= len(group):
+                    continue
+                unit = group[i]
+                cell = 2*chapter + angle
+                offset = 4112+238+24*cell
+                vts[offset] |= 4
+                sector = len(output)//2048
+                if i == 0:
+                    struct.pack_into(">I", vts, offset+8, sector)
+                struct.pack_into(">II", unit, 1031+4, sector, len(unit)//2048-1)
+                struct.pack_into(">HBB", unit, 1031+24, angle+1, 0, chapter+1)
+                output.extend(unit)
+                struct.pack_into(">I", vts, offset+20, len(output)//2048-1)
+    cut = len(output)//4096*2048
+    (root / "VTS_01_1.VOB").write_bytes(output[:cut])
+    (root / "VTS_01_2.VOB").write_bytes(output[cut:])
+    path.write_bytes(vts)
