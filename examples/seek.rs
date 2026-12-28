@@ -41,10 +41,33 @@ fn main() {
             assert!(later.last().unwrap().0.starts_with("Root 4 "));
             if path.parent().unwrap().ends_with("angles") {
                 assert_eq!(buttons.len(), 5);
+                let mut nav = bear_player::dvd::Navigation::default();
+                assert!(nav.enter(&title).is_none());
+                let (choices, _) = nav.presentation(&title, 0.2);
+                assert_eq!(choices, later);
+                assert!(nav.finish(&title).is_none());
+                nav.activate(choices.len() - 1);
+                let (branch, time) = nav.finish(&title).unwrap();
+                assert_eq!(branch, title);
+                assert_eq!(time, 0.2);
+                let (reopened, _) = nav.presentation(&title, 0.);
+                assert!(reopened.iter().any(|v| v.0.starts_with("Root 3 ")));
+                nav.enter(Path::new("another.mp4"));
+                assert_eq!(nav.presentation(&title, 0.).0, buttons);
                 let (actions, picture) = bear_player::dvd::presentation(&title, 0.);
                 assert_eq!(actions, buttons);
                 let menu = path.with_file_name("VTS_01_0.VOB");
                 if menu.metadata().unwrap().len() > 2048 {
+                    let set = path.with_file_name("VTS_02_0.IFO");
+                    let titles = bear_player::dvd::titles(&set).unwrap();
+                    assert_eq!(titles.len(), 2);
+                    assert!(nav.enter(&titles[0]).is_none());
+                    let (other, t) = nav.finish(&titles[0]).unwrap();
+                    assert_eq!((other.as_path(), t), (titles[1].as_path(), 0.2));
+                    let mut branched = Media::playback(&other).unwrap();
+                    assert!(branched.is_streaming());
+                    branched.prepare(5).unwrap();
+                    assert!(branched.frames[0] == all.frames[5]);
                     let mut pic = picture.unwrap();
                     assert_eq!((pic.width, pic.height), (160, 120));
                     assert!(pic.rgb == all.frames[0], "DVD menu first frame");

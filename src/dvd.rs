@@ -347,6 +347,7 @@ impl Registers {
         let (left, right) = match cmd[0] {
             0 => (3, 4),
             0x30 if cmd[1] & 128 == 0 => (6, 6),
+            0x20 => (3, 4),
             0x60..=0x7f => (2, 6),
             _ => return None,
         };
@@ -371,10 +372,17 @@ impl Registers {
         })
     }
     // Resolve only a bounded, deterministic path to a direct jump. Values
-    // are local to this button. Never invent values for unknown registers.
-    fn run<'a>(mut self, commands: &'a [u8], button: usize) -> Option<&'a [u8]> {
+    // stay in a trial register bank until a valid destination is selected.
+    fn run<'a>(&mut self, commands: &'a [u8], button: usize) -> Option<&'a [u8]> {
+        self.execute(commands, button).flatten()
+    }
+    // None rejects an unsupported program, Some(None) means normal fall-through.
+    fn execute<'a>(&mut self, commands: &'a [u8], button: usize) -> Option<Option<&'a [u8]>> {
         let mut pc = 0usize;
         for _ in 0..256 {
+            if pc * 8 == commands.len() {
+                return Some(None);
+            }
             let cmd = commands.get(pc * 8..pc * 8 + 8)?;
             pc += 1;
             if !self.condition(cmd, button)? {
@@ -383,7 +391,7 @@ impl Registers {
             match (cmd[0], cmd[1] & 15) {
                 (0, 0) => {}
                 (0, 1) => pc = (cmd[7] as usize).checked_sub(1)?,
-                (0x30, _) => return Some(cmd),
+                (0x30, _) | (0x20, 4..=6) => return Some(Some(cmd)),
                 (0x60..=0x7f, 0) => {
                     let src = if cmd[0] & 16 != 0 {
                         u16at(cmd, 4)?
@@ -431,16 +439,144 @@ fn menu_chain(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
 }
 fn precommands(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
     let pgc = menu_chain(ifo, global, chain)?;
+    instructions(pgc, false)
+}
+fn instructions(pgc: &[u8], post: bool) -> Option<&[u8]> {
     let offset = u16at(pgc, 0xe4)?;
+    if offset == 0 {
+        return Some(&[]);
+    }
     if offset < 236 {
         return None;
     }
     let commands = pgc.get(offset..)?;
-    let size = u16at(commands, 0)? * 8;
-    if size > 128 * 8 || 8 + size > u16at(commands, 6)? + 1 {
+    let pre = u16at(commands, 0)?;
+    let after = u16at(commands, 2)?;
+    let start = 8 + if post { pre * 8 } else { 0 };
+    let size = if post { after } else { pre } * 8;
+    if pre + after > 128 || start + size > u16at(commands, 6)? + 1 {
         return None;
     }
-    commands.get(8..8 + size)
+    commands.get(start..start + size)
+}
+
+type Bank = [Option<usize>; 16];
+/// One virtual machine per disc playback session. Enumerating a menu never
+/// commits any button's side effects, including when buttons overlap.
+#[derive(Default)]
+pub struct Navigation {
+    root: Option<PathBuf>,
+    general: Bank,
+    button: usize,
+    pending: Vec<(usize, Bank, usize)>,
+}
+impl Navigation {
+    fn select_disc(&mut self, path: &Path) {
+        let root = path.parent().and_then(Path::parent);
+        if self.root.as_deref() != root || selection(path).is_none() {
+            *self = Self::default();
+            self.root = root.map(Path::to_owned);
+        }
+        self.pending.clear();
+    }
+    pub fn presentation(
+        &mut self,
+        path: &Path,
+        seconds: f64,
+    ) -> (Vec<Destination>, Option<MenuPicture>) {
+        self.select_disc(path);
+        let mut image = None;
+        let rows = collect_menu(path, seconds, Some(&mut image), self);
+        (rows, image)
+    }
+    pub fn activate(&mut self, index: usize) {
+        if let Some((_, bank, button)) = self.pending.iter().find(|entry| entry.0 == index) {
+            self.general = *bank;
+            self.button = *button;
+        }
+        self.pending.clear();
+    }
+    pub fn enter(&mut self, path: &Path) -> Option<(PathBuf, f64)> {
+        self.select_disc(path);
+        self.branch(path, false)
+    }
+    pub fn finish(&mut self, path: &Path) -> Option<(PathBuf, f64)> {
+        self.branch(path, true)
+    }
+    fn branch(&mut self, path: &Path, post: bool) -> Option<(PathBuf, f64)> {
+        let (n, angle) = selection(path)?;
+        let ifo = path.parent()?;
+        if !ifo.extension()?.eq_ignore_ascii_case("ifo") {
+            return None;
+        }
+        let data = read(ifo)?;
+        let title = parse(&data, n, angle)?;
+        let ptt = table(&data, 0xc8)?;
+        let start = u32at(ptt, 4 + n * 4)?;
+        let chapter = if post { title.chapters.len() } else { 1 };
+        let chain = u16at(ptt, start + 4 * chapter.checked_sub(1)?)?;
+        let pgci = table(&data, 0xcc)?;
+        let pgc = pgci.get(u32at(pgci, 4 + 8 * chain)?..)?;
+        let code = instructions(pgc, post)?;
+        if code.is_empty() {
+            return None;
+        }
+        let manager = sibling(ifo, "VIDEO_TS.IFO".into());
+        let titles = numbered_titles(&manager).unwrap_or_default();
+        let mut matches = titles
+            .iter()
+            .filter(|(_, p)| p.parent() == Some(ifo) && selection(p).map(|s| s.0) == Some(n));
+        let mut volume_title = matches.next().map(|t| t.0);
+        if matches.next().is_some() {
+            volume_title = None;
+        }
+        let mut trial = Registers {
+            general: self.general,
+            angle,
+            title: n,
+            volume_title,
+            chapter,
+        };
+        let Some(cmd) = trial.execute(code, self.button)? else {
+            self.general = trial.general;
+            return None;
+        };
+        let (dest, part) = match (cmd[0], cmd[1] & 15) {
+            (0x30, 2) => (titles.iter().find(|v| v.0 == cmd[5] as usize)?.1.clone(), 1),
+            (0x30, 3 | 5) => (
+                ifo.join(format!("Title {:02}.dvd", cmd[5])),
+                if cmd[1] & 15 == 3 {
+                    1
+                } else {
+                    u16at(cmd, 2)? & 1023
+                },
+            ),
+            (0x20, 5) => (path.to_owned(), u16at(cmd, 6)? & 1023),
+            (0x20, 4 | 6) => {
+                let target = (1..=title.chapters.len()).find(|i| {
+                    let at = start + 4 * (i - 1);
+                    if cmd[1] & 15 == 4 {
+                        u16at(ptt, at) == u16at(cmd, 6)
+                    } else {
+                        u16at(ptt, at) == Some(chain)
+                            && u16at(ptt, at + 2) == Some((cmd[7] & 127) as usize)
+                    }
+                })?;
+                (path.to_owned(), target)
+            }
+            _ => return None,
+        };
+        let (number, mut camera) = selection(&dest)?;
+        let mut destination = dest;
+        if destination.parent() == Some(ifo) && number == n {
+            camera = angle;
+            destination = path.to_owned();
+        }
+        let target = parse(&read(destination.parent()?)?, number, camera)?;
+        let seconds = target.chapters.get(part.checked_sub(1)?)?.0;
+        self.general = trial.general;
+        Some((destination, seconds))
+    }
 }
 
 pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
@@ -449,7 +585,7 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
 
 /// Resolve direct menu jumps against the playback state at menu open.
 pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
-    collect_menu(path, seconds, None)
+    collect_menu(path, seconds, None, &mut Navigation::default())
 }
 
 pub type Destination = (String, PathBuf, f64);
@@ -605,9 +741,7 @@ impl MenuPicture {
 }
 
 pub fn presentation(path: &Path, seconds: f64) -> (Vec<Destination>, Option<MenuPicture>) {
-    let mut image = None;
-    let rows = collect_menu(path, seconds, Some(&mut image));
-    (rows, image)
+    Navigation::default().presentation(path, seconds)
 }
 
 fn bounds(b: &[u8]) -> Option<[usize; 4]> {
@@ -625,6 +759,7 @@ fn collect_menu(
     path: &Path,
     seconds: f64,
     mut picture: Option<&mut Option<MenuPicture>>,
+    session: &mut Navigation,
 ) -> Vec<Destination> {
     let mut rows = Vec::new();
     let Some(ifo) = path
@@ -642,7 +777,7 @@ fn collect_menu(
     let mut registers = Registers {
         angle: current,
         title: n,
-        general: Default::default(),
+        general: session.general,
         volume_title: None,
         chapter: title
             .chapters
@@ -692,6 +827,7 @@ fn collect_menu(
                 .take((sector[0x9e] & 63).min(36) as usize)
                 .enumerate()
             {
+                let mut trial = registers.clone();
                 let cmd = &b[10..];
                 let cmd = if cmd[..2] == [0x20, 4] {
                     let Some(code) = navigation
@@ -701,7 +837,7 @@ fn collect_menu(
                     else {
                         continue;
                     };
-                    let Some(jump) = registers.clone().run(code, i + 1) else {
+                    let Some(jump) = trial.run(code, i + 1) else {
                         continue;
                     };
                     jump
@@ -741,6 +877,7 @@ fn collect_menu(
                 else {
                     continue;
                 };
+                session.pending.push((rows.len(), trial.general, i + 1));
                 if let Some(area) = bounds(b) {
                     let group = (b[0] >> 6) as usize;
                     if group > 0
@@ -855,7 +992,7 @@ fn jump_conditions() {
 
 #[test]
 fn program_bounds() {
-    let r = Registers::default();
+    let mut r = Registers::default();
     assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 1], 1).is_none());
     assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 0], 1).is_none());
     assert!(r.clone().run(&[0x30, 0x32, 0, 0, 0, 1, 0, 1], 1).is_none());

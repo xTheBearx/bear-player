@@ -108,6 +108,7 @@ impl Player {
         self.idx = i % self.list.len();
         self.seek(0.);
         self.discard_mark();
+        self.enter_disc();
         self.clear_preview();
         self.cues.clear();
         self.ui.captions.clear();

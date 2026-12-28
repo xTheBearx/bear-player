@@ -98,6 +98,7 @@ enum Action {
 pub struct Desktop {
     disc: Vec<bear_player::dvd::Destination>,
     disc_revision: u64,
+    navigation: bear_player::dvd::Navigation,
     disc_picture: Option<bear_player::dvd::MenuPicture>,
     servers: upnp::Browser,
     url: String,
@@ -164,6 +165,17 @@ impl Player {
         if self.list.is_empty() {
             return;
         }
+        if !manual
+            && let Some(path) = self.list.get(self.idx)
+            && let Some((target, t)) = self.ui.navigation.finish(path)
+        {
+            if target == *path {
+                self.seek(t);
+            } else {
+                self.open_destination(target, t);
+            }
+            return;
+        }
         let next = if self.ui.shuffle {
             if self.ui.bag.is_empty() && (manual || self.ui.repeat_all) {
                 self.reset_order()
@@ -222,6 +234,45 @@ impl Player {
     }
     pub(super) fn discard_mark(&mut self) {
         self.ui.lib.pending = None;
+    }
+    pub(super) fn enter_disc(&mut self) {
+        let mut visited = Vec::new();
+        loop {
+            visited.push(self.idx);
+            let Some((target, time)) = self.ui.navigation.enter(&self.list[self.idx]) else {
+                break;
+            };
+            let next = self.queue_destination(target);
+            if next == self.idx {
+                self.ui.lib.pending = Some(time);
+                break;
+            }
+            if visited.len() >= 16 || visited.contains(&next) {
+                break;
+            }
+            self.idx = next;
+            self.ui.lib.pending = Some(time);
+            if time > 0. {
+                break;
+            }
+        }
+    }
+    fn queue_destination(&mut self, path: PathBuf) -> usize {
+        self.list
+            .iter()
+            .position(|v| v == &path)
+            .unwrap_or_else(|| {
+                self.list.push(path);
+                self.list.len() - 1
+            })
+    }
+    fn open_destination(&mut self, path: PathBuf, t: f64) {
+        let i = self.queue_destination(path);
+        self.start(i, false);
+        if self.idx == i && t > 0. {
+            self.ui.lib.pending = Some(t);
+        }
+        self.reset_order()
     }
     pub fn load(&mut self, i: usize) {
         self.start(i, true);
@@ -534,16 +585,8 @@ impl Player {
             }
             Action::DiscButton(i) => {
                 if let Some((_, path, t)) = self.ui.disc.get(i).cloned() {
-                    let n = self
-                        .list
-                        .iter()
-                        .position(|v| v == &path)
-                        .unwrap_or_else(|| {
-                            self.list.push(path);
-                            self.list.len() - 1
-                        });
-                    self.load(n);
-                    self.ui.lib.pending = Some(t);
+                    self.ui.navigation.activate(i);
+                    self.open_destination(path, t);
                 }
             }
             Action::Menu(m) => {
@@ -552,7 +595,7 @@ impl Player {
                     (self.ui.disc, self.ui.disc_picture) = self
                         .list
                         .get(self.idx)
-                        .map(|p| bear_player::dvd::presentation(p, self.pos))
+                        .map(|p| self.ui.navigation.presentation(p, self.pos))
                         .unwrap_or_default();
                 }
                 if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {

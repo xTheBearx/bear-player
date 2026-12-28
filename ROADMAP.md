@@ -98,7 +98,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Authored DVD menu stills with scaled clickable button regions and text fallback
 - [x] Animated DVD menu backgrounds with indexed MPEG playback, looping and clickable regions
 - [x] DVD subpicture highlights with authored button colors and alpha
-- [ ] DVD persistent register programs and title branching
+- [x] DVD session registers, menu activation, bounded entry and completion programs, title and chapter branching
 
 ## 0.9 — HD and 4K
 

@@ -78,6 +78,11 @@ def make_angles(root):
     pgc = 4112
     vts[pgc+3] = 4
     vts[pgc+237] = 3
+    # Entry sets GPRM1 to 2. On completion link to chapter 2 only if
+    # the activated menu program copied chapter 2 into GPRM0.
+    struct.pack_into(">H",vts,pgc+0xe4,352)
+    struct.pack_into(">HHHH",vts,pgc+352,1,1,0,23)
+    vts[pgc+360:pgc+376]=bytes.fromhex("71 00 00 01 00 02 00 00 20 25 00 00 00 01 00 02")
     a, b = len(first)//2048, len(second)//2048
     for k,(start,end) in enumerate([(0,a//2),(a,a+b//2),(a//2,a),(a+b//2,a+b)]):
         struct.pack_into(">B3xII8xI", vts, pgc+238+24*k, [0x50,0xd0][k%2], 0x45, start, end-1)
@@ -142,3 +147,11 @@ def interleave(root):
     pack = backdrop[:14] + packet + bytes.fromhex("000001be") + struct.pack(">H",padding)
     backdrop[2048:2048] = pack + bytes([255])*padding
     menu.write_bytes(backdrop)
+    # Separate title set with two chapter maps. Its post-command jumps
+    # to chapter two of the second title using JumpVTS_PTT.
+    branch = bytearray(vts)
+    struct.pack_into(">H2xIII8H",branch,2048,2,31,16,24,1,1,1,2,1,1,1,2)
+    branch[4112+368:4112+376]=bytes.fromhex("30 05 00 02 00 02 00 00")
+    (root/"VTS_02_0.IFO").write_bytes(branch)
+    (root/"VTS_02_1.VOB").write_bytes(output[:cut])
+    (root/"VTS_02_2.VOB").write_bytes(output[cut:])
