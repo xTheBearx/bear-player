@@ -3,10 +3,17 @@
 Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
 and redirect stdout to a temporary file to inspect the Rust tables.
 Pass --comfort-only to regenerate just the comfort noise table.
+Pass --check to compare the estimates with the decoder tables.
 The oracle only sees synthetic WAVs. Two filters driven by the same
 excitation let us solve for both sets of LPC coefficients by eliminating
 that unknown input. Invert one filter to measure subsequent probes.
 """
+import argparse
+import ast
+import contextlib
+import io
+from pathlib import Path
+import re
 import sys
 from struct import pack
 import subprocess as sp
@@ -50,13 +57,26 @@ def lags(samples, order):
     return np.lib.stride_tricks.sliding_window_view(samples, order+1)[:, ::-1]
 
 
+def solve_filters(x, y):
+    # Reduce the augmented least-squares system a chunk at a time. QR
+    # preserves the residual norm for every candidate filter pair, so
+    # only the small triangular factor needs to survive between chunks.
+    # Avoid forming the normal equations for closely spaced LPC poles.
+    reduced = np.empty((0, 2*x.shape[1]-1))
+    for start in range(0, len(x), 32768):
+        a, b = x[start:start+32768], y[start:start+32768]
+        rows = np.column_stack((a[:, 1:], -b[:, 1:], b[:, 0]-a[:, 0]))
+        reduced = np.linalg.qr(np.vstack((reduced, rows)), mode="r")
+    cutoff = np.finfo(float).eps * max(len(x), reduced.shape[1]-1)
+    return np.linalg.lstsq(reduced[:, :-1], reduced[:, -1], rcond=cutoff)[0]
+
+
 def excitation(n, flags=0):
     a = pcm([0]*n, flags=flags)
     b = pcm([0x555555]*n, flags=flags)
     order = 16 if flags & 4096 else 10
     x, y = lags(a[160:], order), lags(b[160:], order)
-    mat = np.column_stack((x[:, 1:], -y[:, 1:]))
-    coeff = np.linalg.lstsq(mat, y[:, 0]-x[:, 0], rcond=None)[0]
+    coeff = solve_filters(x, y)
     return np.r_[1, coeff[order:]], b
 
 
@@ -205,9 +225,43 @@ def fixed_tables():
         print("];")
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--comfort-only"]:
+def generate(comfort_only):
+    if comfort_only:
         comfort_table(fit()[1])
-        sys.exit(0)
+        return
     tables(*spectral(False), *fit(), *spectral(True))
     fixed_tables()
+
+
+def check_tables(generated, source, comfort_only):
+    def parse(text):
+        arrays = re.findall(r"const (\w+): [^=]+ = (\[.*?\]);", text, re.S)
+        return {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
+
+    actual = parse(generated)
+    expected = parse(source)
+    names = {"COMFORT"} if comfort_only else set(expected)
+    if not names or set(actual) != names:
+        raise ValueError(f"unexpected tables {set(actual) ^ names}")
+    for name, values in actual.items():
+        reference = expected[name]
+        if values.shape != reference.shape or not np.isfinite(values).all():
+            raise ValueError(f"invalid coefficients for {name}")
+        # Rounding in different least-squares implementations can move
+        # estimates across a last-digit boundary in the printed tables.
+        np.testing.assert_allclose(values, reference, atol=2e-10, rtol=2e-9, err_msg=name)
+        print(name, values.size, "maximum absolute difference", np.max(abs(values-reference)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--comfort-only", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check:
+        with contextlib.redirect_stdout(io.StringIO()) as generated:
+            generate(args.comfort_only)
+        source = Path(__file__).resolve().parents[1]/"src"/"wmavoice_tables.rs"
+        check_tables(generated.getvalue(), source.read_text(encoding="utf-8"), args.comfort_only)
+    else:
+        generate(args.comfort_only)

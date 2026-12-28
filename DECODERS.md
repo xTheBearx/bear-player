@@ -754,8 +754,13 @@ synthetic inputs to an independent FFmpeg process. Run
 the 999 noise coefficients. The script inverts a stationary LPC filter
 and identifies adjacent windows by six matching coefficients. It
 requires all 840 positions and checks the fit across all 160 samples
-of every window. The full script also generates the other tables in
-src/wmavoice_tables.rs.
+of every window. Run `python tests/voice_calibration.py --check` with
+`OPENBLAS_NUM_THREADS=1` to compare all eight generated arrays with
+src/wmavoice_tables.rs. Add `--comfort-only` for the shorter noise check.
+The calibration reduces the least-squares system in chunks of 32,768
+rows using QR factorization. This bounds the matrix workspace while
+retaining all observations. The check tolerates last-digit differences
+between numerical libraries.
 
 The noise regression compares level, frame-to-frame RMS variation and
 autocorrelation at ten delays between 1 and 119 samples. In a separate
