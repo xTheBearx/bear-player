@@ -296,6 +296,11 @@ with tempfile.TemporaryDirectory() as temp:
            "-c:v", "copy", "-c:a", "aac", "-filter:a:1", "volume=0.1",
            "-c:s", sub, "tracks."+ext)
     example("tracks", "tracks.mp4", "tracks.mkv")
+    font=Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if font.exists():
+        ff("-i","movie.mp4","-i","test.srt","-map","0","-map","1","-c","copy","-c:s","ass",
+           "-metadata:s:s:0","language=fra","-attach",str(font),"-metadata:s:t:0","mimetype=application/x-truetype-font","styles.mkv")
+        example("tracks","styles.mkv")
     (root/"chapters.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=240\ntitle=First\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=240\nEND=520\ntitle=Second\n")
     for ext in ("mp4","mkv"):
         ff("-i","movie.mp4","-i","chapters.txt","-map_chapters","1","-c","copy","chapters."+ext)

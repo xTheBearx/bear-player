@@ -63,6 +63,29 @@ impl Loader {
                         let mut state = Playback::new(m)?;
                         state.still = still;
                         state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
+                        static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> =
+                            std::sync::OnceLock::new();
+                        if let Some(f) = FALLBACK.get_or_init(|| {
+                            for path in std::env::var_os("BEAR_SUBTITLE_FONT")
+                                .map(PathBuf::from)
+                                .into_iter()
+                                .chain([
+                                    PathBuf::from("C:/Windows/Fonts/arial.ttf"),
+                                    PathBuf::from(
+                                        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                                    ),
+                                ])
+                            {
+                                if let Ok(raw) = fs::read(path)
+                                    && let Ok(font) = Font::from_bytes(raw, Default::default())
+                                {
+                                    return Some(Arc::new(font));
+                                }
+                            }
+                            None
+                        }) {
+                            state.fonts.push(f.clone());
+                        }
                         let path = job.path.with_extension("chapters");
                         if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
                             && let Ok(s) = fs::read_to_string(path)
@@ -144,6 +167,8 @@ pub struct Playback {
     pub fps: f64,
     pub timeline: bear_player::Timeline,
     pub chapters: Vec<(f64, String)>,
+    pub languages: Vec<String>,
+    pub fonts: Vec<Arc<Font>>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     pub samples: Vec<[f32; 2]>,
@@ -184,6 +209,17 @@ impl Playback {
             fps: media.fps,
             timeline: media.timeline.clone(),
             chapters: media.chapters().to_vec(),
+            languages: media.languages().to_vec(),
+            fonts: media
+                .take_fonts()
+                .into_iter()
+                .filter_map(|v| {
+                    std::panic::catch_unwind(|| Font::from_bytes(v, Default::default()))
+                        .ok()?
+                        .ok()
+                })
+                .map(Arc::new)
+                .collect(),
             first_field: None,
             samples: vec![],
             frames: vec![],

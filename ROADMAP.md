@@ -29,15 +29,15 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [x] Pitch-preserving speed and audio synchronization adjustment
 - [x] Mono, stereo, 5.1 and 7.1 devices and output selection
 - [x] Gapless playback, optional crossfade and spectrum
-- [ ] ASS/SSA styling and embedded fonts
-- [ ] Subtitle font, size, color, outline, background and position
-- [ ] Dual subtitles, two-point timing correction and automatic language selection
-- [ ] PGS and VobSub
-- [ ] Subtitle search and navigation
+- [x] ASS/SSA styling and embedded fonts
+- [x] Subtitle font, size, color, outline, background and position
+- [x] Dual subtitles, two-point timing correction and automatic language selection
+- [x] PGS and VobSub
+- [x] Subtitle search and navigation
 - [ ] Playlist tabs, search, sorting and filters
 - [ ] Named saved and smart playlists
 
-The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
+See [captions](README.md#captions) for supported style fields and external bitmap formats. The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
 
 ## 0.8 — Formats
 

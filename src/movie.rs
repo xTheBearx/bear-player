@@ -107,6 +107,8 @@ pub(super) struct Movie {
     file: Option<File>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
+    languages: Vec<String>,
+    fonts: Vec<Vec<u8>>,
     chapters: Vec<(f64, String)>,
     timed: Vec<(Vec<Packet>, Vec<f64>)>,
     audio: Vec<Packet>,
@@ -559,6 +561,7 @@ impl Movie {
         let mut movie = Self::default();
         let mut ignored = vec![];
         let mut text_tracks = vec![];
+        let mut styles = vec![];
         let mut caption_bytes = 0;
         let mut scale = 0.001;
         let mut pts = vec![];
@@ -571,7 +574,18 @@ impl Movie {
         };
         while p < last {
             let (id, mut begin, stop) = ebml(f, &mut p, last)?;
-            if id == 0x1043a770 && stop - begin <= 4 * 1024 * 1024 {
+            if id == 0x1941a469 && stop - begin <= 16 * 1024 * 1024 {
+                let data = read(f, (begin, (stop - begin) as usize))?;
+                for (_, entry) in elements(&data).filter(|v| v.0 == 0x61a7).take(8) {
+                    if let Some(font) = element(entry, 0x465c)
+                        && font.len() <= 4 * 1024 * 1024
+                        && movie.fonts.len() < 8
+                        && (font.starts_with(&[0, 1, 0, 0]) || font.starts_with(b"OTTO"))
+                    {
+                        movie.fonts.push(font.to_vec());
+                    }
+                }
+            } else if id == 0x1043a770 && stop - begin <= 4 * 1024 * 1024 {
                 movie.chapters =
                     chapters::mkv(&read(f, (begin, (stop - begin) as usize))?).unwrap_or_default();
             } else if id == 0x1549a966 {
@@ -600,6 +614,16 @@ impl Movie {
                         b"S_TEXT/UTF8" | b"S_TEXT/ASS" | b"S_TEXT/SSA" => {
                             text_tracks.push((id, element(track, 0x86)? != b"S_TEXT/UTF8"));
                             movie.captions.push(vec![]);
+                            let language = element(track, 0x22b59d)
+                                .or_else(|| element(track, 0x22b59c))
+                                .unwrap_or(b"eng");
+                            movie.languages.push(
+                                String::from_utf8_lossy(&language[..language.len().min(32)])
+                                    .into_owned(),
+                            );
+                            styles.push(text::styles(
+                                std::str::from_utf8(private.unwrap_or_default()).unwrap_or(""),
+                            ));
                         }
                         b"A_AAC" => {
                             movie.tracks += 1;
@@ -670,7 +694,10 @@ impl Movie {
                             * scale;
                         let mut value = std::str::from_utf8(b.get(3..)?).ok()?.to_owned();
                         if text_tracks[i].1 {
-                            value = value.splitn(9, ',').nth(8)?.replace(r"\N", "\n")
+                            let mut fields = value.splitn(9, ',');
+                            let name = fields.nth(2)?;
+                            let style = styles[i].get(name).map(String::as_str).unwrap_or("");
+                            value = format!("{style}{}", fields.nth(5)?.replace(r"\N", "\n"));
                         }
                         movie.captions[i].push((start, start + duration? as f64 * scale, value));
                         continue;
@@ -805,6 +832,14 @@ impl Media {
             .as_ref()
             .map_or(0, |m| m.tracks)
             .max(usize::from(!self.samples.is_empty()))
+    }
+    pub fn languages(&self) -> &[String] {
+        self.movie.as_ref().map_or(&[], |m| m.languages.as_slice())
+    }
+    pub fn take_fonts(&mut self) -> Vec<Vec<u8>> {
+        self.movie
+            .as_mut()
+            .map_or_else(Vec::new, |m| std::mem::take(&mut m.fonts))
     }
     pub fn chapters(&self) -> &[(f64, String)] {
         self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())

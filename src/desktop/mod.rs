@@ -1,4 +1,5 @@
 use super::*;
+mod captions;
 mod capture;
 mod deinterlace;
 pub mod files;
@@ -28,6 +29,10 @@ enum Menu {
     Sound,
     Devices,
     Subtitles,
+    Style,
+    Secondary,
+    Find,
+    Align,
     Video,
     Chapters,
     Color,
@@ -46,6 +51,10 @@ enum Action {
     Channels(u8),
     Chapter(usize),
     Subtitle(usize),
+    Second(Option<usize>),
+    Style(captions::Setting),
+    Jump(usize),
+    Sync(usize),
     Accent(usize),
     ToggleQueue,
     Hide,
@@ -57,6 +66,8 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
+    sub: captions::Captions,
     capture: capture::Capture,
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
@@ -85,6 +96,7 @@ pub struct Desktop {
 impl Player {
     pub(super) fn clear_preview(&mut self) {
         self.ui.capture.clear_preview();
+        self.ui.bitmaps.clear();
     }
     fn reset_order(&mut self) {
         self.ui.past.clear();
@@ -163,6 +175,32 @@ impl Player {
         self.start(i, true);
         self.reset_order()
     }
+    fn load_caption(&mut self, path: &std::path::Path) -> Result<Vec<Cue>, String> {
+        if matches!(extension(path).as_str(), "idx" | "sup" | "sub") {
+            let frames =
+                bear_player::bitmap::load(path).ok_or("Invalid or unsupported bitmap subtitle")?;
+            let used: usize = self
+                .ui
+                .bitmaps
+                .values()
+                .flatten()
+                .chain(&frames)
+                .map(|v| v.w * v.h)
+                .sum();
+            if used > 128 << 20 {
+                return Err("Bitmap subtitle memory limit reached".into());
+            }
+            let cues = frames
+                .iter()
+                .map(|v| (v.start, v.end, "Bitmap".to_string()))
+                .collect();
+            self.ui.bitmaps.insert(filename(path), frames);
+            Ok(cues)
+        } else {
+            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            Ok(subtitles(&text))
+        }
+    }
     pub fn register(&mut self, name: String, cues: Vec<Cue>) {
         self.cues = cues.clone();
         self.cc = true;
@@ -181,13 +219,23 @@ impl Player {
             .map_or(0., |x| x.1);
         self.ui.audio_index = 0;
         self.ui.caption = 0;
+        self.ui.sub.reset();
+        self.delay = 0.;
+        if let Some(m) = self.media.as_mut() {
+            self.ui.sub.fonts = std::mem::take(&mut m.fonts);
+        }
         self.ui.captions.clear();
         if let Some(m) = &self.media {
             let duration = m.duration();
             for (i, cues) in m.subtitle_tracks().iter().enumerate() {
-                self.ui
-                    .captions
-                    .push((format!("Embedded {}", i + 1), cues.clone()))
+                self.ui.captions.push((
+                    format!(
+                        "Embedded {} {}",
+                        i + 1,
+                        m.languages.get(i).map(String::as_str).unwrap_or("")
+                    ),
+                    cues.clone(),
+                ))
             }
             if restore && t > 0. && t < duration {
                 self.seek(t)
@@ -207,16 +255,48 @@ impl Player {
             .filter(|p| {
                 p.file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with(&stem))
-                    && matches!(extension(p).as_str(), "srt" | "ass" | "ssa" | "vtt")
+                    && matches!(
+                        extension(p).as_str(),
+                        "srt" | "ass" | "ssa" | "vtt" | "idx" | "sup"
+                    )
             })
             .collect::<Vec<_>>();
         sides.sort_by_key(|p| (p.file_stem() != path.file_stem(), p.clone()));
         for p in sides.into_iter().take(32) {
-            if let Ok(s) = fs::read_to_string(&p) {
-                self.ui.captions.push((filename(&p), subtitles(&s)))
+            if let Ok(cues) = self.load_caption(&p) {
+                self.ui.captions.push((filename(&p), cues))
             }
         }
-        if let Some((_, cues)) = self.ui.captions.first() {
+        let lang = std::env::var("BEAR_SUBTITLE_LANG")
+            .or_else(|_| std::env::var("LANG"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let code = lang.split(['_', '-', '.']).next().unwrap_or("");
+        let iso = match code {
+            "en" => "eng",
+            "fr" => "fra",
+            "de" => "deu",
+            "it" => "ita",
+            "es" => "spa",
+            "ja" => "jpn",
+            "pt" => "por",
+            "zh" => "zho",
+            "ko" => "kor",
+            _ => code,
+        };
+        self.ui.caption = self
+            .ui
+            .captions
+            .iter()
+            .position(|(name, _)| {
+                code.len() >= 2
+                    && name
+                        .to_lowercase()
+                        .split(['.', ' ', '-', '_'])
+                        .any(|v| v == code || v == iso)
+            })
+            .unwrap_or(0);
+        if let Some((_, cues)) = self.ui.captions.get(self.ui.caption) {
             self.cues = cues.clone();
             self.cc = true
         }
@@ -264,7 +344,7 @@ impl Player {
                 }
             } else {
                 match extension(&path).as_str() {
-                    "srt" | "vtt" | "ass" | "ssa" => subs.push(path),
+                    "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" => subs.push(path),
                     "pls" | "m3u" | "m3u8" => match fs::read_to_string(&path) {
                         Ok(s) => songs.extend(playlist(&path, &s)),
                         Err(e) => self.msg = e.to_string(),
@@ -288,8 +368,8 @@ impl Player {
             self.msg = "No playable entries found".into()
         }
         for p in subs {
-            match fs::read_to_string(&p) {
-                Ok(s) => self.register(filename(&p), subtitles(&s)),
+            match self.load_caption(&p) {
+                Ok(cues) => self.register(filename(&p), cues),
                 Err(e) => self.msg = e.to_string(),
             }
         }
@@ -410,6 +490,40 @@ impl Player {
                     self.loader.open(p.clone(), i, false);
                 }
             }
+            Action::Style(setting) => {
+                if matches!(setting, captions::Setting::Reset) {
+                    self.delay = 0.;
+                }
+                self.ui.sub.adjust(setting);
+                self.ui.menu = Some(Menu::Style);
+            }
+            Action::Second(n) => {
+                self.ui.sub.second = n;
+                self.cc = true;
+            }
+            Action::Jump(i) => {
+                if let Some((a, _, _)) = self.cues.get(i) {
+                    self.seek(a * self.ui.sub.rate() + self.delay);
+                }
+            }
+            Action::Sync(i) => {
+                if let Some((a, _, _)) = self.cues.get(i) {
+                    self.msg = self.ui.sub.align(*a, self.pos, &mut self.delay);
+                }
+            }
+            Action::Key(K::F5 | K::F6) => {
+                let t = (self.pos - self.delay) / self.ui.sub.rate();
+                let index = if matches!(a, Action::Key(K::F5)) {
+                    self.cues
+                        .partition_point(|c| c.0 < t - 0.1)
+                        .saturating_sub(1)
+                } else {
+                    self.cues.partition_point(|c| c.0 <= t + 0.001)
+                };
+                if let Some(cue) = self.cues.get(index) {
+                    self.seek(cue.0 * self.ui.sub.rate() + self.delay);
+                }
+            }
             Action::Subtitle(i) => {
                 if let Some((_, v)) = self.ui.captions.get(i) {
                     self.cc = true;
@@ -501,6 +615,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.ingest(args, true)
     }
     let mut events = ctx.event_pump()?;
+    let video = ctx.video()?;
+    let input = video.text_input();
     let mut last = Instant::now();
     let mut activity = last;
     let mut checkpoint = last;
@@ -508,6 +624,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         let cycle = Instant::now();
         let (w, h) = c.output_size()?;
         p.update_capture(w as i32, h as i32);
+        let typing = matches!(p.ui.menu, Some(Menu::Find | Menu::Align));
+        if typing && !input.is_active() {
+            input.start()
+        } else if !typing && input.is_active() {
+            input.stop()
+        }
         view::draw(&mut c, &f, &mut p)?;
         for e in events.poll_iter() {
             if matches!(
@@ -518,6 +640,31 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 p.ui.hidden = false;
             }
             let action = match e {
+                Event::TextInput { text, .. } if typing => {
+                    if p.ui.sub.query.len() < 160 {
+                        p.ui.sub.query.push_str(&text);
+                        p.ui.page = 0;
+                    }
+                    continue;
+                }
+                Event::KeyDown {
+                    keycode: Some(k), ..
+                } if typing && k != K::Escape => {
+                    if k == K::Backspace {
+                        p.ui.sub.query.pop();
+                        p.ui.page = 0;
+                    }
+                    if k == K::Return {
+                        p.ui.buttons
+                            .iter()
+                            .find_map(|(_, a)| {
+                                matches!(a, Action::Jump(_) | Action::Sync(_)).then_some(*a)
+                            })
+                            .unwrap_or(Action::Hide)
+                    } else {
+                        continue;
+                    }
+                }
                 Event::Quit { .. } => {
                     p.remember();
                     return Ok(());
@@ -552,6 +699,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         K::Num3 => Action::View(Layout::Compact),
                         K::Q => Action::ToggleQueue,
                         K::Delete => Action::Remove,
+                        K::F4 => Action::Menu(Menu::Find),
                         K::V => Action::Menu(Menu::Video),
                         K::J => Action::Menu(Menu::Chapters),
                         K::T => Action::Menu(Menu::Subtitles),
@@ -567,7 +715,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 .filter(|(_, a)| {
                                     matches!(
                                         a,
-                                        Action::Sound(_)
+                                        Action::Jump(_)
+                                            | Action::Sync(_)
+                                            | Action::Second(_)
+                                            | Action::Sound(_)
                                             | Action::Device(_)
                                             | Action::Chapter(_)
                                             | Action::Adjust(_)
@@ -578,7 +729,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 })
                                 .count();
                         if y > 0 || n > 0 {
-                            p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(100)
+                            p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(4096)
                         }
                     } else {
                         p.ui.offset =
@@ -738,6 +889,18 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert_eq!(p.pos, 4.);
     p.key(K::PageUp);
     assert_eq!(p.pos, 0.);
+    p.action(Action::Jump(0), &mut c).unwrap();
+    p.action(Action::Sync(0), &mut c).unwrap();
+    assert_eq!(p.ui.sub.anchor, Some((0., 0.)));
+    p.action(Action::Style(captions::Setting::Reset), &mut c)
+        .unwrap();
+    assert!(p.ui.sub.anchor.is_none());
+    p.ui.captions
+        .push(("Second".into(), vec![(0., 3., "Translation".into())]));
+    p.action(Action::Second(Some(1)), &mut c).unwrap();
+    p.wait_ready();
+    view::draw(&mut c, &font, p).unwrap();
+    assert_eq!(p.ui.sub.second, Some(1));
     p.action(Action::Chapter(1), &mut c).unwrap();
     assert_eq!(p.pos, 4.);
     p.wait_ready();
@@ -785,6 +948,10 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Sound,
         Menu::Devices,
         Menu::Subtitles,
+        Menu::Style,
+        Menu::Find,
+        Menu::Align,
+        Menu::Secondary,
         Menu::Video,
         Menu::Chapters,
         Menu::Color,

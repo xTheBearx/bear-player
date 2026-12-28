@@ -13,6 +13,7 @@ fn time(s: &str) -> Option<f64> {
 }
 pub fn subtitles(s: &str) -> Vec<Cue> {
     let s = s.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let styles = styles(&s);
     let mut cues = vec![];
     for block in s.split("\n\n") {
         let mut lines = block.lines();
@@ -30,7 +31,11 @@ pub fn subtitles(s: &str) -> Vec<Cue> {
             let parts: Vec<_> = dialog.splitn(10, ',').collect();
             if parts.len() == 10 {
                 if let (Some(a), Some(b)) = (time(parts[1]), time(parts[2])) {
-                    cues.push((a, b, parts[9].replace("\\N", "\n")))
+                    let style = styles
+                        .get(parts[3].trim())
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    cues.push((a, b, format!("{style}{}", parts[9].replace("\\N", "\n"))))
                 }
             }
         }
@@ -77,4 +82,68 @@ pub fn playlist(path: &Path, s: &str) -> Vec<PathBuf> {
     }
     paths.sort_by_key(|p| p.0);
     paths.into_iter().map(|(_, p)| p).collect()
+}
+
+// Keep the public cue type compatible. Convert the selected ASS style to
+// leading override tags so explicit dialogue overrides take precedence.
+pub(crate) fn styles(text: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut section = false;
+    let mut fields = vec![];
+    for row in text.lines() {
+        let row = row.trim();
+        if row.starts_with('[') {
+            section = matches!(row, "[V4+ Styles]" | "[V4 Styles]");
+            continue;
+        }
+        if !section {
+            continue;
+        }
+        if let Some(names) = row.strip_prefix("Format:") {
+            fields = names.split(',').map(str::trim).collect();
+        }
+        if let Some(style) = row.strip_prefix("Style:") {
+            let values: Vec<_> = style.split(',').map(str::trim).collect();
+            let get = |key: &str| {
+                fields
+                    .iter()
+                    .position(|&v| v == key)
+                    .and_then(|i| values.get(i))
+                    .copied()
+                    .unwrap_or("")
+            };
+            let name = get("Name");
+            if name.is_empty() || out.len() >= 1024 {
+                continue;
+            }
+            let mut tags = String::new();
+            for (key, tag) in [
+                ("Fontname", "fn"),
+                ("Fontsize", "fs"),
+                ("Bold", "b"),
+                ("Outline", "bord"),
+                ("Alignment", "an"),
+            ] {
+                let v = get(key);
+                if !v.is_empty() {
+                    tags.push_str(&format!("\\{tag}{v}"))
+                }
+            }
+            let color = get("PrimaryColour");
+            if color.starts_with("&H") {
+                tags.push_str(&format!("\\1c{color}"))
+            } else if let Ok(n) = color.parse::<i32>() {
+                tags.push_str(&format!("\\1c&H{:06X}", n & 0xffffff))
+            }
+            if !tags.is_empty() && tags.len() <= 512 {
+                out.insert(name.to_string(), format!("{{{tags}}}"));
+            }
+        }
+    }
+    out
+}
+#[test]
+fn named_style() {
+    let text = "[V4+ Styles]\nFormat: Name,Fontsize,PrimaryColour,Alignment\nStyle: Talk,28,&H00FFFF00,8\n[Events]\nDialogue: 0,0:00:01.25,0:00:02.50,Talk,,0,0,0,,Hello";
+    assert_eq!(subtitles(text)[0].2, r"{\fs28\an8\1c&H00FFFF00}Hello");
 }

@@ -93,6 +93,8 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | GVP | [Secondary overview](https://fileinfo.com/extension/gvp) |
 | TTML | [W3C TTML2](https://www.w3.org/TR/ttml2/) |
 | VobSub | [Secondary IDX reference](https://docs.fileformat.com/video/idx/) |
+| DVD subpictures | [SPU commands and run lengths](https://dvd.sourceforge.net/dvdinfo/spu.html) |
+| PGS display sets | [SUP packet layout](https://blog.thescorpius.com/index.php/2017/07/15/presentation-graphic-stream-sup-files-bluray-subtitle-format/) |
 | PGS | [Secondary description](https://wearingmadeeasy.com/blog/understanding-pgs-subtitles/) |
 | HLS | [RFC 8216](https://www.rfc-editor.org/info/rfc8216/) |
 | DASH | [ISO/IEC 23009-1](https://www.iso.org/standard/23009-1) |

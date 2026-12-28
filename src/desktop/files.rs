@@ -25,7 +25,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
             }
             Dialog::Subtitle => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass'"
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
             }
             _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
         };
@@ -62,7 +62,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
                 z.arg("--file-filter=Playlists | *.m3u *.m3u8 *.pls");
             }
             Dialog::Subtitle => {
-                z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass");
+                z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");
             }
             _ => (),
         }

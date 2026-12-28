@@ -50,7 +50,8 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
 | Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
-| SRT, WebVTT, SSA, ASS | External UTF-8 plain text cues. Same-stem sidecars are detected. Drop a subtitle file to select it. Styling and positioning are not rendered |
+| SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
+| SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
 Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
 
@@ -87,6 +88,14 @@ Open **Video** or press V. Scroll the menu to change rotation, horizontal mirror
 Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
 
 Chapters appear on the timeline and in the J menu. The player reads MP4 chpl, top-level chapters from the first Matroska edition, and UTF-8 sidecars such as `movie.chapters`. Use one start time and title per line, for example `00:03:17.500 Opening credits`. A standalone number is in seconds.
+
+## Captions
+
+Press T to load or switch tracks. **Appearance** changes font, size, color, outline, backing and vertical position. **Second track** places a translation opposite the primary text. Preferred language comes from BEAR_SUBTITLE_LANG or LANG, matched against sidecar names such as `movie.en.srt` and Matroska language codes. Set BEAR_SUBTITLE_FONT to a local font to add it to the font selector.
+
+Press F4, type a phrase and press Enter or click a result. F5 and F6 jump to adjacent text cues. For drifting subtitles, pause at the first spoken line, choose **Sync cue to current time** and select that line. Repeat at a later line. The first point corrects the offset and the second corrects the rate. Reset timing in Appearance. Both tracks share these corrections.
+
+ASS and SSA support named styles and selected dialogue overrides for font, size, bold, primary color, outline and alignment. Overrides apply to the entire cue. Complex animation, drawing, karaoke, precise script scaling and arbitrary positioning remain unsupported. Matroska can supply up to eight compatible embedded fonts. Bitmap captions use their authored colors and coordinates. Cropped PGS objects, VobSub color changes and embedded bitmap tracks are outside the current subset.
 
 ## Controls
 

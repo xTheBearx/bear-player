@@ -99,26 +99,7 @@ fn stage(
             )?
         }
         if p.cc {
-            let t = p.pos - p.delay;
-            for (i, s) in p
-                .cues
-                .iter()
-                .filter(|(a, b, _)| *a <= t && t < *b)
-                .flat_map(|x| x.2.lines())
-                .collect::<Vec<_>>()
-                .iter()
-                .rev()
-                .take(5)
-                .enumerate()
-            {
-                let y = h - 30 - i as i32 * 30;
-                fill(
-                    c,
-                    Rect::new(12, y - 24, (w - 24) as u32, 30),
-                    Color::RGBA(0, 0, 0, 190),
-                );
-                label(c, f, s, 24, y, 21., WHITE, w - 48)
-            }
+            captions::draw(p, c, f, w, h);
         }
     } else {
         label(c, f, "Drop media here", 36, h / 2 - 12, 32., WHITE, w - 60);
@@ -586,7 +567,51 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                 }
                 w - 332
             }
+            super::Menu::Style => {
+                for (name, setting) in ui.sub.settings() {
+                    item(&name, Style(setting))
+                }
+                w - 332
+            }
+            super::Menu::Secondary => {
+                item("Off", Second(None));
+                for (i, (name, _)) in ui.captions.iter().enumerate() {
+                    if i != ui.caption {
+                        items.push((name.clone(), Second(Some(i)), ui.sub.second == Some(i)))
+                    }
+                }
+                w - 332
+            }
+            super::Menu::Find | super::Menu::Align => {
+                let sync = menu == super::Menu::Align;
+                let query = ui.sub.query.to_lowercase();
+                item(
+                    &format!(
+                        "{}   {}_",
+                        if sync { "Sync cue" } else { "Find" },
+                        ui.sub.query
+                    ),
+                    Hide,
+                );
+                for (i, (t, _, s)) in p
+                    .cues
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.2.to_lowercase().contains(&query))
+                    .take(4096)
+                {
+                    item(
+                        &format!("{}   {}", clock(*t), captions::plain(s).replace('\n', " ")),
+                        if sync { Sync(i) } else { Jump(i) },
+                    );
+                }
+                w - 332
+            }
             super::Menu::Subtitles => {
+                item("Appearance…", Menu(super::Menu::Style));
+                item("Second track…", Menu(super::Menu::Secondary));
+                item("Find text…    F4", Menu(super::Menu::Find));
+                item("Sync cue to current time…", Menu(super::Menu::Align));
                 item("Load subtitles…", Dialog(D::Subtitle));
                 item(if p.cc { "Turn off" } else { "Turn on" }, Key(K::C));
                 for (i, (name, _)) in ui.captions.iter().enumerate() {

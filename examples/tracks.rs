@@ -2,6 +2,16 @@ use bear_player::Media;
 fn main() {
     for path in std::env::args().skip(1) {
         let mut one = Media::playback(path.as_ref()).unwrap();
+        if path.ends_with("styles.mkv") {
+            let value = &one.subtitle_tracks()[0][0].2;
+            assert!(
+                value.contains("Bear test") && value.contains(r"\fs"),
+                "{value}"
+            );
+            assert_eq!(one.languages(), ["fra"]);
+            assert!(one.take_fonts()[0].len() > 4096);
+            continue;
+        }
         let mut two = Media::playback_track(path.as_ref(), 1).unwrap();
         assert_eq!(one.audio_tracks(), 2);
         assert_eq!(two.subtitle_tracks().len(), 1);

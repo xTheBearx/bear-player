@@ -1,5 +1,6 @@
 mod aac;
 mod avc;
+pub mod bitmap;
 mod bits;
 pub mod chapters;
 mod coeff;
