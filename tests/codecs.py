@@ -2422,6 +2422,78 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Lossless packet continuations and multichannel speaker routing OK")
+    # Single-stage adaptive prediction. Each frame resets the filter.
+    # The input includes inactive channels, both signs, initial scale
+    # changes and a large jump after zero to exercise the escape code.
+    import random
+    for rate,n,ch,depth,mask in [(8000,512,1,16,4),(22050,1024,2,24,3),
+                                  (44100,2048,1,24,4),(8000,512,6,16,63)]:
+        stem=f"lossless-pred-{rate}-{ch}"
+        rng=random.Random(188)
+        frames=[]
+        for i in range(35):
+            header="001"+"0"*5
+            for c in range(ch):
+                order=16+8*((i+c)%31)
+                header+="000"+f"{order//8-1:07b}{15-c%2:04b}"
+            active=0 if i==8 else 1 if i==4 else (1<<ch)-1
+            body=header+"0"*12+f"{active:0{ch}b}"+"0"
+            for c in range(ch):
+                if not active&(1<<(ch-1-c)):
+                    continue
+                peak=800 if depth==16 else 90000
+                initial=rng.randint(-peak,peak)
+                previous=peak
+                body+="0"+f"{previous:0{depth}b}"+format(initial%(1<<depth),f"0{depth}b")
+                for j in range(n-1):
+                    error=0 if j%127==0 or j>=n-10 else rng.randint(-peak,peak)
+                    k=max(0,previous-1).bit_length()
+                    value=abs(error)*2-int(error<0)
+                    q=value>>k
+                    if q<32:
+                        body+="1"*q+"0"
+                    else:
+                        extra=max(1,(q-32).bit_length())
+                        body+="1"*32+"0"+f"{extra-1:05b}"+format(q-32,f"0{extra}b")
+                    if k:
+                        body+=format(value%(1<<k),f"0{k}b")
+                    previous=abs(error)
+            frames.append(body+"00")
+        # Fill the last packet exactly. Trailing padding at EOF can be
+        # mistaken for a partial frame by the reference decoder.
+        longest=max(range(len(frames)),key=lambda i:len(frames[i]))
+        frames[-1],frames[longest]=frames[longest],frames[-1]
+        stride=len(frames[-1])//8
+        while True:
+            width=(stride*8).bit_length()
+            spare=stride*8-6-2*width-len(frames[-1])
+            if spare>=0:
+                break
+            stride+=1
+        assert frames[-1].endswith("0"*10) and spare<=8
+        frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+        fmt=pack("<HHIIHHHHIIII",0x163,ch,rate,stride*rate//n,stride,depth,18,depth,mask,0,0,64)
+        data=bytearray()
+        for i,body in enumerate(frames):
+            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==70*n and len(ref)==35*n*ch,stem
+        if ch<=2:
+            assert all(x==ref[j//2*ch+j%ch] for j,x in enumerate(actual)),stem
+        else:
+            for j in range(0,len(ref),ch):
+                l,r,center,lfe,bl,br=ref[j:j+ch]
+                k=2*(j//ch)
+                assert abs(actual[k]-l-(center+bl)/math.sqrt(2))<1e-7
+                assert abs(actual[k+1]-r-(center+br)/math.sqrt(2))<1e-7
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Lossless adaptive prediction, inactive channels and indexed seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

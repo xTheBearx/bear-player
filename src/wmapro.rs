@@ -743,7 +743,7 @@ impl Track {
                 frame.pos = pos;
                 let begin = m.samples.len();
                 m.samples.resize(begin + self.n, [0.; 2]);
-                crate::wmalossless::raw(
+                crate::wmalossless::decode_frame(
                     &mut frame,
                     width,
                     &self.mix,

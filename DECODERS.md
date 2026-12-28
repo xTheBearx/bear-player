@@ -312,17 +312,28 @@ WMA Voice remains unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
-WMA Lossless (experimental) accepts **literal blocks only** in WAV and
-ASF, tag 0x0163, options 0x40, 0x42, 0x44 or 0x46. This is the mode that stores signed sample
-values directly. Streams containing compressed prediction blocks remain
-unsupported. Channel planes contain 16- or 24-bit samples, optionally
-with a common number of trailing zero bits omitted. The reader shares
-the WMA Professional packet index and continuation handling. Every
-frame contributes samples, including the first. Mono and stereo tests
-check exact output against the signed source values. Three to eight
-channels use the same stereo downmix as WMA Professional. Synthetic
-reference decodes returned the expected samples but also reported a
-drain error. Interoperability with real encoder output is unverified.
+WMA Lossless (experimental) accepts literal blocks and a subset of
+predictive blocks in WAV and ASF, tag 0x0163, options 0x40, 0x42, 0x44
+or 0x46. Literal channel planes contain 16- or 24-bit signed samples,
+optionally with a common number of trailing zero bits omitted.
+The reader shares the WMA Professional packet index and continuation
+handling. Every frame contributes samples, including the first.
+
+Predictive frames currently require a reset, one adaptive filter per
+channel (16 to 256 taps in multiples of eight), independent channels,
+no prefilter and default adaptation parameters. The decoder reads the
+initial magnitude and signed sample, then decodes signed Rice residuals
+with an escape for large quotients. Previous sample and residual signs
+control the filter updates. Unsupported modes include carrying filter
+state between frames, additional filter stages and interchannel prediction.
+The decoder rejects reconstructed samples outside the signed output range.
+
+Tests check literal samples against known inputs and predictive frames
+against independent PCM, including both bit depths, silent channels,
+escaped residuals and indexed seeks. Three to eight channels use the
+WMA Professional stereo downmix. The predictive fixtures end on a packet
+boundary because the reference decoder interpreted trailing padding as
+another frame. Real encoder interoperability remains unverified.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
 8- to 32-bit audio with one to eight channels, 18 bytes of codec data and base options 0x40, 0x42, 0x44 or 0x46.
