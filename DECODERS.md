@@ -316,7 +316,14 @@ startup blocks and drains the final window at EOF.
 
 WMA Lossless (experimental) accepts literal blocks and a subset of
 predictive blocks in WAV and ASF, tag 0x0163, options 0x40, 0x42, 0x44
-or 0x46. Literal channel planes contain 16- or 24-bit signed samples,
+or 0x46 plus an optional subdivision field in bits 3–5. Values one
+through four allow frames divided into two, four, eight or sixteen
+minimum units of at least 128 samples. Each block can span any positive
+number of remaining units. The last single unit has implicit length.
+The reader accepts shared boundaries and explicit masks selecting all
+channels. Independent lossless channel boundaries remain unsupported.
+Reset, continuation and literal blocks can occur in the same frame.
+Literal channel planes contain 16- or 24-bit signed samples,
 optionally with a common number of trailing zero bits omitted.
 The reader shares the WMA Professional packet index and continuation
 handling. The first frame has no priming delay. Optional frame positions
@@ -326,7 +333,7 @@ the playable timeline. A partially trimmed frame still updates all predictor
 history. A fully discarded frame advances neither the history nor the clock.
 The reader rejects tail counts larger than the frame.
 Each active predictive plane may carry an optional field with a width
-of log₂(frame length) (nine bits at 512 samples).
+of floor(log₂(block length)) (nine bits at 512 samples).
 Varying this field did not change the reference PCM in synthetic tests.
 
 Predictive sequences begin with a reset and use one to eight adaptive filters per

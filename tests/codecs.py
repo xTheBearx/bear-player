@@ -2706,6 +2706,66 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Lossless adaptive prediction, inactive channels and indexed seeks OK")
+    # Variable-length lossless blocks can span any integral number of
+    # minimum units. The last single unit has no explicit size.
+    for shift,rate,n,ch in [(1,8000,512,1),(2,8000,512,2),(3,22050,1024,1),(4,44100,2048,2)]:
+        stem=f"lossless-units-{shift}"
+        units=1<<shift
+        frames=[]
+        for i in range(35):
+            first=1+i%units
+            sizes=[first,units-first] if first<units else [units]
+            if i%9==0 or i==34:
+                sizes=[1]*units
+            shared=ch==1 or i%2==0
+            body=str(int(shared))
+            left=units
+            for size in sizes:
+                if left>1:
+                    if not shared:body+="1"*ch
+                    body+=format(size-1,f"0{shift}b")
+                left-=size
+            body+="101"+format(17,f"0{n.bit_length()}b") if i==17 else "0"
+            for j,size in enumerate(sizes):
+                length=size*(n>>shift)
+                if i%7==2 and j==0 and len(sizes)>1 and size==1:
+                    body+="01101100"+"01101100"*(length*ch//2)
+                    continue
+                reset=j==0 or i%7==2 or i==34
+                body+=("100000"+"00000000011111"*ch+"0"*11) if reset else "0"
+                body+="0"+"1"*ch+"0"
+                for c in range(ch):
+                    if i==4:
+                        body+="1"+format(23,f"0{length.bit_length()-1}b")
+                    else:
+                        body+="0"
+                    if reset:
+                        body+="0"*16+format(i*113+j+c,"016b")
+                    for k in range(length-int(reset)):
+                        body+="0" if k>=length-12 else ("110" if i==34 else ("10","110","0")[(i+c+j+k)%3])
+            frames.append(body+"00")
+        stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
+        width=(stride*8).bit_length()
+        spare=stride*8-6-2*width-len(frames[-1])
+        assert 0<=spare<=8
+        frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+        fmt=pack("<HHIIHHHHIIII",0x163,ch,rate,stride*rate//n,stride,16,18,16,4 if ch==1 else 3,0,0,64+8*shift)
+        data=bytearray()
+        for i,body in enumerate(frames):
+            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            assert len(packet)<=stride*8
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(ref)==(35*n-17)*ch and len(actual)==70*n-34
+        assert all(x==ref[j//2*ch+j%ch] for j,x in enumerate(actual)),stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        print(stem,"variable blocks and seeks OK")
+
     # A continuous predictor chain crossing read windows and seek points.
     rng=random.Random(43)
     frames=[]

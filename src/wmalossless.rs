@@ -292,10 +292,38 @@ fn mix_plane(samples: &mut [[f32; 2]], values: &[i32], width: usize, weights: [f
     }
 }
 
-// The optional first position does not remove output samples in
-// reference streams. Only the second count trims the reconstructed tail.
-pub(crate) fn header(b: &mut Bits, n: usize) -> Option<(bool, usize)> {
-    b.skip(1)?;
+// In lossless streams the lengths count minimum-sized units. A
+// three-unit block is valid, so a transform-size shift is insufficient.
+#[derive(Default)]
+struct Layout {
+    sizes: [usize; 16],
+    count: usize,
+    reset: bool,
+    kept: usize,
+}
+
+fn layout(b: &mut Bits, n: usize, shift: usize, channels: usize) -> Option<Layout> {
+    if shift > 4 || channels == 0 || channels > 8 {
+        return None;
+    }
+    let shared = b.flag()? || shift == 0 || channels == 1;
+    let mut plan = Layout::default();
+    let mut remaining = 1usize << shift;
+    while remaining > 0 {
+        let units = if remaining == 1 {
+            1
+        } else {
+            if !shared && b.get(channels)? != (1 << channels) - 1 {
+                return None;
+            }
+            1 + b.get(shift)?
+        };
+        remaining = remaining.checked_sub(units)?;
+        plan.sizes[plan.count] = units * (n >> shift);
+        plan.count += 1;
+    }
+    // The optional first position does not remove output samples in
+    // reference streams. Only the second count trims the reconstructed tail.
     let mut trim = 0;
     if b.flag()? {
         let width = n.checked_ilog2()? as usize + 1;
@@ -306,14 +334,28 @@ pub(crate) fn header(b: &mut Bits, n: usize) -> Option<(bool, usize)> {
             trim = b.get(width)?;
         }
     }
-    Some((b.flag()?, n.checked_sub(trim)?))
+    plan.reset = b.flag()?;
+    plan.kept = n.checked_sub(trim)?;
+    Some(plan)
+}
+
+pub(crate) fn header(
+    b: &mut Bits,
+    n: usize,
+    shift: usize,
+    channels: usize,
+) -> Option<(bool, usize)> {
+    let plan = layout(b, n, shift, channels)?;
+    Some((plan.reset, plan.kept))
 }
 
 // A packet boundary can split any header field. Keep only the leading
-// payload bits needed for both counts and the predictor reset flag.
+// payload bits needed for the layout, both counts and the reset flag.
+// At most 15 explicit eight-channel masks and four-bit lengths precede
+// the positions, so 28 bytes cover even the largest supported layout.
 #[derive(Default)]
 pub(crate) struct Prefix {
-    bytes: [u8; 6],
+    bytes: [u8; 28],
     len: usize,
 }
 impl Prefix {
@@ -325,10 +367,10 @@ impl Prefix {
         self.len += take;
         Some(())
     }
-    pub(crate) fn parse(&self, n: usize) -> Option<(bool, usize)> {
+    pub(crate) fn parse(&self, n: usize, shift: usize, channels: usize) -> Option<(bool, usize)> {
         let mut b = Bits::new(&self.bytes);
         b.end = self.len;
-        header(&mut b, n)
+        header(&mut b, n, shift, channels)
     }
 }
 
@@ -336,6 +378,7 @@ pub(crate) fn decode_frame(
     state: &mut State,
     b: &mut Bits,
     frame_width: usize,
+    shift: usize,
     mix: &[[f64; 2]],
     depth: usize,
     samples: &mut [[f32; 2]],
@@ -352,7 +395,28 @@ pub(crate) fn decode_frame(
     }
     b.end = end;
 
-    let (reset, kept) = header(b, samples.len())?;
+    let plan = layout(b, samples.len(), shift, mix.len())?;
+    let mut start = 0;
+    for (i, &n) in plan.sizes[..plan.count].iter().enumerate() {
+        let reset = if i == 0 { plan.reset } else { b.flag()? };
+        decode_block(state, b, reset, mix, depth, &mut samples[start..start + n])?;
+        start += n;
+    }
+    if b.pos + 2 != end || b.flag()? {
+        return None;
+    }
+    b.skip(1)?;
+    Some(plan.kept)
+}
+
+fn decode_block(
+    state: &mut State,
+    b: &mut Bits,
+    reset: bool,
+    mix: &[[f64; 2]],
+    depth: usize,
+    samples: &mut [[f32; 2]],
+) -> Option<()> {
     if reset {
         if b.flag()? {
             return None;
@@ -435,7 +499,7 @@ pub(crate) fn decode_frame(
         let omitted = if b.flag()? { b.get(5)? } else { 0 };
         // Literal planes bypass the predictor and leave history intact.
         let width = depth.checked_sub(omitted)?;
-        if width == 0 || b.end - b.pos != samples.len() * width * mix.len() + 2 {
+        if width == 0 || b.end - b.pos < samples.len() * width * mix.len() + 2 {
             return None;
         }
         for &weights in mix {
@@ -497,16 +561,34 @@ pub(crate) fn decode_frame(
             mix_plane(samples, values, depth, weights);
         }
     }
-    if b.pos + 2 != end || b.flag()? {
-        return None;
-    }
-    // The packet index already read the final continuation bit.
-    b.skip(1)?;
-    Some(kept)
+    Some(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_variable_layout() {
+        // Sixteen one-unit blocks, each explicit mask selects all eight channels.
+        let word = format!("0{}11{:014b}1{:014b}1", "111111110000".repeat(15), 19, 8111);
+        let mut data = [0; 28];
+        for (i, x) in word.bytes().enumerate() {
+            data[i / 8] |= (x - b'0') << (7 - i % 8);
+        }
+        for cut in 0..=word.len() {
+            let mut prefix = Prefix::default();
+            let mut bits = Bits::new(&data);
+            prefix.append(bits.clone(), cut).unwrap();
+            if cut < word.len() {
+                assert!(prefix.parse(8192, 4, 8).is_none());
+            }
+            bits.skip(cut).unwrap();
+            prefix.append(bits, word.len() - cut).unwrap();
+            assert_eq!(prefix.parse(8192, 4, 8), Some((true, 81)));
+        }
+        // One unit then four units are requested in a four-unit frame.
+        assert!(layout(&mut Bits::new(&[0b10011000]), 512, 2, 1).is_none());
+    }
+
     #[test]
     fn split_trim_headers() {
         for trim in [0, 13, 511, 512, 513] {
@@ -517,12 +599,12 @@ mod tests {
                 let mut bits = Bits::new(&bytes);
                 prefix.append(bits.clone(), cut).unwrap();
                 if cut < 25 {
-                    assert!(prefix.parse(512).is_none());
+                    assert!(prefix.parse(512, 0, 1).is_none());
                 }
                 bits.skip(cut).unwrap();
                 prefix.append(bits, 25 - cut).unwrap();
                 assert_eq!(
-                    prefix.parse(512),
+                    prefix.parse(512, 0, 1),
                     512usize.checked_sub(trim as usize).map(|n| (true, n))
                 );
             }
@@ -591,6 +673,7 @@ mod tests {
                 &mut State::default(),
                 &mut Bits::new(&bytes),
                 5,
+                0,
                 &[[1.; 2]],
                 16,
                 &mut samples
@@ -606,6 +689,7 @@ mod tests {
                     &mut State::default(),
                     &mut b,
                     5,
+                    0,
                     &[[1.; 2]],
                     16,
                     &mut samples
@@ -620,6 +704,7 @@ mod tests {
                 &mut State::default(),
                 &mut Bits::new(&invalid),
                 5,
+                0,
                 &[[1.; 2]],
                 16,
                 &mut samples

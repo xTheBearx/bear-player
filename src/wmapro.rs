@@ -329,7 +329,7 @@ impl Track {
         let depth = short(fmt, 18)? as i32;
         let lossless = short(fmt, 0)? == 0x163;
         if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && (max_shift != 0 || !matches!(depth, 16 | 24)))
+            || (lossless && !matches!(depth, 16 | 24))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -389,7 +389,7 @@ impl Track {
                     if lossless {
                         prefix_bits.append(bits.clone(), carry - missing)?;
                         if total == length {
-                            record(starts.len() - 1, prefix_bits.parse(n)?)?;
+                            record(starts.len() - 1, prefix_bits.parse(n, max_shift, channels)?)?;
                         }
                     }
                     if total < length {
@@ -434,7 +434,10 @@ impl Track {
                     } else {
                         let mut head = bits.clone();
                         head.end = pos + length;
-                        record(starts.len(), crate::wmalossless::header(&mut head, n)?)?;
+                        record(
+                            starts.len(),
+                            crate::wmalossless::header(&mut head, n, max_shift, channels)?,
+                        )?;
                     }
                 }
                 starts.push((packet, pos as u32));
@@ -876,6 +879,7 @@ impl Track {
                     &mut state,
                     &mut frame,
                     width,
+                    self.window.len() - 1,
                     &self.mix,
                     self.depth as usize,
                     &mut m.samples[begin..],
