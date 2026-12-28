@@ -5,6 +5,8 @@ mod avc;
 pub mod bitmap;
 mod bits;
 pub mod chapters;
+#[cfg(test)]
+mod codec_tests;
 mod coeff;
 mod color;
 mod containers;
