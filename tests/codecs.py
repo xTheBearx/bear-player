@@ -2298,6 +2298,31 @@ with tempfile.TemporaryDirectory() as temp:
     assert max(abs(a-ref[k//2*3+k%2]-ref[k//2*3+2]/2**0.5) for k,a in enumerate(actual))<0.000002
     example("seek",stem+".wav")
     print("WMA Professional coupled pair with independent center OK")
+    # Two quarter windows on the right rejoin a left half-window.
+    # From the midpoint onward both channels use the same block.
+    stem="pro-join"
+    fmt=pack("<HHIIHHHHIIII",0x162,2,44100,32000,256,16,18,16,3,0,0,80)
+    data=bytearray()
+    for i in range(34):
+        body=("0101011111110" if i%2 else "0101011111111")+"00"
+        for j,n in enumerate((1024,512,512)):
+            body+="00011"+"0"*(n.bit_length()-2)+"000000"
+            body+="0" if j==2 else "00"+"1"*(26 if j==0 else 23)
+            body+="0"+"000"*13+"0101011"
+        for j in range(1 if i%2 else 2):
+            body+="00001101"+"0"*(18 if i%2 else 16)+"0000000000000"
+            body+="0"+"001"*31+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+        data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm",stem+".wav"))
+    assert len(actual)==len(ref)==33*4096
+    assert max(abs(a-b) for a,b in zip(actual,ref))<0.000002,stem
+    example("seek",stem+".wav")
+    print("WMA Professional independent channels rejoining mid-frame OK")
     # The external decoder rejects mode 11. Decode the same coefficient
     # planes independently and apply a constant orthogonal matrix in PCM.
     import math

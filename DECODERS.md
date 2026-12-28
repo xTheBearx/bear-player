@@ -433,6 +433,8 @@ start and length share a block header. Each channel retains its own scale
 history and overlap tail until the windowed samples are mixed. Tests vary
 the mask order, exchange short and long windows between stereo channels
 and combine a coupled front pair with an independently tiled center.
+Another test rejoins unequal channel layouts at the midpoint of a frame
+and alternates one and two coupled blocks after the join.
 
 Book 129 updates individual scale bands in later subframes. It contains
 118 run and magnitude pairs, an end marker and an escape carrying an
