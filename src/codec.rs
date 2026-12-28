@@ -2,6 +2,7 @@
 // order. Sound packets append their sample frames.
 use crate::{
     Media, aac, ac3, av1, avc,
+    camera::{dv, prores, vc3},
     demux::{Codec, Track, frames, raw},
     flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
     wmv::vc1,
@@ -16,6 +17,9 @@ pub(crate) enum Picture {
     Mpeg(Box<mpeg::Decoder>),
     /// Set up by the first headers, which containers may not repeat.
     Vc1(Option<Box<vc1::Decoder>>),
+    Prores(prores::Decoder),
+    Dnx(vc3::Decoder),
+    Dv(dv::Decoder),
     Jpeg,
     Raw([u8; 4], Vec<u8>, usize),
 }
@@ -32,6 +36,10 @@ impl Picture {
                 let d = vc1::Decoder::new(&t.private, t.size[0], t.size[1]);
                 return Some(Self::Vc1(d.map(Box::new)));
             }
+            // The name tells the depth.
+            Codec::Prores => return Some(Self::Prores(prores::Decoder::new(&t.private))),
+            Codec::Dnx => Self::Dnx(Default::default()),
+            Codec::Dv => Self::Dv(Default::default()),
             Codec::Jpeg => Self::Jpeg,
             Codec::Raw(four) => Self::Raw(four, t.private.clone(), t.bits),
             _ => return None,
@@ -94,7 +102,7 @@ impl Picture {
             Self::Vp9(d) => d.reset(),
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
-            Self::Jpeg | Self::Raw(..) => (),
+            Self::Prores(_) | Self::Dnx(_) | Self::Dv(_) | Self::Jpeg | Self::Raw(..) => (),
         }
     }
     /// Decode a packet. Returns whether it has a picture to show, which is
@@ -129,6 +137,9 @@ impl Picture {
                 }
                 d.as_mut()?.packet(m, data)?
             }
+            Self::Prores(d) => d.picture(m, data)?,
+            Self::Dnx(d) => d.picture(m, data)?,
+            Self::Dv(d) => d.picture(m, data)?,
             Self::Jpeg => jpeg::frame(m, data)?,
             Self::Raw(four, header, bits) => plain(m, four, header, *bits, data)?,
         }
@@ -297,6 +308,8 @@ pub(crate) enum Sound {
     Vorbis(Box<vorbis::Decoder>),
     Flac(flac::Info),
     Pcm(pcm::Format),
+    /// Number of the pair of channels.
+    Dv(usize),
 }
 impl Sound {
     /// The decoder and its output rate. `first` holds some packets.
@@ -368,6 +381,7 @@ impl Sound {
                 let rate = f.rate;
                 (Self::Pcm(f), rate)
             }
+            Codec::DvSound => (Self::Dv(*t.private.first()? as usize), t.rate),
             _ => return None,
         })
     }
@@ -397,6 +411,7 @@ impl Sound {
             Self::Vorbis(d) => d.packet(data, out),
             Self::Flac(d) => d.frame(data, out).map(|_| ()),
             Self::Pcm(f) => f.decode(data, out),
+            Self::Dv(pair) => dv::sound(data, *pair, out),
         }
     }
     /// Sample frames of a packet, as far as its first bytes tell.
@@ -424,7 +439,7 @@ impl Sound {
             Self::Dolby(_) => ac3::preroll(unit),
             // Predicted band energies settle within 240 ms.
             Self::Opus(_) => 11520usize.div_ceil(unit.max(120)),
-            Self::Flac(_) | Self::Pcm(_) => 0,
+            Self::Flac(_) | Self::Pcm(_) | Self::Dv(_) => 0,
         }
     }
     pub fn reset(&mut self) {
@@ -437,7 +452,7 @@ impl Sound {
             Self::Dolby(d) => **d = Default::default(),
             Self::Opus(d) => d.reset(),
             Self::Vorbis(d) => d.reset(),
-            Self::Flac(_) | Self::Pcm(_) => (),
+            Self::Flac(_) | Self::Pcm(_) | Self::Dv(_) => (),
         }
     }
     /// After a damaged packet. The bit reservoir of MP3 stays valid.

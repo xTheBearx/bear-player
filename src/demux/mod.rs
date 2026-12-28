@@ -2,6 +2,7 @@
 // is tolerant. Damaged or missing parts of a file are passed over, so that
 // partly downloaded files play as far as their data allows.
 pub(crate) mod avi;
+pub(crate) mod dv;
 pub(crate) mod flv;
 pub(crate) mod frames;
 pub(crate) mod mkv;
@@ -219,6 +220,10 @@ pub(crate) enum Codec {
     Mpeg,
     Jpeg,
     Vc1,
+    Prores,
+    /// VC-3, known as DNxHD and DNxHR.
+    Dnx,
+    Dv,
     /// Raw pictures and their FourCC, zero for RGB from an AVI file.
     Raw([u8; 4]),
     Aac,
@@ -230,6 +235,8 @@ pub(crate) enum Codec {
     Vorbis,
     Flac,
     Pcm,
+    /// Sound inside the frames of a DV video.
+    DvSound,
     /// Subtitle text, and the same with leading fields of a script line.
     Text,
     Script,
@@ -248,6 +255,9 @@ impl Codec {
                 | Self::Mpeg
                 | Self::Jpeg
                 | Self::Vc1
+                | Self::Prores
+                | Self::Dnx
+                | Self::Dv
                 | Self::Raw(_)
         )
     }
@@ -261,6 +271,7 @@ impl Codec {
                 | Self::Vorbis
                 | Self::Flac
                 | Self::Pcm
+                | Self::DvSound
         )
     }
     pub fn text(&self) -> bool {
@@ -268,7 +279,10 @@ impl Codec {
     }
     /// Pictures that do not refer to others.
     pub fn intra(&self) -> bool {
-        matches!(self, Self::Jpeg | Self::Raw(_))
+        matches!(
+            self,
+            Self::Jpeg | Self::Raw(_) | Self::Prores | Self::Dnx | Self::Dv
+        )
     }
     pub fn name(&self) -> &str {
         match self {
@@ -280,6 +294,9 @@ impl Codec {
             Self::Mpeg => "MPEG-1/2 video",
             Self::Jpeg => "Motion JPEG",
             Self::Vc1 => "VC-1",
+            Self::Prores => "Apple ProRes",
+            Self::Dnx => "Avid DNxHD (VC-3)",
+            Self::Dv => "DV",
             Self::Raw(_) => "Uncompressed video",
             Self::Aac => "AAC",
             Self::Mpa => "MPEG audio",
@@ -288,6 +305,7 @@ impl Codec {
             Self::Vorbis => "Vorbis",
             Self::Flac => "FLAC",
             Self::Pcm => "PCM",
+            Self::DvSound => "DV audio",
             Self::Text => "Text",
             Self::Script => "SubStation Alpha",
             Self::Other(name) => name,
@@ -472,6 +490,8 @@ pub(crate) struct Layout {
     pub lead: bool,
     /// Something was passed over.
     pub damaged: bool,
+    /// Parts of the file that hold nothing by design.
+    pub padding: Vec<Range<u64>>,
 }
 impl Layout {
     pub fn new(format: &'static str) -> Self {
@@ -490,6 +510,30 @@ impl Layout {
         {
             self.tags.push((key.into(), value.into()))
         }
+    }
+    /// Whether an empty part of the file is ordinary padding: the end of a
+    /// picture of constant size, silence or blackness.
+    fn padded(&self, r: &Range<u64>) -> bool {
+        let inside = |p: Range<u64>| p.start <= r.start && r.end <= p.end;
+        let i = self.padding.partition_point(|p| p.start <= r.start);
+        if i > 0 && inside(self.padding[i - 1].clone()) {
+            return true;
+        }
+        self.tracks.iter().filter(|t| t.joined.is_none()).any(|t| {
+            let blank = matches!(t.codec, Codec::Pcm | Codec::Raw(_));
+            let constant = matches!(t.codec, Codec::Prores | Codec::Dnx | Codec::Dv)
+                || self.format == "MXF" && t.codec.video();
+            let i = t.packets.partition_point(|p| p.pos <= r.start);
+            i > 0
+                && (blank || constant && t.packets[i - 1].pos < r.start)
+                && inside(t.packets[i - 1].range())
+        })
+    }
+    /// Forget holes that are none, once the packets are known.
+    pub fn settle(&mut self) {
+        let mut holes = std::mem::take(&mut self.holes);
+        holes.0.retain(|r| !self.padded(r));
+        self.holes = holes
     }
     /// Note where the file ends early, given its true size.
     pub fn truncated(&mut self, len: u64, expected: u64) {
@@ -544,6 +588,10 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
             || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
         {
             ts::program(input)
+        } else if dv::tape(&head).is_some() || is(&["dv", "dif"]) {
+            dv::parse(input)
+        } else if dv::avid(&head).is_some() || is(&["dnxhd", "dnxhr"]) {
+            dv::dnx(input)
         } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
             raw::obu(input)
         } else {
@@ -588,8 +636,10 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
         }
     }
     for r in holes.0 {
-        layout.damaged = true;
-        layout.holes.add(r)
+        if !layout.padded(&r) {
+            layout.damaged = true;
+            layout.holes.add(r)
+        }
     }
     Ok(Some(layout))
 }

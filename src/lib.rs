@@ -7,6 +7,7 @@ pub mod av1;
 mod avc;
 pub mod bitmap;
 mod bits;
+mod camera;
 pub mod chapters;
 mod codec;
 #[cfg(test)]

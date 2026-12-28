@@ -2,6 +2,7 @@
 // container. Encoders also leave their name in the streams themselves.
 use crate::{
     Media, aac, ac3,
+    camera::{dv, prores, vc3},
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
     le, short,
@@ -299,6 +300,44 @@ fn video(t: &Track, first: &[u8]) -> (String, String) {
                 profile = if v >> 6 == 0 { "Simple" } else { "Main" }.into()
             }
         }
+        Codec::Prores => {
+            let kind = match &t.private[..] {
+                b"apco" => " 422 Proxy",
+                b"apcs" => " 422 LT",
+                b"apcn" => " 422",
+                b"apch" => " 422 HQ",
+                b"ap4h" => " 4444",
+                b"ap4x" => " 4444 XQ",
+                _ => "",
+            };
+            name += kind;
+            if let Some(f) = prores::header(first) {
+                profile = match f.interlaced {
+                    0 => "Progressive",
+                    1 => "Interlaced, upper field first",
+                    _ => "Interlaced, lower field first",
+                }
+                .into();
+                if f.alpha > 0 {
+                    profile += ", with alpha"
+                }
+            }
+        }
+        Codec::Dnx => {
+            if let Some(h) = vc3::header(first) {
+                name = vc3::name(h.id).into();
+                profile = format!("VC-3, compression ID {}", h.id)
+            }
+        }
+        Codec::Dv => {
+            if let Some(s) = dv::system(first, None) {
+                name = s.name().into();
+                profile = if s.fifty { "625/50" } else { "525/60" }.into();
+                if dv::wide(first) {
+                    profile += ", 16:9"
+                }
+            }
+        }
         Codec::Raw(four) if four != [0; 4] => {
             name = format!("Uncompressed {}", String::from_utf8_lossy(&four).trim())
         }
@@ -547,6 +586,12 @@ pub(crate) fn layout(
                 let m = m.filter(|_| main);
                 s.row("Codec", name.clone() + note);
                 s.row("Profile", profile);
+                if t.codec == Codec::Prores
+                    && let Some(f) = prores::header(first)
+                {
+                    let name = String::from_utf8_lossy(&f.vendor);
+                    s.row("Encoder", name.trim_matches(['\0', ' ']));
+                }
                 let [w, h] = m.map_or(t.size, |m| [m.w, m.h]);
                 if w > 0 {
                     s.row("Picture size", format!("{w} × {h}"));

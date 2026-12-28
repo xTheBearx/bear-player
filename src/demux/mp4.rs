@@ -142,7 +142,6 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
     for r in layout.holes.ranges() {
         holes.add(r.clone())
     }
-    layout.damaged |= holes.any();
     layout.holes = holes;
     let mut states = vec![];
     if let Some(head) = boxes.iter().find(|b| &b.kind == b"ftyp") {
@@ -192,6 +191,8 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
             t.skip = -s.shift
         }
     }
+    layout.settle();
+    layout.damaged |= layout.holes.any();
     // Packets may lie in parts which have not arrived.
     let end = layout
         .tracks
@@ -499,7 +500,8 @@ fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
     };
     Some((t, state))
 }
-fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
+/// Codec and size from a description of pictures.
+pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     let extra = entry.get(78..).unwrap_or_default();
     let mut name = name;
     // Protected media keeps the original name in a description.
@@ -514,6 +516,12 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"dva1" | b"dvav" | b"ai5p" | b"ai55" => {
             (Codec::Avc, atom(extra, b"avcC"))
         }
+        b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => (Codec::Prores, Some(name)),
+        b"AVdn" | b"AVdh" | b"AVDN" | b"AVDH" => (Codec::Dnx, None),
+        b"dvh1" if atom(extra, b"hvcC").is_none() => (Codec::Dv, None),
+        b"dvc " | b"dvcp" | b"dvcs" | b"dvpp" | b"dvlp" | b"dvl " | b"dv5n" | b"dv5p" | b"dvhq"
+        | b"dvhp" | b"dvh2" | b"dvh3" | b"dvh4" | b"dvh5" | b"dvh6" | b"AVdv" | b"AVd1"
+        | b"dvsd" | b"dv25" | b"dv50" | b"DV10" => (Codec::Dv, None),
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"hvc2" => (Codec::Hevc, atom(extra, b"hvcC")),
         b"vp08" => (Codec::Vp8, None),
         b"vp09" => (Codec::Vp9, None),
@@ -536,15 +544,13 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {
-                b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "Apple ProRes",
-                b"AVdn" | b"AVdh" => "Avid DNxHD",
+                b"aprn" | b"aprh" => "Apple ProRes RAW",
                 b"s263" | b"h263" | b"H263" => "H.263",
                 b"SVQ1" | b"SVQ3" => "Sorenson Video",
                 b"cvid" => "Cinepak",
                 b"rle " => "QuickTime Animation",
                 b"png " => "PNG",
                 b"vvc1" | b"vvi1" => "H.266 / VVC",
-                b"dvc " | b"dvcp" | b"dvpp" | b"dv5n" | b"dv5p" | b"dvhq" | b"dvh6" => "DV",
                 b"FFV1" => "FFV1",
                 b"CFHD" => "GoPro CineForm",
                 b"mp4a" => "Audio",
@@ -572,6 +578,10 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             matrix: word(c, 8)?,
             full: c.get(10).is_some_and(|v| v & 128 != 0),
         })
+    }
+    if let Some(range) = atom(extra, b"ACLR").and_then(|c| be(c, 8)) {
+        // Avid only tells whether black and white are 0 and 255.
+        t.signal.get_or_insert_default().full = range == 2
     }
     t.interlaced = atom(extra, b"fiel").and_then(|f| f.first()) == Some(&2);
     Some(t)

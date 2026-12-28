@@ -20,10 +20,17 @@ def reference(path):
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
+    # Alpha is not decoded here.
+    form = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt",
+         "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()
+    form = form[0].strip(",") if form else ""
+    plain = form.replace("yuva", "yuv").replace("gbrap", "gbrp")
     # Without the flag FFmpeg rounds odd cropping to aligned addresses.
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
          "-flags", "unaligned", "-noautorotate", "-i", path, "-map", "0:v:0",
+         *(["-pix_fmt", plain] if plain != form else []),
          "-fps_mode", "passthrough", "-autoscale", "0", "-f", "framehash", "-hash", "sha256", "-"],
         capture_output=True, text=True)
     rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]
