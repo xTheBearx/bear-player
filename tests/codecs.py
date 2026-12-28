@@ -2857,6 +2857,27 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Irregular direct maps exercise dominant field selection, including
+    # opposite-parity ties and the rightmost predictor fallback.
+    for case in range(8):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            if not i:
+                continue
+            for j in range(2):
+                body="100111"+"00000"+"0"*9+"110"
+                for mb in range(40):
+                    direct=((mb*31+i*43+j*997+case*13)**3%97)<(case+1)*10
+                    mode=case%4 if case%4!=3 else (mb+i+j)%3
+                    body+="1"+("010" if direct else ("1","00","0110")[mode])
+                stream+=unit(13-j,("11100"+order+"000" if not j else "")+body)
+        name=f"mixedb{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):

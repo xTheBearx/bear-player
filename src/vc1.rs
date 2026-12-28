@@ -1933,7 +1933,8 @@ impl Sequence {
         }
         let cubic = mode != if q <= 12 { 3 } else { 0 };
         let mut field = vec![0; mw * mh * 384];
-        let mut direct = None;
+        let mut polarity = vec![None; mw * mh];
+        let stationary = decoder.colocated.iter().all(|v| *v == [0, 0]);
         for k in 0..mw * mh {
             let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
             if symbol < 2 {
@@ -1963,14 +1964,34 @@ impl Sequence {
             } else {
                 return None;
             }; // INTERPMVP carries a second vector.
-            // Mixed direct and explicit modes require reference polarity prediction.
-            let is_direct = prediction == Prediction::Direct;
-            if k == 0 && is_direct && decoder.colocated.iter().any(|v| *v != [0, 0]) {
+            let direct = prediction == Prediction::Direct;
+            if direct && !stationary {
                 return None;
             }
-            if *direct.get_or_insert(is_direct) != is_direct {
-                return None;
+            // ST 421 §10.3.5.4.3.3. Direct motion uses the same parity.
+            // Explicit motion follows its neighbors, with opposite parity
+            // on ties. Intra neighbors have no reference to contribute.
+            let mut votes = 0;
+            let mut vote = |i: usize| match polarity[i] {
+                Some(true) => votes += 1,
+                Some(false) => votes -= 1,
+                None => {}
+            };
+            if k % mw != 0 {
+                vote(k - 1);
             }
+            if k >= mw {
+                vote(k - mw);
+                if mw > 1 {
+                    vote(if k % mw + 1 == mw {
+                        k - mw - 1
+                    } else {
+                        k - mw + 1
+                    });
+                }
+            }
+            let same = direct || votes > 0;
+            polarity[k] = Some(same);
             let mut base = 0;
             let mut dest = 0;
             for factor in [1, 2, 2] {
@@ -1988,7 +2009,10 @@ impl Sequence {
                 for row in k / mw * side..(k / mw + 1) * side {
                     let y = 2 * row.min(visible - 1) + usize::from(bottom);
                     for x in k % mw * side..(k % mw + 1) * side {
-                        let sample = |src: &[u8], pitch| {
+                        let sample = |src: &[u8], pitch, anchor: &[u8]| {
+                            if same {
+                                return anchor[base + y * stride + x] as i32;
+                            }
                             interpolate(
                                 src,
                                 pitch,
@@ -2000,14 +2024,13 @@ impl Sequence {
                             )
                         };
                         let value = match prediction {
-                            Prediction::Direct => {
-                                let a = base + y * stride + x;
-                                (past[a] as i32 + future[a] as i32 + 1) >> 1
-                            }
-                            Prediction::Forward => sample(previous, step),
-                            Prediction::Backward => sample(ahead, stride * 2),
-                            Prediction::Interpolated => {
-                                (sample(previous, step) + sample(ahead, stride * 2) + 1) >> 1
+                            Prediction::Forward => sample(previous, step, past),
+                            Prediction::Backward => sample(ahead, stride * 2, future),
+                            Prediction::Interpolated | Prediction::Direct => {
+                                (sample(previous, step, past)
+                                    + sample(ahead, stride * 2, future)
+                                    + 1)
+                                    >> 1
                             }
                         };
                         field[dest + row * stride + x] = value as u8;

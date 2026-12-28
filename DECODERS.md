@@ -173,8 +173,10 @@ field uses the already reconstructed first field for forward prediction.
 B fields accept residuals with all four transform sizes. The loop filter
 checks every eight-pixel boundary and uses coded subblocks for internal
 edges. Direct prediction extends the last visible line of each field.
-Combining direct and explicit prediction in a field, nonzero B-field motion
-differences and two-reference P fields remain unsupported.
+Direct and explicit predictions can share a field. A direct block uses
+the same field parity. Explicit blocks select the majority parity of
+available inter neighbors and break ties in favor of the opposite field.
+Nonzero B-field motion differences and two-reference P fields remain unsupported.
 Intra refresh in P and B fields supports all eight one-vector mode
 tables, optional coded patterns, DC and AC prediction, field-local
 coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.
