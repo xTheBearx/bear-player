@@ -2052,6 +2052,9 @@ with tempfile.TemporaryDirectory() as temp:
         cases.extend([(rate,base,normal,64),(rate,base//2,half,68),(rate,base//4,quarter,70)])
         if base<8192:
             cases.append((rate,base*2,normal,66))
+    # For each of 20675, 28575 and 41375 Hz these rates put a rounding
+    # threshold less than a hertz below and above the band boundary.
+    cases.extend((rate,4096,28,64) for rate in (89046,88492,92231,93412,90384,95694))
     for rate,n,bands,flags in cases:
         stem=f"pro-spectrum-{rate}-{flags}"
         stride=n//2
@@ -2078,7 +2081,7 @@ with tempfile.TemporaryDirectory() as temp:
         (root/(stem+"-ext.wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         assert actual.tobytes()==example("pcm",stem+"-ext.wav")
         example("seek",stem+".wav",stem+".wma",stem+"-ext.wav")
-    print("WMA Professional full spectrum and seeks at 54 frame size/rate combinations OK")
+    print(f"WMA Professional full spectrum and seeks at {len(cases)} frame size/rate combinations OK")
     # Channel-group masks address only unassigned speakers. Compare the
     # stereo fold against a separate mix of the reference decoder's PCM.
     for channels,speakers in [(3,7),(4,51),(5,55),(6,63),(7,1807),(8,1599)]:

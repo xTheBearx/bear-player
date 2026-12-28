@@ -9,7 +9,7 @@ pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
         8000 | 11025 | 12000 | 16000 => 512,
         22050 => 1024,
         24000 | 32000 | 44100 | 48000 => 2048,
-        64000 | 88200 | 96000 => 4096,
+        64000 | 88200..=96000 => 4096,
         176400 | 192000 => 8192,
         _ => return None,
     };
@@ -26,13 +26,13 @@ pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
 }
 
 // Round each frequency to the nearest group of four bins, merging
-// coincident boundaries. The top three frequencies are fitted from
-// stepped spectra and reproduce the observed bins at all supported sizes.
+// coincident boundaries. The high-frequency thresholds were measured with
+// stepped spectra at rates bracketing each four-bin rounding transition.
 fn boundaries(rate: usize, n: usize) -> Vec<usize> {
     let mut edges = Vec::with_capacity(27);
     for hz in [
         100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
-        3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 20675, 28576, 41372,
+        3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 20675, 28575, 41375,
     ] {
         let edge = 4 * ((n * hz + rate) / (2 * rate));
         if edge >= n {

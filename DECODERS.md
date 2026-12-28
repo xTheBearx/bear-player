@@ -377,11 +377,11 @@ WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
 8- to 32-bit audio with one to eight channels, 18 bytes of codec data and base options 0x40, 0x42, 0x44 or 0x46.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
 Default transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
-22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
+22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64 kHz and from 88.2 through 96 kHz
 and 8192 at 176.4 and 192 kHz. Options 0x42, 0x44 and 0x46 request
 double, half and quarter length respectively. Double length at 176.4 and
 192 kHz exceeds the supported maximum of 8192 samples. Tests exercise
-all 54 supported combinations, including 128-sample frames.
+60 combinations, including 128-sample frames.
 The same length controls overlap, indexed
 seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale
@@ -415,8 +415,11 @@ Book 125 stores all 121 scale differences from −60 to +60 with a bias
 of 60. Pulse levels on either side of a band boundary identify each
 difference. The regression compares the resulting waveform for all codes.
 Stepped spectra locate the 17 to 28 scale bands at each size and rate.
-The three highest boundary frequencies are estimates. Rounding to the
-nearest four bins reproduces every observed band edge in these tests.
+The top three boundaries measure 20,675, 28,575 and 41,375 Hz to the
+nearest integer. For each boundary the tests use a pair of sample rates
+where changing the frequency by one hertz in either direction moves
+the rounded edge by four bins. Each test compares the complete waveform
+against reference PCM.
 The regression streams exercise both tables, scaling, overlap, silence
 and seeking against independent PCM. Stereo supports independent channels,
 full-band sum/difference and a per-band coupling mask. Both transmitted
