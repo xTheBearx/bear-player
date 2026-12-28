@@ -995,11 +995,6 @@ fn start_code(data: &[u8], from: usize) -> Option<usize> {
     }
     None
 }
-/// Whether a file begins with an elementary stream.
-pub(super) fn probe(h: &[u8]) -> bool {
-    let zeros = h.iter().take_while(|v| **v == 0).count();
-    zeros >= 2 && matches!(h.get(zeros..zeros + 2), Some([1, 179 | 184]))
-}
 /// What the headers of an access unit say.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1041,20 +1036,6 @@ pub(super) fn unit(data: &[u8]) -> Option<Unit> {
             None => return found,
         }
     }
-}
-pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
-    let mut r = std::io::Cursor::new(data);
-    let mut s = Indexed::scan(&mut r)?;
-    let mut frames = vec![];
-    for i in 0..s.count() {
-        s.load(&mut r, m, i)?;
-        frames.append(&mut m.frames);
-        if frames.len() * m.w * m.h * 3 > crate::LIMIT {
-            return None;
-        }
-    }
-    m.frames = frames;
-    Some(())
 }
 
 // Random access to an elementary stream. Pictures are numbered in display
@@ -1332,6 +1313,20 @@ impl Indexed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
+        let mut r = std::io::Cursor::new(data);
+        let mut s = Indexed::scan(&mut r)?;
+        let mut frames = vec![];
+        for i in 0..s.count() {
+            s.load(&mut r, m, i)?;
+            frames.append(&mut m.frames);
+            if frames.len() * m.w * m.h * 3 > crate::LIMIT {
+                return None;
+            }
+        }
+        m.frames = frames;
+        Some(())
+    }
     // Five interlaced 4:2:2 pictures with B pictures, alternate scan, the
     // non-linear quantiser and the second intra table.
     fn sample() -> Vec<u8> {

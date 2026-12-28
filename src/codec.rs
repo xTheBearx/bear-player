@@ -409,7 +409,8 @@ impl Sound {
             Self::Aac(..) | Self::Vorbis(_) => 2,
             Self::Mpa(..) => 48,
             Self::Dolby(_) => ac3::preroll(unit),
-            Self::Opus(_) => 3840usize.div_ceil(unit.max(120)),
+            // Predicted band energies settle within 240 ms.
+            Self::Opus(_) => 11520usize.div_ceil(unit.max(120)),
             Self::Flac(_) | Self::Pcm(_) => 0,
         }
     }

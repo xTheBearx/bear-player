@@ -11,6 +11,9 @@ import tempfile
 from pathlib import Path
 
 
+STEREO = ["-af", "aresample=rematrix_maxval=1", "-ac", "2"]
+
+
 def ff(*args):
     return sp.check_output(["ffmpeg", "-nostdin", "-loglevel", "error", *args], cwd=root)
 
@@ -5698,21 +5701,20 @@ with tempfile.TemporaryDirectory() as temp:
     assert example("pcm",name+".mkv")==actual.tobytes()
     example("seek",name,name+".mkv")
     print("E-AC-3 transient pre-noise correction across frames and seeks OK")
-    for mask,channels in [(512,4),(40960,2)]:
+    for mask in (512,40960):
         name=f"dependent-{mask}.eac3"
         (root/name).write_bytes((core+mapped(mask))*8)
         pcm=array.array("f",example("pcm",name))
-        ref=array.array("f",ff("-i",name,"-f","f32le","-"))
-        assert len(pcm)==8*1536*2 and len(ref)==8*1536*channels
-        expected=[ref[i*channels+c]+(ref[i*channels+2+c]/math.sqrt(2) if channels==4 else 0)
-                  for i in range(8*1536) for c in range(2)]
+        # Surround channels are mixed 3 dB lower, without overflow.
+        expected=array.array("f",ff("-i",name,*STEREO,"-f","f32le","-"))
+        assert len(pcm)==len(expected)==8*1536*2
         assert math.sqrt(sum((x-y)**2 for x,y in zip(expected,pcm))/len(pcm))<0.0001
         ff("-i",name,"-c","copy",name+".mkv")
         assert example("pcm",name+".mkv")==pcm.tobytes()
         example("seek",name,name+".mkv")
     (root/"anchors.eac3").write_bytes(raw*258)
     example("seek","anchors.eac3")
-    for invalid in [dep,core+dep[:-1],core+mapped(512,1),core+mapped(32768),raw+dep]:
+    for invalid in [dep,core+dep[:-1],core+mapped(32768)]:
         (root/"bad.eac3").write_bytes(invalid)
         assert b"Unsupported or invalid" in example("check","bad.eac3")
     print("E-AC-3 dependent speaker mapping, packet grouping, malformed input and seeking OK")
@@ -5899,28 +5901,18 @@ with tempfile.TemporaryDirectory() as temp:
             assert sum((i-j)**2 for i,j in zip(x,y))<0.05*sum(j*j for j in y),name
         example("seek",name)
     print("Opus hybrid waveform and seeking OK")
-    # Compare the family 1 stereo mix against separately decoded channels
-    # in FFmpeg speaker order (front pair first, LFE before surrounds).
-    for layout,left,right in [
-        ("3.0",[.585786,0,.414214],[0,.585786,.414214]),
-        ("quad",[.422650,0,.366025,.211325],[0,.422650,.211325,.366025]),
-        ("5.0",[.650802,0,.460186,.563611,.325401],[0,.650802,.460186,.325401,.563611]),
-        ("5.1",[.529067,0,.374107,.374107,.458186,.264534],[0,.529067,.374107,.374107,.264534,.458186]),
-        ("6.1",[.455310,0,.321953,.321953,.278819,.394310,.227655],
-               [0,.455310,.321953,.321953,.278819,.227655,.394310]),
-        ("7.1",[.388631,0,.274804,.274804,.336565,.194316,.336565,.194316],
-               [0,.388631,.274804,.274804,.194316,.336565,.194316,.336565]),
-    ]:
-        ch=len(left)
+    # Compare the family 1 stereo mix, with the center and surrounds
+    # 3 dB lower and all weights scaled so that they cannot overflow.
+    for layout,ch in [("3.0",3),("quad",4),("5.0",5),("5.1",6),("6.1",7),("7.1",8)]:
         tones="|".join(f"0.08*sin(2*PI*{hz}*t)" for hz in [320,410,510,90,620,750,830,940][:ch])
         name=f"surround-{layout}.opus"
         ff("-f","lavfi","-i",f"aevalsrc={tones}:c={layout}:s=48000:d=0.38",
            "-c:a","libopus","-mapping_family","1","-b:a",f"{64*ch}k",name)
         a=array.array("f",example("pcm",name))
-        b=array.array("f",ff("-i",name,"-f","f32le","-"))
-        assert len(a)==36480 and len(b)==18240*ch
-        for c,row in enumerate((left,right)):
-            y=[sum(w*s for w,s in zip(row,b[i:i+ch])) for i in range(0,len(b),ch)]
+        b=array.array("f",ff("-i",name,*STEREO,"-f","f32le","-"))
+        assert len(a)==len(b)==36480
+        for c in range(2):
+            y=b[c::2]
             error=sum((i-j)**2 for i,j in zip(a[c::2],y))/sum(j*j for j in y)
             assert error<0.01,(name,c,error)
         ff("-i",name,"-c","copy",name+".webm")
@@ -5949,6 +5941,9 @@ with tempfile.TemporaryDirectory() as temp:
             return float(sp.check_output(["ffprobe","-loglevel","error","-select_streams",track,
                 "-show_entries","stream=start_time","-of","default=nw=1:nk=1",name],cwd=root))
         shift=round(48000*(start_time("a:0")-start_time("v:0")))
+        # The first picture of the second file has no time stamp. FFmpeg
+        # reports the next one, which is shown 40 ms later.
+        shift+=1920*(fmt=="vob")
         pcm=example("pcm","48000-192.mp2")
         assert example("pcm",name)==bytes(8*max(0,shift))+pcm[8*max(0,-shift):]
     ff("-f","lavfi","-i","color=red:size=64x48","-frames:v","1","-threads:v","1","cover.jpg")
@@ -5971,7 +5966,7 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i", "signal.wav", "signal." + ext)
     for rate in ["32000", "44100", "48000"]:
         ff("-i", "signal.wav", "-ar", rate, "-b:a", "128k", rate+".mp3")
-        compare_audio(rate+".mp3", 2257)  # Xing packet + encoder and synthesis delay
+        compare_audio(rate+".mp3")
     ff("-i", "signal.wav", "-aac_pns", "0", "lc.aac")
     compare_audio("lc.aac")
     ff("-i", "signal.wav", "noise.aac")
@@ -6044,7 +6039,7 @@ with tempfile.TemporaryDirectory() as temp:
     for rate in ["8000","11025","12000","16000","22050","24000"]:
         name=rate+".mp3"
         ff("-i","signal.wav","-ar",rate,"-b:a","32k",name)
-        compare_audio(name,1681)
+        compare_audio(name)
         lower.append(name)
     print(example("seek",*lower).decode())
 

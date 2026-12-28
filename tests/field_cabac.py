@@ -11,7 +11,7 @@ def table(name):
 INIT, RANGE, TRANS = map(table, ('INIT', 'RANGE', 'TRANS'))
 
 
-SIG, LAST = map(table, ('FIELD_SIG', 'LAST'))
+SIG, LAST = table('SIG')[1], table('LAST')
 
 
 class Encoder:
