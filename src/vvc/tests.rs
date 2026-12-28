@@ -181,3 +181,66 @@ fn speed() {
         n as f64 / busy
     )
 }
+/// Decode damaged streams, which must neither panic nor take long.
+#[test]
+#[ignore]
+fn damage() {
+    let rounds = std::env::var("BEAR_VVC_ROUNDS").map_or(4, |v| v.parse().unwrap());
+    let mut state: u32 = std::env::var("BEAR_VVC_SEED").map_or(1, |v| v.parse().unwrap());
+    let mut draw = |n: usize| {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 8) as usize % n.max(1)
+    };
+    let (mut runs, mut bad) = (0, 0);
+    for path in streams() {
+        let data = std::fs::read(&path).unwrap();
+        if data.len() > 200_000 {
+            continue;
+        }
+        let list: Vec<&[u8]> = units(&data).filter(|u| u.len() > 2).take(40).collect();
+        for round in 0..rounds {
+            let seed = round;
+            let mut d = Decoder::default();
+            let mut m = Media::default();
+            m.enable_recovery();
+            let time = std::time::Instant::now();
+            for u in &list {
+                let mut u = u.to_vec();
+                let headers = u[1] >> 3 > 10;
+                match draw(if headers { 12 } else { 5 }) {
+                    0 => {
+                        for _ in 0..1 + draw(3) {
+                            // Mostly in the headers.
+                            let n = if draw(2) == 0 {
+                                u.len()
+                            } else {
+                                u.len().min(40)
+                            };
+                            let i = 2 + draw(n - 2);
+                            u[i] ^= 1 << draw(8)
+                        }
+                    }
+                    1 => u.truncate(2 + draw(u.len() - 2)),
+                    2 if draw(3) == 0 => continue,
+                    _ => (),
+                }
+                m.frames.clear();
+                runs += 1;
+                let run = std::panic::AssertUnwindSafe(|| d.nal(&mut m, &u));
+                if std::panic::catch_unwind(run).is_err() {
+                    println!("panic in {} round {seed}", path.display());
+                    bad += 1;
+                    break;
+                }
+            }
+            let finish = std::panic::AssertUnwindSafe(|| d.finish(&mut m));
+            bad += std::panic::catch_unwind(finish).is_err() as usize;
+            let time = time.elapsed().as_secs_f64();
+            if time > 20. {
+                println!("{} took {time:.1}s", path.display())
+            }
+        }
+    }
+    println!("{runs} units, {bad} panics");
+    assert_eq!(bad, 0)
+}

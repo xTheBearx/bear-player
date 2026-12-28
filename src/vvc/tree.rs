@@ -57,6 +57,11 @@ impl Worker<'_> {
         for i in 0..=last {
             let (cx, cy) = place(i);
             let left = l.left[cx] == cx;
+            let address = sh.blocks[i] as usize;
+            if self.pic.slice[address] != Canvas::NONE {
+                // Slices never overlap.
+                return None;
+            }
             self.first_row = cy == top;
             self.enter(cx, cy);
             if left {
@@ -74,16 +79,13 @@ impl Worker<'_> {
                     self.start(new)
                 }
             }
-            if self.tree_unit(cx, cy).is_none() {
+            if self.tree_unit(cx, cy).is_none() || self.c.exhausted() {
                 // What there is of this block is of no use.
-                self.pic.slice[sh.blocks[i] as usize] = Canvas::NONE;
+                self.pic.slice[address] = Canvas::NONE;
                 return None;
             }
             if self.s.sync && left {
                 self.saved = Some(Box::new((self.c.contexts, self.palette.clone())))
-            }
-            if self.c.exhausted() {
-                return None;
             }
             let ends = i == last || {
                 let (x, y) = place(i + 1);

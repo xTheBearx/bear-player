@@ -114,8 +114,8 @@ impl Worker<'_> {
             return false;
         }
         let (x, y) = (x as usize, y as usize);
-        let dx = (x >> self.s.ctb) + 1 - self.place.0;
-        let dy = (y >> self.s.ctb) + 1 - self.place.1;
+        let dx = ((x >> self.s.ctb) + 1).wrapping_sub(self.place.0);
+        let dy = ((y >> self.s.ctb) + 1).wrapping_sub(self.place.1);
         dx < 3
             && dy < 2
             && self.near[dy][dx]

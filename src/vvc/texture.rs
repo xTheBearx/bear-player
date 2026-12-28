@@ -923,11 +923,11 @@ wide! {
 fn matrix_id(intra: bool, c: usize, log: usize) -> usize {
     match (intra, log) {
         (true, 6) if c > 0 => 20 + c,
-        (true, _) => 6 * log - 10 + c,
+        (true, _) => 6 * log + c - 10,
         (false, 6) if c == 0 => 27,
         (false, 6) => 23 + c,
         (false, _) if c == 0 => 6 * log - 7,
-        (false, _) => 6 * log - 7 + c,
+        (false, _) => 6 * log + c - 7,
     }
 }
 #[allow(clippy::too_many_arguments)]

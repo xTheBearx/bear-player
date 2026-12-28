@@ -243,7 +243,12 @@ impl Decoder {
         let p = &self.parameters.get(id)?.as_ref()?.1;
         let s = &self.sequences[p.sequence].as_ref()?.1;
         // Smaller pictures need a sequence that allows them.
-        let fits = p.w <= s.w && p.h <= s.h && (s.resampling || (p.w, p.h) == (s.w, s.h));
+        let unit = 1 << s.min.max(3);
+        let fits = p.w <= s.w
+            && p.h <= s.h
+            && p.w.is_multiple_of(unit)
+            && p.h.is_multiple_of(unit)
+            && (s.resampling || (p.w, p.h) == (s.w, s.h));
         fits.then_some((s, p))
     }
     fn picture(&self, r: &mut Bits) -> Option<Picture> {
@@ -529,6 +534,14 @@ impl Decoder {
             Some(p) => edges(p, &c.s, &c.p),
             None => [0, 0, c.p.w, c.p.h],
         };
+        let outside = |&b: &u32| {
+            let (x, y) = (b as usize % c.layout.cols, b as usize / c.layout.cols);
+            let (x, y) = (x << c.s.ctb, y << c.s.ctb);
+            x < area[0] || y < area[1] || x >= area[2] || y >= area[3]
+        };
+        if sh.blocks.iter().any(outside) {
+            return None;
+        }
         let wrap = c.p.wrap.filter(|_| c.s.wrap).map_or(0, |n| {
             let unit = 1 << c.s.min;
             (c.p.w / unit).saturating_sub(n) * unit
