@@ -145,6 +145,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => {
             Codec::Mpeg4(Flavour::Mpeg4([0; 4]))
         }
+        "V_MPEG4/MS/V3" => Codec::Mpeg4(Flavour::Microsoft(3)),
         "V_MJPEG" => Codec::Jpeg,
         "V_UNCOMPRESSED" => Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?),
         "A_OPUS" => Codec::Opus,

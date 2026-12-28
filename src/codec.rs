@@ -29,7 +29,7 @@ impl Picture {
             Codec::Vp9 => Self::Vp9(Box::default()),
             Codec::Av1 => Self::Av1(Box::default()),
             Codec::Mpeg => Self::Mpeg(Box::default()),
-            Codec::Mpeg4(f) => Self::Mpeg4(Box::new(mpeg4::Decoder::new(f))),
+            Codec::Mpeg4(f) => Self::Mpeg4(Box::new(mpeg4::Decoder::new(f).sized(t.size))),
             Codec::Vc1 => {
                 let d = vc1::Decoder::new(&t.private, t.size[0], t.size[1]);
                 return Some(Self::Vc1(d.map(Box::new)));

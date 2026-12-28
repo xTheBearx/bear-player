@@ -738,6 +738,9 @@ impl Framer {
             t.size = self.size
         }
         t.interlaced |= self.interlaced;
+        if let Scanner::Part2(s) = &self.scanner {
+            refuse(t, s)
+        }
         settle(&mut self.units, t.fps);
         // Repeated parameter sets need no change.
         let mut latest: Vec<(u8, Vec<u8>)> = vec![];
@@ -870,6 +873,14 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     }
     Some(())
 }
+/// Tell which kind of MPEG-4 cannot be decoded.
+fn refuse(t: &mut Track, scan: &Scan) {
+    if let Some(name) = scan.refused() {
+        t.codec = Codec::Other(name.into());
+        // A size marks the track as one with pictures.
+        t.size = t.size.map(|v| v.max(1))
+    }
+}
 /// The same for MPEG-4 Part 2 and its relatives. A B picture may share the
 /// packet of the reference before it, and then an empty picture follows.
 fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()> {
@@ -909,6 +920,7 @@ fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()>
     if let Some(s) = scan.stream.ready.then_some(&scan.stream) {
         t.interlaced |= s.interlaced
     }
+    refuse(t, &scan);
     let times: Vec<f64> = t.packets.iter().map(|p| p.time).collect();
     let mut order = vec![];
     let mut waiting = None;
@@ -1032,11 +1044,13 @@ pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
             return order_mpeg4(input, t, *f);
         }
         let mut scan = Scan::new(*f, &t.private);
+        let prefix = t.prefix.clone();
         let read = |input: &mut Input, p: &Packet, n: usize| {
-            [&t.prefix, input.peek(p.pos, n.min(p.size as usize))].concat()
+            [&prefix, input.peek(p.pos, n.min(p.size as usize))].concat()
         };
         let first = t.packets[0];
         scan.read(&read(input, &first, 1 << 12));
+        refuse(t, &scan);
         let last = t.packets.len() - 1;
         for i in 0..last {
             let p = t.packets[i];

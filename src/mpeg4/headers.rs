@@ -87,6 +87,8 @@ pub struct Stream {
     pub gap: i64,
     field_time: i64,
     pub pictures: usize,
+    /// Slices of Windows Media Video 8.
+    pub slices: usize,
 }
 impl Default for Stream {
     fn default() -> Self {
@@ -129,6 +131,7 @@ impl Default for Stream {
             gap: 0,
             field_time: 0,
             pictures: 0,
+            slices: 1,
         }
     }
 }

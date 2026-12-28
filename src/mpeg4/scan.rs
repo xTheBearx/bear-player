@@ -44,6 +44,17 @@ impl Scan {
                 },
             });
         }
+        if let Flavour::Microsoft(n) = self.flavour {
+            if n == 1 {
+                b.skip(37)?
+            }
+            let kind = b.get(if n == 5 { 1 } else { 2 })?;
+            return Some(Shot {
+                key: kind == 0,
+                reference: true,
+                empty: kind > 1,
+            });
+        }
         let full = self
             .stream
             .h263(self.flavour, &mut self.modes, &mut self.head, &mut b)?;
@@ -52,6 +63,21 @@ impl Scan {
             key: full && kind == Kind::I,
             reference: full && kind != Kind::B && !self.modes.disposable,
             empty: !full,
+        })
+    }
+    /// The name of a kind of stream that nothing here decodes.
+    pub fn refused(&self) -> Option<&'static str> {
+        let s = &self.stream;
+        Some(if s.studio {
+            "MPEG-4 Studio Profile"
+        } else if s.shape != 0 {
+            "MPEG-4 Part 2 with shapes"
+        } else if s.scalable {
+            "scalable MPEG-4 Part 2"
+        } else if s.sprite == 1 {
+            "MPEG-4 Part 2 with a static sprite"
+        } else {
+            return None;
         })
     }
     /// Pictures per second, or zero.

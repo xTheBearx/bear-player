@@ -33,16 +33,18 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         | b"ILVR" | b"X263" => Codec::Mpeg4(Flavour::H263(upper)),
         b"I263" => Codec::Mpeg4(Flavour::Intel),
         b"FLV1" => Codec::Mpeg4(Flavour::Flash),
-        b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
-            name("MS MPEG-4")
-        }
+        b"MPG4" | b"MP41" => Codec::Mpeg4(Flavour::Microsoft(1)),
+        b"MP42" | b"DIV2" => Codec::Mpeg4(Flavour::Microsoft(2)),
+        b"MP43" | b"MPG3" | b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"DVX1" | b"DVX3" | b"AP41"
+        | b"AP40" | b"COL0" | b"COL1" => Codec::Mpeg4(Flavour::Microsoft(3)),
         b"HFYU" | b"FFVH" => name("HuffYUV"),
         b"FFV1" => name("FFV1"),
         b"ULRG" | b"ULRA" | b"ULY0" | b"ULY2" | b"ULY4" | b"ULH0" | b"ULH2" => name("Ut Video"),
         b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
-        b"WMV1" | b"WMV2" => name("Windows Media Video"),
+        b"WMV1" => Codec::Mpeg4(Flavour::Microsoft(4)),
+        b"WMV2" => Codec::Mpeg4(Flavour::Microsoft(5)),
         b"AVDN" => name("Avid DNxHD"),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
         b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),

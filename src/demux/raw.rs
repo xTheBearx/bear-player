@@ -69,7 +69,7 @@ fn h263(input: &mut Input) -> Option<Layout> {
     let mut scan = crate::mpeg4::Scan::new(Flavour::H263([0; 4]), &[]);
     scan.read(input.peek(first, 1 << 12))?;
     t.size = scan.stream.size;
-    t.fps = scan.fps();
+    t.fps = Some(scan.fps()).filter(|&f| f > 0.).unwrap_or(25.);
     for (i, w) in places.windows(2).enumerate() {
         let size = usize::try_from(w[1] - w[0]).ok()?;
         t.packets.push(Packet::new(w[0], size, i as f64 / t.fps))

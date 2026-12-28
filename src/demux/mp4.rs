@@ -525,9 +525,10 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
             _ => (Codec::Mpeg4(Flavour::Mpeg4(*b"MP4V")), None),
         },
-        b"DIVX" | b"DX50" | b"XVID" | b"3IVD" | b"3IV2" | b"FMP4" => {
+        b"DIVX" | b"DX50" | b"XVID" | b"3IV2" | b"FMP4" => {
             (Codec::Mpeg4(Flavour::Mpeg4(name.try_into().unwrap())), None)
         }
+        b"DIV3" | b"3IVD" => (Codec::Mpeg4(Flavour::Microsoft(3)), None),
         b"s263" | b"h263" | b"H263" => (Codec::Mpeg4(Flavour::H263(*b"S263")), None),
         b"mp2v" | b"mpg2" | b"mp1v" | b"m2v1" | b"mx5n" | b"mx5p" | b"mx4n" | b"mx4p" | b"mx3n"
         | b"mx3p" => (Codec::Mpeg, None),

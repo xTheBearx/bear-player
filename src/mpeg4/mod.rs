@@ -5,10 +5,12 @@ mod h263;
 mod headers;
 mod layer;
 mod motion;
+mod ms;
 mod scan;
 mod tables;
 mod texture;
 mod transform;
+mod x8;
 
 use crate::{Media, bits::Bits, color, simd::vectorized};
 use headers::{Bugs, Header, Stream, Vop};
@@ -28,6 +30,8 @@ pub(crate) enum Flavour {
     Intel,
     /// Sorenson Spark.
     Flash,
+    /// MS-MPEG4 1 to 3, and 4 and 5 for Windows Media Video 7 and 8.
+    Microsoft(u8),
 }
 impl Flavour {
     pub fn name(self) -> &'static str {
@@ -36,6 +40,11 @@ impl Flavour {
             Self::H263(_) => "H.263",
             Self::Intel => "Intel H.263",
             Self::Flash => "Sorenson Spark",
+            Self::Microsoft(1) => "MS-MPEG4 version 1",
+            Self::Microsoft(2) => "MS-MPEG4 version 2",
+            Self::Microsoft(3) => "MS-MPEG4 version 3",
+            Self::Microsoft(4) => "Windows Media Video 7",
+            Self::Microsoft(_) => "Windows Media Video 8",
         }
     }
 }
@@ -142,6 +151,7 @@ pub(crate) struct Decoder {
     flavour: Flavour,
     stream: Stream,
     modes: h263::Modes,
+    ms: ms::State,
     size: [usize; 2],
     /// Macroblocks in each direction.
     count: [usize; 2],
@@ -172,8 +182,6 @@ pub(crate) struct Decoder {
     left: usize,
     /// A B picture that shared the packet of the picture before it.
     queue: Vec<u8>,
-    /// The first picture after a start may be damaged by missing references.
-    pub hidden: bool,
 }
 
 /// Bits that may be read beyond the end before decoding stops.
@@ -189,6 +197,7 @@ impl Decoder {
             flavour,
             stream,
             modes: Default::default(),
+            ms: Default::default(),
             size: [0; 2],
             count: [0; 2],
             now: Frame::new(0, 0),
@@ -225,8 +234,12 @@ impl Decoder {
             parts: vec![],
             left: 0,
             queue: vec![],
-            hidden: false,
         }
+    }
+    /// Some formats leave the size of pictures to the container.
+    pub fn sized(mut self, size: [usize; 2]) -> Self {
+        self.stream.size = size;
+        self
     }
     pub fn reset(&mut self) {
         self.last = None;
@@ -236,6 +249,7 @@ impl Decoder {
     }
     /// Headers from the container.
     pub fn configure(&mut self, data: &[u8]) {
+        self.ms_configure(data);
         if let Flavour::Mpeg4(_) = self.flavour {
             let mut b = Bits::new(data);
             // One header may be cut off or unknown, and yet the others count.
@@ -252,13 +266,13 @@ impl Decoder {
             }
             return self.part_2(m, data);
         }
+        if let Flavour::Microsoft(version) = self.flavour {
+            return self.ms_packet(m, data, version);
+        }
         let mut b = Bits::new(data);
         b.end += SLACK;
         let mut stream = self.stream.clone();
         let mut modes = self.modes;
-        if self.flavour == Flavour::Intel {
-            stream.size = [m.w, m.h]
-        }
         if !stream.h263(self.flavour, &mut modes, &mut self.head, &mut b)? {
             return Some(false);
         }
@@ -343,14 +357,25 @@ impl Decoder {
     }
     /// Decode the picture that follows its header.
     fn decode(&mut self, m: &mut Media, b: &mut Bits) -> Option<bool> {
+        let blocks = self.size[0].div_ceil(16) * self.size[1].div_ceil(16);
+        // Even a picture of skipped macroblocks has a bit for each.
+        if self.head.kind != Kind::B && blocks / 2 > (b.data.len() * 8).saturating_sub(b.pos) {
+            return None;
+        }
+        self.decode_with(m, b, |d, b| {
+            d.slices(b);
+            Some(())
+        })
+    }
+    fn decode_with(
+        &mut self,
+        m: &mut Media,
+        b: &mut Bits,
+        content: impl FnOnce(&mut Self, &mut Bits) -> Option<()>,
+    ) -> Option<bool> {
         self.resize(m)?;
         let kind = self.head.kind;
-        let blocks = self.count[0] * self.count[1];
         if kind != Kind::B {
-            // Even a picture of skipped macroblocks has a bit for each.
-            if blocks / 2 > (b.data.len() * 8).saturating_sub(b.pos) {
-                return None;
-            }
             if kind != Kind::I && self.next.is_none() {
                 return None;
             }
@@ -367,7 +392,7 @@ impl Decoder {
         self.quant = self.head.quant;
         self.mb.interlaced = false;
         self.at = [0; 2];
-        self.slices(b);
+        let _ = content(self, b);
         self.conceal(m);
         self.show(m)?;
         if kind != Kind::B && !self.modes.disposable {
@@ -702,8 +727,10 @@ impl Decoder {
                 at = (16 * y + n / 2) * stride + 16 * x + 8 * (n % 2);
                 stride *= 2
             }
+            if self.mb.intra || self.transform != Transform::Windows || !self.windows_split(n) {
+                transform::inverse(self.transform, &mut self.blocks[n])
+            }
             let c = &mut self.blocks[n];
-            transform::inverse(self.transform, c);
             let out = &mut self.now.planes[k][at..];
             if self.mb.intra {
                 put(out, stride, c)
@@ -749,6 +776,8 @@ impl Decoder {
             let v = &mb.vectors[list];
             if let Some(around) = &around {
                 motion.overlapped(out, around)
+            } else if let Some(shift) = self.ms.cubic() {
+                motion.cubic(out, v[0], shift)
             } else {
                 match mb.shape {
                     Shape::Whole if mb.global => motion.global(out, &self.head.warp),

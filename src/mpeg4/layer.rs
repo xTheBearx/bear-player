@@ -409,7 +409,7 @@ impl Decoder {
         Some(())
     }
     /// Add the first row or column of a neighbour, and remember the result.
-    fn predict_ac(&mut self, n: usize, above: bool) {
+    pub fn predict_ac(&mut self, n: usize, above: bool) {
         let (k, i) = self.place(n);
         let m = &mut self.memory[k];
         let c = &mut self.blocks[n];
