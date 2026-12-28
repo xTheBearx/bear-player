@@ -703,17 +703,31 @@ fn live_segments() {
 #[ignore = "local network server"]
 fn cancel_hls() {
     let url = std::env::var_os("BEAR_HLS").unwrap();
-    let m = Media::playback_track(std::path::Path::new(&url), 0).unwrap();
-    let p = Playback::new(m).unwrap();
-    let flag = p._stop.0.clone();
-    std::thread::sleep(Duration::from_millis(150));
-    drop(p);
-    let now = Instant::now();
-    while Arc::strong_count(&flag) > 1 {
-        assert!(now.elapsed().as_secs() < 4);
-        std::thread::sleep(Duration::from_millis(10));
+    let (mut player, _canvas, _ctx, _font) = initialize().unwrap();
+    player.list.push(url.into());
+    player.start(0, false);
+    for attempt in 0..2 {
+        if attempt > 0 {
+            player.key(K::Space);
+        }
+        player.wait_ready();
+        let media = player.media.as_ref().unwrap();
+        assert!(media.live && player.playing && !player.stopped);
+        let flag = media._stop.0.clone();
+        player.tick(0.01).unwrap();
+        player.key(K::Space);
+        assert!(!player.playing && player.media.is_some());
+        assert!(!flag.load(Ordering::Relaxed));
+        player.key(K::S);
+        assert!(player.media.is_none() && player.stopped && !player.playing);
+        assert_eq!(player.queued(), 0);
+        let now = Instant::now();
+        while Arc::strong_count(&flag) > 1 {
+            assert!(now.elapsed().as_secs() < 4);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(flag.load(Ordering::Relaxed));
     }
-    assert!(flag.load(Ordering::Relaxed));
 }
 
 #[test]

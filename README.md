@@ -425,6 +425,20 @@ For a live audio receiver, use **Ctrl+N** with an address such as `rtp://127.0.0
 
 ### Desktop media controls
 
+Play/Pause, Stop, Previous and Next work while editing text. Holding
+a media key ignores repeated key-down events. Stop pauses the device,
+clears queued sound and rewinds a file to zero. It also cancels a
+pending file open. For live playback Stop disconnects the source and
+Play reconnects. Linux clients see Stopped after Stop and Paused after
+Pause, even when both positions are zero.
+
+On Linux, run `cargo build --locked` and then
+`dbus-run-session -- bash tests/mpris.sh` for a private session test.
+With `python3-gi` installed for the system Python, two simulated tray
+hosts check registration across a host restart, metadata, middle-click
+and scroll commands. The test uses dummy SDL devices. Use the
+[physical check](#physical-desktop-check) for real keys and icon visibility.
+
 On Linux, the player registers `org.mpris.MediaPlayer2.bearplayer` on the session bus. Playback, volume, rate, previous/next, shuffle, repeat, seeking, metadata and opening URIs work with MPRIS clients. Private mode replaces the track title with Bear Player. The StatusNotifierItem icon requires a desktop with a tray host. Bear Player registers the icon when the host appears and registers it again if the panel restarts. Click to minimize or restore, middle-click to play or pause, and scroll to adjust volume. A missing session bus does not prevent playback.
 
 The Windows notification icon supports minimize/restore, middle-click playback and a right-click menu for transport and quit. Bear Player restores the icon after Explorer restarts and retries every five seconds while the tray is unavailable. Hotkeys remain independent of icon registration. With media loaded and the Windows player in the background, the tray window requests Play/Pause, Stop, Previous and Next system hotkeys. Keys owned by another application may be unavailable. Returning to the player releases those registrations and SDL handles the keys. On Linux, desktop shortcuts can use MPRIS. The Linux session test runs under a private D-Bus session. Physical tray presentation and global key routing still need desktop testing.

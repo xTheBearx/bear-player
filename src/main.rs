@@ -35,6 +35,7 @@ struct Player {
     diagnostics: bool,
     cues: Vec<Cue>,
     playing: bool,
+    stopped: bool,
     repeat: bool,
     marks: [Option<f64>; 2],
     cc: bool,
@@ -76,6 +77,18 @@ impl Player {
             Err(e) => self.msg = format!("Could not switch output · {e}"),
         }
     }
+    fn stop(&mut self) {
+        self.playing = false;
+        self.audio.pause();
+        self.loader.cancel();
+        self.discard_mark();
+        // A live source cannot rewind. Release it now and reconnect on Play.
+        if self.media.as_ref().is_some_and(|m| m.live) {
+            self.media = None;
+        }
+        self.seek(0.);
+        self.stopped = true;
+    }
     fn seek(&mut self, t: f64) {
         if self.media.as_ref().is_some_and(|m| m.live) {
             self.msg = "Live radio cannot seek".into();
@@ -90,6 +103,9 @@ impl Player {
         self.ui.behind = false;
         self.audio.clear();
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
+        if self.pos > 0. {
+            self.stopped = false;
+        }
         if let Some(m) = &mut self.media {
             m.delay = self.sound.delay;
             m.seek(self.pos)
@@ -117,6 +133,7 @@ impl Player {
         self.ui.audio_index = 0;
         self.msg.clear();
         self.media = None;
+        self.stopped = false;
         self.playing = true;
         self.loader.open(self.list[self.idx].clone(), 0, restore);
     }
@@ -318,8 +335,7 @@ impl Player {
         }
         if self.pos >= m.duration() {
             if m.live {
-                self.playing = false;
-                self.audio.pause();
+                self.stop();
                 self.msg = "Radio stream ended".into();
                 return Ok(());
             }
@@ -382,7 +398,11 @@ impl Player {
                 }
             }
             K::F3 => self.diagnostics = !self.diagnostics,
+            K::Space if self.stopped && self.media.is_none() && !self.list.is_empty() => {
+                self.start(self.idx, false);
+            }
             K::Space if self.media.is_some() || self.loader.busy() => {
+                self.stopped = false;
                 if !self.playing
                     && self
                         .media
@@ -397,10 +417,7 @@ impl Player {
                     self.remember()
                 }
             }
-            K::S => {
-                self.playing = false;
-                self.seek(0.)
-            }
+            K::S => self.stop(),
             K::Left => self.seek(self.pos - 5.),
             K::Right => self.seek(self.pos + 5.),
             K::N => self.advance(true),
@@ -551,6 +568,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         media: None,
         cues: vec![],
         playing: false,
+        stopped: true,
         repeat: false,
         marks: [None; 2],
         cc: true,
@@ -600,6 +618,7 @@ mod tests {
                 .map(|m| Playback::new(m).unwrap()),
             cues: vec![],
             playing: true,
+            stopped: false,
             repeat: false,
             marks: [None; 2],
             cc: true,

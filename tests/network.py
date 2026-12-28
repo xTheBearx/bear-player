@@ -73,7 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
             import rtp_video
             rtp_video.check(root,run,env)
             env["BEAR_HLS"]=f"https://127.0.0.1:{http.server_port}/low.m3u8"
+            hits.clear()
+            env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
             subprocess.run(["cargo","test","--locked","--bin","bear-player","cancel_hls","--","--ignored"],check=True,env=env,timeout=30)
+            assert hits.count("/show0.ts")==2, hits
             assert not list(root.glob("bear-net-*"))
         finally:
             http.shutdown()

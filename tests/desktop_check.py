@@ -77,7 +77,8 @@ def main():
         "views": "Press 1, 2, 3 and 1. Does the moving bar continue across all views?",
         "seek": "Pause, seek backwards and forwards, resume. Are the cues still synchronized?",
         "output": "Switch audio output devices and back in Audio. Is sound routed correctly?",
-        "tray": "Use the tray to hide and restore the window and toggle playback. Did each work?",
+        "tray": "Use the tray to minimize and restore the window and toggle playback. Did each work?",
+        "foreground": "Open the network address field. Does holding Play/Pause toggle once and leave the field open?",
         "transport": "Focus another app. Do physical Play/Pause and Stop each act exactly once?",
         "playlist": "With another app focused, do Next and Previous switch between blue and orange?",
     }

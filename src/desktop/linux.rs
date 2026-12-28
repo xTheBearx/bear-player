@@ -193,7 +193,7 @@ fn property(s: &State, name: &str) -> P {
                 c"video/x-matroska",
                 c"audio/flac",
             ]),
-            "PlaybackStatus" => text(if !s.loaded {
+            "PlaybackStatus" => text(if !s.loaded || s.stopped {
                 "Stopped"
             } else if s.playing {
                 "Playing"
@@ -227,7 +227,8 @@ fn property(s: &State, name: &str) -> P {
                 c"b".as_ptr(),
                 i32::from(match name {
                     "CanQuit" | "CanRaise" | "CanControl" => true,
-                    "CanPlay" | "CanPause" => s.loaded,
+                    "CanPlay" => s.can_play,
+                    "CanPause" => s.loaded && !s.stopped,
                     "CanGoNext" | "CanGoPrevious" => s.next,
                     "CanSeek" => s.seek,
                     "Shuffle" => s.shuffle,
@@ -429,6 +430,30 @@ impl Drop for Native {
 mod tests {
     use super::*;
 
+    #[test]
+    fn playback_status_distinguishes_stop_from_pause_at_zero() {
+        unsafe extern "C" {
+            fn g_variant_unref(value: P);
+        }
+        for (playing, stopped, expected) in [
+            (false, true, "Stopped"),
+            (false, false, "Paused"),
+            (true, false, "Playing"),
+        ] {
+            let state = State {
+                playing,
+                stopped,
+                loaded: true,
+                can_play: true,
+                ..Default::default()
+            };
+            unsafe {
+                let value = property(&state, "PlaybackStatus");
+                assert_eq!(string(g_variant_get_string(value, null_mut())), expected);
+                g_variant_unref(value);
+            }
+        }
+    }
     #[test]
     fn tray_and_transport_commands_preserve_order() {
         for name in [

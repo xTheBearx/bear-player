@@ -217,8 +217,7 @@ impl Player {
         if let Some(i) = next {
             self.start(i, false)
         } else {
-            self.playing = false;
-            self.seek(0.);
+            self.stop();
             self.remember()
         }
     }
@@ -448,11 +447,8 @@ impl Player {
     fn clear(&mut self) {
         self.ui.watch = Default::default();
         self.ui.compare.close();
-        self.audio.clear();
-        self.loader.cancel();
         self.remember();
-        self.playing = false;
-        self.seek(0.);
+        self.stop();
         self.media = None;
         self.idx = 0;
         self.list.clear();
@@ -524,6 +520,36 @@ impl Player {
             Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
             Err(e) => self.msg = e,
         }
+    }
+    // Media keys are independent of text entry. Consume repeats without
+    // toggling twice or skipping through the playlist while a key is held.
+    fn media_key(&mut self, event: &Event, c: &mut WindowCanvas) -> Result<bool, String> {
+        let Event::KeyDown {
+            keycode: Some(key),
+            keymod,
+            repeat,
+            ..
+        } = *event
+        else {
+            return Ok(false);
+        };
+        let transport = match key {
+            K::AudioPlay => K::Space,
+            K::AudioPrev => K::P,
+            K::AudioNext => K::N,
+            K::AudioStop => K::S,
+            _ => return Ok(false),
+        };
+        if !repeat {
+            let ctrl =
+                keymod.intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
+            if let Some(action) = self.ui.bindings.lookup(key, ctrl) {
+                self.action(action, c)?;
+            } else {
+                self.key(transport);
+            }
+        }
+        Ok(true)
     }
     fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
         let page = self.ui.page;
@@ -1005,6 +1031,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 activity = Instant::now();
                 p.ui.hidden = false;
             }
+            if p.media_key(&e, &mut c)? {
+                continue;
+            }
             let action = match e {
                 Event::TextInput { text, .. } if p.ui.menu == Some(Menu::Network) => {
                     if p.ui.url.len() + text.len() <= 8192 {
@@ -1120,10 +1149,6 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         binding
                     } else {
                         match k {
-                            K::AudioPlay => Action::Key(K::Space),
-                            K::AudioPrev => Action::Key(K::P),
-                            K::AudioNext => Action::Key(K::N),
-                            K::AudioStop => Action::Key(K::S),
                             K::Escape if p.ui.pip.is_some() => Action::Key(K::Y),
                             K::Escape if p.ui.menu.is_some() => Action::Hide,
                             K::Escape if c.window().fullscreen_state() != FullscreenType::Off => {
@@ -1367,6 +1392,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
+    integration::exercise_transport(p, &mut c);
     let reference = dir.join("double.y4m");
     let mut faster = data.clone();
     let k = faster.windows(3).position(|v| v == b"F1:").unwrap();

@@ -1,5 +1,5 @@
 #!/bin/bash
-set -eu
+set -euo pipefail
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy G_DEBUG=fatal-criticals
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -17,39 +17,40 @@ call_player(){
 }
 prop=org.freedesktop.DBus.Properties
 player=org.mpris.MediaPlayer2.Player
-for n in $(seq 1 100); do
-    if call_player "$prop.Get" "$player" PlaybackStatus 2>/dev/null | grep -q Playing; then break; fi
-    sleep 0.05
-done
-call_player "$player.Pause"
-sleep 0.1
-call_player "$prop.Get" "$player" PlaybackStatus | grep Paused
-call_player "$prop.Get" "$player" Metadata | grep 'Bear Player'
-call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 12000000
-sleep 0.1
-call_player "$prop.Get" "$player" Position | grep 12000000
-call_player "$prop.Set" "$player" Volume '<0.25>'
-sleep 0.1
-call_player "$prop.Get" "$player" Volume | grep 0.25
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
-sleep 0.1
-call_player "$prop.Get" "$player" PlaybackStatus | grep Playing
-# Verify command routing on the same stereo/visual cue used on real devices.
-wait_track(){
+wait_property(){
+    local value=""
     for n in $(seq 1 100); do
-        if call_player "$prop.Get" "$player" Metadata | grep -q "/track/$1'"; then return 0; fi
+        if value=$(call_player "$prop.Get" "$player" "$1" 2>/dev/null) && [[ "$value" == *"$2"* ]]; then
+            echo "$value"
+            return 0
+        fi
         sleep 0.05
     done
-    echo "Expected track $1" >&2
+    echo "Expected $1 to contain $2, got $value" >&2
     return 1
 }
-call_player "$player.Next"
-wait_track 1
+wait_property PlaybackStatus Playing
 call_player "$player.Pause"
-sleep 0.1
+wait_property PlaybackStatus Paused
+wait_property Metadata 'Bear Player'
+call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 12000000
+wait_property Position 12000000
+call_player "$prop.Set" "$player" Volume '<0.25>'
+wait_property Volume 0.25
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
+wait_property PlaybackStatus Playing
+# Verify command routing on the same stereo/visual cue used on real devices.
+call_player "$player.Next"
+wait_property Metadata "/track/1'"
+call_player "$player.Pause"
+wait_property PlaybackStatus Paused
+if /usr/bin/python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+    /usr/bin/python3 tests/tray_host.py
+else
+    echo "Tray host replacement test skipped (install python3-gi)" >&2
+fi
 call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/1 21000000
-sleep 0.1
-call_player "$prop.Get" "$player" Position | grep 21000000
+wait_property Position 21000000
 # The first item is no longer current. Out-of-range positions on
 # the current item must also leave the paused timeline unchanged.
 call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 1000000
@@ -57,10 +58,21 @@ call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/1 31000000
 sleep 0.1
 call_player "$prop.Get" "$player" Position | grep 21000000
 call_player "$player.Play"
-sleep 0.1
-call_player "$prop.Get" "$player" PlaybackStatus | grep Playing
+wait_property PlaybackStatus Playing
+call_player "$player.Stop"
+wait_property PlaybackStatus Stopped
+wait_property Position 'int64 0>'
+call_player "$player.Play"
+wait_property PlaybackStatus Playing
 call_player "$player.Previous"
-wait_track 0
+wait_property Metadata "/track/0'"
+call_player "$player.Stop"
+call_player "$player.Stop"
+wait_property PlaybackStatus Stopped
+wait_property Position 'int64 0>'
+wait_property CanPlay true
+call_player "$player.Play"
+wait_property PlaybackStatus Playing
 call_player org.mpris.MediaPlayer2.Quit
 wait "$pid"
 trap 'rm -rf "$work"' EXIT

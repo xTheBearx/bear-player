@@ -31,6 +31,8 @@ struct State {
     length: i64,
     position: i64,
     playing: bool,
+    stopped: bool,
+    can_play: bool,
     loaded: bool,
     seek: bool,
     next: bool,
@@ -56,6 +58,8 @@ fn snapshot(p: &Player, private: bool) -> State {
             .map_or(0, |m| (m.duration() * 1e6) as i64),
         position: (p.pos * 1e6) as i64,
         playing: p.playing,
+        stopped: p.stopped,
+        can_play: m.is_some() || p.loader.busy() || (p.stopped && !p.list.is_empty()),
         loaded: m.is_some(),
         seek: m.is_some_and(|m| !m.live),
         next: p.list.len() > 1,
@@ -89,71 +93,80 @@ impl Controls {
         if let Some(native) = self.native.as_mut() {
             let state = snapshot(p, self.private);
             #[cfg(windows)]
-            native.background_keys(state.loaded && !c.window().has_input_focus());
-            for cmd in native.tick(&state) {
-                match cmd {
-                    Command::Quit => {
-                        p.remember();
-                        return false;
-                    }
-                    Command::Raise => {
-                        c.window_mut().show();
-                        c.window_mut().restore();
-                        c.window_mut().raise()
-                    }
-                    Command::ToggleWindow => {
-                        if c.window().is_minimized() || c.window().window_flags() & 8 != 0 {
-                            c.window_mut().show();
-                            c.window_mut().restore();
-                            c.window_mut().raise()
-                        } else {
-                            c.window_mut().minimize()
-                        }
-                    }
-                    Command::Toggle => p.key(K::Space),
-                    Command::Play if !p.playing => p.key(K::Space),
-                    Command::Pause if p.playing => p.key(K::Space),
-                    Command::Stop => p.key(K::S),
-                    Command::Previous => p.key(K::P),
-                    Command::Next => p.key(K::N),
-                    // Earlier commands in this batch can switch tracks.
-                    Command::Jump(delta) if p.media.as_ref().is_some_and(|m| !m.live) => {
-                        p.seek(p.pos + delta)
-                    }
-                    Command::Position(id, t)
-                        if p.media.as_ref().is_some_and(|m| {
-                            !m.live && accepts_position(&id, p.idx, t, m.duration())
-                        }) =>
-                    {
-                        p.seek(t)
-                    }
-                    Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., 1.),
-                    Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., 1.),
-                    Command::Speed(v) if v.is_finite() => {
-                        p.speed = v.clamp(0.5, 2.);
-                        p.seek(p.pos)
-                    }
-                    Command::Shuffle(value) => {
-                        p.ui.shuffle = value;
-                        p.reset_order()
-                    }
-                    Command::Repeat(one, all) => {
-                        p.repeat = one;
-                        p.ui.repeat_all = all
-                    }
-                    Command::Open(url) => {
-                        if bear_player::network::remote(std::path::Path::new(&url)) {
-                            p.ingest(vec![url.into()], true)
-                        } else if let Some(path) = file_uri(&url) {
-                            p.ingest(vec![path.into()], true)
-                        }
-                    }
-                    _ => (),
-                }
-            }
+            native.background_keys(state.can_play && !c.window().has_input_focus());
+            return dispatch(native.tick(&state), p, c);
         }
         true
     }
+}
+
+fn dispatch(
+    commands: impl IntoIterator<Item = Command>,
+    p: &mut Player,
+    c: &mut WindowCanvas,
+) -> bool {
+    for cmd in commands {
+        match cmd {
+            Command::Quit => {
+                p.remember();
+                return false;
+            }
+            Command::Raise => {
+                c.window_mut().show();
+                c.window_mut().restore();
+                c.window_mut().raise()
+            }
+            Command::ToggleWindow => {
+                if c.window().is_minimized() || c.window().window_flags() & 8 != 0 {
+                    c.window_mut().show();
+                    c.window_mut().restore();
+                    c.window_mut().raise()
+                } else {
+                    c.window_mut().minimize()
+                }
+            }
+            Command::Toggle => p.key(K::Space),
+            Command::Play if !p.playing => p.key(K::Space),
+            Command::Pause if p.playing => p.key(K::Space),
+            Command::Stop => p.key(K::S),
+            Command::Previous => p.key(K::P),
+            Command::Next => p.key(K::N),
+            // Earlier commands in this batch can switch tracks.
+            Command::Jump(delta) if p.media.as_ref().is_some_and(|m| !m.live) => {
+                p.seek(p.pos + delta)
+            }
+            Command::Position(id, t)
+                if p.media
+                    .as_ref()
+                    .is_some_and(|m| !m.live && accepts_position(&id, p.idx, t, m.duration())) =>
+            {
+                p.seek(t)
+            }
+            Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., 1.),
+            Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., 1.),
+            Command::Speed(v) if v.is_finite() => {
+                p.speed = v.clamp(0.5, 2.);
+                p.seek(p.pos)
+            }
+            Command::Shuffle(value) => {
+                p.ui.shuffle = value;
+                p.reset_order()
+            }
+            Command::Repeat(one, all) => {
+                p.repeat = one;
+                p.ui.repeat_all = all
+            }
+            Command::Open(url) => {
+                if bear_player::network::remote(std::path::Path::new(&url)) {
+                    p.ingest(vec![url.into()], true)
+                } else if let Some(path) = file_uri(&url) {
+                    p.ingest(vec![path.into()], true)
+                }
+            }
+            _ => (),
+        }
+    }
+    true
 }
 
 fn file_uri(url: &str) -> Option<PathBuf> {
@@ -199,4 +212,73 @@ fn positions_require_the_current_track_and_a_valid_time() {
     assert!(!accepts_position(track, 8, 1., 20.));
     assert!(!accepts_position(track, 7, -1., 20.));
     assert!(!accepts_position(track, 7, 21., 20.));
+}
+
+#[cfg(test)]
+pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
+    let press = |p: &mut Player, c: &mut WindowCanvas, key, repeat| {
+        p.media_key(
+            &Event::KeyDown {
+                timestamp: 0,
+                window_id: c.window().id(),
+                keycode: Some(key),
+                scancode: None,
+                keymod: sdl2::keyboard::Mod::NOMOD,
+                repeat,
+            },
+            c,
+        )
+        .unwrap()
+    };
+    p.ui.menu = Some(Menu::Network);
+    assert!(!press(p, c, K::S, false));
+    assert!(press(p, c, K::AudioPlay, false));
+    assert!(press(p, c, K::AudioPlay, true));
+    assert!(!p.playing && !snapshot(p, true).stopped);
+    assert!(p.ui.menu == Some(Menu::Network));
+    p.ui.menu = None;
+    let old = std::mem::replace(
+        &mut p.ui.bindings,
+        bindings::Bindings::parse(&format!("{}=disabled", K::AudioPlay.name())).unwrap(),
+    );
+    assert!(press(p, c, K::AudioPlay, false));
+    assert!(!p.playing);
+    p.ui.bindings = old;
+    assert!(press(p, c, K::AudioNext, false));
+    assert!(press(p, c, K::AudioNext, true));
+    assert_eq!(p.idx, 1);
+    // A stop while opening must not be undone by a late worker completion.
+    assert!(press(p, c, K::AudioStop, false));
+    p.poll_open();
+    assert!(p.stopped && !p.playing && !p.loader.busy());
+    assert!(snapshot(p, true).can_play);
+    assert!(dispatch([Command::Play], p, c));
+    p.wait_ready();
+    assert!(p.playing && !p.stopped);
+    assert!(press(p, c, K::AudioPrev, false));
+    p.wait_ready();
+    assert_eq!(p.idx, 0);
+    assert!(dispatch(
+        [Command::Pause, Command::Jump(3.), Command::Pause],
+        p,
+        c
+    ));
+    assert_eq!(p.pos, 3.);
+    assert!(!p.playing && !p.stopped);
+    assert!(dispatch([Command::Stop, Command::Stop], p, c));
+    let state = snapshot(p, true);
+    assert!(state.stopped && !state.playing && state.loaded);
+    assert_eq!(state.position, 0);
+    assert!(dispatch([Command::Play, Command::Play], p, c));
+    p.wait_ready();
+    assert!(p.playing && !p.stopped);
+    // Exercise the no-rewind path without needing a network stream.
+    p.media.as_mut().unwrap().live = true;
+    p.audio.queue_audio(&[0.; 128]).unwrap();
+    assert!(dispatch([Command::Stop], p, c));
+    assert!(p.media.is_none() && snapshot(p, true).can_play);
+    assert_eq!(p.queued(), 0);
+    assert!(dispatch([Command::Toggle], p, c));
+    p.wait_ready();
+    assert!(p.playing && !p.stopped);
 }

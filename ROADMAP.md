@@ -254,6 +254,9 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Tray integration, SDL media keys and Linux MPRIS
 - [x] Request available Windows media keys during background playback and release on focus or close
 - [x] Re-register tray icons after panel or Explorer restart and retain Windows hotkey handling when the tray is unavailable
+- [x] Check SDL media keys during text input, repeat suppression, Stop during loading and MPRIS stop/restart with dummy devices
+- [x] Test registration and tray commands through two consecutive simulated Linux hosts on a private D-Bus session
+- [x] Verify that Pause retains a live HLS source, Stop releases the worker and queued audio, and Play reconnects to the local HTTPS server
 - [ ] Validate physical tray icons and global multimedia key routing
 - [x] Portable storage and privacy mode
 - [x] HTTP, HTTPS, internet radio and network buffer controls
