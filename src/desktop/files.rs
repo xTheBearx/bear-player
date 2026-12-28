@@ -131,6 +131,7 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                         | "aac"
                         | "flac"
                         | "ogg"
+                        | "opus"
                         | "oga"
                         | "au"
                         | "h264"

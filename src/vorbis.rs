@@ -707,102 +707,112 @@ impl Track {
         (m.samples.len() == end - start).then_some(())
     }
     pub(super) fn ogg<R: Read + Seek>(m: &mut Media, r: &mut R) -> Option<Self> {
-        let len = r.seek(SeekFrom::End(0)).ok()?;
-        r.rewind().ok()?;
-        let mut serial = None;
-        let mut seq = 0;
-        let mut pos = 0;
-        let mut packet = vec![];
-        let mut ranges = vec![];
         let mut ident = vec![];
         let mut track: Option<Self> = None;
-        let mut count = 0;
-        while pos < len {
-            crate::index::active()?;
-            let mut page = vec![0; 27];
-            r.read_exact(&mut page).ok()?;
-            if !page.starts_with(b"OggS\0")
-                || *serial.get_or_insert(le(&page, 14)?) != le(&page, 14)?
-                || le(&page, 18)? != seq
-                || (page[5] & 1 != 0) != (!packet.is_empty())
-            {
-                return None;
-            }
-            seq += 1;
-            let offset = 27 + page[26] as usize;
-            page.resize(offset, 0);
-            r.read_exact(&mut page[27..]).ok()?;
-            let size = offset + page[27..].iter().map(|&v| v as usize).sum::<usize>();
-            page.resize(size, 0);
-            r.read_exact(&mut page[offset..]).ok()?;
-            let mut crc = 0u32;
-            for (i, &v) in page.iter().enumerate() {
-                if !(22..26).contains(&i) {
-                    crc ^= (v as u32) << 24
-                }
-                for _ in 0..8 {
-                    crc = crc << 1 ^ if crc >> 31 != 0 { 0x04c11db7 } else { 0 }
-                }
-            }
-            if crc != le(&page, 22)? as u32 {
-                return None;
-            }
-            let mut p = offset;
-            let mut start = p;
-            for &v in &page[27..offset] {
-                p += v as usize;
-                if v == 255 && p < size {
-                    continue;
-                }
-                if start < p {
-                    ranges.push((pos + start as u64, p - start));
-                    packet.extend_from_slice(&page[start..p])
-                }
-                start = p;
-                if packet.len() > 16 << 20 {
-                    return None;
-                }
-                if v == 255 {
-                    continue;
-                }
-                match count {
-                    0 => {
-                        if !packet.starts_with(b"\x01vorbis") {
-                            return None;
-                        }
-                        ident = packet.clone()
+        let n = scan_ogg(r, |count, packet, ranges| {
+            match count {
+                0 => {
+                    if !packet.starts_with(b"\x01vorbis") {
+                        return None;
                     }
-                    1 => {
-                        if !packet.starts_with(b"\x03vorbis") {
-                            return None;
-                        }
-                    }
-                    2 => track = Some(Self::new(Decoder::new(&ident, &packet, m)?)),
-                    _ => {
-                        let t = track.as_mut()?;
-                        if ranges.len() > 1 {
-                            t.splits.insert(t.offsets.len(), ranges[1..].to_vec());
-                        }
-                        t.add(*ranges.first()?, *packet.first()?)?;
+                    ident = packet.to_vec()
+                }
+                1 => {
+                    if !packet.starts_with(b"\x03vorbis") {
+                        return None;
                     }
                 }
-                packet.clear();
-                ranges.clear();
-                count += 1;
-            }
-            pos += size as u64;
-            if page[5] & 4 != 0 {
-                let mut t = track?;
-                let n = u64::from_le_bytes(page[6..14].try_into().ok()?);
-                if pos != len || !packet.is_empty() || n == 0 || n > t.samples as u64 {
-                    return None;
+                2 => track = Some(Self::new(Decoder::new(&ident, packet, m)?)),
+                _ => {
+                    let t = track.as_mut()?;
+                    if ranges.len() > 1 {
+                        t.splits.insert(t.offsets.len(), ranges[1..].to_vec());
+                    }
+                    t.add(*ranges.first()?, *packet.first()?)?;
                 }
-                t.samples = n as usize;
-                return Some(t);
+            }
+            Some(())
+        })?;
+        let mut t = track?;
+        if n > t.samples as u64 {
+            return None;
+        }
+        t.samples = n as usize;
+        Some(t)
+    }
+}
+pub(super) fn scan_ogg<R: Read + Seek>(
+    r: &mut R,
+    mut visit: impl FnMut(usize, &[u8], &[(u64, usize)]) -> Option<()>,
+) -> Option<u64> {
+    let len = r.seek(SeekFrom::End(0)).ok()?;
+    r.rewind().ok()?;
+    let mut serial = None;
+    let mut seq = 0;
+    let mut pos = 0;
+    let mut packet = vec![];
+    let mut ranges = vec![];
+    let mut count = 0;
+    while pos < len {
+        crate::index::active()?;
+        let mut page = vec![0; 27];
+        r.read_exact(&mut page).ok()?;
+        if !page.starts_with(b"OggS\0")
+            || *serial.get_or_insert(le(&page, 14)?) != le(&page, 14)?
+            || le(&page, 18)? != seq
+            || (page[5] & 1 != 0) != (!packet.is_empty())
+        {
+            return None;
+        }
+        seq += 1;
+        let offset = 27 + page[26] as usize;
+        page.resize(offset, 0);
+        r.read_exact(&mut page[27..]).ok()?;
+        let size = offset + page[27..].iter().map(|&v| v as usize).sum::<usize>();
+        page.resize(size, 0);
+        r.read_exact(&mut page[offset..]).ok()?;
+        let mut crc = 0u32;
+        for (i, &v) in page.iter().enumerate() {
+            if !(22..26).contains(&i) {
+                crc ^= (v as u32) << 24
+            }
+            for _ in 0..8 {
+                crc = crc << 1 ^ if crc >> 31 != 0 { 0x04c11db7 } else { 0 }
             }
         }
-        None
+        if crc != le(&page, 22)? as u32 {
+            return None;
+        }
+        let mut p = offset;
+        let mut start = p;
+        for &v in &page[27..offset] {
+            p += v as usize;
+            if v == 255 && p < size {
+                continue;
+            }
+            if start < p {
+                ranges.push((pos + start as u64, p - start));
+                packet.extend_from_slice(&page[start..p])
+            }
+            start = p;
+            if packet.len() > 16 << 20 {
+                return None;
+            }
+            if v == 255 {
+                continue;
+            }
+            visit(count, &packet, &ranges)?;
+            packet.clear();
+            ranges.clear();
+            count += 1;
+        }
+        pos += size as u64;
+        if page[5] & 4 != 0 {
+            let n = u64::from_le_bytes(page[6..14].try_into().ok()?);
+            return (pos == len && packet.is_empty() && n > 0).then_some(n);
+        }
     }
+    None
 }
 pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     let mut r = Cursor::new(data);

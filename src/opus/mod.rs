@@ -1,0 +1,726 @@
+// RFC 6716 sections 4.1 and 4.2. The range coder works from the high
+// end of the interval. The first symbol absorbs integer division errors.
+mod tables;
+use tables::*;
+struct Range<'a> {
+    data: &'a [u8],
+    pos: usize,
+    range: u32,
+    value: u32,
+}
+impl<'a> Range<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        let mut s = Self {
+            data,
+            pos: 0,
+            range: 128,
+            value: 127 - (data.first().copied().unwrap_or(0) >> 1) as u32,
+        };
+        s.normalize();
+        s
+    }
+    fn normalize(&mut self) {
+        // RFC 6716 section 4.1.2.1 requires zero extension at frame boundaries.
+        while self.range <= 1 << 23 {
+            let byte = |i| self.data.get(i).copied().unwrap_or(0) as u32;
+            let next = ((byte(self.pos) << 7) | (byte(self.pos + 1) >> 1)) & 255;
+            self.pos += 1;
+            self.range <<= 8;
+            self.value = (self.value << 8) | (255 - next);
+        }
+    }
+    fn read(&mut self, p: &[i32]) -> usize {
+        let step = self.range >> 8;
+        let mut high = 256;
+        for (i, &mass) in p.iter().enumerate() {
+            high -= mass as u32;
+            let bottom = high * step;
+            if self.value >= bottom {
+                self.value -= bottom;
+                self.range = if i == 0 {
+                    self.range - bottom
+                } else {
+                    step * mass as u32
+                };
+                self.normalize();
+                return i;
+            }
+        }
+        unreachable!()
+    }
+    fn bit(&mut self) -> bool {
+        self.read(&[128, 128]) != 0
+    }
+    fn shell(&mut self, x: &mut [i32], n: usize, level: usize) {
+        if n == 0 {
+            return;
+        }
+        if x.len() == 1 {
+            x[0] = n as i32;
+            return;
+        }
+        let a = self.read(SPLIT[level * 16 + n - 1]);
+        let (l, r) = x.split_at_mut(x.len() / 2);
+        self.shell(l, a, level + 1);
+        self.shell(r, n - a, level + 1)
+    }
+    fn excitation(&mut self, kind: usize, len: usize) -> Vec<f64> {
+        let mut seed = self.read(&[64; 4]) as u32;
+        let rate = self.read(RATE[usize::from(kind >= 4)]);
+        let mut blocks = Vec::new();
+        for _ in 0..len.div_ceil(16) {
+            let mut n = self.read(PULSE[rate]);
+            let mut bits = 0;
+            while n == 17 {
+                bits += 1;
+                n = self.read(PULSE[if bits == 10 { 10 } else { 9 }]);
+            }
+            blocks.push((n, bits, [0; 16]));
+        }
+        for (n, _, x) in &mut blocks {
+            self.shell(x, *n, 0)
+        }
+        for (_, bits, x) in &mut blocks {
+            for a in x {
+                for _ in 0..*bits {
+                    *a = *a * 2 + self.read(&[136, 120]) as i32;
+                }
+            }
+        }
+        let mut e = vec![];
+        for (n, _, x) in blocks {
+            for mut a in x {
+                if a != 0 && self.read(SIGN[kind * 7 + n.min(6)]) == 0 {
+                    a = -a
+                }
+                let offset = [25, 60, 25, 60, 8, 25][kind];
+                let v = (a * 256 - a.signum() * 20 + offset) as f64 / 8388608.;
+                seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
+                e.push(if seed >> 31 != 0 { -v } else { v });
+                seed = seed.wrapping_add(a as u32);
+            }
+        }
+        e
+    }
+    fn lsf(&mut self, wb: usize, voiced: bool) -> Vec<i32> {
+        let index = wb * 32 + self.read(LSF[2 * wb + voiced as usize]);
+        let book = BOOK[index];
+        let d = book.len();
+        let mut v = vec![];
+        for &pdf in SELECT[index] {
+            let mut a = self.read(SECOND[pdf as usize]) as i32 - 4;
+            if a.abs() == 4 {
+                a += a.signum() * self.read(EXT[0]) as i32
+            }
+            v.push(a);
+        }
+        let mut res = 0;
+        for k in (0..d).rev() {
+            let a = v[k];
+            let pred = if k + 1 == d {
+                0
+            } else {
+                PRED[WEIGHT[index][k] as usize][k]
+            };
+            res = ((res * pred) >> 8) + (((a * 1024 - a.signum() * 102) * [11796, 9830][wb]) >> 16);
+            let lo = if k == 0 { 0 } else { book[k - 1] };
+            let hi = book.get(k + 1).copied().unwrap_or(256);
+            let square = (1024 / (book[k] - lo) + 1024 / (hi - book[k])) << 16;
+            let i = 32 - square.leading_zeros();
+            let f = (square >> (i - 8)) & 127;
+            let y = if i & 1 != 0 { 32768 } else { 46214 } >> ((32 - i) / 2);
+            let w = y + ((213 * f * y) >> 16);
+            v[k] = (book[k] * 128 + res * 16384 / w).clamp(0, 32767);
+        }
+        let min = MIN[wb];
+        for _ in 0..20 {
+            let (k, gap) = (0..=d)
+                .map(|i| {
+                    (
+                        i,
+                        v.get(i).copied().unwrap_or(32768)
+                            - if i == 0 { 0 } else { v[i - 1] }
+                            - min[i],
+                    )
+                })
+                .min_by_key(|p| p.1)
+                .unwrap();
+            if gap >= 0 {
+                return v;
+            }
+            if k == 0 {
+                v[0] = min[0]
+            } else if k == d {
+                v[d - 1] = 32768 - min[d]
+            } else {
+                let half = min[k] / 2;
+                let mid = ((v[k] + v[k - 1] + 1) / 2).clamp(
+                    min[..k].iter().sum::<i32>() + half,
+                    32768 - min[k + 1..].iter().sum::<i32>() - half,
+                );
+                v[k - 1] = mid - half;
+                v[k] = v[k - 1] + min[k];
+            }
+        }
+        v.sort_unstable();
+        let mut a = 0;
+        for k in 0..d {
+            a = v[k].max(a + min[k]);
+            v[k] = a
+        }
+        a = 32768;
+        for k in (0..d).rev() {
+            a = v[k].min(a - min[k + 1]);
+            v[k] = a
+        }
+        v
+    }
+}
+
+fn lpc(v: &[i32]) -> Vec<f64> {
+    let d = v.len();
+    let mut c = vec![0i64; d];
+    for (&n, &k) in v.iter().zip(ORDER[usize::from(d == 16)]) {
+        let i = (n >> 8) as usize;
+        let f = n & 255;
+        c[k as usize] = ((COS[0][i] * (256 - f) + COS[0][i + 1] * f + 4) >> 3) as i64;
+    }
+    let poly = |start| {
+        let mut p = vec![65536i64];
+        for &a in c.iter().skip(start).step_by(2) {
+            let mut b = vec![0; p.len() + 2];
+            for (j, &x) in p.iter().enumerate() {
+                b[j] += x;
+                b[j + 1] -= (a * x + 32768) >> 16;
+                b[j + 2] += x
+            }
+            p = b;
+        }
+        p
+    };
+    let p = poly(0);
+    let q = poly(1);
+    (0..d)
+        .map(|k| ((q[k] - q[k + 1] - p[k] - p[k + 1] + 16) >> 5) as f64 / 4096.)
+        .collect()
+}
+#[derive(Default, Clone)]
+struct Silk {
+    history: Vec<f64>,
+    prev: Vec<i32>,
+    log: i32,
+    pitch: i32,
+}
+impl Silk {
+    fn frame(
+        &mut self,
+        r: &mut Range,
+        bw: usize,
+        active: bool,
+        short: bool,
+        first: bool,
+        scale_coded: bool,
+    ) -> Option<Vec<f64>> {
+        let khz = 8 + 4 * bw;
+        let wb = usize::from(bw == 2);
+        let n = khz * 5;
+        let count = if short { 2 } else { 4 };
+        let kind = if active {
+            2 + r.read(&[24, 74, 148, 10])
+        } else {
+            r.read(&[26, 230])
+        };
+        let voiced = kind >= 4;
+        let mut gains = vec![];
+        for i in 0..count {
+            if first && i == 0 {
+                let g = 8 * r.read(GAIN[kind / 2]) + r.read(&[32; 8]);
+                self.log = (g as i32).max(self.log - 16)
+            } else {
+                let delta = r.read(DELTA[0]) as i32;
+                self.log = (self.log + delta - 4).max(2 * delta - 16).clamp(0, 63)
+            }
+            let log = ((0x1D1C71 * self.log) >> 16) + 2090;
+            let f = log & 127;
+            let base = 1i64 << (log >> 7);
+            gains.push(
+                (base + (((-174 * f * (128 - f) >> 16) + f) as i64) * (base >> 7)) as f64 / 65536.,
+            );
+        }
+        let lsf = r.lsf(wb, voiced);
+        let mut w = if short { 4 } else { r.read(INTERP[0]) as i32 };
+        if self.prev.len() != lsf.len() {
+            w = 4
+        }
+        let late = lpc(&lsf);
+        let early = if w == 4 {
+            late.clone()
+        } else {
+            lpc(&self
+                .prev
+                .iter()
+                .zip(&lsf)
+                .map(|(&a, &b)| a + ((w * (b - a)) >> 2))
+                .collect::<Vec<_>>())
+        };
+        self.prev = lsf;
+        let mut taps = vec![];
+        let mut lag = vec![];
+        let mut scale = 15565. / 16384.;
+        if voiced {
+            let delta = if !first && self.pitch != 0 {
+                r.read(CHANGE[0])
+            } else {
+                0
+            };
+            self.pitch = if delta != 0 {
+                self.pitch + delta as i32 - 9
+            } else {
+                (khz * 2 + khz / 2 * r.read(HIGH[0]) + r.read(LOW[bw])) as i32
+            };
+            let idx = 2 * usize::from(bw != 0) + usize::from(!short);
+            for &off in LAG[[0, 3, 14, 26][idx] + r.read(CONTOUR[idx])] {
+                lag.push((self.pitch + off).clamp(2 * khz as i32, 18 * khz as i32) as usize);
+            }
+            let period = r.read(PERIOD[0]);
+            for _ in 0..count {
+                taps.push(TAPS[[0, 8, 24][period] + r.read(FILTER[period])]);
+            }
+            if scale_coded {
+                scale = [15565., 12288., 8192.][r.read(&[128, 64, 64])] / 16384.;
+            }
+        } else {
+            self.pitch = 0
+        }
+        let excitation = r.excitation(kind, count * n);
+        let mut x = std::mem::take(&mut self.history);
+        x.resize(320, 0.);
+        let mut residual = vec![0.; 320 + n * count];
+        for s in 0..count {
+            let start = 320 + s * n;
+            let a = if s < 2 { &early } else { &late };
+            let predict = |x: &[f64], j: usize| {
+                a.iter()
+                    .enumerate()
+                    .map(|(k, t)| t * x[j - k - 1])
+                    .sum::<f64>()
+            };
+            if voiced {
+                let boundary = if s >= 2 && w < 4 { 320 + 2 * n } else { 320 };
+                for j in start - lag[s] - 2..start {
+                    if j < boundary {
+                        residual[j] = (x[j] - predict(&x, j)).clamp(-1., 1.)
+                            * if boundary == 320 { scale } else { 1. };
+                    }
+                }
+            }
+            for j in start..start + n {
+                let mut v = excitation[j - 320] * gains[s];
+                if voiced {
+                    for k in 0..5 {
+                        v += residual[j - lag[s] + 2 - k] * taps[s][k] as f64 / 128.;
+                    }
+                }
+                residual[j] = v;
+                let out = v + predict(&x, j);
+                if !out.is_finite() || out.abs() > 16. {
+                    return None;
+                }
+                x.push(out);
+            }
+        }
+        self.history = x[x.len() - 320..].to_vec();
+        Some(x.split_off(320))
+    }
+}
+
+fn weights(r: &mut Range) -> [f64; 2] {
+    let table = [
+        -13732, -10050, -8266, -7526, -6500, -5000, -2950, -820, 820, 2950, 5000, 6500, 7526, 8266,
+        10050, 13732,
+    ];
+    let n = r.read(&[
+        7, 2, 1, 1, 1, 10, 24, 8, 1, 1, 3, 23, 92, 23, 3, 1, 1, 8, 24, 10, 1, 1, 1, 2, 7,
+    ]);
+    let mut weight = |group: usize| {
+        let i: usize = 3usize * group + r.read(&[85, 86, 85]);
+        let f = 2 * r.read(&[51, 51, 52, 51, 51]) as i32 + 1;
+        (table[i] + (((table[i + 1] - table[i]) * 6554) >> 16) * f) as f64 / 8192.
+    };
+    let a = weight(n / 5);
+    let b = weight(n % 5);
+    [a - b, b]
+}
+impl Decoder {
+    fn decode(&mut self, toc: u8, data: &[u8]) -> Option<Vec<[f64; 2]>> {
+        let config = (toc >> 3) as usize;
+        let stereo = toc & 4 != 0;
+        let count = [1, 1, 2, 3][config % 4];
+        let bw = config / 4;
+        let short = config % 4 == 0;
+        let mut r = Range::new(data);
+        let mut active = [[false; 3]; 2];
+        let mut recovery = [0; 2];
+        for c in 0..=stereo as usize {
+            for a in &mut active[c][..count] {
+                *a = r.bit()
+            }
+            recovery[c] = r.bit() as usize;
+        }
+        for mask in &mut recovery {
+            if *mask != 0 && count > 1 {
+                *mask = r.read(if count == 2 {
+                    &[0, 53, 53, 150]
+                } else {
+                    &[0, 41, 20, 29, 41, 15, 28, 82]
+                });
+            }
+        }
+        // Redundant frames refer to earlier playback. Consume their symbols without
+        // modifying either regular prediction history.
+        for i in 0..count {
+            let side = recovery[1] >> i & 1 != 0;
+            for (c, &mask) in recovery.iter().enumerate() {
+                if mask >> i & 1 == 0 {
+                    continue;
+                }
+                if stereo && c == 0 {
+                    weights(&mut r);
+                    if !side {
+                        r.read(&[192, 64]);
+                    }
+                }
+                let independent = i == 0 || mask >> (i - 1) & 1 == 0;
+                self.fec[c].frame(&mut r, bw, true, short, independent, independent)?;
+            }
+        }
+        let mut out = vec![];
+        for i in 0..count {
+            let next = if stereo { weights(&mut r) } else { [0.; 2] };
+            let coded = stereo && (active[1][i] || r.read(&[192, 64]) == 0);
+            let mid = self
+                .silk
+                .frame(&mut r, bw, active[0][i], short, i == 0, i == 0)?;
+            let side = if coded {
+                let reset = i == 0 || self.side.prev.is_empty();
+                self.side
+                    .frame(&mut r, bw, active[1][i], short, reset, i == 0)?
+            } else {
+                self.side = Silk::default();
+                vec![0.; mid.len()]
+            };
+            for (j, (&m, &s)) in mid.iter().zip(&side).enumerate() {
+                let m = m.clamp(-1., 1.);
+                let t = ((j + 1) as f64 / ((8 + bw * 4) * 8) as f64).min(1.);
+                let w = |k: usize| self.weights[k] * (1. - t) + next[k] * t;
+                let diff = self.last[2]
+                    + w(1) * self.last[1]
+                    + w(0) * (self.last[0] + 2. * self.last[1] + m) * 0.25;
+                out.push([self.last[1] + diff, self.last[1] - diff]);
+                self.last = [self.last[1], m, s.clamp(-1., 1.)];
+            }
+            self.weights = next;
+        }
+        Some(out)
+    }
+}
+use crate::Media;
+use std::io::{Read, Seek, SeekFrom};
+
+// RFC 6716 section 3.2. Decode the framing before indexing any bytes.
+fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
+    let (&toc, mut b) = packet.split_first()?;
+    if toc >= 96 || packet.len() > 65536 {
+        return None;
+    }
+    let size = [480, 960, 1920, 2880][(toc >> 3 & 3) as usize];
+    let (count, vbr) = match toc & 3 {
+        0 => (1, false),
+        1 => (2, false),
+        2 => (2, true),
+        _ => {
+            let (&control, tail) = b.split_first()?;
+            b = tail;
+            if control & 64 != 0 {
+                loop {
+                    let (&p, tail) = b.split_first()?;
+                    b = tail.get(..tail.len().checked_sub(p.min(254) as usize)?)?;
+                    if p != 255 {
+                        break;
+                    }
+                }
+            }
+            ((control & 63) as usize, control & 128 != 0)
+        }
+    };
+    if count == 0 || count * size > 5760 {
+        return None;
+    }
+    let mut lengths = vec![];
+    if vbr {
+        for _ in 1..count {
+            let (&a, tail) = b.split_first()?;
+            b = tail;
+            let mut n = a as usize;
+            if a >= 252 {
+                let (&extra, tail) = b.split_first()?;
+                b = tail;
+                n += 4 * extra as usize
+            }
+            lengths.push(n);
+        }
+        lengths.push(b.len().checked_sub(lengths.iter().sum())?);
+    } else {
+        if !b.len().is_multiple_of(count) {
+            return None;
+        }
+        lengths.resize(count, b.len() / count);
+    }
+    let mut out = vec![];
+    for n in lengths {
+        if !(1..=1275).contains(&n) {
+            return None;
+        }
+        let (frame, tail) = b.split_at_checked(n)?;
+        b = tail;
+        out.push(frame)
+    }
+    Some((toc & !3, out, count * size))
+}
+
+#[derive(Clone, Default)]
+struct Decoder {
+    silk: Silk,
+    side: Silk,
+    fec: [Silk; 2],
+    weights: [f64; 2],
+    last: [f64; 3],
+    tail: Vec<[f64; 2]>,
+    band: Option<usize>,
+}
+impl Decoder {
+    fn packet(&mut self, data: &[u8], gain: f64) -> Option<Vec<[f32; 2]>> {
+        let (toc, parts, n) = frames(data)?;
+        let bw = (toc >> 5) as usize;
+        if self.band != Some(bw) {
+            *self = Self {
+                band: Some(bw),
+                tail: vec![[0.; 2]; 28],
+                ..Default::default()
+            }
+        }
+        let factor = [6, 4, 3][bw];
+        // Windowed sinc interpolation with a causal delay in 48 kHz samples.
+        let delay = [30., 36., 36.][bw];
+        let mut coeff = [[0.; 27]; 6];
+        for (p, row) in coeff[..factor].iter_mut().enumerate() {
+            let mut sum = 0.;
+            for (k, h) in row.iter_mut().enumerate() {
+                let t = k as f64 + (p as f64 - delay) / factor as f64;
+                let x = t * std::f64::consts::PI;
+                if t.abs() < delay / factor as f64 {
+                    *h = if x == 0. { 1. } else { x.sin() / x }
+                        * (0.5 + 0.5 * (x * factor as f64 / delay).cos());
+                    sum += *h
+                }
+            }
+            for h in row {
+                *h /= sum;
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        for part in parts {
+            let raw = self.decode(toc, part)?;
+            let mut x = std::mem::take(&mut self.tail);
+            x.extend(raw.into_iter().map(|v| v.map(|a| a.clamp(-1., 1.))));
+            for i in 28..x.len() {
+                for row in &coeff[..factor] {
+                    out.push(std::array::from_fn(|c| {
+                        let v = row
+                            .iter()
+                            .enumerate()
+                            .map(|(k, h)| x[i - k][c] * h)
+                            .sum::<f64>();
+                        (v * gain).clamp(-1., 1.) as f32
+                    }));
+                }
+            }
+            self.tail = x[x.len() - 28..].to_vec();
+        }
+        (out.len() == n).then_some(out)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Track {
+    mono: bool,
+    gain: f64,
+    skip: usize,
+    pad: usize,
+    packets: Vec<(usize, u64, usize)>,
+    splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
+    cursor: usize,
+    decoder: Decoder,
+}
+impl Track {
+    pub(super) fn new(b: &[u8]) -> Option<Self> {
+        if !b.starts_with(b"OpusHead")
+            || *b.get(8)? > 15
+            || !(1..=2).contains(b.get(9)?)
+            || *b.get(18)? != 0
+        {
+            return None;
+        }
+        let skip = u16::from_le_bytes([b[10], b[11]]) as usize;
+        let gain = 10f64.powf(i16::from_le_bytes([b[16], b[17]]) as f64 / 5120.);
+        Some(Self {
+            mono: b[9] == 1,
+            gain,
+            skip,
+            ..Default::default()
+        })
+    }
+    pub(super) fn add(
+        &mut self,
+        packet: &[u8],
+        ranges: &[(u64, usize)],
+        padding: u64,
+    ) -> Option<()> {
+        if self.pad != 0 || self.packets.len() >= 4000000 {
+            return None;
+        }
+        let (_, _, duration) = frames(packet)?;
+        let end = self.packets.last().map_or(0, |p| p.0) + duration;
+        let &(pos, n) = ranges.first()?;
+        if ranges.len() > 1 {
+            self.splits.insert(self.packets.len(), ranges[1..].to_vec());
+        }
+        self.packets.push((end, pos, n));
+        self.pad = (padding.checked_mul(48000)?.checked_add(500000000)? / 1000000000) as usize;
+        (self.pad <= duration).then_some(())
+    }
+    pub(super) fn samples(&self) -> Option<usize> {
+        self.packets
+            .last()?
+            .0
+            .checked_sub(self.skip + self.pad)
+            .filter(|&v| v > 0)
+    }
+    pub(super) fn ogg<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        let mut track = None;
+        let granule = crate::vorbis::scan_ogg(r, |i, b, ranges| {
+            match i {
+                0 => track = Some(Self::new(b)?),
+                1 => {
+                    b.strip_prefix(b"OpusTags")?;
+                }
+                _ => track.as_mut()?.add(b, ranges, 0)?,
+            }
+            Some(())
+        })?;
+        let mut t = track?;
+        t.pad = t
+            .packets
+            .last()?
+            .0
+            .checked_sub(usize::try_from(granule).ok()?)?;
+        t.samples()?;
+        Some(t)
+    }
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        start: usize,
+        end: usize,
+    ) -> Option<()> {
+        if start >= end || end > self.samples()? {
+            return None;
+        }
+        let from = start + self.skip;
+        let until = end + self.skip;
+        let first = self.packets.partition_point(|v| v.0 <= from);
+        if first != self.cursor {
+            // Allow at least 240 ms for prediction to settle on random seeks.
+            self.cursor = self
+                .packets
+                .partition_point(|v| v.0 <= from.saturating_sub(11520));
+            self.decoder = Decoder::default();
+        }
+        m.origin = start;
+        m.samples.clear();
+        loop {
+            crate::index::active()?;
+            let &(stop, pos, n) = self.packets.get(self.cursor)?;
+            let mut data = vec![];
+            for &(p, len) in std::iter::once(&(pos, n))
+                .chain(self.splits.get(&self.cursor).into_iter().flatten())
+            {
+                r.seek(SeekFrom::Start(p)).ok()?;
+                let i = data.len();
+                data.resize(i + len, 0);
+                r.read_exact(&mut data[i..]).ok()?;
+            }
+            let mut decoded = self.decoder.packet(&data, self.gain)?;
+            if self.mono {
+                for v in &mut decoded {
+                    *v = [(v[0] + v[1]) * 0.5; 2]
+                }
+            }
+            self.cursor += 1;
+            if stop > from {
+                let base = stop - decoded.len();
+                m.samples.extend_from_slice(decoded.get(
+                    from.saturating_sub(base)..stop.min(self.samples()? + self.skip) - base,
+                )?);
+            }
+            if stop >= until {
+                break;
+            }
+        }
+        Some(())
+    }
+}
+
+#[test]
+fn packet_framing() {
+    for (data, expected) in [
+        (&[8, 1, 2][..], vec![2]),
+        (&[9, 1, 2][..], vec![1, 1]),
+        (&[10, 1, 1, 2, 3][..], vec![1, 2]),
+        (&[11, 0xc2, 1, 1, 1, 2, 3, 0][..], vec![1, 2]),
+    ] {
+        let (_, v, n) = frames(data).unwrap();
+        assert_eq!(n, 960 * expected.len());
+        assert_eq!(v.iter().map(|p| p.len()).collect::<Vec<_>>(), expected);
+    }
+    for invalid in [
+        &[][..],
+        &[11, 0],
+        &[11, 7],
+        &[9, 1],
+        &[10, 252],
+        &[11, 65, 255],
+        &[11, 129],
+        &[8],
+    ] {
+        assert!(frames(invalid).is_none());
+    }
+}
+
+#[test]
+fn probability_tables() {
+    for table in [
+        GAIN, DELTA, LSF, SECOND, EXT, INTERP, HIGH, LOW, CHANGE, CONTOUR, PERIOD, FILTER, RATE,
+        PULSE, SPLIT, SIGN,
+    ] {
+        for row in table {
+            assert_eq!(row.iter().sum::<i32>(), 256)
+        }
+    }
+    for (i, row) in BOOK.iter().enumerate() {
+        assert!(row.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(row.len(), SELECT[i].len());
+        assert_eq!(row.len(), WEIGHT[i].len() + 1);
+    }
+}

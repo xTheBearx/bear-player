@@ -95,6 +95,21 @@ The Rust decoder reads the frame header, segmentation map, range-coded mode and 
 
 The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single-reference motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size and frame-parallel probability state. Segmentation, compound prediction, backward probability adaptation, scaled references and profiles 1–3 are incomplete.
 
+### Opus
+
+The native decoder supports SILK-only packets (TOC configurations 0–11)
+with channel mapping family 0. It decodes narrowband, medium-band and
+wideband speech with 10, 20, 40 or 60 ms frames. Ogg and unlaced WebM
+use indexed packets, pre-skip, header gain and end trimming. Seeking
+decodes up to a packet boundary before a 240 ms warm-up interval.
+The floating-point synthesis and windowed sinc interpolation can differ
+from other decoders. Tests compare sample counts and channel waveforms.
+
+CELT, hybrid and mixed-mode files, multistream layouts, chained Ogg,
+packet loss concealment and recovery from missing frames remain unsupported.
+References include [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716.html)
+and [RFC 7845](https://www.rfc-editor.org/rfc/rfc7845.html).
+
 ### HEVC
 
 The native H.265 decoder handles 4:2:0 I, P and B pictures, including Main 10

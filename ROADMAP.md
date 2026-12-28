@@ -46,7 +46,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] AC-3 and independent E-AC-3 playback within the [documented subset](DECODERS.md)
 - [ ] Enhanced coupling, dependent streams, spectral extension and adaptive hybrid transforms
 - [x] Vorbis in Ogg and audio-only WebM
-- [ ] Opus in Ogg and WebM
+- [x] Opus SILK speech in Ogg and WebM, mono and stereo with seeking
+- [ ] Opus CELT, hybrid mode, mode transitions and multistream mapping
 - [ ] WMA and WMV
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [ ] Authored DVD menu rendering, conditional commands, branching and multi-angle titles

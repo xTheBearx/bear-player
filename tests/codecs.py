@@ -358,6 +358,28 @@ with tempfile.TemporaryDirectory() as temp:
     assert example("pcm","audio.webm").startswith(example("pcm",name))
     example("seek","audio.webm")
     print("Vorbis mono/stereo, five rates, Ogg and WebM seek OK")
+    # Short speech-mode vectors exercise all SILK bandwidths and frame lengths.
+    for hz, bitrate, ms in [(8000,9000,10),(12000,11000,40),(16000,16000,60),(16000,16000,20)]:
+        name=f"speech-{hz}-{ms}.opus"
+        ff("-f","lavfi","-i",f"anoisesrc=seed=52:a=0.2:d=1.117:r={hz}",
+           "-c:a","libopus","-application","voip","-frame_duration",str(ms),"-b:a",str(bitrate),name)
+        reference=array.array("f",ff("-i",name,"-f","f32le","-"))
+        actual=array.array("f",example("pcm",name))
+        assert len(actual)==len(reference)*2 and actual[::2]==actual[1::2]
+        assert sum((x-y)**2 for x,y in zip(actual[::2],reference)) < 0.03*sum(x*x for x in reference)
+        ff("-i",name,"-c","copy",name+".webm")
+        assert example("pcm",name+".webm")==actual.tobytes()
+        example("seek",name,name+".webm")
+    ff("-f","lavfi","-i","aevalsrc=0.1*sin(2*PI*(329+20*t)*t)|0.1*sin(2*PI*(437+27*t)*t):d=1.117:s=16000",
+       "-c:a","libopus","-application","voip","-b:a","20000","pair.opus")
+    reference=array.array("f",ff("-i","pair.opus","-f","f32le","-"))
+    actual=array.array("f",example("pcm","pair.opus"))
+    assert len(actual)==len(reference)
+    for c in (0,1):
+        a,b=actual[c::2],reference[c::2]
+        assert sum((x-y)**2 for x,y in zip(a,b)) < 0.1*sum(x*x for x in b)
+    example("seek","pair.opus")
+    print("Opus SILK speech, stereo, Ogg and WebM seek OK")
     for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
         name=f"{hz}-{br}.mp2"
         ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)

@@ -107,6 +107,7 @@ fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
 #[derive(Default)]
 pub(super) struct Movie {
     file: Option<File>,
+    opus: Option<opus::Track>,
     vorbis: Option<vorbis::Track>,
     dolby: Option<Box<ac3::Decoder>>,
     tracks: usize,
@@ -311,6 +312,11 @@ impl Movie {
             self.samples = self.unit * self.audio.len();
             return Some(());
         }
+        if let Some(t) = &self.opus {
+            self.samples = t.samples()?;
+            m.rate = 48000;
+            return Some(());
+        }
         if let Some(t) = &self.vorbis {
             self.samples = t.samples;
             return Some(());
@@ -363,6 +369,9 @@ impl Movie {
                 self.acursor += 1;
             }
             return Some(());
+        }
+        if let Some(t) = &mut self.opus {
+            return t.load(r, m, start, end);
         }
         if let Some(t) = &mut self.vorbis {
             return t.load(r, m, start, end);
@@ -542,11 +551,20 @@ impl Movie {
         let mut a = if magic == b"DKIF" {
             Self::ivf(&mut m, &mut file)?
         } else if magic == b"OggS" {
-            let t = vorbis::Track::ogg(&mut m, &mut file)?;
-            Self {
-                vorbis: Some(t),
-                tracks: 1,
-                ..Self::default()
+            let offset = 27 + read(&mut file, (26, 1))?[0] as u64;
+            if read(&mut file, (offset, 8))? == b"OpusHead" {
+                Self {
+                    opus: Some(opus::Track::ogg(&mut file)?),
+                    tracks: 1,
+                    ..Self::default()
+                }
+            } else {
+                let t = vorbis::Track::ogg(&mut m, &mut file)?;
+                Self {
+                    vorbis: Some(t),
+                    tracks: 1,
+                    ..Self::default()
+                }
             }
         } else if !iso && (magic.starts_with(&[0, 0, 1]) || magic == [0, 0, 0, 1]) {
             Self::annex(&mut m, &mut file)?
@@ -571,7 +589,13 @@ impl Movie {
     }
     pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
         let mut r = Cursor::new(b);
-        let mut a = if b.starts_with(b"DKIF") {
+        let mut a = if b.starts_with(b"OggS") {
+            Self {
+                opus: Some(opus::Track::ogg(&mut r)?),
+                tracks: 1,
+                ..Self::default()
+            }
+        } else if b.starts_with(b"DKIF") {
             Self::ivf(m, &mut r)?
         } else if b.starts_with(&[26, 69, 223, 163]) {
             Self::mkv(m, &mut r, 0)?
@@ -777,7 +801,7 @@ impl Movie {
                                 std::str::from_utf8(private.unwrap_or_default()).unwrap_or(""),
                             ));
                         }
-                        b"A_VORBIS" | b"A_AC3" | b"A_EAC3" | b"A_AAC" => {
+                        b"A_OPUS" | b"A_VORBIS" | b"A_AC3" | b"A_EAC3" | b"A_AAC" => {
                             movie.tracks += 1;
                             if movie.tracks - 1 != selected {
                                 ignored.push(id);
@@ -785,6 +809,11 @@ impl Movie {
                             }
                             if matches!(element(track, 0x86)?, b"A_AC3" | b"A_EAC3") {
                                 movie.dolby = Some(Default::default());
+                                audio = Some(id);
+                                continue;
+                            }
+                            if element(track, 0x86)? == b"A_OPUS" {
+                                movie.opus = Some(opus::Track::new(private?)?);
                                 audio = Some(id);
                                 continue;
                             }
@@ -809,6 +838,7 @@ impl Movie {
                         clock = uint(&read(f, (s, (e - s) as usize))?)?;
                         continue;
                     }
+                    let mut padding = 0;
                     let mut group_key = false;
                     let mut duration = None;
                     let (s, e) = if id == 0xa0 {
@@ -819,6 +849,9 @@ impl Movie {
                         while cur < e {
                             let (key, start, last) = ebml(f, &mut cur, e)?;
                             match key {
+                                0x75a2 if last - start <= 8 => {
+                                    padding = uint(&read(f, (start, (last - start) as usize))?)?
+                                }
                                 0xfb => group_key = false,
                                 0xa1 => block = Some((start, (last - start) as usize)),
                                 0x9b => {
@@ -899,7 +932,12 @@ impl Movie {
                         );
                         movie.video.push(packet)
                     } else if audio == Some(track) {
-                        if let Some(t) = &mut movie.vorbis {
+                        if let Some(t) = &mut movie.opus {
+                            if packet.1 > 65536 {
+                                return None;
+                            }
+                            t.add(&read(f, packet)?, &[packet], padding as u64)?;
+                        } else if let Some(t) = &mut movie.vorbis {
                             t.add(packet, *b.get(3)?)?
                         } else {
                             movie.audio.push(packet)
@@ -920,6 +958,9 @@ impl Movie {
             .vorbis
             .as_ref()
             .map_or(movie.audio.len() * 1024, |t| t.samples);
+        if let Some(t) = &movie.opus {
+            movie.samples = t.samples()?;
+        }
         (!movie.video.is_empty() || movie.samples > 0).then_some(movie)
     }
 }
