@@ -126,5 +126,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 low-overhead OBU parsing and adaptive tile symbol decoding
 - [x] AV1 IVF lossless key frames with unsplit 64×64 DC and palette blocks, inverse Walsh-Hadamard transforms and indexed seeking
 - [x] AV1 4×4 to 64×64 block partitions, edge splits, directional, smooth, Paeth, filtered and chroma-from-luma prediction
-- [ ] AV1 larger superblocks, multiple tiles, lossy and inter pictures and additional containers
+- [x] AV1 128×128 superblocks, multiple tiles, separate tile groups, WebM, Matroska, MP4 and fragmented MP4
+- [ ] AV1 lossy and inter pictures, intra block copy, film grain and higher bit depths
 - [x] HDR tone mapping and automatic color space selection

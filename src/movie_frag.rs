@@ -62,17 +62,13 @@ impl Movie {
                         let stbl = atom(atom(mdia, b"minf")?, b"stbl")?;
                         let (codec, s) = atoms(atom(stbl, b"stsd")?.get(8..)?).next()?;
                         let video = match codec {
-                            b"avc1" | b"avc3" | b"hvc1" | b"hev1" => {
+                            b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01" => {
                                 if !movie.video.is_empty() {
                                     return None;
                                 }
                                 let dims = be(s, 24)?;
                                 m.dimensions(dims >> 16, dims & 65535, 25.)?;
-                                let hevc = matches!(codec, b"hvc1" | b"hev1");
-                                movie.config =
-                                    atom(s.get(78..)?, if hevc { b"hvcC" } else { b"avcC" })?
-                                        .to_vec();
-                                movie.configure(m, hevc)?;
+                                movie.visual_entry(m, codec, s)?;
                                 true
                             }
                             b"mp4a" => {

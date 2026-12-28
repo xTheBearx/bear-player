@@ -6,6 +6,7 @@ mod partition;
 mod residual;
 mod symbol;
 mod tables;
+mod tiles;
 pub use symbol::Symbols;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +95,7 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    sb: usize,
     reduced: bool,
     width: usize,
     height: usize,
@@ -147,9 +149,10 @@ impl Sequence {
         {
             return None;
         }
-        if (!reduced && b.flag()?) || b.flag()? {
+        if !reduced && b.flag()? {
             return None;
         }
+        let sb = if b.flag()? { 128 } else { 64 };
         let filter = b.flag()?;
         let edge = b.flag()?;
         let mut hint = 0;
@@ -192,6 +195,7 @@ impl Sequence {
             return None;
         }
         Some(Self {
+            sb,
             reduced,
             width,
             height,
@@ -204,9 +208,9 @@ impl Sequence {
             separate,
         })
     }
-    fn frame(&self, data: &[u8]) -> Option<Vec<u8>> {
+    fn frame(&self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u8>> {
         let mut b = Bits::new(data);
-        // Visible key frame, no override dimensions, one uniform tile.
+        // Visible key frame, no override dimensions, no inter references.
         if !self.reduced && b.get(4)? != 1 {
             return None;
         }
@@ -225,31 +229,29 @@ impl Sequence {
         if !self.reduced && update {
             b.skip(1)?
         }
-        if !b.flag()? || self.width > 64 && b.flag()? || self.height > 64 && b.flag()? {
-            return None;
-        }
+        let tiles = tiles::Tiles::parse(&mut b, self)?;
         // All quantizer deltas zero, no segmentation or quantization matrices.
         if b.get(9)? != 0 || self.separate && b.flag()? || b.get(4)? != 0 {
             return None;
         }
         b.skip(1)?;
+        if !groups.is_empty() {
+            if !b.flag()? || b.get(b.end - b.pos)? != 0 {
+                return None;
+            }
+            return tiles.decode(self, groups, update, screen);
+        }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
             return None;
         }
-        intra::tile(
-            data.get(b.pos / 8..)?,
-            update,
-            self.width,
-            self.height,
-            screen,
-            self.filter,
-            self.edge,
-        )
+        tiles.decode(self, &[data.get(b.pos / 8..)?], update, screen)
     }
 }
 pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
     let mut seq = None;
-    let mut picture = None;
+    let mut header = None;
+    let mut separate = false;
+    let mut groups = vec![];
     while !data.is_empty() {
         let (obu, tail) = Obu::parse(data)?;
         data = tail;
@@ -260,19 +262,21 @@ pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
             1 if seq.is_none() => seq = Some(Sequence::read(obu.payload)?),
             2 if obu.payload.is_empty() => {}
             5 | 15 => {}
-            6 if picture.is_none() => {
-                let seq = seq.as_ref()?;
-                if m.w != 0 && (seq.width, seq.height) != (m.w, m.h) {
-                    return None;
-                }
-                m.w = seq.width;
-                m.h = seq.height;
-                m.room()?;
-                picture = Some(seq.frame(obu.payload)?);
+            3 | 6 if header.is_none() && seq.is_some() => {
+                header = Some(obu.payload);
+                separate = obu.kind == 3
             }
+            4 if separate && groups.len() < 512 => groups.push(obu.payload),
             _ => return None,
         }
     }
-    m.yuv(&picture?, b"420")?;
+    let seq = seq?;
+    if separate && groups.is_empty() || m.w != 0 && (seq.width, seq.height) != (m.w, m.h) {
+        return None;
+    }
+    m.w = seq.width;
+    m.h = seq.height;
+    m.room()?;
+    m.yuv(&seq.frame(header?, &groups)?, b"420")?;
     Some(())
 }

@@ -19,19 +19,21 @@ pub(super) struct Block {
 }
 pub(super) struct Tree {
     cdf: [[[usize; 11]; 4]; 4],
+    large: [[usize; 9]; 4],
     stack: Vec<(Block, bool)>,
 }
 impl Default for Tree {
     fn default() -> Self {
         Self {
             cdf: PART,
+            large: super::tables::LARGE,
             stack: vec![],
         }
     }
 }
 impl Tree {
-    pub fn root(&mut self, x: usize, y: usize) {
-        self.stack.push((Block { x, y, w: 64, h: 64 }, true))
+    pub fn root(&mut self, x: usize, y: usize, sb: usize) {
+        self.stack.push((Block { x, y, w: sb, h: sb }, true))
     }
     pub fn next(
         &mut self,
@@ -52,10 +54,14 @@ impl Tree {
             let half = w / 2;
             let q = w / 4;
             let ctx = usize::from(y != 0 && above[x / 4].width < w)
-                + 2 * usize::from(x != 0 && left[(y % 64) / 4].height < w);
-            let row = &mut self.cdf[w.ilog2() as usize - 3][ctx];
+                + 2 * usize::from(x != 0 && left[(y / 4) % left.len()].height < w);
+            let row = if w == 128 {
+                &mut self.large[ctx][..]
+            } else {
+                &mut self.cdf[w.ilog2() as usize - 3][ctx][..if w == 8 { 5 } else { 11 }]
+            };
             let kind = match (x + half < width, y + half < height) {
-                (true, true) => s.read(&mut row[..if w == 8 { 5 } else { 11 }])?,
+                (true, true) => s.read(row)?,
                 (false, false) => 3,
                 (cols, _) => {
                     let group = if cols {
@@ -65,6 +71,7 @@ impl Tree {
                     };
                     let prob = group
                         .into_iter()
+                        .take(if w == 128 { 5 } else { 6 })
                         .map(|v| row[v] - row[v - 1])
                         .sum::<usize>();
                     if s.read(&mut [32768 - prob, 32768, 0])? != 0 {

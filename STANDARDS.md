@@ -53,7 +53,7 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | WebM | [WebM guidelines](https://www.webmproject.org/code/specs/container/) |
 | VP8 | [RFC 6386](https://www.rfc-editor.org/info/rfc6386/) |
 | VP9 | [VP9 Bitstream and Decoding Process Specification v0.7](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) |
-| AV1 | [AOMedia specification](https://aomedia.org/specifications/av1/) |
+| AV1 | [AOMedia specification](https://aomedia.org/specifications/av1/) and [ISO BMFF binding](https://aomediacodec.github.io/av1-isobmff/v1.3.0.html) |
 | Vorbis | [Xiph Vorbis I](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) |
 | Theora | [Xiph project resources](https://www.xiph.org/theora/) |
 | Speex | [RFC 5574 packetization only](https://www.rfc-editor.org/pdfrfc/rfc5574.txt.pdf#page=3) |

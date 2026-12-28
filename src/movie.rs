@@ -183,7 +183,7 @@ impl Movie {
             let (codec, f) = atoms(atom(t, b"stsd")?.get(8..)?).next()?;
             let times = atom(t, b"stts")?;
             match codec {
-                b"avc1" | b"avc3" | b"hvc1" | b"hev1" if a.video.is_empty() => {
+                b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01" if a.video.is_empty() => {
                     let mdhd = atom(mdia, b"mdhd")?;
                     let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
                     m.dimensions(
@@ -203,9 +203,7 @@ impl Movie {
                             full: c.get(10).is_some_and(|v| v & 128 != 0),
                         };
                     }
-                    let hevc = matches!(codec, b"hvc1" | b"hev1");
-                    a.config = atom(f.get(78..)?, if hevc { b"hvcC" } else { b"avcC" })?.to_vec();
-                    a.configure(m, hevc)?;
+                    a.visual_entry(m, codec, f)?;
                     a.video = packets(t)?;
                     (m.timeline, a.display) =
                         Timeline::mp4(times, atom(t, b"ctts"), a.video.len(), scale)?;
@@ -469,6 +467,20 @@ impl Movie {
             self.acursor += 1;
         }
         Some(())
+    }
+    fn visual_entry(&mut self, m: &mut Media, codec: &[u8], entry: &[u8]) -> Option<()> {
+        let extra = entry.get(78..)?;
+        if codec == b"av01" {
+            let config = atom(extra, b"av1C")?;
+            if config.len() < 4 || config[0] != 0x81 {
+                return None;
+            }
+            self.av1 = true;
+            return Some(());
+        }
+        let hevc = matches!(codec, b"hvc1" | b"hev1");
+        self.config = atom(extra, if hevc { b"hvcC" } else { b"avcC" })?.to_vec();
+        self.configure(m, hevc)
     }
     fn configure(&mut self, m: &mut Media, hevc: bool) -> Option<()> {
         self.size = if hevc {
@@ -812,8 +824,10 @@ impl Movie {
                     let id = num(215)?;
                     let private = element(track, 0x63a2);
                     match element(track, 0x86)? {
-                        id_code @ (b"V_VP8" | b"V_VP9") if video.is_none() => {
-                            if id_code == b"V_VP9" {
+                        id_code @ (b"V_VP8" | b"V_VP9" | b"V_AV1") if video.is_none() => {
+                            if id_code == b"V_AV1" {
+                                movie.av1 = true
+                            } else if id_code == b"V_VP9" {
                                 movie.vp9 = Some(Box::default())
                             } else {
                                 movie.vp8 = Some(Box::default())

@@ -11,6 +11,7 @@ pub(super) fn tile(
     screen: bool,
     filter: bool,
     edge: bool,
+    sb: usize,
 ) -> Option<Vec<u8>> {
     let mut s = Symbols::new(data, update)?;
     use super::partition::*;
@@ -33,15 +34,15 @@ pub(super) fn tile(
     let pixels = width * height;
     let mut out = vec![128u8; pixels * 3 / 2];
     let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
-    let mut uv_top = vec![false; width / 8 + 8];
-    let mut above = vec![Context::default(); width / 4 + 16];
+    let mut uv_top = vec![false; width / 8 + 16];
+    let mut above = vec![Context::default(); width / 4 + 32];
     let mut top = vec![vec![Edge::default(); width / 4]; 3];
-    for sy in (0..height).step_by(64) {
-        let mut left = [[Edge::default(); 16]; 3];
-        let mut uv_side = [false; 8];
-        let mut side = vec![Context::default(); 16];
-        for sx in (0..width).step_by(64) {
-            tree.root(sx, sy);
+    for sy in (0..height).step_by(sb) {
+        let mut left = [[Edge::default(); 32]; 3];
+        let mut uv_side = [false; 16];
+        let mut side = vec![Context::default(); sb / 4];
+        for sx in (0..width).step_by(sb) {
+            tree.root(sx, sy, sb);
             while let Some(block) = tree.next(&mut s, &above, &side, width, height)? {
                 let Block {
                     x: bx,
@@ -50,7 +51,7 @@ pub(super) fn tile(
                     h: bh,
                 } = block;
                 let u = &above[bx / 4];
-                let l = &side[(by % 64) / 4];
+                let l = &side[(by % sb) / 4];
                 let skip = s.read(&mut skip_cdf[u.skip as usize + l.skip as usize])? != 0;
                 let chroma = (bw >= 8 || bx % 8 != 0) && (bh >= 8 || by % 8 != 0);
                 let mode = s.read(&mut ym[u.mode * 5 + l.mode])?;
@@ -89,14 +90,14 @@ pub(super) fn tile(
                     }
                 }
                 let auv = angle(&mut s, &mut angles, uv_mode)?;
-                let smooth = [u.smooth || l.smooth, uv_top[bx / 8] || uv_side[by % 64 / 8]];
+                let smooth = [u.smooth || l.smooth, uv_top[bx / 8] || uv_side[by % sb / 8]];
                 if chroma {
                     let v = (9..=11).contains(&uv_mode);
                     uv_top[bx / 8..bx / 8 + (bw / 8).max(1)].fill(v);
-                    uv_side[by % 64 / 8..by % 64 / 8 + (bh / 8).max(1)].fill(v);
+                    uv_side[by % sb / 8..by % sb / 8 + (bh / 8).max(1)].fill(v);
                 }
                 let mut cache: [Vec<u8>; 2] = Default::default();
-                let colors = if screen && bw >= 8 && bh >= 8 {
+                let colors = if screen && bw.min(bh) >= 8 && bw.max(bh) <= 64 {
                     let ctx = usize::from(!u.palette[0].is_empty())
                         + usize::from(!l.palette[0].is_empty());
                     cache.clone_from(&l.palette);
@@ -150,95 +151,102 @@ pub(super) fn tile(
                     palette: cache,
                 };
                 above[bx / 4..(bx + bw) / 4].fill(state.clone());
-                side[by % 64 / 4..(by % 64 + bh) / 4].fill(state);
-                for plane in 0..if chroma { 3 } else { 1 } {
-                    let p = usize::from(plane != 0);
-                    let w = width >> p;
-                    let base = [0, pixels, pixels + pixels / 4][plane];
-                    let pw = (bw >> p).max(4);
-                    let ph = (bh >> p).max(4);
-                    let x0 = (bx >> p) & !3;
-                    let y0 = (by >> p) & !3;
-                    for j in (0..ph.min((height >> p) - y0)).step_by(4) {
-                        let y = y0 + j;
-                        for i in (0..pw.min(w - x0)).step_by(4) {
-                            let x = x0 + i;
-                            let dst = base + y * w + x;
-                            let mut sum = 0i32;
-                            let mut count = 0;
-                            if y > 0 {
-                                for k in 0..4 {
-                                    sum += out[dst - w + k] as i32
+                side[by % sb / 4..(by % sb + bh) / 4].fill(state);
+                for dy in (0..bh.min(height - by)).step_by(64) {
+                    for dx in (0..bw.min(width - bx)).step_by(64) {
+                        let (bx, by) = (bx + dx, by + dy);
+                        let (bw, bh) = (bw.min(64), bh.min(64));
+                        for plane in 0..if chroma { 3 } else { 1 } {
+                            let p = usize::from(plane != 0);
+                            let w = width >> p;
+                            let base = [0, pixels, pixels + pixels / 4][plane];
+                            let pw = (bw >> p).max(4);
+                            let ph = (bh >> p).max(4);
+                            let x0 = (bx >> p) & !3;
+                            let y0 = (by >> p) & !3;
+                            for j in (0..ph.min((height >> p) - y0)).step_by(4) {
+                                let y = y0 + j;
+                                for i in (0..pw.min(w - x0)).step_by(4) {
+                                    let x = x0 + i;
+                                    let dst = base + y * w + x;
+                                    let mut sum = 0i32;
+                                    let mut count = 0;
+                                    if y > 0 {
+                                        for k in 0..4 {
+                                            sum += out[dst - w + k] as i32
+                                        }
+                                        count += 4
+                                    }
+                                    if x > 0 {
+                                        for k in 0..4 {
+                                            sum += out[dst + w * k - 1] as i32
+                                        }
+                                        count += 4
+                                    }
+                                    let dc = if count == 0 {
+                                        128
+                                    } else {
+                                        (sum + count / 2) / count
+                                    };
+                                    let a = &mut top[plane][x / 4];
+                                    let b = &mut left[plane][y % (sb >> p) / 4];
+                                    let diff = if skip {
+                                        *a = Edge::default();
+                                        *b = *a;
+                                        [0; 16]
+                                    } else {
+                                        coef.block(&mut s, p, pw == 4 && ph == 4, a, b)?
+                                    };
+                                    // For lossless CfL each chroma prediction is 4x4.
+                                    let mut ac = [0i32; 16];
+                                    if alpha[plane] != 0 {
+                                        for k in 0..16 {
+                                            let l = 2 * ((y + k / 4) * width + x + k % 4);
+                                            ac[k] = 2 * [l, l + 1, l + width, l + width + 1]
+                                                .map(|i| out[i] as i32)
+                                                .iter()
+                                                .sum::<i32>();
+                                        }
+                                        let mean = (ac.iter().sum::<i32>() + 8) >> 4;
+                                        for a in &mut ac {
+                                            let v = (*a - mean) * alpha[plane];
+                                            *a = v.signum() * ((v.abs() + 32) >> 6)
+                                        }
+                                    }
+                                    let dir = if plane == 0 { ay } else { auv };
+                                    let pred = if dir > 0 {
+                                        super::directional::predict(
+                                            &out[base..],
+                                            x,
+                                            y,
+                                            w,
+                                            dir,
+                                            edge,
+                                            smooth[p],
+                                            &done[plane],
+                                        )
+                                    } else if plane == 0 && filt.is_some() {
+                                        filtered(&out, x, y, w, filt?)
+                                    } else {
+                                        predict(
+                                            &out[base..],
+                                            x,
+                                            y,
+                                            w,
+                                            if plane == 0 { mode } else { uv_mode },
+                                            dc,
+                                        )
+                                    };
+                                    done[plane][y / 4 * (w / 4) + x / 4] = true;
+                                    for k in 0..16 {
+                                        let dc = colors[plane]
+                                            .get((j + k / 4) * pw.min(w - x0) + i + k % 4)
+                                            .map_or(pred[k], |&v| v as i32);
+                                        out[dst + k / 4 * w + k % 4] =
+                                            ((dc + ac[k]).clamp(0, 255) + diff[k]).clamp(0, 255)
+                                                as u8;
+                                    }
                                 }
-                                count += 4
-                            }
-                            if x > 0 {
-                                for k in 0..4 {
-                                    sum += out[dst + w * k - 1] as i32
-                                }
-                                count += 4
-                            }
-                            let dc = if count == 0 {
-                                128
-                            } else {
-                                (sum + count / 2) / count
-                            };
-                            let a = &mut top[plane][x / 4];
-                            let b = &mut left[plane][y % (64 >> p) / 4];
-                            let diff = if skip {
-                                *a = Edge::default();
-                                *b = *a;
-                                [0; 16]
-                            } else {
-                                coef.block(&mut s, p, pw == 4 && ph == 4, a, b)?
-                            };
-                            // For lossless CfL each chroma prediction is 4x4.
-                            let mut ac = [0i32; 16];
-                            if alpha[plane] != 0 {
-                                for k in 0..16 {
-                                    let l = 2 * ((y + k / 4) * width + x + k % 4);
-                                    ac[k] = 2 * [l, l + 1, l + width, l + width + 1]
-                                        .map(|i| out[i] as i32)
-                                        .iter()
-                                        .sum::<i32>();
-                                }
-                                let mean = (ac.iter().sum::<i32>() + 8) >> 4;
-                                for a in &mut ac {
-                                    let v = (*a - mean) * alpha[plane];
-                                    *a = v.signum() * ((v.abs() + 32) >> 6)
-                                }
-                            }
-                            let dir = if plane == 0 { ay } else { auv };
-                            let pred = if dir > 0 {
-                                super::directional::predict(
-                                    &out[base..],
-                                    x,
-                                    y,
-                                    w,
-                                    dir,
-                                    edge,
-                                    smooth[p],
-                                    &done[plane],
-                                )
-                            } else if plane == 0 && filt.is_some() {
-                                filtered(&out, x, y, w, filt?)
-                            } else {
-                                predict(
-                                    &out[base..],
-                                    x,
-                                    y,
-                                    w,
-                                    if plane == 0 { mode } else { uv_mode },
-                                    dc,
-                                )
-                            };
-                            done[plane][y / 4 * (w / 4) + x / 4] = true;
-                            for k in 0..16 {
-                                let dc = colors[plane]
-                                    .get((j + k / 4) * pw.min(w - x0) + i + k % 4)
-                                    .map_or(pred[k], |&v| v as i32);
-                                out[dst + k / 4 * w + k % 4] =
-                                    ((dc + ac[k]).clamp(0, 255) + diff[k]).clamp(0, 255) as u8;
                             }
                         }
                     }

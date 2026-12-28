@@ -337,6 +337,25 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",name)
         print(name,"partitioned AV1 pixels and seeking OK")
 
+    # Check both combined FRAME and separate FRAME_HEADER + TILE_GROUP OBUs.
+    for groups in (1,4):
+        name=f"tilegroups-{groups}.ivf"
+        ff("-f","lavfi","-i","testsrc2=size=512x384:rate=4","-frames:v","2",
+           "-c:v","libaom-av1","-g","1","-crf","0","-cpu-used","6","-tiles","2x2",
+           "-aom-params",f"sb-size=128:num-tile-groups={groups}",name)
+        example("seek",name)
+        if groups==1:
+            tiled=example("rgb",name)
+            assert len(tiled)==512*384*3*2
+        else:
+            assert example("rgb",name)==tiled
+    for name,options in [("tiled.webm",[]),("tiled.mkv",[]),("tiled.mp4",[]),
+                         ("tiled-frag.mp4",["-movflags","frag_keyframe+empty_moov"])]:
+        ff("-i","tilegroups-1.ivf","-c","copy",*options,name)
+        assert example("rgb",name)==tiled
+        example("seek",name)
+    print("AV1 128x128 superblocks, four tiles, separate groups and container seeking OK")
+
     for name,opts in [("sample.ivf",["-slices","4"]),("sample.webm",["-deadline","realtime","-cpu-used","8"])]:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx","-g","10","-b:v","250k",*opts,name)
         compare_video(name,30)
