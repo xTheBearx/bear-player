@@ -1016,48 +1016,66 @@ fn sound(input: &mut Input, f: &Found, e: &Entry) -> Option<Vec<Track>> {
     });
     Some(list.collect())
 }
+/// Packets of two voices that sound together. Damage may take one of them.
+fn mates(a: &Track, b: &Track) -> Option<Vec<(Packet, Packet)>> {
+    if (a.rate, a.bits, a.packets.is_empty()) != (b.rate, b.bits, false) {
+        return None;
+    }
+    let mut out = vec![];
+    let mut rest = b.packets.iter().peekable();
+    let mut broken = false;
+    for p in &a.packets {
+        while rest.next_if(|q| q.time < p.time - 1e-4).is_some() {
+            broken = true
+        }
+        match rest.next_if(|q| q.time < p.time + 1e-4 && q.size == p.size) {
+            Some(q) => {
+                let mut p = *p;
+                p.broken |= q.broken || broken;
+                out.push((p, *q));
+                broken = false
+            }
+            None => broken = true,
+        }
+    }
+    (2 * out.len() > a.packets.len().max(b.packets.len())).then_some(out)
+}
 /// Join tracks with one voice each to pairs, as recorders write them.
 fn pair(tracks: Vec<Track>) -> Vec<Track> {
     let single = |t: &Track| t.codec == Codec::Pcm && t.channels == 1 && t.joined.is_none();
-    let voices: Vec<usize> = (0..tracks.len()).filter(|&i| single(&tracks[i])).collect();
-    let mut mates = HashMap::new();
-    for v in voices.chunks_exact(2) {
-        let [a, b] = [&tracks[v[0]], &tracks[v[1]]];
-        let same = a.packets.len() == b.packets.len()
-            && (a.rate, a.bits) == (b.rate, b.bits)
-            && a.packets
-                .iter()
-                .zip(&b.packets)
-                .all(|(a, b)| a.size == b.size);
-        if same && !a.packets.is_empty() {
-            mates.insert(v[0], v[1]);
-        }
-    }
-    let gone: Vec<usize> = mates.values().copied().collect();
-    let mut out = vec![];
-    for (i, t) in tracks.iter().enumerate() {
-        if gone.contains(&i) {
+    let mut out: Vec<Track> = vec![];
+    // The number of the voice that waits for its mate, and its place.
+    let mut voices = 0;
+    let mut open: Option<usize> = None;
+    for t in tracks {
+        if !single(&t) {
+            out.push(t);
             continue;
         }
-        let mut t = t.clone();
-        if let Some(&k) = mates.get(&i) {
-            let mut chunks = Vec::with_capacity(2 * t.packets.len());
-            let mut base = 0;
-            for (p, q) in t.packets.iter_mut().zip(&tracks[k].packets) {
-                for at in [p.pos, q.pos] {
-                    chunks.push((base, at, p.size));
-                    base += p.size as u64
-                }
-                p.pos = base - 2 * p.size as u64;
-                p.size *= 2
+        voices += 1;
+        let list = open.take().and_then(|i| Some((i, mates(&out[i], &t)?)));
+        let Some((i, list)) = list else {
+            if voices % 2 == 1 {
+                open = Some(out.len())
             }
-            let place = voices.iter().position(|&v| v == i).unwrap_or(0);
-            t.joined = Some(Joined::Chunks(chunks));
-            t.pcm = t.pcm.map(pcm::Format::split);
-            t.channels = 2;
-            t.name = format!("Channels {} and {}", place + 1, place + 2)
+            out.push(t);
+            continue;
+        };
+        let mut chunks = Vec::with_capacity(2 * list.len());
+        let mut base = 0;
+        let first = &mut out[i];
+        first.packets.clear();
+        for (mut p, q) in list {
+            chunks.push((base, p.pos, p.size));
+            chunks.push((base + p.size as u64, q.pos, p.size));
+            (p.pos, p.size) = (base, 2 * p.size);
+            base += p.size as u64;
+            first.packets.push(p)
         }
-        out.push(t)
+        first.joined = Some(Joined::Chunks(chunks));
+        first.pcm = first.pcm.take().map(pcm::Format::split);
+        first.channels = 2;
+        first.name = format!("Channels {} and {}", voices - 1, voices)
     }
     out
 }
@@ -1207,5 +1225,85 @@ fn intra_parameter_sets() {
         let sets = raw::sets(&Codec::Avc, &intra(class, h, true));
         assert_eq!(sets.len(), 2);
         assert_eq!((sets[0][0], sets[1][0]), (0x67, 0x68));
+    }
+}
+/// A file without metadata: a counter and two voices of 16 bits for each of
+/// `units` frames.
+#[cfg(test)]
+fn example(units: u16) -> Vec<u8> {
+    fn put(out: &mut Vec<u8>, key: [u8; 8], more: [u8; 8], value: &[u8]) {
+        out.extend(key);
+        out.extend(more);
+        out.push(0x83);
+        out.extend(&(value.len() as u32).to_be_bytes()[1..]);
+        out.extend(value)
+    }
+    let mut out = vec![];
+    let partition = [6, 0x0e, 0x2b, 0x34, 2, 5, 1, 1];
+    let mut value = [0; 88];
+    value[63] = 1;
+    let more = [0x0d, 1, 2, 1, 1, 2, 4, 0];
+    put(&mut out, partition, more, &value);
+    let essence = [6, 0x0e, 0x2b, 0x34, 1, 2, 1, 1];
+    for i in 0..units {
+        let [a, b] = i.to_be_bytes();
+        let item = [0x5c, 4, 0, 0, 0, a, b];
+        put(&mut out, partition, [0x0d, 1, 3, 1, 4, 1, 1, 0], &item);
+        for voice in 0..2u8 {
+            let sample = (i as i16 * 2 + voice as i16 + 1).to_le_bytes();
+            let more = [0x0d, 1, 3, 1, 0x16, 2, 1, voice];
+            put(&mut out, essence, more, &sample.repeat(1920))
+        }
+    }
+    out
+}
+#[test]
+fn voices_become_pairs_and_keep_time() {
+    let good = example(20);
+    let mut m = crate::Media::default();
+    crate::movie::Movie::decode(&mut m, &good).unwrap();
+    assert_eq!((m.rate, m.samples.len()), (48000, 20 * 1920));
+    let value = |i: usize| (i / 1920 * 2 + 1) as f32 / 32768.;
+    for (i, s) in m.samples.iter().enumerate() {
+        assert_eq!(*s, [value(i), value(i) + 1. / 32768.])
+    }
+    // Lose the units six to eleven, but for the end of the last.
+    let unit = (good.len() - 108) / 20;
+    let mut bad = good.clone();
+    bad[108 + 6 * unit..108 + 11 * unit + 100].fill(0);
+    let mut input = Input::new(Box::new(std::io::Cursor::new(bad))).unwrap();
+    let layout = parse(&mut input).unwrap();
+    assert_eq!(layout.tracks.len(), 1);
+    let times: Vec<_> = layout.tracks[0].packets.iter().map(|p| p.time).collect();
+    assert!(times.iter().any(|t| (t - 12. / 25.).abs() < 1e-9));
+    assert!((times.last().unwrap() - 19. / 25.).abs() < 1e-9);
+}
+#[test]
+fn damage_is_harmless() {
+    let good = example(12);
+    let mut seed = 1u32;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    for round in 0..300 {
+        let mut b = good.clone();
+        match round % 3 {
+            0 => b.truncate(random(good.len())),
+            1 => {
+                // Mostly keys and lengths.
+                for _ in 0..8 {
+                    let unit = random(12) * ((good.len() - 108) / 12);
+                    b[108 + unit + random(24)] = random(256) as u8
+                }
+            }
+            _ => {
+                let at = random(good.len());
+                b.drain(at..(at + random(9000)).min(good.len()));
+            }
+        }
+        if let Some(mut input) = Input::new(Box::new(std::io::Cursor::new(b))) {
+            let _ = parse(&mut input);
+        }
     }
 }

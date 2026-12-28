@@ -447,6 +447,12 @@ impl Bar<'_> {
                 picker.group == i,
             )
         }
+        // Windows lists every extension by itself, which needs more columns.
+        let group = associations::TYPES
+            .iter()
+            .filter(|t| t.group == picker.group);
+        let columns = if group.count() > 24 { 5 } else { 4 };
+        let step = 760 / columns;
         for (j, (i, item)) in associations::TYPES
             .iter()
             .enumerate()
@@ -461,9 +467,9 @@ impl Bar<'_> {
             );
             self.button(
                 rect(
-                    x + 22 + (j % 4) as i32 * 190,
-                    y + 122 + (j / 4) as i32 * 37,
-                    184,
+                    x + 22 + j as i32 % columns * step,
+                    y + 122 + j as i32 / columns * 37,
+                    step - 6,
                     33,
                 ),
                 &text,

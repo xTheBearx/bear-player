@@ -322,7 +322,7 @@ mod tests {
             assert!(f.mimes.split_whitespace().all(|mime| mimes.insert(mime)));
         }
         for group in 0..GROUPS.len() {
-            assert!(windows.iter().filter(|v| v.group == group).count() <= 24);
+            assert!(windows.iter().filter(|v| v.group == group).count() <= 30);
         }
         let selected: Vec<_> = windows
             .into_iter()
