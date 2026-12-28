@@ -1,6 +1,6 @@
 //! Motion compensation with filters of 8 taps, shared by VP8 and VP9.
 use crate::planar::Plane;
-use crate::simd::vectorized;
+use crate::simd::{pieces, sums8, vectorized};
 
 /// Length of lines of intermediate samples.
 pub const ROW: usize = 64;
@@ -84,13 +84,6 @@ fn copy_window<D: AsRef<[u16]>>(
         }
     }
 }
-/// One term of the weighted sum of samples of 8 bits. Taking 128 off each
-/// keeps the whole sum in 16 bits, as the magnitudes of the taps add up to
-/// less than 256.
-#[inline(always)]
-pub fn term8(s: u16, f: i16) -> i16 {
-    (s.wrapping_sub(128) as i16).wrapping_mul(f)
-}
 #[inline(always)]
 fn finish8<const MODE: usize>(o: &mut u16, sum: i16) {
     // The taps add up to 128, so 128 has to be put back.
@@ -110,23 +103,7 @@ pub fn finish<const MODE: usize>(o: &mut u16, sum: i32, max: i32) {
 /// Filter along a line of `out.len()` samples.
 #[inline(always)]
 fn along<const MODE: usize>(src: &[u16], f: &[i16; 8], out: &mut [u16], max: i32) {
-    let src = &src[..out.len() + 7];
-    for (o, s) in out.iter_mut().zip(src.windows(8)) {
-        let s: &[u16; 8] = s.try_into().unwrap();
-        if MODE & 2 == 2 {
-            let mut sum = 0i16;
-            for k in 0..8 {
-                sum = sum.wrapping_add(term8(s[k], f[k]));
-            }
-            finish8::<MODE>(o, sum);
-            continue;
-        }
-        let mut sum = 0;
-        for k in 0..8 {
-            sum += s[k] as i16 as i32 * f[k] as i32;
-        }
-        finish::<MODE>(o, sum, max);
-    }
+    across::<MODE>(src, 1, f, out, max)
 }
 /// The first of two passes, which never averages.
 #[inline(always)]
@@ -147,22 +124,30 @@ pub fn across<const MODE: usize>(
     max: i32,
 ) {
     let w = out.len();
-    let s: [&[u16]; 8] = std::array::from_fn(|k| &src[k * stride..][..w]);
-    for (x, o) in out.iter_mut().enumerate() {
-        if MODE & 2 == 2 {
-            let mut sum = 0i16;
-            for k in 0..8 {
-                sum = sum.wrapping_add(term8(s[k][x], f[k]));
-            }
-            finish8::<MODE>(o, sum);
-            continue;
-        }
-        let mut sum = 0;
-        for k in 0..8 {
-            sum += s[k][x] as i16 as i32 * f[k] as i32;
-        }
-        finish::<MODE>(o, sum, max);
+    let mut s: [&[u16]; 8] = [&[]; 8];
+    for (k, s) in s.iter_mut().enumerate() {
+        *s = &src[k * stride..][..w]
     }
+    pieces!(w, |x, N| {
+        let o: &mut [u16; N] = (&mut out[x..][..N]).try_into().unwrap();
+        if MODE & 2 == 2 {
+            let sum = sums8::<N, 8>(&s, f, x, 0);
+            for i in 0..N {
+                finish8::<MODE>(&mut o[i], sum[i])
+            }
+        } else {
+            let mut sum = [0; N];
+            for k in 0..8 {
+                let line: &[u16; N] = s[k][x..][..N].try_into().unwrap();
+                for i in 0..N {
+                    sum[i] += line[i] as i16 as i32 * f[k] as i32
+                }
+            }
+            for i in 0..N {
+                finish::<MODE>(&mut o[i], sum[i], max)
+            }
+        }
+    })
 }
 vectorized! {
     /// Interpolate a block. Bit 0 of the mode averages with the samples

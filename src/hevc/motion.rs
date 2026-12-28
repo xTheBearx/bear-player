@@ -449,9 +449,9 @@ impl Worker<'_> {
                     depth,
                 };
                 let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
-                let out = &mut self.predicted[i];
+                let room = &mut *self.predicted;
                 if c == 0 {
-                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), out)
+                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), room, i)
                 } else {
                     // Vectors are in units of a quarter luma sample.
                     let split = |at: usize, v: i32, sub: usize| {
@@ -459,13 +459,13 @@ impl Worker<'_> {
                         let eighths = if sub == 1 { 2 * (v & 3) } else { v & 7 };
                         ((at / sub) as i32 + (v >> shift), eighths)
                     };
-                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), out)
+                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), room, i)
                 }
             }
             let plane = &mut self.pic.planes[c];
             let stride = plane.stride;
             let out = plane.data.from(p.y / sy * stride + p.x / sx);
-            let [a, b] = &*self.predicted;
+            let [a, b] = &self.predicted.lists;
             let denom = self.h.denom[c.min(1)];
             let weight = |i: usize| self.h.weights[i].get(m.refs[i] as usize).map(|w| w[c]);
             match (used, self.h.weighted) {

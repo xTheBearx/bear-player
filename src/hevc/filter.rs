@@ -320,13 +320,6 @@ impl Map<'_> {
                 let open: [[bool; 3]; 3] = std::array::from_fn(|j| {
                     std::array::from_fn(|i| self.open(k, col + i, row + j))
                 });
-                let table = [
-                    sao.offset[0] as i32,
-                    sao.offset[1] as i32,
-                    0,
-                    sao.offset[2] as i32,
-                    sao.offset[3] as i32,
-                ];
                 let mut line = |y: usize, a: usize, b: usize| {
                     let from = (y0 + y - top) * stride + x0;
                     let side = ay * stride as isize + ax;
@@ -334,13 +327,7 @@ impl Map<'_> {
                     let p = &source[(from + a).wrapping_add_signed(-side)..][..b - a];
                     let q = &source[(from + a).wrapping_add_signed(side)..][..b - a];
                     let to = &mut out[(y0 + y - first) * stride + x0 + a..][..b - a];
-                    for (((o, &v), &p), &q) in to.iter_mut().zip(mid).zip(p).zip(q) {
-                        let sum = 2 + (v > p) as usize + (v > q) as usize
-                            - (v < p) as usize
-                            - (v < q) as usize;
-                        // Valleys come first in the table.
-                        *o = (v as i32 + table[sum]).clamp(0, max) as u16
-                    }
+                    edge_offset(to, mid, p, q, &sao.offset, max)
                 };
                 for y in lines.clone() {
                     let zone = |i: isize, n: usize| {
@@ -617,5 +604,20 @@ impl Trail {
         self.smooth = smooth;
         pic.planes = planes;
         pic.image.lines.set(lines)
+    }
+}
+wide! {
+    /// Offset samples that are below or above their neighbours `p` and `q`.
+    fn edge_offset(to: &mut [u16], mid: &[u16], p: &[u16], q: &[u16], offset: &[i16; 4], max: i32) {
+        let [deep, low, high, top] = *offset;
+        let n = to.len();
+        let (mid, p, q) = (&mid[..n], &p[..n], &q[..n]);
+        for i in 0..n {
+            let v = mid[i];
+            let sum = (v > p[i]) as i16 + (v > q[i]) as i16 - (v < p[i]) as i16 - (v < q[i]) as i16;
+            let pick = |n: i16, v: i16| if sum == n { v } else { 0 };
+            let add = pick(-2, deep) | pick(-1, low) | pick(1, high) | pick(2, top);
+            to[i] = (v as i32 + add as i32).clamp(0, max) as u16
+        }
     }
 }
