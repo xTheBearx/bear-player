@@ -3,8 +3,167 @@
 // quantizers, boundary predictors and sequence syntax differ.
 use super::{Bits, Escape, FROM_LEFT, FROM_TOP, Neighbor, SCAN, table};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Advanced {
+    width: usize,
+    height: usize,
+    post: bool,
+    counter: bool,
+    pulldown: bool,
+}
+// Start codes delimit independently escaped units. Do not carry a changed
+// entry point across a seek until the index records its full state.
+fn unit(bytes: &mut &[u8]) -> Option<(u8, Vec<u8>)> {
+    let raw = bytes.strip_prefix(&[0, 0, 1])?;
+    let (&kind, rest) = raw.split_first()?;
+    let end = rest
+        .windows(3)
+        .position(|v| v == [0, 0, 1])
+        .unwrap_or(rest.len());
+    *bytes = &rest[end..];
+    let mut out = Vec::with_capacity(end);
+    let mut zeros = 0;
+    for i in 0..end {
+        if zeros >= 2 && rest[i] == 3 {
+            if i + 1 >= end || rest[i + 1] > 3 {
+                return None;
+            }
+            zeros = 0;
+            continue;
+        }
+        zeros = if rest[i] == 0 { zeros + 1 } else { 0 };
+        out.push(rest[i]);
+    }
+    Some((kind, out))
+}
+fn dimensions(b: &mut Bits) -> Option<(usize, usize)> {
+    Some((2 + 2 * b.get(12)?, 2 + 2 * b.get(12)?))
+}
+impl Advanced {
+    fn parse(data: &[u8]) -> Option<Self> {
+        let mut b = Bits::new(data);
+        if b.get(2)? != 3 || b.get(3)? > 4 || b.get(2)? != 1 {
+            return None;
+        }
+        b.skip(8)?;
+        let post = b.flag()?;
+        let (width, height) = dimensions(&mut b)?;
+        let pulldown = b.flag()?;
+        if b.flag()? {
+            return None;
+        }
+        let counter = b.flag()?;
+        let interp = b.flag()?;
+        if !b.flag()? || b.flag()? || interp {
+            return None;
+        }
+        if b.flag()? {
+            b.skip(28)?;
+            if b.flag()? && b.get(4)? == 15 {
+                b.skip(16)?
+            }
+            if b.flag()? {
+                let bits = if b.flag()? { 16 } else { 12 };
+                b.skip(bits)?
+            }
+            if b.flag()? {
+                b.skip(24)?
+            }
+        }
+        if b.flag()? {
+            return None;
+        } // HRD
+        Some(Self {
+            width,
+            height,
+            post,
+            counter,
+            pulldown,
+        })
+    }
+    fn entry(self, data: &[u8], w: usize, h: usize) -> Option<Sequence> {
+        let mut b = Bits::new(data);
+        b.skip(2)?;
+        if b.flag()? {
+            return None;
+        } // pan-scan
+        b.skip(1)?;
+        if b.flag()? {
+            return None;
+        } // loop filtering
+        b.skip(2)?;
+        if b.get(2)? != 0 {
+            return None;
+        }
+        b.skip(1)?;
+        let overlap = b.flag()?;
+        let quantizer = b.get(2)?;
+        let size = if b.flag()? {
+            dimensions(&mut b)?
+        } else {
+            (self.width, self.height)
+        };
+        if size != (w, h) || w > self.width || h > self.height || b.flag()? || b.flag()? {
+            return None;
+        }
+        Some(Sequence {
+            advanced: Some(self),
+            overlap,
+            quantizer,
+            interp: false,
+            bframes: false,
+            extended: false,
+            range: false,
+            multires: false,
+        })
+    }
+}
+// None denotes RAW coding, which stores the flags inside macroblocks.
+fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
+    let invert = b.flag()?;
+    let mut flags = vec![invert; mw * mh];
+    match b.get(2)? {
+        0 => {
+            if b.get(2)? != 0 {
+                return None;
+            }
+            return Some(None);
+        }
+        1 => {
+            let column = b.flag()?;
+            let (outer, inner) = if column { (mw, mh) } else { (mh, mw) };
+            for j in 0..outer {
+                if b.flag()? {
+                    for i in 0..inner {
+                        flags[if column { i * mw + j } else { j * mw + i }] ^= b.flag()?
+                    }
+                }
+            }
+        }
+        2 => {
+            let first = flags.len() % 2;
+            if first == 1 {
+                flags[0] ^= b.flag()?
+            }
+            for pair in flags[first..].chunks_exact_mut(2) {
+                if b.flag()? {
+                    if b.flag()? {
+                        pair[0] ^= true;
+                        pair[1] ^= true
+                    } else {
+                        pair[b.get(1)?] ^= true
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(Some(flags))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sequence {
+    advanced: Option<Advanced>,
     quantizer: usize,
     interp: bool,
     bframes: bool,
@@ -45,6 +204,7 @@ impl Sequence {
             return None;
         }
         Some(Self {
+            advanced: None,
             quantizer,
             interp,
             bframes,
@@ -54,16 +214,64 @@ impl Sequence {
             overlap,
         })
     }
+    pub(crate) fn wvc1(header: &[u8], w: usize, h: usize) -> Option<Self> {
+        let mut bytes = if header.starts_with(&[0, 0, 1]) {
+            header
+        } else {
+            header.get(1..)?
+        };
+        let (15, seq) = unit(&mut bytes)? else {
+            return None;
+        };
+        let (14, entry) = unit(&mut bytes)? else {
+            return None;
+        };
+        if !bytes.is_empty() {
+            return None;
+        }
+        Advanced::parse(&seq)?.entry(&entry, w, h)
+    }
+    fn payload(&self, mut data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+        let advanced = self.advanced?;
+        while !data.is_empty() {
+            let (kind, value) = unit(&mut data)?;
+            match kind {
+                15 if Advanced::parse(&value)? == advanced => {}
+                14 if advanced.entry(&value, w, h)? == *self => {}
+                13 if data.is_empty() || data == [0, 0, 1, 10] => return Some(value),
+                _ => return None,
+            }
+        }
+        None
+    }
     pub(crate) fn decode(&self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
         }
-        let mut b = Bits::new(data);
-        b.skip(2 + self.interp as usize)?;
-        if self.range && b.flag()? || b.flag()? || self.bframes && !b.flag()? {
-            return None;
-        }
-        b.skip(7)?;
+        let payload;
+        let mut b = if let Some(adv) = self.advanced {
+            payload = self.payload(data, w, h)?;
+            let mut b = Bits::new(&payload);
+            if b.get(2)? != 3 || (b.flag()? && b.flag()?) {
+                return None;
+            }
+            if adv.counter {
+                b.skip(8)?
+            }
+            if adv.pulldown {
+                b.skip(2)?
+            }
+            b.skip(1)?;
+            b
+        } else {
+            let mut b = Bits::new(data);
+            b.skip(2 + self.interp as usize)?;
+            if self.range && b.flag()? || b.flag()? || self.bframes && !b.flag()? {
+                return None;
+            }
+            b.skip(7)?;
+            b
+        };
         let index = b.get(5)?;
         if index == 0 {
             return None;
@@ -96,6 +304,18 @@ impl Sequence {
         if self.multires && b.get(2)? != 0 {
             return None;
         }
+        let flags = if let Some(adv) = self.advanced {
+            if adv.post {
+                b.skip(2)?
+            }
+            let flags = bitplane(&mut b, w.div_ceil(16), h.div_ceil(16))?;
+            if self.overlap && b.flag()? {
+                return None;
+            }
+            flags
+        } else {
+            None
+        };
         let chroma = table(&mut b)?;
         let luma = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
@@ -105,7 +325,11 @@ impl Sequence {
             _ => q / 2 + 6,
         } as i32;
         let default = Neighbor {
-            dc: (1024 + step / 2) / step,
+            dc: if self.advanced.is_some() {
+                0
+            } else {
+                (1024 + step / 2) / step
+            },
             coded: false,
             edges: [[0; 7]; 2],
         };
@@ -118,7 +342,11 @@ impl Sequence {
         for my in 0..h.div_ceil(16) {
             for mx in 0..w.div_ceil(16) {
                 let cbp = b.code(91)?;
-                let ac = b.flag()?;
+                let ac = if let Some(flags) = &flags {
+                    flags[my * w.div_ceil(16) + mx]
+                } else {
+                    b.flag()?
+                };
                 for j in 0..6 {
                     let color = j >= 4;
                     let (plane, x, y) = if color {
@@ -130,7 +358,11 @@ impl Sequence {
                     let pos = (if color { 1 } else { 1 + j / 2 }) * row + x + 1;
                     let [left, diag, top] =
                         [pos - 1, pos - row - 1, pos - row].map(|k| plane.blocks[k]);
-                    let above = (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs();
+                    let above = if self.advanced.is_some() && (x == 0 || y == 0) {
+                        y != 0
+                    } else {
+                        (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs()
+                    };
                     let pred = if above { top } else { left };
                     let mut coded = cbp & (32 >> j) != 0;
                     if !color {
@@ -201,7 +433,11 @@ impl Sequence {
                     if a.iter().any(|v| !(-2048..=2047).contains(v)) {
                         return None;
                     }
-                    plane.write(x, y, inverse(a));
+                    plane.write(
+                        x,
+                        y,
+                        inverse(a).map(|v| v + if self.advanced.is_some() { 128 } else { 0 }),
+                    );
                 }
             }
             for (c, p) in planes.iter_mut().enumerate() {
@@ -209,7 +445,11 @@ impl Sequence {
                 p.blocks.copy_within(start..start + p.stride, 0);
             }
         }
-        if b.end - b.pos >= 8 {
+        if self.advanced.is_some() {
+            if !b.flag()? || b.end - b.pos >= 8 || b.get(b.end - b.pos)? != 0 {
+                return None;
+            }
+        } else if b.end - b.pos >= 8 {
             return None;
         }
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())

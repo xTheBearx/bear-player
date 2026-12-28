@@ -137,7 +137,11 @@ inverse quantization and the integer 8×8 transform. Tests use custom packets
 with nonzero luma and chroma coefficients and compare every RGB sample
 through ASF playback. Inter pictures, loop and overlap filtering, range
 reduction, scaled pictures and the high-rate AC tables at PQINDEX ≤ 8
-remain unsupported. Advanced profile is not yet supported.
+remain unsupported. Progressive Advanced profile (WVC1) also supports I and BI
+pictures in ASF with a fixed sequence and entry point. The decoder removes
+start code emulation prevention and reads RAW, row skip, column skip and
+NORM2 AC prediction planes. Slices, field coding, HRD, range mapping,
+changing headers, mixed quantizers and other bitplane modes remain unsupported.
 
 ## ASF audio
 

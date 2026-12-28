@@ -1114,6 +1114,35 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",6)
         example("seek",name+".wmv")
+    # Advanced profile sequence, entry point and progressive pictures.
+    # Start code emulation prevention applies independently to each unit.
+    def unit(kind,bits):
+        bits+="1"
+        payload=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
+        out=bytearray([0,0,1,kind])
+        for byte in payload:
+            if out[-2:]==bytes(2) and byte<4:
+                out.append(3)
+            out.append(byte)
+        return out
+    sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
+    entry=unit(14,"0100010000011000")
+    movie=sequence+entry
+    for i,q in enumerate([3,6,8,9,12,19]):
+        plane=["00000","0010"+"0"*8,"0011"+"0"*10,"010"+"0"*40][i%4]
+        picture="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane+"11110"
+        for mb in range(80):
+            picture+=("011100" if mb==0 else "00101")+("0" if i%4==0 else "")
+            for j in range(6):
+                picture+=("1" if j<4 else "00")+"0000011001"
+                if mb==j==0:
+                    picture+=("101" if q<8 else "0001")+"11"
+                picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+        movie+=unit(13,picture)
+    (root/"advanced.vc1").write_bytes(movie)
+    ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
+    compare_video("advanced.wmv",6)
+    example("seek","advanced.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
