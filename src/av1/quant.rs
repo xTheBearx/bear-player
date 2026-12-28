@@ -48,6 +48,50 @@ const DC: [i32; 768] = [
     10031, 10245, 10465, 10702, 10946, 11210, 11482, 11776, 12081, 12409, 12750, 13118, 13501,
     13913, 14343, 14807, 15290, 15812, 16356, 16943, 17575, 18237, 18949, 19718, 20521, 21387,
 ];
+/// Frame quantizer indices. CDF initialization always uses the base index.
+#[derive(Clone, Copy)]
+pub(super) struct Indices {
+    base: usize,
+    lossless: bool,
+    dc: [usize; 3],
+    ac: [usize; 3],
+}
+impl Indices {
+    pub fn read(bits: &mut super::Bits, separate: bool) -> Option<Self> {
+        let base = bits.get(8)?;
+        let mut lossless = base == 0;
+        let mut read = |b: &mut super::Bits| -> Option<usize> {
+            let raw = if b.flag()? { b.get(7)? as i32 } else { 0 };
+            let delta = if raw >= 64 { raw - 128 } else { raw };
+            lossless &= delta == 0;
+            Some((base as i32 + delta).clamp(0, 255) as usize)
+        };
+        let y = read(bits)?;
+        let distinct = separate && bits.flag()?;
+        let u = [read(bits)?, read(bits)?];
+        let v = if distinct {
+            [read(bits)?, read(bits)?]
+        } else {
+            u
+        };
+        if bits.flag()? || bits.flag()? {
+            return None;
+        } // matrices or segmentation
+        // A zero base with nonzero deltas still uses lossy transforms.
+        Some(Self {
+            base,
+            dc: [y, u[0], v[0]],
+            ac: [base, u[1], v[1]],
+            lossless,
+        })
+    }
+    pub fn lossy(self) -> bool {
+        !self.lossless
+    }
+    pub fn delta_allowed(self) -> bool {
+        self.base != 0
+    }
+}
 #[derive(Clone)]
 pub(super) struct Coeff {
     pub last_kind: usize,
@@ -74,15 +118,15 @@ pub(super) struct Coeff {
     last: Vec<[usize; 4]>,
     base: Vec<[usize; 5]>,
     extra: Vec<[usize; 3]>,
-    ac: i32,
+    ac: [i32; 3],
     range: Vec<[usize; 5]>,
     sign: [[usize; 3]; 6],
-    step: i32,
+    step: [i32; 3],
     depth: usize,
 }
 impl Coeff {
-    pub fn new(q: usize, depth: usize, reduced: bool) -> Self {
-        let i = usize::from(q > 20) + usize::from(q > 60) + usize::from(q > 120);
+    pub fn new(q: Indices, depth: usize, reduced: bool) -> Self {
+        let i = usize::from(q.base > 20) + usize::from(q.base > 60) + usize::from(q.base > 120);
         Self {
             last_kind: 0,
             set1: [
@@ -284,21 +328,23 @@ impl Coeff {
                 .chain(super::tx4::EXTRA[i].iter())
                 .copied()
                 .collect(),
-            ac: super::ac_tables::AC[256 * ((depth - 8) / 2) + q],
+            ac: q
+                .ac
+                .map(|i| super::ac_tables::AC[256 * ((depth - 8) / 2) + i]),
             range: super::ac_tables::RANGE[i]
                 .iter()
                 .chain(super::tx4::RANGE[i].iter())
                 .copied()
                 .collect(),
             sign: [125, 102, 147, 119, 101, 135].map(|v| [v * 128, 32768, 0]),
-            step: DC[256 * ((depth - 8) / 2) + q],
+            step: q.dc.map(|i| DC[256 * ((depth - 8) / 2) + i]),
             depth,
         }
     }
-    pub fn configure(&mut self, q: usize, reduced: bool) {
-        let i = 256 * ((self.depth - 8) / 2) + q;
-        self.step = DC[i];
-        self.ac = super::ac_tables::AC[i];
+    pub fn configure(&mut self, q: Indices, reduced: bool) {
+        let i = 256 * ((self.depth - 8) / 2);
+        self.step = q.dc.map(|j| DC[i + j]);
+        self.ac = q.ac.map(|j| super::ac_tables::AC[i + j]);
         self.reduced = reduced;
     }
     pub fn reset(&mut self) {
@@ -307,6 +353,11 @@ impl Coeff {
                 c[N - 1] = 0
             }
         }
+        clear(&mut self.kind);
+        clear(&mut self.kind4);
+        clear(&mut self.kind8);
+        clear(&mut self.reduced4);
+        clear(&mut self.reduced8);
         clear(&mut self.set1);
         self.set2[12] = 0;
         clear(&mut self.set3);
@@ -333,7 +384,7 @@ impl Coeff {
     pub fn read(
         &mut self,
         s: &mut Symbols,
-        p: usize,
+        plane: usize,
         ctx: i32,
         nonzero: usize,
         split: Option<usize>,
@@ -343,6 +394,7 @@ impl Coeff {
         color: usize,
         inter: Option<usize>,
     ) -> Option<(Block, i32, i32)> {
+        let p = usize::from(plane != 0);
         self.last_kind = 0;
         let rect = w.max(h) == 2 * w.min(h);
         let tiny = w.max(h) == 4;
@@ -586,7 +638,11 @@ impl Coeff {
                 value = 14 + v;
             }
             total = (total + value).min(63);
-            let step = if pos == 0 { self.step } else { self.ac };
+            let step = if pos == 0 {
+                self.step[plane]
+            } else {
+                self.ac[plane]
+            };
             let magnitude = ((value as i64 * step as i64) & 0xffffff) as i32;
             data[pos] = ((magnitude >> size.saturating_sub(1)) * sign).clamp(-limit, limit - 1);
         }
@@ -627,7 +683,7 @@ pub(super) fn tile(
     height: usize,
     sb: usize,
     depth: usize,
-    q: usize,
+    q: Indices,
     select: bool,
     reduced_tx: bool,
     screen: bool,

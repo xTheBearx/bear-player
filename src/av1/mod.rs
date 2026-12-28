@@ -415,23 +415,20 @@ impl Sequence {
         let keep = !self.reduced && update && !b.flag()?;
 
         let tiles = tiles::Tiles::parse(&mut b, self)?;
-        // All quantizer deltas zero, no segmentation or quantization matrices.
-        let q = b.get(8)?;
+        let q = quant::Indices::read(&mut b, self.separate)?;
         if let Some(m) = model.as_deref_mut() {
-            if q != 0 && !keep {
+            if q.lossy() && !keep {
                 m.quant = Some(quant_inter::State::new(Box::new(quant::Coeff::new(
                     q, self.depth, false,
                 ))))
             }
         }
         let model = if keep { model.as_deref_mut() } else { None };
-        if b.flag()? || self.separate && b.flag()? || b.get(4)? != 0 {
-            return None;
-        }
+
         let mut select = false;
         let mut filters = filters::Filters::default();
-        if q > 0 {
-            if intrabc || b.flag()? {
+        if q.lossy() {
+            if intrabc || q.delta_allowed() && b.flag()? {
                 return None;
             }
             filters = filters::Filters::read(&mut b, self.cdef, true)?;
@@ -549,14 +546,14 @@ impl Decoder {
         }
         let keep = update && !b.flag()?;
         let tiles = tiles::Tiles::parse(&mut b, seq)?;
-        let q = b.get(8)?;
-        if !tiles.single() || b.flag()? || seq.separate && b.flag()? || b.get(4)? != 0 {
+        let q = quant::Indices::read(&mut b, seq.separate)?;
+        if !tiles.single() {
             return None;
         }
         let mut select = false;
         let mut post = filters::Filters::default();
-        if q != 0 {
-            if b.flag()? {
+        if q.lossy() {
+            if q.delta_allowed() && b.flag()? {
                 return None;
             }
             post = filters::Filters::read(&mut b, seq.cdef, false)?;
@@ -596,7 +593,7 @@ impl Decoder {
         } else {
             self.models[refs[primary]].clone()?
         };
-        if q != 0 {
+        if q.lossy() {
             let state = model.quant.get_or_insert_with(|| {
                 quant_inter::State::new(Box::new(quant::Coeff::new(q, seq.depth, reduced)))
             });

@@ -205,7 +205,7 @@ impl Frame {
         } else {
             m.coeff.read(
                 s,
-                sub,
+                p,
                 sign,
                 usize::from(a != 0) + usize::from(l != 0),
                 split,

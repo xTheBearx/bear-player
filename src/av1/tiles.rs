@@ -88,7 +88,7 @@ impl Tiles {
         screen: bool,
         intrabc: bool,
         mut model: Option<&mut super::inter::Model>,
-        q: usize,
+        q: super::quant::Indices,
         select: bool,
         reduced_tx: bool,
         filters: super::filters::Filters,
@@ -98,7 +98,7 @@ impl Tiles {
             return None;
         }
         let mut decode = |d: &[u8], w, h, id| {
-            if q > 0 {
+            if q.lossy() {
                 return super::quant::tile(
                     d,
                     update,
