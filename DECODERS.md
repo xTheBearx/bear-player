@@ -319,21 +319,24 @@ optionally with a common number of trailing zero bits omitted.
 The reader shares the WMA Professional packet index and continuation
 handling. Every frame contributes samples, including the first.
 
-Predictive sequences begin with a reset and use one adaptive filter per
+Predictive sequences begin with a reset and use one to eight adaptive filters per
 channel (16 to 256 taps in multiples of eight), independent channels,
-and no prefilter. The decoder reads an initial magnitude and signed
+and no prefilter. The channel header lists all filter lengths followed
+by their individual shifts. The decoder reverses the filter cascade,
+maintaining independent weights and history for each stage. It reads an initial magnitude and signed
 sample, then decodes signed Rice residuals with an escape for large
 quotients. All eight decay settings update an integer running estimate
 of the folded residual. Previous sample and residual signs control the
 filter updates. After prediction the decoder restores the common factor
 (1 through 256) and any omitted low bits. Continuation frames retain
-the residual estimate, filter weights and unscaled sample history. They
-adapt at half the reset frame rate. Seeking replays from the nearest
+the residual estimate, filter weights and unscaled sample history. New history
+adapts at half the reset rate. Older entries in a partially filled delay
+line retain the reset rate until replaced. Seeking replays from the nearest
 indexed reset or cached predictor state. Up to 256 checkpoints spaced
 128 frames apart supplement the most recent playback position. A first
 seek into a long chain can require decoding from its beginning.
 Inactive and literal planes leave existing predictor state intact.
-Additional filter stages and interchannel prediction remain unsupported.
+Interchannel prediction remains unsupported.
 The decoder rejects reconstructed samples outside the signed output range.
 
 Tests check literal samples against known inputs and predictive frames

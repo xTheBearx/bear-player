@@ -2546,6 +2546,61 @@ with tempfile.TemporaryDirectory() as temp:
     example("seek","chain.wav","chain.wma")
     print("WMA Lossless continuation, predictor checkpoints and resets OK")
 
+    # Unequal cascades in the two channels, including orders that leave
+    # a partially filled delay line at the first continuation.
+    for n,flags,base,peak in [(512,64,1,180),(128,70,23,4000)]:
+        rng=random.Random(515)
+        frames=[]
+        for i in range(32):
+            reset=i%4==0
+            body="000"
+            if reset:
+                body="00100000"
+                for count in (1+i//4,8-i//4):
+                    body+=f"{count-1:03b}"
+                    body+="".join(f"{j+base:07b}" for j in range(count))
+                    body+="".join(f"{15-j%2:04b}" for j in range(count))
+                body+="00000000000"
+                means=[0,0]
+            body+="0110"
+            for c in range(2):
+                body+="0"
+                if reset:
+                    body+="0"*48
+                for j in range(n-int(reset)):
+                    error=rng.randint(-100,100) if i!=31 else (rng.randint(-peak,peak) if j<n-12 else 0)
+                    k=max(0,means[c]-1).bit_length()
+                    value=2*abs(error)-int(error<0)
+                    q=value>>k
+                    if q>=32:
+                        size=max(1,(q-32).bit_length())
+                        body+="1"*32+"0"+f"{size-1:05b}{q-32:0{size}b}"
+                    else:
+                        body+="1"*q+"0"
+                    if k:
+                        body+=format(value%(1<<k),f"0{k}b")
+                    means[c]=abs(error)
+            frames.append(body+"00")
+        stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
+        width=(stride*8).bit_length()
+        spare=stride*8-6-2*width-len(frames[-1])
+        assert 0<=spare<=10
+        frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+        fmt=pack("<HHIIHHHHIIII",0x163,2,8000,stride*8000//n,stride,24,18,24,3,0,0,flags)
+        data=bytearray()
+        for i,body in enumerate(frames):
+            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            assert len(packet)<=stride*8
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/f"cascade-{n}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",f"cascade-{n}.wav","-c","copy","-packet_size","1024",f"cascade-{n}.wma")
+        ref=ff("-i",f"cascade-{n}.wav","-f","f32le","-")
+        assert len(ref)==len(frames)*n*2*4
+        assert ref==example("pcm",f"cascade-{n}.wav")==example("pcm",f"cascade-{n}.wma")
+        example("seek",f"cascade-{n}.wav",f"cascade-{n}.wma")
+        print("WMA Lossless stereo cascades with one to eight stages OK")
+
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

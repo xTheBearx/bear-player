@@ -33,14 +33,20 @@ fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
 #[derive(Clone, Default)]
 struct Filter {
     shift: usize,
-    accumulator: u64,
+    fast_prefix: usize,
     weights: Vec<i32>,
     history: Vec<i32>,
 }
 
 #[derive(Clone, Default)]
+struct Channel {
+    accumulator: u64,
+    stages: Vec<Filter>,
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct State {
-    filters: Vec<Filter>,
+    channels: Vec<Channel>,
     decay: usize,
     factor: i64,
 }
@@ -82,7 +88,7 @@ impl Cache {
 fn predict(
     b: &mut Bits,
     depth: usize,
-    filter: &mut Filter,
+    channel: &mut Channel,
     decay: usize,
     reset: bool,
     pcm: &mut [i32],
@@ -90,30 +96,42 @@ fn predict(
     if b.flag()? {
         return None;
     }
-    let order = filter.weights.len();
-    let shift = filter.shift;
-    let mut history = std::mem::take(&mut filter.history);
-    let offset = history.len();
     if reset {
-        filter.accumulator = (b.get(depth)? as u64) << (decay + 1);
-    } else if offset == 0 {
-        return None;
+        channel.accumulator = (b.get(depth)? as u64) << (decay + 1);
+        pcm[0] = signed(b, depth)?;
     }
-    history.resize(offset + pcm.len(), 0);
-    if reset {
-        history[offset] = signed(b, depth)?;
-    }
-    let mut accumulator = filter.accumulator;
-    let weights = &mut filter.weights;
-    let half = 1i64 << (depth - 1);
-    let rounding = (1i64 << shift) / 2;
-    for i in offset + usize::from(reset)..history.len() {
+    let mut accumulator = channel.accumulator;
+    for sample in &mut pcm[usize::from(reset)..] {
         // Track the mean of the folded residuals. Round up to the
         // corresponding magnitude before selecting the Rice parameter.
         let mean = accumulator >> decay;
         let error = residual(b, u32::try_from(mean.div_ceil(2)).ok()?)?;
         let folded = ((error as u32) << 1) ^ ((error >> 31) as u32);
         accumulator = accumulator - mean + u64::from(folded);
+        *sample = error;
+    }
+    channel.accumulator = accumulator;
+    // Undo the encoder's cascade from the last filter to the first.
+    for stage in channel.stages.iter_mut().rev() {
+        reconstruct(stage, reset, depth, pcm)?;
+    }
+    Some(())
+}
+
+fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) -> Option<()> {
+    let order = filter.weights.len();
+    let shift = filter.shift;
+    let mut history = std::mem::take(&mut filter.history);
+    let offset = history.len();
+    if !reset && offset == 0 {
+        return None;
+    }
+    history.extend_from_slice(pcm);
+    let weights = &mut filter.weights;
+    let half = 1i64 << (depth - 1);
+    let rounding = (1i64 << shift) / 2;
+    for i in offset + usize::from(reset)..history.len() {
+        let error = history[i];
         let mut sum = rounding;
         // Use the old weights for prediction. A sample's contribution
         // to the next update decreases as it ages through the history.
@@ -132,7 +150,8 @@ fn predict(
                 2
             };
             // The reset frame adapts at twice the normal rate.
-            let delta = (if reset { step } else { step / 2 }) * error.signum() * x.signum();
+            let fast = reset || i - 1 - tap < filter.fast_prefix;
+            let delta = (if fast { step } else { step / 2 }) * error.signum() * x.signum();
             *w = w.checked_add(delta)?;
         }
         let value = (sum >> shift) + i64::from(error);
@@ -142,7 +161,13 @@ fn predict(
         history[i] = value as i32;
     }
     pcm.copy_from_slice(&history[offset..]);
-    filter.accumulator = accumulator;
+    // The reset rate persists for the unwritten part of a partially
+    // filled circular delay line until those samples age out.
+    filter.fast_prefix = if reset && pcm.len() >= order {
+        (order - pcm.len() % order) % order
+    } else {
+        0
+    };
     filter.history = history[history.len().saturating_sub(order)..].to_vec();
     Some(())
 }
@@ -183,23 +208,30 @@ pub(crate) fn decode_frame(
     };
 
     if reset {
-        // One adaptive filter per channel with no optional prefilters.
+        // Filter orders precede the shifts within each channel.
         if b.get(5)? != 0 {
             return None;
         }
-        state.filters.clear();
+        state.channels.clear();
         for _ in mix {
-            if b.get(3)? != 0 {
-                return None;
+            let count = 1 + b.get(3)?;
+            let mut stages = Vec::with_capacity(count);
+            for _ in 0..count {
+                let order = 8 * (1 + b.get(7)?);
+                if !(16..=256).contains(&order) {
+                    return None;
+                }
+                stages.push(Filter {
+                    weights: vec![0; order],
+                    ..Filter::default()
+                });
             }
-            let order = 8 * (1 + b.get(7)?);
-            if !(16..=256).contains(&order) {
-                return None;
+            for stage in &mut stages {
+                stage.shift = b.get(4)?;
             }
-            state.filters.push(Filter {
-                shift: b.get(4)?,
-                weights: vec![0; order],
-                ..Filter::default()
+            state.channels.push(Channel {
+                stages,
+                accumulator: 0,
             });
         }
         state.decay = b.get(3)?;
@@ -220,7 +252,7 @@ pub(crate) fn decode_frame(
             mix_plane(samples, &plane, width, weights);
         }
     } else {
-        if state.filters.len() != mix.len() {
+        if state.channels.len() != mix.len() {
             return None;
         }
         let active = b.get(mix.len())?;
@@ -235,7 +267,7 @@ pub(crate) fn decode_frame(
                 predict(
                     b,
                     depth,
-                    &mut state.filters[ch],
+                    &mut state.channels[ch],
                     state.decay,
                     reset,
                     &mut plane,
