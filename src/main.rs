@@ -383,6 +383,14 @@ impl Player {
             }
             K::F3 => self.diagnostics = !self.diagnostics,
             K::Space if self.media.is_some() || self.loader.busy() => {
+                if !self.playing
+                    && self
+                        .media
+                        .as_ref()
+                        .is_some_and(|m| !m.live && self.pos >= m.duration())
+                {
+                    self.seek(0.);
+                }
                 self.playing = !self.playing;
                 if !self.playing {
                     self.audio.pause();
@@ -672,6 +680,18 @@ mod tests {
         p.seek(0.24);
         p.tick(0.).unwrap();
         assert_eq!(p.pos, 0.24);
+        p.key(K::S);
+        // A paused scrub to the right edge should display the last frame.
+        // Play from there must restart without advancing the playlist.
+        p.seek(10.);
+        p.wait_ready();
+        assert!(!p.playing);
+        assert_eq!(p.pos, 0.32);
+        p.key(K::Space);
+        assert_eq!(p.pos, 0.);
+        p.wait_ready();
+        p.tick(0.041).unwrap();
+        assert!(p.playing && p.pos > 0.);
         p.key(K::S);
         desktop::exercise(&mut p, &ctx);
     }
