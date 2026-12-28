@@ -151,3 +151,7 @@ partitions with 4×4 residuals in B pictures. Dependent slice segments, long-ter
 range extensions remain unsupported. The RGB display reduces decoded
 samples to eight bits per channel. The tests compare reconstructed pixels
 against independent 8-bit and 10-bit decodes and seek through each container.
+
+## AV1 development
+
+The library parses low-overhead OBUs from bounded samples and decodes tile symbols with adaptive Q15 cumulative distributions. The test uses a lossless 64×64 mid-gray tile encoded by libaom, checks its unsplit partition, skip flag, luma and chroma prediction modes and 384 all-zero transform flags, and verifies the trailing bits. This does not yet reconstruct pictures or enable playback. See [AV1 sections 5.3 and 8.2](https://aomediacodec.github.io/av1-spec/).

@@ -119,5 +119,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 
 ## 1.2 — Advanced video
 
+- [x] AV1 low-overhead OBU parsing and adaptive tile symbol decoding
 - [ ] AV1
 - [x] HDR tone mapping and automatic color space selection
