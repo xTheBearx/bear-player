@@ -1,6 +1,6 @@
 """Synthetic codec regression vectors. FFmpeg is an independent test oracle only."""
 import array
-from field_cabac import payload
+from field_cabac import payload as field_cabac_payload
 from windows_wma import self_test as check_wma_comparator
 import base64
 import math
@@ -216,7 +216,7 @@ def residual_pairs(bottom_first,large=False):
                 bits += ue(0)
             bits += ue(0)+ue(1)
             bits += '1' * (-len(bits)%8)
-            bits += ''.join(f'{b:08b}' for b in payload(kind,side,large))
+            bits += ''.join(f'{b:08b}' for b in field_cabac_payload(kind,side,large))
             data += nal(101 if idr else 1 if kind == 1 else 65, bits)
     return data
 
