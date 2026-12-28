@@ -1592,25 +1592,26 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(pcm)==131*2048*2 and pcm.tobytes()==example("pcm",stem+".wma")
         assert max(abs(x-period[i%2048]) for i,x in enumerate(pcm[::2][:-2048]))<1e-7
         example("seek",stem+".wav",stem+".wma")
-        # Repeat the exact same windows as reservoir frames. A 13-bit
-        # prefix splits the gain in every frame. Packet
-        # 128 crosses a seek checkpoint with the original envelope in use.
+        # Split inside each of the three size indices, the gain, the
+        # first exponent and the coefficient payload. Checkpoint 128
+        # must still use the envelope from the very first packet.
         wave[40]=7
-        carry=8*stride-22-13
-        output=bytearray()
-        tail="0"*carry
-        for i,frame in enumerate(split_frames+["0"*13]):
-            packet=f"{i%16:04b}0001{carry:014b}"+tail+frame[:13]
-            output+=int(packet,2).to_bytes(stride,"big")
-            tail=frame[13:].ljust(carry,"0")
-        wave[start:]=output+bytes(len(output)%2)
-        wave[start-4:start]=len(output).to_bytes(4,"little")
-        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
-        stem+="-split"
-        (root/(stem+".wav")).write_bytes(wave)
-        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
-        assert pcm.tobytes()==example("pcm",stem+".wav")==example("pcm",stem+".wma")
-        example("seek",stem+".wav",stem+".wma")
+        for prefix in (1,3,5,13,18,52):
+            carry=8*stride-22-prefix
+            output=bytearray()
+            tail="0"*carry
+            for i,frame in enumerate(split_frames+["0"*prefix]):
+                packet=f"{i%16:04b}0001{carry:014b}"+tail+frame[:prefix]
+                output+=int(packet,2).to_bytes(stride,"big")
+                tail=frame[prefix:].ljust(carry,"0")
+            wave[start:]=output+bytes(len(output)%2)
+            wave[start-4:start]=len(output).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            name=f"{stem}-split-{prefix}"
+            (root/(name+".wav")).write_bytes(wave)
+            ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+            assert pcm.tobytes()==example("pcm",name+".wav")==example("pcm",name+".wma")
+            example("seek",name+".wav",name+".wma")
     print("WMA1 mixed windows across split packets and checkpoint seeks OK")
     # Isolate one WMA1 short transform between silent blocks. Compare
     # dither and a replaced band against a direct cosine sum, including
