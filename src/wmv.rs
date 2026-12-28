@@ -33,6 +33,47 @@ fn transform(a: [f64; 64]) -> [f64; 64] {
     }
     tmp
 }
+// WMV2 split residuals use a separate last/run sequence for each
+// coded half. Scan positions are in an 8-wide tile, measured with
+// isolated coefficients in each of the two transform orientations.
+const WIDE: [usize; 32] = [
+    0, 1, 2, 8, 3, 9, 10, 16, 4, 11, 17, 24, 18, 12, 5, 19, 25, 13, 20, 26, 27, 6, 21, 28, 14, 22,
+    29, 7, 30, 15, 23, 31,
+];
+const TALL: [usize; 32] = [
+    0, 8, 1, 16, 9, 24, 17, 2, 32, 10, 25, 40, 18, 48, 33, 26, 56, 41, 34, 3, 49, 57, 11, 42, 19,
+    50, 27, 58, 35, 43, 51, 59,
+];
+static FOUR: LazyLock<[[f64; 4]; 4]> = LazyLock::new(|| {
+    std::array::from_fn(|x| {
+        std::array::from_fn(|k| {
+            if k == 0 {
+                0.5
+            } else {
+                0.5f64.sqrt() * ((2 * x + 1) as f64 * k as f64 * std::f64::consts::PI / 8.).cos()
+            }
+        })
+    })
+});
+fn split_transform(a: [f64; 64], wide: bool) -> [f64; 64] {
+    // Each pass transposes its output, just like transform().
+    let short = |input: [f64; 64]| {
+        std::array::from_fn(|i| {
+            let (x, y) = (i / 8, i % 8);
+            let start = 8 * y + (x & 4);
+            input[start..start + 4]
+                .iter()
+                .zip(FOUR[x % 4])
+                .map(|(v, b)| v * b)
+                .sum()
+        })
+    };
+    if wide {
+        short(transform(a))
+    } else {
+        transform(short(a))
+    }
+}
 fn table(b: &mut Bits) -> Option<usize> {
     Some(if b.flag()? { 1 + b.get(1)? } else { 0 })
 }
@@ -229,6 +270,7 @@ fn picture(
     let mut skip = false;
     let mut map = Vec::new();
     let mut extended = false;
+    let mut frame_transform = Some(0);
     let mut mb = 91;
     let mut mvbook = 107;
     let (chroma, luma, dc) = if inter {
@@ -237,8 +279,12 @@ fn picture(
             let choice = table(&mut b)?;
             mb = 103 + ((q - 1) / 10 + 3 - choice) % 3;
             extended = b.flag()?;
-            // Frame-wide 8x8 transform and run/level selection.
-            if !b.flag()? || table(&mut b)? != 0 || b.flag()? {
+            frame_transform = if b.flag()? {
+                Some(table(&mut b)?)
+            } else {
+                None
+            };
+            if b.flag()? {
                 return None;
             }
             let choice = table(&mut b)?;
@@ -299,6 +345,13 @@ fn picture(
             let symbol = if skipped { 0 } else { b.code(mb)? };
             let intra = !inter || symbol >= 64;
             let cbp = symbol & 63;
+            let mb_transform = if intra || cbp == 0 {
+                Some(0)
+            } else if frame_transform.is_some() || b.flag()? {
+                frame_transform
+            } else {
+                Some(table(&mut b)?)
+            };
             let mv = if intra || skipped {
                 [0; 2]
             } else {
@@ -364,19 +417,43 @@ fn picture(
                 let mut a = [0.; 64];
                 a[0] = (d * scale as i32) as f64;
                 if coded {
-                    let mut k = usize::from(intra);
-                    loop {
-                        let (last, run, v) =
-                            escape.read(&mut b, if color || !intra { chroma } else { luma }, q)?;
-                        k += run;
-                        let scan = if intra { &SCAN } else { &INTER };
-                        a[*scan.get(k)?] = v;
-                        k += 1;
-                        if last {
-                            break;
+                    let mode = match mb_transform {
+                        Some(t) => t,
+                        None => table(&mut b)?,
+                    };
+                    let scan: &[usize] = match mode {
+                        1 => &WIDE,
+                        2 => &TALL,
+                        _ if intra => &SCAN,
+                        _ => &INTER,
+                    };
+                    let halves = if mode == 0 {
+                        1
+                    } else {
+                        [2, 3, 1][table(&mut b)?]
+                    };
+                    let book = if color || !intra { chroma } else { luma };
+                    for half in 0..2 {
+                        if halves & (1 << half) == 0 {
+                            continue;
+                        }
+                        let offset = half * if mode == 1 { 32 } else { 4 };
+                        let mut k = usize::from(intra);
+                        loop {
+                            let (last, run, v) = escape.read(&mut b, book, q)?;
+                            k += run;
+                            a[offset + scan.get(k)?] = v;
+                            k += 1;
+                            if last {
+                                break;
+                            }
                         }
                     }
-                    a = transform(transform(a));
+                    a = if mode == 0 {
+                        transform(transform(a))
+                    } else {
+                        split_transform(a, mode == 1)
+                    };
                 } else {
                     a.fill((d * scale as i32) as f64 / 8.)
                 }
@@ -501,6 +578,47 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_residuals() {
+        // Opposite DC offsets in each half. Signal the transform at
+        // frame, macroblock and individual block granularity.
+        let prev = [128; 384];
+        for (wide, packets) in [
+            (
+                true,
+                [
+                    [140, 51, 248, 129, 155, 128, 128, 50, 6, 0],
+                    [140, 15, 228, 64, 205, 192, 64, 25, 3, 0],
+                    [140, 15, 233, 64, 205, 192, 64, 25, 3, 0],
+                ],
+            ),
+            (
+                false,
+                [
+                    [140, 59, 248, 129, 155, 128, 128, 50, 6, 0],
+                    [140, 15, 230, 64, 205, 192, 64, 25, 3, 0],
+                    [140, 15, 233, 192, 205, 192, 64, 25, 3, 0],
+                ],
+            ),
+        ] {
+            for packet in packets {
+                let f = picture(&packet, true, 16, 16, Some(&prev), 1).unwrap();
+                for (i, &v) in f.iter().enumerate() {
+                    let (x, y) = (i % 16, i / 16);
+                    assert!(
+                        v.abs_diff(if x >= 8 || y >= 8 {
+                            128
+                        } else if (if wide { y } else { x }) < 4 {
+                            145
+                        } else {
+                            111
+                        }) <= 1
+                    );
+                }
+                assert!(picture(&packet[..8], true, 16, 16, Some(&prev), 1).is_none());
+            }
+        }
+    }
     #[test]
     fn extended_prediction_and_skip_maps() {
         // Three equivalent encodings of a diagonal shift in only the

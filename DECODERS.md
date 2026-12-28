@@ -124,8 +124,9 @@ WMV2 P pictures support explicit skip maps grouped by macroblock, row or
 column and all three quantizer-dependent CBP choices. Extended motion
 uses a separable four-tap luma filter with intermediate clipping and
 optional horizontal quarter offsets. Chroma stays at half-sample precision.
-Alternative block transforms, AC prediction, macroblock table switching
-and WMV3/VC-1 remain unsupported.
+Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
+macroblock or coded block. Each half has its own run and level sequence.
+AC prediction, macroblock table switching and WMV3/VC-1 remain unsupported.
 
 ## ASF audio
 
