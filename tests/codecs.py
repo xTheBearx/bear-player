@@ -1833,6 +1833,52 @@ with tempfile.TemporaryDirectory() as temp:
         assert samples.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate mixed windows and indexed seek OK")
+    # Measured WMA1 alternate VLC layout. Each row specifies the full
+    # frame size, full-frame noise flags, and exponent delta counts for
+    # successively shorter transforms. Mix the sizes to disambiguate
+    # packets which can be parsed under both layouts in isolation.
+    for rate,full,noise,deltas in [
+            (8000,512,0,[113,63,31]),(11025,512,2,[115,63,31]),
+            (12000,512,2,[115,63,31]),(16000,512,4,[117,63,31]),
+            (22050,1024,0,[126,101,63,31]),(24000,1024,2,[126,101,63,31]),
+            (32000,1024,1,[126,101,63,31]),(44100,2048,0,[126,101,76,51,26]),
+            (48000,2048,1,[126,101,76,51,26])]:
+        stem=f"alternate-vlc-{rate}"
+        stride=round(full*32000/rate)
+        width=3 if full==2048 else 2
+        fmt=pack("<HHIIHHHHH",0x160,1,rate,32000,stride,16,4,0,13)
+        pattern=list(range(len(deltas)))+[1,0]
+        sequence=pattern*(24 if rate in (16000,44100,48000) else 4)
+        data=bytearray()
+        for i,k in enumerate(sequence):
+            size=f"{k:0{width}b}"
+            packet=size*2 if i==0 else ""
+            for j in range(1<<k):
+                nxt=k if j+1<(1<<k) else sequence[(i+1)%len(sequence)]
+                packet+=f"{nxt:0{width}b}"+"1"+f"{46+i%7:07b}"
+                if k==0:
+                    packet+="0"*noise
+                else:
+                    if j%2:
+                        packet+="0"+("000" if (i+j)%2 else "001")*40+"011110"
+                        continue
+                    packet+="1"
+                step=(7*i+13*j)%deltas[k]
+                packet+="01010"+"0"*step+"1010"+"0"*(deltas[k]-1-step)
+                packet+=("000" if (i+j)%2 else "001")*40+"011110"
+            data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        raw=example("pcm",stem+".wav")
+        assert raw==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        actual=array.array("f",raw)[::2]
+        ref=array.array("f",ff("-i",stem+".wav","-af","asetpts=N/SR/TB","-f","f32le","-"))
+        assert len(actual)==len(ref)==(len(sequence)-1)*full
+        error=max(abs(a-b) for a,b in zip(actual,ref))
+        print(stem,"peak error",error,"signal",max(ref))
+        assert error<0.000001 and max(ref)>0.01
     # WMA1 LSP short blocks can omit the high-band flags and stop the
     # dither sequence early. Full-size blocks still use the normal grid.
     for rate,full,flags in [(11025,512,2),(12000,512,2),(16000,512,4),

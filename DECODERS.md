@@ -310,7 +310,7 @@ inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Shor
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
 frequency grid.
 
-For WMA1 variable LSP streams without a reservoir, the player probes
+For WMA1 variable LSP or VLC streams without a reservoir, the player probes
 up to 16 packets for a second layout observed with synthetic reference
 decodes. Short blocks omit the high-band flags. Dither stops after the
 low bands and a short noise tail. Higher positions retain the last
@@ -323,7 +323,7 @@ detection. Synthetic mono WAV and ASF samples cover 11.025, 12, 16,
 24, 32 and 48 kHz, including seeks after packet 128. This heuristic
 has not been validated with an original encoder.
 
-Experimental WMA1 variable VLC uses the WMA1 single-bin grid
+Experimental WMA1 variable VLC defaults to the WMA1 single-bin grid
 for each block size. Synthetic 128, 256, 512 and 1024 sample blocks match a direct
 cosine sum. Full-size mono VLC payloads repacked with variable-window headers
 match the original fixed-window PCM at nine rates from 8 to 48 kHz.
@@ -348,8 +348,15 @@ headers, its first silent end-of-block marker followed 126, 101, 76, 51
 and 26 zero deltas respectively. With fixed headers it followed 24 for
 2048 samples. Moving the marker and six unit coefficients to the measured
 positions in the reference packets gives matching PCM at all five sizes.
-Those counts are diagnostic results for this reference build. The player
-keeps the frequency grid pending verification with legacy encoder output.
+The alternative VLC layout uses four-bin widths in short windows until
+the final band covers the remaining bins. A full window starts with
+widths measured on the shortest enabled transform. Coincident edges
+consume four bins. Tests vary the exponent step, sign, gain and window
+size and reuse envelopes at all nine rates. These are synthetic inputs.
+A stream of uniform windows can parse under both layouts even though
+the resulting audio differs. The player keeps the ordinary frequency
+grid in that case and for streams using a bit reservoir. Original
+encoder examples are still needed to resolve ambiguous streams.
 Run `python3 tests/wma1_windows.py` after building the release `pcm` example
 to compare both layouts against the local FFmpeg build. The diagnostic
 prints the error for each layout and requires one match per window size.

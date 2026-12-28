@@ -9,6 +9,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 #[derive(Default, Clone)]
 struct History {
     noise_pos: usize,
+    active_blocks: usize,
     retained: [Vec<f64>; 2],
     sizes: Option<(usize, usize)>,
     scales: [Vec<f32>; 2],
@@ -196,12 +197,45 @@ fn envelope(b: &mut Bits, frame: usize, n: usize, out: &mut Vec<f32>) -> Option<
     }
     Some(())
 }
+const CRITICAL_HZ: [usize; 25] = [
+    100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700,
+    4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500,
+];
+
+// Alternate WMA1 envelope measured using isolated exponent steps.
+// Short windows start with four-bin bands. For a full window the
+// leading widths follow the smallest enabled transform's grid, using
+// four bins when adjacent frequencies round to the same edge.
+fn alternate_grid(rate: usize, full: usize, shift: usize, max_shift: usize) -> Vec<usize> {
+    let n = full >> shift;
+    let mut ends = Vec::new();
+    let mut edge = 0;
+    if shift == 0 {
+        let shortest = full >> max_shift;
+        let mut previous = 0;
+        for hz in CRITICAL_HZ {
+            let pos = ((2 * shortest * hz + rate / 2) / rate).min(shortest);
+            edge += if pos == previous { 4 } else { pos - previous };
+            ends.push(edge);
+            previous = pos;
+            if pos == shortest {
+                break;
+            }
+        }
+    }
+    // Step probes at 44.1 kHz gave 126, 101, 76, 51 and 26 deltas
+    // before the final band. Smaller transforms may fill sooner.
+    let limit = 126 - CRITICAL_HZ.len() * shift;
+    while ends.len() < limit && edge + 4 < n {
+        edge += 4;
+        ends.push(edge);
+    }
+    ends.push(n);
+    ends
+}
 fn grid(rate: usize, n: usize, v1: bool) -> Vec<usize> {
     let mut bands = vec![];
-    for hz in [
-        100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
-        3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500,
-    ] {
+    for hz in CRITICAL_HZ {
         let step = if v1 { 1 } else { 4 };
         let edge = ((2 * n * hz + rate * step / 2) / (rate * step) * step).min(n);
         if edge > bands.last().copied().unwrap_or(0) {
@@ -316,6 +350,7 @@ pub(crate) struct Track {
     noise: Option<usize>,
     lsp: bool,
     compact_noise: bool,
+    alternate: Vec<Vec<usize>>,
     rate: usize,
     channels: usize,
     stride: usize,
@@ -470,6 +505,7 @@ impl Track {
         };
         let mut track = Self {
             compact_noise: false,
+            alternate: Vec::new(),
             book,
             noise,
             lsp: flags & 1 == 0,
@@ -502,7 +538,7 @@ impl Track {
             },
             checkpoints: Default::default(),
         };
-        if v1 && track.lsp && noise.is_some() && max_shift > 0 && header_bits == 0 {
+        if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 && header_bits == 0 {
             // Some variable WMA1 packets have no high-band flags. Probe
             // whole packets, never change interpretation midstream or on
             // a seek. Prefer the ordinary grid when both parses succeed.
@@ -511,8 +547,16 @@ impl Track {
             r.seek(SeekFrom::Start(base)).ok()?;
             r.read_exact(&mut probe).ok()?;
             if !track.matches_layout(&probe) {
-                track.compact_noise = true;
-                track.compact_noise = track.matches_layout(&probe);
+                track.compact_noise = noise.is_some();
+                if !track.lsp {
+                    track.alternate = (0..=max_shift)
+                        .map(|shift| alternate_grid(rate, n, shift, max_shift))
+                        .collect();
+                }
+                if !track.matches_layout(&probe) {
+                    track.compact_noise = false;
+                    track.alternate.clear();
+                }
             }
         }
         Some(track)
@@ -522,11 +566,11 @@ impl Track {
         let mut active = 0;
         for packet in data.chunks_exact(self.stride) {
             let mut bits = Bits::new(packet);
-            let before = history.noise_pos;
+            let before = history.active_blocks;
             if self.frame(&mut bits, &mut history, false).is_none() {
                 return false;
             }
-            if before != history.noise_pos {
+            if before != history.active_blocks {
                 active += 1;
             }
             while bits.pos < bits.end {
@@ -595,6 +639,7 @@ impl Track {
         if !used.contains(&true) {
             return Some(out);
         }
+        h.active_blocks = h.active_blocks.wrapping_add(1);
         let mut gain = 1;
         loop {
             let part = b.get(7)?;
@@ -616,10 +661,11 @@ impl Track {
         let normalization = if self.v1 { (n as f64 / 2.).sqrt() } else { 1. } / 32768.;
         let level = 10f64.powf(gain as f64 / 20.) * normalization;
         let scales = &mut h.scales;
-        // Variable WMA1 windows use the same per-window single-bin grid
-        // for high-band flags and exponents. Reused exponents do not
-        // change the number of noise flags in the current window.
-        let bands = self.bands.get((self.n / n).ilog2() as usize)?;
+        // Noise flags always follow the current window's frequency
+        // grid, independent of which exponent envelope is in use.
+        let shift = (self.n / n).ilog2() as usize;
+        let bands = self.bands.get(shift)?;
+        let envelope_bands = self.alternate.get(shift).unwrap_or(bands);
         // The upper coded bin is rounded once at full resolution.
         let stop = (self.n - self.n * 9 / 100) / (self.n / n);
         let compact = self.compact_noise && n < self.n;
@@ -668,7 +714,7 @@ impl Track {
                 continue;
             }
             let mut exp = 36i32;
-            for &end in bands {
+            for &end in envelope_bands {
                 if self.v1 && scales[c].is_empty() {
                     exp = b.get(5)? as i32 + 10
                 } else {
@@ -995,7 +1041,7 @@ fn wma2_extended_vlc_marker() {
         let track = Track::new(
             &fmt[..18 + extra as usize],
             743 * 8,
-            &mut Cursor::new([]),
+            &mut Cursor::new([0u8; 743 * 8]),
             0,
         )
         .unwrap();
@@ -1043,4 +1089,22 @@ fn legacy_noise_layout_requires_consistent_packets() {
     assert!(!probe(&[&ordinary, &ordinary]));
     assert!(probe(&[&compact, silent, &compact]));
     assert!(!probe(&[&compact, &compact, "111"]));
+}
+
+#[test]
+fn alternate_exponent_edges() {
+    let full = alternate_grid(44100, 2048, 0, 4);
+    assert_eq!(full[..8], [1, 5, 6, 10, 11, 12, 16, 17]);
+    assert_eq!(full[125..], [544, 2048]);
+    for (shift, bands) in [127, 102, 77, 52, 27].into_iter().enumerate() {
+        let edges = alternate_grid(44100, 2048, shift, 4);
+        assert_eq!(edges.len(), bands);
+        assert_eq!(edges.last(), Some(&(2048 >> shift)));
+        assert!(edges.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+    assert_eq!(alternate_grid(8000, 512, 0, 2).len(), 114);
+    assert_eq!(
+        alternate_grid(16000, 512, 2, 2),
+        (4..=128).step_by(4).collect::<Vec<_>>()
+    );
 }
