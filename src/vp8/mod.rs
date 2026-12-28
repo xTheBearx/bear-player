@@ -98,7 +98,6 @@ fn output(m: &mut Media, p: &Picture) -> Option<()> {
 }
 impl Decoder {
     /// Forget all references. Decoding continues at the next key frame.
-    #[allow(dead_code)]
     pub(crate) fn reset(&mut self) {
         self.refs = Default::default();
         self.hidden = false;

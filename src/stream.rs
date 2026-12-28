@@ -12,6 +12,7 @@ enum Layout {
     Asf(Box<asf::Reader>),
     Opus(opus::Track),
     Vorbis(Box<vorbis::Track>),
+    Vc1(Box<wmv::vc1::Indexed>),
     Flac(flac::Stream),
     Audio(Box<Compressed>),
     Pcm(pcm::Format),
@@ -107,6 +108,11 @@ impl Stream {
                 } else {
                     return None;
                 }
+            }
+            _ if wmv::vc1::probe(&h) => {
+                let c = wmv::vc1::Indexed::scan(&mut file)?;
+                let n = c.count();
+                (Layout::Vc1(Box::new(c)), 0, 1, n as u64)
             }
             b"fLaC" => {
                 let f = flac::Stream::open(&mut file)?;
@@ -214,6 +220,11 @@ impl Stream {
         if let Layout::Vorbis(t) = &mut self.layout {
             m.rate = self.base as u32;
             return t.load(&mut self.file, m, n, end);
+        }
+        if let Layout::Vc1(c) = &mut self.layout {
+            c.load(&mut self.file, m, n)?;
+            m.origin = n;
+            return Some(());
         }
         if let Layout::Flac(c) = &mut self.layout {
             return c.load(&mut self.file, m, n);

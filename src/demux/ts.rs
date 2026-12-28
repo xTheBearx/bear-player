@@ -263,8 +263,18 @@ impl Stream {
             Sink::Whole(p) => {
                 if let Some(p) = p.last_mut() {
                     if p.size == 0 {
+                        // An entry point stands in front of every picture
+                        // that needs no other.
+                        let code = |w: &[u8]| w[..3] == [0, 0, 1] && matches!(w[3], 14 | 15);
                         p.key = self.track.codec != Codec::Vc1
-                            || data.windows(4).take(64).any(|w| w == [0, 0, 1, 15])
+                            || data.windows(4).take(64).any(code);
+                        if self.track.codec == Codec::Vc1
+                            && self.track.private.is_empty()
+                            && data.windows(4).take(64).any(|w| w == [0, 0, 1, 15])
+                        {
+                            let end = data.windows(4).position(|w| w == [0, 0, 1, 13]);
+                            self.track.private = data[..end.unwrap_or(data.len())].to_vec()
+                        }
                     }
                     p.size += n as u32
                 }

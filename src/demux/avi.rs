@@ -16,7 +16,7 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"VP80" => Codec::Vp8,
         b"VP90" => Codec::Vp9,
         b"AV01" => Codec::Av1,
-        b"WVC1" => Codec::Vc1,
+        b"WVC1" | b"WMV3" => Codec::Vc1,
         b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" | b"YUYV" | b"NV12" | b"Y800" | b"GREY"
         | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
@@ -33,7 +33,7 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
-        b"WMV1" | b"WMV2" | b"WMV3" => name("Windows Media Video"),
+        b"WMV1" | b"WMV2" => name("Windows Media Video"),
         b"FLV1" | b"H263" | b"S263" => name("H.263"),
         b"AVDN" => name("Avid DNxHD"),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),

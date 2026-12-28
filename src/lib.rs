@@ -245,6 +245,7 @@ impl Media {
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
             b"\x89PNG" => png::decode(&mut m, b)?,
+            _ if wmv::vc1::probe(b) => wmv::vc1::decode(&mut m, b)?,
             b"ID3\x02" | b"ID3\x03" | b"ID3\x04"
                 if b.get(mp3::offset(b)?..)?.starts_with(b"fLaC") =>
             {

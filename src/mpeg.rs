@@ -1,7 +1,13 @@
 // ISO/IEC 11172-2 and 13818-2 (H.262) up to the 4:2:2 and High profiles
 // without scalability. Books 79..88 encode Annex B tables B.14, B.15, B.9,
 // B.10 (absolute), B.12, B.13, B.1 and B.2..4.
-use crate::{Media, Timeline, bits::Bits, color::Chroma, idct, jpeg::Z};
+use crate::{
+    Media, Timeline,
+    bits::{Bits, Lookup},
+    color::Chroma,
+    idct,
+    jpeg::Z,
+};
 use std::sync::{Arc, LazyLock};
 const ALT: [usize; 64] = [
     0, 8, 16, 24, 1, 9, 2, 10, 17, 25, 32, 40, 48, 56, 57, 49, 41, 33, 26, 18, 3, 11, 4, 12, 19,
@@ -13,42 +19,7 @@ const DEFAULT: [i32; 64] = [
     22, 22, 26, 27, 29, 34, 37, 40, 22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58,
     26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
 ];
-/// Codes of up to nine bits resolve with one lookup.
-struct Lookup {
-    book: usize,
-    short: [(u16, u8); 512],
-}
-static LOOKUP: LazyLock<Vec<Lookup>> = LazyLock::new(|| {
-    (79..89)
-        .map(|book| Lookup {
-            book,
-            short: std::array::from_fn(|i| {
-                let word = ((i as u16) << 7).to_be_bytes();
-                let mut b = Bits::new(&word);
-                b.end = 9;
-                b.code(book).map_or((0, 0), |v| (v as u16, b.pos as u8))
-            }),
-        })
-        .collect()
-});
-fn peek(b: &Bits, n: usize) -> usize {
-    let mut v = 0;
-    for i in 0..4 {
-        v = v << 8 | b.data.get(b.pos / 8 + i).copied().unwrap_or(0) as usize
-    }
-    v >> (32 - n - b.pos % 8) & ((1 << n) - 1)
-}
-impl Lookup {
-    #[inline]
-    fn read(&self, b: &mut Bits) -> Option<usize> {
-        let (value, len) = self.short[peek(b, 9)];
-        if len == 0 {
-            return b.code(self.book);
-        }
-        b.skip(len as usize)?;
-        Some(value as usize)
-    }
-}
+static LOOKUP: LazyLock<Vec<Lookup>> = LazyLock::new(|| (79..89).map(Lookup::book).collect());
 #[derive(Clone, Default)]
 struct Sequence {
     w: usize,
@@ -328,7 +299,7 @@ impl Decoder {
         let book = &LOOKUP[usize::from(intra && p.table)];
         let mut parity = coef[0];
         loop {
-            let code = if pos == 0 && peek(b, 1) != 0 {
+            let code = if pos == 0 && b.peek(1) != 0 {
                 b.skip(1)?;
                 1
             } else {
@@ -569,7 +540,7 @@ impl Decoder {
             let blocks = [6, 8, 12][s.chroma - 1];
             let pattern = if mode & 2 != 0 {
                 // Zero is only useful when more chroma blocks follow.
-                let v = if peek(b, 9) == 1 {
+                let v = if b.peek(9) == 1 {
                     b.skip(9)?;
                     0
                 } else {
@@ -1112,6 +1083,41 @@ pub(super) struct Indexed {
     /// Entries of the two references.
     held: [Option<(usize, Arc<Picture>)>; 2],
 }
+// From the types of pictures in decoding order and whether their groups are
+// closed, find the entry point each needs and the display order.
+pub(super) fn arrange(kinds: &[usize], closed: &[bool]) -> (Vec<usize>, Vec<usize>) {
+    let (mut keys, mut order) = (vec![], vec![]);
+    let (mut key, mut previous) = (0, 0);
+    let mut waiting = None;
+    // References in total and since the last entry point.
+    let (mut references, mut recent) = (0, 0);
+    for (i, &kind) in kinds.iter().enumerate() {
+        if kind == 3 {
+            // Pictures shown before an entry point need the one before it.
+            // Only closed groups can start with such pictures.
+            keys.push(if recent >= 2 || closed[i] {
+                key
+            } else {
+                previous
+            });
+            if references >= 2 || closed[i] {
+                order.push(i)
+            }
+            continue;
+        }
+        if kind == 1 {
+            previous = key;
+            key = i;
+            recent = 0
+        }
+        keys.push(key);
+        recent += 1;
+        references += 1;
+        order.extend(waiting.replace(i));
+    }
+    order.extend(waiting);
+    (keys, order)
+}
 impl Indexed {
     pub(super) fn scan<R: Read + Seek>(reader: &mut R) -> Option<Self> {
         reader.rewind().ok()?;
@@ -1229,36 +1235,12 @@ impl Indexed {
         let first = s.entries.iter().position(|e| e.kind == 1)?;
         s.entries.drain(..first);
         closed.drain(..first);
-        let (mut key, mut previous) = (0, 0);
-        let mut waiting = None;
-        // References in total and since the last entry point.
-        let (mut references, mut recent) = (0, 0);
-        for i in 0..s.entries.len() {
-            let e = &mut s.entries[i];
-            if e.kind == 3 {
-                // Pictures shown before an entry point need the one before
-                // it. Only closed groups can start with such pictures.
-                e.key = if recent >= 2 || closed[i] {
-                    key
-                } else {
-                    previous
-                };
-                if references >= 2 || closed[i] {
-                    s.order.push(i)
-                }
-                continue;
-            }
-            if e.kind == 1 {
-                previous = key;
-                key = i;
-                recent = 0
-            }
-            e.key = key;
-            recent += 1;
-            references += 1;
-            s.order.extend(waiting.replace(i));
+        let kinds: Vec<_> = s.entries.iter().map(|e| e.kind).collect();
+        let (keys, order) = arrange(&kinds, &closed);
+        for (e, key) in s.entries.iter_mut().zip(keys) {
+            e.key = key
         }
-        s.order.extend(waiting);
+        s.order = order;
         s.varied = s.entries.iter().any(|e| e.ticks != 2);
         Some(s)
     }
