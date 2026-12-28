@@ -286,6 +286,61 @@ impl Warp {
         p: usize,
         depth: usize,
     ) -> Option<()> {
+        self.interpolate(
+            src,
+            stride,
+            height,
+            x,
+            y,
+            w,
+            h,
+            p,
+            depth,
+            false,
+            |i, j, v| dst[(y + j) * stride + x + i] = v.clamp(0, (1 << depth) - 1) as u16,
+        )
+    }
+    pub fn compound(
+        &self,
+        src: &[u16],
+        dst: &mut [i32],
+        stride: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        p: usize,
+        depth: usize,
+    ) -> Option<()> {
+        self.interpolate(
+            src,
+            stride,
+            height,
+            x,
+            y,
+            w,
+            h,
+            p,
+            depth,
+            true,
+            |i, j, v| dst[j * w + i] = v,
+        )
+    }
+    fn interpolate(
+        &self,
+        src: &[u16],
+        stride: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        p: usize,
+        depth: usize,
+        compound: bool,
+        mut emit: impl FnMut(usize, usize, i32),
+    ) -> Option<()> {
         let [tx, ty, a, b, c, d] = self.params;
         let [alpha, beta, gamma, delta] = self.shear;
         let shift = if depth == 12 { 5 } else { 3 };
@@ -325,10 +380,13 @@ impl Warp {
                             .enumerate()
                             .map(|(k, t)| t * tmp[j + k][i])
                             .sum::<i32>();
-                        dst[(by + j) * stride + bx + i] = ((sum + (1 << (13 - shift)))
-                            >> (14 - shift))
-                            .clamp(0, (1 << depth) - 1)
-                            as u16;
+                        // Compound predictions retain fractional precision until blending.
+                        let vertical = if compound { 7 } else { 14 - shift };
+                        emit(
+                            bx + i - x,
+                            by + j - y,
+                            (sum + (1 << (vertical - 1))) >> vertical,
+                        );
                     }
                 }
             }

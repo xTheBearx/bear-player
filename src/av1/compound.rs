@@ -17,6 +17,7 @@ pub(super) fn candidates(
     sizes: &[[u8; 2]],
     primary: &[(Mv, bool)],
     secondary: &[Mv],
+    global: &[bool],
 ) -> (Vec<(Pair, usize)>, usize) {
     let stride = width / 4;
     let (cx, cy, w, h) = (b.x / 4, b.y / 4, b.w / 4, b.h / 4);
@@ -35,6 +36,17 @@ pub(super) fn candidates(
         } else {
             None
         }
+    };
+    let neighbor = |k: usize| {
+        let mut pair = [primary[k].0, secondary[k]];
+        if global[k] {
+            for (i, r) in refs.iter().copied().enumerate() {
+                if gm[r].affine {
+                    pair[i] = gm[r].vector(b, precision);
+                }
+            }
+        }
+        pair
     };
     let mut sides = [false; 2];
     let mut near = 0;
@@ -66,7 +78,7 @@ pub(super) fn candidates(
                 if grid[k] == mask {
                     sides[axis] = true;
                     new |= d == 1 && primary[k].1;
-                    add([primary[k].0, secondary[k]], len * 2, d == 1);
+                    add(neighbor(k), len * 2, d == 1);
                 }
                 i += len;
             }
@@ -78,7 +90,7 @@ pub(super) fn candidates(
             {
                 sides[0] = true;
                 new |= primary[k].1;
-                add([primary[k].0, secondary[k]], 4, true);
+                add(neighbor(k), 4, true);
             }
             near = sides[0] as usize + sides[1] as usize;
             if field.enabled {
@@ -108,7 +120,7 @@ pub(super) fn candidates(
                 && grid[k] == mask
             {
                 sides[0] = true;
-                add([primary[k].0, secondary[k]], 4, false);
+                add(neighbor(k), 4, false);
             }
         }
     }

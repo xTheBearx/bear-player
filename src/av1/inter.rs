@@ -340,6 +340,7 @@ impl Model {
                             &sizes,
                             &vectors,
                             &secondary,
+                            &global_mode,
                         );
                         let mut pair = stack[0].0;
                         let mut selected = [if filter == 4 { 0 } else { filter as u8 }; 2];
@@ -426,7 +427,11 @@ impl Model {
                                     weight = super::modes::weight(a, c);
                                 }
                             }
-                            if filter == 4 {
+                            if filter == 4
+                                && (!global_pair
+                                    || transforms[first].translation
+                                    || transforms[second].translation)
+                            {
                                 for d in 0..if dual { 2 } else { 1 } {
                                     let a = if up & (1 << first) != 0 {
                                         filters[index - pitch][d]
@@ -477,9 +482,30 @@ impl Model {
                                     let th = (bottom - ty).min(64);
 
                                     let mut second_pred = [0i32; 4096];
-                                    for (src, mv, out) in
-                                        [(a, pair[0], &mut values), (c, pair[1], &mut second_pred)]
-                                    {
+                                    for (r, src, mv, out) in [
+                                        (first, a, pair[0], &mut values),
+                                        (second, c, pair[1], &mut second_pred),
+                                    ] {
+                                        if global_pair
+                                            && precision != 0
+                                            && transforms[r].affine
+                                            && (b.w.min(b.h) >> sub) >= 8
+                                            && let Some(transform) = transforms[r].warp()
+                                        {
+                                            transform.compound(
+                                                &src[base..],
+                                                out,
+                                                stride,
+                                                height >> sub,
+                                                tx,
+                                                ty,
+                                                tw,
+                                                th,
+                                                sub,
+                                                depth,
+                                            )?;
+                                            continue;
+                                        }
                                         super::subpel::compound(
                                             &src[base..],
                                             out,
