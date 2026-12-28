@@ -112,3 +112,14 @@ def interleave(root):
     (root / "VTS_01_1.VOB").write_bytes(output[:cut])
     (root / "VTS_01_2.VOB").write_bytes(output[cut:])
     path.write_bytes(vts)
+    # Give the interleaved fixture an authored MPEG menu picture. The
+    # second and third commands are hidden at playback time zero.
+    menu = root / "VTS_01_0.VOB"
+    backdrop = bytearray((root / "audio.vob").read_bytes())
+    backdrop[0x8e:0xbb+72] = menu.read_bytes()[0x8e:0xbb+72]
+    for i in range(4):
+        offset = 0xbb+18*i
+        backdrop[offset:offset+3] = ((16<<12)|143).to_bytes(3,"big")
+        y = 8+26*i
+        backdrop[offset+3:offset+6] = ((y<<12)|(y+19)).to_bytes(3,"big")
+    menu.write_bytes(backdrop)

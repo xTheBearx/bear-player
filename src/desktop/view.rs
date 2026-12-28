@@ -6,6 +6,7 @@ pub(super) struct Surface<'a> {
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
+    disc: Option<(u64, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
 }
 impl<'a> Surface<'a> {
@@ -16,6 +17,7 @@ impl<'a> Surface<'a> {
             creator,
             cached: None,
             uploaded: None,
+            disc: None,
             second: None,
         }
     }
@@ -1005,6 +1007,54 @@ pub(super) fn present(
         let rows = ((h - 72) / 36) as usize;
         let page = ui.page.min(items.len().saturating_sub(rows));
         b.buttons.push((rect(0, 0, w, h), Hide));
+        if menu == super::Menu::Disc
+            && x >= 200
+            && h >= 240
+            && let Some(pic) = &ui.disc_picture
+        {
+            let scale =
+                ((x - 24) as f64 / pic.width as f64).min((h - 84) as f64 / pic.height as f64);
+            let dx = (pic.width as f64 * scale) as i32;
+            let dy = (pic.height as f64 * scale) as i32;
+            let left = (x - dx) / 2;
+            let top = 54 + (h - 54 - dy) / 2;
+            fill(b.c, rect(0, 54, x, h - 54), BG);
+            if surface.disc.as_ref().map(|p| p.0) != Some(ui.disc_revision) {
+                surface.disc = None;
+                if let Ok(mut tex) = surface.creator.create_texture_streaming(
+                    PixelFormatEnum::RGB24,
+                    pic.width as u32,
+                    pic.height as u32,
+                ) && tex.update(None, &pic.rgb, pic.width * 3).is_ok()
+                {
+                    surface.disc = Some((ui.disc_revision, tex));
+                }
+            }
+            if let Some((_, tex)) = &surface.disc
+                && b.c.copy(tex, None, rect(left, top, dx, dy)).is_ok()
+            {
+                for &(index, [x0, y0, x1, y1]) in &pic.buttons {
+                    let area = rect(
+                        left + (x0 as f64 * scale) as i32,
+                        top + (y0 as f64 * scale) as i32,
+                        ((x1 - x0) as f64 * scale) as i32,
+                        ((y1 - y0) as f64 * scale) as i32,
+                    );
+                    let hover = area.contains_point(b.mouse);
+                    b.c.set_draw_color(if hover { accent } else { WHITE });
+                    b.c.draw_rect(area)?;
+                    if hover {
+                        b.c.draw_rect(rect(
+                            area.x() - 1,
+                            area.y() - 1,
+                            area.width() as i32 + 2,
+                            area.height() as i32 + 2,
+                        ))?;
+                    }
+                    b.buttons.push((area, DiscButton(index)));
+                }
+            }
+        }
         fill(
             b.c,
             rect(x, 54, 318, (rows.min(items.len()) * 36 + 12) as i32),

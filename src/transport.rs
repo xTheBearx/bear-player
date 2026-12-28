@@ -267,6 +267,32 @@ fn packets(
     video.finish()?;
     Some((audio, video))
 }
+// Menu VOBs may also contain sound and motion. Decode only the first
+// independently coded picture and leave audio playback untouched.
+pub(super) fn menu_picture(data: &[u8]) -> Option<Media> {
+    let (_, video) = packs(data, data.len() as u64, false)?;
+    let start = video.data.windows(4).position(|w| w == [0, 0, 1, 0xb3])?;
+    let seq = &video.data[start..];
+    let dims = seq.get(4..7)?;
+    let width = (dims[0] as usize) << 4 | (dims[1] >> 4) as usize;
+    let height = ((dims[1] & 15) as usize) << 8 | dims[2] as usize;
+    if width == 0 || height == 0 || width > 720 || height > 576 {
+        return None;
+    }
+    let picture = seq.windows(4).position(|w| w == [0, 0, 1, 0])?;
+    if seq.get(picture + 5)? >> 3 & 7 != 1 {
+        return None;
+    }
+    let rest = &seq[picture + 4..];
+    let end = rest
+        .windows(4)
+        .position(|w| w[..3] == [0, 0, 1] && matches!(w[3], 0 | 0xb3 | 0xb7 | 0xb8))
+        .map_or(seq.len(), |i| picture + 4 + i);
+    let mut media = Media::default();
+    crate::mpeg::decode(&mut media, &seq[..end])?;
+    (media.w == width && media.h == height && media.frames.len() == 1).then_some(media)
+}
+
 pub(super) fn program(m: &mut Media, data: &[u8]) -> Option<()> {
     let (audio, video) = packs(data, data.len() as u64, false)?;
     render(m, audio, video)

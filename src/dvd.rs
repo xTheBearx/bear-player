@@ -435,6 +435,40 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
 
 /// Resolve direct menu jumps against the playback state at menu open.
 pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
+    collect_menu(path, seconds, None)
+}
+
+pub type Destination = (String, PathBuf, f64);
+pub struct MenuPicture {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+    // Destination index and source rectangle with exclusive upper limits.
+    pub buttons: Vec<(usize, [usize; 4])>,
+}
+
+pub fn presentation(path: &Path, seconds: f64) -> (Vec<Destination>, Option<MenuPicture>) {
+    let mut image = None;
+    let rows = collect_menu(path, seconds, Some(&mut image));
+    (rows, image)
+}
+
+fn bounds(b: &[u8]) -> Option<[usize; 4]> {
+    let axis = |i: usize| {
+        let start = ((b[i] as usize & 63) << 4) | (b[i + 1] >> 4) as usize;
+        let end = (((b[i + 1] as usize & 3) << 8) | b[i + 2] as usize) + 1;
+        (start + 1 < end).then_some((start, end))
+    };
+    let (x, r) = axis(0)?;
+    let (y, d) = axis(3)?;
+    Some([x, y, r, d])
+}
+
+fn collect_menu(
+    path: &Path,
+    seconds: f64,
+    mut picture: Option<&mut Option<MenuPicture>>,
+) -> Vec<Destination> {
     let mut rows = Vec::new();
     let Some(ifo) = path
         .parent()
@@ -493,10 +527,11 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
             continue;
         }
         let navigation = std::cell::OnceCell::new();
-        for sector in data.chunks_exact(2048) {
+        for (sector_no, sector) in data.chunks_exact(2048).enumerate() {
             if sector.get(38..45) != Some(&[0, 0, 1, 0xbf, 3, 0xd4, 0]) || sector[0x8e] & 3 == 0 {
                 continue;
             }
+            let mut buttons = Vec::new();
             for (i, b) in sector[0xbb..]
                 .chunks_exact(18)
                 .take((sector[0x9e] & 63).min(36) as usize)
@@ -551,6 +586,9 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
                 else {
                     continue;
                 };
+                if let Some(area) = bounds(b) {
+                    buttons.push((rows.len(), area))
+                }
                 rows.push((
                     format!(
                         "{} {} · Title {title} / Chapter {chapter}",
@@ -560,6 +598,29 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
                     destination.to_owned(),
                     time,
                 ))
+            }
+            if let Some(slot) = picture.as_deref_mut()
+                && !buttons.is_empty()
+            {
+                let start = sector_no * 2048;
+                let remaining = &data[start..];
+                let end = remaining
+                    .chunks_exact(2048)
+                    .skip(1)
+                    .position(|s| s[38..45] == [0, 0, 1, 0xbf, 3, 0xd4, 0])
+                    .map_or(remaining.len() / 2048, |n| n + 1)
+                    * 2048;
+                if let Some(mut m) = crate::transport::menu_picture(&remaining[..end]) {
+                    buttons.retain(|(_, r)| r[2] <= m.w && r[3] <= m.h);
+                    if !buttons.is_empty() {
+                        *slot = Some(MenuPicture {
+                            width: m.w,
+                            height: m.h,
+                            rgb: m.frames.remove(0),
+                            buttons,
+                        });
+                    }
+                }
             }
             break;
         }

@@ -96,7 +96,9 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
-    disc: Vec<(String, PathBuf, f64)>,
+    disc: Vec<bear_player::dvd::Destination>,
+    disc_revision: u64,
+    disc_picture: Option<bear_player::dvd::MenuPicture>,
     servers: upnp::Browser,
     url: String,
     buffer: usize,
@@ -546,10 +548,11 @@ impl Player {
             }
             Action::Menu(m) => {
                 if m == Menu::Disc {
-                    self.ui.disc = self
+                    self.ui.disc_revision = self.ui.disc_revision.wrapping_add(1);
+                    (self.ui.disc, self.ui.disc_picture) = self
                         .list
                         .get(self.idx)
-                        .map(|p| bear_player::dvd::menu_at(p, self.pos))
+                        .map(|p| bear_player::dvd::presentation(p, self.pos))
                         .unwrap_or_default();
                 }
                 if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
@@ -1336,6 +1339,18 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
     }
+    p.action(Action::Menu(Menu::Disc), &mut c).unwrap();
+    p.ui.disc_picture = Some(bear_player::dvd::MenuPicture {
+        width: 160,
+        height: 120,
+        rgb: vec![80; 160 * 120 * 3],
+        buttons: vec![(2, [40, 30, 120, 90])],
+    });
+    view::draw(&mut c, &font, p).unwrap();
+    assert!(matches!(p.hit(330, 317), Some(Action::DiscButton(2))));
+    assert!(matches!(p.hit(30, 90), Some(Action::Hide)));
+    p.ui.menu = None;
+    p.ui.disc_picture = None;
     let size = c.window().size();
     p.action(Action::Key(K::Y), &mut c).unwrap();
     assert!(p.ui.pip.is_some());

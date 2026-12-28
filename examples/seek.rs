@@ -34,6 +34,20 @@ fn main() {
             assert!(later.last().unwrap().0.starts_with("Root 4 "));
             if path.parent().unwrap().ends_with("angles") {
                 assert_eq!(buttons.len(), 4);
+                let (actions, picture) = bear_player::dvd::presentation(&title, 0.);
+                assert_eq!(actions, buttons);
+                let menu = path.with_file_name("VTS_01_0.VOB");
+                if menu.metadata().unwrap().len() > 2048 {
+                    let pic = picture.unwrap();
+                    assert_eq!((pic.width, pic.height), (160, 120));
+                    assert_eq!(pic.rgb, all.frames[0]);
+                    assert_eq!(
+                        pic.buttons,
+                        vec![(2, [16, 8, 144, 28]), (3, [16, 86, 144, 106])]
+                    );
+                } else {
+                    assert!(picture.is_none());
+                }
                 assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));
                 let alternate = bear_player::dvd::menu(&buttons[1].1);
                 assert_eq!(alternate[2].1, buttons[1].1);
