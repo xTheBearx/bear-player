@@ -111,7 +111,7 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
         0xff | 0x1600 | 0x706d | 0xa106 | 0x4143 => Codec::Aac,
         0xf1ac => Codec::Flac,
         0x6c61 => Codec::Alac,
-        0x2001 => name("DTS"),
+        0x2001 => Codec::Dts,
         0x160..=0x163 | 10 => name("Windows Media Audio"),
         0x674f..=0x6771 => name("Vorbis in AVI"),
         _ => name("Unknown audio"),
@@ -481,7 +481,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         layout.truncated(end, expected)
     }
     for ((t, s), chunks) in layout.tracks.iter_mut().zip(&states).zip(chunks) {
-        let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby)
+        let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby | Codec::Dts)
             || t.codec == Codec::Aac && t.private.len() < 2;
         if framed {
             t.joined = Some(Joined::Chunks(chunks));

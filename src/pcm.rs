@@ -317,13 +317,57 @@ pub(super) fn disguised(b: &[u8]) -> Option<&'static str> {
             _ => "Compressed sound",
         });
     }
-    let dts: [&[u8]; 2] = [b"\xff\x1f\x00\xe8", b"\xfe\x7f\x01\x80"];
-    dts.iter().find_map(|k| repeated(k)).map(|_| "DTS")
+    // Two frames of DTS whose sync words are not just loud samples.
+    let mut at = 0;
+    for _ in 0..2 {
+        let next = (at..b.len()).find_map(|i| Some(i + crate::dts::header(&b[i..])?.size))?;
+        at = next
+    }
+    Some("DTS")
+}
+/// Sound for a digital output, or DTS that says so.
+pub(super) struct Hidden {
+    pub codec: crate::demux::Codec,
+    pub pos: u64,
+    pub len: u64,
+    /// Bytes per second if they are samples in disguise.
+    pub pace: Option<f64>,
+}
+impl Hidden {
+    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        use crate::demux::Codec as Kind;
+        let s = Source::find(r)?;
+        let (codec, pace) = match &s.codec {
+            Codec::Wave(f) if short(f, 0)? == 0x2001 => (Kind::Dts, None),
+            Codec::Wave(_) => return None,
+            Codec::Samples(f) => {
+                let codec = match disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?)? {
+                    "DTS" => Kind::Dts,
+                    "Dolby Digital" => Kind::Dolby,
+                    _ => return None,
+                };
+                (codec, Some((f.rate * f.stride) as f64 / f.unit as f64))
+            }
+        };
+        Some(Self {
+            codec,
+            pos: s.pos,
+            len: s.len,
+            pace,
+        })
+    }
 }
 impl Source {
+    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        let s = Self::find(r)?;
+        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
+            return None;
+        }
+        (s.len > 0).then_some(s)
+    }
     /// Lengths beyond the end of the file belong to interrupted recordings
     /// and downloads. Play what is there.
-    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+    fn find<R: Read + Seek>(r: &mut R) -> Option<Self> {
         let end = r.seek(SeekFrom::End(0)).ok()?;
         let h = read(r, 0, 12)?;
         let mut s = match &h[..4] {
@@ -350,10 +394,7 @@ impl Source {
                 s.count = Some(s.count.filter(|n| *n > 0).unwrap_or(all).min(all));
             }
         }
-        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
-            return None;
-        }
-        (s.len > 0).then_some(s)
+        Some(s)
     }
     fn riff<R: Read + Seek>(r: &mut R, end: u64) -> Option<Self> {
         let (mut p, mut fmt, mut data, mut long, mut fact) = (12, None, None, None, None);

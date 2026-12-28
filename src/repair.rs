@@ -60,7 +60,7 @@ fn part(t: Track, model: &[u8]) -> Option<Part> {
         }
         Codec::Aac => Kind::Aac(Box::default(), aac::config(&t.private)?),
         Codec::Alac => Kind::Alac(alac::Info::new(&t.private)?),
-        Codec::Mpa | Codec::Dolby => Kind::Frames,
+        Codec::Mpa | Codec::Dolby | Codec::Dts => Kind::Frames,
         Codec::Pcm => {
             let f = t.pcm.as_ref()?;
             // The last run is cut short.
@@ -119,7 +119,11 @@ impl Part {
                 if rate != self.track.rate {
                     return None;
                 }
-                n as u64
+                // Extensions follow the core.
+                match self.track.codec {
+                    Codec::Dts => crate::dts::whole(b)? as u64,
+                    _ => n as u64,
+                }
             }
             Kind::ProRes => {
                 if b.get(4..8)? != b"icpf" {

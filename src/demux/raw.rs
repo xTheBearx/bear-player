@@ -196,37 +196,129 @@ pub fn sound(input: &mut Input) -> Option<Layout> {
         let _ = s.finish(&mut t);
         t.packets.iter().map(|p| p.size as usize).sum::<usize>()
     };
-    let list = [Codec::Mpa, Codec::Aac, Codec::Dolby].map(|c| (weigh(&c), c));
+    let list = [Codec::Mpa, Codec::Aac, Codec::Dolby, Codec::Dts].map(|c| (weigh(&c), c));
     let (n, codec) = list.into_iter().max_by_key(|c| c.0)?;
     if n * 2 < head.len() {
         return None;
     }
+    let whole = 0..input.len;
+    let (mut t, gaps) = split(input, codec, whole, false)?;
+    let mut layout = Layout::new("Sound stream");
+    spread(&mut layout, &mut t, &gaps, input.len);
+    layout.tracks.push(t);
+    Some(layout)
+}
+/// The frames in a part of a file and its empty parts. `words`: as samples,
+/// whose frames may have padding between them.
+fn split(
+    input: &mut Input,
+    codec: Codec,
+    part: Range<u64>,
+    words: bool,
+) -> Option<(Track, Vec<Range<u64>>)> {
     let mut t = Track::new(codec, "");
     let mut splitter = frames::Splitter::new(&t.codec, false);
-    let (mut pos, mut gap, mut gaps) = (0, false, vec![]);
-    while pos < input.len {
+    let (mut pos, mut gap, mut gaps) = (part.start, false, vec![]);
+    while pos < part.end {
         index::active()?;
-        let n = (input.len - pos).min(4096);
-        let block = input.peek(pos, 4096);
-        let empty = block.iter().all(|&b| b == 0);
+        // Missing parts begin at round positions.
+        let step = if words { 4096 } else { 4096 - pos % 4096 };
+        let n = (part.end - pos).min(step);
+        let block = input.peek(pos, n as usize);
+        if block.is_empty() {
+            break;
+        }
+        let empty = !words && block.iter().all(|&b| b == 0);
         if gap && !empty {
             splitter.mark(f64::NAN, true)
         }
         widen(&mut gaps, gap, empty, pos, n);
         gap = empty;
-        splitter.push(block)?;
+        if words && t.codec == Codec::Dolby {
+            let block: Vec<u8> = block
+                .chunks(2)
+                .flat_map(|w| w.iter().rev())
+                .copied()
+                .collect();
+            splitter.push(&block)?
+        } else {
+            splitter.push(block)?
+        }
         pos += n
     }
     splitter.finish(&mut t)?;
     let mut time = 0.;
     for p in &mut t.packets {
+        p.pos += part.start;
         p.time = time;
         time += p.length as f64
     }
-    let mut layout = Layout::new("Sound stream");
-    spread(&mut layout, &mut t, &gaps, input.len);
+    Some((t, gaps))
+}
+/// DTS in a file of its own or in the chunks of DTS-HD, and any sound for a
+/// digital output in a WAVE file.
+pub fn digital(input: &mut Input, head: &[u8], named: bool) -> Option<Layout> {
+    if let Some(h) = input.hidden() {
+        let end = h.pos + h.len;
+        let (mut t, gaps) = split(input, h.codec, h.pos..end, h.pace.is_some())?;
+        let mut layout = Layout::new("WAVE");
+        match h.pace {
+            Some(pace) => place(&mut t, h.pos, pace),
+            None => spread(&mut layout, &mut t, &gaps, end),
+        }
+        layout.tracks.push(t);
+        return Some(layout);
+    }
+    let mut part = 0..input.len;
+    let mut name = "DTS stream";
+    if head.starts_with(b"DTSHDHDR") {
+        name = "DTS-HD";
+        let mut pos = 0;
+        while let Some(h) = input.get(pos, 16) {
+            let n = number(&h[8..]);
+            part.start = pos + 16;
+            if h.starts_with(b"STRMDATA") {
+                part.end = part.start.saturating_add(n);
+                break;
+            }
+            pos = part.start.checked_add(n)?
+        }
+    } else {
+        let first = head.iter().position(|&v| v != 0)?;
+        let near = |b: &[u8]| crate::dts::sync(b).is_some();
+        if !near(&head[first..]) && !(named && input.find(0, 1 << 20, 64, near).is_some()) {
+            return None;
+        }
+    }
+    let whole = part.end;
+    part.end = part.end.min(input.len);
+    let end = part.end;
+    let (mut t, gaps) = split(input, Codec::Dts, part, false)?;
+    let mut layout = Layout::new(name);
+    spread(&mut layout, &mut t, &gaps, end);
+    if whole > end {
+        layout.truncated(end, whole)
+    }
     layout.tracks.push(t);
     Some(layout)
+}
+/// Sound in the place of samples has their time, even after missing parts.
+fn place(t: &mut Track, start: u64, pace: f64) {
+    let mut steps: Vec<f64> = t
+        .packets
+        .windows(2)
+        .map(|w| (w[1].pos - w[0].pos) as f64 / pace / w[0].length as f64)
+        .collect();
+    steps.sort_by(f64::total_cmp);
+    if !(0.99..1.01).contains(steps.get(steps.len() / 2).unwrap_or(&0.)) {
+        return;
+    }
+    let mut last = 0.;
+    for p in &mut t.packets {
+        p.time = (p.pos - start) as f64 / pace;
+        p.broken |= p.time > last + 0.1;
+        last = p.time + p.length as f64
+    }
 }
 pub fn ivf(input: &mut Input) -> Option<Layout> {
     let head = input.get(0, 32)?.to_vec();

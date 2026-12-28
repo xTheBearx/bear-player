@@ -45,6 +45,7 @@ AAC = ["-c:a", "aac"]
 MP3 = ["-c:a", "libmp3lame"]
 XVID = ["-c:v", "libxvid", "-b:v", "1M"]
 PART2 = ["-c:v", "mpeg4", "-b:v", "1M"]
+DTS = ["-strict", "-2", "-c:a", "dca"]
 CASES = [
     # H.264 as written by x264, phones, screen recorders and editors
     case("h264-default.mp4", v=x264(), a=AAC),
@@ -263,6 +264,15 @@ CASES = [
     case("ac3.ac3", a=["-c:a", "ac3"]), case("ac3-51.ac3", a=["-c:a", "ac3", "-b:a", "448k"], ch="5.1"),
     case("ac3-low.ac3", a=["-c:a", "ac3", "-b:a", "96k"]),
     case("eac3.eac3", a=["-c:a", "eac3"]), case("eac3-51.eac3", a=["-c:a", "eac3", "-b:a", "384k"], ch="5.1"),
+    case("dts.dts", a=DTS), case("dts-51.dts", a=DTS, ch="5.1(side)"), case("dts-50.dts", a=DTS, ch="5.0(side)"),
+    case("dts-quad.dts", a=DTS, ch="quad(side)"), case("dts-mono.dts", "-ac", "1", a=DTS), case("dts-44.dts", a=DTS, rate=44100),
+    case("dts-32.dts", a=DTS, rate=32000), case("dts-22.dts", a=[*DTS, "-b:a", "320k"], rate=22050), case("dts-8.dts", a=[*DTS, "-b:a", "128k"], rate=8000),
+    case("dts-low.dts", a=[*DTS, "-b:a", "768k"], ch="5.1(side)"), case("dts-high.dts", a=[*DTS, "-b:a", "3840k"], ch="5.1(side)"),
+    case("dts.mka", a=DTS), case("dts-51.mka", a=DTS, ch="5.1(side)"), case("dts-51.m4a", "-f", "mp4", a=DTS, ch="5.1(side)"), case("dts.mov", a=DTS),
+    case("dts.wav", a=DTS), case("dts-51.wav", a=DTS, ch="5.1(side)"), case("dts-51.ts", a=DTS, ch="5.1(side)"),
+    case("h264-dts.mkv", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.mp4", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.ts", v=x264(), a=DTS),
+    case("h264-dts.m2ts", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.avi", v=x264("bframes=0"), a=DTS),
+    case("mpeg2-dts.vob", "-f", "vob", v=["-c:v", "mpeg2video", "-b:v", "3M", "-g", "15", "-bf", "2"], a=DTS, s="720x480", r="30000/1001", d=1, tol="idct", ch="5.1(side)"),
     case("wmav1.wma", a=["-c:a", "wmav1"]), case("wmav2.wma", a=["-c:a", "wmav2"]), case("wmav2-44.wma", a=["-c:a", "wmav2", "-b:a", "192k"], rate=44100),
     case("wav16.wav", a=["-c:a", "pcm_s16le"]), case("wav24.wav", a=["-c:a", "pcm_s24le"]), case("wav32f.wav", a=["-c:a", "pcm_f32le"]),
     case("wav8.wav", a=["-c:a", "pcm_u8"]), case("wav-51.wav", a=["-c:a", "pcm_s16le"], ch="5.1"), case("wav-alaw.wav", a=["-c:a", "pcm_alaw"]),
@@ -307,7 +317,7 @@ def generate(c, path):
     if c["a"]:
         src = SOUND.format(rate=c["rate"], d=c["d"])
         if c["ch"]:
-            channels = {"5.1": 6, "7.1": 8}[c["ch"]]
+            channels = {"quad": 4, "5.0": 5, "5.1": 6, "7.1": 8}[c["ch"].split("(")[0]]
             tones = "|".join(f"0.2*sin(2*PI*{300 + 170 * i}*t)" for i in range(channels))
             src = f"aevalsrc='{tones}':c={c['ch']}:s={c['rate']}:d={c['d']}"
         cmd += ["-f", "lavfi", "-i", src]

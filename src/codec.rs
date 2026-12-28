@@ -3,8 +3,8 @@
 use crate::{
     Media, aac, ac3, alac, av1, avc,
     demux::{Codec, Track, frames, raw},
-    ffv1, flac, hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm, short, theora,
-    vorbis, vp6, vp8, vp9,
+    dts, ffv1, flac, hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm, short,
+    theora, vorbis, vp6, vp8, vp9,
     wmv::vc1,
 };
 pub(crate) enum Picture {
@@ -323,6 +323,7 @@ pub(crate) enum Sound {
     Latm(Box<aac::Decoder>, Option<aac::Latm>),
     Mpa(Box<mp2::Decoder>, Box<mp3::Decoder>),
     Dolby(Box<ac3::Decoder>),
+    Dts(Box<dts::Decoder>),
     Opus(Box<opus::Stream>),
     Vorbis(Box<vorbis::Decoder>),
     Flac(flac::Info),
@@ -381,8 +382,13 @@ impl Sound {
                 (Self::Mpa(Box::default(), Box::default()), rate)
             }
             Codec::Dolby => {
-                let rate = first.iter().find_map(|b| ac3::header(b))?.0;
+                let rate = first.iter().find_map(|b| ac3::header(&ac3::ordered(b)))?.0;
                 (Self::Dolby(Box::default()), rate)
+            }
+            Codec::Dts => {
+                let d = dts::Decoder::start(first)?;
+                let rate = d.rate()?;
+                (Self::Dts(Box::new(d)), rate)
             }
             Codec::Opus => (Self::Opus(Box::new(opus::Stream::new(&t.private)?)), 48000),
             Codec::Vorbis => {
@@ -428,7 +434,8 @@ impl Sound {
                 }
                 Some(())
             }
-            Self::Dolby(d) => d.frame(data, out),
+            Self::Dolby(d) => d.frame(&ac3::ordered(data), out),
+            Self::Dts(d) => d.frame(data, out),
             Self::Opus(d) => d.packet(data, out),
             Self::Vorbis(d) => d.packet(data, out),
             Self::Flac(d) => d.frame(data, out).map(|_| ()),
@@ -446,7 +453,8 @@ impl Sound {
                 let (rate, _) = mp3::header(b)?;
                 Some(if rate >= 32000 { 1152 } else { 576 })
             }
-            Self::Dolby(_) => ac3::unit(b),
+            Self::Dolby(_) => ac3::unit(&ac3::ordered(b)),
+            Self::Dts(d) => d.length(b),
             Self::Opus(_) => opus::duration(b),
             Self::Alac(d) => Some(d.length()),
             _ => None,
@@ -460,6 +468,8 @@ impl Sound {
             Self::Aac(..) | Self::Latm(..) | Self::Vorbis(_) => 2,
             Self::Mpa(..) => 48,
             Self::Dolby(_) => ac3::preroll(unit),
+            // Lossless data may arrive some frames ahead of its use.
+            Self::Dts(_) => 8,
             // Predicted band energies settle within 240 ms.
             Self::Opus(_) => 11520usize.div_ceil(unit.max(120)),
             Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) => 0,
@@ -473,6 +483,7 @@ impl Sound {
                 **b = Default::default()
             }
             Self::Dolby(d) => **d = Default::default(),
+            Self::Dts(d) => d.reset(),
             Self::Opus(d) => d.reset(),
             Self::Vorbis(d) => d.reset(),
             Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) => (),

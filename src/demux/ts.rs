@@ -216,7 +216,7 @@ impl Stream {
             Codec::Avc | Codec::Hevc | Codec::Mpeg | Codec::Mpeg4(Flavour::Mpeg4(_)) => {
                 frames::Framer::new(&track.codec).map_or(Sink::None, |f| Sink::Video(Box::new(f)))
             }
-            Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Opus => {
+            Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Dts | Codec::Opus => {
                 Sink::Audio(Box::new(frames::Splitter::new(&track.codec, false)))
             }
             Codec::Vc1 | Codec::Pcm => Sink::Whole(vec![]),
@@ -325,7 +325,7 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         0x81 | 0x84 | 0x87 | 0xa1 | 0xc1 | 0xc2 => Codec::Dolby,
         0x80 if bluray => name("Blu-ray PCM"),
         0x80 => Codec::Mpeg,
-        0x82 | 0x85 | 0x86 | 0xa2 => name("DTS"),
+        0x82 | 0x85 | 0x86 | 0x8a | 0xa2 => Codec::Dts,
         0x83 => name("Dolby TrueHD"),
         0x10 => Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
         0x33 => name("H.266 / VVC"),
@@ -349,7 +349,7 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
             (5, Some(b"Opus")) => codec = Codec::Opus,
             (5, Some(b"AV01")) => codec = name("AV1 in MPEG-TS"),
             (5, Some(b"BSSD")) => codec = name("SMPTE 302M"),
-            (0x7b, _) | (5, Some(b"DTS1" | b"DTS2" | b"DTS3")) => codec = name("DTS"),
+            (0x7b, _) | (5, Some(b"DTS1" | b"DTS2" | b"DTS3")) => codec = Codec::Dts,
             (0x56, _) => codec = name("Teletext"),
             (0x59, _) => codec = name("DVB subtitles"),
             _ => (),
@@ -463,6 +463,7 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
         0xc0..=0xdf if crate::aac::header(b).is_some() => Codec::Aac,
         0xc0..=0xdf => Codec::Mpa,
         0xbd if b.starts_with(&[0x0b, 0x77]) => Codec::Dolby,
+        0xbd if crate::dts::sync(b).is_some() => Codec::Dts,
         _ => return None,
     };
     Some(Track::new(codec, format!("{id:#04x}")))
@@ -687,12 +688,13 @@ pub fn program(input: &mut Input) -> Option<Layout> {
         let mut key = id as usize;
         let mut fresh = None;
         let body = b.get(from..).unwrap_or_default();
-        if id == 0xbd && !body.starts_with(&[0x0b, 0x77]) {
+        let bare = body.starts_with(&[0x0b, 0x77]) || crate::dts::sync(body).is_some();
+        if id == 0xbd && !bare {
             let sub = *body.first().unwrap_or(&0);
             key = 0x100 + sub as usize;
             let known = streams.iter().any(|s| s.0 == key);
             from += match sub {
-                0x80..=0x87 | 0xc0..=0xcf => 4,
+                0x80..=0x8f | 0xc0..=0xcf => 4,
                 0xa0..=0xa7 => 7,
                 _ => 0,
             };
@@ -701,7 +703,7 @@ pub fn program(input: &mut Input) -> Option<Layout> {
                 fresh = match sub {
                     0x80..=0x87 | 0xc0..=0xcf => Some(Track::new(Codec::Dolby, name)),
                     0xa0..=0xa7 => lpcm(&body[1..]),
-                    0x88..=0x8f => Some(Track::new(Codec::Other("DTS".into()), name)),
+                    0x88..=0x8f => Some(Track::new(Codec::Dts, name)),
                     0x20..=0x3f => Some(Track::new(Codec::Other("DVD subtitles".into()), name)),
                     _ => None,
                 }

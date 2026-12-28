@@ -47,6 +47,7 @@ The decoding algorithms and parsers were written for Bear Player. Standard numer
 | Low sampling frequency band widths and scalefactor partitions | ISO/IEC 13818-3 and the informal MPEG-2.5 extension, [tables](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/mpegaudiodec_common.c) |
 | Field scans and CABAC significance offsets | ITU-T H.264 sections 8 and 9.3, [scans](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_slice.c), [contexts](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_cabac.c) |
 | SBR noise sequence, PS Huffman codes, mappings and filter coefficients | ISO/IEC 14496-3, [noise](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacsbrdata.h), [PS tables](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacpsdata.c), [hybrid filter constants](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacps_tablegen.h) |
+| DTS quantizer codes, predictor coefficients, vectors, scale factors, filter windows and DTS Express tables | ETSI TS 102 114, [core and lossless](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dcadata.c), [codes](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dcahuff.c), [DTS Express](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dca_lbr.c) |
 
 In src/vlc.txt each line holds one variable-length codebook. Each pair is hexadecimal, with a sentinel one bit before the codeword to preserve leading zeroes, followed by the decoded symbol. Lines 1–17 cover Layer III, 18–29 cover AAC, 30–59 cover AVC, 60–69 cover SBR and 70–79 cover PS. The prefix trees are built once by src/bits.rs.
 
@@ -66,7 +67,7 @@ For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for
 
 ### Transport streams
 
-Open .ts, .mts and .m2ts files with 188-byte, 192-byte timestamped or 204-byte packets. The first program with a supported track is used. H.264, H.265, MPEG-1/2 and VC-1 video and AAC in ADTS or LATM, AC-3, E-AC-3, Opus and Layer II and III audio are supported. Streams without program tables are recognized by their contents. Clock jumps and lost packets are bridged. Scrambled streams are unsupported.
+Open .ts, .mts and .m2ts files with 188-byte, 192-byte timestamped or 204-byte packets. The first program with a supported track is used. H.264, H.265, MPEG-1/2 and VC-1 video and AAC in ADTS or LATM, AC-3, E-AC-3, DTS, Opus and Layer II and III audio are supported. Streams without program tables are recognized by their contents. Clock jumps and lost packets are bridged. Scrambled streams are unsupported.
 
 ### MPEG video, systems and Layer II
 
@@ -93,6 +94,15 @@ AC-3 uses integer bit allocation, exponent reuse, grouped and signed quantizers,
 Adaptive hybrid transform decoding reads six-block vectors, applies gain-adaptive scalar dequantization and runs a six-point inverse transform per bin. The tests compare eight synthetic streams against an independent decoder and exercise seeking, all four gain modes and both signs of escaped levels. One low-rate case differs from the local FFmpeg reference. For five-bit vector index zero, Bear Player follows [ETSI TS 102 366 Table E.3.4](https://www.etsi.org/deliver/etsi_ts/102300_102399/102366/01.04.01_60/ts_102366v010401p.pdf) and [ATSC A/52 Table E4.4](https://www.atsc.org/wp-content/uploads/2021/04/A52-2018.pdf). A unit test checks all six coefficients against that entry. Very low-rate dither can also differ.
 
 The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bitrate test checks energy and correlation because the reference decoder and player use independent random sequences. The six-channel test checks seeking through the stereo downmix, not speaker routing.
+
+### DTS and DTS-HD
+
+`src/dts` follows [ETSI TS 102 114](https://www.etsi.org/deliver/etsi_ts/102100_102199/102114/01.06.01_60/ts_102114v010601p.pdf). It decodes the core with all channel arrangements and rates, both filter banks, prediction, vector-coded high bands, joint bands and the low frequency channel. The extensions XCH and XXCH add channels, X96 doubles the rate and XBR refines the core. The lossless part (DTS-HD Master Audio) works with or without a core, at up to 192 kHz and for all layers of channels. DTS Express has its own decoder. Synthesis uses integers, so that lossless channels keep every bit until the stereo mix. A damaged or missing extension leaves the sound of the core.
+
+- The stereo mix has the same weights as for the other surround formats. Dialog normalization, range control and the downmix coefficients of the core are ignored, as in FFmpeg. A stereo downmix which a DTS Express stream contains is used instead of its channels. Objects of DTS:X are ignored and its channel bed plays. Only the first asset of the first extension substream is decoded, so commentary mixed in the player of a disc is silent. A core inside the extension substream, lossless streams with alternative channel sets or above 192 kHz are unsupported.
+- Raw streams may use words of 16 or 14 bits in both byte orders. DTS-HD files with chunks, Matroska, MP4, QuickTime, AVI, WAVE, transport streams, program streams and DVD are supported. WAVE files that hold DTS or Dolby Digital in place of samples, plain or in bursts for a digital output, play as such. Other compressed sound in them is reported.
+- The output rate is the highest of the first eight packets. A frame without its extensions is resampled to it. A seek replays eight earlier frames.
+- `tests/compat.py dts` compares streams of the FFmpeg encoder in several arrangements, rates and containers with FFmpeg. All channels of the nine lossless streams in FFmpeg's test suite are identical before the mix. The unit tests contain a small lossless frame written by the test itself, all byte orders and damaged data.
 
 ## ASF video
 

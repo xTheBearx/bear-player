@@ -15,6 +15,7 @@ EXE = ROOT / "target/release/examples/partial"
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", "25", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "veryfast", "-x265-params", "log-level=error:keyint=25", "-pix_fmt", "yuv420p"]
 AAC = ["-c:a", "aac"]
+DTS = ["-strict", "-2", "-c:a", "dca"]
 FILES = {
     "h264.mkv": X264 + AAC,
     "h264.ts": X264 + AAC,
@@ -30,6 +31,8 @@ FILES = {
     "av1.mkv": ["-c:v", "libsvtav1", "-g", "25", "-preset", "12", "-c:a", "flac"],
     "mpeg2.mpg": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "mp2"],
     "mpeg2.ts": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "ac3"],
+    "dts.mkv": X264 + DTS,
+    "dts.ts": X264 + DTS,
     "h264.avi": X264 + ["-c:a", "libmp3lame"],
     "xvid.avi": ["-c:v", "libxvid", "-bf", "2", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame"],
     "mpeg4.mp4": ["-c:v", "mpeg4", "-g", "25", "-b:v", "1M", "-movflags", "faststart"] + AAC,
@@ -42,6 +45,8 @@ FILES = {
     "huffyuv.avi": ["-c:v", "huffyuv", "-c:a", "pcm_s16le"],
     "h264.h264": X264 + ["-an"],
     "mp3.mp3": ["-vn", "-c:a", "libmp3lame"],
+    "dts.dts": ["-vn", *DTS],
+    "dts.wav": ["-vn", *DTS],
     "flac.flac": ["-vn", "-c:a", "flac"],
     "opus.opus": ["-vn", "-c:a", "libopus"],
     "wav.wav": ["-vn", "-c:a", "pcm_s16le"],
@@ -52,7 +57,7 @@ LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55
 INDEX = {("xvid.avi", "start"), ("div3.avi", "start"), ("mpeg4.mp4", "start"), ("spark.flv", "start"),
          ("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
          ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
-         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start"),
+         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("dts.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start"),
          ("theora.ogv", "start"), ("ffv1.mkv", "start"), ("huffyuv.avi", "start")}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
@@ -62,7 +67,7 @@ MUTE = {("vp8.webm", "start"), ("h264-inband.mp4", "cut"), ("h264-inband.mp4", "
 # Such files have no times, or none that say how much is missing in front, so
 # places on the time line are estimated.
 CLOCKLESS = {"h264.h264", "mp3.mp3"}
-ADRIFT = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "mpeg4.ts", "opus.opus"}
+ADRIFT = {"h264.ts", "hevc.ts", "dts.ts", "mpeg2.ts", "mpeg2.mpg", "mpeg4.ts", "opus.opus"}
 
 
 def damage(data):
@@ -111,7 +116,7 @@ def main():
                 failed += 1
             for kind, r in rows or []:
                 silent = name.endswith(".h264") or (name, kind) in MUTE
-                sound = name.rsplit(".")[-1] in ("mp3", "flac", "opus", "wav")
+                sound = name.rsplit(".")[-1] in ("mp3", "flac", "opus", "wav", "dts")
                 bad = []
                 if r["error"]:
                     bad = [r["error"]]

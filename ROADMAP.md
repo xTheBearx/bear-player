@@ -327,7 +327,7 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Fullscreen picture with floating controls that hide
 - [x] Repair MP4 and MOV files without an index after the pattern of a healthy file (`tests/repair.py`)
 - [x] Apple Lossless
-- [ ] DTS
+- [x] DTS and DTS-HD
 - [ ] ProRes and DNxHD
 - [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
 - [ ] VVC
