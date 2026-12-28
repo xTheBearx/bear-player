@@ -1799,9 +1799,9 @@ with tempfile.TemporaryDirectory() as temp:
         mixed_fields.append("00"+fields)
         movie+=chunk(picture)+chunk("001"+fields)
     (root/"mixed.avi").write_bytes(movie)
-    ff("-i","mixed.avi","-c","copy","-packet_size","512","mixed.wmv")
-    compare_video("mixed.wmv",12)
-    example("seek","mixed.wmv")
+    ff("-i","mixed.avi","-c","copy","-packet_size","512","mixed-vc1.wmv")
+    compare_video("mixed-vc1.wmv",12)
+    example("seek","mixed-vc1.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
