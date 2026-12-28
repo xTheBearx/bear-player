@@ -1946,6 +1946,51 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","split.avi","-c","copy","-packet_size","512","split.wmv")
     compare_video("split.wmv",18)
     example("seek","split.wmv")
+    # Select transform sizes per macroblock and per coded block.
+    mb_codes=[
+        "11 101110 1011111 00 10110 10101 01 100 10100 1011110001 101111001 101111011 101111000000 101111000001 10111100001 101111010",
+        "110 0110 0011 0111 1111 1110 000 010 10 0010100 0010001 001011 001001 00100001 0010101 00100000",
+        "110 000 1110 00101 010 011 0011 1111 10 0010000001 00100001 001001 00100000001 001000001 0010001 00100000000",
+    ]
+    block_codes=[
+        "11 10001 10000 00 10010 10011 01 101",
+        "11 1000 1001 011 000 001 101 010",
+        "01 100 1011 1010 110 111 000 001",
+    ]
+    changing=[]
+    movie=bytearray(header)
+    for rate,q in enumerate((4,7,15)):
+        fields=f"{q:05b}"+("0" if q<=8 else "")+("1" if q<=12 else "01")
+        fields+="00000"+"00000"+"110"
+        first=True
+        for mb in range(80):
+            code=mb%16
+            fields+="0"+"010"+"11"+mb_codes[rate].split()[code]
+            for j in range(6):
+                choice=code%8
+                if j and code<8:
+                    choice=(choice+j)%8
+                    fields+=block_codes[rate].split()[choice]
+                if choice==7:
+                    fields+=masks[q].split()[-1]
+                    count=4
+                elif j and code>=8 and choice:
+                    fields+="0"
+                    count=2
+                else:
+                    count=2 if choice in (3,6) else 1
+                for k in range(count):
+                    fields+="0000011001"
+                    if first:
+                        fields+=("101" if q<8 else "0001")+"11"
+                        first=False
+                    fields+=f"{(mb+j+k)%16:06b}{mb%2}00101"
+        changing.append("00"+fields)
+        movie+=chunk(picture)+chunk("001"+fields)
+    (root/"changing.avi").write_bytes(movie)
+    ff("-i","changing.avi","-c","copy","-packet_size","512","changing.wmv")
+    compare_video("changing.wmv",6)
+    example("seek","changing.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -2056,6 +2101,13 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","small.vc1","-c","copy","-packet_size","512","small.wmv")
     compare_video("small.wmv",18)
     example("seek","small.wmv")
+    adaptive=sequence+unit(14,"0100110001011000")
+    for fields in changing:
+        adaptive+=unit(13,picture)+unit(13,fields)
+    (root/"adaptive.vc1").write_bytes(adaptive)
+    ff("-r","25","-f","vc1","-i","adaptive.vc1","-c","copy","-packet_size","512","adaptive.wmv")
+    compare_video("adaptive.wmv",6)
+    example("seek","adaptive.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)

@@ -161,8 +161,8 @@ In one-vector P pictures, intra macroblocks support differential DC, AC
 prediction, overlap smoothing and deblocking beside inter blocks.
 Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
 only inter predictors and switches to intra when fewer than two remain.
-Unsupported features include
-macroblock and block transform selection, B pictures,
+Transform sizes can also be selected per macroblock or per coded inter block.
+Unsupported features include B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including

@@ -460,14 +460,13 @@ impl Sequence {
         let skips = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
-        let kind = if !self.variable_transform {
-            0
+        let frame_kind = if !self.variable_transform {
+            Some(0)
         } else if b.flag()? {
-            b.get(2)?
+            Some(b.get(2)?)
         } else {
-            4
+            None
         };
-        let fixed = kind != 4;
         let selector = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
         if let Some((frame, _)) = target {
@@ -619,11 +618,10 @@ impl Sequence {
                     local[4] = count < 2;
                     local[5] = count < 2;
                     let mut can_predict = false;
+                    let mut fixed = frame_kind;
+                    let mut initial = None;
                     for (j, &intra) in local.iter().enumerate() {
                         if !intra {
-                            if !fixed && pattern & (32 >> j) != 0 {
-                                return None;
-                            }
                             continue;
                         }
                         let (start, bx, by, cols) = if j < 4 {
@@ -638,6 +636,18 @@ impl Sequence {
                     }
                     if four && can_predict {
                         ac = b.flag()?;
+                    }
+                    if fixed.is_none()
+                        && local
+                            .iter()
+                            .enumerate()
+                            .any(|(j, &intra)| !intra && pattern & (32 >> j) != 0)
+                    {
+                        let code = transform_code(&mut b, q, true)?;
+                        initial = Some(code % 8);
+                        if code >= 8 {
+                            fixed = Some(SHAPE[code % 8].0);
+                        }
                     }
                     if count < 4 && self.overlap && q >= 9 && wide.is_empty() {
                         wide.resize(frame.len(), 0i16);
@@ -665,11 +675,22 @@ impl Sequence {
                         let mut coded = if intra { 15 } else { 0 };
                         let mut split = 0;
                         if !intra && mask & (32 >> j) != 0 {
+                            let (kind, embedded) = if let Some(code) = initial.take() {
+                                SHAPE[code]
+                            } else if let Some(kind) = fixed {
+                                (kind, 0)
+                            } else {
+                                SHAPE[transform_code(&mut b, q, false)?]
+                            };
                             split = kind;
                             let order = scan(kind, self.advanced.is_some());
                             let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
                             let parts = 64 / (tw * th);
-                            let pat = submask(&mut b, q, kind)?;
+                            let pat = if embedded == 0 {
+                                submask(&mut b, q, kind)?
+                            } else {
+                                embedded
+                            };
                             for sub in 0..parts {
                                 if pat & (1 << (parts - sub - 1)) == 0 {
                                     continue;
@@ -1391,6 +1412,47 @@ impl Plane {
         }
     }
 }
+// Progressive TTMB and TTBLK prefixes, ST 421 tables 54–56 and 62–64.
+// A leading one preserves leading zeroes. Both sets use the same eight
+// shape/pattern indices. TTMB indices 8..15 keep the shape for the MB.
+fn transform_code(b: &mut Bits, q: usize, first: bool) -> Option<usize> {
+    const MB: [[u16; 16]; 3] = [
+        [
+            7, 110, 223, 4, 54, 53, 5, 12, 52, 1777, 889, 891, 7104, 7105, 3553, 890,
+        ],
+        [
+            14, 22, 19, 23, 31, 30, 8, 10, 6, 148, 145, 75, 73, 289, 149, 288,
+        ],
+        [
+            14, 8, 30, 37, 10, 11, 19, 31, 6, 1153, 289, 73, 2305, 577, 145, 2304,
+        ],
+    ];
+    const BLOCK: [[u16; 8]; 3] = [
+        [7, 49, 48, 4, 50, 51, 5, 13],
+        [7, 24, 25, 11, 8, 9, 13, 10],
+        [5, 12, 27, 26, 14, 15, 8, 9],
+    ];
+    let rate = usize::from(q >= 5) + usize::from(q >= 13);
+    let codes: &[u16] = if first { &MB[rate] } else { &BLOCK[rate] };
+    let mut prefix = 1;
+    for _ in 0..12 {
+        prefix = prefix * 2 + b.get(1)? as u16;
+        if let Some(code) = codes.iter().position(|&v| v == prefix) {
+            return Some(code);
+        }
+    }
+    None
+}
+const SHAPE: [(usize, usize); 8] = [
+    (0, 0),
+    (1, 1),
+    (1, 2),
+    (1, 3),
+    (2, 1),
+    (2, 2),
+    (2, 3),
+    (3, 0),
+];
 // Progressive ST 421 tables 65–68, 236–241. The coefficient arrays
 // use a packed subblock stride, not the destination plane stride.
 fn submask(b: &mut Bits, q: usize, kind: usize) -> Option<usize> {
@@ -1484,6 +1546,20 @@ fn rect_inverse(a: [i32; 64], w: usize, h: usize) -> [i32; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transform_prefixes_require_complete_input() {
+        // Only the first three bits of the medium-rate 00100000
+        // macroblock prefix are available.
+        let mut b = Bits::new(&[0x20]);
+        b.end = 3;
+        assert!(transform_code(&mut b, 7, true).is_none());
+        assert_eq!(transform_code(&mut Bits::new(&[0x20]), 7, true), Some(15));
+        for q in [4, 5, 12, 13] {
+            let mut b = Bits::new(&[]);
+            assert!(transform_code(&mut b, q, false).is_none());
+            assert!(submask(&mut b, q, 3).is_none());
+        }
+    }
     #[test]
     fn vertical_ac_and_rejection() {
         let seq = Sequence::wmv3(&[0x46, 0xa1, 0x80, 0x0d]).unwrap();
