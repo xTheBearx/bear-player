@@ -76,6 +76,7 @@ fn substitute(
     bands: &[(usize, usize, i32)],
     start: usize,
     level: f64,
+    normalization: f64,
     scale: impl Fn(usize) -> f64,
 ) {
     let n = spectrum.len();
@@ -94,7 +95,8 @@ fn substitute(
             source -= 1;
             spectrum[j] = (spectrum[source] + noise(j) * 0.02) * level * scale(j);
         }
-        let weight = (energy(band) / reference).sqrt() * 10f64.powf(gain as f64 / 20.) / 32768.;
+        let weight =
+            (energy(band) / reference).sqrt() * 10f64.powf(gain as f64 / 20.) * normalization;
         while j > a {
             j -= 1;
             spectrum[j] = noise(j) * weight * scale(j)
@@ -110,7 +112,7 @@ fn substitute(
 }
 pub(crate) struct Track {
     book: usize,
-    noise: bool,
+    noise: Option<usize>,
     rate: usize,
     channels: usize,
     stride: usize,
@@ -146,10 +148,10 @@ impl Track {
             return None;
         }
         let n = match rate {
-            8000 => 512,
+            8000 | 11025 | 12000 | 16000 => 512,
+            24000 | 32000 if v1 => 1024,
             22050 => 1024,
-            44100 => 2048,
-            32000 | 48000 if !v1 => 2048,
+            24000 | 32000 | 44100 | 48000 => 2048,
             _ => return None,
         };
         let bitrate = le(fmt, 8)? as u64 * 8;
@@ -167,7 +169,20 @@ impl Track {
         } else {
             108
         };
-        let noise = budget < 61 * hz && rate >= 44100;
+        // Start of the first replaceable band, as a percentage of Nyquist.
+        // WMA2 groups nearby rates. Version 1 uses exact rate matches.
+        let noise = match rate {
+            11025 => Some(70),
+            12000 if !v1 => Some(70),
+            16000 => Some(50),
+            48000 if v1 && bitrate * 5 < 4 * hz * channels as u64 => Some(50),
+            12000 | 24000 | 32000 | 48000 if v1 => Some(75),
+            44100 | 48000 if budget < 61 * hz => Some(40),
+            _ => None,
+        };
+        if flags & 4 != 0 && matches!(rate, 11025 | 12000 | 16000 | 24000) {
+            return None;
+        }
         let packets = usize::try_from(bytes / stride as u64).ok()?;
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
@@ -333,8 +348,8 @@ impl Track {
             40..=44 => 10,
             _ => 9,
         };
-        let level = 10f64.powf(gain as f64 / 20.) / 32768.
-            * if self.v1 { (n as f64 / 2.).sqrt() } else { 1. };
+        let normalization = if self.v1 { (n as f64 / 2.).sqrt() } else { 1. } / 32768.;
+        let level = 10f64.powf(gain as f64 / 20.) * normalization;
         let scales = &mut h.scales;
         let bands = if n == self.n {
             &self.bands[..]
@@ -343,10 +358,10 @@ impl Track {
         };
         let stop = n - n * 9 / 100;
         let mut high = [vec![], vec![]];
-        if self.noise {
+        if let Some(percent) = self.noise {
             for c in 0..self.channels {
                 if used[c] {
-                    let mut start = (n * 2 + 2) / 5;
+                    let mut start = (n * percent + 50) / 100;
                     for &end in bands {
                         let end = end.min(stop);
                         if start < end {
@@ -416,15 +431,15 @@ impl Track {
                     k += 1;
                 }
                 let start = h.noise_pos;
-                if self.noise {
+                if self.noise.is_some() {
                     h.noise_pos = (start + n) % 8192;
                 }
                 if render {
                     let scale = |j: usize| {
                         10f64.powf((scales[c][j * scales[c].len() / n] - peak) as f64 / 16.)
                     };
-                    if self.noise {
-                        substitute(&mut spectrum, &high[c], start, level, scale);
+                    if self.noise.is_some() {
+                        substitute(&mut spectrum, &high[c], start, level, normalization, scale);
                     } else {
                         for (i, x) in spectrum.iter_mut().enumerate() {
                             *x *= level * scale(i)
@@ -482,7 +497,7 @@ impl Track {
                 .partition_point(|&(f, _)| f <= first + 1)
                 .saturating_sub(1)
         };
-        let (mut packet, mut history) = if self.size_bits == 0 && !self.noise {
+        let (mut packet, mut history) = if self.size_bits == 0 && self.noise.is_none() {
             (target, History::default())
         } else {
             self.checkpoints
@@ -507,7 +522,7 @@ impl Track {
         .ok()?;
         while frame <= end {
             crate::index::active()?;
-            if (self.size_bits > 0 || self.noise)
+            if (self.size_bits > 0 || self.noise.is_some())
                 && packet.is_multiple_of(128)
                 && self.checkpoints.len() < 4096
                 && blocks < self.frames

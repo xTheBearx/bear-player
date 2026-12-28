@@ -695,6 +695,8 @@ with tempfile.TemporaryDirectory() as temp:
     # Fixed-size WMA Standard frames. Cross multiple indexed read windows
     # with two distinct channels, fragmented payloads and mono noise.
     for version,rate,ch in [(1,8000,1),(1,22050,2),(1,44100,2),(2,22050,1),
+                            (1,11025,1),(1,12000,2),(1,16000,1),(1,24000,2),(1,32000,2),(1,48000,1),
+                            (2,11025,2),(2,12000,1),(2,16000,2),(2,24000,1),
                             (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]:
         name=f"audio-v{version}-{rate}-{ch}"
         source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
@@ -708,6 +710,17 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
+    # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
+    wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
+    start=wave.index(b"data")+8
+    stride=int.from_bytes(wave[32:34],"little")
+    packet="10101000"+"1"+"1011010"+"01010"+"0"*24+"011110"
+    wave[start+2*stride:start+3*stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    (root/"wma1-band.wav").write_bytes(wave)
+    expected=array.array("f",ff("-i","wma1-band.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","wma1-band.wav"))
+    assert len(actual)==2*len(expected)
+    assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:
@@ -748,7 +761,7 @@ with tempfile.TemporaryDirectory() as temp:
     print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
     # Exercise the two low-rate run/level table pairs, including a
     # mid/side channel with magnitudes greater than 255.
-    for version,rate,br in [(1,44100,32),(2,44100,32),(2,44100,36),
+    for version,rate,br in [(1,44100,32),(1,48000,32),(1,48000,80),(2,44100,32),(2,44100,36),
                             (2,44100,48),(2,48000,32),(2,48000,64)]:
         stem=f"low-{version}-{rate}-{br}"
         ff("-f","lavfi","-i",f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1",

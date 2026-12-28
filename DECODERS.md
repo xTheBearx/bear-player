@@ -132,7 +132,9 @@ and WMV3/VC-1 remain unsupported.
 The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets and discontinuous timelines remain unsupported.
 
 WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
-Both accept 8, 22.05 and 44.1 kHz. Version 2 also accepts 32 and 48 kHz.
+Both accept 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz.
+WMA1 uses 1024 samples at 24 and 32 kHz, WMA2 uses 2048.
+Noise substitution follows the version, rate and per-channel bit budget.
 This subset requires VLC exponents and at least 32 kb/s. Below 44.1 kHz
 it requires at least two coded bits per sample across the stream.
 At 44.1 and 48 kHz it selects among three pairs of coefficient tables,
@@ -145,7 +147,8 @@ frames and the bit offset in each packet, then joins the split frame to the
 continuation in the next packet before applying overlap. It requires a complete
 frame in the first packet and at least one frame start in every packet, with
 a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
-WMA2 also accepts variable transforms from 128 to 2048 samples with
+WMA2 also accepts variable transforms from 128 to 2048 samples at
+8, 22.05, 32, 44.1 and 48 kHz with
 flags 5, 7, 21, 23, 29 and 31. Adjacent window sizes control the overlap ramps.
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
