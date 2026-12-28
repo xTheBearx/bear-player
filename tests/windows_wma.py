@@ -26,6 +26,13 @@ CASES = {
 
 # Keep the original default fixture set compatible with earlier runs.
 DEFAULT_CASES = tuple(CASES)
+CASES.update({
+    "legacy16": (0x160, 16000, 1, 0, 0),
+    "legacy22": (0x160, 22050, 1, 0, 0),
+    "legacy48": (0x160, 48000, 2, 0, 0),
+    "pro48": (0x162, 48000, 2, 0, 0),
+    "pro44-vbr": (0x162, 44100, 2, 1, 0),
+})
 for rate in (8, 16):
     for mode in ("speech", "music", "mixed"):
         CASES[f"voice{rate}-{mode}"] = (*CASES[f"voice{rate}"], mode)
@@ -172,11 +179,14 @@ def coverage(report, required):
     # A parser can recognize a mode before rejecting its payload. Only
     # credit modes from complete comparisons that also passed seeking.
     verified = {}
+    failed = {}
     for name, case in report.items():
-        if case["passed"]:
-            for mode in case.get("observed_modes", []):
-                verified.setdefault(mode, []).append(name)
-    return dict(verified_by=verified, missing=sorted(set(required)-verified.keys()),
+        target = verified if case["passed"] else failed
+        for mode in case.get("observed_modes", []):
+            target.setdefault(mode, []).append(name)
+    unseen = set(required)-verified.keys()-failed.keys()
+    return dict(verified_by=verified, observed_in_failures=failed, never_observed=sorted(unseen),
+                missing=sorted(set(required)-verified.keys()),
                 untraced=[name for name, case in report.items() if "observed_modes" not in case])
 
 
@@ -212,6 +222,38 @@ def self_test(examples, required=()):
         print(json.dumps(valid))
         if not valid["passed"]:
             raise ValueError("independent WMA1 comparison failed")
+        # Exercise the inventory/replay contract with independent WMA1
+        # files. These synthetic SDK rows check ordering, not Windows output.
+        rows = format_rows("codec 2 format 3 tag 0160 rate 44100 channels 2 bytes/sec 16000\n"
+                           "codec 2 format 7 tag 0160 rate 44100 channels 2 bytes/sec 24000\n",
+                           CASES["legacy"])
+        catalog = {"legacy": {"formats": rows}, "voice8": {"formats": []}}
+        for i, entry in enumerate(rows):
+            dest = directory/("legacy" if not i else "legacy-format-1")
+            dest.mkdir()
+            (dest/"generated.json").write_text(json.dumps(entry), encoding="utf-8")
+            if i == 0:
+                for file in ("sample.wma", "reference.s16"):
+                    (dest/file).write_bytes((directory/file).read_bytes())
+            else:
+                invoke(ff+["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "../source.s16",
+                           "-c:a", "wmav1", "-b:a", "192k", "sample.wma"], dest)
+                invoke(ff+["-i", "sample.wma", "-f", "s16le", "reference.s16"], dest)
+        results = run_cases(directory, examples, catalog, catalog)
+        if ([x["stage"] for x in results.values()] != ["verified", "verified", "unavailable"]
+                or results["legacy-format-1"]["encoder"]["format"] != 7):
+            raise ValueError(f"unexpected inventory results {results}")
+        (dest/"generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
+        (directory/"legacy"/"reference.s16").unlink()
+        broken = run_cases(directory, examples, ["legacy"], catalog)
+        if [x["stage"] for x in broken.values()] != ["fixture", "generation"]:
+            raise ValueError("incomplete or mismatched fixture accepted")
+        missed = coverage({"bad": dict(passed=False, observed_modes=["pro-long-span"])},
+                          ["pro-custom-stereo", "pro-long-span"])
+        if (missed["never_observed"] != ["pro-custom-stereo"] or missed["verified_by"]
+                or missed["observed_in_failures"] != {"pro-long-span": ["bad"]}
+                or len(missed["missing"]) != 2):
+            raise ValueError("unverified modes counted as coverage")
         wrong = replay(directory, examples, CASES["pro"])
         if wrong["passed"]:
             raise ValueError("wrong codec unexpectedly accepted")
@@ -291,15 +333,102 @@ def self_test(examples, required=()):
                 raise ValueError("invalid music payload unexpectedly accepted")
 
 
+def format_rows(log, case):
+    """Validate SDK output before using its ordering for selection."""
+    rows = []
+    for line in log.splitlines():
+        if line.startswith("requested WMA Voice class "):
+            continue
+        fields = line.split()
+        if fields[::2] != ["codec", "format", "tag", "rate", "channels", "bytes/sec"] or len(fields) != 12:
+            raise ValueError(f"invalid encoder format row {line!r}")
+        codec, index, tag, rate, channels, speed = (
+            int(value, 16 if i == 2 else 10) for i, value in enumerate(fields[1::2]))
+        if (tag, rate, channels) != case[:3] or min(codec, index, speed) < 0:
+            raise ValueError(f"unexpected encoder profile {line!r}")
+        rows.append(dict(codec=codec, format=index, bytes_per_second=speed))
+    if len({(row["codec"], row["format"]) for row in rows}) != len(rows):
+        raise ValueError("duplicate encoder format")
+    return rows
+
+
+def inventory(folder, names, all_formats):
+    catalog = {}
+    for name in names:
+        case = CASES[name]
+        try:
+            output = invoke([folder/"windows_wma.exe", *map(str, case[:4]), "list"], folder)
+            rows = format_rows(output.decode("ascii"), case)
+            catalog[name] = dict(formats=rows if all_formats else rows[:1])
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            catalog[name] = dict(error=str(error))
+    (folder/"formats.json").write_text(json.dumps(catalog, indent=2)+"\n", encoding="utf-8")
+    return catalog
+
+
+def generate_fixture(directory, case, expected):
+    directory.mkdir()
+    (directory/"source.s16").write_bytes(source(case[1], case[2]))
+    cmd = [directory.parent/"windows_wma.exe", *map(str, case)]
+    proc = subprocess.run(cmd, cwd=directory, capture_output=True, timeout=120)
+    (directory/"profile.txt").write_bytes(proc.stdout+proc.stderr)
+    if proc.returncode:
+        raise RuntimeError(f"SDK exited {proc.returncode} {proc.stderr[-1200:].decode(errors='replace')}")
+    if format_rows(proc.stdout.decode("ascii"), case) != [expected]:
+        raise ValueError("selected encoder format changed after enumeration")
+    (directory/"generated.json").write_text(json.dumps(expected)+"\n", encoding="utf-8")
+
+
+def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
+    report = {}
+    for name in names:
+        entry = catalog.get(name) if catalog is not None else {"formats": [None]}
+        if not isinstance(entry, dict) or not isinstance(entry.get("formats"), list):
+            reason = entry.get("error") if isinstance(entry, dict) else None
+            report[name] = dict(passed=False, stage="inventory", error=reason or "missing format list")
+            continue
+        if not entry["formats"]:
+            report[name] = dict(passed=False, stage="unavailable", error="no matching installed format")
+            continue
+        for ordinal, expected in enumerate(entry["formats"]):
+            case = (*CASES[name][:4], ordinal, *CASES[name][5:])
+            key = name if not ordinal else f"{name}-format-{ordinal}"
+            directory = folder/key
+            stage = "generation"
+            try:
+                if generate:
+                    generate_fixture(directory, case, expected)
+                if catalog is not None:
+                    if not isinstance(expected, dict):
+                        raise ValueError("invalid encoder metadata")
+                    saved = json.loads((directory/"generated.json").read_text(encoding="utf-8"))
+                    if saved != expected:
+                        raise ValueError("fixture differs from format inventory")
+                stage = "fixture"
+                result = replay(directory, examples, case)
+                result["stage"] = "verified" if result["passed"] else "playback"
+            except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                result = dict(passed=False, stage=stage, error=str(error))
+            result["encoder"] = expected
+            report[key] = result
+            if verbose:
+                print(key, result, flush=True)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["generate", "replay", "self-test"])
     parser.add_argument("directory", nargs="?", type=Path)
     parser.add_argument("--examples", type=Path, default=ROOT/"target/release/examples")
+    parser.add_argument("--all-formats", action="store_true",
+                        help="generate every matching installed format per selected case")
     parser.add_argument("--case", choices=list(CASES), action="append")
     parser.add_argument("--require-mode", action="append", default=[], metavar="MODE",
                         help="require a passing fixture with this decoder mode (repeatable)")
     args = parser.parse_args()
+    if args.all_formats and args.mode != "generate":
+        parser.error("--all-formats applies to generation only, replay uses formats.json")
     examples = args.examples.resolve()
     if args.mode == "self-test":
         self_test(examples, args.require_mode)
@@ -315,23 +444,29 @@ def main():
                 Path(__file__).with_suffix(".cpp").resolve(), "wmvcore.lib", "ole32.lib"], folder)
     elif not folder.is_dir():
         parser.error("missing fixture directory")
-    report = {}
-    for name in args.case or DEFAULT_CASES:
-        case = CASES[name]
-        directory = folder/name
+    names = tuple(dict.fromkeys(args.case or DEFAULT_CASES))
+    catalog = None
+    if args.mode == "generate":
+        catalog = inventory(folder, names, args.all_formats)
+    elif (folder/"formats.json").is_file():
         try:
-            if args.mode == "generate":
-                directory.mkdir()
-                (directory/"source.s16").write_bytes(source(case[1], case[2]))
-                log = invoke([folder/"windows_wma.exe", *map(str, case)], directory)
-                (directory/"profile.txt").write_bytes(log)
-            report[name] = replay(directory, examples, case)
-        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
-            report[name] = dict(passed=False, error=str(error))
-        print(name, report[name], flush=True)
-    (folder/"results.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
+            catalog = json.loads((folder/"formats.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot read fixture inventory {error}")
+        if not isinstance(catalog, dict) or not catalog or not catalog.keys() <= CASES.keys():
+            parser.error("invalid fixture inventory")
+        if not args.case:
+            names = tuple(catalog)
+    report = run_cases(folder, examples, names, catalog, args.mode == "generate", verbose=True)
+    for key, result in report.items():
+        if result["stage"] in ("inventory", "unavailable"):
+            print(key, result)
     summary = coverage(report, args.require_mode)
-    (folder/"coverage.json").write_text(json.dumps(summary, indent=2)+"\n", encoding="utf-8")
+    for filename, content in (("results.json", report), ("coverage.json", summary)):
+        data = json.dumps(content, indent=2)+"\n"
+        (folder/filename).write_text(data, encoding="utf-8")
+        if args.mode == "generate":
+            (folder/("generation-"+filename)).write_text(data, encoding="utf-8")
     print("Coverage", summary)
     return int(bool(summary["missing"]) or not all(x["passed"] for x in report.values()))
 

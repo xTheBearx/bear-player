@@ -119,6 +119,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
 - [x] Portable ASF fixture checker with exact lossless source comparison, independent WMA1 samples and seek tests
 - [x] Record WMA modes and require selected modes in fixtures passing profile, PCM and seek checks
+- [x] Enumerate multiple installed formats per encoder profile and preserve separate generation and replay reports in the fixture checker
 - [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation
 - [x] Distinguish WMA Pro packet padding from split length prefixes and check stereo rotations across padded continuations
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output

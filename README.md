@@ -239,6 +239,30 @@ the Windows decoder output. No recording or network access is required.
 An unavailable profile is reported as a failure. Use `--case lossless`
 or repeat `--case` to select specific profiles. See `--help` for the list.
 
+By default each case uses the first matching encoder format. Add
+`--all-formats` to test every matching format for each requested case.
+This can produce many six-second clips at different bitrates. For example,
+the following commands exercise four stereo Pro profiles and replay
+the resulting inventory on either platform.
+
+```bat
+py -3 tests/windows_wma.py generate target\pro-check --all-formats --case pro --case pro48 --case pro44-vbr --case pro-vbr
+python tests/windows_wma.py replay target/pro-check --require-mode pro-long-span --require-mode pro-custom-stereo
+```
+
+For legacy WMA1, `legacy16` and `legacy22` request mono at 16 and
+22.05 kHz. `legacy` and `legacy48` request stereo at 44.1 and 48 kHz.
+An installed encoder may offer only some of these formats.
+
+`formats.json` lists the selected SDK codec numbers, format numbers and
+byte rates. The checker verifies the selection again during encoding and
+records it in each successful fixture's `generated.json`. Additional
+formats use folders ending in `-format-1`, `-format-2` and so on.
+Replay uses the saved inventory automatically. Older sets without an
+inventory still work with their original case names. Copy the whole
+directory to preserve these files. Replay leaves `generation-results.json`
+and `generation-coverage.json` unchanged.
+
 To probe WMA Voice with an explicit encoder setting, use the optional
 cases below. Replace `voice16` with `voice8` for 8 kHz. Repeat the same
 case selection during replay.
@@ -267,7 +291,13 @@ postfilter differences can exceed this threshold. With the optional `wma-trace`
 feature, each result lists the modes the Rust decoder encountered. A
 rejected file can still identify an unsupported mode such as
 `lossless-arithmetic` or `voice-music`. Only files passing every check
-contribute to `verified_by` in `coverage.json`. A build without tracing
+contribute to `verified_by` in `coverage.json`. The report separates modes
+seen in failing cases (`observed_in_failures`) from requested modes
+absent from all traces (`never_observed`). `missing` includes every
+requested mode without a passing comparison. The `stage` field in
+`results.json` distinguishes inventory errors, unavailable formats,
+generation errors, missing fixture files and playback results.
+A build without tracing
 can still compare PCM and seek, but files appear under `untraced`.
 
 To require specific coverage across the selected profiles, repeat

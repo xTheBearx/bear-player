@@ -141,7 +141,7 @@ static void voice_class(IWMStreamConfig* config, const char* mode) {
     std::printf("requested WMA Voice class %s\n", mode);
 }
 
-static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, const char* mode) {
+static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, bool list, const char* mode) {
     if (mode && tag != 10) throw E_INVALIDARG;
     ComPtr<IWMProfileManager> manager;
     CHECK(WMCreateProfileManager(&manager));
@@ -167,15 +167,18 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, c
             CHECK(config.As(&props));
             auto fmt = wave(props.Get());
             if (fmt.wFormatTag != tag || fmt.nSamplesPerSec != rate || fmt.nChannels != channels) continue;
-            if (index) { --index; continue; }
+            if (!list && index) { --index; continue; }
             std::printf("codec %lu format %lu tag %04x rate %lu channels %u bytes/sec %lu\n",
-                i, j, tag, rate, channels, fmt.nAvgBytesPerSec);
+                i, j, static_cast<unsigned>(tag), rate, static_cast<unsigned>(channels), fmt.nAvgBytesPerSec);
+            if (list) continue;
+            std::fflush(stdout);
             if (mode) voice_class(config.Get(), mode);
             encode(manager.Get(), config.Get(), rate, channels);
             reference(rate, channels);
             return 0;
         }
     }
+    if (list) return 0;
     std::fprintf(stderr, "No matching installed codec format\n");
     return 2;
 }
@@ -185,7 +188,8 @@ int main(int argc, char** argv) {
     int status = 1;
     try {
         status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
-            std::atoi(argv[4]) != 0, std::atoi(argv[5]), argc == 7 ? argv[6] : nullptr);
+            std::atoi(argv[4]) != 0, std::atoi(argv[5]), !std::strcmp(argv[5], "list"),
+            argc == 7 ? argv[6] : nullptr);
     } catch (HRESULT hr) {
         std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n", static_cast<unsigned long>(hr));
     }
