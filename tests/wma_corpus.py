@@ -166,7 +166,7 @@ def check(path, examples, channels, frames):
     exact = path.stem in LOSSLESS and channels == 2
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
-    subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
+    subprocess.run([examples/("seek"+suffix), "--exact-audio", path], check=True, timeout=60)
     scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
     if path.stem in PRO:
         sizes = [SPAN_STRIDES[path.stem]]
@@ -178,7 +178,7 @@ def check(path, examples, channels, frames):
                 split.write_bytes(reframe(path, size))
                 if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
                     raise ValueError(f"{path.name} split PCM mismatch at {size} bytes")
-                subprocess.run([examples/("seek"+suffix), split], check=True, timeout=60)
+                subprocess.run([examples/("seek"+suffix), "--exact-audio", split], check=True, timeout=60)
                 print(f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK", flush=True)
     print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 

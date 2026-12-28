@@ -295,7 +295,21 @@ An installed encoder may offer only some of these formats.
 
 `formats.json` lists the selected SDK codec numbers, format numbers and
 byte rates. The checker verifies the selection again during encoding and
-records it in each successful fixture's `generated.json`. Additional
+records it in each successful fixture's `generated.json`. New fixtures
+also record SHA-256 checksums of the encoded audio, source PCM,
+Windows PCM and encoder log. Replay checks those files before decoding
+and verifies the selected byte rate for constant-rate profiles. Older
+fixtures without checksums retain the profile and audio comparisons.
+WMA1 reports include the window, reservoir and exponent flags. A
+variable-window flag alone does not prove that a short block was used.
+
+The WMA corpus and SDK checks use `seek --exact-audio` to seek to the
+last sample before reading sequentially, then compare every stereo
+sample and several backward seeks bit for bit with a full Rust decode.
+The separate comparison with the external reference still uses the
+codec's audio tolerance.
+
+Additional
 formats use folders ending in `-format-1`, `-format-2` and so on.
 Replay uses the saved inventory automatically. Older sets without an
 inventory still work with their original case names. Copy the whole

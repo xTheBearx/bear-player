@@ -119,7 +119,7 @@ def check(path, frames, examples, tmp):
     enhanced.write_bytes(wav)
     wav[56] &= 254
     plain.write_bytes(wav)
-    subprocess.run([seek, path, enhanced, plain], check=True, timeout=60)
+    subprocess.run([seek, "--exact-audio", path, enhanced, plain], check=True, timeout=60)
     for sample in (plain, enhanced):
         raw = subprocess.check_output([pcm, sample], timeout=60)
         if sample == enhanced:

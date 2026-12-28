@@ -5,7 +5,10 @@ fn main() {
     if let Some(dir) = std::env::var_os("BEAR_TEST_CACHE") {
         bear_player::set_index_directory(dir.into()).unwrap();
     }
-    for name in std::env::args().skip(1) {
+    let mut paths = std::env::args().skip(1).peekable();
+    let exact_audio = paths.next_if(|s| s == "--exact-audio").is_some();
+    assert!(paths.peek().is_some(), "expected at least one fixture");
+    for name in paths {
         let path = Path::new(&name);
         let reference = if name.ends_with("VIDEO_TS.IFO") {
             path.with_file_name("audio.vob")
@@ -105,7 +108,27 @@ fn main() {
         );
         assert_eq!(all.duration(), live.duration(), "{name}");
         let count = all.samples.len();
-        if count > 0 {
+        if exact_audio {
+            assert!(count > 0, "{name} has no audio");
+            assert_eq!(live.rate, all.rate, "{name} sample rate");
+            // Seek to the final sample before any sequential reads have
+            // populated the history cache. Then compare every sample,
+            // including both sides of each refill and several back-seeks.
+            for n in [count - 1, count / 2, 0]
+                .into_iter()
+                .chain(0..count)
+                .chain([count - 1, count / 3, count / 2, 0])
+            {
+                let pair = live.sample(n).unwrap();
+                assert_eq!(
+                    pair.map(f32::to_bits),
+                    all.samples[n].map(f32::to_bits),
+                    "{name} sample {n}: {pair:?} vs {:?}",
+                    all.samples[n]
+                );
+                assert!(live.samples.len() <= 65536);
+            }
+        } else if count > 0 {
             for n in (0..count)
                 .step_by(401)
                 .chain([count - 1, 0, count / 2, count - 1, 1])

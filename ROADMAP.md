@@ -123,6 +123,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Record WMA modes and require selected modes in fixtures passing profile, PCM and seek checks
 - [x] Enumerate multiple installed formats per encoder profile and preserve separate generation and replay reports in the fixture checker
 - [x] Add optional WMA Pro 5.1 and 7.1 multitone fixture generation and verify portable downmix and clipping diagnostics
+- [x] Compare every streamed WMA sample with a full Rust decode after seeking to the end first
+- [x] Detect mismatched encoder byte rates, swapped generated files and wrapped WMA Pro extension words in fixture reports
 - [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation
 - [x] Distinguish WMA Pro packet padding from split length prefixes and check stereo rotations across padded continuations
 - [x] Check Windows WMA Pro sync flags, DRC metadata, saturated lengths, multichannel scale reuse and seeks on seven original ASF files

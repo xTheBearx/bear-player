@@ -158,6 +158,9 @@ def audio_format(media):
         if not 30 <= size <= 16*1024*1024:
             return None
         data = src.read(size-30)
+    if len(data) != size-30:
+        return None
+    found = None
     offset = 0
     while offset+24 <= len(data):
         length = int.from_bytes(data[offset+16:offset+24], "little")
@@ -171,12 +174,43 @@ def audio_format(media):
             if n < 18 or n > length-78:
                 return None
             fmt = data[offset+78:offset+78+n]
-            tag, channels, rate = struct.unpack_from("<HHI", fmt)
-            if tag == 0xfffe and len(fmt) >= 40:
-                tag = struct.unpack_from("<I", fmt, 24)[0]
-            return (tag, rate, channels), fmt
+            if found is not None:
+                return None  # The reader and player must compare the same stream.
+            found = wave_profile(fmt)
+            if found is None:
+                return None
         offset += length
-    return None
+    return found if offset == len(data) else None
+
+
+def wave_profile(fmt):
+    if len(fmt) < 18:
+        return None
+    tag, channels, rate = struct.unpack_from("<HHI", fmt)
+    extra = struct.unpack_from("<H", fmt, 16)[0]
+    if extra > len(fmt)-18:
+        return None
+    if tag == 0xfffe:
+        if extra < 22 or fmt[26:40] != bytes.fromhex("000000001000800000aa00389b71"):
+            return None
+        tag = struct.unpack_from("<H", fmt, 24)[0]
+        fmt = struct.pack("<H", tag)+fmt[2:16]+struct.pack("<H", extra-22)+fmt[40:18+extra]
+    return (tag, rate, channels), fmt
+
+
+def profile_details(info):
+    result = dict(profile=info[0] if info else None)
+    if not info:
+        return result
+    (tag, _, _), fmt = info
+    result["bytes_per_second"], result["packet_bytes"] = struct.unpack_from("<IH", fmt, 8)
+    if tag == 0x162 and len(fmt) >= 36:
+        result["extension_word"] = f"0x{struct.unpack_from('<H', fmt, 34)[0]:04x}"
+    if tag == 0x160:
+        flags = struct.unpack_from("<H", fmt, 20)[0] if len(fmt) >= 22 else 0
+        result.update(wma1_flags=flags, variable_windows=bool(flags & 4),
+                      reservoir=bool(flags & 2), exponents="VLC" if flags & 1 else "LSP")
+    return result
 
 
 def band_errors(raw, reference):
@@ -241,9 +275,7 @@ def replay(directory, examples, case):
     media = directory/"sample.wma"
     reference = (directory/"reference.s16").read_bytes()
     info = audio_format(media)
-    result = dict(profile=info[0] if info else None)
-    if info and info[0][0] == 0x162 and len(info[1]) >= 36 and info[1][:2] == b"\x62\x01":
-        result["extension_word"] = f"0x{struct.unpack_from('<H', info[1], 34)[0]:04x}"
+    result = profile_details(info)
     if len(case) == 6:
         result["requested_class"] = case[5]
     if tag == 0x163:
@@ -259,7 +291,7 @@ def replay(directory, examples, case):
                 if result["profile"] == (0x162, 32000, 2):
                     result["bands"] = band_errors(out, reference)
             else:
-                invoke(cmd, directory)
+                invoke([cmd[0], "--exact-audio", media], directory)
                 result["seek"] = True
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             result[tool+"_error"] = str(error)
@@ -301,6 +333,13 @@ def coverage(report, required):
 
 
 def self_test(examples, required=()):
+    pro = struct.pack("<HHIIHHHHIIII", 0x162, 2, 32000, 4000, 1536, 16, 18, 16, 3, 0, 0, 0x20c60060)
+    wrapped = (struct.pack("<H", 0xfffe)+pro[2:16]+struct.pack("<HHI", 40, 16, 3)
+               +bytes.fromhex("6201000000001000800000aa00389b71")+pro[18:])
+    if (wave_profile(wrapped) != wave_profile(pro)
+            or profile_details(wave_profile(wrapped)).get("extension_word") != "0x20c6"
+            or wave_profile(wrapped[:-1]) or wave_profile(wrapped[:39]+b"X"+wrapped[40:])):
+        raise ValueError("incorrect extensible WMA format handling")
     for mode, seen, expected in [
             ("music", ["voice-fixed"], False), ("music", [], False),
             ("speech", ["voice-noise"], True), ("speech", ["voice-music"], False),
@@ -413,6 +452,28 @@ def self_test(examples, required=()):
         if ([x["stage"] for x in results.values()] != ["verified", "verified", "unavailable"]
                 or results["legacy-format-1"]["encoder"]["format"] != 7):
             raise ValueError(f"unexpected inventory results {results}")
+        # Matching PCM and a matching media tag are insufficient if both
+        # the sample and reference came from another encoder selection.
+        swapped = dict(rows[1], bytes_per_second=rows[0]["bytes_per_second"])
+        (dest/"generated.json").write_text(json.dumps(swapped), encoding="utf-8")
+        other = {"legacy": {"formats": [rows[0], swapped]}}
+        mismatch = run_cases(directory, examples, ["legacy"], other)["legacy-format-1"]
+        if mismatch["passed"] or not mismatch["matches"] or "byte rate" not in mismatch.get("error", ""):
+            raise ValueError(f"wrong CBR selection accepted {mismatch}")
+        (dest/"source.s16").write_bytes(pcm)
+        (dest/"profile.txt").write_text("encoder test", encoding="ascii")
+        metadata = dict(rows[1], sha256=fixture_digests(dest))
+        (dest/"generated.json").write_text(json.dumps(metadata), encoding="utf-8")
+        if not run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]["passed"]:
+            raise ValueError("generated fixture digests rejected")
+        for filename in metadata["sha256"]:
+            path = dest/filename
+            original = path.read_bytes()
+            path.write_bytes(original[:-1])
+            damaged = run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]
+            if damaged["passed"] or "checksum" not in damaged.get("error", ""):
+                raise ValueError(f"changed {filename} accepted")
+            path.write_bytes(original)
         (dest/"generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
         (directory/"legacy"/"reference.s16").unlink()
         broken = run_cases(directory, examples, ["legacy"], catalog)
@@ -546,7 +607,13 @@ def generate_fixture(directory, case, expected):
         raise RuntimeError(f"SDK exited {proc.returncode} {proc.stderr[-1200:].decode(errors='replace')}")
     if format_rows(proc.stdout.decode("ascii"), case) != [expected]:
         raise ValueError("selected encoder format changed after enumeration")
-    (directory/"generated.json").write_text(json.dumps(expected)+"\n", encoding="utf-8")
+    metadata = dict(expected, sha256=fixture_digests(directory))
+    (directory/"generated.json").write_text(json.dumps(metadata)+"\n", encoding="utf-8")
+
+
+def fixture_digests(directory):
+    return {name: digest(directory/name) for name in
+            ("sample.wma", "source.s16", "reference.s16", "profile.txt")}
 
 
 def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
@@ -572,14 +639,25 @@ def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
                     if not isinstance(expected, dict):
                         raise ValueError("invalid encoder metadata")
                     saved = json.loads((directory/"generated.json").read_text(encoding="utf-8"))
+                    if not isinstance(saved, dict):
+                        raise ValueError("invalid generated fixture metadata")
+                    checksums = saved.pop("sha256", None)
                     if saved != expected:
                         raise ValueError("fixture differs from format inventory")
+                    stage = "fixture"
+                    if checksums is not None and checksums != fixture_digests(directory):
+                        raise ValueError("generated fixture checksum mismatch")
                     if saved.get("source") == "windows-decoder":
                         for filename, field in (("sample.wma", "sample_sha256"), ("reference.s16", "reference_sha256")):
                             if digest(directory/filename) != saved.get(field):
                                 raise ValueError(f"{filename} differs from Windows capture")
                 stage = "fixture"
                 result = replay(directory, examples, case)
+                # For constant-rate formats the encoder's selected byte rate
+                # must survive muxing. VBR rates can change after encoding.
+                if (expected and not case[3] and "bytes_per_second" in expected
+                        and result.get("bytes_per_second") != expected["bytes_per_second"]):
+                    result.update(passed=False, error="ASF byte rate differs from encoder selection")
                 result["stage"] = "verified" if result["passed"] else "playback"
             except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
                 result = dict(passed=False, stage=stage, error=str(error))
