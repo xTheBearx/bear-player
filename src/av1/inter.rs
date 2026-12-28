@@ -175,6 +175,7 @@ impl Model {
         compound: bool,
         skip_pair: Option<[usize; 2]>,
     ) -> Option<Arc<Vec<u16>>> {
+        let mut restore = super::restoration::Grid::new(post.restore);
         let mut quant = self
             .quant
             .as_ref()
@@ -191,6 +192,7 @@ impl Model {
         let mut average = vec![false; grid.len()];
         let mut skipped = vec![false; grid.len()];
         let mut sizes = vec![[1u8; 2]; grid.len()];
+        let mut global_mode = vec![false; grid.len()];
         let mut blended = vec![false; grid.len()];
         let mut filters = vec![[0u8; 2]; grid.len()];
         let mut vectors = vec![([0i32; 2], false); grid.len()];
@@ -201,6 +203,9 @@ impl Model {
             let mut side = [[Edge::default(); 32]; 3];
             let mut left = vec![Context::default(); sb / 4];
             for x in (0..width).step_by(sb) {
+                if let Some(q) = self.quant.as_mut() {
+                    restore.read(&mut s, &mut q.lr, x, y, sb)?;
+                }
                 self.tree.root(x, y, sb);
                 while let Some(b) = self.tree.next(&mut s, &above, &left, width, height)? {
                     let adjacent = usize::from(b.x > 0) + usize::from(b.y > 0);
@@ -526,18 +531,23 @@ impl Model {
                                 let k = row / 4 * (stride / 4);
                                 done[plane][k + x0 / 4..k + end / 4].fill(true);
                             }
-                            if let Some(q) = quant.as_mut() {
-                                q.plane(
-                                    &mut s,
-                                    self.quant.as_mut()?,
-                                    plane,
-                                    b,
-                                    skip,
-                                    Some(&mut dst[base..]),
-                                    depth,
-                                )?;
-                            } else {
-                                return None;
+                        }
+                        let q = quant.as_mut()?;
+                        for y in (0..b.h.min(height - b.y)).step_by(64) {
+                            for x in (0..b.w.min(width - b.x)).step_by(64) {
+                                for plane in 0..3 {
+                                    let base = [0, pixels, pixels + pixels / 4][plane];
+                                    q.plane(
+                                        &mut s,
+                                        self.quant.as_mut()?,
+                                        plane,
+                                        b,
+                                        skip,
+                                        (x, y),
+                                        Some(&mut dst[base..]),
+                                        depth,
+                                    )?;
+                                }
                             }
                         }
                         for row in cy..(cy + h).min(height / 4) {
@@ -593,6 +603,7 @@ impl Model {
                     // Match spatial references in the near and outer rings.
                     let mut stack: Vec<([i32; 2], usize)> = Vec::with_capacity(8);
                     let mut new_near = false;
+                    let gm = transforms[r].vector(b, precision);
                     let mut add = |stack: &mut Vec<([i32; 2], usize)>,
                                    x: usize,
                                    y: usize,
@@ -606,6 +617,14 @@ impl Model {
                         if grid[k].trailing_zeros() as usize != r {
                             v = secondary[k];
                         }
+                        // A neighboring global block contributes the model at
+                        // the current block center.
+                        if global_mode[k]
+                            && transforms[r].affine
+                            && sizes[k][0].min(sizes[k][1]) >= 2
+                        {
+                            v = gm;
+                        }
                         new_near |= close && is_new;
                         if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
                             e.1 += weight
@@ -617,7 +636,6 @@ impl Model {
                     let mut sides = [false; 2];
                     let mut near = 0;
 
-                    let gm = transforms[r].vector(b, precision);
                     let mut temporal = field.enabled;
                     for d in [1, 3, 5] {
                         for axis in 0..2 {
@@ -855,6 +873,7 @@ impl Model {
                                 field.store(col, row, r, mv)
                             }
                         }
+                        global_mode[start + cx..start + (cx + w).min(width / 4)].fill(global);
                         blended[start + cx..start + (cx + w).min(width / 4)].fill(blend.is_some());
                         sizes[start + cx..start + (cx + w).min(width / 4)].fill([w as u8, h as u8]);
                         vectors[start + cx..start + (cx + w).min(width / 4)].fill((mv, new));
@@ -992,10 +1011,11 @@ impl Model {
                                             .all(|i| grid[(j / 2) * (width / 4) + i / 2] != 0)
                                     })
                                 {
-                                    // A shared chroma transform can cover up to four
-                                    // distinct 4x4 luma predictors.
-                                    for j in (y0..bottom).step_by(2) {
-                                        for i in (x0..right).step_by(2) {
+                                    // Split only the shared dimension. A 4x16 block
+                                    // still needs the full eight-tap vertical filter.
+                                    let (cw, ch) = (b.w / 2, b.h / 2);
+                                    for j in (y0..bottom).step_by(ch) {
+                                        for i in (x0..right).step_by(cw) {
                                             let bit = grid[(j / 2) * (width / 4) + i / 2];
                                             let idx = bit.trailing_zeros() as usize;
                                             let v = vectors[(j / 2) * (width / 4) + i / 2].0;
@@ -1011,8 +1031,8 @@ impl Model {
                                                 height >> p,
                                                 i,
                                                 j,
-                                                2,
-                                                2,
+                                                cw.min(right - i),
+                                                ch.min(bottom - j),
                                                 v,
                                                 p,
                                                 filters[(j / 2) * (width / 4) + i / 2],
@@ -1086,6 +1106,7 @@ impl Model {
                                         plane,
                                         b,
                                         skip,
+                                        (dx, dy),
                                         dst,
                                         depth,
                                     )?;
@@ -1143,6 +1164,7 @@ impl Model {
                     &q.coded,
                     &q.indices,
                     &grid,
+                    &restore,
                 );
             }
         }

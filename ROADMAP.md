@@ -179,5 +179,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 moving skip-mode references with spatial and temporal pairs, fractional interpolation and averaging
 - [x] AV1 explicit two-reference selection, joint motion vectors, distance weighting and difference masks
 - [x] AV1 edge candidate clamping, wedge masks and lookahead comparisons at 8, 10 and 12 bits
-- [ ] AV1 remaining filter modes and extended motion conformance
+- [x] AV1 single-tile Wiener and self-guided restoration, 128-pixel quantized blocks, narrow chroma palette stride
+- [ ] AV1 remaining filter and extended motion conformance
 - [x] HDR tone mapping and automatic color space selection

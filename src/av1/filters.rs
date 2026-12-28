@@ -3,6 +3,7 @@ use crate::bits::Bits;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Filters {
+    pub restore: super::restoration::Header,
     level: [i32; 4],
     sharp: i32,
     deltas: bool,
@@ -29,8 +30,9 @@ impl Filters {
             }
             f.deltas = !intra;
             // Default INTRA_FRAME reference delta is +1.
-            for l in &mut f.level {
-                if intra && *l > 0 {
+            let enabled = f.level[..2] != [0, 0];
+            for (i, l) in f.level.iter_mut().enumerate() {
+                if intra && (*l > 0 || i < 2 && enabled) {
                     *l = (*l + (1 << (*l >> 5))).min(63);
                 }
             }
@@ -45,7 +47,7 @@ impl Filters {
         Some(f)
     }
     pub fn active(self) -> bool {
-        self.level != [0; 4] || self.strength != [[0; 2]; 8]
+        self.restore.active() || self.level != [0; 4] || self.strength != [[0; 2]; 8]
     }
 
     // Read once at the first non-skipped block in each 64x64 filter unit.
@@ -69,6 +71,7 @@ impl Filters {
         coded: &[bool],
         indices: &[Option<usize>],
         refs: &[u8],
+        restore: &super::restoration::Grid,
     ) {
         let shift = depth - 8;
         let mut sizes = vec![[0u8; 2]; w * h / 16 + w * h / 64];
@@ -92,7 +95,9 @@ impl Filters {
         for pass in 0..2 {
             for &(p, x, y, bw, bh) in blocks {
                 let base_level = self.level[if p == 0 { pass } else { p + 1 }];
-                if base_level == 0 || [x, y][pass] == 0 {
+                if (base_level == 0 && !(p == 0 && self.deltas && self.level[..2] != [0, 0]))
+                    || [x, y][pass] == 0
+                {
                     continue;
                 }
                 let sub = usize::from(p != 0);
@@ -156,6 +161,9 @@ impl Filters {
             }
         }
         if coded.is_empty() || self.strength == [[0; 2]; 8] {
+            if self.restore.active() {
+                restore.apply(img, &[], w, h, depth);
+            }
             return;
         }
         let src = img.to_vec();
@@ -230,6 +238,7 @@ impl Filters {
                 }
             }
         }
+        restore.apply(img, &src, w, h, depth);
     }
 }
 const DIR: [[(isize, isize); 2]; 8] = [

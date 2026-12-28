@@ -944,6 +944,94 @@ with tempfile.TemporaryDirectory() as temp:
     ))
     compare_video("compound-motion.ivf",20)
     example("seek","compound-motion.ivf")
+    # Single-tile AV1 restoration, including shared chroma on narrow palettes.
+    (root/"wiener.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAADXAQAAAAAAAAAAAAASAAoKAAAAA7T/d//mATLGAxAAtABN"
+        "9wYWfdFU8EuNtLR7W12S7do7uouU+gjD4aVZ0ANnA1kYWX5J8NjyPpSlmP98NLrosSTSq38xhV6wXmKcdz+A8Gt1"
+        "0fPwjUdJ2Ov04p1f48eoVVhzf93EV7f2QNhOaM9KuxHdJkKN8ibGnlzZYfAi7H7fxEU+BgOxjDUijLvhAunyPP5h"
+        "QJg7GJpa2n2Sv72ACGNZDxXW9CqpAVPYT6DjAqpsDLLnW+mR4iNhtq4UVmyonoN0gvF7PzLjzlRhBV+87FQwQBpB"
+        "xmGyYaNJ+LzvmDgI28CP6UwlfNN1L+C/u9aCw+AUoQDH4rGzx/qTRf3PffsRb+g4byE77UK/psQJrxX09iDVC9mv"
+        "WlUkrRy8JXNoMQ6fnUxrVOOr4pPN8I4/YbjWsgdGI7TX3vxF/Bc5fJMj6xZ8Q9X83x2aTKd2rulFDj+eaZoYuLCg"
+        "mwM9ptkPy/dJzBZG8/9aru5yXJDIba1OZ8tr6OOcK0TpSwtkjdGk7j5vQDP0qJN/ZPbxBm4T4GTqqGi/4TMmgTFp"
+        "sj8x678hUp3yhjzTGJRQ6Dvq9KuuPj/dYOFr/FLNT6r8re1+fwQwqPRCKzYVfK9hEwHD0Vs="
+    ))
+    compare_video("wiener.ivf",1)
+    example("seek","wiener.ivf")
+    (root/"guided.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAACHAAAAAAAAAAAAAAASAAoKAAAAA7T/d//mATJ3EACUAAAB"
+        "IOZnQNjCO7Xzw/s34VKOjPpdh/fUyrFpFlYcsMn//b1Fm9bCZ9L5cM79hBQW3h0efh7h+88XCYEI0R2F+PwTSJpM"
+        "Q2O0JXx+whOTJ7f3tcn+zgVn5tagHpJ4bbuJRNSpCPvcryvOiDs+OLf0SSRpmVw="
+    ))
+    compare_video("guided.ivf",1)
+    example("seek","guided.ivf")
+    (root/"narrow-palette.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAAClBAAAAAAAAAAAAAASAAoKAAAAA7T/d//mATKUCRQAJQAD"
+        "BEEEgQxlAJ5YrARgsLsr+Xd32Y/PJl3ta7l4ruEWbA+MUtPC4AEdaZ5Yl3g1uuzk3UNcAM3XovvHEx3P1rluPkat"
+        "0U7IoH33BHS+yPXJJ2J2hduSwIhXD1LivNVDzdkraeQiN0Hbk8v8cVLkoCJjUXfu8micZUUgeuDq3vflRflTqfGN"
+        "d6QlqJeFAVVplo77yK13G8MtIg6Ath9bssKUyOGOlkbJUrXGGc/CLsIyjxsBupXZrFgxRZUoKHTeRQ1Eegii6gJg"
+        "awegdjqdoMpQlyoaUawHfEc5gcs+Uw0PaVktfyVLPTYF0iJaSuxQGl2P6CKzzswHhopTPv9au1T2KScsZ3L4kz8A"
+        "E64Eu/Sg9KrEaSXD4xRLTeZMylVxnaETj5QHKfdZgSPNJuPAL9coUeh3VXq/Pp/kKJKvqF+gYyfhbO0CRUjsSrfY"
+        "0PbcWU98cKiGQ/wJftmXIbmjI9ON5unZZ2DJGO+hdT9pusQJ0Czf9DhIyBq4Xhc56iEw7Hv4uE6ux93TOPJy9mr4"
+        "yjp39myzpbU6c5uEdYgB5sk3Nh4RQgnf2i3LWhM09eLJARBk1L9XiLGFQI5ACU6bzcody7dq9ywlwViaG3/K+3UP"
+        "nnptuBfAsc6FvsQg+F6i0tZP7+Sz5Rb/1Q/nrNQBB3TRIqO5jfhu5jgIn8714d3zXwcLrfBx4nj1sMuo6PQOvGQD"
+        "uhSj7decNJcB6CYTqG+eFIB5F8ss8Xx1q4PFt6gGpGeFwf+qkAnSUV2npa3zhlBRaNcckYEhch+wrUr55GrFTPFH"
+        "u9bHKmHVThl7cCVfzzdhB9D3aMq0aYG5qKLcu9Y9Uwpg9kkl0CKjsiQfpV2wGNBg+ngPNZ6sPZ5xCD6WRyvf/N1S"
+        "31/N1q8UxXwjXYliFOVG8Lh3rfW8c/IYBmgzElXete0jrDOp71m9kqq81rVYlDl/PfmL5vKx/psbX0xUzULws9L8"
+        "S04qCn0wAWXorIc7zQW3jyGmjCP3a0YYwrWutPYkw5dYkybH0Ns1uYu0NreSxE4EhI+X656meRxB4o8I8yoPwYQV"
+        "CVAsdD+0JyeoLscMHqenPLWt+GTddnLeY+mA9AfbGhEQ+/3H6hDlK6jt94kg1UWHWaBDtmLgftj5eszaiGGZSwti"
+        "U5t/ghvWyMdHcANBEKCQdKYERQcarLd41TLaXFG7Jt+BNcFWGEiU4NMhuya9+x+ukHdBwANTpZGgYCiifBLUdTj/"
+        "trkIRwNujBZ4ktpPMooH+F/NdRYTc+K+UIr1uc6IXBEHl0QQeL7DbsidFQI6xZMF0mqdey7xcKLYKmBfzxoMviyS"
+        "ClQNU72N439cBeDjQ0CJEQBeLIXi8l+3Y/9Nz89EZ5K3wzsza9ohdcRQDnmaeMGHLqzJtkuAip1ktJ2QltC2AJ3u"
+        "UKdrUZ2GTUAqlB5l2p0NLlrqUd3TTeS/P4P6Uwbj+uibBvlnt9EMvtr3UGaOms9NTXqF4pAbXoAolIDLW7dUO5fP"
+        "g3bDsmnbhdi3TAzauN9M74xLjcbiwBnYRTXIFEsGiv/fxOeUpGyXWBqhD5EK"
+    ))
+    compare_video("narrow-palette.ivf",1)
+    example("seek","narrow-palette.ivf")
+    # Chroma-from-luma uses samples from the full transform at the cropped bottom edge.
+    (root/"edge-cfl.ivf").write_bytes(base64.b64decode(
+        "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"
+    ))
+    compare_video("edge-cfl.ivf",1)
+    example("seek","edge-cfl.ivf")
 
     # Sparse luma and chroma changes across three predicted pictures.
     # With libaom 3.12.1, blocks select both LAST and GOLDEN references.

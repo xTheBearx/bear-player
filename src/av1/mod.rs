@@ -19,6 +19,7 @@ mod partition;
 mod quant;
 mod quant_inter;
 mod residual;
+mod restoration;
 mod subpel;
 mod symbol;
 mod tables;
@@ -441,8 +442,8 @@ impl Sequence {
             }
             q.delta_params(&mut b)?;
             filters = filters::Filters::read(&mut b, self.cdef, true)?;
-            if self.restoration && b.get(6)? != 0 {
-                return None;
+            if self.restoration {
+                filters.restore = restoration::Header::read(&mut b, self.sb, self.display)?;
             }
             select = b.flag()?;
         }
@@ -575,8 +576,8 @@ impl Decoder {
         if q.lossy() {
             q.delta_params(&mut b)?;
             post = filters::Filters::read(&mut b, seq.cdef, false)?;
-            if seq.restoration && b.get(6)? != 0 {
-                return None;
+            if seq.restoration {
+                post.restore = restoration::Header::read(&mut b, seq.sb, seq.display)?;
             }
             select = b.flag()?;
         }

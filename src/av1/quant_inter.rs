@@ -4,6 +4,7 @@ use super::{Symbols, partition::Block, quant::Coeff};
 
 #[derive(Clone)]
 pub(super) struct State {
+    pub lr: super::restoration::Model,
     pub modes: Box<super::quant::Modes>,
     pub coeff: Box<Coeff>,
     split: [[usize; 3]; 21],
@@ -12,6 +13,7 @@ impl State {
     pub fn new(mut coeff: Box<Coeff>) -> Self {
         coeff.reset();
         Self {
+            lr: Default::default(),
             modes: Box::default(),
             coeff,
             split: [
@@ -24,6 +26,7 @@ impl State {
     pub fn reset(&mut self) {
         self.coeff.reset();
         self.modes.reset();
+        self.lr.reset();
         for c in &mut self.split {
             c[2] = 0
         }
@@ -118,10 +121,29 @@ impl Frame {
         b: Block,
         skip: bool,
     ) -> Option<()> {
-        if b.w.max(b.h) > 64 || b.w.max(b.h) > 4 * b.w.min(b.h) {
+        if b.w.max(b.h) > 128 || b.w.max(b.h) > 4 * b.w.min(b.h) {
             return None;
         }
-        self.partition(s, model, b, if skip { 2 } else { 0 }, b.w.max(b.h))?;
+        let stride = self.w.div_ceil(64);
+        let index = self.indices[b.y / 64 * stride + b.x / 64];
+        for y in (b.y..(b.y + b.h).min(self.h)).step_by(64) {
+            for x in (b.x..(b.x + b.w).min(self.w)).step_by(64) {
+                self.indices[y / 64 * stride + x / 64] = index;
+                let region = Block {
+                    x,
+                    y,
+                    w: b.w.min(64),
+                    h: b.h.min(64),
+                };
+                self.partition(
+                    s,
+                    model,
+                    region,
+                    if skip { 2 } else { 0 },
+                    region.w.max(region.h),
+                )?;
+            }
+        }
         if !skip {
             for y in (b.y..(b.y + b.h).min(self.h)).step_by(8) {
                 for x in (b.x..(b.x + b.w).min(self.w)).step_by(8) {
@@ -241,13 +263,17 @@ impl Frame {
         p: usize,
         b: Block,
         skip: bool,
+        offset: (usize, usize),
         mut out: Option<&mut [u16]>,
         depth: usize,
     ) -> Option<()> {
         let sub = usize::from(p != 0);
         let (stride, height) = (self.w >> sub, self.h >> sub);
-        let (x0, y0) = ((b.x >> sub) & !3, (b.y >> sub) & !3);
-        let (bw, bh) = ((b.w >> sub).max(4), (b.h >> sub).max(4));
+        let (x0, y0) = (
+            ((b.x + offset.0) >> sub) & !3,
+            ((b.y + offset.1) >> sub) & !3,
+        );
+        let (bw, bh) = ((b.w.min(64) >> sub).max(4), (b.h.min(64) >> sub).max(4));
         let pitch = stride / 4;
         if skip {
             self.edges.push((p, x0, y0, bw, bh));

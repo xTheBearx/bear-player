@@ -52,7 +52,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
-| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Experimental quantized key frames with 4–64 pixel blocks and DC/AC residuals. Experimental mixed intra and single-reference inter pictures with quantized residuals and film grain on supported pictures. See [decoder limits](DECODERS.md). |
+| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Quantized 4–128 pixel blocks, single and compound inter prediction, hidden reference pictures, loop restoration and film grain on supported streams. See [decoder limits](DECODERS.md). |
 | VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
 | VP9 | Profiles 0–3 in IVF and WebM, including indexed keyframe seeking and superframes |
 | HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
@@ -167,6 +167,8 @@ python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
+
+Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset.
 
 ### Decoder benchmark and integrity scan
 
