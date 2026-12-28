@@ -403,8 +403,15 @@ routes left and right directly, mixes center and back center to both
 sides at 1/√2, mixes side and rear speakers to the corresponding side
 at 1/√2 and omits LFE. Multichannel input requires a speaker mask.
 Tests compare this mix with independently decoded channels in WAV and ASF.
-Custom stereo matrices and frames extending across more than two
-packets remain unsupported.
+For two-channel groups, mode 11 uses the generic unitary transform
+described in [US7299190B2, Fig. 25](https://patents.google.com/patent/US7299190B2/en).
+It uses the larger groups' six-bit angle syntax, two column signs and
+a band mask. Inactive bands pass through unchanged. This interpretation
+is experimental. The local reference decoder rejects this mode, so the
+test rotates independently decoded PCM for constant matrices and uses
+single-band signals to check mask selection. Commercial streams have
+not been verified. Frames extending across more than two packets remain
+unsupported.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
 The decoder accepts shared and independent channel layouts, including unequal

@@ -2262,6 +2262,40 @@ with tempfile.TemporaryDirectory() as temp:
     assert max(abs(a-ref[k//2*3+k%2]-ref[k//2*3+2]/2**0.5) for k,a in enumerate(actual))<0.000002
     example("seek",stem+".wav")
     print("WMA Professional coupled pair with independent center OK")
+    # The external decoder rejects mode 11. Decode the same coefficient
+    # planes independently and apply a constant orthogonal matrix in PCM.
+    import math
+    fmt=pack("<HHIIHHHHIIII",0x162,2,44100,32000,256,16,18,16,3,0,0,64)
+    def rotation_stream(stem,mode):
+        data=bytearray()
+        for i in range(21):
+            body="00000"+mode+"111"+"0"*20+f"{i%8:06b}"+"0"*5+("00"+"1"*26)*2
+            for ch in range(2):
+                body+="0"+("00"+str((i//(1+ch))%2))*(1+ch)+"0101011"
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    rotation_stream("pro-basis","10")
+    ref=array.array("f",ff("-i","pro-basis.wav","-f","f32le","-"))
+    assert len(ref)==20*4096 and max(map(abs,ref))>0.001
+    for angle,signs,mask in [(0,"11","1"),(16,"01","1"),(32,"00","1"),
+                             (49,"10","01"+"0"*25),(63,"11","00"+"1"*25)]:
+        stem=f"pro-rotation-{angle}"
+        rotation_stream(stem,"11"+f"{angle:06b}"+signs+mask)
+        theta=math.pi*(32-angle)/64
+        x,y=math.cos(theta),math.sin(theta)
+        a,b=[1 if v=="1" else -1 for v in signs]
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==len(ref)
+        for k in range(0,len(ref),2):
+            l,r=ref[k:k+2]
+            if mask[:2]!="00":
+                l,r=a*x*l-b*y*r,a*y*l+b*x*r
+            assert max(abs(actual[k]-l),abs(actual[k+1]-r))<0.000002,stem
+        example("seek",stem+".wav")
+    print("WMA Professional signed stereo rotations and masks OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

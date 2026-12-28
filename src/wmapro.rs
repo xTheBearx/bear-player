@@ -152,6 +152,7 @@ struct Coupling {
     members: Vec<usize>,
     matrix: [[f64; 8]; 8],
     active: [bool; 28],
+    stereo_sum: bool,
 }
 impl Coupling {
     fn read(b: &mut Bits, channels: usize, bands: usize, stereo: bool) -> Option<Vec<Self>> {
@@ -180,14 +181,23 @@ impl Coupling {
                 continue;
             }
             let mut matrix = [[0.; 8]; 8];
-            let all = if size == 2 {
-                let mode = b.get(2)?;
-                if mode == 2 {
+            // US7299190B2, Fig. 25. A pair can use the same signed
+            // unitary matrix as a larger group. Only the sum/difference
+            // mode uses the extra stereo gain on uncoupled bands.
+            let mode = if size == 2 {
+                let pair = b.get(2)?;
+                if pair == 2 {
                     continue;
                 }
-                if mode == 3 {
-                    return None;
+                pair
+            } else {
+                if !b.flag()? {
+                    continue;
                 }
+                2 + b.get(1)?
+            };
+            let stereo_sum = stereo && size == 2 && mode < 2;
+            let all = if size == 2 && mode < 2 {
                 let gain = if stereo { 1. } else { 181. / 256. };
                 matrix[0][0] = gain;
                 matrix[0][1] = -gain;
@@ -195,10 +205,7 @@ impl Coupling {
                 matrix[1][1] = gain;
                 mode == 1
             } else {
-                if !b.flag()? {
-                    continue;
-                }
-                if b.flag()? {
+                if mode == 3 {
                     // Each coded angle rotates two rows of the signed identity.
                     let mut angles = Vec::new();
                     for _ in 0..size * (size - 1) / 2 {
@@ -257,6 +264,7 @@ impl Coupling {
                 members,
                 matrix,
                 active,
+                stereo_sum,
             });
         }
         Some(groups)
@@ -665,7 +673,7 @@ impl Track {
                                 group.matrix[j].iter().zip(input).map(|(a, b)| a * b).sum();
                         }
                     }
-                } else if self.channels == 2 {
+                } else if group.stereo_sum {
                     for gain in &mut gains {
                         gain[band] *= 1.4140625;
                     }
@@ -831,6 +839,28 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stereo_rotations_are_orthogonal_and_bounded() {
+        for angle in 0..64u8 {
+            for signs in 0..4u8 {
+                let data = [0xc0 | angle, signs << 6 | 0x20];
+                let mut b = Bits::new(&data);
+                let group = Coupling::read(&mut b, 2, 26, true).unwrap().remove(0);
+                assert_eq!(b.pos, 11);
+                let [a, c, ..] = group.matrix[0];
+                let [d, e, ..] = group.matrix[1];
+                assert!((a * a + c * c - 1.).abs() < 1e-12);
+                assert!((d * d + e * e - 1.).abs() < 1e-12);
+                assert!((a * d + c * e).abs() < 1e-12);
+                for end in 0..11 {
+                    let mut b = Bits::new(&data);
+                    b.end = end;
+                    assert!(Coupling::read(&mut b, 2, 26, true).is_none());
+                }
+            }
+        }
+    }
+
     #[test]
     fn sparse_escape_must_fit_the_envelope() {
         // Nine-bit escape, magnitude 3, skip 25 bands, positive sign.
