@@ -1,5 +1,5 @@
 // Layer II. ISO 11172-3 tables B.2a-d and B.4, ISO 13818-3 LSF.
-use crate::{Media, bits::Bits, mp3::Bank};
+use crate::{bits::Bits, mp3::Bank};
 pub(super) fn header(b: &[u8]) -> Option<(usize, usize, usize)> {
     let [255, h, r, m] = *b.first_chunk::<4>()? else {
         return None;
@@ -94,7 +94,7 @@ fn triplet(b: &mut Bits, n: usize) -> Option<[f64; 3]> {
     }
     Some(result)
 }
-fn layer1(data: &[u8], banks: &mut [Bank; 2], m: &mut Media) -> Option<()> {
+fn layer1(data: &[u8], banks: &mut [Bank; 2], out: &mut Vec<[f32; 2]>) -> Option<()> {
     let mut b = Bits::new(data);
     b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
     let mode = data[3] >> 6;
@@ -147,14 +147,29 @@ fn layer1(data: &[u8], banks: &mut [Bank; 2], m: &mut Media) -> Option<()> {
         } else {
             l
         };
-        m.samples.extend((0..32).map(|i| [l[i], r[i]]));
+        out.extend((0..32).map(|i| [l[i], r[i]]));
     }
     Some(())
 }
-pub(super) fn frame(data: &[u8], table: usize, banks: &mut [Bank; 2], m: &mut Media) -> Option<()> {
-    if table == 5 {
-        return layer1(data, banks, m);
+/// Layers I and II.
+#[derive(Default)]
+pub(super) struct Decoder {
+    banks: [Bank; 2],
+}
+impl Decoder {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default()
     }
+    pub(super) fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let table = header(data)?.2;
+        if table == 5 {
+            layer1(data, &mut self.banks, out)
+        } else {
+            layer2(data, table, &mut self.banks, out)
+        }
+    }
+}
+fn layer2(data: &[u8], table: usize, banks: &mut [Bank; 2], out: &mut Vec<[f32; 2]>) -> Option<()> {
     let mut b = Bits::new(data);
     b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
     let count = [27, 30, 8, 12, 30][table];
@@ -230,7 +245,7 @@ pub(super) fn frame(data: &[u8], table: usize, banks: &mut [Bank; 2], m: &mut Me
             } else {
                 l
             };
-            m.samples.extend((0..32).map(|i| [l[i], r[i]]));
+            out.extend((0..32).map(|i| [l[i], r[i]]));
         }
     }
     Some(())

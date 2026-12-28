@@ -250,7 +250,7 @@ pub(crate) struct Radio {
     bytes: Vec<u8>,
     pos: usize,
     mp: mp3::Decoder,
-    layer2: [mp3::Bank; 2],
+    layer2: mp2::Decoder,
     aac: aac::Decoder,
     ac: ac3::Decoder,
     rate: u32,
@@ -331,10 +331,10 @@ impl Radio {
             if self.aac.enhanced {
                 rate *= 2
             }
-        } else if let Some((_, _, table)) = mp2::header(data) {
-            let mut m = Media::default();
-            mp2::frame(data, table, &mut self.layer2, &mut m).ok_or("Invalid MP2 radio packet")?;
-            pcm = m.samples;
+        } else if mp2::header(data).is_some() {
+            self.layer2
+                .frame(data, &mut pcm)
+                .ok_or("Invalid MP2 radio packet")?;
         } else if ac3::header(data).is_some() {
             self.ac
                 .frame(data, &mut pcm)

@@ -448,6 +448,15 @@ fn length(b: &mut &[u8]) -> Option<usize> {
     Some(first as usize + 4 * extra as usize)
 }
 
+fn frame_size(toc: u8) -> usize {
+    if toc >= 128 {
+        120 << (toc >> 3 & 3)
+    } else if toc >= 96 {
+        480 << ((toc >> 3) & 1)
+    } else {
+        [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
+    }
+}
 // RFC 6716 Appendix B. All but the last stream carry one extra
 // length after the ordinary frame lengths and before the payload.
 fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
@@ -456,15 +465,7 @@ fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
     if packet.len() > 8 * 65536 {
         return None;
     }
-    let size = if toc >= 128 {
-        120 << (toc >> 3 & 3)
-    } else {
-        if toc >= 96 {
-            480 << ((toc >> 3) & 1)
-        } else {
-            [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
-        }
-    };
+    let size = frame_size(toc);
     let (count, vbr) = match toc & 3 {
         0 => (1, false),
         1 => (2, false),
@@ -510,7 +511,7 @@ fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
     lengths.resize(count, last);
     let mut out = vec![];
     for n in lengths {
-        if !(1..=1275).contains(&n) {
+        if n > 1275 {
             return None;
         }
         let (frame, tail) = b.split_at_checked(n)?;
@@ -599,7 +600,13 @@ impl Decoder {
             self.primed = false;
             self.hybrid = false;
             let mut out = Vec::with_capacity(n);
+            let each = n / parts.len();
             for part in parts {
+                if part.is_empty() {
+                    // Discontinuous transmission: nothing to hear.
+                    out.resize(out.len() + each, [0.; 2]);
+                    continue;
+                }
                 out.extend(self.celt.frame(toc, part)?);
             }
             return (out.len() == n).then_some(out);
@@ -634,7 +641,13 @@ impl Decoder {
             }
         }
         let mut out = Vec::with_capacity(n);
+        let each = n / parts.len();
         for part in parts {
+            if part.is_empty() {
+                out.resize(out.len() + each, [0.; 2]);
+                self.tail.fill([0.; 2]);
+                continue;
+            }
             let mut r = Range::new(part);
             let raw = self.decode(toc, &mut r)?;
             // RFC 6716 section 4.5.1. A redundant 5 ms CELT frame occupies
@@ -721,39 +734,84 @@ impl Decoder {
     }
 }
 
-/// One logical stream. Files may chain several with different layouts.
-#[derive(Default)]
-struct Link {
+/// Samples of a packet at 48 kHz, from its first two bytes.
+pub(super) fn duration(packet: &[u8]) -> Option<usize> {
+    let &toc = packet.first()?;
+    let count = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => (packet.get(1)? & 63) as usize,
+    };
+    let n = count * frame_size(toc);
+    (1..=5760).contains(&n).then_some(n)
+}
+/// Packet decoder for one stream with any channel mapping.
+pub(super) struct Stream {
     mix: Vec<Mix>,
     gain: f64,
-    skip: usize,
+    /// Samples to drop at the start of the stream.
+    pub(super) skip: usize,
+    decoders: Vec<Decoder>,
+}
+impl Stream {
+    /// `head` is the identification header of an Ogg stream, which MKV and
+    /// other containers store as well.
+    pub(super) fn new(head: &[u8]) -> Option<Self> {
+        if !head.starts_with(b"OpusHead") || *head.get(8)? > 15 {
+            return None;
+        }
+        let mix = mapping(head)?;
+        Some(Self {
+            decoders: vec![Decoder::default(); mix.len()],
+            mix,
+            gain: 10f64.powf(i16::from_le_bytes([head[16], head[17]]) as f64 / 5120.),
+            skip: u16::from_le_bytes([head[10], head[11]]) as usize,
+        })
+    }
+    pub(super) fn reset(&mut self) {
+        self.decoders.fill(Decoder::default())
+    }
+    pub(super) fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let packets = streams(data, self.mix.len())?;
+        let mut output = vec![[0.; 2]; packets.first()?.2];
+        for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets) {
+            for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
+                for c in 0..2 {
+                    pair[c] += matrix[c][0] * l + matrix[c][1] * r;
+                }
+            }
+        }
+        out.extend(
+            output
+                .into_iter()
+                .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32)),
+        );
+        Some(())
+    }
+}
+/// One logical stream. Files may chain several with different layouts.
+struct Link {
+    stream: Stream,
     pad: usize,
     packets: Vec<(usize, u64, usize)>,
     splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
     cursor: usize,
-    decoders: Vec<Decoder>,
 }
 impl Link {
     fn new(b: &[u8]) -> Option<Self> {
-        if !b.starts_with(b"OpusHead") || *b.get(8)? > 15 {
-            return None;
-        }
-        let mix = mapping(b)?;
-        let skip = u16::from_le_bytes([b[10], b[11]]) as usize;
-        let gain = 10f64.powf(i16::from_le_bytes([b[16], b[17]]) as f64 / 5120.);
         Some(Self {
-            decoders: vec![Decoder::default(); mix.len()],
-            mix,
-            gain,
-            skip,
-            ..Default::default()
+            stream: Stream::new(b)?,
+            pad: 0,
+            packets: vec![],
+            splits: Default::default(),
+            cursor: 0,
         })
     }
     fn add(&mut self, packet: &[u8], ranges: &[(u64, usize)], padding: u64) -> Option<()> {
         if self.pad != 0 || self.packets.len() >= 4000000 {
             return None;
         }
-        let duration = streams(packet, self.mix.len())?.first()?.2;
+        let duration = duration(packet)?;
         let end = self.packets.last().map_or(0, |p| p.0) + duration;
         let &(pos, n) = ranges.first()?;
         if ranges.len() > 1 {
@@ -767,7 +825,7 @@ impl Link {
         self.packets
             .last()?
             .0
-            .checked_sub(self.skip + self.pad)
+            .checked_sub(self.stream.skip + self.pad)
             .filter(|&v| v > 0)
     }
     /// Apply the final granule position of a complete stream.
@@ -794,15 +852,15 @@ impl Link {
         if start >= end || end > self.samples()? {
             return None;
         }
-        let from = start + self.skip;
-        let until = end + self.skip;
+        let from = start + self.stream.skip;
+        let until = end + self.stream.skip;
         let first = self.packets.partition_point(|v| v.0 <= from);
         if first != self.cursor {
             // Allow at least 240 ms for prediction to settle on random seeks.
             self.cursor = self
                 .packets
                 .partition_point(|v| v.0 <= from.saturating_sub(11520));
-            self.decoders.fill(Decoder::default());
+            self.stream.reset();
         }
         m.origin = start;
         m.samples.clear();
@@ -818,25 +876,19 @@ impl Link {
                 data.resize(i + len, 0);
                 r.read_exact(&mut data[i..]).ok()?;
             }
-            let packets = streams(&data, self.mix.len())?;
-            let mut output = vec![[0.; 2]; packets.first()?.2];
-            for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets)
-            {
-                for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
-                    for c in 0..2 {
-                        pair[c] += matrix[c][0] * l + matrix[c][1] * r;
-                    }
+            let mut decoded = vec![];
+            if self.stream.packet(&data, &mut decoded).is_none() {
+                if !m.recovery {
+                    return None;
                 }
+                decoded.resize(duration(&data)?, [0.; 2]);
+                m.recovered += 1;
             }
-            let decoded: Vec<_> = output
-                .into_iter()
-                .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32))
-                .collect();
             self.cursor += 1;
             if stop > from {
                 let base = stop - decoded.len();
                 m.samples.extend_from_slice(decoded.get(
-                    from.saturating_sub(base)..stop.min(self.samples()? + self.skip) - base,
+                    from.saturating_sub(base)..stop.min(self.samples()? + self.stream.skip) - base,
                 )?);
             }
             if stop >= until {
@@ -934,11 +986,23 @@ fn packet_framing() {
         &[9, 1],
         &[10, 252],
         &[11, 65, 255],
-        &[11, 129],
-        &[8],
     ] {
         assert!(frames(invalid, false).is_none());
     }
+    // Discontinuous transmission leaves frames empty.
+    assert_eq!(frames(&[8], false).unwrap().0, (8, vec![&[][..]], 960));
+    assert_eq!(duration(&[11, 3]), Some(2880));
+    assert_eq!(duration(&[11, 0]), None);
+}
+#[test]
+fn stream_packets() {
+    let head = b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0";
+    let mut s = Stream::new(head).unwrap();
+    assert_eq!(s.skip, 312);
+    let mut out = vec![];
+    s.packet(&[8], &mut out).unwrap();
+    assert_eq!(out, vec![[0.; 2]; 960]);
+    assert!(s.packet(&[], &mut out).is_none());
 }
 
 #[test]
