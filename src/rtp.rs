@@ -1,5 +1,7 @@
 // RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams.
 use crate::{Media, index};
+#[path = "rtcp.rs"]
+mod rtcp;
 #[path = "rtp_avc.rs"]
 mod video;
 use std::{
@@ -21,6 +23,17 @@ struct Control {
     session: String,
     url: String,
     channel: u8,
+    primary: Option<Format>,
+    local: u32,
+    stats: [rtcp::Stats; 2],
+    audio: Option<(u8, Receiver)>,
+    pcm: std::collections::VecDeque<[f32; 2]>,
+    pending: std::collections::VecDeque<Vec<u8>>,
+    start: [Option<u32>; 2],
+    sync: [Option<(u64, u32)>; 2],
+    aligned: bool,
+    ended: bool,
+    trim: usize,
 }
 impl Control {
     fn request(&mut self, verb: &str, url: &str, extra: &str) -> Result<(String, String)> {
@@ -99,10 +112,27 @@ impl Control {
             session: String::new(),
             url: url.to_owned(),
             channel: 0,
+            primary: None,
+            stats: Default::default(),
+            local: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos()
+                ^ std::process::id(),
+            audio: None,
+            pcm: Default::default(),
+            pending: Default::default(),
+            start: [None; 2],
+            sync: [None; 2],
+            aligned: false,
+            ended: false,
+            trim: 0,
         };
         let (h, sdp) = c.request("DESCRIBE", url, "Accept: application/sdp\r\n")?;
-        let mut chosen = None;
+        let mut video = None;
+        let mut audio = None;
         for part in sdp.split("\nm=").skip(1) {
+            let part = part.trim_end_matches('\r');
             let mut lines = part.lines();
             let mut items = lines.next().unwrap_or_default().split_whitespace();
             let kind = items.next();
@@ -130,52 +160,93 @@ impl Control {
                         .lines()
                         .find_map(|s| s.strip_prefix(&format!("a=fmtp:{pt} ")))
                         .unwrap_or_default();
-                    chosen = Some((format, control, params.to_owned()));
+                    let slot = if format.tag == 264 {
+                        &mut video
+                    } else {
+                        &mut audio
+                    };
+                    slot.get_or_insert((format, control, params.to_owned()));
                     break;
                 }
             }
-            if chosen.is_some() {
-                break;
+        }
+        let (format, track, params) = video
+            .or_else(|| audio.take())
+            .ok_or("Expected H.264, PCMA, PCMU or L16")?;
+        for (i, (fmt, track)) in std::iter::once((format, track))
+            .chain(audio.map(|(f, t, _)| (f, t)))
+            .enumerate()
+        {
+            let base = field(&h, "Content-Base").unwrap_or(url);
+            let path = if track == "*" {
+                url.to_owned()
+            } else if track.starts_with("rtsp://") {
+                track.to_owned()
+            } else if track.starts_with('/') {
+                format!("rtsp://{name}{track}")
+            } else {
+                format!("{}/{}", base.trim_end_matches('/'), track)
+            };
+            if path.chars().any(|v| v.is_control() || v.is_whitespace()) {
+                return Err("Invalid RTSP control address".into());
+            }
+            let (h, _) = c.request(
+                "SETUP",
+                &path,
+                &format!(
+                    "Transport: RTP/AVP/TCP;unicast;interleaved={}-{}\r\n",
+                    2 * i,
+                    2 * i + 1
+                ),
+            )?;
+            let transport = field(&h, "Transport").ok_or("Missing RTSP transport")?;
+            let channel: u8 = transport
+                .split("interleaved=")
+                .nth(1)
+                .and_then(|v| v.split('-').next()?.parse().ok())
+                .ok_or("RTSP requires interleaved TCP")?;
+            let id = field(&h, "Session")
+                .ok_or("Missing RTSP session")?
+                .split(';')
+                .next()
+                .unwrap();
+            if id.is_empty() || id.chars().any(char::is_control) {
+                return Err("Invalid RTSP session".into());
+            }
+            let session = format!("Session: {id}\r\n");
+            if channel == 255 {
+                return Err("Invalid RTSP channel".into());
+            }
+            if i == 0 {
+                c.channel = channel;
+                c.primary = Some(fmt);
+                c.session = session;
+            } else {
+                if c.session != session || channel.abs_diff(c.channel) < 2 {
+                    return Err("Conflicting RTSP session or channels".into());
+                }
+                c.audio = Some((
+                    channel,
+                    Receiver {
+                        format: Some(fmt),
+                        ..Default::default()
+                    },
+                ));
             }
         }
-        let (format, track, params) = chosen.ok_or("Expected H.264, PCMA, PCMU or L16")?;
-        let base = field(&h, "Content-Base").unwrap_or(url);
-        let path = if track == "*" {
-            url.to_owned()
-        } else if track.starts_with("rtsp://") {
-            track.to_owned()
-        } else if track.starts_with('/') {
-            format!("rtsp://{name}{track}")
-        } else {
-            format!("{}/{}", base.trim_end_matches('/'), track)
-        };
-        if path.chars().any(|v| v.is_control() || v.is_whitespace()) {
-            return Err("Invalid RTSP control address".into());
-        }
-        let (h, _) = c.request(
-            "SETUP",
-            &path,
-            "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n",
-        )?;
-        let transport = field(&h, "Transport").ok_or("Missing RTSP transport")?;
-        c.channel = transport
-            .split("interleaved=")
-            .nth(1)
-            .and_then(|v| v.split('-').next()?.parse().ok())
-            .ok_or("RTSP requires interleaved TCP")?;
-        let id = field(&h, "Session")
-            .ok_or("Missing RTSP session")?
-            .split(';')
-            .next()
-            .unwrap();
-        if id.is_empty() || id.chars().any(char::is_control) {
-            return Err("Invalid RTSP session".into());
-        }
-        c.session = format!("Session: {id}\r\n");
         c.request("PLAY", url, "Range: npt=0.000-\r\n")?;
         Ok((c, format, params))
     }
     fn receive(&mut self) -> Result<Option<Vec<u8>>> {
+        if let Some(p) = self.pending.pop_front() {
+            return Ok(Some(p));
+        }
+        self.pump(false)
+    }
+    fn pump(&mut self, audio_only: bool) -> Result<Option<Vec<u8>>> {
+        if self.ended {
+            return Ok(None);
+        }
         let mut h = [0; 4];
         loop {
             if let Err(e) = self.socket.read_exact(&mut h) {
@@ -192,7 +263,38 @@ impl Control {
                 .read_exact(&mut data)
                 .map_err(|e| e.to_string())?;
             if h[1] == self.channel {
+                self.stats[0].record(&data, self.primary.unwrap());
                 return Ok(Some(data));
+            }
+            if let Some((channel, rx)) = &mut self.audio
+                && h[1] == *channel
+            {
+                self.stats[1].record(&data, rx.format.unwrap());
+                if let Some(mut a) = rx.packet(&data) {
+                    let stamp = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                    self.start[1].get_or_insert(stamp);
+                    let cut = self.trim.min(a.len());
+                    self.trim -= cut;
+                    self.pcm.extend(a.drain(cut..));
+                    if self.pcm.len() > rx.format.unwrap().rate * 3 {
+                        return Err("RTSP audio exceeded three seconds of lead".into());
+                    }
+                    if audio_only {
+                        return Ok(Some(Vec::new()));
+                    }
+                }
+                continue;
+            }
+            let index = if h[1] == self.channel + 1 {
+                0
+            } else if self.audio.as_ref().is_some_and(|a| h[1] == a.0 + 1) {
+                1
+            } else {
+                continue;
+            };
+            if self.report(index, h[1], &data)? {
+                self.ended = true;
+                return Ok(None);
             }
         }
     }
@@ -292,6 +394,10 @@ pub(crate) struct Stream {
     reorder: Reorder,
     source: Source,
     video: Option<Box<video::Video>>,
+    rx: Receiver,
+}
+#[derive(Default)]
+struct Receiver {
     format: Option<Format>,
     ssrc: Option<u32>,
     last: Option<u16>,
@@ -337,22 +443,27 @@ impl Stream {
             reorder: Reorder::default(),
             source,
             video: None,
-            format,
-            ssrc: None,
-            last: None,
-            next: None,
+            rx: Receiver {
+                format,
+                ..Default::default()
+            },
         };
         let mut m = Media::default();
         if format.is_some_and(|f| f.tag == 264) {
             let mut v = Box::<video::Video>::default();
             v.setup(&params).ok_or("Invalid RTP H.264 parameters")?;
             stream.video = Some(v);
+            if let Source::Control(c) = &stream.source
+                && let Some((_, rx)) = &c.audio
+            {
+                m.rate = rx.format.unwrap().rate as u32;
+            }
             if !stream.picture(&mut m)? {
                 return Err("No RTP keyframe".into());
             }
         } else {
             m.samples = stream.read()?.ok_or("No RTP packets")?;
-            m.rate = stream.format.unwrap().rate as u32;
+            m.rate = stream.rx.format.unwrap().rate as u32;
         }
         m.rtp = Some(Box::new(stream));
         Ok(m)
@@ -360,7 +471,7 @@ impl Stream {
     pub(crate) fn read(&mut self) -> Result<Option<Vec<[f32; 2]>>> {
         let start = Instant::now();
         while let Some(data) = self.receive(start)? {
-            if let Some(v) = self.packet(&data) {
+            if let Some(v) = self.rx.packet(&data) {
                 return Ok(Some(v));
             }
         }
@@ -369,12 +480,12 @@ impl Stream {
     fn picture(&mut self, m: &mut Media) -> Result<bool> {
         let start = Instant::now();
         while let Some(data) = self.receive(start)? {
-            let last = self.last;
-            let Some((p, ts, seq, ssrc, f)) = self.payload(&data) else {
+            let last = self.rx.last;
+            let Some((p, ts, seq, ssrc, f)) = self.rx.payload(&data) else {
                 continue;
             };
-            self.last = Some(seq);
-            self.ssrc = Some(ssrc);
+            self.rx.last = Some(seq);
+            self.rx.ssrc = Some(ssrc);
             if f.tag != 264 {
                 return Err("Expected AVC".into());
             }
@@ -385,6 +496,9 @@ impl Stream {
                 last.is_some_and(|v| v.wrapping_add(1) != seq),
                 data[1] & 128 != 0,
             ) {
+                if let Source::Control(c) = &mut self.source {
+                    c.start[0].get_or_insert(ts);
+                }
                 return Ok(true);
             }
         }
@@ -396,7 +510,7 @@ impl Stream {
             if start.elapsed() > Duration::from_secs(12) {
                 return Err("Timed out waiting for RTP media".into());
             }
-            if let Some(last) = self.last
+            if let Some(last) = self.rx.last
                 && let Some(packet) = self.reorder.ready(last, Instant::now())
             {
                 if self.reorder.pending.is_empty()
@@ -431,9 +545,9 @@ impl Stream {
                 }
             };
             if let Source::Socket(socket) = &self.source
-                && let Some(last) = self.last
+                && let Some(last) = self.rx.last
             {
-                let Some((_, _, seq, _, _)) = self.payload(&data) else {
+                let Some((_, _, seq, _, _)) = self.rx.payload(&data) else {
                     continue;
                 };
                 if seq != last.wrapping_add(1) {
@@ -449,6 +563,8 @@ impl Stream {
             return Ok(Some(data));
         }
     }
+}
+impl Receiver {
     fn payload<'a>(&self, b: &'a [u8]) -> Option<(&'a [u8], u32, u16, u32, Format)> {
         if b.len() < 12 || b[0] >> 6 != 2 {
             return None;
@@ -505,6 +621,20 @@ impl Stream {
 }
 
 impl Media {
+    pub fn has_rtp_audio(&self) -> bool {
+        self.rtp
+            .as_ref()
+            .is_some_and(|s| matches!(&s.source,Source::Control(c) if c.audio.is_some()))
+    }
+    pub fn rtp_audio(&mut self, frames: usize) -> Result<Vec<[f32; 2]>> {
+        if let Some(s) = self.rtp.as_mut()
+            && let Source::Control(c) = &mut s.source
+            && c.audio.is_some()
+        {
+            return c.samples(frames);
+        }
+        Ok(vec![])
+    }
     pub fn next_rtp_frame(&mut self) -> Result<Option<Vec<u8>>> {
         if let Some(frame) = self.frames.pop() {
             return Ok(Some(frame));

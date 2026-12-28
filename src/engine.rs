@@ -228,7 +228,7 @@ impl Playback {
             art: None,
             replay: 0.,
             delay: 0,
-            audio: !media.samples.is_empty(),
+            audio: !media.samples.is_empty() || media.has_rtp_audio(),
             rate: media.rate,
             w: media.w,
             h: media.h,
@@ -412,11 +412,22 @@ fn produce(
                 pixels,
             });
             let last = image.is_none();
+            let pcm = if audio && !last {
+                let boundary =
+                    |i: usize| (i as f64 * media.rate as f64 / media.fps).round() as usize;
+                let n = boundary(index + 1) - boundary(index);
+                if n > media.rate as usize * 2 {
+                    return Err("Invalid RTP video interval".into());
+                }
+                media.rtp_audio(n)?
+            } else {
+                vec![]
+            };
             if job
                 .output
                 .send(Ok(Chunk {
                     image,
-                    pcm: vec![],
+                    pcm,
                     recovered: 0,
                     elapsed: start.elapsed(),
                     last,
@@ -713,7 +724,12 @@ fn video_rtp() {
     let expected = Media::open(std::path::Path::new(&file)).unwrap();
     let m = Media::playback_track(std::path::Path::new(&addr), 0).unwrap();
     let mut p = Playback::new(m).unwrap();
-    assert!(p.video && p.live && !p.audio);
+    let offset = std::env::var("BEAR_DUAL")
+        .unwrap_or_default()
+        .parse::<i32>()
+        .unwrap_or_default();
+    let dual = offset != 0;
+    assert!(p.video && p.live && p.audio == dual);
     let now = Instant::now();
     for (i, frame) in expected.frames.iter().enumerate() {
         while !p.poll(i as f64 / 25.).unwrap() {
@@ -721,7 +737,18 @@ fn video_rtp() {
             std::thread::sleep(Duration::from_millis(2))
         }
         assert_eq!(p.shown, Some(i));
-        assert!(p.frames[0] == *frame, "RTP picture {i}")
+        assert!(p.frames[0] == *frame, "RTP picture {i}");
+        if dual {
+            assert_eq!(p.rate, 8000);
+            for j in 0..320 {
+                let value = (i + usize::from(j >= 160) + usize::from(offset < 0)) as f32 / 8.;
+                assert_eq!(
+                    p.sample(i * 320 + j),
+                    Some([value; 2]),
+                    "audio at frame {i}, sample {j}"
+                )
+            }
+        }
     }
     assert_eq!(p.dropped, 0);
 }

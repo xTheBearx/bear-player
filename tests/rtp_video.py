@@ -42,9 +42,9 @@ def check(root, run, env):
                         packet(bytes([(v[0]&224)|28,(v[0]&31)|flags])+v[p:p+400],i+1,end)
             time.sleep(.025)
 
-    def test(url):
+    def test(url,dual=False):
         subprocess.run(["cargo","test","--locked","--bin","bear-player","video_rtp","--","--ignored"],
-                       env=dict(env,BEAR_RTP=url,BEAR_EXPECT=str(file)),check=True,timeout=35)
+                       env=dict(env,BEAR_RTP=url,BEAR_EXPECT=str(file),BEAR_DUAL=str(int(dual))),check=True,timeout=35)
     with socket.socket() as server:
         server.bind(("127.0.0.1",0))
         server.listen(1)
@@ -67,6 +67,65 @@ def check(root, run, env):
         thread.start()
         test(f"rtsp://127.0.0.1:{server.getsockname()[1]}/video")
         thread.join()
+    # Two tracks, independent timestamps, sender reports and audio 20 ms early or late.
+    for offset in [1,-1]:
+        with socket.socket() as server:
+            server.bind(("127.0.0.1",0))
+            server.listen(1)
+            server.settimeout(12)
+            verified=threading.Event()
+            def dual():
+                with server.accept()[0] as conn:
+                    conn.settimeout(10)
+                    f=conn.makefile("rb")
+                    for seq,verb in enumerate(["DESCRIBE","SETUP","SETUP","PLAY"],1):
+                        first=f.readline()
+                        assert first.startswith(verb.encode())
+                        lines=[]
+                        while True:
+                            line=f.readline()
+                            assert line
+                            if line==b"\r\n":
+                                break
+                            lines.append(line)
+                        if seq>2:
+                            assert b"Session: both\r\n" in lines
+                        sdp=""
+                        headers=""
+                        if seq==1:
+                            sdp=("v=0\r\nm=audio 0 RTP/AVP 97\r\na=rtpmap:97 L16/8000/1\r\na=control:audio\r\n"
+                                 "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
+                                 f"a=fmtp:96 packetization-mode=1;sprop-parameter-sets={params}\r\na=control:video\r\n")
+                        elif seq<4:
+                            assert (b"/video " if seq==2 else b"/audio ") in first
+                            channels="4-5" if seq==2 else "6-7"
+                            headers=f"Transport: RTP/AVP/TCP;interleaved={channels}\r\nSession: both\r\n"
+                        conn.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode())
+                    def send(channel,payload):
+                        conn.sendall(struct.pack(">BBH",36,channel,len(payload))+payload)
+                    for ch,src,stamp in [(5,19,3584),(7,22,260-160*offset)]:
+                        send(ch,struct.pack(">BBHIIIIII",128,200,6,src,123,0,stamp,0,0))
+                        assert f.read(4)==bytes([36,ch,0,56])
+                        report=f.read(56)
+                        assert report[:4]==bytes([129,201,0,7])
+                        assert report[8:12]==struct.pack(">I",src)
+                        assert report[32:36]==bytes([129,202,0,5])
+                    def combined(v):
+                        send(4,v)
+                        if v[1]&128:
+                            tick=struct.unpack(">I",v[4:8])[0]
+                            if tick<0xfffffff0:
+                                i=(tick+16)//3600-1
+                                send(6,struct.pack(">BBHII",128,97,i,260+i*320,22)+struct.pack(">h",4096*(i+1))*320)
+                    packets(combined,False)
+                    if offset<0:
+                        send(6,struct.pack(">BBHII",128,97,6,260+6*320,22)+struct.pack(">h",28672)*320)
+                    verified.set()
+            thread=threading.Thread(target=dual,daemon=True)
+            thread.start()
+            test(f"rtsp://127.0.0.1:{server.getsockname()[1]}/combined",offset)
+            thread.join()
+            assert verified.is_set()
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1",0))
         dest=probe.getsockname()
