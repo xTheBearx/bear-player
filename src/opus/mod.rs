@@ -435,9 +435,25 @@ use crate::Media;
 use std::io::{Read, Seek, SeekFrom};
 
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
-fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
+type Frames<'a> = (u8, Vec<&'a [u8]>, usize);
+
+fn length(b: &mut &[u8]) -> Option<usize> {
+    let (&first, rest) = b.split_first()?;
+    *b = rest;
+    if first < 252 {
+        return Some(first as usize);
+    }
+    let (&extra, rest) = b.split_first()?;
+    *b = rest;
+    Some(first as usize + 4 * extra as usize)
+}
+
+// RFC 6716 Appendix B. All but the last stream carry one extra
+// length after the ordinary frame lengths and before the payload.
+fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
+    let mut padding = 0;
     let (&toc, mut b) = packet.split_first()?;
-    if packet.len() > 65536 {
+    if packet.len() > 8 * 65536 {
         return None;
     }
     let size = if toc >= 128 {
@@ -459,7 +475,8 @@ fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
             if control & 64 != 0 {
                 loop {
                     let (&p, tail) = b.split_first()?;
-                    b = tail.get(..tail.len().checked_sub(p.min(254) as usize)?)?;
+                    padding += p.min(254) as usize;
+                    b = tail;
                     if p != 255 {
                         break;
                     }
@@ -474,23 +491,23 @@ fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
     let mut lengths = vec![];
     if vbr {
         for _ in 1..count {
-            let (&a, tail) = b.split_first()?;
-            b = tail;
-            let mut n = a as usize;
-            if a >= 252 {
-                let (&extra, tail) = b.split_first()?;
-                b = tail;
-                n += 4 * extra as usize
-            }
-            lengths.push(n);
+            lengths.push(length(&mut b)?);
         }
-        lengths.push(b.len().checked_sub(lengths.iter().sum())?);
-    } else {
-        if !b.len().is_multiple_of(count) {
-            return None;
-        }
-        lengths.resize(count, b.len() / count);
     }
+    let last = if delimited {
+        length(&mut b)?
+    } else {
+        let payload = b.len().checked_sub(padding)?;
+        if vbr {
+            payload.checked_sub(lengths.iter().sum())?
+        } else {
+            if !payload.is_multiple_of(count) {
+                return None;
+            }
+            payload / count
+        }
+    };
+    lengths.resize(count, last);
     let mut out = vec![];
     for n in lengths {
         if !(1..=1275).contains(&n) {
@@ -500,7 +517,108 @@ fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
         b = tail;
         out.push(frame)
     }
-    Some((toc & !3, out, count * size))
+    let rest = b.get(padding..)?;
+    if packet.len() - rest.len() > 65536 {
+        return None;
+    }
+    Some(((toc & !3, out, count * size), rest))
+}
+
+fn streams(mut data: &[u8], count: usize) -> Option<Vec<Frames<'_>>> {
+    let mut packets = Vec::with_capacity(count);
+    let mut duration = None;
+    for i in 0..count {
+        let (packet, rest) = frames(data, i + 1 < count)?;
+        if duration.replace(packet.2).is_some_and(|n| n != packet.2) {
+            return None;
+        }
+        packets.push(packet);
+        data = rest;
+    }
+    data.is_empty().then_some(packets)
+}
+
+// RFC 7845 section 5.1.1.5, in Vorbis speaker order. Fold duplicate
+// and silent output mappings into a stereo matrix per coded stream.
+type Mix = [[f64; 2]; 2];
+fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
+    let channels = *b.get(9)? as usize;
+    let (count, coupled, map): (_, _, &[u8]) = match (*b.get(18)?, channels) {
+        (0, 1) => (1, 0, &[0]),
+        (0, 2) => (1, 1, &[0, 1]),
+        (1, 1..=8) => (
+            *b.get(19)? as usize,
+            *b.get(20)? as usize,
+            b.get(21..21 + channels)?,
+        ),
+        _ => return None,
+    };
+    if count == 0 || coupled > count || count + coupled > 8 {
+        return None;
+    }
+    let weights: &[[f64; 2]] = match channels {
+        1 => &[[1., 1.]],
+        2 => &[[1., 0.], [0., 1.]],
+        3 => &[[0.585786, 0.], [0.414214; 2], [0., 0.585786]],
+        4 => &[
+            [0.422650, 0.],
+            [0., 0.422650],
+            [0.366025, 0.211325],
+            [0.211325, 0.366025],
+        ],
+        5 => &[
+            [0.650802, 0.],
+            [0.460186; 2],
+            [0., 0.650802],
+            [0.563611, 0.325401],
+            [0.325401, 0.563611],
+        ],
+        6 => &[
+            [0.529067, 0.],
+            [0.374107; 2],
+            [0., 0.529067],
+            [0.458186, 0.264534],
+            [0.264534, 0.458186],
+            [0.374107; 2],
+        ],
+        7 => &[
+            [0.455310, 0.],
+            [0.321953; 2],
+            [0., 0.455310],
+            [0.394310, 0.227655],
+            [0.227655, 0.394310],
+            [0.278819; 2],
+            [0.321953; 2],
+        ],
+        8 => &[
+            [0.388631, 0.],
+            [0.274804; 2],
+            [0., 0.388631],
+            [0.336565, 0.194316],
+            [0.194316, 0.336565],
+            [0.336565, 0.194316],
+            [0.194316, 0.336565],
+            [0.274804; 2],
+        ],
+        _ => return None,
+    };
+    let mut mix = vec![[[0.; 2]; 2]; count];
+    for (&code, w) in map.iter().zip(weights) {
+        let k = code as usize;
+        if k == 255 {
+            continue;
+        }
+        for c in 0..2 {
+            if k < coupled * 2 {
+                mix[k / 2][c][k % 2] += w[c];
+            } else {
+                for a in &mut mix.get_mut(k - coupled)?[c] {
+                    *a += w[c] * 0.5;
+                }
+            }
+        }
+    }
+    Some(mix)
 }
 
 #[derive(Clone, Default)]
@@ -517,8 +635,7 @@ struct Decoder {
     band: Option<usize>,
 }
 impl Decoder {
-    fn packet(&mut self, data: &[u8], gain: f64) -> Option<Vec<[f32; 2]>> {
-        let (toc, parts, n) = frames(data)?;
+    fn packet(&mut self, (toc, parts, n): Frames<'_>) -> Option<Vec<[f64; 2]>> {
         if toc >= 128 {
             if self.band.take().is_some() && !self.primed {
                 self.celt = Default::default();
@@ -527,12 +644,7 @@ impl Decoder {
             self.hybrid = false;
             let mut out = Vec::with_capacity(n);
             for part in parts {
-                out.extend(
-                    self.celt
-                        .frame(toc, part)?
-                        .into_iter()
-                        .map(|pair| pair.map(|x| (x * gain).clamp(-1., 1.) as f32)),
-                );
+                out.extend(self.celt.frame(toc, part)?);
             }
             return (out.len() == n).then_some(out);
         }
@@ -643,7 +755,7 @@ impl Decoder {
                                 y = y * (1. - w) + frame[120 + k][c] * w
                             }
                         }
-                        (y * gain).clamp(-1., 1.) as f32
+                        y
                     }));
                 }
             }
@@ -655,28 +767,26 @@ impl Decoder {
 
 #[derive(Default)]
 pub(super) struct Track {
-    mono: bool,
+    mix: Vec<Mix>,
     gain: f64,
     skip: usize,
     pad: usize,
     packets: Vec<(usize, u64, usize)>,
     splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
     cursor: usize,
-    decoder: Decoder,
+    decoders: Vec<Decoder>,
 }
 impl Track {
     pub(super) fn new(b: &[u8]) -> Option<Self> {
-        if !b.starts_with(b"OpusHead")
-            || *b.get(8)? > 15
-            || !(1..=2).contains(b.get(9)?)
-            || *b.get(18)? != 0
-        {
+        if !b.starts_with(b"OpusHead") || *b.get(8)? > 15 {
             return None;
         }
+        let mix = mapping(b)?;
         let skip = u16::from_le_bytes([b[10], b[11]]) as usize;
         let gain = 10f64.powf(i16::from_le_bytes([b[16], b[17]]) as f64 / 5120.);
         Some(Self {
-            mono: b[9] == 1,
+            decoders: vec![Decoder::default(); mix.len()],
+            mix,
             gain,
             skip,
             ..Default::default()
@@ -691,7 +801,7 @@ impl Track {
         if self.pad != 0 || self.packets.len() >= 4000000 {
             return None;
         }
-        let (_, _, duration) = frames(packet)?;
+        let duration = streams(packet, self.mix.len())?.first()?.2;
         let end = self.packets.last().map_or(0, |p| p.0) + duration;
         let &(pos, n) = ranges.first()?;
         if ranges.len() > 1 {
@@ -747,7 +857,7 @@ impl Track {
             self.cursor = self
                 .packets
                 .partition_point(|v| v.0 <= from.saturating_sub(11520));
-            self.decoder = Decoder::default();
+            self.decoders.fill(Decoder::default());
         }
         m.origin = start;
         m.samples.clear();
@@ -763,12 +873,20 @@ impl Track {
                 data.resize(i + len, 0);
                 r.read_exact(&mut data[i..]).ok()?;
             }
-            let mut decoded = self.decoder.packet(&data, self.gain)?;
-            if self.mono {
-                for v in &mut decoded {
-                    *v = [(v[0] + v[1]) * 0.5; 2]
+            let packets = streams(&data, self.mix.len())?;
+            let mut output = vec![[0.; 2]; packets.first()?.2];
+            for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets)
+            {
+                for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
+                    for c in 0..2 {
+                        pair[c] += matrix[c][0] * l + matrix[c][1] * r;
+                    }
                 }
             }
+            let decoded: Vec<_> = output
+                .into_iter()
+                .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32))
+                .collect();
             self.cursor += 1;
             if stop > from {
                 let base = stop - decoded.len();
@@ -792,7 +910,7 @@ fn packet_framing() {
         (&[10, 1, 1, 2, 3][..], vec![1, 2]),
         (&[11, 0xc2, 1, 1, 1, 2, 3, 0][..], vec![1, 2]),
     ] {
-        let (_, v, n) = frames(data).unwrap();
+        let ((_, v, n), _) = frames(data, false).unwrap();
         assert_eq!(n, 960 * expected.len());
         assert_eq!(v.iter().map(|p| p.len()).collect::<Vec<_>>(), expected);
     }
@@ -806,7 +924,7 @@ fn packet_framing() {
         &[11, 129],
         &[8],
     ] {
-        assert!(frames(invalid).is_none());
+        assert!(frames(invalid, false).is_none());
     }
 }
 
@@ -825,4 +943,43 @@ fn probability_tables() {
         assert_eq!(row.len(), SELECT[i].len());
         assert_eq!(row.len(), WEIGHT[i].len() + 1);
     }
+}
+
+#[test]
+fn multistream_framing() {
+    // Explicit last frame lengths, with padding only in the first stream.
+    for first in [
+        &[8, 2, 9, 9][..],
+        &[1, 1, 9, 9],
+        &[2, 1, 2, 9, 9, 9],
+        &[3, 194, 1, 1, 2, 9, 9, 9, 0],
+    ] {
+        let bytes = [first, &[8, 7]].concat();
+        let packets = streams(&bytes, 2).unwrap();
+        assert!(packets[0].1.iter().flat_map(|s| s.iter()).all(|&b| b == 9));
+        assert_eq!(packets[1].1[0], &[7]);
+    }
+    let mut long = vec![8, 252, 1];
+    long.extend([1; 256]);
+    long.extend([8, 7]);
+    assert_eq!(streams(&long, 2).unwrap()[0].1[0].len(), 256);
+    assert!(streams(&[8, 1, 9, 0, 7], 2).is_none());
+    assert!(streams(&[8, 4, 9, 8, 7], 2).is_none());
+}
+
+#[test]
+fn channel_mapping() {
+    let mut b = [0; 23];
+    b[9] = 2;
+    b[18..].copy_from_slice(&[1, 1, 1, 1, 0]);
+    assert_eq!(mapping(&b).unwrap()[0], [[0., 1.], [1., 0.]]);
+    b[21..].copy_from_slice(&[255, 1]);
+    assert_eq!(mapping(&b).unwrap()[0], [[0., 0.], [0., 1.]]);
+    b[21] = 1;
+    assert_eq!(mapping(&b).unwrap()[0], [[0., 1.], [0., 1.]]);
+    b[21] = 2;
+    assert!(mapping(&b).is_none());
+    b[20] = 2;
+    assert!(mapping(&b).is_none());
+    assert!(mapping(&b[..22]).is_none());
 }

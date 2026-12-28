@@ -98,7 +98,7 @@ The decoder handles profiles 0–3 with 8, 10 and 12 bits per sample. It support
 ### Opus
 
 The native decoder supports SILK (TOC configurations 0–11), hybrid (12–15) and CELT (16–31)
-with channel mapping family 0. It decodes narrowband, medium-band and
+with channel mapping families 0 and 1. It decodes narrowband, medium-band and
 wideband speech with 10, 20, 40 or 60 ms frames. Ogg and unlaced WebM
 use indexed packets, pre-skip, header gain and end trimming. Seeking
 decodes up to a packet boundary before a 240 ms warm-up interval.
@@ -116,7 +116,11 @@ Hybrid frames share a range decoder between wideband SILK and the upper
 CELT bands. Mode changes use redundant CELT audio when available. Without
 redundancy, switching modes may produce an audible discontinuity.
 
-Multistream layouts, chained Ogg,
+Family 1 accepts up to eight coded channels. Each stream maintains its own
+decoder state. The player checks packet durations across streams and applies
+the RFC 7845 stereo downmix before gain and clipping.
+
+Other mapping families, chained Ogg,
 packet loss concealment and recovery from missing frames remain unsupported.
 References include [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716.html)
 and [RFC 7845](https://www.rfc-editor.org/rfc/rfc7845.html).

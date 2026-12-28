@@ -472,6 +472,34 @@ with tempfile.TemporaryDirectory() as temp:
             assert sum((i-j)**2 for i,j in zip(x,y))<0.05*sum(j*j for j in y),name
         example("seek",name)
     print("Opus hybrid waveform and seeking OK")
+    # Compare the family 1 stereo mix against separately decoded channels
+    # in FFmpeg speaker order (front pair first, LFE before surrounds).
+    for layout,left,right in [
+        ("3.0",[.585786,0,.414214],[0,.585786,.414214]),
+        ("quad",[.422650,0,.366025,.211325],[0,.422650,.211325,.366025]),
+        ("5.0",[.650802,0,.460186,.563611,.325401],[0,.650802,.460186,.325401,.563611]),
+        ("5.1",[.529067,0,.374107,.374107,.458186,.264534],[0,.529067,.374107,.374107,.264534,.458186]),
+        ("6.1",[.455310,0,.321953,.321953,.278819,.394310,.227655],
+               [0,.455310,.321953,.321953,.278819,.227655,.394310]),
+        ("7.1",[.388631,0,.274804,.274804,.336565,.194316,.336565,.194316],
+               [0,.388631,.274804,.274804,.194316,.336565,.194316,.336565]),
+    ]:
+        ch=len(left)
+        tones="|".join(f"0.08*sin(2*PI*{hz}*t)" for hz in [320,410,510,90,620,750,830,940][:ch])
+        name=f"surround-{layout}.opus"
+        ff("-f","lavfi","-i",f"aevalsrc={tones}:c={layout}:s=48000:d=0.38",
+           "-c:a","libopus","-mapping_family","1","-b:a",f"{64*ch}k",name)
+        a=array.array("f",example("pcm",name))
+        b=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(a)==36480 and len(b)==18240*ch
+        for c,row in enumerate((left,right)):
+            y=[sum(w*s for w,s in zip(row,b[i:i+ch])) for i in range(0,len(b),ch)]
+            error=sum((i-j)**2 for i,j in zip(a[c::2],y))/sum(j*j for j in y)
+            assert error<0.01,(name,c,error)
+        ff("-i",name,"-c","copy",name+".webm")
+        assert example("pcm",name+".webm")==a.tobytes()
+        example("seek",name,name+".webm")
+    print("Opus multistream channel mapping and seek OK")
     for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
         name=f"{hz}-{br}.mp2"
         ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)

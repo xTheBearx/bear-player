@@ -49,7 +49,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Opus SILK speech in Ogg and WebM, mono and stereo with seeking
 - [x] Opus CELT audio in Ogg and WebM with mono and stereo playback and seeking
 - [x] Opus hybrid mode and mode transitions
-- [ ] Opus multistream mapping
+- [x] Opus multistream mapping family 1 and stereo downmix through 7.1
 - [ ] WMA and WMV
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [ ] Authored DVD menu rendering, conditional commands, branching and multi-angle titles
