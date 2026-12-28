@@ -1,8 +1,8 @@
 //! Super resolution and loop restoration (sections 7.16 and 7.17).
 use super::block::{Restore, restore_units};
 use super::header::{Header, NONE, SELF_GUIDED, Sequence, WIENER};
-use super::plane::Plane;
 use super::tables::*;
+use crate::planar::Plane;
 use crate::simd::vectorized;
 
 /// Stretch the lines of a picture to its full width.

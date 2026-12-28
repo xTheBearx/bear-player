@@ -1,8 +1,8 @@
 //! Constrained directional enhancement (section 7.15 of the specification).
 use super::block::Mi;
 use super::header::{Header, Sequence};
-use super::plane::Plane;
 use super::tables::{CDEF_DIRECTIONS, CDEF_UV_DIR};
+use crate::planar::Plane;
 use crate::simd::vectorized;
 
 /// Marks samples that must not be used.

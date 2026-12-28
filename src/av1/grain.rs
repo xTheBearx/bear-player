@@ -1,7 +1,7 @@
 //! Film grain synthesis (section 7.18.3 of the specification).
 use super::header::{Grain, Sequence};
-use super::plane::Plane;
 use super::tables::GAUSSIAN;
+use crate::planar::Plane;
 use crate::simd::vectorized;
 
 const ROWS: usize = 73;

@@ -1,8 +1,8 @@
 //! Deblocking (section 7.14 of the specification).
 use super::block::{Mi, modes};
 use super::header::{Header, SEG_LF, Sequence};
-use super::plane::Plane;
 use super::tables::*;
+use crate::planar::Plane;
 use crate::simd::vectorized;
 
 /// Filter levels for a direction or plane.

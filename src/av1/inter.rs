@@ -3,9 +3,9 @@ use super::Frame;
 use super::block::{Compound, Mi, Motion, Tile, modes};
 use super::header::{Header, Sequence};
 use super::intra::Place;
-use super::plane::Plane;
 use super::tables::*;
 use super::warp;
+use crate::planar::Plane;
 use crate::simd::vectorized;
 use std::sync::LazyLock;
 
