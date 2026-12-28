@@ -593,6 +593,7 @@ impl Decoder {
         let (frame, sps) = (&*c.frame, &*c.sps);
         self.damaged = frame.damaged;
         self.hidden = c.hidden;
+        self.poc = frame.order();
         if self.hidden {
             return Some(());
         }
@@ -646,7 +647,6 @@ impl Decoder {
             m.info = Some(Arc::new(self.inspect(c)))
         }
         m.sized_picture(&self.planar, (w, h), depth, chroma, signal)?;
-        self.poc = frame.order();
         self.ranks.push((self.group, self.poc));
         Some(())
     }

@@ -283,7 +283,7 @@ fn double_any<P: Sample>(
 
 /// Whether the wider vector code can run. It computes the same values.
 #[cfg(target_arch = "x86_64")]
-fn wide() -> bool {
+pub fn wide() -> bool {
     std::arch::is_x86_feature_detected!("avx2")
 }
 // Compile a function for AVX2 as well and choose at run time.

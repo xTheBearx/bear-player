@@ -77,7 +77,8 @@ static NEXT: [[u8; 128]; 2] = {
     out
 };
 
-/// `low` holds the offset of the standard followed by `spare` unread bits.
+/// `low` holds the offset of the standard in bits 54 to 62, followed by
+/// `spare` unread bits. The free top bit lets bypass bins double the offset.
 #[derive(Clone, Copy)]
 pub struct Engine<'a> {
     low: u64,
@@ -85,6 +86,15 @@ pub struct Engine<'a> {
     spare: i32,
     data: &'a [u8],
     pos: usize,
+}
+const TOP: u32 = 54;
+/// Next four bytes. Zeros follow the end of the data.
+#[cold]
+#[inline(never)]
+fn fetch(data: &[u8], pos: usize) -> u32 {
+    std::array::from_fn::<u32, 4, _>(|i| data.get(pos + i).map_or(0, |&b| b as u32))
+        .iter()
+        .fold(0, |v, b| v << 8 | b)
 }
 impl<'a> Engine<'a> {
     pub fn new(data: &'a [u8], pos: usize) -> Self {
@@ -104,17 +114,20 @@ impl<'a> Engine<'a> {
     }
     #[inline(always)]
     fn refill(&mut self) {
-        let word = match self.data.get(self.pos..self.pos + 4) {
-            Some(b) => u32::from_be_bytes(b.try_into().unwrap()),
-            None => 0,
-        };
-        self.low = self.low << 32 | word as u64;
+        self.low |= (fetch(self.data, self.pos) as u64) << (TOP as i32 - 32 - self.spare);
         self.pos += 4;
         self.spare += 32
     }
     /// Byte position after a terminating bin, where raw samples start.
     pub fn aligned(&self) -> usize {
         (self.pos * 8 - self.spare as usize).div_ceil(8)
+    }
+    #[inline(always)]
+    fn renew(&mut self, range: u32) {
+        let shift = range.leading_zeros() - 23;
+        self.range = range << shift;
+        self.low <<= shift;
+        self.spare -= shift as i32
     }
     #[inline(always)]
     pub fn bin(&mut self, state: &mut u8) -> u32 {
@@ -124,14 +137,11 @@ impl<'a> Engine<'a> {
         let s = *state as usize & 127;
         let sub = LPS[(self.range as usize & 0xc0) * 2 + s] as u32;
         let rest = self.range - sub;
-        let scaled = (rest as u64) << self.spare;
+        let scaled = (rest as u64) << TOP;
         let less = self.low >= scaled;
         self.low -= if less { scaled } else { 0 };
-        let range = if less { sub } else { rest };
         *state = NEXT[less as usize][s];
-        let shift = range.leading_zeros() - 23;
-        self.range = range << shift;
-        self.spare -= shift as i32;
+        self.renew(if less { sub } else { rest });
         s as u32 & 1 ^ less as u32
     }
     #[inline(always)]
@@ -140,7 +150,8 @@ impl<'a> Engine<'a> {
             self.refill()
         }
         self.spare -= 1;
-        let scaled = (self.range as u64) << self.spare;
+        self.low <<= 1;
+        let scaled = (self.range as u64) << TOP;
         let one = self.low >= scaled;
         self.low -= if one { scaled } else { 0 };
         one as u32
@@ -150,15 +161,11 @@ impl<'a> Engine<'a> {
             self.refill()
         }
         self.range -= 2;
-        let scaled = (self.range as u64) << self.spare;
-        let end = self.low >= scaled;
-        if end {
+        if self.low >= (self.range as u64) << TOP {
             // The last bit read so far is the stop bit.
             return true;
         }
-        let shift = self.range.leading_zeros() - 23;
-        self.range <<= shift;
-        self.spare -= shift as i32;
+        self.renew(self.range);
         false
     }
     /// Exp-Golomb suffix of order `k` in bypass bins.
@@ -212,10 +219,10 @@ impl<'a> Engine<'a> {
         if max == 64 {
             let offsets = &SIG[field as usize];
             while i < 63 {
-                if e.bin(&mut ctx[sig + offsets[i] as usize]) != 0 {
+                if e.bin(&mut ctx[(sig + offsets[i] as usize) & 1023]) != 0 {
                     found[n & 63] = i as u8;
                     n += 1;
-                    if e.bin(&mut ctx[last + LAST[i] as usize]) != 0 {
+                    if e.bin(&mut ctx[(last + LAST[i] as usize) & 1023]) != 0 {
                         break;
                     }
                 }
@@ -226,10 +233,10 @@ impl<'a> Engine<'a> {
             let unit = max / 4;
             while i < max - 1 {
                 let k = (i / unit).min(2);
-                if e.bin(&mut ctx[sig + k]) != 0 {
+                if e.bin(&mut ctx[(sig + k) & 1023]) != 0 {
                     found[n & 63] = i as u8;
                     n += 1;
-                    if e.bin(&mut ctx[last + k]) != 0 {
+                    if e.bin(&mut ctx[(last + k) & 1023]) != 0 {
                         break;
                     }
                 }
@@ -237,10 +244,10 @@ impl<'a> Engine<'a> {
             }
         } else {
             while i < max - 1 {
-                if e.bin(&mut ctx[sig + i]) != 0 {
+                if e.bin(&mut ctx[(sig + i) & 1023]) != 0 {
                     found[n & 63] = i as u8;
                     n += 1;
-                    if e.bin(&mut ctx[last + i]) != 0 {
+                    if e.bin(&mut ctx[(last + i) & 1023]) != 0 {
                         break;
                     }
                 }
