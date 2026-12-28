@@ -68,91 +68,91 @@ struct Out<'a> {
     stride: usize,
 }
 vectorized! {
-/// Filter the vertical (pass 0) and then the horizontal edges of 64x64 luma
-/// samples.
-fn superblock(
-    h: &Header,
-    p: Out,
-    mi: &[Mi],
-    at: [usize; 2],
-    plane: usize,
-    limits: &[Limits; 64],
-) {
-    let [row, col] = at;
-    let (sx, sy) = h.format.sub(plane);
-    let Out { data, start, stride } = p;
-    for pass in 0..2 {
-    let sub = [sx, sy][pass];
-    // Work in units of 8x8 samples of the plane, each with two edges.
-    for y in (0..8).step_by(1 << sy) {
-        let r = row + y;
-        if r >= h.rows {
-            break;
-        }
-        for x in (0..8).step_by(1 << sx) {
-            let c = col + x;
-            if c >= h.cols {
-                break;
-            }
-            let m = &mi[r * h.cols + c];
-            let moving = m.mode >= super::block::NEAREST && m.mode != ZERO;
-            let level = h.levels[m.segment as usize & 7][m.refs[0] as usize & 3][moving as usize];
-            if level == 0 {
-                continue;
-            }
-            let mut tx = m.tx as usize;
-            if plane > 0 {
-                tx = if m.size < BLOCK_8X8 {
-                    0
-                } else {
-                    let w = (WIDE[m.size as usize] as usize * 2) >> sx;
-                    let high = (HIGH[m.size as usize] as usize * 2) >> sy;
-                    tx.min(w.min(high).max(1).ilog2() as usize)
-                };
-            }
-            // Position along the filter direction in units of 8 luma samples.
-            let (at, last) = [(c, h.cols - 1), (r, h.rows - 1)][pass];
-            let side = [WIDE, HIGH][pass][if sub == 1 { m.size.max(6) } else { m.size } as usize];
-            let inside = !m.skip || !m.inter();
-            let origin = ((r * 8) >> sy) * stride + ((c * 8) >> sx);
-            for half in 0..2 {
-                // Edges are 4 samples apart.
-                let edge = ((at & 7) >> sub) * 2 + half;
-                if at == 0 && half == 0 {
-                    continue;
+    /// Filter the vertical (pass 0) and then the horizontal edges of 64x64 luma
+    /// samples.
+    fn superblock(
+        h: &Header,
+        p: Out,
+        mi: &[Mi],
+        at: [usize; 2],
+        plane: usize,
+        limits: &[Limits; 64],
+    ) {
+        let [row, col] = at;
+        let (sx, sy) = h.format.sub(plane);
+        let Out { data, start, stride } = p;
+        for pass in 0..2 {
+            let sub = [sx, sy][pass];
+            // Work in units of 8x8 samples of the plane, each with two edges.
+            for y in (0..8).step_by(1 << sy) {
+                let r = row + y;
+                if r >= h.rows {
+                    break;
                 }
-                let block_edge = half == 0 && at & (side as usize - 1) == 0;
-                let mut tx_edge = edge & ((1 << tx) - 1) == 0;
-                if pass == 1 && sx == 1 && h.cols & 1 == 1 && half == 1 && c + 1 >= h.cols {
-                    tx_edge = false;
-                }
-                // The second edge can be below or right of the picture.
-                if half == 1 && sub == 1 && at + 1 > last {
-                    continue;
-                }
-                if !(block_edge || tx_edge && inside) {
-                    continue;
-                }
-                let mut size = tx.min(2);
-                if tx == 0 && edge & 7 == 0 {
-                    size = 1;
-                }
-                if sub == 1 && size == 2 && at == last {
-                    size = 1;
-                }
-                let step = if pass == 0 { 1 } else { stride };
-                let at = origin + half * 4 * step - start;
-                let l = limits[level as usize & 63];
-                if pass == 0 {
-                    vertical(data, at, stride, size, l, h.format.depth);
-                } else {
-                    horizontal(data, at, stride, size, l, h.format.depth);
+                for x in (0..8).step_by(1 << sx) {
+                    let c = col + x;
+                    if c >= h.cols {
+                        break;
+                    }
+                    let m = &mi[r * h.cols + c];
+                    let moving = m.mode >= super::block::NEAREST && m.mode != ZERO;
+                    let level = h.levels[m.segment as usize & 7][m.refs[0] as usize & 3][moving as usize];
+                    if level == 0 {
+                        continue;
+                    }
+                    let mut tx = m.tx as usize;
+                    if plane > 0 {
+                        tx = if m.size < BLOCK_8X8 {
+                            0
+                        } else {
+                            let w = (WIDE[m.size as usize] as usize * 2) >> sx;
+                            let high = (HIGH[m.size as usize] as usize * 2) >> sy;
+                            tx.min(w.min(high).max(1).ilog2() as usize)
+                        };
+                    }
+                    // Position along the filter direction in units of 8 luma samples.
+                    let (at, last) = [(c, h.cols - 1), (r, h.rows - 1)][pass];
+                    let side = [WIDE, HIGH][pass][if sub == 1 { m.size.max(6) } else { m.size } as usize];
+                    let inside = !m.skip || !m.inter();
+                    let origin = ((r * 8) >> sy) * stride + ((c * 8) >> sx);
+                    for half in 0..2 {
+                        // Edges are 4 samples apart.
+                        let edge = ((at & 7) >> sub) * 2 + half;
+                        if at == 0 && half == 0 {
+                            continue;
+                        }
+                        let block_edge = half == 0 && at & (side as usize - 1) == 0;
+                        let mut tx_edge = edge & ((1 << tx) - 1) == 0;
+                        if pass == 1 && sx == 1 && h.cols & 1 == 1 && half == 1 && c + 1 >= h.cols {
+                            tx_edge = false;
+                        }
+                        // The second edge can be below or right of the picture.
+                        if half == 1 && sub == 1 && at + 1 > last {
+                            continue;
+                        }
+                        if !(block_edge || tx_edge && inside) {
+                            continue;
+                        }
+                        let mut size = tx.min(2);
+                        if tx == 0 && edge & 7 == 0 {
+                            size = 1;
+                        }
+                        if sub == 1 && size == 2 && at == last {
+                            size = 1;
+                        }
+                        let step = if pass == 0 { 1 } else { stride };
+                        let at = origin + half * 4 * step - start;
+                        let l = limits[level as usize & 63];
+                        if pass == 0 {
+                            vertical(data, at, stride, size, l, h.format.depth);
+                        } else {
+                            horizontal(data, at, stride, size, l, h.format.depth);
+                        }
+                    }
                 }
             }
         }
     }
-    }
-}
 }
 /// Samples of 8 lines at one distance from an edge.
 type L = [i16; 8];
