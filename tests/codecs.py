@@ -1555,6 +1555,20 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(actual)==2*len(expected) and max(expected)>0.00001
             assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
             example("seek",stem+".wav",stem+".wma")
+            # No private header means fixed LSP windows without a reservoir.
+            for length in (16,18):
+                basic=wave[:20+length]+wave[20+int.from_bytes(wave[16:20],"little"):]
+                basic[16:20]=length.to_bytes(4,"little")
+                if length==18:
+                    basic[36:38]=bytes(2)
+                basic[4:8]=(len(basic)-8).to_bytes(4,"little")
+                name=f"{stem}-{length}"
+                (root/(name+".wav")).write_bytes(basic)
+                ff("-i",name+".wav","-c","copy",name+".wma")
+                for ext in (".wav",".wma"):
+                    pcm=array.array("f",ff("-i",name+ext,"-f","f32le","-"))
+                    assert pcm==expected and example("pcm",name+ext)==actual.tobytes(),name
+                example("seek",name+".wav",name+".wma")
             if rate!=44100:
                 continue
             # The short-block LSP curve uses the full-frame frequency grid.

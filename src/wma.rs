@@ -349,8 +349,15 @@ impl Track {
         let channels = short(fmt, 2)?;
         let rate = le(fmt, 4)?;
         let stride = short(fmt, 12)?;
-        let extra = short(fmt, 16)?;
-        let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
+        // Some fixed-window LSP streams carry just WAVEFORMAT or
+        // WAVEFORMATEX without codec data. A partial extension must
+        // still fail instead of being mistaken for the default mode.
+        let flags = if fmt.len() == 16 || (fmt.len() == 18 && short(fmt, 16)? == 0) {
+            0
+        } else {
+            let extra = short(fmt, 16)?;
+            short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?
+        };
         if !(flags <= 3 || matches!(flags, 4..=7 | 12..=15 | 20..=23 | 28..=31))
             || !(1..=2).contains(&channels)
             || stride == 0
@@ -831,6 +838,15 @@ fn reject_incompatible_headers() {
     fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
     fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
     fmt[12..14].copy_from_slice(&743u16.to_le_bytes());
+    for size in [16, 18] {
+        let t = Track::new(&fmt[..size], 743 * 8, &mut Cursor::new([]), 0).unwrap();
+        assert!(t.lsp && t.starts.is_empty() && t.size_bits == 0);
+    }
+    for size in [15, 17, 19] {
+        assert!(Track::new(&fmt[..size], 743 * 8, &mut Cursor::new([]), 0).is_none());
+    }
+    fmt[16] = 2;
+    assert!(Track::new(&fmt[..20], 743 * 8, &mut Cursor::new([]), 0).is_none());
     fmt[16] = 10;
     fmt[22] = 1;
     let t = Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).unwrap();

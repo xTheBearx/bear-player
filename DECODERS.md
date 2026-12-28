@@ -254,6 +254,8 @@ and changing headers remain unsupported.
 The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets and discontinuous timelines remain unsupported.
 
 WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
+A 16-byte format header or an 18-byte header with zero extra bytes selects
+fixed LSP windows with no reservoir. Partial extensions are rejected.
 Both accept 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz.
 WMA1 uses 1024 samples at 24 and 32 kHz, WMA2 uses 2048.
 Noise substitution follows the version, rate and per-channel bit budget.
