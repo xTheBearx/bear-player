@@ -91,7 +91,7 @@ impl Advanced {
         if b.flag()? {
             return None;
         } // loop filtering
-        b.skip(1)?;
+        let fast_uv = b.flag()?;
         let extended = b.flag()?;
         let dquant = b.get(2)?;
         if dquant != 0 {
@@ -114,6 +114,7 @@ impl Advanced {
             quantizer,
             interp: false,
             bframes: false,
+            fast_uv,
             extended,
             dquant,
             variable_transform,
@@ -250,6 +251,7 @@ pub(crate) struct Sequence {
     quantizer: usize,
     interp: bool,
     bframes: bool,
+    fast_uv: bool,
     extended: bool,
     range: bool,
     multires: bool,
@@ -269,7 +271,7 @@ impl Sequence {
         if !b.flag()? {
             return None;
         }
-        b.skip(1)?;
+        let fast_uv = b.flag()?;
         let extended = b.flag()?;
         let dquant = b.get(2)?;
         let variable_transform = b.flag()?;
@@ -294,6 +296,7 @@ impl Sequence {
             quantizer,
             interp,
             bframes,
+            fast_uv,
             extended,
             range,
             multires,
@@ -330,13 +333,46 @@ impl Sequence {
         }
         None
     }
+    pub(crate) fn wmv3_predicted(self, data: &[u8]) -> bool {
+        self.advanced.is_none()
+            && data
+                .first()
+                .is_some_and(|v| v & (32 >> (self.range as usize + self.interp as usize)) != 0)
+    }
+    pub(crate) fn render(
+        self,
+        data: &[u8],
+        w: usize,
+        h: usize,
+        decoder: &mut super::Decoder,
+        distance: usize,
+    ) -> Option<Vec<u8>> {
+        let frame = if distance == 0 {
+            self.decode(data, w, h)?
+        } else {
+            let mut frame = decoder.reference.as_ref()?.clone();
+            self.predicted(data, w, h, Some((&mut frame, distance)))?;
+            frame
+        };
+        decoder.present(frame, w, h)
+    }
     // A P picture whose entire skip plane is set has no residuals and
     // its motion predictors start and remain zero. Index it as an alias
     // only after checking every flag and the end of the picture.
     pub(crate) fn repeats(&self, data: &[u8], w: usize, h: usize) -> Option<()> {
+        self.predicted(data, w, h, None)
+    }
+    fn predicted(
+        &self,
+        data: &[u8],
+        w: usize,
+        h: usize,
+        target: Option<(&mut Vec<u8>, usize)>,
+    ) -> Option<()> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
         }
+        let mut rounding = target.as_ref().is_some_and(|(_, n)| n % 2 == 0);
         let payload;
         let mut b = if let Some(adv) = self.advanced {
             payload = self.payload(data, w, h)?;
@@ -354,7 +390,7 @@ impl Sequence {
             if skipped {
                 return self.finish(&mut b);
             }
-            b.skip(1)?;
+            rounding = b.flag()?;
             b
         } else {
             let mut b = Bits::new(data);
@@ -367,15 +403,17 @@ impl Sequence {
         if self.dquant != 0 {
             return None;
         }
-        let (q, _, _, _) = self.quant(&mut b)?;
+        let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced.is_some_and(|a| a.post) {
             b.skip(2)?
         }
+        let mut range = 0;
         if self.extended {
             for _ in 0..3 {
                 if !b.flag()? {
                     break;
                 }
+                range += 1;
             }
         }
         if self.multires && b.get(2)? != 0 {
@@ -390,12 +428,138 @@ impl Sequence {
         }
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
         let skips = bitplane(&mut b, mw, mh)?;
-        b.skip(4)?;
-        if self.variable_transform && b.flag()? {
-            b.skip(2)?
-        }
-        table(&mut b)?;
+        let mvbook = 115 + b.get(2)?;
+        let cbpbook = 119 + b.get(2)?;
+        let fixed = !self.variable_transform || (b.flag()? && b.get(2)? == 0);
+        let selector = table(&mut b)?;
         b.skip(1)?;
+        if let Some((frame, _)) = target {
+            let bilinear = mode == if q <= 12 { 4 } else { 0 };
+            let halfpel = bilinear || mode == 2;
+            let book = if index <= 8 && selector == 0 {
+                114
+            } else {
+                97 + 2 * selector
+            };
+            let (width, height) = (mw * 16, mh * 16);
+            let area = width * height;
+            if frame.len() != area * 3 / 2 {
+                return None;
+            }
+            let mut output = vec![0; frame.len()];
+            let mut vectors = vec![[0i32, 0]; mw + 2];
+            let mut escape = Escape::default();
+            for y in 0..mh {
+                let mut diagonal = [0, 0];
+                for x in 0..mw {
+                    let skip = match &skips {
+                        Some(flags) => flags[y * mw + x],
+                        None => b.flag()?,
+                    };
+                    let symbol = if skip { 0 } else { b.code(mvbook)? + 1 };
+                    let top = vectors[x + 1];
+                    let left = vectors[x];
+                    let side = if x + 1 == mw {
+                        diagonal
+                    } else {
+                        vectors[x + 2]
+                    };
+                    diagonal = top;
+                    let mut mv = left;
+                    if y != 0 {
+                        for i in 0..2 {
+                            mv[i] = top[i].clamp(left[i].min(side[i]), left[i].max(side[i]));
+                            if mw == 1 {
+                                mv[i] = top[i]
+                            }
+                        }
+                    }
+                    let delta = difference(&mut b, symbol % 37, range, halfpel)?;
+                    if x > 0
+                        && y > 0
+                        && [top, left]
+                            .iter()
+                            .any(|p| (mv[0] - p[0]).abs() + (mv[1] - p[1]).abs() > 32)
+                    {
+                        mv = if b.flag()? { top } else { left };
+                    }
+                    for i in 0..2 {
+                        let limit = 1 << (WIDTHS[range][i] - 1);
+                        mv[i] = (mv[i] + delta[i] + limit).rem_euclid(limit * 2) - limit;
+                    }
+                    vectors[x + 1] = mv;
+                    // Keep predictors within the one-macroblock border. Larger
+                    // excursions require the profile-specific pullback rules.
+                    if mv.iter().any(|v| v.abs() > 32)
+                        || (!bilinear && mv.iter().any(|v| v % 4 != 0))
+                    {
+                        return None;
+                    }
+                    let mask = if symbol >= 37 {
+                        if !fixed {
+                            return None;
+                        }
+                        b.code(cbpbook)?
+                    } else {
+                        0
+                    };
+                    for j in 0..6 {
+                        let mut residual = [0; 64];
+                        if mask & (32 >> j) != 0 {
+                            let mut k = 0;
+                            loop {
+                                let (last, run, v) = escape.read(&mut b, book, q)?;
+                                k += run;
+                                let value = v * (2 * q as i32 + half as i32)
+                                    + if uniform { 0 } else { v.signum() * q as i32 };
+                                if !(-2048..=2047).contains(&value) {
+                                    return None;
+                                }
+                                residual[*super::INTER.get(k)?] = value;
+                                if last {
+                                    break;
+                                }
+                                k += 1;
+                            }
+                            residual = inverse(residual);
+                        }
+                        let (start, stride, rows, bx, by, v) = if j < 4 {
+                            (
+                                0,
+                                width,
+                                height,
+                                x * 16 + (j % 2) * 8,
+                                y * 16 + (j / 2) * 8,
+                                mv,
+                            )
+                        } else {
+                            let uv = mv.map(|d| {
+                                let t = (d + i32::from(d & 3 == 3)) >> 1;
+                                if self.fast_uv { t / 2 * 2 } else { t }
+                            });
+                            (
+                                area + (j - 4) * area / 4,
+                                width / 2,
+                                height / 2,
+                                x * 8,
+                                y * 8,
+                                uv,
+                            )
+                        };
+                        let src = &frame[start..start + stride * rows];
+                        for (i, r) in residual.iter().enumerate() {
+                            let px = bx + i % 8;
+                            let py = by + i / 8;
+                            let pred = bilinear_sample(src, stride, rows, px, py, v, rounding);
+                            output[start + py * stride + px] = (pred + r).clamp(0, 255) as u8;
+                        }
+                    }
+                }
+            }
+            self.finish(&mut b)?;
+            *frame = output;
+            return Some(());
+        }
         if let Some(map) = skips {
             if !map.iter().all(|f| *f) {
                 return None;
@@ -509,6 +673,7 @@ impl Sequence {
             coded: false,
             edges: [[0; 7]; 2],
         };
+        let (w, h) = (w.next_multiple_of(16), h.next_multiple_of(16));
         let mut planes = [
             Plane::new(w, h, default),
             Plane::new(w.div_ceil(2), h.div_ceil(2), default),
@@ -634,6 +799,48 @@ impl Sequence {
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
     }
 }
+// ST 421 progressive MVDATA and coded block patterns, books 115..122.
+const WIDTHS: [[usize; 2]; 4] = [[9, 8], [10, 9], [12, 10], [13, 11]];
+fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i32; 2]> {
+    if code == 36 {
+        return None;
+    } // intra macroblock
+    let mut d = [0; 2];
+    for i in 0..2 {
+        let part = if i == 0 { code % 6 } else { code / 6 };
+        let value = if code == 35 {
+            b.get(WIDTHS[range][i] - half as usize)? as i32
+        } else if part == 0 {
+            0
+        } else {
+            let bits = [0, 2, 3, 4, 5, 8][part] - usize::from(half && part == 5);
+            let extra = b.get(bits)? as i32;
+            let mag = [0, 1, 3, 7, 15, 31][part] + (extra >> 1);
+            if extra & 1 == 0 { mag } else { -mag }
+        };
+        d[i] = value << half as usize;
+    }
+    Some(d)
+}
+fn bilinear_sample(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    v: [i32; 2],
+    round: bool,
+) -> i32 {
+    let [dx, dy] = v.map(|d| d & 3);
+    let sample = |i: i32, j: i32| {
+        let sx = (x as i32 + (v[0] >> 2) + i).clamp(0, w as i32 - 1);
+        let sy = (y as i32 + (v[1] >> 2) + j).clamp(0, h as i32 - 1);
+        src[sy as usize * w + sx as usize] as i32
+    };
+    let row = |j| sample(0, j) * (4 - dx) + sample(1, j) * dx;
+    (row(0) * (4 - dy) + row(1) * dy + 8 - i32::from(round)) >> 4
+}
+
 struct Plane {
     bytes: Vec<u8>,
     w: usize,

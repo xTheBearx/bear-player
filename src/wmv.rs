@@ -1,4 +1,4 @@
-#[path="vc1.rs"]
+#[path = "vc1.rs"]
 pub(crate) mod vc1;
 // WMV1 and WMV2 intra and predicted pictures. Prefix books 91..101 use the shared
 // numeric assignments in SMPTE ST 421 tables 168, 173–179, 184–186,
@@ -573,6 +573,11 @@ impl Decoder {
             Some(self.reference.as_deref()?)
         };
         let frame = picture(data, second, width, height, prev, distance)?;
+        self.present(frame, w, h)
+    }
+    fn present(&mut self, frame: Vec<u8>, w: usize, h: usize) -> Option<Vec<u8>> {
+        let width = w.next_multiple_of(16);
+        let height = h.next_multiple_of(16);
         let mut visible = Vec::with_capacity(w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
         let mut start = 0;
         for factor in [1, 2, 2] {

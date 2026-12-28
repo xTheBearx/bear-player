@@ -1421,6 +1421,19 @@ with tempfile.TemporaryDirectory() as temp:
     def chunk(bits):
         payload=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
         return b"00dc"+len(payload).to_bytes(4,"little")+payload+bytes(len(payload)%2)
+    def predicted(prefix,i):
+        # Bilinear 1-MV, RAW skip map, all four MV and CBP books.
+        m=i%4
+        head=prefix+"001100"+"0000"+"00000"+f"{m:02b}"*2+"110"
+        mv=["000000","00000","000","000000000000000"][m]
+        motion=(head if m!=1 else prefix+"01001"+head[len(prefix)+6:])+"0"+mv+f"{i%4:02b}"+"1"*79
+        zero=["010","01","1","0001"][m]
+        mask=["000001","001","00001","01"][m]
+        residual=head
+        for mb in range(80):
+            residual+="0"+zero+mask+"0000011001"+("10111" if mb==0 else "")
+            residual+=f"{mb%64:06b}010000"
+        return motion,residual
     for profile,tag in [(0x06,"simple"),(0x46,"main")]:
         header[extra:extra+4]=bytes([profile,0xa1,0x80,0x0d])
         movie=bytearray(header)
@@ -1438,13 +1451,15 @@ with tempfile.TemporaryDirectory() as temp:
                         picture+=("101" if q<8 else "0001")+"11"
                     picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
             movie+=chunk(picture)
+            for packet in predicted("001",i):
+                movie+=chunk(packet)
             # Compressed and RAW all-skip P pictures.
             movie+=chunk("0010011001"+"1010"+"0"*8+"0000110")
             movie+=chunk("0010011001"+"00000"+"0000110"+"1"*80)
         name=f"vc1-{tag}"
         (root/(name+".avi")).write_bytes(movie)
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        compare_video(name+".wmv",18)
+        compare_video(name+".wmv",30)
         example("seek",name+".wmv")
     # Advanced profile sequence, entry point and progressive pictures.
     # Start code emulation prevention applies independently to each unit.
@@ -1474,11 +1489,13 @@ with tempfile.TemporaryDirectory() as temp:
                     picture+=("101" if q<8 else "0001")+"11"
                 picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
         movie+=unit(13,picture)
+        for packet in predicted("00",i):
+            movie+=unit(13,packet)
         movie+=unit(13,"1111")
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
     (root/"advanced.vc1").write_bytes(movie)
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
-    compare_video("advanced.wmv",24)
+    compare_video("advanced.wmv",40)
     example("seek","advanced.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.

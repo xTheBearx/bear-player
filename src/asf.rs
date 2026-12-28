@@ -51,20 +51,21 @@ impl Parser {
     fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
         self.first_ms.get_or_insert(time);
         if let Some(v) = &mut self.pictures {
-            let vc_repeat =
-                if size == payload.len() && matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
-                    let (w, h) = (le(&self.fmt, 0)?, le(&self.fmt, 4)?);
-                    let extra = self.fmt.get(51..)?;
-                    let seq = if self.fmt[30] == b'3' {
-                        wmv::vc1::Sequence::wmv3(extra)
-                    } else {
-                        wmv::vc1::Sequence::wvc1(extra, w, h)
-                    };
-                    seq.and_then(|s| s.repeats(payload, w, h)).is_some()
+            let mut predicted = false;
+            let vc_repeat = if matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
+                let (w, h) = (le(&self.fmt, 0)?, le(&self.fmt, 4)?);
+                let extra = self.fmt.get(51..)?;
+                let seq = if self.fmt[30] == b'3' {
+                    wmv::vc1::Sequence::wmv3(extra)
                 } else {
-                    false
+                    wmv::vc1::Sequence::wvc1(extra, w, h)
                 };
-            let key = stream & 128 != 0 && !vc_repeat;
+                predicted = seq.is_some_and(|s| s.wmv3_predicted(payload));
+                size == payload.len() && seq.and_then(|s| s.repeats(payload, w, h)).is_some()
+            } else {
+                false
+            };
+            let key = stream & 128 != 0 && !vc_repeat && !predicted;
             if !key && v.is_empty() {
                 return None;
             }
@@ -434,7 +435,7 @@ impl Pictures {
             return Some(());
         }
         let pixels = if let Some(sequence) = self.vc1 {
-            sequence.decode(data, self.w, self.h)?
+            sequence.render(data, self.w, self.h, decoder, distance)?
         } else {
             decoder.decode(data, self.second, self.w, self.h, distance)?
         };
