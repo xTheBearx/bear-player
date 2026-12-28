@@ -600,6 +600,11 @@ impl Decoder {
         let missing = c.pic.slice.contains(&Canvas::NONE);
         let broken = c.broken || missing;
         self.damaged |= broken;
+        #[cfg(test)]
+        if std::env::var("BEAR_VVC_RAW").is_ok() {
+            tests::dump(&c.pic, &self.side);
+            std::process::exit(0)
+        }
         if missing {
             c.conceal(&mut self.side, &self.refs)
         }

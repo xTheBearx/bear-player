@@ -319,20 +319,6 @@ impl Worker<'_> {
     /// Copy a block from the current picture. The format describes this with
     /// a buffer of a few tree blocks, in which positions wrap around.
     fn copy_samples(&mut self, u: &Cu, v: Vector) {
-        let ctb = self.s.ctb;
-        let wide = (256 * 128) >> ctb;
-        let size = 1 << ctb;
-        let right = (u.x & !(size - 1)) + size;
-        let top = u.y & !(size - 1);
-        let x = u.x as i32 + (v.x >> 4);
-        let y = u.y as i32 + (v.y >> 4);
-        // The latest place in this row of tree blocks with this position.
-        let back = (right as i32 - 1 - x).rem_euclid(wide as i32) as usize;
-        let row = top + (y & (size as i32 - 1)) as usize;
-        let whole = back < right && back + 1 >= u.w && row + u.h <= (top + size).min(self.p.h);
-        let from = (whole && right - 1 - back + u.w <= self.p.w)
-            .then(|| (right - 1 - back, row))
-            .unwrap_or((u.x, u.y));
         let last = if u.tree == Tree::Single {
             self.parts().end
         } else {
@@ -340,14 +326,69 @@ impl Worker<'_> {
         };
         for c in 0..last {
             let [x, y, w, h] = self.scale(c, u.area());
-            let [fx, fy, ..] = self.scale(c, [from.0, from.1, 0, 0]);
-            let p = &mut self.pic.planes[c];
-            let mut line = [0u16; 128];
-            for k in 0..h {
-                let at = (fy + k) * p.stride + fx;
-                line[..w].copy_from_slice(&p.data[at..at + w]);
-                p.data[(y + k) * p.stride + x..][..w].copy_from_slice(&line[..w])
+            let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
+            let part = 64.min(1 << self.s.ctb) as i32;
+            let (across, down) = (part >> dx, part >> dy);
+            let from = [
+                (u.x as i32 + (v.x >> 4)) >> dx,
+                (u.y as i32 + (v.y >> 4)) >> dy,
+            ];
+            // Each part of the buffer may come from another tree block.
+            let mut j = 0;
+            while j < h as i32 {
+                let sy = from[1] + j;
+                let rows = (down - (sy & (down - 1))).min(h as i32 - j);
+                let mut i = 0;
+                while i < w as i32 {
+                    let sx = from[0] + i;
+                    let columns = (across - (sx & (across - 1))).min(w as i32 - i);
+                    let place = [x + i as usize, y + j as usize];
+                    let size = (columns as usize, rows as usize);
+                    self.copy_part(u, c, [sx << dx, sy << dy], place, size);
+                    i += columns
+                }
+                j += rows
             }
+        }
+    }
+    fn copy_part(&mut self, u: &Cu, c: usize, from: [i32; 2], to: [usize; 2], size: (usize, usize)) {
+        let ctb = self.s.ctb;
+        let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
+        let wide = (256 * 128) >> ctb;
+        let part = 64.min(1 << ctb) - 1;
+        let right = ((u.x >> ctb) + 1) << ctb;
+        // The latest place in this row of tree blocks with this position.
+        let back = (right as i32 - 1 - from[0]).rem_euclid(wide as i32) as usize;
+        let row = (u.y >> ctb << ctb) + (from[1] & ((1 << ctb) - 1)) as usize;
+        let Some(mut x) = (right - 1).checked_sub(back) else {
+            return;
+        };
+        if x >> ctb == u.x >> ctb {
+            // Before anything of this part is decoded the buffer still has
+            // samples from further back.
+            let (a, b) = (x & !part, row & !part);
+            let begun = (a, b) == (u.x & !part, u.y & !part)
+                || a < self.p.w
+                    && b < self.p.h
+                    && self.side.owner[0][self.side.cell(a, b)] != Side::NONE;
+            if !begun {
+                let Some(v) = x.checked_sub(wide) else {
+                    return;
+                };
+                x = v
+            }
+        }
+        let (x, y) = (x >> dx, row >> dy);
+        let (w, h) = size;
+        let p = &mut self.pic.planes[c];
+        if x + w > p.w || y + h > p.h {
+            return;
+        }
+        let mut line = [0u16; 64];
+        for k in 0..h {
+            let at = (y + k) * p.stride + x;
+            line[..w].copy_from_slice(&p.data[at..at + w]);
+            p.data[(to[1] + k) * p.stride + to[0]..][..w].copy_from_slice(&line[..w])
         }
     }
 }

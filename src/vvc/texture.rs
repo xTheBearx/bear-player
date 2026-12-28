@@ -41,7 +41,8 @@ impl Worker<'_> {
         } else {
             (u.w >> self.dx, u.h >> self.dy)
         };
-        let plain = (0..3).any(|i| first.coded[i] && first.plain[i]);
+        let skips = |p: &Piece| (0..3).any(|i| p.coded[i] && p.plain[i]);
+        let plain = self.pieces.iter().any(skips);
         let large = 1 << self.s.max_t;
         if self.s.lfnst
             && w.min(h) >= 4
@@ -389,6 +390,20 @@ impl Worker<'_> {
             for c in 1..3 {
                 if intra {
                     self.predict_chroma(u, c, area)
+                }
+                #[cfg(test)]
+                if std::env::var("BEAR_VVC_TRACE").is_ok() {
+                    let pl = &self.pic.planes[c];
+                    for j in 0..area[3].min(4) {
+                        eprintln!(
+                            "C{c} {} {} {:?} {:?} {factor:?}",
+                            u.x,
+                            u.y,
+                            &pl.data[(area[1] + j) * pl.stride + area[0]..][..area[2]],
+                            (p.coded[c] || p.joint || u.act)
+                                .then(|| &self.work[c][j * area[2]..][..area[2]])
+                        )
+                    }
                 }
                 if p.coded[c] || p.joint || u.act {
                     if let Some(f) = factor {
