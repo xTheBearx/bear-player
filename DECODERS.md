@@ -601,11 +601,18 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 
 ### WMA Voice comfort noise and fixed-codebook speech
 
-The experimental tag 0x000a reader accepts mono, independent ten- and sixteen-pole
+The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
 comfort-noise and fixed-codebook frames in WAV and ASF with either spectral
 offset. It checks the entire stream before playback. Adaptive speech,
-embedded music, residual spectral coding and postfiltering remain
+embedded music and postfiltering remain
 unsupported. Real encoder interoperability is unverified.
+
+Packets can select independent or shared spectral parameters. Shared
+coding uses 48 or 60 bits for the three frames. The first two interpolate
+between the preceding filter and the raw third-frame anchor, then add
+residual corrections. The decoder enforces minimum spectral gaps after
+interpolation. A packet boundary inside a superframe preserves its
+original mode even when the following packet switches modes.
 
 Type 1 uses two 80-sample blocks. Each selects an excitation window from
 256 positions and one of 64 gain levels. The filter interpolates at one
@@ -627,7 +634,13 @@ The player generates its own comfort noise. The optional NumPy and SciPy
 script in tests/voice_calibration.py estimates the spectral tables, gain
 levels, fixed excitation coefficients and noise correlation from synthetic inputs to an independent
 FFmpeg process. Its stdout reproduces src/wmavoice_tables.rs in the test
-environment. Neither the calibration tools nor reference samples are
+environment. The companion tests/voice_residual_calibration.py estimates
+both interpolation banks and the shared residual corrections. It
+reproduces src/wmavoice_residual.rs. The fit is approximate. Among 500
+held-out groups per configuration the 95th percentile of the maximum
+angle error stayed below 0.000002 radians, with a worst case of 0.011
+radians. Eight separate synthetic audio comparisons cover both orders,
+interpolation banks and spectral offsets. Neither the calibration tools nor reference samples are
 needed for playback. The regression compares RMS and autocorrelation
 against the independent decoder and compares seeks against the player's
 own full decode.

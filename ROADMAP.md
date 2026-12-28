@@ -116,7 +116,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] Verify WMA Lossless prediction and seeking against original encoder output
 - [x] Experimental ten- and sixteen-pole WMA Voice comfort noise with spectral and level comparisons, trimmed durations and WAV/ASF seeks
 - [x] WMA Voice type 1 fixed-codebook speech and transitions to and from comfort noise in WAV and ASF
-- [ ] Decode WMA Voice adaptive speech, residual spectral coding, remaining noise modes, postfiltering and embedded music
+- [x] WMA Voice 48- and 60-bit residual spectral coding for supported modes, both interpolation tables, split packets and seek comparisons
+- [ ] Decode WMA Voice adaptive speech, remaining noise modes, postfiltering and embedded music
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

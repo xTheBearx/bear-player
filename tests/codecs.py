@@ -1470,6 +1470,39 @@ with tempfile.TemporaryDirectory() as temp:
     # The sample rate controls the grid, even when the noise cutoff
     # comes from a neighboring rate.
     from struct import pack
+    # Shared spectral indices. Exercise both interpolation tables and offsets.
+    import random
+    for flags in range(0,32768,4096):
+        rng=random.Random(321)
+        stem="residual-voice-"+str(flags)
+        private=bytearray(46)
+        private[18:22]=pack("<I",flags)
+        groups="".join(f"{j//3:03b}" for j in range(17))
+        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+        rate=16000 if flags&4096 else 8000
+        fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
+        width=60 if flags&4096 else 48
+        data=bytearray()
+        for i in range(135):
+            bits=f"{i%16:04b}1000001"+"0"*9+"10"+f"{rng.getrandbits(width):0{width}b}"
+            for j in range(3):
+                bits+="01"
+                for k in (i*6+j*2,i*6+j*2+1):
+                    bits+=f"{k*37%256:08b}{k*11%41:06b}"
+            data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        raw=example("pcm",stem+".wav")
+        assert raw==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        actual=array.array("f",raw)[::2]
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        assert len(actual)==len(ref)==135*480
+        err=math.sqrt(sum((a-max(-1,min(1,b)))**2 for a,b in zip(actual,ref))/len(ref))
+        print(stem,"RMS error",err,"peak",max(ref))
+        assert err<0.00001 and max(ref)>0.01
+
     # WMA Voice fixed excitation. Vary both position and level within
     # a frame and change spectral indices at every frame boundary.
     for flags in (0,4096,16384,20480):

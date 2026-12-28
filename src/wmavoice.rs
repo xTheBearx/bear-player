@@ -1,4 +1,4 @@
-// Experimental WMA Voice independent ten- and sixteen-pole comfort-noise and fixed speech frames.
+// Experimental WMA Voice ten- and sixteen-pole comfort-noise and fixed speech frames.
 // The numerical estimates and their derivation live in tests/voice_calibration.py.
 use crate::{LIMIT, Media, bits::Bits, le, short};
 use std::{
@@ -6,6 +6,7 @@ use std::{
     io::{Cursor, Read, Seek, SeekFrom},
 };
 include!("wmavoice_tables.rs");
+include!("wmavoice_residual.rs");
 
 struct Group {
     start: usize,
@@ -15,12 +16,20 @@ struct Group {
 
 // One packed frame stores a 34-bit spectral index, a speech bit and
 // either two 14-bit position/gain pairs or an 8-bit noise level.
+// In residual mode frame 0 stores a joint index, and frame 2 the anchor.
+const RESIDUAL: u64 = 1 << 63;
 const SPEECH: u64 = 1 << 28;
 enum Issue {
     Short,
     Invalid,
 }
-fn parse(bits: &mut Bits, start: usize, wide: bool, codes: &[usize; 2]) -> Result<Group, Issue> {
+fn parse(
+    bits: &mut Bits,
+    start: usize,
+    wide: bool,
+    residual: bool,
+    codes: &[usize; 2],
+) -> Result<Group, Issue> {
     let mut read = |n| bits.get(n).ok_or(Issue::Short);
     if read(1)? != 1 {
         return Err(Issue::Invalid);
@@ -30,9 +39,16 @@ fn parse(bits: &mut Bits, start: usize, wide: bool, codes: &[usize; 2]) -> Resul
         return Err(Issue::Invalid);
     }
     let mut frames = [0; 3];
-    for f in &mut frames {
+    if residual {
         let high = if wide { read(10)? as u64 } else { 0 };
-        let index = (high << 24) | read(24)? as u64;
+        frames[2] = ((high << 24) | read(24)? as u64) << 29;
+        frames[0] = RESIDUAL | ((read(if wide { 26 } else { 24 })? as u64) << 29);
+    }
+    for f in &mut frames {
+        if !residual {
+            let high = if wide { read(10)? as u64 } else { 0 };
+            *f = ((high << 24) | read(24)? as u64) << 29;
+        }
         let mut code = 0;
         loop {
             let pair = read(2)?;
@@ -51,7 +67,7 @@ fn parse(bits: &mut Bits, start: usize, wide: bool, codes: &[usize; 2]) -> Resul
         } else {
             return Err(Issue::Invalid);
         };
-        *f = (index << 29) | payload;
+        *f |= payload;
     }
     Ok(Group {
         start,
@@ -66,17 +82,17 @@ struct Synth {
     history: [f64; 16],
     seed: u64,
     order: usize,
+    second: bool,
     noise: [f64; 64],
 }
 
 fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
     let wide = order == 16;
-    let mut floor = PI * 0.0015;
     std::array::from_fn(|i| {
         if i >= order {
             return 0.;
         }
-        let raw = if wide {
+        if wide {
             let rows = [
                 code >> 26,
                 256 + (code >> 20 & 63),
@@ -95,13 +111,65 @@ fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
             ];
             rows.iter().map(|&r| BOOK[r as usize][i]).sum::<f64>()
                 + if alternate { SHIFT[i] } else { 0. }
-        };
-        let v = raw
+        }
+    })
+}
+
+fn stabilize(mut vector: [f64; 16], order: usize) -> [f64; 16] {
+    let mut floor = PI * 0.0015;
+    for (i, x) in vector[..order].iter_mut().enumerate() {
+        *x = x
             .max(floor)
             .min(PI * (0.9985 - (order - 1 - i) as f64 / 80.));
-        floor = v + PI / 80.;
-        v
-    })
+        floor = *x + PI / 80.;
+    }
+    vector
+}
+
+// A five-bit selector chooses the interpolation weights. The three
+// subindices supply additive corrections for both intermediate frames.
+fn filters(
+    g: &Group,
+    previous: &[f64; 16],
+    order: usize,
+    alternate: bool,
+    second: bool,
+) -> [[f64; 16]; 3] {
+    if g.frames[0] & RESIDUAL == 0 {
+        return g
+            .frames
+            .map(|f| stabilize(angles(f >> 29, alternate, order), order));
+    }
+    // Interpolate from the stabilized previous frame toward the raw anchor.
+    let anchor = angles(g.frames[2] >> 29, alternate, order);
+    let code = ((g.frames[0] & !RESIDUAL) >> 29) as usize;
+    let bank = if second { 32 } else { 0 };
+    let mut result = [[0.; 16]; 3];
+    result[2] = anchor;
+    for (j, vector) in result[..2].iter_mut().enumerate() {
+        for i in 0..order {
+            let k = j * order + i;
+            let (delta, weight) = if order == 16 {
+                let rows = [
+                    code & 127,
+                    128 + (code >> 7 & 127),
+                    256 + (code >> 14 & 127),
+                ];
+                (
+                    rows.iter().map(|&r| RESIDUAL16[r][k]).sum::<f64>(),
+                    RESIDUAL16[384 + bank + (code >> 21)][k],
+                )
+            } else {
+                let rows = [code & 63, 64 + (code >> 6 & 63), 128 + (code >> 12 & 127)];
+                (
+                    rows.iter().map(|&r| RESIDUAL10[r][k]).sum::<f64>(),
+                    RESIDUAL10[256 + bank + (code >> 19)][k],
+                )
+            };
+            vector[i] = anchor[i] + weight * (previous[i] - anchor[i]) + delta;
+        }
+    }
+    result.map(|v| stabilize(v, order))
 }
 
 fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize, t: f64) -> [f64; 16] {
@@ -127,8 +195,9 @@ impl Synth {
         alternate: bool,
         mut out: Option<&mut Vec<[f32; 2]>>,
     ) -> Option<()> {
+        let vectors = filters(g, &self.previous, self.order, alternate, self.second);
         for (j, &frame) in g.frames.iter().enumerate() {
-            let current = angles(frame >> 29, alternate, self.order);
+            let current = vectors[j];
             let blocks = if frame & SPEECH != 0 { 2 } else { 1 };
             let size = 160 / blocks;
             for block in 0..blocks {
@@ -202,7 +271,7 @@ impl Track {
             || !(8000..=22050).contains(&rate)
             || stride < 4
             || bytes % stride as u64 != 0
-            || flags & !0x5000 != 0
+            || flags & !0x7000 != 0
         {
             return None;
         }
@@ -231,14 +300,13 @@ impl Track {
         // At most 14 header bits and three 34+12+28 bit frames.
         let mut pending = [0u8; 30];
         let mut used = 0;
+        let mut pending_mode = false;
         for _ in 0..bytes / stride as u64 {
             crate::index::active()?;
             r.read_exact(&mut packet).ok()?;
             let mut b = Bits::new(&packet);
             b.get(4)?;
-            if b.get(1)? != 0 {
-                return None;
-            }
+            let residual = b.get(1)? != 0;
             let mut starts = 0;
             loop {
                 let n = b.get(6)?;
@@ -248,7 +316,7 @@ impl Track {
                 }
             }
             let carry = b.get(width)?;
-            if (carry == 0) != (used == 0) || used + carry > 237 || starts > stride * 8 / 104 + 1 {
+            if (carry == 0) != (used == 0) || used + carry > 237 || starts > stride * 8 / 80 + 1 {
                 return None;
             }
             if used > 0 {
@@ -261,7 +329,7 @@ impl Track {
                     pos: 0,
                     end: used,
                 };
-                let g = match parse(&mut joined, count, wide, &codes) {
+                let g = match parse(&mut joined, count, wide, pending_mode, &codes) {
                     Ok(g) => g,
                     Err(Issue::Short) if starts == 0 && b.pos == b.end => continue,
                     Err(_) => return None,
@@ -283,13 +351,14 @@ impl Track {
             for i in 0..starts {
                 let left = b.end - b.pos;
                 let mut trial = b.clone();
-                let g = match parse(&mut trial, count, wide, &codes) {
+                let g = match parse(&mut trial, count, wide, residual, &codes) {
                     Ok(g) => g,
                     Err(Issue::Short) if i + 1 == starts && (1..236).contains(&left) => {
                         for k in 0..left {
                             pending[k / 8] |= (b.get(1)? as u8) << (7 - k % 8)
                         }
                         used = left;
+                        pending_mode = residual;
                         break;
                     }
                     Err(_) => return None,
@@ -310,6 +379,7 @@ impl Track {
         let initial = Synth {
             previous: std::array::from_fn(|i| PI * (i + 1) as f64 / (order + 1) as f64),
             order,
+            second: flags & 8192 != 0,
             history: [0.; 16],
             seed: 0xe6f237c79a0155bd,
             noise: [0.; 64],
@@ -498,15 +568,39 @@ mod tests {
         assert_eq!(m.samples, complete.samples);
     }
     #[test]
+    fn residual_header_survives_mode_change_across_split() {
+        let speech = format!("01{:08b}{:06b}{:08b}{:06b}", 120, 37, 34, 16);
+        let group = format!("10{:048b}{}", 0x222222aabbccu64, speech.repeat(3));
+        let independent = format!("10{}", "0".repeat(102));
+        let mut first = packet(0, 1, 0, &group[..110]);
+        first[0] |= 8;
+        let continuation = packet(1, 0, 30, &group[110..]);
+        let next = packet(2, 1, 0, &independent);
+        let mut split = Media::default();
+        assert!(decode(&mut split, &format(16), &first).is_none());
+        decode(
+            &mut split,
+            &format(16),
+            &[first, continuation, next].concat(),
+        )
+        .unwrap();
+        let mut full = Media::default();
+        let a = bytes(&format!("0000100000100000000{group}0"));
+        let b = bytes(&format!("0001000000100000000{independent:0<141}"));
+        decode(&mut full, &format(20), &[a, b].concat()).unwrap();
+        assert_eq!(full.samples.len(), 960);
+        assert_eq!(full.samples, split.samples);
+    }
+    #[test]
     fn reject_other_modes() {
         let mut m = Media::default();
         let mut data = packet(0, 1, 0, "10");
-        for bit in [4, 18, 44, 78, 112] {
+        for bit in [18, 44, 78, 112] {
             data[bit / 8] ^= 128 >> (bit % 8);
             assert!(decode(&mut m, &format(16), &data).is_none());
             data[bit / 8] ^= 128 >> (bit % 8);
         }
-        for (i, v) in [(36, 1), (37, 32), (40, 32)] {
+        for (i, v) in [(36, 1), (37, 128), (40, 32)] {
             let mut f = format(16);
             f[i] = v;
             assert!(decode(&mut m, &f, &data).is_none());

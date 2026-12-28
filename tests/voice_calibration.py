@@ -16,7 +16,7 @@ import scipy.sparse.linalg as sl
 from scipy.linalg import solve_toeplitz
 
 
-def pcm(values, gains=None, flags=0, fixed=None):
+def pcm(values, gains=None, flags=0, fixed=None, residual=False):
     groups = "".join(f"{i//3:03b}" for i in range(17))
     ext = bytearray(46)
     ext[18:22] = pack("<I", flags)
@@ -24,14 +24,16 @@ def pcm(values, gains=None, flags=0, fixed=None):
     fmt = pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
     data = bytearray()
     for i, index in enumerate(values):
-        bits = f"{i%16:04b}0000001" + "0"*9 + "10"
+        bits = f"{i%16:04b}{int(residual)}000001" + "0"*9 + "10"
+        if residual:
+            bits += format(index, "060b" if flags & 4096 else "048b")
         for j in range(3):
             gain = gains[i*3+j] if gains is not None else 100
             width = 34 if flags & 4096 else 24
             if fixed is None:
                 bits += f"{index:0{width}b}00{gain:08b}"
             else:
-                bits += f"{index:0{width}b}01"
+                bits += "01" if residual else f"{index:0{width}b}01"
                 first = i*6+j*2
                 for k in (first, first+1):
                     bits += f"{fixed[0][k]:08b}{fixed[1][k]:06b}"
