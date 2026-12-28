@@ -48,8 +48,13 @@ const DC: [i32; 768] = [
     10031, 10245, 10465, 10702, 10946, 11210, 11482, 11776, 12081, 12409, 12750, 13118, 13501,
     13913, 14343, 14807, 15290, 15812, 16356, 16943, 17575, 18237, 18949, 19718, 20521, 21387,
 ];
-struct Coeff {
-    axis: [Vec<usize>; 4],
+#[derive(Clone)]
+pub(super) struct Coeff {
+    pub last_kind: usize,
+    set1: [[usize; 17]; 2],
+    set2: [usize; 13],
+    set3: [[usize; 3]; 4],
+    axis: [Vec<usize>; 10],
     skip: [[[usize; 3]; 13]; 4],
     skip4: [[usize; 3]; 13],
     eob16: [[usize; 6]; 2],
@@ -76,15 +81,42 @@ struct Coeff {
     depth: usize,
 }
 impl Coeff {
-    fn new(q: usize, depth: usize, reduced: bool) -> Self {
+    pub fn new(q: usize, depth: usize, reduced: bool) -> Self {
         let i = usize::from(q > 20) + usize::from(q > 60) + usize::from(q > 120);
         Self {
+            last_kind: 0,
+            set1: [
+                [
+                    4458, 5560, 7695, 9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474,
+                    27727, 28915, 30631, 32768, 0,
+                ],
+                [
+                    1645, 2573, 4778, 5711, 7807, 8622, 10522, 15357, 17674, 20408, 22517, 25010,
+                    27116, 28856, 30749, 32768, 0,
+                ],
+            ],
+            set2: [
+                770, 2421, 5225, 12907, 15819, 18927, 21561, 24089, 26595, 28526, 30529, 32768, 0,
+            ],
+            set3: [
+                [16384, 32768, 0],
+                [4167, 32768, 0],
+                [1998, 32768, 0],
+                [748, 32768, 0],
+            ],
             axis: [
                 [
                     [370, 671, 1883, 4471, 32768, 0],
                     [513, 765, 1859, 6339, 32768, 0],
                     [716, 1105, 2646, 10056, 32768, 0],
                     [1222, 2074, 4783, 15410, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
+                    [1904, 3354, 7763, 14647, 32768, 0],
+                    [2497, 4096, 8866, 16993, 32768, 0],
+                    [3192, 5032, 10297, 19755, 32768, 0],
+                    [7297, 10767, 19273, 28194, 32768, 0],
                 ][i]
                     .to_vec(),
                 [
@@ -95,6 +127,13 @@ impl Coeff {
                 ][i]
                     .to_vec(),
                 [
+                    [1786, 3179, 6902, 11357, 19054, 32768, 0],
+                    [2578, 4124, 8181, 13670, 24234, 32768, 0],
+                    [3542, 5502, 10415, 16760, 25644, 32768, 0],
+                    [7699, 10897, 20891, 26926, 31628, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
                     [335, 730, 1459, 5494, 8755, 12997, 32768, 0],
                     [401, 605, 1029, 2563, 5845, 12626, 32768, 0],
                     [497, 810, 1315, 3000, 7004, 15641, 32768, 0],
@@ -102,10 +141,46 @@ impl Coeff {
                 ][i]
                     .to_vec(),
                 [
+                    [1563, 2700, 4876, 10911, 14706, 22480, 32768, 0],
+                    [1923, 3127, 5867, 9703, 14277, 27100, 32768, 0],
+                    [4034, 6290, 10235, 14982, 21214, 28491, 32768, 0],
+                    [8726, 12378, 19409, 26450, 30038, 32462, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
                     [371, 699, 1254, 4830, 9479, 12562, 17497, 32768, 0],
                     [217, 352, 618, 2303, 5261, 9969, 17472, 32768, 0],
                     [354, 558, 944, 2760, 7287, 14037, 21779, 32768, 0],
                     [886, 1731, 3271, 8469, 15569, 22126, 28383, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
+                    [2054, 3472, 5869, 14232, 18242, 20590, 26752, 32768, 0],
+                    [2310, 4160, 7471, 14997, 17931, 20768, 30240, 32768, 0],
+                    [6275, 9889, 14769, 23164, 27988, 30493, 32272, 32768, 0],
+                    [9165, 13282, 21150, 30286, 31894, 32571, 32712, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
+                    [998, 1850, 2998, 5604, 17341, 19888, 22899, 25583, 32768, 0],
+                    [399, 1019, 1749, 3038, 10444, 15546, 22739, 27294, 32768, 0],
+                    [1084, 2358, 3488, 5122, 11483, 18103, 26023, 29799, 32768, 0],
+                    [2453, 4474, 6307, 8777, 16474, 22975, 29000, 31547, 32768, 0],
+                ][i]
+                    .to_vec(),
+                [
+                    [
+                        2203, 4130, 7435, 10739, 20652, 23681, 25609, 27261, 32768, 0,
+                    ],
+                    [
+                        1674, 3252, 5734, 10159, 22397, 23802, 24821, 30940, 32768, 0,
+                    ],
+                    [
+                        6571, 9610, 15516, 21826, 29092, 30829, 31842, 32708, 32768, 0,
+                    ],
+                    [
+                        9998, 17661, 25178, 28097, 31308, 32038, 32403, 32695, 32768, 0,
+                    ],
                 ][i]
                     .to_vec(),
             ],
@@ -220,7 +295,42 @@ impl Coeff {
             depth,
         }
     }
-    fn read(
+    pub fn configure(&mut self, q: usize, reduced: bool) {
+        let i = 256 * ((self.depth - 8) / 2) + q;
+        self.step = DC[i];
+        self.ac = super::ac_tables::AC[i];
+        self.reduced = reduced;
+    }
+    pub fn reset(&mut self) {
+        fn clear<const N: usize>(a: &mut [[usize; N]]) {
+            for c in a {
+                c[N - 1] = 0
+            }
+        }
+        clear(&mut self.set1);
+        self.set2[12] = 0;
+        clear(&mut self.set3);
+        for row in &mut self.axis {
+            *row.last_mut().unwrap() = 0;
+        }
+        for v in &mut self.skip {
+            clear(v)
+        }
+        clear(&mut self.skip4);
+        clear(&mut self.eob16);
+        clear(&mut self.eob32);
+        clear(&mut self.eob64);
+        clear(&mut self.eob128);
+        clear(&mut self.eob256);
+        clear(&mut self.eob512);
+        clear(&mut self.eob1024);
+        clear(&mut self.last);
+        clear(&mut self.base);
+        clear(&mut self.extra);
+        clear(&mut self.range);
+        clear(&mut self.sign);
+    }
+    pub fn read(
         &mut self,
         s: &mut Symbols,
         p: usize,
@@ -231,10 +341,13 @@ impl Coeff {
         h: usize,
         luma_mode: usize,
         color: usize,
+        inter: Option<usize>,
     ) -> Option<(Block, i32, i32)> {
-        let rect = w != h;
+        self.last_kind = 0;
+        let rect = w.max(h) == 2 * w.min(h);
         let tiny = w.max(h) == 4;
-        let size = w.max(h).ilog2().saturating_sub(3) as usize;
+        let size =
+            (w.max(h).ilog2().saturating_sub(3) as usize) - usize::from(w.max(h) == 4 * w.min(h));
         let skip = if p == 0 {
             split.map_or(0, |v| v + 1)
         } else {
@@ -248,7 +361,27 @@ impl Coeff {
         {
             return Some((Block::Constant(0), 0, 0));
         }
-        let kind = if p == 0 && w.min(h) <= 8 && !self.reduced {
+        let kind = if let Some(inherited) = inter {
+            let idx = w.min(h).ilog2() as usize - 2;
+            if w.max(h) > 32 {
+                0
+            } else if p != 0 {
+                if (self.reduced || w.max(h) == 32) && inherited != 4
+                    || w.min(h) == 16 && (7..=10).contains(&inherited)
+                {
+                    0
+                } else {
+                    inherited
+                }
+            } else if self.reduced || w.max(h) == 32 {
+                [4, 0][s.read(&mut self.set3[idx])?]
+            } else if w.min(h) == 16 {
+                [4, 5, 6, 0, 1, 2, 11, 12, 3, 13, 14, 15][s.read(&mut self.set2)?]
+            } else {
+                [4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 11, 12, 3, 13, 14, 15]
+                    [s.read(&mut self.set1[idx])?]
+            }
+        } else if p == 0 && w.max(h) <= 16 && w.min(h) <= 8 && !self.reduced {
             match s.read(if w.min(h) == 4 {
                 &mut self.kind4[luma_mode]
             } else {
@@ -263,7 +396,7 @@ impl Coeff {
                 6 => 2,
                 _ => return None,
             }
-        } else if p == 0 && size <= 1 {
+        } else if p == 0 && w.max(h) <= 16 {
             match s.read(if w.min(h) == 4 {
                 &mut self.reduced4[luma_mode]
             } else if w.min(h) == 8 {
@@ -278,16 +411,17 @@ impl Coeff {
                 4 => 2,
                 _ => return None,
             }
-        } else if p == 1 && size <= 1 {
+        } else if p == 1 && w.max(h) <= 16 {
             [0, 1, 2, 0, 3, 1, 2, 2, 1, 3, 1, 2, 3, 0][color]
         } else {
             0
         };
         // 4 = identity, 5 = vertical DCT, 6 = horizontal DCT.
-        let axis = kind >= 5;
-        let vertical = kind == 5;
+        self.last_kind = kind;
+        let axis = (5..=10).contains(&kind);
+        let vertical = kind % 2 == 1;
         let tag = if axis {
-            s.read(self.axis.get_mut((w * h).ilog2() as usize - 4)?)?
+            s.read(self.axis.get_mut(2 * ((w * h).ilog2() as usize - 4) + p)?)?
         } else {
             s.read(match w.min(32) * h.min(32) {
                 16 => &mut self.eob16[p][..],
@@ -456,7 +590,7 @@ impl Coeff {
             let magnitude = ((value as i64 * step as i64) & 0xffffff) as i32;
             data[pos] = ((magnitude >> size.saturating_sub(1)) * sign).clamp(-limit, limit - 1);
         }
-        if n == 1 && kind == 0 && w.min(h) >= 8 {
+        if n == 1 && kind == 0 && w.min(h) >= 8 && w.max(h) <= 2 * w.min(h) {
             let v = if rect {
                 (data[0] * 2896 + 2048) >> 12
             } else {
@@ -474,12 +608,12 @@ impl Coeff {
         Some((Block::Samples(data), total, dc_sign))
     }
 }
-enum Block {
+pub(super) enum Block {
     Constant(i32),
     Samples(Vec<i32>),
 }
 impl Block {
-    fn at(&self, i: usize) -> i32 {
+    pub fn at(&self, i: usize) -> i32 {
         match self {
             Self::Constant(v) => *v,
             Self::Samples(a) => a[i],
@@ -507,35 +641,8 @@ pub(super) fn tile(
     let mut above = vec![Context::default(); width / 4 + 32];
     let mut skip_cdf = [31671, 16515, 4576].map(|v| [v, 32768, 0]);
     let mut ymode = tables::YMODE;
-    let mut uv = tables::UV;
-    let mut signs = [1418, 2123, 13340, 18405, 26972, 28343, 32294, 32768, 0];
-    let mut scales = tables::ALPHA;
-    let mut angles = tables::ANGLE;
-    let mut cfl = tables::CFL;
-    let mut tx = [5782, 5782, 16803].map(|v| [v, if v == 5782 { 11475 } else { 22759 }, 32768, 0]);
-    let mut palette = super::palette::Palette::default();
-    let mut tx8 = [19968, 19968, 24320].map(|x| [x, 32768, 0]);
-    let mut tx16 = [
-        [12272, 30172, 32768, 0],
-        [12272, 30172, 32768, 0],
-        [18677, 30848, 32768, 0],
-    ];
-    let mut filters_intra = [
-        4621, 6743, 5893, 7866, 12551, 9394, 12408, 14301, 12756, 22343,
-    ]
-    .map(|v| [v, 32768, 0]);
-    let mut fmode = [8949, 12776, 17211, 29558, 32768, 0];
-
-    let mut tx32 = [
-        [12986, 15180, 32768, 0],
-        [12986, 15180, 32768, 0],
-        [24302, 25602, 32768, 0],
-    ];
-
-    let mut coeff = Coeff::new(q, depth, reduced_tx);
-    let mut top = vec![[(0i32, 0i32); 3]; width.div_ceil(4) + 16];
-    let mut tx_top = vec![0; width.div_ceil(4) + 16];
-    let mut blocks = Vec::new();
+    let mut state = super::quant_inter::State::new(Box::new(Coeff::new(q, depth, reduced_tx)));
+    let mut frame = super::quant_inter::Frame::new(width, height, select);
     let mut done: [Vec<bool>; 3] = std::array::from_fn(|i| {
         vec![
             false;
@@ -543,396 +650,64 @@ pub(super) fn tile(
         ]
     });
     let mut uv_top = vec![false; width.div_ceil(8) + 8];
-    let mut indices = vec![None; width.div_ceil(64) * height.div_ceil(64)];
-    let mut coded = vec![false; width.div_ceil(8) * height.div_ceil(8)];
     let pixels = width * height;
     let mut out = vec![0; pixels * 3 / 2];
     for sy in (0..height).step_by(sb) {
         let mut side = vec![Context::default(); sb / 4];
-        let mut left = [[(0i32, 0i32); 3]; 32];
         let mut uv_side = [false; 16];
-        let mut tx_left = [0; 32];
         for sx in (0..width).step_by(sb) {
             tree.root(sx, sy, sb);
             while let Some(b) = tree.next(&mut s, &above, &side, width, height)? {
-                if !matches!(b.w, 4 | 8 | 16 | 32 | 64) || !matches!(b.h, 4 | 8 | 16 | 32 | 64) {
-                    return None;
-                }
-                if b.w.max(b.h) > 2 * b.w.min(b.h) {
-                    return None;
-                }
-                let small = 6 - b.w.max(b.h).ilog2() as usize;
-
-                let row = (b.y % sb) / 4;
-                let col = b.x / 4;
+                let row = b.y % sb / 4;
                 let ctx = above[b.x / 4].skip as usize + side[row].skip as usize;
                 let skip = s.read(&mut skip_cdf[ctx])? != 0;
                 if !skip {
                     filters.select(
                         &mut s,
-                        &mut indices[b.y / 64 * width.div_ceil(64) + b.x / 64],
+                        &mut frame.indices[b.y / 64 * width.div_ceil(64) + b.x / 64],
                     )?;
                 }
                 let mode = s.read(&mut ymode[above[b.x / 4].mode * 5 + side[row].mode])?;
-                let read_angle =
-                    |s: &mut Symbols, angles: &mut [[usize; 8]; 8], m: usize| -> Option<i32> {
-                        if !(1..=8).contains(&m) {
-                            return Some(0);
-                        }
-                        Some(
-                            [0, 90, 180, 45, 135, 113, 157, 203, 67][m]
-                                + if b.w * b.h >= 64 {
-                                    3 * (s.read(&mut angles[m - 1])? as i32 - 3)
-                                } else {
-                                    0
-                                },
-                        )
-                    };
-                let ay = read_angle(&mut s, &mut angles, mode)?;
-                let chroma = (b.w >= 8 || col % 2 != 0) && (b.h >= 8 || row % 2 != 0);
-                let color = if !chroma {
-                    0
-                } else {
-                    s.read(if small != 0 {
-                        &mut cfl[mode][..]
-                    } else {
-                        &mut uv[mode][..]
-                    })?
-                };
-                let mut alpha = [0; 3];
-                let auv = read_angle(&mut s, &mut angles, color)?;
-                if color == 13 {
-                    let pair = s.read(&mut signs)? + 1;
-                    let codes = [pair / 3, pair % 3];
-                    for i in 0..2 {
-                        if codes[i] != 0 {
-                            let a =
-                                1 + s.read(&mut scales[3 * (codes[i] - 1) + codes[1 - i]])? as i32;
-                            alpha[i + 1] = if codes[i] == 1 { -a } else { a };
-                        }
-                    }
-                }
-                let mut cache = Default::default();
-                let list = if screen && b.w * b.h >= 64 {
-                    let (ctx, colors) =
-                        super::palette::Palette::cache(&above[b.x / 4], &side[row], b.y);
-                    cache = colors;
-                    palette.read(
-                        &mut s,
-                        b.w,
-                        b.h,
-                        ctx,
-                        &mut cache,
-                        chroma && color == 0,
-                        mode == 0,
-                        depth,
-                    )?
-                } else {
-                    Default::default()
-                };
-                let filt = if mode == 0
-                    && list[0].is_empty()
-                    && filter
-                    && small != 0
-                    && s.read(
-                        &mut filters_intra[match (b.w, b.h) {
-                            (4, 4) => 0,
-                            (4, 8) => 1,
-                            (8, 4) => 2,
-                            (8, 8) => 3,
-                            (8, 16) => 4,
-                            (16, 8) => 5,
-                            (16, 16) => 6,
-                            (16, 32) => 7,
-                            (32, 16) => 8,
-                            _ => 9,
-                        }],
-                    )? != 0
-                {
-                    Some(s.read(&mut fmode)?)
-                } else {
-                    None
-                };
-                let visible = b.w.min(width - b.x);
-                let colors =
-                    palette.tokens(&mut s, visible, b.h.min(height - b.y), &mut cache, list)?;
-                let tc = usize::from(tx_left[row] >= b.h) + usize::from(tx_top[col] >= b.w);
-                let levels = if small == 4 {
-                    0
-                } else if select && small == 3 {
-                    s.read(&mut tx8[tc])?
-                } else if select {
-                    s.read(if small == 2 {
-                        &mut tx16[tc]
-                    } else if small == 1 {
-                        &mut tx32[tc]
-                    } else {
-                        &mut tx[tc]
-                    })?
-                } else {
-                    0
-                };
-                let luma = b.w.max(b.h) >> levels;
-                if luma < 4 {
-                    return None;
-                }
-                tx_left[row..row + b.h / 4].fill(b.h.min(luma));
-                tx_top[col..col + b.w / 4].fill(b.w.min(luma));
-                for plane in 0..if chroma { 3 } else { 1 } {
-                    let p = usize::from(plane != 0);
-                    let stride = width >> p;
-                    let angle = [ay, auv][p];
-                    let smooth = if p == 0 {
-                        above[b.x / 4].smooth || side[row].smooth
-                    } else {
-                        uv_top[col / 2] || uv_side[row / 2]
-                    };
-                    let shift = if p == 0 { levels } else { 1 };
-                    let nw = if p == 0 {
-                        b.w.min(luma)
-                    } else {
-                        (b.w >> shift).max(4)
-                    };
-                    let nh = if p == 0 {
-                        b.h.min(luma)
-                    } else {
-                        (b.h >> shift).max(4)
-                    };
-                    let sx = nw << p;
-                    let sy = nh << p;
-                    for dy in (0..b.h.min(height - b.y)).step_by(sy) {
-                        for dx in (0..b.w.min(width - b.x)).step_by(sx) {
-                            let x = ((b.x + dx) >> p) & !3;
-                            let y = ((b.y + dy) >> p) & !3;
-                            let directional = if !matches!(angle, 0 | 90 | 180) {
-                                let offset = [0, pixels, pixels + pixels / 4][plane];
-                                Some(super::directional::large(
-                                    &out[offset..],
-                                    x,
-                                    y,
-                                    stride,
-                                    height >> p,
-                                    nw,
-                                    nh,
-                                    angle,
-                                    edge,
-                                    smooth,
-                                    &done[plane],
-                                    1 << (depth - 1),
-                                ))
-                            } else {
-                                None
-                            };
-                            for r in (y..(y + nh).min(height >> p)).step_by(4) {
-                                for c in (x..(x + nw).min(stride)).step_by(4) {
-                                    done[plane][r / 4 * stride.div_ceil(4) + c / 4] = true;
-                                }
-                            }
-                            if filters.active() {
-                                blocks.push((plane, x, y, nw, nh));
-                                if plane == 0 && !skip {
-                                    for r in (y..(y + nh).min(height)).step_by(8) {
-                                        for c in (x..(x + nw).min(width)).step_by(8) {
-                                            coded[r / 8 * width.div_ceil(8) + c / 8] = true;
-                                        }
-                                    }
-                                }
-                            }
-                            let a = (x << p) / 4;
-                            let l = ((y << p) % sb) / 4;
-                            let above = &mut top[a..a + sx / 4];
-                            let side = &mut left[l..l + sy / 4];
-                            let mag =
-                                |v: &[[(i32, i32); 3]]| v.iter().map(|u| u[plane].0).max().unwrap();
-                            let (lo, hi) = (mag(above).min(mag(side)), mag(above).max(mag(side)));
-                            let split = if sx == b.w && sy == b.h {
-                                None
-                            } else {
-                                Some(match (lo, hi) {
-                                    (0, 0) => 0,
-                                    (0, 1..=3) => 1,
-                                    (0, _) => 2,
-                                    (_, 1..=3) => 3,
-                                    (1..=3, _) => 4,
-                                    _ => 5,
-                                })
-                            };
-                            let ctx = above
-                                .iter()
-                                .chain(side.iter())
-                                .map(|v| v[plane].1)
-                                .sum::<i32>();
-                            let (residual, level, sign) = if skip {
-                                (Block::Constant(0), 0, 0)
-                            } else {
-                                coeff.read(
-                                    &mut s,
-                                    p,
-                                    ctx,
-                                    (lo != 0) as usize + (hi != 0) as usize,
-                                    split,
-                                    nw,
-                                    nh,
-                                    filt.map_or(mode, |v| [0, 1, 2, 6, 0][v]),
-                                    color,
-                                )?
-                            };
-                            for v in above.iter_mut().chain(side.iter_mut()) {
-                                v[plane] = (level, sign)
-                            }
-                            let base = [0, pixels, pixels + pixels / 4][plane] + y * stride + x;
-                            if let (0, Some(mode)) = (plane, filt) {
-                                filtered_dc(
-                                    &mut out,
-                                    x,
-                                    y,
-                                    width,
-                                    nw.min(width - x),
-                                    nh.min(height - y),
-                                    depth,
-                                    mode,
-                                    residual,
-                                    nw,
-                                );
-                                continue;
-                            }
-                            let mut sum = 0;
-                            let mut count = 0;
-                            if y != 0 {
-                                for k in 0..nw {
-                                    sum += out[base - stride + k.min(stride - x - 1)] as i32;
-                                    count += 1
-                                }
-                            }
-                            if x != 0 {
-                                for k in 0..nh {
-                                    sum += out[base - 1 + k.min((height >> p) - y - 1) * stride]
-                                        as i32;
-                                    count += 1
-                                }
-                            }
-                            let pred = if count == 0 {
-                                1 << (depth - 1)
-                            } else {
-                                (sum + count / 2) / count
-                            };
-
-                            let mut luma = [0i32; 256];
-                            if alpha[plane] != 0 {
-                                // Chroma-from-luma is signaled only up to 32x32
-                                // blocks here. Average 2x2 cells with Q3 precision.
-                                for j in 0..nh {
-                                    for k in 0..nw {
-                                        let r = (y + j).min(height / 2 - 1);
-                                        let c = (x + k).min(width / 2 - 1);
-                                        let i = 2 * (r * width + c);
-                                        luma[j * nw + k] = 2 * [i, i + 1, i + width, i + width + 1]
-                                            .into_iter()
-                                            .map(|i| out[i] as i32)
-                                            .sum::<i32>();
-                                    }
-                                }
-                                let mean = (luma.iter().sum::<i32>() + (nw * nh / 2) as i32)
-                                    / (nw * nh) as i32;
-                                for v in &mut luma {
-                                    let diff = (*v - mean) * alpha[plane];
-                                    *v = diff.signum() * ((diff.abs() + 32) >> 6);
-                                }
-                            }
-                            for j in 0..nh.min((height >> p) - y) {
-                                let start = base + j * stride;
-                                for k in 0..nw.min(stride - x) {
-                                    let mid = 1 << (depth - 1);
-                                    let above = |i: usize| {
-                                        if y != 0 {
-                                            out[base - stride + i.min(stride - x - 1)] as i32
-                                        } else if x != 0 {
-                                            out[base - 1] as i32
-                                        } else {
-                                            mid - 1
-                                        }
-                                    };
-                                    let left = |i: usize| {
-                                        if x != 0 {
-                                            out[base - 1 + i.min((height >> p) - y - 1) * stride]
-                                                as i32
-                                        } else if y != 0 {
-                                            out[base - stride] as i32
-                                        } else {
-                                            mid + 1
-                                        }
-                                    };
-                                    let value = match if p == 0 { mode } else { color } {
-                                        1..=8 if directional.is_some() => {
-                                            directional.as_ref()?[j * nw + k]
-                                        }
-                                        1 => above(k),
-                                        2 => left(j),
-                                        9..=11 => {
-                                            let a = weights(nw)[k];
-                                            let b = weights(nh)[j];
-                                            let h = a * left(j) + (256 - a) * above(nw - 1);
-                                            let v = b * above(k) + (256 - b) * left(nh - 1);
-                                            match if p == 0 { mode } else { color } {
-                                                9 => (h + v + 256) >> 9,
-                                                10 => (v + 128) >> 8,
-                                                _ => (h + 128) >> 8,
-                                            }
-                                        }
-                                        12 => {
-                                            let corner = match (x, y) {
-                                                (0, 0) => mid,
-                                                (0, _) => above(0),
-                                                (_, 0) => left(0),
-                                                _ => out[base - stride - 1] as i32,
-                                            };
-                                            let estimate = left(j) + above(k) - corner;
-                                            [left(j), above(k), corner]
-                                                .into_iter()
-                                                .min_by_key(|v| (estimate - *v).abs())
-                                                .unwrap()
-                                        }
-                                        13 => (pred + luma[j * nw + k]).clamp(0, 2 * mid - 1),
-                                        _ => pred,
-                                    };
-                                    let value = if colors[plane].is_empty() {
-                                        value
-                                    } else {
-                                        let u = (dx >> p) + k;
-                                        let v = (dy >> p) + j;
-                                        colors[plane][v * (visible >> p) + u] as i32
-                                    };
-                                    out[start + k] = (value + residual.at(j * nw + k))
-                                        .clamp(0, (1 << depth) - 1)
-                                        as u16
-                                }
-                            }
-                        }
-                    }
-                }
-                if chroma {
-                    uv_top[col / 2..col / 2 + (b.w / 8).max(1)].fill((9..=11).contains(&color));
-                    uv_side[row / 2..row / 2 + (b.h / 8).max(1)].fill((9..=11).contains(&color));
-                }
-                let context = Context {
-                    palette: cache,
-                    smooth: (9..=11).contains(&mode),
-                    mode: [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0][mode],
+                intra_block(
+                    &mut s,
+                    b,
                     skip,
-                    width: b.w,
-                    height: b.h,
-                    ..Default::default()
-                };
-                above[b.x / 4..b.x / 4 + b.w / 4].fill(context.clone());
-                side[row..row + b.h / 4].fill(context);
+                    Some(mode),
+                    &mut above,
+                    &mut side,
+                    width,
+                    height,
+                    sb,
+                    screen,
+                    filter,
+                    edge,
+                    depth,
+                    &mut out,
+                    &mut done,
+                    &mut uv_top,
+                    &mut uv_side,
+                    &mut frame,
+                    &mut state,
+                )?;
             }
         }
     }
     s.finish()?;
     if let Some(model) = model {
         model.inherit_partition(tree, skip_cdf);
+        state.reset();
+        model.quant = Some(state);
     }
-    filters.apply(&mut out, width, height, depth, &blocks, &coded, &indices);
+    filters.apply(
+        &mut out,
+        width,
+        height,
+        depth,
+        &frame.edges,
+        &frame.coded,
+        &frame.indices,
+        &[],
+    );
     Some(out)
 }
 
@@ -1012,4 +787,484 @@ fn weights(n: usize) -> &'static [i32] {
         ],
         _ => unreachable!(),
     }
+}
+
+#[derive(Clone)]
+pub(super) struct Modes {
+    uv: [[usize; 14]; 13],
+    signs: [usize; 9],
+    scales: [[usize; 17]; 6],
+    angles: [[usize; 8]; 8],
+    cfl: [[usize; 15]; 13],
+    tx: [[usize; 4]; 3],
+    palette: super::palette::Palette,
+    tx8: [[usize; 3]; 3],
+    tx16: [[usize; 4]; 3],
+    filters_intra: [[usize; 3]; 14],
+    fmode: [usize; 6],
+    tx32: [[usize; 4]; 3],
+    inter_y: [[usize; 14]; 4],
+}
+impl Default for Modes {
+    fn default() -> Self {
+        let uv = tables::UV;
+        let signs = [1418, 2123, 13340, 18405, 26972, 28343, 32294, 32768, 0];
+        let scales = tables::ALPHA;
+        let angles = tables::ANGLE;
+        let cfl = tables::CFL;
+        let tx = [5782, 5782, 16803].map(|v| [v, if v == 5782 { 11475 } else { 22759 }, 32768, 0]);
+        let palette = super::palette::Palette::default();
+        let tx8 = [19968, 19968, 24320].map(|x| [x, 32768, 0]);
+        let tx16 = [
+            [12272, 30172, 32768, 0],
+            [12272, 30172, 32768, 0],
+            [18677, 30848, 32768, 0],
+        ];
+        let filters_intra = [
+            4621, 6743, 5893, 7866, 12551, 9394, 12408, 14301, 12756, 22343, 12770, 10368, 20229,
+            18101,
+        ]
+        .map(|v| [v, 32768, 0]);
+        let fmode = [8949, 12776, 17211, 29558, 32768, 0];
+
+        let tx32 = [
+            [12986, 15180, 32768, 0],
+            [12986, 15180, 32768, 0],
+            [24302, 25602, 32768, 0],
+        ];
+
+        let inter_y = [
+            [
+                22801, 23489, 24293, 24756, 25601, 26123, 26606, 27418, 27945, 29228, 29685, 30349,
+                32768, 0,
+            ],
+            [
+                18673, 19845, 22631, 23318, 23950, 24649, 25527, 27364, 28152, 29701, 29984, 30852,
+                32768, 0,
+            ],
+            [
+                19770, 20979, 23396, 23939, 24241, 24654, 25136, 27073, 27830, 29360, 29730, 30659,
+                32768, 0,
+            ],
+            [
+                20155, 21301, 22838, 23178, 23261, 23533, 23703, 24804, 25352, 26575, 27016, 28049,
+                32768, 0,
+            ],
+        ];
+
+        Self {
+            uv,
+            signs,
+            scales,
+            angles,
+            cfl,
+            tx,
+            palette,
+            tx8,
+            tx16,
+            filters_intra,
+            fmode,
+            tx32,
+            inter_y,
+        }
+    }
+}
+impl Modes {
+    pub fn reset(&mut self) {
+        fn clear<const N: usize>(a: &mut [[usize; N]]) {
+            for v in a {
+                v[N - 1] = 0
+            }
+        }
+        clear(&mut self.uv);
+        clear(&mut self.scales);
+        clear(&mut self.angles);
+        clear(&mut self.cfl);
+        clear(&mut self.tx);
+        clear(&mut self.tx8);
+        clear(&mut self.tx16);
+        clear(&mut self.tx32);
+        clear(&mut self.filters_intra);
+        clear(&mut self.inter_y);
+        self.signs[8] = 0;
+        self.fmode[5] = 0;
+        self.palette.reset();
+    }
+}
+pub(super) fn intra_block(
+    mut s: &mut Symbols,
+    b: super::partition::Block,
+    skip: bool,
+    key: Option<usize>,
+    above: &mut [Context],
+    side: &mut [Context],
+    width: usize,
+    height: usize,
+    sb: usize,
+    screen: bool,
+    filter: bool,
+    edge: bool,
+    depth: usize,
+    mut out: &mut [u16],
+    done: &mut [Vec<bool>; 3],
+    uv_top: &mut [bool],
+    uv_side: &mut [bool],
+    frame: &mut super::quant_inter::Frame,
+    state: &mut super::quant_inter::State,
+) -> Option<()> {
+    let pixels = width * height;
+    let select = frame.select;
+    let Modes {
+        uv,
+        signs,
+        scales,
+        angles,
+        cfl,
+        tx,
+        palette,
+        tx8,
+        tx16,
+        filters_intra,
+        fmode,
+        tx32,
+        inter_y,
+    } = state.modes.as_mut();
+    if !matches!(b.w, 4 | 8 | 16 | 32 | 64) || !matches!(b.h, 4 | 8 | 16 | 32 | 64) {
+        return None;
+    }
+    if b.w.max(b.h) > 4 * b.w.min(b.h) {
+        return None;
+    }
+    let small = 6 - b.w.max(b.h).ilog2() as usize;
+
+    let row = (b.y % sb) / 4;
+    let col = b.x / 4;
+    let mode = if let Some(m) = key {
+        m
+    } else {
+        s.read(&mut inter_y[(b.w.min(b.h).ilog2() as usize - 2).min(3)])?
+    };
+    let read_angle = |s: &mut Symbols, angles: &mut [[usize; 8]; 8], m: usize| -> Option<i32> {
+        if !(1..=8).contains(&m) {
+            return Some(0);
+        }
+        Some(
+            [0, 90, 180, 45, 135, 113, 157, 203, 67][m]
+                + if b.w * b.h >= 64 {
+                    3 * (s.read(&mut angles[m - 1])? as i32 - 3)
+                } else {
+                    0
+                },
+        )
+    };
+    let ay = read_angle(&mut s, angles, mode)?;
+    let chroma = (b.w >= 8 || col % 2 != 0) && (b.h >= 8 || row % 2 != 0);
+    let color = if !chroma {
+        0
+    } else {
+        s.read(if small != 0 {
+            &mut cfl[mode][..]
+        } else {
+            &mut uv[mode][..]
+        })?
+    };
+    let mut alpha = [0; 3];
+    let auv = read_angle(&mut s, angles, color)?;
+    if color == 13 {
+        let pair = s.read(signs)? + 1;
+        let codes = [pair / 3, pair % 3];
+        for i in 0..2 {
+            if codes[i] != 0 {
+                let a = 1 + s.read(&mut scales[3 * (codes[i] - 1) + codes[1 - i]])? as i32;
+                alpha[i + 1] = if codes[i] == 1 { -a } else { a };
+            }
+        }
+    }
+    let mut cache = Default::default();
+    let list = if screen && b.w * b.h >= 64 {
+        let (ctx, colors) = super::palette::Palette::cache(&above[b.x / 4], &side[row], b.y);
+        cache = colors;
+        palette.read(
+            &mut s,
+            b.w,
+            b.h,
+            ctx,
+            &mut cache,
+            chroma && color == 0,
+            mode == 0,
+            depth,
+        )?
+    } else {
+        Default::default()
+    };
+    let filt = if mode == 0
+        && list[0].is_empty()
+        && filter
+        && small != 0
+        && s.read(
+            &mut filters_intra[match (b.w, b.h) {
+                (4, 4) => 0,
+                (4, 8) => 1,
+                (8, 4) => 2,
+                (8, 8) => 3,
+                (8, 16) => 4,
+                (16, 8) => 5,
+                (16, 16) => 6,
+                (16, 32) => 7,
+                (32, 16) => 8,
+                (4, 16) => 10,
+                (16, 4) => 11,
+                (8, 32) => 12,
+                (32, 8) => 13,
+                _ => 9,
+            }],
+        )? != 0
+    {
+        Some(s.read(fmode)?)
+    } else {
+        None
+    };
+    let visible = b.w.min(width - b.x);
+    let colors = palette.tokens(&mut s, visible, b.h.min(height - b.y), &mut cache, list)?;
+    // For inter neighbors the intra transform context uses the prediction
+    // block size, even when the neighbor has split its residual transforms.
+    let left_h = if b.x == 0 || side[row].intra {
+        frame.left_size(b.x, b.y)
+    } else {
+        side[row].height
+    };
+    let above_w = if b.y == 0 || above[col].intra {
+        frame.above_size(b.x, b.y)
+    } else {
+        above[col].width
+    };
+    let tc = usize::from(left_h >= b.h) + usize::from(above_w >= b.w);
+    let levels = if small == 4 {
+        0
+    } else if select && small == 3 {
+        s.read(&mut tx8[tc])?
+    } else if select {
+        s.read(if small == 2 {
+            &mut tx16[tc]
+        } else if small == 1 {
+            &mut tx32[tc]
+        } else {
+            &mut tx[tc]
+        })?
+    } else {
+        0
+    };
+    let luma = b.w.max(b.h) >> levels;
+    if luma < 4 {
+        return None;
+    }
+    for plane in 0..if chroma { 3 } else { 1 } {
+        let p = usize::from(plane != 0);
+        let stride = width >> p;
+        let angle = [ay, auv][p];
+        let smooth = if p == 0 {
+            above[b.x / 4].smooth || side[row].smooth
+        } else {
+            uv_top[col / 2] || uv_side[row / 2]
+        };
+        let shift = if p == 0 { levels } else { 1 };
+        let nw = if p == 0 {
+            b.w.min(luma)
+        } else {
+            (b.w >> shift).max(4)
+        };
+        let nh = if p == 0 {
+            b.h.min(luma)
+        } else {
+            (b.h >> shift).max(4)
+        };
+        let sx = nw << p;
+        let sy = nh << p;
+        for dy in (0..b.h.min(height - b.y)).step_by(sy) {
+            for dx in (0..b.w.min(width - b.x)).step_by(sx) {
+                let x = ((b.x + dx) >> p) & !3;
+                let y = ((b.y + dy) >> p) & !3;
+                let directional = if !matches!(angle, 0 | 90 | 180) {
+                    let offset = [0, pixels, pixels + pixels / 4][plane];
+                    Some(super::directional::large(
+                        &out[offset..],
+                        x,
+                        y,
+                        stride,
+                        height >> p,
+                        nw,
+                        nh,
+                        angle,
+                        edge,
+                        smooth,
+                        &done[plane],
+                        1 << (depth - 1),
+                    ))
+                } else {
+                    None
+                };
+                for r in (y..(y + nh).min(height >> p)).step_by(4) {
+                    for c in (x..(x + nw).min(stride)).step_by(4) {
+                        done[plane][r / 4 * stride.div_ceil(4) + c / 4] = true;
+                    }
+                }
+                if plane == 0 && !skip {
+                    for r in (y..(y + nh).min(height)).step_by(8) {
+                        for c in (x..(x + nw).min(width)).step_by(8) {
+                            frame.coded[r / 8 * (width / 8) + c / 8] = true;
+                        }
+                    }
+                }
+                let residual = frame.residual(
+                    s,
+                    state,
+                    plane,
+                    x,
+                    y,
+                    nw,
+                    nh,
+                    b,
+                    skip,
+                    Some((filt.map_or(mode, |v| [0, 1, 2, 6, 0][v]), color)),
+                )?;
+                let base = [0, pixels, pixels + pixels / 4][plane] + y * stride + x;
+                if let (0, Some(mode)) = (plane, filt) {
+                    filtered_dc(
+                        &mut out,
+                        x,
+                        y,
+                        width,
+                        nw.min(width - x),
+                        nh.min(height - y),
+                        depth,
+                        mode,
+                        residual,
+                        nw,
+                    );
+                    continue;
+                }
+                let mut sum = 0;
+                let mut count = 0;
+                if y != 0 {
+                    for k in 0..nw {
+                        sum += out[base - stride + k.min(stride - x - 1)] as i32;
+                        count += 1
+                    }
+                }
+                if x != 0 {
+                    for k in 0..nh {
+                        sum += out[base - 1 + k.min((height >> p) - y - 1) * stride] as i32;
+                        count += 1
+                    }
+                }
+                let pred = if count == 0 {
+                    1 << (depth - 1)
+                } else {
+                    (sum + count / 2) / count
+                };
+
+                let mut luma = [0i32; 256];
+                if alpha[plane] != 0 {
+                    // Chroma-from-luma is signaled only up to 32x32
+                    // blocks here. Average 2x2 cells with Q3 precision.
+                    for j in 0..nh {
+                        for k in 0..nw {
+                            let r = (y + j).min(height / 2 - 1);
+                            let c = (x + k).min(width / 2 - 1);
+                            let i = 2 * (r * width + c);
+                            luma[j * nw + k] = 2 * [i, i + 1, i + width, i + width + 1]
+                                .into_iter()
+                                .map(|i| out[i] as i32)
+                                .sum::<i32>();
+                        }
+                    }
+                    let mean = (luma.iter().sum::<i32>() + (nw * nh / 2) as i32) / (nw * nh) as i32;
+                    for v in &mut luma {
+                        let diff = (*v - mean) * alpha[plane];
+                        *v = diff.signum() * ((diff.abs() + 32) >> 6);
+                    }
+                }
+                for j in 0..nh.min((height >> p) - y) {
+                    let start = base + j * stride;
+                    for k in 0..nw.min(stride - x) {
+                        let mid = 1 << (depth - 1);
+                        let above = |i: usize| {
+                            if y != 0 {
+                                out[base - stride + i.min(stride - x - 1)] as i32
+                            } else if x != 0 {
+                                out[base - 1] as i32
+                            } else {
+                                mid - 1
+                            }
+                        };
+                        let left = |i: usize| {
+                            if x != 0 {
+                                out[base - 1 + i.min((height >> p) - y - 1) * stride] as i32
+                            } else if y != 0 {
+                                out[base - stride] as i32
+                            } else {
+                                mid + 1
+                            }
+                        };
+                        let value = match if p == 0 { mode } else { color } {
+                            1..=8 if directional.is_some() => directional.as_ref()?[j * nw + k],
+                            1 => above(k),
+                            2 => left(j),
+                            9..=11 => {
+                                let a = weights(nw)[k];
+                                let b = weights(nh)[j];
+                                let h = a * left(j) + (256 - a) * above(nw - 1);
+                                let v = b * above(k) + (256 - b) * left(nh - 1);
+                                match if p == 0 { mode } else { color } {
+                                    9 => (h + v + 256) >> 9,
+                                    10 => (v + 128) >> 8,
+                                    _ => (h + 128) >> 8,
+                                }
+                            }
+                            12 => {
+                                let corner = match (x, y) {
+                                    (0, 0) => mid,
+                                    (0, _) => above(0),
+                                    (_, 0) => left(0),
+                                    _ => out[base - stride - 1] as i32,
+                                };
+                                let estimate = left(j) + above(k) - corner;
+                                [left(j), above(k), corner]
+                                    .into_iter()
+                                    .min_by_key(|v| (estimate - *v).abs())
+                                    .unwrap()
+                            }
+                            13 => (pred + luma[j * nw + k]).clamp(0, 2 * mid - 1),
+                            _ => pred,
+                        };
+                        let value = if colors[plane].is_empty() {
+                            value
+                        } else {
+                            let u = (dx >> p) + k;
+                            let v = (dy >> p) + j;
+                            colors[plane][v * (visible >> p) + u] as i32
+                        };
+                        out[start + k] =
+                            (value + residual.at(j * nw + k)).clamp(0, (1 << depth) - 1) as u16
+                    }
+                }
+            }
+        }
+    }
+    if chroma {
+        uv_top[col / 2..col / 2 + (b.w / 8).max(1)].fill((9..=11).contains(&color));
+        uv_side[row / 2..row / 2 + (b.h / 8).max(1)].fill((9..=11).contains(&color));
+    }
+    let context = Context {
+        palette: cache,
+        smooth: (9..=11).contains(&mode),
+        mode: [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0][mode],
+        skip,
+        width: b.w,
+        height: b.h,
+        intra: true,
+    };
+    above[b.x / 4..b.x / 4 + b.w / 4].fill(context.clone());
+    side[row..row + b.h / 4].fill(context);
+    Some(())
 }

@@ -494,6 +494,39 @@ with tempfile.TemporaryDirectory() as temp:
          "FDMEYgRDAAaKAAQQAAkAAIAAoNYwGAAAAAUAAAAAAAAAEgAyFDMFZAaMAAaKAAQQAAkAAIAAoiGA"))
     compare_video("predicted.ivf",6)
     example("seek","predicted.ivf")
+    # Moving quantized gradients with nonzero inter residuals (libaom, lag 0).
+    (root/"gradient-2.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAAAfAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIPEACCYAAA"
+        "gAAAABqvNTKoPAAAAAEAAAAAAAAAEgAyODADgIAAAEaGYAAAguAIAMJQSMYzkrHeLIIU3h7Xvak7o7C9qdDIvzuD"
+        "K0vU5c1jTH1Gh1h5VInAQgAAAAIAAAAAAAAAEgAyPjAEwQACAEaGYAAAgAAIAMni7gGjF0McoX3ZLqhXhmU990Gs"
+        "YNFn64Hra+5EB5znnEIp1lQjWiJk0hliB0B1QwAAAAMAAAAAAAAAEgAyPzAGwgQEAEaGYAAAguAIAMpOHGD9IPJJ"
+        "gb8BZg/AlhUr1HENl7oHrRZIpbfZlmj/JIFvX3saDOoi5Qe4ibSXhA=="
+    ))
+    compare_video("gradient-2.ivf",4)
+    example("seek","gradient-2.ivf")
+    (root/"gradient-4.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAABJAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATI5EACGoAAA"
+        "huAAAgJ+rnObjzdxHvlpUVQjb9iEQOCSl8RqhjKykO8u6481sHvRBTd4+Tz134zX4yvgIQAAAAEAAAAAAAAAEgAy"
+        "HTADgIAAAEaOgAggAAkAAIAAEBJHplFB4/9+Y7CAKgAAAAIAAAAAAAAAEgAyJjAEwQACAEaKAAggAAkCAIAAT3yO"
+        "dlEiEPRWw3eBqO15Ap9dFFaAHwAAAAMAAAAAAAAAEgAyGzAGwgQEAEaKAAggAAkuAIAAY1nOPoEX3Dp1LA=="
+    ))
+    compare_video("gradient-4.ivf",4)
+    example("seek","gradient-4.ivf")
+    (root/"gradient-5.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAADxAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATLgARAAgmAI"
+        "IAAILAAHKe1lS53267FKJyxYvG9dXjuvRHluys8ItiwPRsfMDEAf9WHH2I9EIQJOQ6ygRyAIpeKl28bq9qA0YlCC"
+        "xgUy1HkVxESNqhnxOdFgsxIWYkajGjC0m6duvtoZ0ok0+uGJ0KJKQceIbpdBheMAEZCNzxJlJOC0v4qOt+8Fif1a"
+        "uRnCq8p2uVts5JrS5935o5BfwfPb3E4cowc7Ov2fvarE8XTBLKG0zU6kHjNE7pLUMjnEBM4IApGr1IJAJFcMqS5P"
+        "ateLavpkjCsVhN5b5AoZ4rb4PouAgAAAAAEAAAAAAAAAEgAyfDADgIAAAEaGYAggAAhsACAIAMmbjcrfqd40Oxg2"
+        "NDPV4M8LwVSehFZr24eVMk8sDZzS68hcQvGwHFBOuIw/7gr70OiVrZ1RdJBOB0A1OfiRKa6ojDsvLcwzNDjP6FYR"
+        "VVCCNiaDPwVcKkPQVSqGID9zZ+immbOdD2GOYR58AAAAAgAAAAAAAAASADJ4MATBAAIARoZgCCAACCwAgAC3rLx6"
+        "CZkF9N0x1NmerZ2v631Vs4CJbSs9VaNwTJu3Q0ofCbBiTIwy3zol/M9eWEzx2t98zNUnvUXqns4yyBN7MBtrNfBe"
+        "G56FCAYmd5NYIZc1DjPd3Jqn0nwfB88uY0plnGQ/ht38ZAAAAAMAAAAAAAAAEgAyYDAGwgQEAEaGYAAAgsAIANHL"
+        "bDYi2Q7waGQO8JCs1uofKAXP40Jj0dfbW6pP4HbIGZWQ5/Uc+mEM9wCB88OWUYLEoZZv6LslRKWDZEvN60cMdHe/"
+        "s6xUtdxQ655HxfQQYA=="
+    ))
+    compare_video("gradient-5.ivf",4)
+    example("seek","gradient-5.ivf")
 
     # Sparse luma and chroma changes across three predicted pictures.
     # With libaom 3.12.1, blocks select both LAST and GOLDEN references.

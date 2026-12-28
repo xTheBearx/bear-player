@@ -78,7 +78,9 @@ fn identity(t: &mut [i32]) {
 }
 pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: usize) {
     let limit = 1 << (depth + 5).max(15);
-    let shift = if w.min(h) == 4 {
+    let shift = if w.max(h) == 4 * w.min(h) {
+        if w.min(h) == 4 { 1 } else { 2 }
+    } else if w.min(h) == 4 {
         0
     } else if w == h && w >= 16 {
         2
@@ -89,17 +91,20 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
         if row.iter().all(|&v| v == 0) {
             continue;
         }
-        if w != h {
+        if w.max(h) == 2 * w.min(h) {
             for v in row.iter_mut() {
                 *v = (*v * 2896 + 2048) >> 12;
             }
         }
-        if matches!(kind, 4 | 5) {
+        if matches!(kind, 4 | 5 | 7 | 9) {
             identity(row)
-        } else if kind < 4 && kind & 2 != 0 {
+        } else if matches!(kind, 2 | 3 | 8 | 10 | 12..=15) {
             adst(row, 1 << (depth + 7));
         } else {
             inverse(row, 1 << (depth + 7));
+        }
+        if matches!(kind, 10 | 12 | 13 | 14) {
+            row.reverse()
         }
         for v in row {
             *v = ((*v + ((1 << shift) >> 1)) >> shift).clamp(-limit, limit - 1)
@@ -110,15 +115,20 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
         for i in 0..h {
             col[i] = t[i * w + x]
         }
-        if matches!(kind, 4 | 6) {
+        if matches!(kind, 4 | 6 | 8 | 10) {
             identity(&mut col[..h])
-        } else if kind < 4 && kind & 1 != 0 {
+        } else if matches!(kind, 1 | 3 | 7 | 9 | 11 | 13..=15) {
             adst(&mut col[..h], limit);
         } else {
             inverse(&mut col[..h], limit);
         }
         for i in 0..h {
-            t[i * w + x] = (col[i] + 8) >> 4
+            let y = if matches!(kind, 9 | 11 | 13 | 15) {
+                h - 1 - i
+            } else {
+                i
+            };
+            t[y * w + x] = (col[i] + 8) >> 4
         }
     }
 }

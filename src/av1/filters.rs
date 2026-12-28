@@ -5,6 +5,7 @@ use crate::bits::Bits;
 pub(super) struct Filters {
     level: [i32; 4],
     sharp: i32,
+    deltas: bool,
     strength: [[i32; 2]; 8],
     bits: usize,
     damping: usize,
@@ -26,6 +27,7 @@ impl Filters {
             if b.flag()? {
                 return None;
             }
+            f.deltas = !intra;
             // Default INTRA_FRAME reference delta is +1.
             for l in &mut f.level {
                 if intra && *l > 0 {
@@ -41,9 +43,6 @@ impl Filters {
             }
         }
         Some(f)
-    }
-    pub fn deblocking(self) -> bool {
-        self.level != [0; 4]
     }
     pub fn active(self) -> bool {
         self.level != [0; 4] || self.strength != [[0; 2]; 8]
@@ -69,6 +68,7 @@ impl Filters {
         blocks: &[(usize, usize, usize, usize, usize)],
         coded: &[bool],
         indices: &[Option<usize>],
+        refs: &[u8],
     ) {
         let shift = depth - 8;
         let mut sizes = vec![[0u8; 2]; w * h / 16 + w * h / 64];
@@ -91,15 +91,10 @@ impl Filters {
         }
         for pass in 0..2 {
             for &(p, x, y, bw, bh) in blocks {
-                let l = self.level[if p == 0 { pass } else { p + 1 }];
-                if l == 0 || [x, y][pass] == 0 {
+                let base_level = self.level[if p == 0 { pass } else { p + 1 }];
+                if base_level == 0 || [x, y][pass] == 0 {
                     continue;
                 }
-                let lim = if self.sharp == 0 {
-                    l
-                } else {
-                    (l >> (1 + i32::from(self.sharp > 4))).clamp(1, 9 - self.sharp)
-                };
                 let sub = usize::from(p != 0);
                 let stride = w >> sub;
                 let base = [0, w * h, w * h * 5 / 4][p] + y * stride + x;
@@ -110,6 +105,36 @@ impl Filters {
                 };
                 let step = [1, stride];
                 for i in 0..n {
+                    let get_level = |u: usize, v: usize| {
+                        if !self.deltas {
+                            return base_level;
+                        }
+                        let col = ((u / 4) << sub) + sub;
+                        let row = ((v / 4) << sub) + sub;
+                        let delta = match refs[row * (w / 4) + col] {
+                            0 => 1,
+                            8 | 32 | 64 => -1,
+                            _ => 0,
+                        };
+                        (base_level + (delta << (base_level >> 5))).clamp(0, 63)
+                    };
+                    let (u, v) = if pass == 0 { (x, y + i) } else { (x + i, y) };
+                    let mut l = get_level(u, v);
+                    if l == 0 {
+                        l = if pass == 0 {
+                            get_level(u - 1, v)
+                        } else {
+                            get_level(u, v - 1)
+                        };
+                        if l == 0 {
+                            continue;
+                        }
+                    }
+                    let lim = if self.sharp == 0 {
+                        l
+                    } else {
+                        (l >> (1 + i32::from(self.sharp > 4))).clamp(1, 9 - self.sharp)
+                    };
                     edge(
                         img,
                         base + i * step[1 - pass],

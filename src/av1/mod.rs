@@ -15,6 +15,7 @@ mod overlap;
 mod palette;
 mod partition;
 mod quant;
+mod quant_inter;
 mod residual;
 mod subpel;
 mod symbol;
@@ -417,7 +418,11 @@ impl Sequence {
         // All quantizer deltas zero, no segmentation or quantization matrices.
         let q = b.get(8)?;
         if let Some(m) = model.as_deref_mut() {
-            m.prediction_only = q != 0;
+            if q != 0 && !keep {
+                m.quant = Some(quant_inter::State::new(Box::new(quant::Coeff::new(
+                    q, self.depth, false,
+                ))))
+            }
         }
         let model = if keep { model.as_deref_mut() } else { None };
         if b.flag()? || self.separate && b.flag()? || b.get(4)? != 0 {
@@ -548,6 +553,7 @@ impl Decoder {
         if !tiles.single() || b.flag()? || seq.separate && b.flag()? || b.get(4)? != 0 {
             return None;
         }
+        let mut select = false;
         let mut post = filters::Filters::default();
         if q != 0 {
             if b.flag()? {
@@ -557,13 +563,13 @@ impl Decoder {
             if seq.restoration && b.get(6)? != 0 {
                 return None;
             }
-            b.skip(1)?;
+            select = b.flag()?;
         }
         if b.flag()? {
             return None;
         }
         let warped = seq.warped && b.flag()? && !integer;
-        b.skip(1)?;
+        let reduced = b.flag()?;
         let mut global = [motion::Global::default(); 7];
         for i in 0..7 {
             let prev = if primary == 7 {
@@ -590,7 +596,14 @@ impl Decoder {
         } else {
             self.models[refs[primary]].clone()?
         };
-        model.prediction_only |= q != 0;
+        if q != 0 {
+            let state = model.quant.get_or_insert_with(|| {
+                quant_inter::State::new(Box::new(quant::Coeff::new(q, seq.depth, reduced)))
+            });
+            state.coeff.configure(q, reduced);
+        } else if model.quant.is_some() {
+            return None;
+        }
         let original = (!keep).then(|| model.clone());
         let frame = model.decode(
             tile,
@@ -613,6 +626,7 @@ impl Decoder {
             seq.inter_intra,
             seq.dual,
             post,
+            select,
         )?;
         let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];
