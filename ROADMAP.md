@@ -80,7 +80,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 down to 8 kb/s with synthetic mono and stereo noise tests and mixed-window seeking at 8 kHz
 - [x] WMA2 down to 8 kb/s with rate-dependent noise substitution and indexed mono and stereo playback
 - [x] WMA Professional 8–32 valid bits, extended signed quantizers and blockwise PCM checks in WAV and ASF
-- [x] WMA Pro full-length transforms tested at 20 rates from 8 to 192 kHz, extended WAV and ASF format headers and indexed seeks
+- [x] WMA Pro full-length transforms tested at 36 rates from 8 to 192 kHz, extended WAV and ASF format headers and indexed seeks
 - [x] WMA Pro upper scale-band thresholds checked to one hertz with paired sample rates
 - [x] WMA Pro long stereo blocks, per-channel gains, full and selective frequency-band coupling, silence and indexed seeks
 - [x] WMA Pro channel groups, per-band pair and multichannel coupling, custom rotations and stereo downmix for up to eight speakers
@@ -92,7 +92,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Both WMA Pro run/level tables with all 512 pairs, signed escapes, long runs and truncation checks
 - [x] All 121 WMA Pro scale differences from −60 to +60 and indexed playback across scale changes
 - [x] WMA Pro differential scale updates, escaped band runs and peak normalization across subframe sizes
-- [x] WMA Pro double, half and quarter frame options and ASF timing for 60 rate and frame-length combinations
+- [x] WMA Pro double, half and quarter frame options and ASF timing for 76 rate and frame-length combinations
 - [x] WMA Lossless literal blocks, omitted low bits, 16/24-bit PCM, multichannel downmix and indexed WAV/ASF playback
 - [x] WMA Lossless frame tail trimming, suppressed frames, split header parsing and indexed seeking on the trimmed timeline
 - [x] WMA Lossless variable-length shared blocks, explicit all-channel masks, mixed prediction and literal blocks, split layouts and trimmed seeks

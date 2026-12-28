@@ -2090,6 +2090,12 @@ with tempfile.TemporaryDirectory() as temp:
     # For each of 20675, 28575 and 41375 Hz these rates put a rounding
     # threshold less than a hertz below and above the band boundary.
     cases.extend((rate,4096,28,64) for rate in (89046,88492,92231,93412,90384,95694))
+    # Nonstandard rates and both sides of the frame-length cutoffs.
+    cases.extend([
+        (9000,512,19,64),(15999,512,22,64),(16001,1024,22,64),(18900,1024,22,64),
+        (22049,1024,23,64),(22051,2048,23,64),(23000,2048,23,64),(37800,2048,25,64),
+        (47999,2048,26,64),(48001,4096,26,64),(50000,4096,26,64),(64001,4096,27,64),
+        (80000,4096,27,64),(96001,8192,28,64),(128000,8192,28,64),(176399,8192,28,64)])
     for rate,n,bands,flags in cases:
         stem=f"pro-spectrum-{rate}-{flags}"
         stride=n//2
@@ -2613,7 +2619,9 @@ with tempfile.TemporaryDirectory() as temp:
     for rate,n,ch,depth,flags in [
         (8000,512,1,16,64),(22050,1024,2,16,64),(44100,2048,1,24,64),
         (48000,2048,2,24,64),(96000,4096,2,16,64),(96000,8192,1,24,66),
-        (22050,512,2,24,68),(8000,128,2,16,70)]:
+        (22050,512,2,24,68),(8000,128,2,16,70),
+        (9000,512,1,16,64),(16001,1024,1,16,64),(22051,2048,2,16,64),
+        (37800,2048,1,24,64),(48001,4096,1,24,64),(96001,8192,1,16,64)]:
         stem=f"lossless-raw-{rate}-{flags}"
         stride=n*ch*depth//8+32
         width=(stride*8).bit_length()

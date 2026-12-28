@@ -395,12 +395,21 @@ another frame. Real encoder interoperability remains unverified.
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
 8- to 32-bit audio with one to eight channels, 18 bytes of codec data and base options 0x40, 0x42, 0x44 or 0x46.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
-Default transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
-22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64 kHz and from 88.2 through 96 kHz
-and 8192 at 176.4 and 192 kHz. Options 0x42, 0x44 and 0x46 request
-double, half and quarter length respectively. Double length at 176.4 and
-192 kHz exceeds the supported maximum of 8192 samples. Tests exercise
-60 combinations, including 128-sample frames.
+Both WMA Professional and Lossless accept integer sample rates from
+8,000 through 192,000 Hz. The default frame length changes at these cutoffs.
+
+| Sample rate in Hz | Samples per frame |
+| --- | ---: |
+| 8,000–16,000 | 512 |
+| 16,001–22,050 | 1,024 |
+| 22,051–48,000 | 2,048 |
+| 48,001–96,000 | 4,096 |
+| 96,001–192,000 | 8,192 |
+
+Options 0x42, 0x44 and 0x46 request double, half and quarter length
+respectively. Double length above 96 kHz exceeds the supported maximum of
+8,192 samples. WMA Professional tests cover 76 combinations at 36 distinct
+rates, including both sides of each cutoff and 128-sample frames.
 The same length controls overlap, indexed
 seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale

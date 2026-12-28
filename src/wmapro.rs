@@ -6,11 +6,11 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
     let base = match rate {
-        8000 | 11025 | 12000 | 16000 => 512,
-        22050 => 1024,
-        24000 | 32000 | 44100 | 48000 => 2048,
-        64000 | 88200..=96000 => 4096,
-        176400 | 192000 => 8192,
+        8000..=16000 => 512,
+        16001..=22050 => 1024,
+        22051..=48000 => 2048,
+        48001..=96000 => 4096,
+        96001..=192000 => 8192,
         _ => return None,
     };
     if flags & !0x7e != 0 || flags & 0x38 > 0x20 {
@@ -1016,6 +1016,30 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_cutoffs_and_frame_options() {
+        for (rate, base) in [
+            (8000, 512),
+            (16000, 512),
+            (16001, 1024),
+            (22050, 1024),
+            (22051, 2048),
+            (48000, 2048),
+            (48001, 4096),
+            (96000, 4096),
+            (96001, 8192),
+            (192000, 8192),
+        ] {
+            assert_eq!(frame_samples(rate, 64), Some(base));
+            assert_eq!(frame_samples(rate, 66), (base <= 4096).then_some(2 * base));
+            assert_eq!(frame_samples(rate, 68), Some(base / 2));
+            assert_eq!(frame_samples(rate, 70), Some(base / 4));
+        }
+        for rate in [0, 7999, 192001, usize::MAX] {
+            assert_eq!(frame_samples(rate, 64), None);
+        }
+    }
+
     #[test]
     fn split_variable_layout() {
         // Sixteen one-unit blocks, each explicit mask selects all eight channels.
