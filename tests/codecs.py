@@ -2021,6 +2021,44 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+"-ext.wav")
         example("seek",stem+".wav",stem+".wma",stem+"-ext.wav")
     print("WMA Professional full spectrum and seeks at 14 sample rates OK")
+    # Long stereo blocks with independent levels. Alternate the transform
+    # and coded channels so a seek must restore both overlap tails.
+    for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
+                         (48000,2048,26),(96000,4096,28),(192000,8192,28)]:
+        stem=f"pro-stereo-{rate}"
+        fmt=pack("<HHIIHHHHIIII",0x162,2,rate,32000,256,16,18,16,3,0,0,64)
+        data=bytearray()
+        for i in range(37):
+            mask="".join(str((i+j)%2) for j in range(bands))
+            transform=("10","01","00"+mask)[i%3]
+            used=("10","01","11","11","00")[i%5]
+            body="00000"+transform+used
+            if used!="00":
+                counts=[i%5,(i+2)%5]
+                body+="1"+"".join(format(v,f"0{n.bit_length()-2}b") for v in counts)
+                body+=f"{(i-14)%64:06b}"+("00000","010110101","001011")[i%3]
+                for ch in range(2):
+                    body+=f"{(i+ch)%4:02b}"
+                    body+="".join(("01","001")[(j+ch)%2] for j in range(bands))
+                for ch in range(2):
+                    if used[ch]=="1":
+                        book=(i+ch)%2
+                        body+=str(book)+("100000"+f"{i%16:04b}")*counts[ch]
+                        body+=("000" if ch==0 else "001")*67+("0101011","1111111")[book]
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==len(ref)==72*n and max(map(abs,ref))>0.001,stem
+        error=max(abs(a-b) for a,b in zip(actual,ref))
+        assert error<0.000002,(stem,error)
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional stereo, channel gains, band masks and seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

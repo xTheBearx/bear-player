@@ -313,7 +313,7 @@ The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-8- to 32-bit mono audio, 18 bytes of codec data and encode options 0x40.
+8- to 32-bit mono or stereo audio, 18 bytes of codec data and encode options 0x40.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
 Long transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
 22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
@@ -338,7 +338,12 @@ run/level pairs measured with isolated synthetic pulses of both signs.
 Book 125 stores scale differences from −6 to +10 with a bias of 16.
 Stepped spectra locate the 18 to 28 scale bands independently at each rate.
 The regression streams exercise both tables, scaling, overlap, silence
-and seeking against independent PCM. Unsupported tools include stereo,
+and seeking against independent PCM. Stereo supports independent channels,
+full-band sum/difference and a per-band coupling mask. Both transmitted
+scale envelopes apply after the channel transform, including when only
+one channel has coded coefficients. Comparisons at six rates vary the
+mask, signed vector groups, gain offsets, channel activity and silence
+across seek windows. Unsupported tools include custom stereo matrices,
 multichannel coupling, shorter subframes, run/level escapes and frames
 extending across more than two packets.
 

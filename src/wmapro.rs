@@ -1,4 +1,4 @@
-// WMA Professional, long mono transforms with vector and run/level coding.
+// WMA Professional, long mono and stereo transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
@@ -99,6 +99,7 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
 
 pub(crate) struct Track {
     rate: usize,
+    channels: usize,
     n: usize,
     edges: &'static [usize],
     depth: i32,
@@ -112,13 +113,14 @@ impl Track {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
         let n = frame_samples(rate)?;
+        let channels = short(fmt, 2)?;
         let depth = short(fmt, 18)? as i32;
         if short(fmt, 0)? != 0x162
-            || short(fmt, 2)? != 1
+            || !matches!(channels, 1 | 2)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
             || !(8..=32).contains(&depth)
-            || !matches!(le(fmt, 20)?, 0 | 4)
+            || !matches!((channels, le(fmt, 20)?), (_, 0) | (1, 4) | (2, 3))
             || short(fmt, 32)? != 0x40
             || fmt.len() < 36
             || stride < 4
@@ -201,6 +203,7 @@ impl Track {
         }
         Some(Self {
             rate,
+            channels,
             n,
             edges: boundaries(rate, n)?,
             depth,
@@ -213,7 +216,7 @@ impl Track {
         (self.starts.len() - 1) * self.n
     }
 
-    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<f64>> {
+    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<[f64; 2]>> {
         let mut b = Bits::new(data);
         b.pos = pos;
         let width = (self.stride * 8).ilog2() as usize + 1;
@@ -223,82 +226,155 @@ impl Track {
             return None;
         }
         b.end = end;
-        if b.get(3)? != 0 {
+        let stereo = self.channels == 2;
+        if b.get(if stereo { 5 } else { 3 })? != 0 {
             return None;
         }
-        let mut spectrum = vec![0.; self.n];
-        if b.flag()? {
-            let explicit = b.flag()?;
-            let groups = if explicit {
-                b.get(self.n.ilog2() as usize - 1)?
-            } else {
-                self.n / 4
-            };
-            if groups > self.n / 4 {
-                return None;
-            }
-            let quant = quantizer(&mut b)?;
-            // The valid bits in the extension control the scale. The
-            // container can still report a nominal 16-bit output.
-            let base_db = 90 * self.depth / 16 + quant;
-            let full_scale = (1u64 << (self.depth - 1)) as f64;
-            let step = b.get(2)? as i32 + 1;
-            let mut scale = [0i32; 28];
-            let scale = &mut scale[..=self.edges.len()];
-            let mut level = 0;
-            for v in scale.iter_mut() {
-                level += b.code(125)? as i32 - 16;
-                *v = level;
-            }
-            let peak = *scale.iter().max()?;
-            let book = 123 + b.get(1)?;
-            let gain = |pos: usize| {
-                let band = self.edges.partition_point(|&end| end <= pos);
-                let db = base_db + (scale[band] - peak) * step;
-                10f64.powf(db as f64 / 20.) / full_scale
-            };
-            let mut pos = 0;
-            let mut zeros = 0;
-            for _ in 0..groups {
-                let mut switch = false;
-                for mag in group(&mut b)? {
-                    if mag == 0 {
-                        zeros += 1;
-                        switch |= zeros > self.n / 256;
-                    } else {
-                        zeros = 0;
-                        let value = mag as f64 * gain(pos);
-                        spectrum[pos] = if b.flag()? { -value } else { value };
+        let bands = self.edges.len() + 1;
+        let mut coupled = [false; 28];
+        let mut independent = true;
+        if stereo {
+            match b.get(2)? {
+                2 => (),
+                1 => {
+                    coupled.fill(true);
+                    independent = false;
+                }
+                0 => {
+                    independent = false;
+                    for flag in &mut coupled[..bands] {
+                        *flag = b.flag()?;
                     }
-                    pos += 1;
                 }
-                // In adaptive mode finish the current group, then switch
-                // to the run/level tail after a zero run longer than N/256.
-                if !explicit && switch {
-                    break;
-                }
-            }
-            while pos < self.n {
-                let symbol = b.code(book)?;
-                if symbol == 0 {
-                    break;
-                }
-                pos += symbol >> 8;
-                let bin = spectrum.get_mut(pos)?;
-                let mag = (symbol & 255) as f64 * gain(pos);
-                *bin = if b.flag()? { -mag } else { mag };
-                pos += 1;
+                _ => return None,
             }
         }
-        // The index already consumed the final continuation flag.
+        let coded = [b.flag()?, stereo && b.flag()?];
+        let mut spectra = [vec![0.; self.n], vec![0.; if stereo { self.n } else { 0 }]];
+        let mut gains = [[0.; 28]; 2];
+        if coded[0] || coded[1] {
+            let explicit = b.flag()?;
+            let mut counts = [self.n / 4; 2];
+            if explicit {
+                for count in &mut counts[..self.channels] {
+                    *count = b.get(self.n.ilog2() as usize - 1)?;
+                    if *count > self.n / 4 {
+                        return None;
+                    }
+                }
+            }
+            let quant = quantizer(&mut b)?;
+            let mut adjust = [0i32; 2];
+            if stereo {
+                let width = b.get(3)?;
+                for delta in &mut adjust {
+                    if b.flag()? {
+                        *delta = 1 + b.get(width)? as i32;
+                    }
+                }
+            }
+            // The valid bits in the extension control the scale.
+            let base_db = 90 * self.depth / 16 + quant;
+            let full_scale = (1u64 << (self.depth - 1)) as f64;
+            // Both scale envelopes are transmitted even for a silent channel.
+            for ch in 0..self.channels {
+                let step = b.get(2)? as i32 + 1;
+                let mut level = 0;
+                let mut scales = [0i32; 28];
+                for v in &mut scales[..bands] {
+                    level += b.code(125)? as i32 - 16;
+                    *v = level;
+                }
+                let peak = *scales[..bands].iter().max()?;
+                for (gain, scale) in gains[ch].iter_mut().zip(&scales[..bands]) {
+                    let db = base_db + adjust[ch] + (scale - peak) * step;
+                    *gain = 10f64.powf(db as f64 / 20.) / full_scale;
+                }
+            }
+            for ch in 0..self.channels {
+                if !coded[ch] {
+                    continue;
+                }
+                let groups = counts[ch];
+                let spectrum = &mut spectra[ch];
+                let book = 123 + b.get(1)?;
+                let mut pos = 0;
+                let mut zeros = 0;
+                for _ in 0..groups {
+                    let mut switch = false;
+                    for mag in group(&mut b)? {
+                        if mag == 0 {
+                            zeros += 1;
+                            switch |= zeros > self.n / 256;
+                        } else {
+                            zeros = 0;
+                            let value = mag as f64;
+                            spectrum[pos] = if b.flag()? { -value } else { value };
+                        }
+                        pos += 1;
+                    }
+                    // In adaptive mode finish the current group, then switch
+                    // to the run/level tail after a zero run longer than N/256.
+                    if !explicit && switch {
+                        break;
+                    }
+                }
+                while pos < self.n {
+                    let symbol = b.code(book)?;
+                    if symbol == 0 {
+                        break;
+                    }
+                    pos += symbol >> 8;
+                    let bin = spectrum.get_mut(pos)?;
+                    let mag = (symbol & 255) as f64;
+                    *bin = if b.flag()? { -mag } else { mag };
+                    pos += 1;
+                }
+            }
+        }
         if b.flag()? || b.pos + 1 != end {
             return None;
         }
-        let mut pcm = aac::inverse(&spectrum);
-        for (i, x) in pcm.iter_mut().enumerate() {
-            *x *= 2. * self.window[i.min(2 * self.n - 1 - i)];
+        let [mut left, mut right] = spectra;
+        // Apply the channel transform to quantized coefficients before
+        // scaling. Each output has its own gain even in a coupled band.
+        let mut start = 0;
+        for (band, end) in self.edges.iter().copied().chain([self.n]).enumerate() {
+            if !independent {
+                for i in start..end {
+                    let (x, y) = (left[i], right[i]);
+                    if coupled[band] {
+                        left[i] = x - y;
+                        right[i] = x + y;
+                    } else {
+                        left[i] = x * 1.4140625;
+                        right[i] = y * 1.4140625;
+                    }
+                }
+            }
+            for x in &mut left[start..end] {
+                *x *= gains[0][band];
+            }
+            if stereo {
+                for x in &mut right[start..end] {
+                    *x *= gains[1][band];
+                }
+            }
+            start = end;
         }
-        Some(pcm)
+        let left = aac::inverse(&left);
+        let right = stereo.then(|| aac::inverse(&right));
+        let other = right.as_ref().unwrap_or(&left);
+        Some(
+            left.iter()
+                .zip(other)
+                .enumerate()
+                .map(|(i, (x, y))| {
+                    let gain = 2. * self.window[i.min(2 * self.n - 1 - i)];
+                    [x * gain, y * gain]
+                })
+                .collect(),
+        )
     }
 
     pub(crate) fn load(
@@ -328,7 +404,7 @@ impl Track {
         let mut data = vec![0; self.stride];
         let mut extra = vec![0; self.stride];
         let mut cached = None;
-        let mut previous: Option<Vec<f64>> = None;
+        let mut previous: Option<Vec<[f64; 2]>> = None;
         for &(packet, offset) in &self.starts[first..=(first + count).min(self.starts.len() - 1)] {
             crate::index::active()?;
             if cached != Some(packet) {
@@ -360,7 +436,7 @@ impl Track {
                     last[self.n..]
                         .iter()
                         .zip(&block)
-                        .map(|(x, y)| [(x + y) as f32; 2]),
+                        .map(|(x, y)| [(x[0] + y[0]) as f32, (x[1] + y[1]) as f32]),
                 );
             }
             previous = Some(block);
@@ -479,7 +555,7 @@ mod tests {
             let t = track(&header(), d)?;
             t.frame(&d[..128], 17)
         };
-        assert!(check(&data).unwrap().iter().all(|x| *x == 0.));
+        assert!(check(&data).unwrap().iter().flatten().all(|x| *x == 0.));
         for bit in [4, 6, 17, 27, 28, 29, 30, 31, 32, 33] {
             let mut bad = data.clone();
             bad[bit / 8] ^= 128 >> (bit % 8);
