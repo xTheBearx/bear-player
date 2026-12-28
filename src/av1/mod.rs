@@ -1,4 +1,5 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
+mod blend;
 mod directional;
 mod gaussian;
 mod grain;
@@ -7,6 +8,7 @@ mod inter;
 mod intra;
 mod intrabc;
 mod motion;
+mod overlap;
 mod palette;
 mod partition;
 mod residual;
@@ -103,6 +105,8 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    inter_intra: bool,
+    dual: bool,
     grain: bool,
     warped: bool,
     ref_mvs: bool,
@@ -172,10 +176,12 @@ impl Sequence {
         let (mut warped, mut ref_mvs, mut integer) = (false, false, false);
         let mut screen = 2;
         let mut choose_integer = true;
+        let inter_intra = !reduced && b.flag()?;
+        let mut dual = false;
         if !reduced {
-            b.skip(2)?;
-            warped = b.flag()?;
             b.skip(1)?;
+            warped = b.flag()?;
+            dual = b.flag()?;
             let order = b.flag()?;
             if order {
                 b.skip(1)?;
@@ -227,6 +233,8 @@ impl Sequence {
             return None;
         }
         Some(Self {
+            inter_intra,
+            dual,
             grain,
             warped,
             ref_mvs,
@@ -432,6 +440,8 @@ impl Decoder {
             screen,
             seq.filter,
             seq.edge,
+            seq.inter_intra,
+            seq.dual,
         )?;
         let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];

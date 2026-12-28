@@ -8,8 +8,11 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct Model {
     tree: Tree,
+    blend: super::blend::Model,
     vectors: super::motion::Motion,
+    interp: [[usize; 4]; 16],
     drl: [[usize; 3]; 3],
+    inter_intra: [[usize; 3]; 3],
     coef: Residual,
     skip: [[usize; 3]; 3],
     inter: [[usize; 3]; 4],
@@ -28,7 +31,27 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             tree: Default::default(),
+            blend: Default::default(),
             vectors: Default::default(),
+            interp: [
+                [31935, 32720, 32768, 0],
+                [5568, 32719, 32768, 0],
+                [422, 2938, 32768, 0],
+                [28244, 32608, 32768, 0],
+                [31206, 31953, 32768, 0],
+                [4862, 32121, 32768, 0],
+                [770, 1152, 32768, 0],
+                [20889, 25637, 32768, 0],
+                [31910, 32724, 32768, 0],
+                [4120, 32712, 32768, 0],
+                [305, 2247, 32768, 0],
+                [27403, 32636, 32768, 0],
+                [31022, 32009, 32768, 0],
+                [2963, 32093, 32768, 0],
+                [601, 943, 32768, 0],
+                [14969, 21398, 32768, 0],
+            ],
+            inter_intra: [26887, 27597, 30237].map(binary),
             drl: [13104, 24560, 18945].map(binary),
             coef: Residual::default(),
             skip: [31671, 16515, 4576].map(binary),
@@ -132,6 +155,8 @@ impl Model {
         screen: bool,
         filter_intra: bool,
         edge: bool,
+        inter_intra: bool,
+        dual: bool,
     ) -> Option<Arc<Vec<u16>>> {
         let mut image: Option<Arc<Vec<u16>>> = None;
         let pixels = width * height;
@@ -141,6 +166,8 @@ impl Model {
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
         let mut sizes = vec![[1u8; 2]; grid.len()];
+        let mut blended = vec![false; grid.len()];
+        let mut filters = vec![[0u8; 2]; grid.len()];
         let mut vectors = vec![([0i32; 2], false); grid.len()];
         let mut s = Symbols::new(data, update)?;
         let mut above = vec![Context::default(); width / 4 + 32];
@@ -164,6 +191,11 @@ impl Model {
                         _ => 3,
                     };
                     if s.read(&mut self.inter[context])? == 0 {
+                        for row in b.y / 4..((b.y + b.h).min(height) / 4) {
+                            let start = row * (width / 4);
+                            sizes[start + b.x / 4..start + (b.x + b.w).min(width) / 4]
+                                .fill([(b.w / 4) as u8, (b.h / 4) as u8])
+                        }
                         let target = image.get_or_insert_with(|| Arc::new(vec![0; pixels * 3 / 2]));
                         self.intra.block(
                             &mut s,
@@ -261,9 +293,16 @@ impl Model {
                             } else {
                                 1
                             };
-                            for i in (0..n.min(16)).step_by(step) {
+                            let mut i = 0;
+                            while i < n.min(16) {
                                 let (x, y) = if axis == 0 { (a + i, b) } else { (b, a + i) };
-                                sides[axis] |= add(x, y, d == 1, step * 2);
+                                if x >= width / 4 || y >= height / 4 {
+                                    break;
+                                }
+                                let len =
+                                    step.max(n.min(sizes[y * (width / 4) + x][axis] as usize));
+                                sides[axis] |= add(x, y, d == 1, len * 2);
+                                i += len;
                             }
                         }
                         if d == 1 {
@@ -373,6 +412,18 @@ impl Model {
                         }
                         mv
                     };
+                    let small = b.w.min(b.h);
+                    let large = b.w.max(b.h);
+                    let blend = if inter_intra
+                        && small >= 8
+                        && large <= 32
+                        && large <= 2 * small
+                        && s.read(&mut self.inter_intra[(small.ilog2() - 3) as usize])? != 0
+                    {
+                        Some(self.blend.read(&mut s, b.w, b.h)?)
+                    } else {
+                        None
+                    };
                     let global_warp = global && transforms[r].affine && b.w.min(b.h) >= 8;
                     let mut warp = if global_warp && precision != 0 {
                         transforms[r].warp()
@@ -384,7 +435,7 @@ impl Model {
                         let mut first = None;
                         let mut scanned = 0;
                         let mut collect = |x: usize, y: usize| {
-                            if at(x, y) != mask || scanned >= 8 {
+                            if at(x, y) != mask || scanned >= 8 || blended[y * (width / 4) + x] {
                                 return;
                             }
                             let k = y * (width / 4) + x;
@@ -448,11 +499,26 @@ impl Model {
                                 field.store(col, row, r, mv)
                             }
                         }
+                        blended[start + cx..start + (cx + w).min(width / 4)].fill(blend.is_some());
                         sizes[start + cx..start + (cx + w).min(width / 4)].fill([w as u8, h as u8]);
                         vectors[start + cx..start + (cx + w).min(width / 4)].fill((mv, new));
                         grid[start + cx..start + (cx + w).min(width / 4)].fill(mask as u8)
                     }
-                    if switchable && !global_warp && adjacent > count && b.w.min(b.h) >= 8 {
+                    let mut local = false;
+                    let mut overlap = false;
+                    if blend.is_none()
+                        && switchable
+                        && !global_warp
+                        && (cy > 0
+                            && (cx..(cx + w).min(width / 4))
+                                .step_by(2)
+                                .any(|x| grid[(cy - 1) * (width / 4) + (x | 1)] != 0)
+                            || cx > 0
+                                && (cy..(cy + h).min(height / 4))
+                                    .step_by(2)
+                                    .any(|y| grid[(y | 1) * (width / 4) + cx - 1] != 0))
+                        && b.w.min(b.h) >= 8
+                    {
                         let size = match (b.w, b.h) {
                             (8, 8) => 3,
                             (8, 16) => 4,
@@ -478,15 +544,46 @@ impl Model {
                         } else {
                             &mut self.obmc[size][..]
                         })?;
-                        if motion == 1 {
-                            return None;
-                        }
+                        overlap = motion == 1;
                         if motion == 2 {
+                            local = true;
                             warp = super::warp::Warp::local(b, mv, &samples)
                         }
                     }
-                    if filter == 4 && (mv[0] | mv[1]) & 7 != 0 && warp.is_none() {
-                        return None;
+                    let mut selected = [filter as u8; 2];
+                    if filter == 4 {
+                        selected = [0; 2];
+                        if !local && (!global || small < 8 || transforms[r].translation) {
+                            for dir in 0..if dual { 2 } else { 1 } {
+                                let k = cy * (width / 4) + cx;
+                                let a = if up == mask {
+                                    filters[k - width / 4][dir]
+                                } else {
+                                    3
+                                };
+                                let l = if side_ref == mask {
+                                    filters[k - 1][dir]
+                                } else {
+                                    3
+                                };
+                                let ctx = if a == l || l == 3 {
+                                    a
+                                } else if a == 3 {
+                                    l
+                                } else {
+                                    3
+                                };
+                                selected[dir] =
+                                    s.read(&mut self.interp[8 * dir + ctx as usize])? as u8;
+                            }
+                            if !dual {
+                                selected[1] = selected[0]
+                            }
+                        }
+                    }
+                    for row in cy..(cy + h).min(height / 4) {
+                        let start = row * (width / 4);
+                        filters[start + cx..start + (cx + w).min(width / 4)].fill(selected);
                     }
                     if image.is_none() {
                         reference = Some(r);
@@ -559,7 +656,7 @@ impl Model {
                                                 2,
                                                 v,
                                                 p,
-                                                if filter == 4 { 0 } else { filter },
+                                                filters[(j / 2) * (width / 4) + i / 2],
                                                 depth,
                                             )?;
                                         }
@@ -578,7 +675,43 @@ impl Model {
                                         bottom - y0,
                                         mv,
                                         p,
-                                        if filter == 4 { 0 } else { filter },
+                                        selected,
+                                        depth,
+                                    )?;
+                                }
+                                if let Some(m) = &blend {
+                                    let dst = Arc::make_mut(image.as_mut()?);
+                                    m.apply(
+                                        &mut dst[origin..],
+                                        stride,
+                                        height >> p,
+                                        x0,
+                                        y0,
+                                        pw,
+                                        ph,
+                                        p,
+                                        depth,
+                                    );
+                                }
+                                if overlap {
+                                    let dest = Arc::make_mut(image.as_mut()?);
+                                    super::overlap::blend(
+                                        &mut dest[origin..],
+                                        width,
+                                        height,
+                                        b,
+                                        p,
+                                        x0,
+                                        y0,
+                                        right,
+                                        bottom,
+                                        &grid,
+                                        &vectors,
+                                        &sizes,
+                                        refs,
+                                        frames,
+                                        origin,
+                                        &filters,
                                         depth,
                                     )?;
                                 }
@@ -624,7 +757,11 @@ impl Model {
         s.finish()?;
         self.tree.reset_counts();
         self.vectors.reset();
-        for d in &mut self.drl {
+        self.blend.reset();
+        for a in &mut self.interp {
+            a[3] = 0
+        }
+        for d in self.drl.iter_mut().chain(self.inter_intra.iter_mut()) {
             d[2] = 0
         }
         self.coef.reset_counts();

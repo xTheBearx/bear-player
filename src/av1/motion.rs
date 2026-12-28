@@ -176,6 +176,7 @@ impl Field {
 #[derive(Default, Clone, Copy, Debug)]
 pub(super) struct Global {
     pub affine: bool,
+    pub translation: bool,
     values: [i32; 6],
 }
 fn subexp(b: &mut super::Bits, n: usize) -> Option<usize> {
@@ -240,7 +241,11 @@ impl Global {
             };
             values[i] = (if r > 0 { limit - val } else { val - limit }) << shift;
         }
-        Some(Self { affine, values })
+        Some(Self {
+            affine,
+            translation: !affine,
+            values,
+        })
     }
     pub fn vector(self, b: super::partition::Block, precision: usize) -> [i32; 2] {
         let [tx, ty, a, bx, c, d] = self.values;

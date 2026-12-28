@@ -444,16 +444,48 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-f","rawvideo","-pix_fmt","yuv420p","-s","64x64","-i","diag.yuv",
        "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
        "-cpu-used","6","diag.ivf")
-    expected=bytearray()
-    for frame in raw:
-        for i in range(4096):
-            j=4096+(i//128)*32+(i%64)//2
-            y=298*(frame[i]-16)+128
-            u,v=frame[j]-128,frame[j+1024]-128
-            expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
-    assert example("rgb","diag.ivf")==expected
-    example("seek","diag.ivf")
-    print("AV1 diagonal motion and seeking OK")
+    def check_small_av1(name,frames):
+        expected=bytearray()
+        for frame in frames:
+            for i in range(4096):
+                j=4096+(i//128)*32+(i%64)//2
+                y=298*(frame[i]-16)+128
+                u,v=frame[j]-128,frame[j+1024]-128
+                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+        assert example("rgb",name)==expected,name
+        example("seek",name)
+        print(name,"AV1 motion and seeking OK")
+
+    check_small_av1("diag.ivf",raw)
+
+    # Opposing translations with a weighted transition at each boundary.
+    # The libaom 3.12.1 encodes exercise overlap, intra/inter blending,
+    # independent interpolation filters and mixed-size neighbors.
+    weights={2:[45,64],4:[39,50,59,64],8:[36,42,48,53,57,61,64,64],
+             16:[34,37,40,43,46,49,52,54,56,58,60,61,64,64,64,64]}
+    for case in (12,17,43):
+        rng=random.Random(111+case)
+        raw=[bytearray(),bytearray()]
+        for p,n in enumerate((64,32,32)):
+            plane=bytes(rng.randrange(80,146) for _ in range(n*n))
+            raw[0].extend(plane)
+            block=n//(2<<(case%3))
+            mask=weights[block//2]
+            dx=(2+case%5)<<(p==0)
+            for y in range(n):
+                for x in range(n):
+                    a=plane[y*n+min(x+dx,n-1)]
+                    b=plane[y*n+max(x-dx,0)]
+                    if (x//block)%2==0:
+                        a,b=b,a
+                    m=mask[x%block] if x>=block and x%block<len(mask) else 64
+                    raw[1].append((a*m+b*(64-m)+32)>>6)
+        name=f"overlap-{case}.ivf"
+        (root/"overlap.yuv").write_bytes(b"".join(raw))
+        ff("-f","rawvideo","-pix_fmt","yuv420p","-s","64x64","-i","overlap.yuv",
+           "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
+           "-cpu-used",str(case%4),"-aom-params","enable-obmc=1:enable-global-motion=0",name)
+        check_small_av1(name,raw)
 
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.

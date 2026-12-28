@@ -120,11 +120,42 @@ pub(super) fn predict(
     h: usize,
     mv: [i32; 2],
     p: usize,
-    filter: usize,
+    filter: [u8; 2],
+    depth: usize,
+) -> Option<()> {
+    sample(
+        src,
+        &mut dst[y * stride + x..],
+        stride,
+        stride,
+        height,
+        x,
+        y,
+        w,
+        h,
+        mv,
+        p,
+        filter,
+        depth,
+    )
+}
+pub(super) fn sample(
+    src: &[u16],
+    dst: &mut [u16],
+    out_stride: usize,
+    stride: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    mv: [i32; 2],
+    p: usize,
+    filter: [u8; 2],
     depth: usize,
 ) -> Option<()> {
     let [dy, dx] = mv.map(|v| v << (1 - p));
-    let kernel = |len: usize, phase: i32| {
+    let kernel = |len: usize, phase: i32, filter: usize| {
         let idx = if len <= 4 && filter < 3 {
             4 + usize::from(filter == 1)
         } else {
@@ -138,13 +169,13 @@ pub(super) fn predict(
         for j in y..y + h {
             let from = row(j, 0) * stride;
             for i in x..x + w {
-                dst[j * stride + i] = src[from + col(i, 0)]
+                dst[(j - y) * out_stride + i - x] = src[from + col(i, 0)]
             }
         }
         return Some(());
     }
-    let fx = kernel(w, dx)?;
-    let fy = kernel(h, dy)?;
+    let fx = kernel(w, dx, filter[1] as usize)?;
+    let fy = kernel(h, dy, filter[0] as usize)?;
     let shift = if depth == 12 { 5 } else { 3 };
     let mut tmp = [0i32; 71 * 64];
     for j in 0..h + 7 {
@@ -165,7 +196,7 @@ pub(super) fn predict(
                 .enumerate()
                 .map(|(t, c)| c * tmp[(j + t) * w + i])
                 .sum::<i32>();
-            dst[(y + j) * stride + x + i] =
+            dst[j * out_stride + i] =
                 ((val + (1 << (13 - shift))) >> (14 - shift)).clamp(0, (1 << depth) - 1) as u16;
         }
     }

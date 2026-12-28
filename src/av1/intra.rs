@@ -334,7 +334,7 @@ impl Intra {
             if !(1..=8).contains(&m) {
                 return Some(0);
             }
-            let delta = if bw.min(bh) >= 8 {
+            let delta = if bw * bh >= 64 {
                 s.read(&mut angles[m - 1])? as i32 - 3
             } else {
                 0
