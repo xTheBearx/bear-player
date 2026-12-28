@@ -31,7 +31,9 @@ impl Elementary {
     }
     fn refill(&mut self) -> Option<()> {
         let entries = &self.track.entries;
-        let i = entries.partition_point(|e| e.0 <= self.pos).checked_sub(1)?;
+        let i = entries
+            .partition_point(|e| e.0 <= self.pos)
+            .checked_sub(1)?;
         let (base, physical, skip) = entries[i];
         let end = entries.get(i + 1).map_or(self.track.length, |v| v.0);
         self.base = base;

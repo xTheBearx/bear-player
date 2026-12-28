@@ -14,9 +14,9 @@ mod color;
 mod containers;
 mod demux;
 #[doc(hidden)]
-pub use demux::dump;
-#[doc(hidden)]
 pub use containers::native_pictures;
+#[doc(hidden)]
+pub use demux::dump;
 pub mod dvd;
 mod flac;
 mod hevc;

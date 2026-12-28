@@ -137,11 +137,17 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
     let packed = |order: [usize; 4]| -> Option<Vec<u8>> {
         // Two pixels share four bytes. Rows may be padded.
         let stride = if d.len() >= h * (cw * 4).next_multiple_of(4) && h > 0 {
-            (d.len() / h / 4 * 4).min((cw * 4).next_multiple_of(16)).max(cw * 4)
+            (d.len() / h / 4 * 4)
+                .min((cw * 4).next_multiple_of(16))
+                .max(cw * 4)
         } else {
             return None;
         };
-        let stride = if d.len() == h * stride { stride } else { cw * 4 };
+        let stride = if d.len() == h * stride {
+            stride
+        } else {
+            cw * 4
+        };
         let mut out = vec![0; w * h + 2 * cw * h];
         let (y, c) = out.split_at_mut(w * h);
         let (u, v) = c.split_at_mut(cw * h);
@@ -246,7 +252,8 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
                         }
                         (1 | 2 | 4 | 8, false) => {
                             let per = 8 / bits;
-                            let v = row[x / per] >> (8 - bits - x % per * bits) & (255 >> (8 - bits));
+                            let v =
+                                row[x / per] >> (8 - bits - x % per * bits) & (255 >> (8 - bits));
                             let c = palette.get(v as usize * 4..v as usize * 4 + 3)?;
                             [c[2], c[1], c[0]]
                         }

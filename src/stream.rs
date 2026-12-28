@@ -53,6 +53,16 @@ impl Stream {
         let mut file = BufReader::new(File::open(path).ok()?);
         let end = file.get_ref().metadata().ok()?.len();
         let h = read(&mut file, 0, 24)?;
+        // Missing parts of a stream without positions of its own are filled
+        // by another reader.
+        let framed = h.starts_with(b"ID3")
+            || aac::header(&h).is_some()
+            || mp3::header(&h).is_some()
+            || ac3::header(&h).is_some()
+            || mp2::header(&h).is_some();
+        if framed && demux::holes(path)? {
+            return None;
+        }
         let (layout, base, stride, len) = match &h[..4] {
             _ if h.starts_with(b"ID3")
                 && read(&mut file, mp3::offset(&h)? as u64, 4).is_some_and(|b| b == b"fLaC") =>

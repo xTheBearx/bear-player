@@ -108,7 +108,10 @@ pub fn lace(b: &[u8], mode: u8) -> Option<(usize, Vec<usize>)> {
     }
     let last = s.len().checked_sub(sizes.iter().sum())?;
     sizes.push(last);
-    sizes.iter().all(|&n| n > 0).then_some((total - s.len(), sizes))
+    sizes
+        .iter()
+        .all(|&n| n > 0)
+        .then_some((total - s.len(), sizes))
 }
 struct State {
     id: usize,
@@ -140,9 +143,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         "V_MPEG1" | "V_MPEG2" => Codec::Mpeg,
         "V_MJPEG" => Codec::Jpeg,
-        "V_UNCOMPRESSED" => {
-            Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?)
-        }
+        "V_UNCOMPRESSED" => Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?),
         "A_OPUS" => Codec::Opus,
         "A_VORBIS" => Codec::Vorbis,
         "A_FLAC" => {
@@ -281,10 +282,27 @@ fn guess(b: &[u8]) -> Option<Track> {
         Codec::Mpa
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
         Codec::Jpeg
+    } else if matches!(b[0], 0xf8 | 0xfc) && b.len() < 1276 {
+        // Full band packets of 20 ms, by far the most common kind.
+        Codec::Opus
+    } else if crate::flac::describe(b).is_some() {
+        Codec::Flac
     } else {
         return frames::parameters(b);
     };
-    Some(Track::new(codec, "recovered"))
+    let mut t = Track::new(codec, "recovered");
+    match t.codec {
+        Codec::Opus => {
+            t.private = b"OpusHead\x01\x02\0\0\x80\xbb\0\0\0\0\0".to_vec();
+            (t.rate, t.channels) = (48000, 2)
+        }
+        Codec::Flac => {
+            t.private = crate::flac::describe(b)?;
+            t.rate = crate::flac::Info::new(&t.private)?.rate
+        }
+        _ => (),
+    }
+    Some(t)
 }
 pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut layout = Layout::new("Matroska");
@@ -349,7 +367,11 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         if id != CLUSTER {
             let n = stop.saturating_sub(body) as usize;
             pos = stop;
-            if !whole || !matches!(id, 0x1a45dfa3 | 0x1549a966 | 0x1654ae6b | 0x1941a469 | 0x1043a770 | 0x1254c367)
+            if !whole
+                || !matches!(
+                    id,
+                    0x1a45dfa3 | 0x1549a966 | 0x1654ae6b | 0x1941a469 | 0x1043a770 | 0x1254c367
+                )
                 || n > 64 << 20
             {
                 continue;
@@ -423,7 +445,14 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             }
             let known = child(id);
             let e = match e {
-                Some(e) if e <= limit && (known || e == limit || header(input, e).is_some_and(|h| child(h.0))) => e,
+                Some(e)
+                    if e <= limit
+                        && (known
+                            || e == limit
+                            || header(input, e).is_some_and(|h| child(h.0))) =>
+                {
+                    e
+                }
                 _ if whole && let Some(p) = resume(input, at + 1, limit) => {
                     layout.damaged = true;
                     gaps += 1;
@@ -598,9 +627,10 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         t.skip = s.delay;
         // The Opus header repeats the delay for files without the element.
         if t.codec == Codec::Opus && s.delay == 0. {
-            t.skip = t.private.get(10..12).map_or(0., |b| {
-                u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.
-            });
+            t.skip = t
+                .private
+                .get(10..12)
+                .map_or(0., |b| u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.);
             for p in &mut t.packets {
                 p.time -= t.skip
             }

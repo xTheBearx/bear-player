@@ -132,9 +132,7 @@ fn header(b: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
             return None;
         }
         let pts = (b[7] & 128 != 0).then(|| clock(&b[9..n])).flatten();
-        let dts = (b[7] & 192 == 192)
-            .then(|| clock(b.get(14..n)?))
-            .flatten();
+        let dts = (b[7] & 192 == 192).then(|| clock(b.get(14..n)?)).flatten();
         return Some((n, pts, dts));
     }
     // ISO 11172-1 stuffing and an optional buffer size.
@@ -150,9 +148,7 @@ fn header(b: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
     }
     match *b.get(i)? {
         0x20..=0x2f => (b.len() >= i + 5).then(|| (i + 5, clock(&b[i..]), None)),
-        0x30..=0x3f => {
-            (b.len() >= i + 10).then(|| (i + 10, clock(&b[i..]), clock(&b[i + 5..])))
-        }
+        0x30..=0x3f => (b.len() >= i + 10).then(|| (i + 10, clock(&b[i..]), clock(&b[i + 5..]))),
         _ => Some((i + 1, None, None)),
     }
 }
@@ -372,7 +368,10 @@ fn programs(input: &mut Input, step: usize) -> Option<Vec<(usize, Track)>> {
         pos += step as u64;
         read += 188;
         // Without the first table any stream may hold a program map.
-        if c.pid == 8191 || c.data.is_empty() || !maps.is_empty() && c.pid != 0 && !maps.contains(&c.pid) {
+        if c.pid == 8191
+            || c.data.is_empty()
+            || !maps.is_empty() && c.pid != 0 && !maps.contains(&c.pid)
+        {
             continue;
         }
         if c.start && c.data.starts_with(&[0, 0, 1]) {
@@ -428,13 +427,19 @@ fn resync(input: &mut Input, pos: u64, step: usize) -> Option<u64> {
 fn guess(id: u8, b: &[u8]) -> Option<Track> {
     let codec = match id {
         0xe0..=0xef | 0xfd => {
-            let i = b.windows(4).position(|w| w[..3] == [0, 0, 1])?;
-            match b[i + 3] {
-                0xb3 | 0xb8 | 0 => Codec::Mpeg,
-                0x0f | 0x0d => Codec::Vc1,
-                _ if raw::is_hevc(b) || b[i + 3] == 0x46 => Codec::Hevc,
-                _ => Codec::Avc,
-            }
+            // Data from the middle of a picture says little. Wait for a
+            // header that only one codec has.
+            let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
+            codes.map(|w| (w[3], w[4])).find_map(|c| {
+                Some(match c {
+                    (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
+                    (0x0f | 0x0d, _) => Codec::Vc1,
+                    (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,
+                    (0x67 | 0x27 | 0x47 | 0x68 | 0x28 | 0x48, _) => Codec::Avc,
+                    (9, v) if v & 31 == 16 => Codec::Avc,
+                    _ => return None,
+                })
+            })?
         }
         0xc0..=0xdf if crate::aac::header(b).is_some() => Codec::Aac,
         0xc0..=0xdf => Codec::Mpa,
@@ -444,7 +449,11 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
     Some(Track::new(codec, format!("{id:#04x}")))
 }
 pub fn transport(input: &mut Input, step: usize) -> Option<Layout> {
-    let mut layout = Layout::new(if step == 192 { "MPEG-TS (M2TS)" } else { "MPEG-TS" });
+    let mut layout = Layout::new(if step == 192 {
+        "MPEG-TS (M2TS)"
+    } else {
+        "MPEG-TS"
+    });
     layout.lead = false;
     let mut streams: Vec<(usize, Stream)> = programs(input, step)?
         .into_iter()
@@ -613,7 +622,11 @@ pub fn program(input: &mut Input) -> Option<Layout> {
             index::active()?
         }
         let b = input.peek(pos, 512).to_vec();
-        let id = if b.len() >= 4 && b[..3] == [0, 0, 1] { b[3] } else { 0 };
+        let id = if b.len() >= 4 && b[..3] == [0, 0, 1] {
+            b[3]
+        } else {
+            0
+        };
         let n = match id {
             0xb9 => Some(4),
             0xba => match b.get(4).copied().unwrap_or(0) {
@@ -630,7 +643,8 @@ pub fn program(input: &mut Input) -> Option<Layout> {
         };
         let Some(n) = n else {
             let next = input.find(pos + 1, end, 64, |b| {
-                b.starts_with(&[0, 0, 1, 0xba]) && b.get(4).is_some_and(|v| matches!(v >> 4, 2 | 4..=7))
+                b.starts_with(&[0, 0, 1, 0xba])
+                    && b.get(4).is_some_and(|v| matches!(v >> 4, 2 | 4..=7))
             });
             let Some(p) = next else { break };
             // Padding between sectors is not damage.

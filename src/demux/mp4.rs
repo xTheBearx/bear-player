@@ -139,6 +139,8 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
     for r in layout.holes.ranges() {
         holes.add(r.clone())
     }
+    layout.damaged |= holes.any();
+    layout.holes = holes;
     let mut states = vec![];
     if let Some(head) = boxes.iter().find(|b| &b.kind == b"ftyp") {
         let b = input.get(head.body, 4)?;
@@ -196,8 +198,23 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
         .max()
         .unwrap_or(0);
     layout.truncated(input.len, end);
+    // Later fragments are missing without a trace of their length.
+    if fragmented
+        && let Some(r) = layout.holes.ranges().last().filter(|r| r.end >= input.len)
+        && r.start > 0
+    {
+        let last = layout.tracks.iter().flat_map(|t| t.packets.last());
+        let time = last.map(|p| p.time + p.length as f64).fold(0., f64::max);
+        layout.duration = layout
+            .duration
+            .max(time * input.len as f64 / r.start as f64)
+    }
     layout.origin = layout.damaged.then_some(0.);
-    layout.tracks.iter().any(|t| !t.packets.is_empty()).then_some(layout)
+    layout
+        .tracks
+        .iter()
+        .any(|t| !t.packets.is_empty())
+        .then_some(layout)
 }
 fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: bool) -> Option<()> {
     layout.chapters = chapters::mp4(b).unwrap_or_default();
@@ -411,8 +428,7 @@ fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
                 break;
             };
             if id != last
-                && let Some((codec, data)) =
-                    entries.get(id.wrapping_sub(1)).and_then(private)
+                && let Some((codec, data)) = entries.get(id.wrapping_sub(1)).and_then(private)
                 && codec == t.codec
             {
                 t.changes.push((first, data));
@@ -433,7 +449,9 @@ fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
             t.language.clear()
         }
     }
-    let name = atom(mdia, b"hdlr").and_then(|h| h.get(24..)).unwrap_or_default();
+    let name = atom(mdia, b"hdlr")
+        .and_then(|h| h.get(24..))
+        .unwrap_or_default();
     // QuickTime stores a length before the name.
     let name = match name.split_first() {
         Some((&n, rest)) if n as usize == rest.len() || n < 32 => rest,
@@ -459,10 +477,7 @@ fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
             let (length, at) = if new {
                 (long(e, 8 + 20 * i)?, long(e, 16 + 20 * i)? as i64)
             } else {
-                (
-                    be(e, 8 + 12 * i)? as u64,
-                    be(e, 12 + 12 * i)? as i32 as i64,
-                )
+                (be(e, 8 + 12 * i)? as u64, be(e, 12 + 12 * i)? as i32 as i64)
             };
             if at >= 0 {
                 shift -= at as f64 / scale;
@@ -506,14 +521,15 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
             _ => (Codec::Other("MPEG-4 Part 2".into()), None),
         },
-        b"mp2v" | b"mpg2" | b"mp1v" | b"m2v1" | b"mx5n" | b"mx5p" | b"mx4n" | b"mx4p"
-        | b"mx3n" | b"mx3p" => (Codec::Mpeg, None),
+        b"mp2v" | b"mpg2" | b"mp1v" | b"m2v1" | b"mx5n" | b"mx5p" | b"mx4n" | b"mx4p" | b"mx3n"
+        | b"mx3p" => (Codec::Mpeg, None),
         _ if name.starts_with(b"xdv") || name.starts_with(b"xd5") || name.starts_with(b"hdv") => {
             (Codec::Mpeg, None)
         }
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
-        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420"
-        | b"j420" => (Codec::Raw(name.try_into().unwrap()), None),
+        b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420" => {
+            (Codec::Raw(name.try_into().unwrap()), None)
+        }
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {
@@ -609,7 +625,10 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
     let mut extra = entry.get(extra..).unwrap_or_default();
     // QuickTime wraps decoder information once more.
     let wave = atom(extra, b"wave");
-    let little = |b: Option<&[u8]>| b.and_then(|b| atom(b, b"enda")).is_some_and(|e| e.ends_with(&[1]));
+    let little = |b: Option<&[u8]>| {
+        b.and_then(|b| atom(b, b"enda"))
+            .is_some_and(|e| e.ends_with(&[1]))
+    };
     let is_little = little(wave) || little(Some(extra));
     if let Some(w) = wave
         && (atom(w, b"esds").is_some() || atom(w, b"alac").is_some())

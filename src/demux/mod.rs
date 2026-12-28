@@ -197,7 +197,9 @@ impl Holes {
             // The last bytes do not fill a block.
             let tail = blocks * BLOCK;
             let n = (input.len - tail) as usize;
-            let rest = input.get(tail, n).is_some_and(|b| b.iter().any(|&v| v != 0));
+            let rest = input
+                .get(tail, n)
+                .is_some_and(|b| b.iter().any(|&v| v != 0));
             holes.0.push(s..if rest { tail } else { input.len })
         }
         // A short run of zeros is ordinary padding.
@@ -499,8 +501,15 @@ impl Layout {
     }
 }
 pub(crate) const COUNT: usize = 8_000_000;
+pub(crate) const START: &str = "The start of this file, which describes its contents, is missing. \
+                                Download the beginning of the file first";
 pub(crate) fn number(b: &[u8]) -> u64 {
     b.iter().fold(0, |n, &v| n << 8 | v as u64)
+}
+/// Whether parts of a file are missing.
+pub(crate) fn holes(path: &std::path::Path) -> Option<bool> {
+    let mut input = Input::new(Box::new(std::fs::File::open(path).ok()?))?;
+    Some(Holes::scan(&mut input, false)?.any())
 }
 /// The description of a file, nothing for unknown formats, or the reason why
 /// a known one cannot play.
@@ -510,54 +519,72 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
     let end = name.rsplit('.').next().unwrap_or("");
     let is = |list: &[&str]| list.iter().any(|e| end.eq_ignore_ascii_case(e));
     let blank = head.iter().all(|&b| b == 0);
-    let layout = if head.starts_with(&[26, 69, 223, 163])
-        || blank && is(&["mkv", "webm", "mka", "mk3d"])
-    {
-        mkv::parse(input)
-    } else if head.starts_with(b"FLV") || blank && is(&["flv"]) {
-        flv::parse(input)
-    } else if head.starts_with(b"DKIF") {
-        raw::ivf(input)
-    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ")
-        || blank && is(&["avi", "divx"])
-    {
-        avi::parse(input)
-    } else if mp4::matches(&head) || blank && is(&["mp4", "m4v", "mov", "m4a", "3gp", "m4b"]) {
-        return match mp4::parse(input, holes) {
-            Some(layout) => Ok(Some(layout)),
-            None => {
-                index::active().ok_or("Open cancelled")?;
-                Err(mp4::reason(input))
+    let layout =
+        if head.starts_with(&[26, 69, 223, 163]) || blank && is(&["mkv", "webm", "mka", "mk3d"]) {
+            mkv::parse(input)
+        } else if head.starts_with(b"FLV") || blank && is(&["flv"]) {
+            flv::parse(input)
+        } else if head.starts_with(b"DKIF") {
+            raw::ivf(input)
+        } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ")
+            || blank && is(&["avi", "divx"])
+        {
+            avi::parse(input)
+        } else if mp4::matches(&head) || blank && is(&["mp4", "m4v", "mov", "m4a", "3gp", "m4b"]) {
+            return match mp4::parse(input, holes) {
+                Some(layout) => Ok(Some(layout)),
+                None => {
+                    index::active().ok_or("Open cancelled")?;
+                    Err(mp4::reason(input))
+                }
+            };
+        } else if let Some(step) = ts::step(input, &head) {
+            ts::transport(input, step)
+        } else if head.starts_with(&[0, 0, 1, 0xba])
+            || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
+        {
+            ts::program(input)
+        } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
+            raw::obu(input)
+        } else {
+            let video = raw::elementary(input, &head);
+            match video {
+                None if holes.any() => raw::sound(input),
+                v => v,
             }
         };
-    } else if let Some(step) = ts::step(input, &head) {
-        ts::transport(input, step)
-    } else if head.starts_with(&[0, 0, 1, 0xba])
-        || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
-    {
-        ts::program(input)
-    } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
-        raw::obu(input)
-    } else {
-        raw::elementary(input, &head)
-    };
     index::active().ok_or("Open cancelled")?;
+    let lead = holes
+        .0
+        .first()
+        .filter(|r| r.start == 0)
+        .map_or(0, |r| r.end);
     let Some(mut layout) = layout else {
-        return Ok(None);
+        return if lead > 0 {
+            Err(START.into())
+        } else {
+            Ok(None)
+        };
     };
-    // Streams without an index only show how much is missing in front by
+    // Streams without an index only show how much is missing at their ends by
     // their average rate.
-    if let Some(r) = holes.0.first().filter(|r| r.start == 0)
+    let tail = holes.0.last().filter(|r| r.end >= input.len);
+    let tail = tail.map_or(input.len, |r| r.start);
+    if (lead > 0 || tail < input.len)
         && !layout.lead
         && let Some(t) = layout.tracks.iter().find(|t| !t.packets.is_empty())
     {
         let times = || t.packets.iter().map(|p| p.time).filter(|t| t.is_finite());
         let first = times().fold(f64::MAX, f64::min);
         let span = times().fold(f64::MIN, f64::max) - first;
-        if span > 0. {
-            // The span includes later gaps, so compare with what follows.
-            let rate = (input.len - r.end) as f64 / span;
-            layout.origin = Some(first - r.end as f64 / rate.max(1.))
+        if span > 0. && tail > lead {
+            let pace = span / (tail - lead) as f64;
+            if lead > 0 {
+                layout.origin = Some(first - lead as f64 * pace)
+            }
+            if tail < input.len {
+                layout.duration = input.len as f64 * pace
+            }
         }
     }
     for r in holes.0 {
@@ -589,9 +616,41 @@ fn holes_are_found_exactly() {
 #[doc(hidden)]
 pub fn dump(p: &std::path::Path) -> String {
     let mut input = Input::new(Box::new(std::fs::File::open(p).unwrap())).unwrap();
-    let l = match open(&mut input, &p.to_string_lossy(), false) { Ok(Some(l)) => l, e => return format!("{:?}", e.map(|_| ())) };
-    let mut s = format!("{} dur {} exp {} holes {:?} origin {:?} lead {} damaged {} tags {:?}\n", l.format, l.duration, l.expected, l.holes, l.origin, l.lead, l.damaged, l.tags);
-    for t in &l.tracks { s += &format!(" {:?} tag {} n {} size {:?} fps {} rate {} ch {} skip {} end {} lang {} changes {} priv {}\n", t.codec, t.tag, t.packets.len(), t.size, t.fps, t.rate, t.channels, t.skip, t.end, t.language, t.changes.len(), t.private.len());
-        for p in t.packets.iter().take(6).chain(t.packets.iter().rev().take(2)) { s += &format!("   {} +{} t {:.4} l {:.4} key {} hid {} brk {}\n", p.pos, p.size, p.time, p.length, p.key, p.hidden, p.broken) } }
+    let l = match open(&mut input, &p.to_string_lossy(), false) {
+        Ok(Some(l)) => l,
+        e => return format!("{:?}", e.map(|_| ())),
+    };
+    let mut s = format!(
+        "{} dur {} exp {} holes {:?} origin {:?} lead {} damaged {} tags {:?}\n",
+        l.format, l.duration, l.expected, l.holes, l.origin, l.lead, l.damaged, l.tags
+    );
+    for t in &l.tracks {
+        s += &format!(
+            " {:?} tag {} n {} size {:?} fps {} rate {} ch {} skip {} end {} lang {} changes {} priv {}\n",
+            t.codec,
+            t.tag,
+            t.packets.len(),
+            t.size,
+            t.fps,
+            t.rate,
+            t.channels,
+            t.skip,
+            t.end,
+            t.language,
+            t.changes.len(),
+            t.private.len()
+        );
+        for p in t
+            .packets
+            .iter()
+            .skip(std::env::var("AT").map_or(0, |v| v.parse().unwrap()))
+            .take(std::env::var("N").map_or(6, |v| v.parse().unwrap()))
+        {
+            s += &format!(
+                "   {} +{} t {:.4} l {:.4} key {} hid {} brk {}\n",
+                p.pos, p.size, p.time, p.length, p.key, p.hidden, p.broken
+            )
+        }
+    }
     s
 }

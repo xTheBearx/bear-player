@@ -17,12 +17,13 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"VP90" => Codec::Vp9,
         b"AV01" => Codec::Av1,
         b"WVC1" => Codec::Vc1,
-        b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" | b"YUYV" | b"NV12" | b"Y800"
-        | b"GREY" | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" => Codec::Raw(upper),
+        b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" | b"YUYV" | b"NV12" | b"Y800" | b"GREY"
+        | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         [3, 0, 0, 0] => Codec::Raw([0; 4]),
-        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4"
-        | b"M4S2" => name("MPEG-4 Part 2"),
+        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2" => {
+            name("MPEG-4 Part 2")
+        }
         b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
             name("MS MPEG-4")
         }
@@ -72,6 +73,7 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
     };
     Some((codec, tail, None))
 }
+const LOST: &str = "Unknown";
 struct State {
     scale: f64,
     rate: f64,
@@ -80,8 +82,136 @@ struct State {
     size: usize,
     average: usize,
     units: u64,
+    bytes: u64,
     length: usize,
     gaps: usize,
+}
+impl State {
+    /// Add a chunk of a stream with the time that follows from its place.
+    fn chunk(
+        &mut self,
+        t: &mut Track,
+        chunks: &mut Vec<(u64, u64, u32)>,
+        pos: u64,
+        n: usize,
+        broken: bool,
+    ) {
+        let time = self.start
+            + if t.codec.audio() && self.size > 0 {
+                self.bytes as f64 / self.average.max(1) as f64
+            } else {
+                self.units as f64 * self.scale / self.rate
+            };
+        self.units += 1;
+        self.bytes += n as u64;
+        if n == 0 {
+            return;
+        }
+        let mut p = Packet::new(pos, n, time);
+        p.broken = broken;
+        if t.codec.video() {
+            p.length = (self.scale / self.rate) as f32;
+            p.key = t.codec.intra()
+        } else {
+            p.key = true;
+            if let Some(f) = &t.pcm {
+                p.length = (n / f.stride * f.unit) as f32 / f.rate as f32
+            }
+        }
+        let base = chunks.last().map_or(0, |c| c.0 + c.2 as u64);
+        chunks.push((base, pos, n as u32));
+        t.packets.push(p)
+    }
+}
+/// List the chunks again from the old style index of a damaged file.
+fn indexed(
+    input: &mut Input,
+    layout: &mut Layout,
+    states: &mut [State],
+    movi: Option<u64>,
+    place: u64,
+) -> Option<Vec<Vec<(u64, u64, u32)>>> {
+    let index = input
+        .get(place & ((1 << 40) - 1), (place >> 40) as usize)?
+        .to_vec();
+    let entries: Vec<(usize, u64, usize)> = index
+        .chunks_exact(16)
+        .filter_map(|e| {
+            let digit = |v: u8| v.is_ascii_digit().then(|| (v - 48) as usize);
+            let i = digit(e[0])? * 10 + digit(e[1])?;
+            (i < states.len() && &e[2..4] != b"pc").then_some(())?;
+            Some((i, le(e, 8)? as u64, le(e, 12)?))
+        })
+        .collect();
+    let mut holds = |base: i64, e: &(usize, u64, usize)| {
+        let Some(pos) = base.checked_add(e.1 as i64).filter(|&p| p >= 0) else {
+            return false;
+        };
+        let h = input.peek(pos as u64, 8);
+        h.len() == 8
+            && h[..2] == [48 + (e.0 / 10) as u8, 48 + (e.0 % 10) as u8]
+            && le(h, 4) == Some(e.2)
+    };
+    // Offsets count from the list or from the start of the file. If the
+    // start is lost, a chunk that was found tells.
+    let mut bases = vec![movi.unwrap_or(0) as i64, 0];
+    for t in layout.tracks.iter() {
+        for p in t.packets.iter().rev().take(2) {
+            for e in entries
+                .iter()
+                .rev()
+                .filter(|e| e.2 == p.size as usize)
+                .take(20)
+            {
+                bases.push(p.pos as i64 - 8 - e.1 as i64)
+            }
+        }
+    }
+    let step = (entries.len() / 40).max(1);
+    let score = |base: i64, holds: &mut dyn FnMut(i64, &(usize, u64, usize)) -> bool| {
+        entries
+            .iter()
+            .step_by(step)
+            .filter(|e| holds(base, e))
+            .count()
+    };
+    let (best, base) = bases
+        .into_iter()
+        .map(|b| (score(b, &mut holds), b))
+        .max_by_key(|b| b.0)?;
+    if best == 0 {
+        return None;
+    }
+    let mut chunks = vec![vec![]; states.len()];
+    let mut lost = vec![];
+    for (t, s) in layout.tracks.iter_mut().zip(states.iter_mut()) {
+        t.packets.clear();
+        (s.units, s.bytes, s.gaps) = (0, 0, 0)
+    }
+    for (k, e) in entries.iter().enumerate() {
+        if k % 1024 == 0 {
+            index::active()?
+        }
+        let (t, s) = (&mut layout.tracks[e.0], &mut states[e.0]);
+        let pos = (base + e.1 as i64).max(0) as u64 + 8;
+        let there = holds(base, e);
+        if !there {
+            lost.push(pos..pos + e.2 as u64);
+            s.gaps = 1;
+            if t.codec.audio() {
+                s.units += 1;
+                s.bytes += e.2 as u64;
+                continue;
+            }
+        }
+        let broken = there && std::mem::take(&mut s.gaps) > 0;
+        s.chunk(t, &mut chunks[e.0], pos, e.2, broken)
+    }
+    if let Some(last) = lost.pop() {
+        layout.holes.0.extend(lost);
+        layout.holes.add(last)
+    }
+    Some(chunks)
 }
 pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut layout = Layout::new("AVI");
@@ -92,6 +222,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut gaps = 0;
     let mut seen = 0usize;
     let mut chunks: Vec<Vec<(u64, u64, u32)>> = vec![];
+    let mut places = [None; 2];
     // Lists are entered simply by stepping over their headers.
     while pos + 8 <= end {
         index::active()?;
@@ -109,6 +240,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 continue;
             }
             b"LIST" if matches!(kind, b"movi" | b"rec " | b"hdrl" | b"odml") => {
+                if kind == b"movi" && places[0].is_none() {
+                    places[0] = Some(pos + 8)
+                }
                 pos += 12;
                 continue;
             }
@@ -139,6 +273,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                         size: 0,
                         average: 0,
                         units: 0,
+                        bytes: 0,
                         length: 0,
                         gaps: 0,
                     })
@@ -162,6 +297,11 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 pos = next;
                 continue;
             }
+            b"idx1" if places[1].is_none() && next <= end + 1 => {
+                places[1] = Some((pos + 8) | n << 40);
+                pos = next;
+                continue;
+            }
             b"JUNK" | b"LIST" | b"idx1" | b"RIFF" | b"INFO" | b"vprp" | b"strn" | b"indx"
             | b"IDIT" | b"strh" | b"strf" | b"strd"
                 if next <= end + 1 =>
@@ -177,7 +317,10 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         }
         let data = |id: &[u8]| {
             id[..2].iter().all(u8::is_ascii_digit)
-                && matches!(&id[2..4], b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"AC")
+                && matches!(
+                    &id[2..4],
+                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"AC"
+                )
         };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
         if !data(&id) || i > 99 || !states.is_empty() && i >= states.len() {
@@ -201,32 +344,46 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         }
         while states.len() <= i {
             // The headers were in a missing part.
-            let video = &id[2..] != b"wb";
-            let mut t = Track::new(Codec::Other("Unknown".into()), "recovered");
-            if video {
-                let head = input.get(pos + 8, (n as usize).min(1 << 20))?.to_vec();
-                if let Some(g) = guess(&head) {
-                    t = g
-                }
-                t.fps = 25.
-            } else {
-                t.codec = Codec::Mpa
-            }
             layout.damaged = true;
-            layout.tracks.push(t);
+            layout
+                .tracks
+                .push(Track::new(Codec::Other(LOST.into()), "recovered"));
             states.push(State {
                 scale: 1.,
                 rate: 25.,
                 start: 0.,
-                size: usize::from(!video),
+                size: 0,
                 average: 16000,
                 units: 0,
+                bytes: 0,
                 length: 0,
                 gaps: 0,
             })
         }
         chunks.resize(states.len(), vec![]);
         let (t, s) = (&mut layout.tracks[i], &mut states[i]);
+        if t.codec == Codec::Other(LOST.into()) && n > 0 {
+            if &id[2..] == b"wb" {
+                t.codec = Codec::Mpa;
+                s.size = 1;
+                // The frames themselves tell the data rate.
+                let head = input.peek(pos + 8, 1 << 14).to_vec();
+                let mut some = Track::new(Codec::Mpa, "");
+                let mut splitter = frames::Splitter::new(&t.codec, false);
+                splitter.push(&head)?;
+                if splitter.finish(&mut some).is_some() {
+                    let bytes: u32 = some.packets.iter().map(|p| p.size).sum();
+                    let time: f32 = some.packets.iter().map(|p| p.length).sum();
+                    s.average = (bytes as f32 / time) as usize
+                }
+            } else {
+                let head = input.peek(pos + 8, (n as usize).min(1 << 16));
+                if let Some(g) = guess(head) {
+                    *t = g
+                }
+                t.fps = 25.
+            }
+        }
         if &id[2..] == b"pc" {
             pos = next;
             continue;
@@ -235,36 +392,33 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         if seen > COUNT {
             return None;
         }
-        let time = s.start
-            + if t.codec.audio() && s.size > 0 {
-                chunks[i].last().map_or(0, |c| c.0 + c.2 as u64) as f64 / s.average.max(1) as f64
-            } else {
-                s.units as f64 * s.scale / s.rate
-            };
-        s.units += 1;
-        if n > 0 {
-            let len = (n as usize).min((end - pos - 8) as usize);
-            let mut p = Packet::new(pos + 8, n as usize, time);
-            p.broken = std::mem::replace(&mut s.gaps, gaps) != gaps;
-            if t.codec.video() {
-                p.length = (s.scale / s.rate) as f32;
-                p.key = t.codec.intra()
-            } else {
-                p.key = true;
-                if let Some(f) = &t.pcm {
-                    p.length = (len / f.stride * f.unit) as f32 / f.rate as f32
-                }
-            }
-            let base = chunks[i].last().map_or(0, |c| c.0 + c.2 as u64);
-            chunks[i].push((base, pos + 8, len as u32));
-            t.packets.push(p)
-        }
+        let n = n as usize;
+        let broken = n > 0 && std::mem::replace(&mut s.gaps, gaps) != gaps;
+        s.chunk(
+            t,
+            &mut chunks[i],
+            pos + 8,
+            n.min((end - pos - 8) as usize),
+            broken,
+        );
         pos = next
     }
+    // The index still knows the chunks that are missing.
+    if layout.damaged
+        && let Some(at) = places[1]
+        && let Some(found) = indexed(input, &mut layout, &mut states, places[0], at)
+    {
+        chunks = found
+    }
     let expected = layout.expected;
-    if frames > 0 && let Some(s) = states.iter().zip(&layout.tracks).find(|(_, t)| t.codec.video()) {
+    if frames > 0
+        && let Some(s) = states
+            .iter()
+            .zip(&layout.tracks)
+            .find(|(_, t)| t.codec.video())
+    {
         let total = frames.max(s.0.length) as f64 * s.0.scale / s.0.rate;
-        if expected > end + 1 {
+        if expected > end + 1 || layout.damaged {
             layout.duration = total
         }
     }
@@ -276,17 +430,27 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             || t.codec == Codec::Aac && t.private.len() < 2;
         if framed {
             t.joined = Some(Joined::Chunks(chunks));
-            let times: Vec<_> = t
-                .packets
-                .iter()
-                .map(|p| (p.time, p.broken))
-                .collect();
+            let times: Vec<_> = t.packets.iter().map(|p| (p.time, p.broken)).collect();
             frames::sound(input, t, &times, s.size > 0)?
-        } else if matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Mpeg | Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Vc1) {
+        } else if matches!(
+            t.codec,
+            Codec::Avc
+                | Codec::Hevc
+                | Codec::Mpeg
+                | Codec::Vp8
+                | Codec::Vp9
+                | Codec::Av1
+                | Codec::Vc1
+        ) {
             frames::order(input, t)?
         }
     }
-    layout.tracks.iter().any(|t| !t.packets.is_empty()).then_some(layout)
+    layout.origin = layout.damaged.then_some(0.);
+    layout
+        .tracks
+        .iter()
+        .any(|t| !t.packets.is_empty())
+        .then_some(layout)
 }
 fn guess(b: &[u8]) -> Option<Track> {
     if b.starts_with(&[0xff, 0xd8]) {
@@ -316,6 +480,7 @@ fn describe(b: &[u8]) -> Option<(Track, State)> {
         size: le(h, 44)?,
         average: 0,
         units: 0,
+        bytes: 0,
         length: le(h, 32)?,
         gaps: 0,
     };

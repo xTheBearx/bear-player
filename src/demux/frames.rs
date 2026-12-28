@@ -343,12 +343,8 @@ impl Framer {
                         j += 3
                     }
                     if j >= 3 && j <= data.len() {
-                        self.tail = u32::from_be_bytes([
-                            255,
-                            data[j - 3],
-                            data[j - 2],
-                            data[j - 1],
-                        ]);
+                        self.tail =
+                            u32::from_be_bytes([255, data[j - 3], data[j - 2], data[j - 1]]);
                     }
                     continue;
                 }
@@ -412,14 +408,11 @@ impl Framer {
                 9 | 14 => header = true,
                 1 | 5 | 2 => {
                     slice = true;
-                    picture = d
-                        .scan(&head)
-                        .filter(|p| p.start)
-                        .map(|p| {
-                            // Gradual refresh ends in correct pictures too.
-                            let key = p.key || p.refresh.is_some();
-                            (key, p.fresh, p.poc as i64, p.hidden)
-                        })
+                    picture = d.scan(&head).filter(|p| p.start).map(|p| {
+                        // Gradual refresh ends in correct pictures too.
+                        let key = p.key || p.refresh.is_some();
+                        (key, p.fresh, p.poc as i64, p.hidden)
+                    })
                 }
                 10 | 11 => {
                     d.scan(&head);
@@ -497,6 +490,10 @@ impl Framer {
             self.marks.pop_front();
         }
         packet.broken |= std::mem::take(&mut self.broken);
+        if packet.broken {
+            // Counts on both sides of a gap cannot be compared.
+            self.group += 1
+        }
         if self.units.len() >= COUNT {
             return None;
         }
@@ -664,9 +661,7 @@ fn settle(units: &mut [Unit], fps: f64) {
         }
         return;
     }
-    let first = order
-        .iter()
-        .position(|&i| units[i].packet.time.is_finite());
+    let first = order.iter().position(|&i| units[i].packet.time.is_finite());
     let mut time = match first {
         Some(k) => units[order[k]].packet.time - k as f64 * step,
         None => 0.,
@@ -890,10 +885,32 @@ fn plausible(codec: &Codec, b: &[u8]) -> bool {
         && match codec {
             Codec::Avc => {
                 b[4] & 128 == 0
-                    && matches!((b[4] & 31, b[4] >> 5), (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0))
+                    && matches!(
+                        (b[4] & 31, b[4] >> 5),
+                        (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0)
+                    )
             }
-            _ => b[4] & 129 == 0 && b[5] >> 3 == 0 && b[5] & 7 > 0 && matches!(b[4] >> 1, 0..=9 | 16..=21 | 32..=40),
+            _ => {
+                b[4] & 129 == 0
+                    && b[5] >> 3 == 0
+                    && b[5] & 7 > 0
+                    && matches!(b[4] >> 1, 0..=9 | 16..=21 | 32..=40)
+            }
         }
+}
+/// Whether a unit can be a whole picture. Coded data never contains two zero
+/// bytes with a small one after them, unlike most other data.
+fn slice(codec: &Codec, b: &[u8]) -> bool {
+    let n = number(&b[..4]) as usize;
+    let first = match codec {
+        Codec::Avc => matches!(b[4] & 31, 1 | 5) && b[5] & 128 != 0,
+        _ => b[4] >> 1 < 22 && b[5] == 1 && b.get(6).is_some_and(|v| v & 128 != 0),
+    };
+    first
+        && n < 1 << 21
+        && !b[4..b.len().min(4 + n)]
+            .windows(3)
+            .any(|w| w[0] == 0 && w[1] == 0 && w[2] < 3)
 }
 /// A length-prefixed packet which carries parameter sets of its own.
 pub fn parameters(b: &[u8]) -> Option<Track> {
@@ -910,9 +927,7 @@ pub fn parameters(b: &[u8]) -> Option<Track> {
                 Codec::Avc => s[4] & 31 == 7,
                 _ => s[4] >> 1 == 33,
             };
-            s = s
-                .get(4 + number(&s[..4]) as usize..)
-                .unwrap_or_default()
+            s = s.get(4 + number(&s[..4]) as usize..).unwrap_or_default()
         }
         if found && whole {
             let mut t = Track::new(codec, "recovered");
@@ -928,7 +943,12 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
     let set = |codec: &Codec, b: &[u8]| {
         plausible(codec, b)
             && match codec {
-                Codec::Avc => b[4] & 31 == 7 && number(&b[..4]) < 512 && b.get(5).is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244)),
+                Codec::Avc => {
+                    b[4] & 31 == 7
+                        && number(&b[..4]) < 512
+                        && b.get(5)
+                            .is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244))
+                }
                 _ => b[4] == 66 && b[5] == 1 && number(&b[..4]) < 1024,
             }
             && b.get(4 + number(&b[..4]) as usize..)
@@ -954,11 +974,16 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
         if !plausible(&codec, &head) {
             let next = input.find(pos + 1, end, 1 << 13, |b| {
                 plausible(&codec, b)
-                    && b.get(4 + number(&b[..4]) as usize..)
+                    && (b
+                        .get(4 + number(&b[..4]) as usize..)
                         .is_some_and(|n| n.len() < 6 || plausible(&codec, n))
+                        || slice(&codec, b))
             });
             let Some(p) = next else { break };
-            framer.mark(f64::NAN, true);
+            // Sound lies between the pictures. More than that is a gap.
+            if p - pos > 1 << 17 || input.peek(pos, 4096).iter().all(|&v| v == 0) {
+                framer.mark(f64::NAN, true)
+            }
             pos = p;
             continue;
         }

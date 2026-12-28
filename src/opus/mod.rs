@@ -796,6 +796,9 @@ struct Link {
     packets: Vec<(usize, u64, usize)>,
     splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
     cursor: usize,
+    /// Granule position at the start, and the first packet after a gap.
+    zero: Option<u64>,
+    resumed: Option<usize>,
 }
 impl Link {
     fn new(b: &[u8]) -> Option<Self> {
@@ -805,7 +808,33 @@ impl Link {
             packets: vec![],
             splits: Default::default(),
             cursor: 0,
+            zero: None,
+            resumed: None,
         })
+    }
+    /// Fill a gap with silence once a position after it is known.
+    fn place(&mut self, granule: u64) {
+        let have = self.packets.last().map_or(0, |p| p.0) as u64;
+        let Some(zero) = self.zero else {
+            self.zero = Some(granule.saturating_sub(have));
+            return;
+        };
+        let missing = granule.saturating_sub(zero).saturating_sub(have) as usize;
+        let Some(at) = self.resumed.take().filter(|_| missing > 0) else {
+            return;
+        };
+        let start = self.packets[..at].last().map_or(0, |p| p.0);
+        let Some(steps) = crate::vorbis::silence(missing, start) else {
+            return;
+        };
+        for p in &mut self.packets[at..] {
+            p.0 += missing
+        }
+        let later = self.splits.split_off(&at);
+        self.splits
+            .extend(later.into_iter().map(|(k, v)| (k + steps.len(), v)));
+        self.packets
+            .splice(at..at, steps.into_iter().map(|end| (end, 0, 0)));
     }
     fn add(&mut self, packet: &[u8], ranges: &[(u64, usize)], padding: u64) -> Option<()> {
         if self.pad != 0 || self.packets.len() >= 4000000 {
@@ -867,6 +896,7 @@ impl Link {
         loop {
             crate::index::active()?;
             let &(stop, pos, n) = self.packets.get(self.cursor)?;
+            let before = self.cursor.checked_sub(1).map_or(0, |i| self.packets[i].0);
             let mut data = vec![];
             for &(p, len) in std::iter::once(&(pos, n))
                 .chain(self.splits.get(&self.cursor).into_iter().flatten())
@@ -877,7 +907,11 @@ impl Link {
                 r.read_exact(&mut data[i..]).ok()?;
             }
             let mut decoded = vec![];
-            if self.stream.packet(&data, &mut decoded).is_none() {
+            if n == 0 {
+                // Silence in place of missing packets.
+                self.stream.reset();
+                decoded.resize(stop - before, [0.; 2])
+            } else if self.stream.packet(&data, &mut decoded).is_none() {
                 if !m.recovery {
                     return None;
                 }
@@ -931,6 +965,11 @@ impl Track {
                     // Skip a damaged packet, keeping its neighbours.
                     let _ = links.last_mut()?.add(b, ranges, 0);
                 }
+                Ogg::Gap => {
+                    let l = links.last_mut()?;
+                    l.resumed = Some(l.packets.len())
+                }
+                Ogg::Position(n) => links.last_mut()?.place(n),
                 Ogg::End(n) => links.last_mut()?.finish(n),
             }
             Some(())

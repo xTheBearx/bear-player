@@ -159,11 +159,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     }
                 }
                 1 | 3 if size > 0 => {
-                    let mut p = Packet::new(
-                        body + at,
-                        size as usize,
-                        time + shift as f64 / 1000.,
-                    );
+                    let mut p = Packet::new(body + at, size as usize, time + shift as f64 / 1000.);
                     p.key = key;
                     p.broken = seen != gaps;
                     video = Some((i, gaps));
@@ -207,8 +203,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     t.rate = 8000
                 }
                 t.bits = bits;
-                t.pcm =
-                    pcm::Format::new(t.rate, bits, kind, false, mix::wave_order(t.channels));
+                t.pcm = pcm::Format::new(t.rate, bits, kind, false, mix::wave_order(t.channels));
                 if format == 1 {
                     t.codec = Codec::Other("Flash ADPCM".into())
                 }
@@ -246,5 +241,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     if !layout.damaged {
         layout.duration = 0.
     }
-    layout.tracks.iter().any(|t| !t.packets.is_empty()).then_some(layout)
+    layout
+        .tracks
+        .iter()
+        .any(|t| !t.packets.is_empty())
+        .then_some(layout)
 }

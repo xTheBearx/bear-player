@@ -371,6 +371,27 @@ pub(super) fn frames(m: &mut Media, info: &[u8], mut data: &[u8]) -> Option<()> 
     }
     Some(())
 }
+/// Write the stream description that a frame repeats in its own header.
+pub(super) fn describe(b: &[u8]) -> Option<Vec<u8>> {
+    let v = *b.get(3)? as usize;
+    let mode = v >> 4;
+    let channels = if mode < 8 { mode + 1 } else { 2 };
+    let depth = [0, 8, 12, 0, 16, 20, 24, 32][v >> 1 & 7];
+    let rate = [
+        0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000,
+    ];
+    let rate = *rate.get((b[2] & 15) as usize).filter(|&&v| v > 0)?;
+    if depth == 0 {
+        return None;
+    }
+    let mut info = vec![0; 34];
+    let meta = (rate as u64) << 44 | (channels as u64 - 1) << 41 | (depth as u64 - 1) << 36;
+    info[10..18].copy_from_slice(&meta.to_be_bytes());
+    let size = Info::new(&info)?.header(b)?.count as u16;
+    info[..2].copy_from_slice(&size.to_be_bytes());
+    info[2..4].copy_from_slice(&size.to_be_bytes());
+    Some(info)
+}
 // Ogg FLAC mapping: unwrap one logical stream, retaining native metadata.
 pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
     let mut serial = None;

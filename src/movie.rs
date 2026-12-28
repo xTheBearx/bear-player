@@ -140,7 +140,13 @@ fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
 }
 impl View {
     /// Decoder and display order. Returns the times of the pictures as well.
-    fn new(m: &mut Media, input: &mut Input, t: &Track, holes: &Holes, track: usize) -> Option<(Self, Vec<f64>)> {
+    fn new(
+        m: &mut Media,
+        input: &mut Input,
+        t: &Track,
+        holes: &Holes,
+        track: usize,
+    ) -> Option<(Self, Vec<f64>)> {
         let times = times(t, if t.fps > 0. { t.fps } else { 25. });
         let lost = lost(t, &times, holes);
         let mut order: Vec<u32> = (0..t.packets.len() as u32)
@@ -174,7 +180,9 @@ impl View {
             // These describe the size in their own headers.
             Codec::Vp8 | Codec::Vp9 | Codec::Av1 => (m.w, m.h) = (0, 0),
             Codec::Jpeg => {
-                let first = order.iter().find_map(|&i| t.data(input, &t.packets[i as usize]));
+                let first = order
+                    .iter()
+                    .find_map(|&i| t.data(input, &t.packets[i as usize]));
                 if let Some((w, h)) = first.and_then(|b| jpeg_size(&b))
                     && (m.w == 0 || m.w != w || m.h != 2 * h)
                 {
@@ -417,7 +425,14 @@ impl Ear {
         self.total = pos.max(0) as usize
     }
     /// Decode a window that begins at `n` and ends with a packet.
-    fn load(&mut self, m: &mut Media, input: &mut Input, t: &Track, n: usize, count: usize) -> Option<()> {
+    fn load(
+        &mut self,
+        m: &mut Media,
+        input: &mut Input,
+        t: &Track,
+        n: usize,
+        count: usize,
+    ) -> Option<()> {
         let n = n as i64;
         let end = n + count as i64;
         // Ends of packets never decrease, unlike those of empty ones.
@@ -492,7 +507,12 @@ impl Ear {
     }
 }
 impl Movie {
-    fn new(m: &mut Media, mut input: Input, mut layout: Layout, selected: usize) -> Result<Self, String> {
+    fn new(
+        m: &mut Media,
+        mut input: Input,
+        mut layout: Layout,
+        selected: usize,
+    ) -> Result<Self, String> {
         let tolerant = layout.damaged || layout.holes.any();
         m.recovery |= tolerant;
         let mut notice = None;
@@ -515,9 +535,11 @@ impl Movie {
                     ))
                 }
             }
-        } else if let Some(t) = layout.tracks.iter().find(|t| {
-            matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0
-        }) {
+        } else if let Some(t) = layout
+            .tracks
+            .iter()
+            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0)
+        {
             notice = Some(format!(
                 "This file's video is {}, which cannot be decoded",
                 t.codec.name()
@@ -544,9 +566,11 @@ impl Movie {
                     ));
                 }
             }
-        } else if let Some(t) = layout.tracks.iter().find(|t| {
-            matches!(&t.codec, Codec::Other(_)) && t.channels > 0
-        }) {
+        } else if let Some(t) = layout
+            .tracks
+            .iter()
+            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.channels > 0)
+        {
             notice.get_or_insert(format!(
                 "This file's sound is {}, which cannot be decoded",
                 t.codec.name()
@@ -625,13 +649,9 @@ impl Movie {
     fn gaps(&self, m: &Media, origin: f64) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = vec![];
         let mut end = 0f64;
-        let mut add = |a: f64, b: f64| {
-            if b - a > 0.05 {
-                match out.last_mut() {
-                    Some(p) if a - p.1 < 0.05 => p.1 = p.1.max(b),
-                    _ => out.push((a, b)),
-                }
-            }
+        let mut add = |a: f64, b: f64| match out.last_mut() {
+            Some(p) if a - p.1 < 0.05 => p.1 = p.1.max(b),
+            _ => out.push((a, b)),
         };
         if let Some(v) = &self.video {
             let t = &self.layout.tracks[v.track];
@@ -667,6 +687,8 @@ impl Movie {
         if total - end > 1. {
             add(end, total)
         }
+        // A frame here and there is no loss.
+        out.retain(|r| r.1 - r.0 > 0.05);
         out
     }
     pub fn open(path: &Path, selected: usize) -> Result<Option<Media>, String> {
@@ -751,6 +773,9 @@ impl Movie {
         }
         if !ok || m.frames.is_empty() {
             index::active().ok_or("Open cancelled")?;
+            if self.layout.holes.hit(0..1) {
+                return Err(demux::START.into());
+            }
             return Err(format!(
                 "The {} video in this file is damaged or uses an unsupported feature",
                 t.codec.name()
