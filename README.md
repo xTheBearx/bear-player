@@ -20,6 +20,14 @@ Use `--portable` to store history and seek indexes in a writable bear-player dir
 
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
 
+## Default applications
+
+Open **File → Default apps**. Select individual types across Audio, Video, Images and Playlists. Each visit starts with an empty selection. Clear selection and Cancel leave your system defaults alone. Caption sidecars require a media file and are excluded.
+
+- On Windows, choose **Open Windows Settings** to register Bear Player for the selected extensions under your user account. In Default apps, confirm Bear Player for each extension. On older Windows versions, search for the extension on that page.
+- On Linux, choose **Apply selected**. The desktop uses MIME types, so aliases such as JPG and JPEG share one choice. Some desktops also recognize other extensions for the same type. Bear Player creates a per-user launcher and adds missing raw media patterns under XDG_DATA_HOME. This requires GIO and shared-mime-info.
+- These explicit changes affect the operating system even in private mode. Keep the executable in its installed location. To undo a choice, select another application in system settings.
+
 ## Packages
 
 The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6). The Windows packaging script runs an unattended install and uninstall in a fresh temporary directory.

@@ -100,59 +100,7 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
         .map_err(|e| e.to_string())?
         .flatten()
         .map(|d| d.path())
-        .filter(|p| {
-            p.is_file()
-                && matches!(
-                    extension(p).as_str(),
-                    "ac3"
-                        | "eac3"
-                        | "asf"
-                        | "wmv"
-                        | "wma"
-                        | "ec3"
-                        | "mp2"
-                        | "mp3"
-                        | "mp4"
-                        | "mov"
-                        | "m4a"
-                        | "mkv"
-                        | "ts"
-                        | "mpg"
-                        | "mpeg"
-                        | "vob"
-                        | "ivf"
-                        | "m1v"
-                        | "m2v"
-                        | "m2ts"
-                        | "mts"
-                        | "mka"
-                        | "webm"
-                        | "avi"
-                        | "wav"
-                        | "aiff"
-                        | "aif"
-                        | "aac"
-                        | "flac"
-                        | "ogg"
-                        | "opus"
-                        | "oga"
-                        | "au"
-                        | "h264"
-                        | "h265"
-                        | "265"
-                        | "hevc"
-                        | "264"
-                        | "avc"
-                        | "y4m"
-                        | "png"
-                        | "jpg"
-                        | "jpeg"
-                        | "bmp"
-                        | "gif"
-                        | "rf64"
-                        | "bw64"
-                )
-        })
+        .filter(|p| p.is_file() && associations::media_extension(&extension(p)))
         .collect::<Vec<_>>();
     paths.sort_by_cached_key(|p| p.to_string_lossy().to_lowercase());
     Ok(paths)

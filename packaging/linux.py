@@ -20,7 +20,7 @@ Architecture: {arch}
 Maintainer: Bear Player project <noreply@github.com>
 Section: video
 Priority: optional
-Depends: libsdl2-2.0-0 (>= 2.0.16), fonts-dejavu-core, libglib2.0-0, curl, ca-certificates, libc6, libgcc-s1
+Depends: libsdl2-2.0-0 (>= 2.0.16), fonts-dejavu-core, libglib2.0-0, libglib2.0-bin, shared-mime-info, curl, ca-certificates, libc6, libgcc-s1
 Recommends: zenity | kdialog
 Description: Rust desktop media player with local playlists and captions
 """)

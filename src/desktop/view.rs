@@ -280,6 +280,110 @@ struct Bar<'a> {
     theme: skins::Theme,
 }
 impl Bar<'_> {
+    fn defaults(&mut self, w: i32, h: i32, picker: &associations::Picker) {
+        let x = (w - 800) / 2;
+        let y = (h - 444) / 2;
+        self.buttons.push((rect(0, 0, w, h), Action::Hide));
+        fill(self.c, rect(0, 0, w, h), Color::RGBA(0, 0, 0, 160));
+        fill(self.c, rect(x, y, 800, 444), self.theme.panel);
+        label(
+            self.c,
+            self.f,
+            "Open with Bear Player",
+            x + 22,
+            y + 34,
+            21.,
+            self.theme.ink,
+            748,
+        );
+        let hint = if cfg!(windows) {
+            "Select extensions, then confirm each default in Windows Settings."
+        } else {
+            "Select file types to change. Extensions sharing a MIME type change together."
+        };
+        label(
+            self.c,
+            self.f,
+            hint,
+            x + 22,
+            y + 60,
+            15.,
+            self.theme.muted,
+            750,
+        );
+        for (i, name) in associations::GROUPS.iter().enumerate() {
+            self.button(
+                rect(x + 22 + i as i32 * 190, y + 77, 184, 32),
+                name,
+                Action::Group(i),
+                picker.group == i,
+            )
+        }
+        for (j, (i, item)) in associations::TYPES
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.group == picker.group)
+            .enumerate()
+        {
+            let selected = picker.selected.contains(&i);
+            let text = format!(
+                "{}  {}",
+                if selected { "[x]" } else { "[ ]" },
+                item.extensions
+            );
+            self.button(
+                rect(
+                    x + 22 + (j % 4) as i32 * 190,
+                    y + 122 + (j / 4) as i32 * 37,
+                    184,
+                    33,
+                ),
+                &text,
+                Action::FileType(i),
+                selected,
+            );
+        }
+        label(
+            self.c,
+            self.f,
+            "Only selected types are applied. Other defaults stay unchanged.",
+            x + 22,
+            y + 365,
+            14.,
+            self.theme.muted,
+            750,
+        );
+        self.button(
+            rect(x + 22, y + 386, 128, 36),
+            "Cancel",
+            Action::Hide,
+            false,
+        );
+        self.button(
+            rect(x + 160, y + 386, 144, 36),
+            "Clear selection",
+            Action::ResetSelection,
+            false,
+        );
+        let enabled = !picker.selected.is_empty() && !picker.busy();
+        let verb = if picker.busy() {
+            "Working…"
+        } else if cfg!(windows) {
+            "Open Windows Settings"
+        } else {
+            "Apply selected"
+        };
+        self.button(
+            rect(x + 516, y + 386, 260, 36),
+            &format!("{verb}  ({})", picker.selected.len()),
+            if enabled {
+                Action::ApplyDefaults
+            } else {
+                Action::ResetSelection
+            },
+            enabled,
+        )
+    }
     fn button(&mut self, r: Rect, s: &str, a: Action, active: bool) {
         let hover = r.contains_point(self.mouse);
         let theme = self.theme;
@@ -848,7 +952,14 @@ pub(super) fn present(
                 }
                 94
             }
+            super::Menu::Defaults => {
+                b.defaults(w, h, &ui.defaults);
+                p.ui.buttons = b.buttons;
+                b.c.present();
+                return Ok(());
+            }
             super::Menu::Files => {
+                item("Default apps…", Menu(super::Menu::Defaults));
                 item("Local media servers…", Browse(None));
                 item("Open network…    Ctrl+N", Menu(super::Menu::Network));
                 item(

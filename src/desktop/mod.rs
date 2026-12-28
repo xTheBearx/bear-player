@@ -1,4 +1,5 @@
 use super::*;
+mod associations;
 mod bindings;
 mod captions;
 mod capture;
@@ -55,6 +56,7 @@ enum Menu {
     Chapters,
     Color,
     Skins,
+    Defaults,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -90,6 +92,10 @@ enum Action {
     Sync(usize),
     Accent(Option<usize>),
     SelectSkin(Skin),
+    Group(usize),
+    FileType(usize),
+    ApplyDefaults,
+    ResetSelection,
     ToggleQueue,
     Hide,
     Remove,
@@ -101,6 +107,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    defaults: associations::Picker,
     disc: Vec<bear_player::dvd::Destination>,
     disc_revision: u64,
     navigation: bear_player::dvd::Navigation,
@@ -596,6 +603,10 @@ impl Player {
                 }
             }
             Action::Menu(m) => {
+                if m == Menu::Defaults {
+                    self.ui.defaults.selected.clear();
+                    self.ui.defaults.group = 0;
+                }
                 if m == Menu::Disc {
                     self.ui.disc_revision = self.ui.disc_revision.wrapping_add(1);
                     (self.ui.disc, self.ui.disc_picture) = self
@@ -766,6 +777,24 @@ impl Player {
                     self.cues = v.clone()
                 }
             }
+            Action::Group(group) if old == Some(Menu::Defaults) => {
+                self.ui.defaults.group = group;
+                self.ui.menu = old;
+            }
+            Action::FileType(i) if old == Some(Menu::Defaults) => {
+                let selected = &mut self.ui.defaults.selected;
+                if !selected.insert(i) {
+                    selected.remove(&i);
+                }
+                self.ui.menu = old;
+            }
+            Action::ResetSelection if old == Some(Menu::Defaults) => {
+                self.ui.defaults.selected.clear();
+                self.ui.menu = old;
+            }
+            Action::ApplyDefaults if old == Some(Menu::Defaults) => {
+                self.msg = self.ui.defaults.apply();
+            }
             Action::SelectSkin(skin) => {
                 if skin != self.ui.history.skin {
                     self.ui.history.skin = skin;
@@ -927,6 +956,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         let (w, h) = c.output_size()?;
         p.refresh_folder();
         p.ui.servers.poll();
+        if let Some(message) = p.ui.defaults.poll() {
+            p.msg = message;
+        }
         p.update_capture(w as i32, h as i32);
         let typing = matches!(
             p.ui.menu,
@@ -1426,6 +1458,37 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.pos, 6.);
         }
     }
+    p.action(Action::Menu(Menu::Defaults), &mut c).unwrap();
+    for group in 0..associations::GROUPS.len() {
+        p.action(Action::Group(group), &mut c).unwrap();
+        view::present(&mut surface, &mut c, &font, p).unwrap();
+        let mut visible = 0;
+        for (r, a) in &p.ui.buttons {
+            if let Action::FileType(i) = a {
+                assert_eq!(associations::TYPES[*i].group, group);
+                assert!(
+                    matches!(p.hit(r.center().x,r.center().y),Some(Action::FileType(j)) if j==*i)
+                );
+                visible += 1;
+            }
+        }
+        assert_eq!(
+            visible,
+            associations::TYPES
+                .iter()
+                .filter(|t| t.group == group)
+                .count()
+        );
+        let first = p.hit(80, 160).unwrap();
+        assert!(matches!(first, Action::FileType(_)));
+        p.action(first, &mut c).unwrap();
+        assert_eq!(p.ui.defaults.selected.len(), group + 1);
+    }
+    p.action(Action::Hide, &mut c).unwrap();
+    p.action(Action::Menu(Menu::Defaults), &mut c).unwrap();
+    assert!(p.ui.defaults.selected.is_empty());
+    assert!(!p.ui.defaults.busy());
+    p.action(Action::Hide, &mut c).unwrap();
     c.window_mut().set_size(1100, 680).unwrap();
     p.action(Action::SelectSkin(Skin::HiFi), &mut c).unwrap();
     view::present(&mut surface, &mut c, &font, p).unwrap();
