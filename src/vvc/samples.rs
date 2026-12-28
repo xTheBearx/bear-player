@@ -148,9 +148,7 @@ fn window<'a>(
         return (&p.data[y as usize * p.stride + x as usize..], p.stride);
     }
     let [x0, y0, x1, y1] = limits;
-    let mut columns = [0u16; ROW];
-    for (i, v) in columns[..w as usize].iter_mut().enumerate() {
-        let mut at = x + i as i32;
+    let place = |mut at: i32| {
         if let Some([a, _, c, _]) = clip {
             at = at.clamp(a, c - 1)
         }
@@ -161,7 +159,22 @@ fn window<'a>(
                 at -= wrap
             }
         }
-        *v = at.clamp(x0, x1 - 1) as u16
+        at.clamp(x0, x1 - 1) as usize
+    };
+    // Most columns lie side by side.
+    let (mut from, mut to) = (x0.max(x), x1.min(x + w));
+    if let Some([a, _, c, _]) = clip {
+        from = from.max(a);
+        to = to.min(c)
+    }
+    if from >= to {
+        (from, to) = (x, x)
+    }
+    let (left, right) = ((from - x) as usize, (to - x) as usize);
+    let w = w as usize;
+    let mut columns = [0; ROW];
+    for i in (0..left).chain(right..w) {
+        columns[i] = place(x + i as i32)
     }
     for (i, row) in pad.chunks_exact_mut(ROW).take(h as usize).enumerate() {
         let mut at = y + i as i32;
@@ -169,8 +182,14 @@ fn window<'a>(
             at = at.clamp(b, d - 1)
         }
         let line = &p.data[at.clamp(y0, y1 - 1) as usize * p.stride..][..p.w];
-        for (v, &c) in row.iter_mut().zip(&columns[..w as usize]) {
-            *v = line[c as usize]
+        for i in 0..left {
+            row[i] = line[columns[i]]
+        }
+        if left < right {
+            row[left..right].copy_from_slice(&line[from as usize..to as usize])
+        }
+        for i in right..w {
+            row[i] = line[columns[i]]
         }
     }
     (&pad[..], ROW)
@@ -399,20 +418,36 @@ wide! {
     fn bilinear(
         src: &[u16], stride: usize, out: &mut Rough, w: usize, h: usize, v: Vector, shift: u32,
     ) {
-        let mut temp = [0i16; SIDE * 21];
-        let (a, b) = ((v.x & 15) as i16, (v.y & 15) as i16);
-        for (o, s) in temp.chunks_exact_mut(SIDE).zip(src.chunks(stride)).take(h + 1) {
-            for (o, s) in o[..w].iter_mut().zip(s.windows(2)) {
-                let v = (16 - a) as i32 * s[0] as i16 as i32 + a as i32 * s[1] as i16 as i32;
-                *o = ((v + ((1 << shift) >> 1)) >> shift) as i16
-            }
+        if w == 12 {
+            blend::<12>(src, stride, out, h, v, shift)
+        } else {
+            blend::<20>(src, stride, out, h, v, shift)
         }
-        for (y, o) in out.chunks_exact_mut(SIDE).take(h).enumerate() {
-            let (s, t) = temp[y * SIDE..].split_at(SIDE);
-            for ((o, &s), &t) in o[..w].iter_mut().zip(s).zip(t) {
-                let v = (16 - b) as i32 * s as i32 + b as i32 * t as i32;
-                *o = ((v + 8) >> 4) as i16
-            }
+    }
+}
+#[inline(always)]
+fn blend<const N: usize>(
+    src: &[u16],
+    stride: usize,
+    out: &mut Rough,
+    h: usize,
+    v: Vector,
+    shift: u32,
+) {
+    let mut temp = [[0u16; N]; 21];
+    let (a, b) = ((v.x & 15) as u16, (v.y & 15) as u16);
+    for (o, s) in temp.iter_mut().zip(src.chunks(stride)).take(h + 1) {
+        let (p, q) = (&s[..N], &s[1..N + 1]);
+        for i in 0..N {
+            // Half of the sum fits 16 bits, and its last bit has no effect.
+            let v = ((16 - a) * p[i] + a * q[i]) >> 1;
+            o[i] = (v + (1 << (shift - 2))) >> (shift - 1)
+        }
+    }
+    for (y, o) in out.chunks_exact_mut(SIDE).take(h).enumerate() {
+        let (p, q) = (&temp[y], &temp[y + 1]);
+        for (i, o) in o[..N].iter_mut().enumerate() {
+            *o = (((16 - b) * p[i] + b * q[i] + 8) >> 4) as i16
         }
     }
 }

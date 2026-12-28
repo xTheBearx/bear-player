@@ -106,6 +106,23 @@ impl Cu {
         [self.x, self.y, self.w, self.h]
     }
 }
+/// Memory that slices take over from each other.
+pub struct Buffers {
+    pub room: Room,
+    pub levels: Vec<i32>,
+    pub work: Box<[transform::Block; 3]>,
+    pub pieces: Vec<Piece>,
+}
+impl Default for Buffers {
+    fn default() -> Self {
+        Self {
+            room: Default::default(),
+            levels: vec![0; 3 << 14],
+            work: Box::new([[0; 4096]; 3]),
+            pieces: vec![],
+        }
+    }
+}
 impl Worker<'_> {
     /// Whether a sample next to the current tree block has been decoded.
     #[inline]
@@ -322,6 +339,16 @@ impl Worker<'_> {
         }
         if u.delta[1].is_some() {
             u.unit.flags |= Unit::DELTA_CHROMA
+        }
+        if u.unit.is(Unit::SUBBLOCKS) {
+            for i in (0..u.w.max(u.h)).step_by(8) {
+                if i < u.w {
+                    self.side.mark([u.x + i, u.y, 4, u.h], PART, 0)
+                }
+                if i < u.h {
+                    self.side.mark([u.x, u.y + i, u.w, 4], 0, PART << 1)
+                }
+            }
         }
         self.side.units[u.id as usize] = u.unit;
         if u.has_luma() && matches!(u.unit.mode, INTRA | PALETTE) {

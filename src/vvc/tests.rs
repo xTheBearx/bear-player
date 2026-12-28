@@ -98,66 +98,6 @@ fn checksums() {
     println!("{whole} of {all} streams equal");
 }
 
-/// Write a picture and its units to look for the first difference.
-pub fn dump(c: &Canvas, side: &Side) {
-    let Ok(dir) = std::env::var("BEAR_VVC_DUMP") else {
-        return;
-    };
-    let mut b = vec![];
-    for p in &c.planes {
-        b.extend(p.data.iter().flat_map(|v| v.to_le_bytes()))
-    }
-    std::fs::write(format!("{dir}/{}.yuv", c.poc), b).unwrap();
-    let mut text = String::new();
-    for tree in 0..2 {
-        for (cell, &id) in side.owner[tree].iter().enumerate() {
-            if id == Side::NONE {
-                continue;
-            }
-            let u = &side.units[id as usize];
-            if cell == side.cell(u.x as usize, u.y as usize) {
-                if c.slice
-                    .get((u.y as usize >> c.ctb) * c.ctbs + (u.x as usize >> c.ctb))
-                    .is_none_or(|v| *v as usize >= c.slices.len())
-                {
-                    continue;
-                }
-                let block = (u.y as usize >> c.ctb) * c.ctbs + (u.x as usize >> c.ctb);
-                text += &format!(
-                    "{tree} {} {} {} {} {u:?} {:?} {:?} slice {} {:?}\n",
-                    u.x,
-                    u.y,
-                    1 << u.w,
-                    1 << u.h,
-                    side.sao[block],
-                    side.filters[block],
-                    c.slice[block],
-                    c.motion[cell]
-                )
-            }
-        }
-    }
-    std::fs::write(format!("{dir}/{}.txt", c.poc), text).unwrap();
-    for s in &c.slices {
-        eprintln!("S {} {:?} {} {}", c.poc, s.deblock, s.mapped, s.kind)
-    }
-}
-#[test]
-#[ignore]
-fn packets() {
-    let path = std::env::var("BEAR_VVC_FILE").unwrap();
-    let file = std::fs::File::open(&path).unwrap();
-    let mut input = crate::demux::Input::new(Box::new(file)).unwrap();
-    let l = crate::demux::open(&mut input, "", false).unwrap().unwrap();
-    for t in &l.tracks {
-        for p in &t.packets {
-            println!(
-                "{} {} {} {} {} {}",
-                p.pos, p.size, p.time, p.key, p.hidden, p.broken
-            )
-        }
-    }
-}
 /// Time to decode a file, without output.
 #[test]
 #[ignore]

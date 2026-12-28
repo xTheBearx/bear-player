@@ -316,19 +316,17 @@ impl Frame<'_> {
     fn cell(&mut self, x: usize, y: usize, down: bool, slice: u16) {
         let cell = y * self.side.cols + x;
         let bits = self.side.edges[cell] >> down as usize;
+        if bits & (LEFT | PART | LEFT_CHROMA) == 0 {
+            return;
+        }
         let other = if down {
             cell - self.side.cols
         } else {
             cell - 1
         };
         let at = if down { y } else { x };
-        let id = self.side.owner[0][cell];
-        if id != Side::NONE {
-            let u = &self.side.units[id as usize];
-            let inner = at * 4 - if down { u.y } else { u.x } as usize;
-            if bits & LEFT != 0 || u.is(Unit::SUBBLOCKS) && inner % 8 == 0 {
-                self.luma(cell, other, [x, y], inner, down, slice)
-            }
+        if bits & (LEFT | PART) != 0 && self.side.owner[0][cell] != Side::NONE {
+            self.luma(cell, other, [x, y], down, slice)
         }
         let far = (8 << if down { self.dy } else { self.dx }) / 4;
         if bits & LEFT_CHROMA != 0 && at.is_multiple_of(far) && self.pic.planes.len() > 1 {
@@ -340,7 +338,6 @@ impl Frame<'_> {
         cell: usize,
         other: usize,
         [x, y]: [usize; 2],
-        inner: usize,
         down: bool,
         slice: u16,
     ) {
@@ -352,6 +349,11 @@ impl Frame<'_> {
         let same = p == q;
         let (p, q) = (&side.units[p as usize], &side.units[q as usize]);
         let edge = side.edges[cell] >> down as usize & LEFT != 0;
+        let inner = if down {
+            4 * y - q.y as usize
+        } else {
+            4 * x - q.x as usize
+        };
         let (a, b) = (side.blocks[0][other], side.blocks[0][cell]);
         let part = q.is(Unit::SUBBLOCKS) && inner.is_multiple_of(8);
         let row = 1 << (self.s.ctb - 2);

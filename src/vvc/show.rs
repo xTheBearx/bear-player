@@ -67,7 +67,8 @@ impl Current {
         let depth = self.s.depth;
         let [x, y, w, h] = self.p.crop(&self.s)?;
         let (dx, dy) = self.s.sub();
-        let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
+        let size = if depth > 8 { 2 } else { 1 };
+        let mut bytes = Vec::with_capacity(w * h * 3 * size);
         for (c, plane) in self.pic.planes.iter().enumerate() {
             let (dx, dy) = if c == 0 { (0, 0) } else { (dx, dy) };
             let rows = plane.data.chunks_exact(plane.stride);
@@ -76,7 +77,11 @@ impl Current {
                 if depth == 8 {
                     bytes.extend(row.iter().map(|&v| v as u8))
                 } else {
-                    bytes.extend(row.iter().flat_map(|&v| v.to_le_bytes()))
+                    let start = bytes.len();
+                    bytes.resize(start + 2 * row.len(), 0);
+                    for (b, v) in bytes[start..].chunks_exact_mut(2).zip(row) {
+                        b.copy_from_slice(&v.to_le_bytes())
+                    }
                 }
             }
         }

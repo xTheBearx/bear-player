@@ -151,6 +151,8 @@ pub const HAS_JOINT: u16 = 1024;
 /// Edges of blocks on the left of a cell. The next bit is for its top.
 pub const LEFT: u8 = 1;
 pub const LEFT_CHROMA: u8 = 16;
+/// The same inside of a unit with several vectors.
+pub const PART: u8 = 4;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Sao {
     /// Zero off, one band, two edge.
@@ -234,17 +236,17 @@ impl Side {
         }
     }
     /// Mark the left and top edges of a block.
-    pub fn mark(&mut self, area: [usize; 4], edge: u8) {
+    pub fn mark(&mut self, area: [usize; 4], left: u8, top: u8) {
         let [x, y, w, h] = area;
         let start = self.cell(x, y);
         for row in self.edges[start..]
             .chunks_mut(self.cols)
             .take(h.div_ceil(4))
         {
-            row[0] |= edge
+            row[0] |= left
         }
         for v in &mut self.edges[start..start + w.div_ceil(4)] {
-            *v |= edge << 1
+            *v |= top
         }
     }
 }

@@ -101,6 +101,7 @@ pub(crate) struct Decoder {
     spare: Vec<Canvas>,
     side: Side,
     strips: filter::Strips,
+    buffers: Option<unit::Buffers>,
     /// Count of the previous picture that others may depend on.
     prev: i32,
     /// The next random access point starts a new sequence.
@@ -135,6 +136,7 @@ impl Default for Decoder {
             spare: vec![],
             side: Side::default(),
             strips: Default::default(),
+            buffers: None,
             prev: 0,
             fresh: true,
             skip: false,
@@ -546,6 +548,7 @@ impl Decoder {
             let unit = 1 << c.s.min;
             (c.p.w / unit).saturating_sub(n) * unit
         });
+        let buffers = self.buffers.take().unwrap_or_default();
         let mut w = unit::Worker {
             c: cabac::Cabac::new(data, [Default::default(); context::COUNT]),
             s: &c.s,
@@ -563,7 +566,7 @@ impl Decoder {
                 collocated: c.s.collocated,
                 origin: [c.pic.window[0], c.pic.window[1]],
             },
-            room: Default::default(),
+            room: buffers.room,
             plan: inter::Plan::Blocks,
             area,
             scaling: c.scaling.as_deref(),
@@ -589,31 +592,25 @@ impl Decoder {
             chroma_offset: [0; 3],
             chroma_known: false,
             linear: false,
-            levels: vec![0; 3 << 14],
+            levels: buffers.levels,
             used: 0,
-            pieces: vec![],
-            work: Box::new([[0; 4096]; 3]),
+            pieces: buffers.pieces,
+            work: buffers.work,
             factor: None,
             pic: &mut c.pic,
         };
         w.pic.slices.push(info);
-        let r = w.slice();
-        #[cfg(test)]
-        if std::env::var("BEAR_VVC_TRACE").is_ok() {
-            eprintln!(
-                "R {:?} {} kind {} qp {} poc {} ty {ty} place {:?} parts {:?} at {} of {}",
-                r,
-                index,
-                sh.kind,
-                sh.qp,
-                w.pic.poc,
-                w.place,
-                sh.parts,
-                w.c.position(),
-                data.len()
-            )
+        let result = w.slice();
+        if result.is_none() {
+            w.levels.fill(0)
         }
-        r
+        self.buffers = Some(unit::Buffers {
+            room: w.room,
+            levels: w.levels,
+            work: w.work,
+            pieces: w.pieces,
+        });
+        result
     }
     /// Filter, show and store the picture being decoded, if any. In strict
     /// mode a picture with missing blocks is an error.
@@ -624,17 +621,10 @@ impl Decoder {
         let missing = c.pic.slice.contains(&Canvas::NONE);
         let broken = c.broken || missing;
         self.damaged |= broken;
-        #[cfg(test)]
-        if std::env::var("BEAR_VVC_RAW").is_ok() {
-            tests::dump(&c.pic, &self.side);
-            std::process::exit(0)
-        }
         if missing {
             c.conceal(&mut self.side, &self.refs)
         }
         c.filter(&self.side, &mut self.strips);
-        #[cfg(test)]
-        tests::dump(&c.pic, &self.side);
         #[cfg(test)]
         self.results.push(hash::Outcome {
             poc: c.pic.poc,

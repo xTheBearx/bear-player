@@ -410,16 +410,13 @@ vectorized! {
     /// sixteenths of a sample, and how much they differ there.
     fn search(a: &Rough, b: &Rough, w: usize, h: usize) -> (Vector, u32) {
         let at = |dx: i32, dy: i32| {
-            let mut sum = 0u32;
             let p = ((2 + dy) * SIDE as i32 + 2 + dx) as usize;
             let q = ((2 - dy) * SIDE as i32 + 2 - dx) as usize;
-            for y in (0..h).step_by(2) {
-                let (p, q) = (&a[p + y * SIDE..][..w], &b[q + y * SIDE..][..w]);
-                for (p, q) in p.iter().zip(q) {
-                    sum += (*p as i32 - *q as i32).unsigned_abs()
-                }
+            if w == 8 {
+                differ::<8>(&a[p..], &b[q..], h)
+            } else {
+                differ::<16>(&a[p..], &b[q..], h)
             }
-            sum
         };
         let middle = at(0, 0);
         let middle = middle - (middle >> 2);
@@ -447,6 +444,18 @@ vectorized! {
         }
         (v, best)
     }
+}
+/// Sum of differences of every second row, of samples with ten bits.
+#[inline(always)]
+fn differ<const N: usize>(a: &[i16], b: &[i16], h: usize) -> u32 {
+    let mut sums = [0u16; N];
+    for y in (0..h).step_by(2) {
+        let (p, q) = (&a[y * SIDE..][..N], &b[y * SIDE..][..N]);
+        for i in 0..N {
+            sums[i] += (p[i] - q[i]).unsigned_abs()
+        }
+    }
+    sums.iter().map(|&v| v as u32).sum()
 }
 /// Lowest point of a parabola through three values around the smallest one.
 fn vertex([a, b, c]: [i32; 3]) -> i32 {

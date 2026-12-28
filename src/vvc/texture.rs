@@ -302,7 +302,7 @@ impl Worker<'_> {
             Side::fill(&mut self.side.blocks[0], cols, p.area, v);
             // Narrow stripes share a cell.
             if x % 4 == 0 && y % 4 == 0 {
-                self.side.mark(p.area, LEFT)
+                self.side.mark(p.area, LEFT, LEFT << 1)
             } else if x % 4 == 0 {
                 let cell = self.side.cell(x, y);
                 self.side.edges[cell] |= LEFT
@@ -325,19 +325,12 @@ impl Worker<'_> {
                 }
             }
             Side::fill(&mut self.side.blocks[1], cols, area, v);
-            self.side.mark(area, LEFT_CHROMA)
+            self.side.mark(area, LEFT_CHROMA, LEFT_CHROMA << 1)
         }
     }
     /// Predict and reconstruct a unit.
     pub fn rebuild(&mut self, u: &Cu) {
         let intra = u.unit.mode == INTRA;
-        #[cfg(test)]
-        if std::env::var("BEAR_VVC_TRACE").is_ok() {
-            eprintln!(
-                "U {} {:?} {} {} {} {} {u:?} pieces {:?}",
-                self.pic.poc, u.tree, u.x, u.y, u.w, u.h, self.pieces
-            )
-        }
         if !intra {
             self.predict_unit(u);
             self.cover(u)
@@ -351,16 +344,6 @@ impl Worker<'_> {
             if p.luma {
                 if intra {
                     self.predict_luma(u, &p)
-                }
-                #[cfg(test)]
-                if std::env::var("BEAR_VVC_TRACE").is_ok() {
-                    let pl = &self.pic.planes[0];
-                    eprintln!(
-                        "P {} {} {:?}",
-                        u.x,
-                        u.y,
-                        &pl.data[p.area[1] * pl.stride + p.area[0]..][..p.area[2]]
-                    )
                 }
                 if p.coded[0] || u.act {
                     if !u.act {
@@ -387,20 +370,6 @@ impl Worker<'_> {
             for c in 1..3 {
                 if intra {
                     self.predict_chroma(u, c, area)
-                }
-                #[cfg(test)]
-                if std::env::var("BEAR_VVC_TRACE").is_ok() {
-                    let pl = &self.pic.planes[c];
-                    for j in 0..area[3].min(4) {
-                        eprintln!(
-                            "C{c} {} {} {:?} {:?} {factor:?}",
-                            u.x,
-                            u.y,
-                            &pl.data[(area[1] + j) * pl.stride + area[0]..][..area[2]],
-                            (p.coded[c] || p.joint || u.act)
-                                .then(|| &self.work[c][j * area[2]..][..area[2]])
-                        )
-                    }
                 }
                 if p.coded[c] || p.joint || u.act {
                     if let Some(f) = factor {
@@ -644,10 +613,6 @@ impl Worker<'_> {
             (2 * w, 2 * h)
         };
         let mut b = self.border(0, [x, y, wide, h], around, u.line);
-        #[cfg(test)]
-        if std::env::var("BEAR_VVC_TRACE").is_ok() && x == 104 && y == 0 {
-            eprintln!("B {around:?} {:?} {:?}", &b.left, &b.top)
-        }
         let plane = &mut self.pic.planes[0];
         let out = &mut plane.data[y * plane.stride + x..];
         let depth = self.s.depth;
