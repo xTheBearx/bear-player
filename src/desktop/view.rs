@@ -958,7 +958,20 @@ pub(super) fn present(
                 b.c.present();
                 return Ok(());
             }
+            super::Menu::Updates => {
+                item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Hide);
+                item(&ui.updates.message, Hide);
+                if ui.updates.tag().is_some() {
+                    item("Open installer and quit", InstallUpdate);
+                }
+                if !ui.updates.busy() {
+                    item("Check again", CheckUpdate);
+                }
+                item("Close    Esc", Hide);
+                94
+            }
             super::Menu::Files => {
+                item("Check for updates…", CheckUpdate);
                 item("Default apps…", Menu(super::Menu::Defaults));
                 item("Local media servers…", Browse(None));
                 item("Open network…    Ctrl+N", Menu(super::Menu::Network));

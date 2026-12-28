@@ -28,9 +28,17 @@ Open **File → Default apps**. Select individual types across Audio, Video, Ima
 - On Linux, choose **Apply selected**. The desktop uses MIME types, so aliases such as JPG and JPEG share one choice. Some desktops also recognize other extensions for the same type. Bear Player creates a per-user launcher and adds missing raw media patterns under XDG_DATA_HOME. This requires GIO and shared-mime-info.
 - These explicit changes affect the operating system even in private mode. Keep the executable in its installed location. To undo a choice, select another application in system settings.
 
+## Installation and updates
+
+Download the installer for your platform from [GitHub Releases](https://github.com/xTheBearx/bear-player/releases). Run `bear-player-setup.exe` on 64-bit Windows. The wizard installs for your account, offers a desktop shortcut and can launch the player. On Debian, Ubuntu or Mint, open the matching amd64 or arm64 `.deb` with a graphical package installer. Installing Bear Player leaves existing file defaults alone.
+
+Choose **File → Check for updates** to compare your installed version with the latest stable GitHub release. Checks run on demand, including in private mode. **Open installer and quit** downloads the matching installer, verifies its length and SHA-256 against GitHub's release metadata, then opens it and closes the player. Confirm the upgrade in the installer. On Linux, configure a package installer as the handler for `.deb` files. If a download or verification fails the player stays open. If a release has just appeared, wait for the installers to be published and check again.
+
+The updater uses curl and needs public HTTPS access to GitHub. The digest checks download integrity and relies on the GitHub repository and release publisher. No account tokens are needed. Downloading an update leaves a `bear-update-*` folder in the system temporary directory for the external installer. It can be removed after installation.
+
 ## Packages
 
-The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6). The Windows packaging script runs an unattended install and uninstall in a fresh temporary directory.
+The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6 or 7). The Windows packaging script runs an unattended install and uninstall in a fresh temporary directory.
 
 ## Build and run
 

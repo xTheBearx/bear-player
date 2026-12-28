@@ -1,5 +1,6 @@
 // Keep folder ingestion and the default-app picker on one extension list.
 // A Linux desktop associates a MIME type, Windows associates an extension.
+#[cfg(target_os = "linux")]
 use super::*;
 use std::{
     path::Path,

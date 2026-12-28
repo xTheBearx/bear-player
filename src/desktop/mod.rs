@@ -11,6 +11,7 @@ mod library;
 pub(super) mod picture;
 mod skins;
 use skins::Skin;
+mod updates;
 mod upnp;
 mod view;
 use files::{Dialog, History};
@@ -57,6 +58,7 @@ enum Menu {
     Color,
     Skins,
     Defaults,
+    Updates,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -95,6 +97,8 @@ enum Action {
     Group(usize),
     FileType(usize),
     ApplyDefaults,
+    CheckUpdate,
+    InstallUpdate,
     ResetSelection,
     ToggleQueue,
     Hide,
@@ -108,6 +112,7 @@ enum Action {
 #[derive(Default)]
 pub struct Desktop {
     defaults: associations::Picker,
+    updates: updates::Updates,
     disc: Vec<bear_player::dvd::Destination>,
     disc_revision: u64,
     navigation: bear_player::dvd::Navigation,
@@ -795,6 +800,14 @@ impl Player {
             Action::ApplyDefaults if old == Some(Menu::Defaults) => {
                 self.msg = self.ui.defaults.apply();
             }
+            Action::CheckUpdate => {
+                self.ui.updates.check();
+                self.ui.menu = Some(Menu::Updates);
+            }
+            Action::InstallUpdate if old == Some(Menu::Updates) => {
+                self.ui.updates.install();
+                self.ui.menu = old;
+            }
             Action::SelectSkin(skin) => {
                 if skin != self.ui.history.skin {
                     self.ui.history.skin = skin;
@@ -956,6 +969,13 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         let (w, h) = c.output_size()?;
         p.refresh_folder();
         p.ui.servers.poll();
+        if let Some(started) = p.ui.updates.poll() {
+            if started {
+                p.remember();
+                return Ok(());
+            }
+            p.msg = p.ui.updates.message.clone();
+        }
         if let Some(message) = p.ui.defaults.poll() {
             p.msg = message;
         }
@@ -1508,6 +1528,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Disc,
         Menu::Servers,
         Menu::Files,
+        Menu::Updates,
         Menu::Recent,
         Menu::Library,
         Menu::Search,
