@@ -101,8 +101,8 @@ The native H.265 decoder handles 4:2:0 I, P and B pictures, including Main 10
 samples, CABAC, planar/DC/angular prediction, inverse transforms, adaptive
 quantization, spatial and temporal motion candidates, fractional-sample
 interpolation, weighted prediction, wavefront rows, deblocking and sample adaptive offsets.
-Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use a single
-slice per picture with flat, default or custom scaling lists. Use closed GOPs for reliable random access. Some streams
+Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use independent
+slices with matching filter settings and flat, default or custom scaling lists. Use closed GOPs for reliable random access. Some streams
 with rectangular inter partitions fail decoding, including an x265
 rect=1:rd=5 test at 160×120. Tiles, long-term references, PCM and
 range extensions remain unsupported. The RGB display reduces decoded

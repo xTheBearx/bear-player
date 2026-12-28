@@ -14,7 +14,7 @@ struct Cell {
     depth: usize,
     mode: usize,
     qp: i32,
-    part: usize,
+    region: usize,
     skip: bool,
     mv: motion::Motion,
     edge: [bool; 2],
@@ -24,7 +24,8 @@ struct Plane {
     data: Vec<i32>,
     w: usize,
     h: usize,
-    done: Vec<bool>,
+    done: Vec<u32>,
+    region: u32,
 }
 struct Picture {
     planes: [Plane; 3],
@@ -40,7 +41,8 @@ impl Picture {
                 let h = s.h / d;
                 Plane {
                     data: vec![0; w * h],
-                    done: vec![false; w * h / 16],
+                    region: 1,
+                    done: vec![0; w * h / 16],
                     w,
                     h,
                 }
@@ -110,9 +112,9 @@ impl Frame<'_> {
     fn sao(&mut self, r: &mut Reader, col: usize, row: usize, cols: usize) -> Option<()> {
         let mut values = [Sao::default(); 3];
         if self.h.sao.contains(&true) {
-            if col > 0 && r.bin(SAOM)? != 0 {
+            if col > 0 && self.sao.len() > self.h.first && r.bin(SAOM)? != 0 {
                 values = *self.sao.last()?
-            } else if row > 0 && r.bin(SAOM)? != 0 {
+            } else if row > 0 && self.sao.len() >= self.h.first + cols && r.bin(SAOM)? != 0 {
                 values = self.sao[self.sao.len() - cols]
             } else {
                 for i in 0..3 {
@@ -236,7 +238,7 @@ impl Frame<'_> {
             }
         }
         for j in y / 4..(y + n) / 4 {
-            p.done[j * (p.w / 4) + x / 4..j * (p.w / 4) + (x + n) / 4].fill(true)
+            p.done[j * (p.w / 4) + x / 4..j * (p.w / 4) + (x + n) / 4].fill(p.region)
         }
         Some(())
     }
@@ -310,12 +312,12 @@ impl Frame<'_> {
             return Some(());
         }
         let depth = s.ctb - l;
-        let left = if x > 0 {
+        let left = if x > 0 && self.pic.cell(x - 1, y).region == self.h.first + 1 {
             self.pic.cell(x - 1, y)
         } else {
             Cell::default()
         };
-        let up = if y > 0 {
+        let up = if y > 0 && self.pic.cell(x, y - 1).region == self.h.first + 1 {
             self.pic.cell(x, y - 1)
         } else {
             Cell::default()
@@ -338,6 +340,7 @@ impl Frame<'_> {
                 self.tree(r, x + i % 2 * (n / 2), y + i / 2 * (n / 2), l - 1)?
             }
         } else {
+            self.pic.fill(x, y, n, |c| c.region = self.h.first + 1);
             self.loss = self.p.loss && r.bin(LOSS)? != 0;
             let skip = self.h.kind != 2
                 && r.bin(SKIP + usize::from(left.skip) + usize::from(up.skip))? != 0;
@@ -352,7 +355,7 @@ impl Frame<'_> {
             self.pic.fill(x, y, n, |c| {
                 c.depth = depth;
                 c.qp = self.qp;
-                c.part = n
+                c.region = self.h.first + 1
             });
         }
         if depth == group || !split && depth < group {
@@ -363,6 +366,7 @@ impl Frame<'_> {
 }
 #[derive(Default)]
 pub(crate) struct Decoder {
+    partial: Option<(Picture, Vec<[Sao; 3]>, usize, i32)>,
     s: Option<Sequence>,
     p: Option<Parameters>,
     prev: i32,
@@ -419,13 +423,33 @@ impl Decoder {
         if (self.refs.len() + 1) * s.w * s.h * 12 > crate::LIMIT {
             return None;
         }
+        let (mut pic, sao) = if h.first == 0 {
+            if self.partial.is_some() {
+                return None;
+            }
+            (Picture::new(s), vec![])
+        } else {
+            let (prev, sao, kind, poc) = self.partial.take()?;
+            if kind != ty
+                || poc != h.poc
+                || sao.len() != h.first
+                || prev.planes[0].w != s.w
+                || prev.planes[0].h != s.h
+            {
+                return None;
+            }
+            (prev, sao)
+        };
+        for plane in &mut pic.planes {
+            plane.region = h.first as u32 + 1
+        }
         let mut frame = Frame {
             refs: &self.refs,
             s,
             p,
             h: &h,
-            pic: Picture::new(s),
-            sao: vec![],
+            pic,
+            sao,
             qp: h.qp,
             prior: h.qp,
             delta: false,
@@ -446,9 +470,10 @@ impl Decoder {
         }
         let mut saved = None;
         let mut r = Reader::hevc(bits, h.qp, &INIT[h.init], None)?;
-        for row in 0..rows {
-            if row > 0 && p.sync {
-                bytestream += h.offsets.get(row - 1)?;
+        let first_row = h.first / cols;
+        'picture: for row in first_row..rows {
+            if row > first_row && p.sync {
+                bytestream += h.offsets.get(row - first_row - 1)?;
                 at = bytestream - removed.partition_point(|&x| x < bytestream);
                 r = Reader::hevc(
                     Bits::new(raw.get(at..)?),
@@ -458,13 +483,21 @@ impl Decoder {
                 )?;
                 frame.prior = h.qp;
             }
-            for col in 0..cols {
+            for col in h.first.saturating_sub(row * cols)..cols {
                 frame.sao(&mut r, col, row, cols)?;
                 frame.tree(&mut r, col * n, row * n, s.ctb)?;
                 if col == 1 && p.sync {
                     saved = Some(r.contexts().to_vec())
                 }
-                if r.terminate()? != (row + 1 == rows && col + 1 == cols) {
+                let last = row + 1 == rows && col + 1 == cols;
+                if r.terminate()? {
+                    if last {
+                        break 'picture;
+                    }
+                    self.partial = Some((frame.pic, frame.sao, ty, h.poc));
+                    return Some(());
+                }
+                if last {
                     return None;
                 }
             }
@@ -503,6 +536,9 @@ pub fn annex(m: &mut Media, b: &[u8]) -> Option<()> {
         }
     }
     add(b.get(pos?..)?)?;
+    if d.partial.is_some() {
+        return None;
+    }
     let mut sorted = order
         .into_iter()
         .zip(std::mem::take(&mut m.frames))
@@ -538,7 +574,14 @@ impl Decoder {
     pub fn packet(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> Option<()> {
         let before = m.frames.len();
         if size == 0 {
-            self.nal(m, b)?
+            let mut start = 0;
+            for (i, v) in b.windows(3).enumerate() {
+                if v == [0, 0, 1] {
+                    self.nal(m, b.get(start..i)?)?;
+                    start = i + 3
+                }
+            }
+            self.nal(m, b.get(start..)?)?
         } else {
             while !b.is_empty() {
                 let len = b
@@ -549,6 +592,6 @@ impl Decoder {
                 b = &b[size + len..];
             }
         }
-        (m.frames.len() == before + 1).then_some(())
+        (m.frames.len() == before + 1 && self.partial.is_none()).then_some(())
     }
 }

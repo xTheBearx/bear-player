@@ -193,6 +193,7 @@ impl Sequence {
 }
 #[derive(Default, Clone)]
 pub struct Parameters {
+    pub dependent: bool,
     pub scaling: Option<residual::Scaling>,
     pub output: bool,
     pub extra: usize,
@@ -221,8 +222,8 @@ impl Parameters {
     pub fn parse(r: &mut Bits) -> Option<Self> {
         r.ue()?;
         r.ue()?;
-        r.skip(1)?;
         let mut p = Self {
+            dependent: r.flag()?,
             output: r.flag()?,
             extra: r.get(3)?,
             hide: r.flag()?,
@@ -264,6 +265,8 @@ impl Parameters {
 }
 #[derive(Default)]
 pub struct Slice {
+    pub first: usize,
+    pub across: bool,
     pub kind: usize,
     pub poc: i32,
     pub qp: i32,
@@ -285,15 +288,27 @@ pub struct Slice {
 }
 impl Slice {
     pub fn parse(r: &mut Bits, ty: usize, s: &Sequence, p: &Parameters, prev: i32) -> Option<Self> {
-        if !r.flag()? {
-            return None;
-        }
+        let leading = r.flag()?;
         if (16..=23).contains(&ty) {
             r.skip(1)?
         }
         r.ue()?;
+        let count = s.w.div_ceil(1 << s.ctb) * s.h.div_ceil(1 << s.ctb);
+        let first = if leading {
+            0
+        } else {
+            if p.dependent && r.flag()? {
+                return None;
+            }
+            let n = r.get(count.next_power_of_two().ilog2() as usize)?;
+            if n == 0 || n >= count {
+                return None;
+            }
+            n
+        };
         r.skip(p.extra)?;
         let mut h = Self {
+            first,
             kind: r.ue()?,
             qp: p.qp,
             chroma: p.chroma,
@@ -430,9 +445,7 @@ impl Slice {
                 h.tc = 2 * r.se()?
             }
         }
-        if p.across && (!h.disabled || h.sao.contains(&true)) {
-            r.skip(1)?
-        }
+        h.across = p.across && (!h.disabled || h.sao.contains(&true)) && r.flag()?;
         if p.sync {
             let n = r.ue()?;
             if n > 0 {

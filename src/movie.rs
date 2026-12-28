@@ -976,6 +976,14 @@ impl Movie {
                         *old = Some(data)
                     }
                     0..=31 => {
+                        if size < 3 {
+                            return None;
+                        }
+                        if read(file, (start + 2, 1))?[0] & 128 == 0 {
+                            let packet = movie.video.last_mut()?;
+                            packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
+                            continue;
+                        }
                         if (16..=21).contains(&ty) {
                             movie.keys.push(movie.video.len())
                         }

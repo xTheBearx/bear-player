@@ -18,7 +18,11 @@ pub fn modes(
     for (i, &f) in flags[..count].iter().enumerate() {
         let xx = x + i % 2 * step;
         let yy = y + i / 2 * step;
-        let a = if xx > 0 { pic.cell(xx - 1, yy).mode } else { 1 };
+        let a = if xx > 0 && pic.cell(xx - 1, yy).region == pic.cell(xx, yy).region {
+            pic.cell(xx - 1, yy).mode
+        } else {
+            1
+        };
         let b = if yy % ctb != 0 {
             pic.cell(xx, yy - 1).mode
         } else {
@@ -83,7 +87,7 @@ pub fn predict(
     for i in 0..=4 * n {
         let xx = (x + if i > start { i - start } else { 0 }).wrapping_sub(1);
         let yy = (y + start.saturating_sub(i)).wrapping_sub(1);
-        if xx < p.w && yy < p.h && p.done[yy / 4 * (p.w / 4) + xx / 4] {
+        if xx < p.w && yy < p.h && p.done[yy / 4 * (p.w / 4) + xx / 4] == p.region {
             refs[i] = p.data[yy * p.w + xx]
         }
     }

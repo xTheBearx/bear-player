@@ -120,7 +120,11 @@ impl Frame<'_> {
             if a == 0 || b == 0 || a > self.s.w || b > self.s.h {
                 return None;
             }
-            let m = self.pic.cell(a - 1, b - 1).mv;
+            let cell = self.pic.cell(a - 1, b - 1);
+            if cell.region != self.h.first + 1 {
+                return None;
+            }
+            let m = cell.mv;
             (m != [None; 2]).then_some(m)
         })
     }
@@ -293,7 +297,7 @@ impl Frame<'_> {
                 let j = y / d + index / (w / d);
                 p.data[j * p.w + a] =
                     ((v + offset + (1 << (shift - 1))) >> shift).clamp(0, (1 << depth) - 1);
-                p.done[(j / 4) * (p.w / 4) + a / 4] = !self.p.constrained;
+                p.done[(j / 4) * (p.w / 4) + a / 4] = if self.p.constrained { 0 } else { p.region };
             }
         }
         for j in (y..y + h).step_by(4) {

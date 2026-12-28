@@ -89,7 +89,8 @@ pub fn apply(f: &mut Frame) {
                     let b = f.pic.cell(x, y);
                     let tu = coord % b.tu == 0;
                     let intra = a.mv == [None; 2] || b.mv == [None; 2];
-                    if a.loss
+                    if !f.h.across && a.region != b.region
+                        || a.loss
                         || b.loss
                         || !tu && !b.edge[hor as usize]
                         || !intra && !(tu && (a.coded || b.coded) || motion::different(a.mv, b.mv))
@@ -163,6 +164,14 @@ pub fn apply(f: &mut Frame) {
                         continue;
                     }
                     let a = (dy * p.w as i32 + dx) as usize;
+                    if !f.h.across && f.h.first != 0 {
+                        let at = |j: usize| {
+                            f.pic.grid[(j / p.w * d / 4) * f.pic.cols + j % p.w * d / 4].region
+                        };
+                        if at(k - a) != at(k) || at(k + a) != at(k) {
+                            continue;
+                        }
+                    }
                     match (v - src[k - a]).signum() + (v - src[k + a]).signum() {
                         -2 => op.offset[0],
                         -1 => op.offset[1],
