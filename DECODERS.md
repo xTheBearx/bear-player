@@ -165,9 +165,13 @@ Transform sizes can also be selected per macroblock or per coded inter block.
 Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
 including UVSAMP and skipped-picture syntax. Interlaced frame and field
 coding remain unsupported.
-WMV3 Main profile supports progressive B and BI pictures. ASF playback reorders coded anchors and keeps the pair available for direct, forward, backward and interpolated prediction. B-picture tests cover scaled motion, nonzero vector differences, fixed 8×8 residuals and reverse seeking. Unsupported features include intra blocks inside B pictures, B-picture in-loop filtering, Advanced profile B prediction,
-range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
-pictures in ASF with a fixed sequence and entry point. The decoder removes
+WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
+ASF playback reorders coded anchors and keeps both available for direct,
+forward, backward and interpolated prediction. Tests cover scaled motion,
+nonzero vector differences, intra macroblocks, split residual transforms,
+in-loop filtering and reverse seeking. B-picture overlap smoothing and
+variable quantization remain unverified. Range reduction and scaled pictures
+are unsupported. WVC1 requires a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
 NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,
 changing headers and mixed quantizers remain unsupported.

@@ -1849,6 +1849,43 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",18)
         example("seek",name+".wmv")
+    # Exercise non-skipped B macroblocks. Intra and direct modes share the
+    # same anchor pair. The split transforms use alternating residual signs.
+    for case,(tag,kind) in enumerate([("intra",0),("ac",0),("wide",1),("tall",2),("small",3)]):
+        header[extra:extra+4]=bytes.fromhex("46a9881d" if kind else "46a9801d")
+        movie=bytearray(header)
+        for i,pic in enumerate(anchors):
+            movie+=chunk("0001"+pic[3:])
+            if not i:
+                continue
+            bits="0000000"+"001100"+"1"+"00000"*2+"0000"+("1"+f"{kind:02b}" if kind else "")+"110"
+            first=True
+            for mb in range(80):
+                if not kind:
+                    if mb%5==3:
+                        bits+="11"
+                        continue
+                    bits+="00"+("001101" if case==0 else "111")+str(i%2)
+                    if case:
+                        bits+="11"
+                    for j in range(6):
+                        bits+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
+                        if case:
+                            bits+="0000011001"+("10111" if first else "")
+                            first=False
+                            bits+=f"{(mb+j)%63:06b}{j%2}00101"
+                else:
+                    bits+="10"+"000001"+("01" if kind==3 else "0")
+                    for k in range(4 if kind==3 else 2):
+                        bits+="0000011001"+("10111" if first else "")
+                        first=False
+                        bits+=format((mb+k)%(16 if kind==3 else 32),"06b")+str(mb%2)+"00101"
+            movie+=chunk(bits)
+        name=f"bidirectional-{tag}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",11)
+        example("seek",name+".wmv")
     # A skipped macroblock still uses a remapped reference. Exercise
     # inversion, signed offsets and clipping before fractional motion.
     header[extra:extra+4]=bytes.fromhex("46a1800d")
@@ -2081,6 +2118,7 @@ with tempfile.TemporaryDirectory() as temp:
     entry=unit(14,"0100010000011000")
     progressive=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")+entry
     movie=sequence+entry
+    advanced_anchors=[]
     overlap=sequence+unit(14,"0100110000111000")
     for i,q in enumerate([3,6,8,9,12,19,5,11]):
         # 10x8 macroblocks leave a residual column after twelve 3x2 tiles.
@@ -2102,6 +2140,7 @@ with tempfile.TemporaryDirectory() as temp:
                 coefficients+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
             picture+=flags+coefficients
             both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
+        advanced_anchors.append(picture)
         overlap+=unit(13,both)
         # FCM=0, UVSAMP after rounding control except on skipped frames.
         progressive+=unit(13,"0"+picture[:4]+str(i%2)+picture[4:])
@@ -2113,6 +2152,18 @@ with tempfile.TemporaryDirectory() as temp:
             movie+=unit(13,packet)
         movie+=unit(13,"1111")
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
+    for case,mode in enumerate(("11","010","0110","0111","BI")):
+        stream=sequence+entry
+        for i,anchor in enumerate(advanced_anchors):
+            stream+=unit(13,anchor)
+            if i:
+                stream+=unit(13,"1110"+anchor[3:] if mode=="BI" else
+                             "101000"+"001100"+"0"+"00000"*2+"0000110"+mode*80)
+        name=f"bidirectional-advanced-{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     intensity=sequence+entry
     for fields in remapped:
         intensity+=unit(13,picture)+unit(13,fields)

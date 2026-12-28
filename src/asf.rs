@@ -32,6 +32,7 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
 }
 struct Parser {
     first_ms: Option<usize>,
+    frame_prefix: Option<u32>,
     startup: [Option<usize>; 3],
     pictures: Option<Vec<(u64, usize, u64, bool, bool)>>,
     id: usize,
@@ -83,6 +84,8 @@ impl Parser {
             *slot = Some(time);
         }
         if let Some(v) = &mut self.pictures {
+            self.frame_prefix =
+                (self.fmt.get(27..31) == Some(b"WVC1") && payload.len() < size).then_some(u32::MAX);
             let mut predicted = false;
             let mut bidir = false;
             let vc_repeat = if matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
@@ -94,7 +97,7 @@ impl Parser {
                     wmv::vc1::Sequence::wvc1(extra, w, h)
                 };
                 bidir = seq.is_some_and(|s| s.b_picture(payload));
-                predicted = seq.is_some_and(|s| s.wmv3_predicted(payload));
+                predicted = seq.is_some_and(|s| s.predicted_header(payload));
                 size == payload.len()
                     && !seq.is_some_and(|s| s.needs_pair())
                     && seq.and_then(|s| s.repeats(payload, w, h)).is_some()
@@ -201,6 +204,30 @@ impl Parser {
                 if offset != self.size - self.remaining {
                     return None;
                 }
+                // A frame start code and PTYPE can straddle ASF packets.
+                // Keep a four-byte window only until the type is available.
+                if let Some(mut prefix) = self.frame_prefix {
+                    for &byte in payload.iter() {
+                        if prefix == 0x10d {
+                            let frame = self.pictures.as_mut()?.last_mut()?;
+                            let seq = wmv::vc1::Sequence::wvc1(
+                                self.fmt.get(51..)?,
+                                le(&self.fmt, 0)?,
+                                le(&self.fmt, 4)?,
+                            )?;
+                            if let Some(kind) = seq.picture_type(byte) {
+                                frame.4 = matches!(kind, 8..=11 | 14);
+                                frame.3 &= matches!(kind, 12 | 13);
+                            }
+                            self.frame_prefix = None;
+                            break;
+                        }
+                        prefix = prefix << 8 | u32::from(byte);
+                    }
+                    if self.frame_prefix.is_some() {
+                        self.frame_prefix = Some(prefix);
+                    }
+                }
                 self.remaining = self.remaining.checked_sub(len)?;
                 self.add(pos, len)?;
             }
@@ -265,6 +292,7 @@ impl Parser {
         let (id, fmt) = sel?;
         let mut p = Self {
             first_ms: None,
+            frame_prefix: None,
             startup: [None; 3],
             pictures: video.then(Vec::new),
             id,
@@ -682,6 +710,7 @@ mod tests {
     fn parser() -> Parser {
         Parser {
             first_ms: None,
+            frame_prefix: None,
             startup: [None; 3],
             pictures: None,
             id: 1,

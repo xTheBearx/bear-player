@@ -339,19 +339,38 @@ impl Sequence {
         None
     }
     pub(crate) fn needs_pair(self) -> bool {
-        self.bframes && self.advanced.is_none()
+        self.bframes || self.advanced.is_some()
+    }
+    fn advanced_type(self, data: &[u8]) -> Option<u8> {
+        // A sequence header and entry point can precede the frame start code.
+        let at = data.windows(4).position(|v| v == [0, 0, 1, 13])?;
+        self.picture_type(*data.get(at + 4)?)
+    }
+    pub(crate) fn picture_type(self, byte: u8) -> Option<u8> {
+        if self.advanced?.interlace {
+            if byte & 0x80 != 0 {
+                return None;
+            }
+            Some((byte >> 3) & 15)
+        } else {
+            Some(byte >> 4)
+        }
     }
     pub(crate) fn b_picture(self, data: &[u8]) -> bool {
-        self.needs_pair()
+        if self.advanced.is_some() {
+            return matches!(self.advanced_type(data), Some(8..=11 | 14));
+        }
+        self.bframes
             && data
                 .first()
                 .is_some_and(|v| v & (48 >> (self.range as usize + self.interp as usize)) == 0)
     }
-    pub(crate) fn wmv3_predicted(self, data: &[u8]) -> bool {
-        self.advanced.is_none()
-            && data
-                .first()
-                .is_some_and(|v| v & (32 >> (self.range as usize + self.interp as usize)) != 0)
+    pub(crate) fn predicted_header(self, data: &[u8]) -> bool {
+        if self.advanced.is_some() {
+            return matches!(self.advanced_type(data), Some(0..=7 | 15));
+        }
+        data.first()
+            .is_some_and(|v| v & (32 >> (self.range as usize + self.interp as usize)) != 0)
     }
     pub(crate) fn render(
         self,
@@ -365,14 +384,36 @@ impl Sequence {
             return None;
         }
         if self.b_picture(data) {
-            let mut b = Bits::new(data);
-            b.skip(4 + self.interp as usize + self.range as usize)?;
+            let payload;
+            let mut rounding = distance % 2 == 0;
+            let mut b = if let Some(adv) = self.advanced {
+                if self.advanced_type(data) == Some(14) {
+                    return super::Decoder::crop(&self.decode(data, w, h)?, w, h);
+                }
+                payload = self.payload(data, w, h)?;
+                let mut bits = Bits::new(&payload);
+                if (adv.interlace && bits.flag()?) || bits.get(2)? != 2 {
+                    return None;
+                }
+                bits.skip(8 * adv.counter as usize + 2 * adv.pulldown as usize)?;
+                rounding = bits.flag()?;
+                bits.skip(adv.interlace as usize)?;
+                bits
+            } else {
+                let mut bits = Bits::new(data);
+                bits.skip(2 + self.interp as usize)?;
+                if self.range && bits.flag()? {
+                    return None;
+                }
+                bits.skip(2)?;
+                bits
+            };
             let code = b.get(3)?;
             let code = if code == 7 { 7 + b.get(4)? } else { code };
-            let frame = if code == 22 {
+            let frame = if code == 22 && self.advanced.is_none() {
                 self.decode(data, w, h)?
             } else {
-                self.bidirectional(b, w, h, code, decoder, distance)?
+                self.bidirectional(b, w, h, code, decoder, rounding)?
             };
             return super::Decoder::crop(&frame, w, h);
         }
@@ -409,7 +450,7 @@ impl Sequence {
         h: usize,
         code: usize,
         decoder: &super::Decoder,
-        distance: usize,
+        rounding: bool,
     ) -> Option<Vec<u8>> {
         let scale = *[
             128, 85, 170, 64, 192, 51, 102, 153, 204, 43, 215, 37, 74, 111, 148, 185, 222, 32, 96,
@@ -423,6 +464,9 @@ impl Sequence {
             return None;
         }
         let (q, index, half, uniform) = self.quant(&mut b)?;
+        if self.advanced.is_some_and(|a| a.post) {
+            b.skip(2)?;
+        }
         let mut range = 0;
         if self.extended {
             for _ in 0..3 {
@@ -437,14 +481,21 @@ impl Sequence {
         let skip = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
-        let fixed = !self.variable_transform || (b.flag()? && b.get(2)? == 0);
+        let frame_kind = if !self.variable_transform {
+            Some(0)
+        } else if b.flag()? {
+            Some(b.get(2)?)
+        } else {
+            None
+        };
         let selector = table(&mut b)?;
         let book = if index <= 8 && selector == 0 {
             114
         } else {
             97 + 2 * selector
         };
-        b.skip(1)?;
+        let dc = 92 + 2 * b.get(1)?;
+        let mut edges = [2 * mw, mw, mw].map(|cols| vec![None::<Neighbor>; 3 * cols]);
         let mut history = vec![[[0i32; 2]; 2]; mw * mh];
         let mut escape = Escape::default();
         let mut out = vec![0; past.len()];
@@ -460,8 +511,15 @@ impl Sequence {
             } else {
                 0
             };
-            let delta = difference(&mut b, first % 37, range, !cubic)?;
-            let mode = if both {
+            let intra = first % 37 == 36;
+            let delta = if intra {
+                [0; 2]
+            } else {
+                difference(&mut b, first % 37, range, !cubic)?
+            };
+            let mode = if intra {
+                3
+            } else if both {
                 2
             } else if !b.flag()? {
                 usize::from(scale >= 128)
@@ -476,7 +534,11 @@ impl Sequence {
                 for (a, pos, extent) in [(0, x, mw), (1, y, mh)] {
                     let v = decoder.colocated.get(k)?[a];
                     let offset = pos as i32 * 8;
-                    let v = 4 * (v >> 2).clamp(-8 - offset, extent as i32 * 8 - offset) + (v & 3);
+                    let v = if self.advanced.is_some() {
+                        v
+                    } else {
+                        4 * (v >> 2).clamp(-8 - offset, extent as i32 * 8 - offset) + (v & 3)
+                    };
                     for i in 0..2 {
                         let product = v * (scale - 256 * i as i32);
                         let d = if cubic {
@@ -489,8 +551,8 @@ impl Sequence {
                     }
                 }
             }
-            let mut coded = both && !skipped;
-            if !both {
+            let mut coded = both && !skipped || intra && first >= 37;
+            if !both && !intra {
                 let mut diffs = [[0; 2]; 2];
                 diffs[mode.min(1)] = delta;
                 coded = first >= 37;
@@ -517,8 +579,10 @@ impl Sequence {
                                 up.clamp(side.min(left), side.max(left))
                             }
                         };
-                        let origin = pos as i32 * 32;
-                        let v = predictor.clamp(-28 - origin, extent as i32 * 32 - 4 - origin);
+                        let step = if self.advanced.is_some() { 64 } else { 32 };
+                        let origin = pos as i32 * step;
+                        let v =
+                            predictor.clamp(4 - step - origin, extent as i32 * step - 4 - origin);
                         let limit = 1 << (WIDTHS[range][axis] - 1);
                         vectors[dir][axis] =
                             (v + diffs[dir][axis] + limit).rem_euclid(2 * limit) - limit;
@@ -526,74 +590,70 @@ impl Sequence {
                 }
             }
             history[k] = vectors;
+            let ac = intra && b.flag()?;
             let mask = if coded { b.code(cbpbook)? } else { 0 };
-            if mask != 0 && !fixed {
-                return None;
+            let mut fixed = frame_kind;
+            let mut initial = None;
+            if !intra && mask != 0 && fixed.is_none() {
+                let code = transform_code(&mut b, q, true)?;
+                initial = Some(code % 8);
+                if code >= 8 {
+                    fixed = Some(SHAPE[code % 8].0);
+                }
             }
-            for p in 0..3 {
-                let size = if p == 0 { 16 } else { 8 };
-                let stride = mw * size;
-                let base = [0, area, area + area / 4][p];
-                let mv: [[i32; 2]; 2] = std::array::from_fn(|i| {
-                    let v = vectors[i];
-                    if p == 0 {
-                        v
-                    } else {
-                        v.map(|t| {
-                            let d = (t + i32::from(t & 3 == 3)) >> 1;
-                            // Match the legacy WMV3 decoder convention on the second
-                            // pass of bidirectional compensation.
-                            if self.fast_uv && mode == 2 && i == 1 {
-                                d.signum() * ((d.abs() + 1) & !1)
-                            } else if self.fast_uv {
-                                d / 2 * 2
-                            } else {
-                                d
-                            }
-                        })
-                    }
-                });
-                for py in y * size..(y + 1) * size {
-                    for px in x * size..(x + 1) * size {
-                        let sample = |i: usize| {
-                            interpolate(
-                                &[past, future][i][base..],
-                                stride,
-                                [stride, mh * size],
-                                [px, py],
-                                mv[i],
-                                distance % 2 == 0,
-                                p == 0 && cubic,
-                            )
-                        };
-                        out[base + py * stride + px] = if mode == 2 {
-                            (sample(0) + sample(1) + 1) >> 1
+            if !intra {
+                for p in 0..3 {
+                    let size = if p == 0 { 16 } else { 8 };
+                    let stride = mw * size;
+                    let base = [0, area, area + area / 4][p];
+                    let mv: [[i32; 2]; 2] = std::array::from_fn(|i| {
+                        let v = vectors[i];
+                        if p == 0 {
+                            v
                         } else {
-                            sample(mode)
-                        } as u8;
+                            v.map(|t| {
+                                let d = (t + i32::from(t & 3 == 3)) >> 1;
+                                // Match the legacy WMV3 decoder convention on the second
+                                // pass of bidirectional compensation.
+                                if self.fast_uv && mode == 2 && i == 1 {
+                                    d.signum() * ((d.abs() + 1) & !1)
+                                } else if self.fast_uv {
+                                    d / 2 * 2
+                                } else {
+                                    d
+                                }
+                            })
+                        }
+                    });
+                    for py in y * size..(y + 1) * size {
+                        for px in x * size..(x + 1) * size {
+                            let sample = |i: usize| {
+                                interpolate(
+                                    &[past, future][i][base..],
+                                    stride,
+                                    if self.advanced.is_none() {
+                                        [stride, mh * size]
+                                    } else if p == 0 {
+                                        [w, h]
+                                    } else {
+                                        [w.div_ceil(2), h.div_ceil(2)]
+                                    },
+                                    [px, py],
+                                    mv[i],
+                                    rounding,
+                                    p == 0 && cubic,
+                                )
+                            };
+                            out[base + py * stride + px] = if mode == 2 {
+                                (sample(0) + sample(1) + 1) >> 1
+                            } else {
+                                sample(mode)
+                            } as u8;
+                        }
                     }
                 }
             }
             for j in 0..6 {
-                if mask & (32 >> j) == 0 {
-                    continue;
-                }
-                let mut coeff = [0; 64];
-                let mut z = 0;
-                loop {
-                    let (last, run, v) = escape.read(&mut b, book, q)?;
-                    z += run;
-                    let value = v * (2 * q as i32 + half as i32)
-                        + if uniform { 0 } else { v.signum() * q as i32 };
-                    if !(-2048..=2047).contains(&value) {
-                        return None;
-                    }
-                    coeff[*super::INTER.get(z)?] = value;
-                    if last {
-                        break;
-                    }
-                    z += 1;
-                }
                 let (base, stride) = if j < 4 {
                     (
                         (16 * y + 8 * (j / 2)) * mw * 16 + 16 * x + 8 * (j % 2),
@@ -602,10 +662,65 @@ impl Sequence {
                 } else {
                     (area + (j - 4) * area / 4 + 8 * y * mw * 8 + 8 * x, mw * 8)
                 };
-                for (i, r) in inverse(coeff).into_iter().enumerate() {
-                    let dst = &mut out[base + i / 8 * stride + i % 8];
-                    *dst = (*dst as i32 + r).clamp(0, 255) as u8;
+                let plane = if j < 4 { 0 } else { j - 3 };
+                let start = [0, area, area + area / 4][plane];
+                let col = (base - start) % stride / 8;
+                let row = (base - start) / stride / 8;
+                let cols = stride / 8;
+                let slot = row % 3 * cols + col;
+                let (residual, coded, _) = if intra {
+                    let a = intra_coefficients(
+                        &mut b,
+                        &mut escape,
+                        &mut edges[plane],
+                        cols,
+                        col,
+                        row,
+                        slot,
+                        q,
+                        half,
+                        uniform,
+                        dc,
+                        j,
+                        mask,
+                        book,
+                        ac,
+                    )?;
+                    (inverse(a), 15, 0)
+                } else {
+                    edges[plane][slot] = None;
+                    if mask & (32 >> j) != 0 {
+                        coefficients(
+                            &mut b,
+                            &mut escape,
+                            book,
+                            q,
+                            half,
+                            uniform,
+                            self.advanced.is_some(),
+                            &mut initial,
+                            fixed,
+                        )?
+                    } else {
+                        ([0; 64], 0, 0)
+                    }
+                };
+                if coded != 0 {
+                    for (i, r) in residual.into_iter().enumerate() {
+                        let dst = &mut out[base + i / 8 * stride + i % 8];
+                        *dst = ((if intra { 128 } else { *dst as i32 }) + r).clamp(0, 255) as u8;
+                    }
                 }
+            }
+        }
+        // B pictures filter all eight-sample boundaries, as in I pictures.
+        if self.filter {
+            for (start, len, stride) in [
+                (0, area, mw * 16),
+                (area, area / 4, mw * 8),
+                (area + area / 4, area / 4, mw * 8),
+            ] {
+                deblock(&mut out[start..start + len], stride, q, &[]);
             }
         }
         self.finish(&mut b)?;
@@ -929,54 +1044,17 @@ impl Sequence {
                         let mut coded = if intra { 15 } else { 0 };
                         let mut split = 0;
                         if !intra && mask & (32 >> j) != 0 {
-                            let (kind, embedded) = if let Some(code) = initial.take() {
-                                SHAPE[code]
-                            } else if let Some(kind) = fixed {
-                                (kind, 0)
-                            } else {
-                                SHAPE[transform_code(&mut b, q, false)?]
-                            };
-                            split = kind;
-                            let order = scan(kind, self.advanced.is_some());
-                            let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
-                            let parts = 64 / (tw * th);
-                            let pat = if embedded == 0 {
-                                submask(&mut b, q, kind)?
-                            } else {
-                                embedded
-                            };
-                            for sub in 0..parts {
-                                if pat & (1 << (parts - sub - 1)) == 0 {
-                                    continue;
-                                }
-                                let mut coeff = [0; 64];
-                                let mut k = 0;
-                                loop {
-                                    let (last, run, v) = escape.read(&mut b, book, q)?;
-                                    k += run;
-                                    let value = v * (2 * q as i32 + half as i32)
-                                        + if uniform { 0 } else { v.signum() * q as i32 };
-                                    if !(-2048..=2047).contains(&value) {
-                                        return None;
-                                    }
-                                    coeff[*order.get(k)?] = value;
-                                    if last {
-                                        break;
-                                    }
-                                    k += 1;
-                                }
-                                let pixels = rect_inverse(coeff, tw, th);
-                                let ox = sub * tw % 8;
-                                let oy = (sub * tw / 8) * th;
-                                for row in 0..th {
-                                    for col in 0..tw {
-                                        let x = ox + col;
-                                        let y = oy + row;
-                                        coded |= 1 << (y / 4 * 2 + x / 4);
-                                        residual[y * 8 + x] = pixels[row * tw + col];
-                                    }
-                                }
-                            }
+                            (residual, coded, split) = coefficients(
+                                &mut b,
+                                &mut escape,
+                                book,
+                                q,
+                                half,
+                                uniform,
+                                self.advanced.is_some(),
+                                &mut initial,
+                                fixed,
+                            )?;
                         }
                         let (start, stride, rows, bx, by, v) = if j < 4 {
                             (
@@ -1010,43 +1088,23 @@ impl Sequence {
                         let (col, row) = (bx / 8, by / 8);
                         let slot = (row % 3) * cols + col;
                         if intra {
-                            let top = ((row + 2) % 3) * cols + col;
-                            let left = if col > 0 { cache[slot - 1] } else { None };
-                            let up = if row > 0 { cache[top] } else { None };
-                            let diag = if col > 0 && row > 0 {
-                                cache[top - 1].map_or(0, |v| v.dc)
-                            } else {
-                                0
-                            };
-                            let above = match (left, up) {
-                                (Some(l), Some(u)) => (l.dc - diag).abs() < (diag - u.dc).abs(),
-                                _ => up.is_some(),
-                            };
-                            let pred = if above { up } else { left };
-                            let active = ac && pred.is_some();
-                            let default = Neighbor {
-                                dc: 0,
-                                coded: false,
-                                edges: [[0; 7]; 2],
-                            };
-                            let (block, a) = Intra {
+                            let a = intra_coefficients(
+                                &mut b,
+                                &mut escape,
+                                cache,
+                                cols,
+                                col,
+                                row,
+                                slot,
                                 q,
                                 half,
                                 uniform,
                                 dc,
-                                in_p_picture: true,
-                            }
-                            .read(
-                                &mut b,
-                                &mut escape,
-                                book - usize::from(j < 4),
-                                j >= 4,
-                                mask & (32 >> j) != 0,
-                                active,
-                                above,
-                                pred.unwrap_or(default),
+                                j,
+                                mask,
+                                book,
+                                ac,
                             )?;
-                            cache[slot] = Some(block);
                             for (i, v) in inverse(a).iter().enumerate() {
                                 let pos = start + (by + i / 8) * stride + bx + i % 8;
                                 if wide.is_empty() {
@@ -1363,6 +1421,127 @@ impl Sequence {
         }
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
     }
+}
+// Section 8.3.6. Both P and B blocks consume the same transform
+// selector and subblock masks. The coded quadrants drive deblocking.
+fn coefficients(
+    b: &mut Bits,
+    escape: &mut Escape,
+    book: usize,
+    q: usize,
+    half: bool,
+    uniform: bool,
+    advanced: bool,
+    initial: &mut Option<usize>,
+    fixed: Option<usize>,
+) -> Option<([i32; 64], u8, usize)> {
+    let mut residual = [0; 64];
+    let mut coded = 0;
+    let (kind, embedded) = if let Some(code) = initial.take() {
+        SHAPE[code]
+    } else if let Some(kind) = fixed {
+        (kind, 0)
+    } else {
+        SHAPE[transform_code(b, q, false)?]
+    };
+
+    let order = scan(kind, advanced);
+    let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
+    let parts = 64 / (tw * th);
+    let pat = if embedded == 0 {
+        submask(b, q, kind)?
+    } else {
+        embedded
+    };
+    for sub in 0..parts {
+        if pat & (1 << (parts - sub - 1)) == 0 {
+            continue;
+        }
+        let mut coeff = [0; 64];
+        let mut k = 0;
+        loop {
+            let (last, run, v) = escape.read(b, book, q)?;
+            k += run;
+            let value =
+                v * (2 * q as i32 + half as i32) + if uniform { 0 } else { v.signum() * q as i32 };
+            if !(-2048..=2047).contains(&value) {
+                return None;
+            }
+            coeff[*order.get(k)?] = value;
+            if last {
+                break;
+            }
+            k += 1;
+        }
+        let pixels = rect_inverse(coeff, tw, th);
+        let ox = sub * tw % 8;
+        let oy = (sub * tw / 8) * th;
+        for row in 0..th {
+            for col in 0..tw {
+                let x = ox + col;
+                let y = oy + row;
+                coded |= 1 << (y / 4 * 2 + x / 4);
+                residual[y * 8 + x] = pixels[row * tw + col];
+            }
+        }
+    }
+    Some((residual, coded, kind))
+}
+fn intra_coefficients(
+    b: &mut Bits,
+    escape: &mut Escape,
+    cache: &mut [Option<Neighbor>],
+    cols: usize,
+    col: usize,
+    row: usize,
+    slot: usize,
+    q: usize,
+    half: bool,
+    uniform: bool,
+    dc: usize,
+    j: usize,
+    mask: usize,
+    book: usize,
+    ac: bool,
+) -> Option<[i32; 64]> {
+    let top = ((row + 2) % 3) * cols + col;
+    let left = if col > 0 { cache[slot - 1] } else { None };
+    let up = if row > 0 { cache[top] } else { None };
+    let diag = if col > 0 && row > 0 {
+        cache[top - 1].map_or(0, |v| v.dc)
+    } else {
+        0
+    };
+    let above = match (left, up) {
+        (Some(l), Some(u)) => (l.dc - diag).abs() < (diag - u.dc).abs(),
+        _ => up.is_some(),
+    };
+    let pred = if above { up } else { left };
+    let active = ac && pred.is_some();
+    let default = Neighbor {
+        dc: 0,
+        coded: false,
+        edges: [[0; 7]; 2],
+    };
+    let (block, a) = Intra {
+        q,
+        half,
+        uniform,
+        dc,
+        in_p_picture: true,
+    }
+    .read(
+        b,
+        escape,
+        book - usize::from(j < 4),
+        j >= 4,
+        mask & (32 >> j) != 0,
+        active,
+        above,
+        pred.unwrap_or(default),
+    )?;
+    cache[slot] = Some(block);
+    Some(a)
 }
 fn dc_step(q: usize) -> i32 {
     (match q {
