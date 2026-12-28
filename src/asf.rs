@@ -32,7 +32,7 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
 }
 struct Parser {
     first_ms: Option<usize>,
-    pictures: Option<Vec<(u64, usize, u64)>>,
+    pictures: Option<Vec<(u64, usize, u64, bool)>>,
     id: usize,
     track: Track,
     fmt: Vec<u8>,
@@ -51,24 +51,25 @@ impl Parser {
     fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
         self.first_ms.get_or_insert(time);
         if let Some(v) = &mut self.pictures {
-            let (start, end) = if stream & 128 != 0 {
+            let key = stream & 128 != 0;
+            if !key && v.is_empty() {
+                return None;
+            }
+            let second = self.fmt[30] == b'2';
+            let repeat = !key
+                && size == payload.len()
+                && (!second || self.fmt.get(53..55)? == [0xb4, 0x80])
+                && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?).is_some();
+            let (start, end) = if repeat {
+                let &(a, _, b, _) = v.last()?;
+                (a, b)
+            } else {
                 (
                     self.track.length,
                     self.track.length.checked_add(size as u64)?,
                 )
-            } else {
-                if size != payload.len() {
-                    return None;
-                }
-                let second = self.fmt[30] == b'2';
-                if second && self.fmt.get(53..55)? != [0xb4, 0x80] {
-                    return None;
-                }
-                wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?)?;
-                let &(start, _, end) = v.last()?;
-                (start, end)
             };
-            v.push((start, time, end));
+            v.push((start, time, end, key));
         }
         Some(())
     }
@@ -327,8 +328,16 @@ fn sound(m: &mut Media, p: Parser, b: &[u8]) -> Option<()> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Picture {
+    start: u64,
+    end: u64,
+    // Nearest independent frame and the frame supplying these pixels.
+    anchor: usize,
+    source: usize,
+}
 struct Pictures {
-    offsets: Vec<(u64, u64)>,
+    offsets: Vec<Picture>,
     timeline: Timeline,
     fps: f64,
     w: usize,
@@ -348,13 +357,29 @@ impl Pictures {
         };
         // An empty byte range represents black before the first picture.
         if let Some(t) = audio_start.filter(|&t| t < frames[0].1) {
-            frames.insert(0, (0, t, 0));
+            frames.insert(0, (0, t, 0, true));
         }
         let (timeline, _) = Timeline::ordered(
             frames.iter().map(|f| f.1 as f64 / 1000.).collect(),
             1. / fps,
         )?;
-        let offsets = frames.iter().map(|f| (f.0, f.2)).collect();
+        let mut offsets = Vec::<Picture>::with_capacity(frames.len());
+        let mut anchor = 0;
+        for (i, (start, _, end, key)) in frames.into_iter().enumerate() {
+            if key {
+                anchor = i
+            }
+            let source = offsets
+                .last()
+                .filter(|p| p.start == start && p.end == end)
+                .map_or(i, |p| p.source);
+            offsets.push(Picture {
+                start,
+                end,
+                anchor,
+                source,
+            });
+        }
         Some(Self {
             offsets,
             timeline,
@@ -364,7 +389,13 @@ impl Pictures {
             second: p.fmt[30] == b'2',
         })
     }
-    fn show(&self, m: &mut Media, data: &[u8]) -> Option<()> {
+    fn show(
+        &self,
+        m: &mut Media,
+        data: &[u8],
+        decoder: &mut wmv::Decoder,
+        distance: usize,
+    ) -> Option<()> {
         m.dimensions(self.w, self.h, self.fps)?;
         m.room()?;
         m.timeline = self.timeline.clone();
@@ -372,7 +403,7 @@ impl Pictures {
             m.frames.push(vec![0; self.w * self.h * 3]);
             return Some(());
         }
-        let pixels = wmv::picture(data, self.second, self.w, self.h)?;
+        let pixels = decoder.decode(data, self.second, self.w, self.h, distance)?;
         m.yuv(&pixels, b"420")?;
         Some(())
     }
@@ -385,6 +416,7 @@ pub(crate) struct Video {
     input: BufReader<Elementary>,
     audio: Option<(Reader, u64)>,
     current: Option<usize>,
+    decoder: wmv::Decoder,
 }
 impl Video {
     pub(crate) fn open(path: &Path, file: &mut BufReader<File>) -> Option<(Self, u64)> {
@@ -404,6 +436,7 @@ impl Video {
                 input,
                 audio,
                 current: None,
+                decoder: Default::default(),
             },
             n as u64,
         ))
@@ -431,27 +464,37 @@ impl Video {
         Some(())
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
-        if self
-            .current
-            .is_some_and(|i| self.pictures.offsets[i] == self.pictures.offsets[n])
-        {
+        let target = *self.pictures.offsets.get(n)?;
+        if self.current == Some(target.source) {
             return Some(());
         }
         if self.current.is_none() {
             self.sample(m, 0)?
         }
-        let (start, end) = *self.pictures.offsets.get(n)?;
-        let len = usize::try_from(end - start).ok()?;
-        if len > 32 * 1024 * 1024 {
-            return None;
+        let first = self
+            .current
+            .take()
+            .filter(|&i| i >= target.anchor && i < target.source)
+            .map_or(target.anchor, |i| i + 1);
+        let mut data = Vec::new();
+        for i in first..=target.source {
+            index::active()?;
+            let pic = self.pictures.offsets[i];
+            if pic.source != i {
+                continue;
+            }
+            let len = usize::try_from(pic.end - pic.start).ok()?;
+            if len > 32 * 1024 * 1024 {
+                return None;
+            }
+            self.input.seek(SeekFrom::Start(pic.start)).ok()?;
+            data.resize(len, 0);
+            self.input.read_exact(&mut data).ok()?;
+            m.frames.clear();
+            self.pictures
+                .show(m, &data, &mut self.decoder, i - pic.anchor)?;
         }
-        self.input.seek(SeekFrom::Start(start)).ok()?;
-        let mut data = vec![0; len];
-        self.input.read_exact(&mut data).ok()?;
-        self.current = None;
-        m.frames.clear();
-        self.pictures.show(m, &data)?;
-        self.current = Some(n);
+        self.current = Some(target.source);
         Some(())
     }
 }
@@ -479,9 +522,20 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
             data.extend_from_slice(b.get(pos as usize..(pos + end - start) as usize)?);
         }
-        for &(start, end) in &pictures.offsets {
+        let mut decoder = wmv::Decoder::default();
+        for (i, pic) in pictures.offsets.iter().enumerate() {
             index::active()?;
-            pictures.show(m, data.get(start as usize..end as usize)?)?;
+            if pic.source != i {
+                m.room()?;
+                m.frames.push(m.frames.last()?.clone());
+            } else {
+                pictures.show(
+                    m,
+                    data.get(pic.start as usize..pic.end as usize)?,
+                    &mut decoder,
+                    i - pic.anchor,
+                )?;
+            }
             ok = true;
         }
     }

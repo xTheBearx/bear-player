@@ -108,12 +108,22 @@ Delayed audio starts with silence rounded to the nearest sample. Delayed
 video holds black until its first picture. Later audio discontinuities and
 codec-specific latency corrections are outside this timing model.
 The last picture uses the mean interval, or 40 ms for a single picture.
-A fully skipped WMV1 picture or a WMV2 picture using the supported zero-motion,
-zero-residual pattern reuses the preceding reference. The index validates the
-entire repeat payload and records the reference byte range at the new timestamp.
-Repeat packets must fit in one payload. Other inter pictures, AC prediction,
-macroblock table switching and WMV3/VC-1 remain unsupported. Files with
-unsupported inter pictures can still play as audio.
+For P pictures the decoder predicts half-sample motion vectors, interpolates
+luma and chroma, and adds 8×8 residuals. It keeps the complete padded reference
+until the next picture. Seeking starts at the nearest key picture, retaining
+the previous reference on forward seeks. Fully skipped WMV1 pictures and
+recognized WMV2 repeats can share a reference directly.
+
+Books 102–107 were measured with synthetic test packets. Controlled changes
+to six blocks identified the macroblock prefixes. A textured reference and
+half-sample shifts identified both motion difference tables. Single-coefficient
+patterns established the inter scan. The regression suite compares moving
+crops at three quantizers with independent reference output.
+
+WMV2 P pictures currently use the common frame header with no skip map,
+standard half-sample interpolation and 8×8 transforms. Extended interpolation,
+alternative block transforms, AC prediction, macroblock table switching and
+WMV3/VC-1 remain unsupported.
 
 ## ASF audio
 

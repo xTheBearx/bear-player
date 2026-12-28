@@ -1,4 +1,4 @@
-// WMV1 and WMV2 intra pictures. Prefix books 91..101 use the shared
+// WMV1 and WMV2 intra and predicted pictures. Prefix books 91..101 use the shared
 // numeric assignments in SMPTE ST 421 tables 168, 173–179, 184–186,
 // 191–193, 198–200, 205–207 and 212–214. AC entries also store the
 // escape increments derived from the maximum level and run in each set.
@@ -93,53 +93,159 @@ struct Neighbor {
     dc: i32,
     coded: bool,
 }
-pub(crate) fn picture(data: &[u8], second: bool, w: usize, h: usize) -> Option<Vec<u8>> {
+// Inter scan order, measured with one non-zero coefficient at a time.
+const INTER: [usize; 64] = [
+    0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 48, 56, 41, 33, 26, 19, 12, 5, 6, 13,
+    20, 27, 34, 49, 57, 58, 50, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 51, 59, 60, 52, 44, 37,
+    30, 23, 31, 38, 45, 53, 61, 62, 54, 46, 39, 47, 55, 63,
+];
+// Books 102..105 map macroblock prefixes to a six-bit residual mask
+// and an intra flag. Books 106 and 107 contain biased motion differences
+// (six bits per component) or 4096 for a literal pair.
+type Vector = [i32; 2];
+fn motion(b: &mut Bits, book: usize, neighbors: &[Vector], x: usize, y: usize) -> Option<Vector> {
+    let mut v = b.code(book)?;
+    if v == 4096 {
+        v = b.get(12)?
+    }
+    let mut result = [0; 2];
+    for (i, d) in [(v / 64) as i32 - 32, (v % 64) as i32 - 32]
+        .into_iter()
+        .enumerate()
+    {
+        let left = neighbors[x][i];
+        let top = neighbors[x + 1][i];
+        let right = neighbors[x + 2][i];
+        let pred = if y == 0 {
+            left
+        } else {
+            left.clamp(top.min(right), top.max(right))
+        };
+        result[i] = (pred + d + 32).rem_euclid(64) - 32;
+    }
+    Some(result)
+}
+fn predict(
+    prev: &[u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    mv: Vector,
+    round: i32,
+) -> i32 {
+    let [dx, dy] = mv;
+    let sx = x as i32 + (dx >> 1);
+    let sy = y as i32 + (dy >> 1);
+    let at = |i: i32, j: i32| {
+        prev[j.clamp(0, height as i32 - 1) as usize * width + i.clamp(0, width as i32 - 1) as usize]
+            as i32
+    };
+    let a = at(sx, sy);
+    match (dx & 1, dy & 1) {
+        (0, 0) => a,
+        (1, 0) => (a + at(sx + 1, sy) + round) >> 1,
+        (0, 1) => (a + at(sx, sy + 1) + round) >> 1,
+        _ => (a + at(sx + 1, sy) + at(sx, sy + 1) + at(sx + 1, sy + 1) + 1 + round) >> 2,
+    }
+}
+
+fn picture(
+    data: &[u8],
+    second: bool,
+    w: usize,
+    h: usize,
+    previous: Option<&[u8]>,
+    distance: usize,
+) -> Option<Vec<u8>> {
     let mut b = Bits::new(data);
-    if b.get(if second { 1 } else { 2 })? != 0 {
+    let inter = match b.get(if second { 1 } else { 2 })? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    if inter != previous.is_some() {
         return None;
     }
-    if second {
+    if second && !inter {
         b.skip(7)?
     }
     let q = b.get(5)?;
     if q == 0 {
         return None;
     }
-    if second {
+    let mut skip = false;
+    let mut mb = 91;
+    let mut mvbook = 107;
+    let (chroma, luma, dc) = if inter {
+        if second {
+            if b.get(10)? != 35 {
+                return None;
+            }
+            mb = 103 + (q - 1) / 10;
+            (97, 96, 94)
+        } else {
+            skip = b.flag()?;
+            if b.flag()? {
+                return None;
+            }
+            let choice = table(&mut b)?;
+            let dc = 92 + b.get(1)? * 2;
+            mvbook = 106 + b.get(1)?;
+            mb = 102;
+            (97 + choice * 2, 96 + choice * 2, dc)
+        }
+    } else {
+        if second {
+            if b.flag()? {
+                return None;
+            }
+        } else {
+            if b.get(5)? != 23 {
+                return None;
+            }
+            b.skip(17)?;
+        }
         if b.flag()? {
             return None;
         }
-    } else {
-        if b.get(5)? != 23 {
-            return None;
-        }
-        b.skip(17)?;
-    }
-    if b.flag()? {
-        return None;
-    }
-    let chroma = 97 + table(&mut b)? * 2;
-    let luma = 96 + table(&mut b)? * 2;
-    let dc = 92 + b.get(1)? * 2;
-    let scale = 8 + q.saturating_sub(4) / 2;
-    let empty = Neighbor {
+        (
+            97 + table(&mut b)? * 2,
+            96 + table(&mut b)? * 2,
+            92 + b.get(1)? * 2,
+        )
+    };
+    let scales = [8 + q.saturating_sub(4) / 2, 8 + q.saturating_sub(3) / 2];
+    let empty = scales.map(|scale| Neighbor {
         dc: ((1024 + scale / 2) / scale) as i32,
         coded: false,
-    };
+    });
     let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
     let stride = 2 * mw + 1;
-    let mut neighbors = vec![empty; stride * 3 + 2 * (mw + 1) * 2];
+    let mut neighbors = vec![empty[0]; stride * 3];
+    neighbors.resize(stride * 3 + 4 * (mw + 1), empty[1]);
     let mut escape = Escape::default();
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![0; w * h + 2 * cw * ch];
+    let mut vectors = vec![[0; 2]; mw + 2];
     for my in 0..mh {
         for mx in 0..mw {
-            let cbp = b.code(91)?;
-            if b.flag()? {
+            let skipped = skip && b.flag()?;
+            let symbol = if skipped { 0 } else { b.code(mb)? };
+            let intra = !inter || symbol >= 64;
+            let cbp = symbol & 63;
+            let mv = if intra || skipped {
+                [0; 2]
+            } else {
+                motion(&mut b, mvbook, &vectors, mx, my)?
+            };
+            vectors[mx + 1] = mv;
+            if intra && b.flag()? {
                 return None;
             }
             for j in 0..6 {
                 let color = j >= 4;
+                let scale = scales[color as usize];
                 let (x, y, width, height, base, row, idx) = if color {
                     (
                         mx,
@@ -155,39 +261,51 @@ pub(crate) fn picture(data: &[u8], second: bool, w: usize, h: usize) -> Option<V
                     let y = my * 2 + j / 2;
                     (x, y, w, h, 0, stride, (1 + j / 2) * stride + x + 1)
                 };
-                let [left, diag, top] = [idx - 1, idx - row - 1, idx - row].map(|i| neighbors[i]);
-                let pred = if (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs() {
-                    top.dc
-                } else {
-                    left.dc
-                };
-                let mut delta = b.code(dc + color as usize)?;
-                if delta == 119 {
-                    delta = b.get(8)?
-                }
-                let d = if delta != 0 && b.flag()? {
-                    pred - delta as i32
-                } else {
-                    pred + delta as i32
-                };
                 let mut coded = cbp & (32 >> j) != 0;
-                if !color {
-                    coded ^= if left.coded == diag.coded {
-                        top.coded
+                let d = if intra {
+                    let [left, diag, top] =
+                        [idx - 1, idx - row - 1, idx - row].map(|i| neighbors[i]);
+                    let pred = if (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs() {
+                        top.dc
                     } else {
-                        left.coded
+                        left.dc
+                    };
+                    let mut delta = b.code(dc + color as usize)?;
+                    if delta == 119 {
+                        delta = b.get(8)?
                     }
-                }
-                neighbors[idx] = Neighbor { dc: d, coded };
+                    let d = if delta != 0 && b.flag()? {
+                        pred - delta as i32
+                    } else {
+                        pred + delta as i32
+                    };
+                    if !color && !inter {
+                        coded ^= if left.coded == diag.coded {
+                            top.coded
+                        } else {
+                            left.coded
+                        }
+                    }
+                    d
+                } else {
+                    0
+                };
+                neighbors[idx] = if intra {
+                    Neighbor { dc: d, coded }
+                } else {
+                    empty[color as usize]
+                };
                 let mut a = [0.; 64];
                 a[0] = (d * scale as i32) as f64;
                 if coded {
-                    let mut k = 0;
+                    let mut k = usize::from(intra);
                     loop {
                         let (last, run, v) =
-                            escape.read(&mut b, if color { chroma } else { luma }, q)?;
-                        k += run + 1;
-                        a[*SCAN.get(k)?] = v;
+                            escape.read(&mut b, if color || !intra { chroma } else { luma }, q)?;
+                        k += run;
+                        let scan = if intra { &SCAN } else { &INTER };
+                        a[*scan.get(k)?] = v;
+                        k += 1;
                         if last {
                             break;
                         }
@@ -198,10 +316,30 @@ pub(crate) fn picture(data: &[u8], second: bool, w: usize, h: usize) -> Option<V
                 }
                 for r in 0..8.min(height.saturating_sub(y * 8)) {
                     for c in 0..8.min(width.saturating_sub(x * 8)) {
-                        out[base + (y * 8 + r) * width + x * 8 + c] =
-                            (a[r * 8 + c] - if second { 0. } else { 0.000001 })
-                                .round()
-                                .clamp(0., 255.) as u8;
+                        let xx = x * 8 + c;
+                        let yy = y * 8 + r;
+                        let bias = if intra {
+                            0
+                        } else {
+                            let vector = if color {
+                                mv.map(|v| (v >> 1) | (v & 1))
+                            } else {
+                                mv
+                            };
+                            predict(
+                                &previous?[base..],
+                                width,
+                                height,
+                                xx,
+                                yy,
+                                vector,
+                                (distance & 1) as i32,
+                            )
+                        };
+                        out[base + yy * width + xx] =
+                            ((a[r * 8 + c] - if second { 0. } else { 0.000001 }).round() as i32
+                                + bias)
+                                .clamp(0, 255) as u8;
                     }
                 }
             }
@@ -214,6 +352,50 @@ pub(crate) fn picture(data: &[u8], second: bool, w: usize, h: usize) -> Option<V
     (b.end - b.pos < 8).then_some(out)
 }
 
+// Keep the complete coded macroblock rectangle as the next reference.
+// The visible crop is independent of the motion compensation boundary.
+#[derive(Default)]
+pub(crate) struct Decoder {
+    reference: Option<Vec<u8>>,
+}
+impl Decoder {
+    pub(crate) fn decode(
+        &mut self,
+        data: &[u8],
+        second: bool,
+        w: usize,
+        h: usize,
+        distance: usize,
+    ) -> Option<Vec<u8>> {
+        if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+            return None;
+        }
+        let width = w.next_multiple_of(16);
+        let height = h.next_multiple_of(16);
+        let key = distance == 0;
+        let prev = if key {
+            None
+        } else {
+            Some(self.reference.as_deref()?)
+        };
+        let frame = picture(data, second, width, height, prev, distance)?;
+        let mut visible = Vec::with_capacity(w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
+        let mut start = 0;
+        for factor in [1, 2, 2] {
+            let stride = width / factor;
+            let end = start + stride * (height / factor);
+            for row in frame[start..end]
+                .chunks_exact(stride)
+                .take(h.div_ceil(factor))
+            {
+                visible.extend_from_slice(&row[..w.div_ceil(factor)]);
+            }
+            start = end;
+        }
+        self.reference = Some(frame);
+        Some(visible)
+    }
+}
 // A fully skipped WMV1 picture or a WMV2 picture with zero motion and
 // no residual can share its reference even when seeking backwards.
 pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<()> {
@@ -223,7 +405,7 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
     let mut b = Bits::new(data);
     let count = w.div_ceil(16) * h.div_ceil(16);
     if second {
-        if !b.flag()? || b.get(5)? == 0 || b.get(10)? != 0x23 {
+        if !b.flag()? || !(1..=10).contains(&b.get(5)?) || b.get(10)? != 0x23 {
             return None;
         }
         for _ in 0..count {
@@ -250,14 +432,30 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
 mod tests {
     use super::*;
     #[test]
+    fn half_sample_edges_and_rounding() {
+        let p = [3, 10, 5, 8];
+        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], 0), 6);
+        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], 1), 7);
+        assert_eq!(predict(&p, 2, 2, 1, 1, [-1, -1], 1), 7);
+        assert_eq!(predict(&p, 2, 2, 0, 1, [-31, 31], 0), 5);
+        assert!(
+            Decoder::default()
+                .decode(&[0x47, 0x7c], false, 16, 16, 1)
+                .is_none()
+        );
+    }
+    #[test]
     fn neutral_macroblock_and_truncation() {
         for (second, packet) in [
             (false, &[7, 124, 140, 58, 245, 80, 0][..]),
             (true, &[0, 24, 106, 160][..]),
         ] {
-            assert_eq!(picture(packet, second, 16, 16).unwrap(), vec![128; 384]);
+            assert_eq!(
+                picture(packet, second, 16, 16, None, 0).unwrap(),
+                vec![128; 384]
+            );
             for end in 0..packet.len() {
-                assert!(picture(&packet[..end], second, 16, 16).is_none());
+                assert!(picture(&packet[..end], second, 16, 16, None, 0).is_none());
             }
         }
     }

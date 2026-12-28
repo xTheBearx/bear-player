@@ -720,6 +720,14 @@ with tempfile.TemporaryDirectory() as temp:
            "-c:v",f"wmv{version}","-q:v","3","-g","4",repeated)
         compare_video(repeated,10,True)
         example("seek",repeated)
+        # Diagonal motion reaches into the cropped bottom of the last
+        # macroblock row. Cross an I picture and seek back through its GOP.
+        for quality in (3,15,24):
+            motion=f"motion{version}-{quality}.wmv"
+            ff("-f","lavfi","-i","testsrc2=s=256x192:r=25:d=0.52,crop=160:120:2*n:4*n",
+               "-c:v",f"wmv{version}","-q:v",str(quality),"-g","8","-packet_size","512",motion)
+            compare_video(motion,13,True)
+            example("seek",motion)
     ff("-i","intra1.wmv","-i","audio-v2-44100-2.wma","-c","copy",
        "-packet_size","512","mixed.wmv")
     assert example("rgb","mixed.wmv")==example("rgb","intra1.wmv")
