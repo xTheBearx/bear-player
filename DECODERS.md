@@ -320,7 +320,7 @@ Long transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
 and 8192 at 176.4 and 192 kHz. The same length controls overlap, indexed
 seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale
-steps and explicit run/level coding. The first frame primes the overlap.
+steps, vector groups and run/level coding. The first frame primes the overlap.
 The extended header supplies the valid bit count, even when the nominal
 WAV depth is 16. Measured pulse levels give a base gain in dB of
 floor(90 × valid bits / 16), normalized by 2 to the power of (valid bits − 1).
@@ -339,8 +339,18 @@ Book 125 stores scale differences from −6 to +10 with a bias of 16.
 Stepped spectra locate the 18 to 28 scale bands independently at each rate.
 The regression streams exercise both tables, scaling, overlap, silence
 and seeking against independent PCM. Unsupported tools include stereo,
-multichannel coupling, shorter subframes, vector-coded coefficients,
-escapes and frames extending across more than two packets.
+multichannel coupling, shorter subframes, run/level escapes and frames
+extending across more than two packets.
+
+The vector decoder reads groups of four coefficients. Book 126 contains
+126 groups and a prefix that switches to two pairs. Book 127 contains
+136 pairs and a prefix for two individual magnitudes. Book 128 covers
+magnitudes 0 through 99 and an extension using 8, 16 or 24 bits. Sign
+bits follow the entire group and occur only for nonzero coefficients.
+An explicit group count can precede the run/level tail. In adaptive mode
+a run longer than the transform size divided by 256 triggers the switch
+after the current group. Tests vary the position of that transition at
+each of the five transform sizes.
 
 The two run/level tables in books 89 and 90 were measured with synthetic
 packets. Each candidate prefix was tested with opposite signs and an end

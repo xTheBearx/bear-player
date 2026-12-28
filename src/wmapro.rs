@@ -1,4 +1,4 @@
-// WMA Professional, long mono transforms with run/level coding.
+// WMA Professional, long mono transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
@@ -63,6 +63,38 @@ fn quantizer(b: &mut Bits<'_>) -> Option<i32> {
         }
     }
     Some(value)
+}
+
+// Decode a group before reading its sign bits. A four-bin escape
+// splits into two pairs, and each pair can split into literal magnitudes.
+fn group(b: &mut Bits) -> Option<[usize; 4]> {
+    let mut v = [0; 4];
+    let symbol = b.code(126)?;
+    if symbol < 65536 {
+        return Some(std::array::from_fn(|i| (symbol >> (12 - 4 * i)) & 15));
+    }
+    for pair in v.chunks_exact_mut(2) {
+        let symbol = b.code(127)?;
+        if symbol < 256 {
+            pair[0] = symbol >> 4;
+            pair[1] = symbol & 15;
+            continue;
+        }
+        for x in pair {
+            *x = b.code(128)?;
+            if *x == 100 {
+                let mut width = 8;
+                while b.flag()? {
+                    width += 8;
+                    if width > 24 {
+                        return None;
+                    }
+                }
+                *x += b.get(width)?;
+            }
+        }
+    }
+    Some(v)
 }
 
 pub(crate) struct Track {
@@ -196,9 +228,13 @@ impl Track {
         }
         let mut spectrum = vec![0.; self.n];
         if b.flag()? {
-            // Explicit zero vector-coded coefficients. All remaining
-            // coefficients are encoded as run, magnitude and sign.
-            if !b.flag()? || b.get(self.n.ilog2() as usize - 1)? != 0 {
+            let explicit = b.flag()?;
+            let groups = if explicit {
+                b.get(self.n.ilog2() as usize - 1)?
+            } else {
+                self.n / 4
+            };
+            if groups > self.n / 4 {
                 return None;
             }
             let quant = quantizer(&mut b)?;
@@ -216,7 +252,32 @@ impl Track {
             }
             let peak = *scale.iter().max()?;
             let book = 123 + b.get(1)?;
+            let gain = |pos: usize| {
+                let band = self.edges.partition_point(|&end| end <= pos);
+                let db = base_db + (scale[band] - peak) * step;
+                10f64.powf(db as f64 / 20.) / full_scale
+            };
             let mut pos = 0;
+            let mut zeros = 0;
+            for _ in 0..groups {
+                let mut switch = false;
+                for mag in group(&mut b)? {
+                    if mag == 0 {
+                        zeros += 1;
+                        switch |= zeros > self.n / 256;
+                    } else {
+                        zeros = 0;
+                        let value = mag as f64 * gain(pos);
+                        spectrum[pos] = if b.flag()? { -value } else { value };
+                    }
+                    pos += 1;
+                }
+                // In adaptive mode finish the current group, then switch
+                // to the run/level tail after a zero run longer than N/256.
+                if !explicit && switch {
+                    break;
+                }
+            }
             while pos < self.n {
                 let symbol = b.code(book)?;
                 if symbol == 0 {
@@ -224,11 +285,8 @@ impl Track {
                 }
                 pos += symbol >> 8;
                 let bin = spectrum.get_mut(pos)?;
-                let band = self.edges.partition_point(|&end| end <= pos);
-                let db = base_db + (scale[band] - peak) * step;
-                let gain = 10f64.powf(db as f64 / 20.) / full_scale;
-                let mag = (symbol & 255) as f64;
-                *bin = if b.flag()? { -mag } else { mag } * gain;
+                let mag = (symbol & 255) as f64 * gain(pos);
+                *bin = if b.flag()? { -mag } else { mag };
                 pos += 1;
             }
         }
@@ -321,6 +379,26 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vector_literals_require_complete_magnitudes() {
+        // Split into pairs. First pair is (1,1), second pair is split
+        // into single codes for 10 and an extended magnitude of 355.
+        let word = "01110001100110110011111111";
+        let mut data = [0; 4];
+        for (i, bit) in word.bytes().enumerate() {
+            data[i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        let mut b = Bits::new(&data);
+        for end in 0..word.len() {
+            b.pos = 0;
+            b.end = end;
+            assert_eq!(group(&mut b), None);
+        }
+        b.pos = 0;
+        b.end = word.len();
+        assert_eq!(group(&mut b), Some([1, 1, 10, 355]));
+        assert_eq!(b.pos, b.end);
+    }
     #[test]
     fn extended_quantizer_limits() {
         for (prefix, sign) in [(31u16, 1), (32, -1)] {

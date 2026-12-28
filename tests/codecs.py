@@ -1824,9 +1824,70 @@ with tempfile.TemporaryDirectory() as temp:
             assert not any(actual[::2])
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-window encoder payload comparisons OK")
+    from struct import pack
+    # Vector groups include four magnitudes, two independent pairs or
+    # single values with extensions. Signs follow all four magnitudes.
+    for rate in (44100,48000):
+        stride=256
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,stride,16,18,16,4,0,0,64)
+        payload=bytearray()
+        for i in range(42):
+            groups=[]
+            for j in range(9):
+                signs=f"{(i+j)%16:04b}"
+                groups.append("100000"+signs)
+                groups.append("0"+"1110"+"00010"+signs)
+                groups.append("0"+"001"+"1001"+"000011"+"011011"+signs[:3])
+            if i%2:
+                # A run can reach nine zeros partway through a group.
+                groups+=["1000001010","11001","11001","1001110"]
+                mode="0"
+            else:
+                groups+=["11001"]*4
+                width=(i//2%3+1)*8
+                extension="1"*(width//8-1)+"0"+f"{i+1:0{width}b}"
+                groups+=["0"+"1110"+"001"+"1001"+"10110"+extension+"0110"]
+                mode="1"+f"{len(groups):010b}"
+            book=i//2%2
+            body="0001"+mode+"11101001"+("1010011"*6+"11")+str(book)
+            body+="".join(groups)+"000"+("0101011","1111111")[book]+"00"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            payload+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        stem=f"pro-vectors-{rate}"
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        actual=array.array("f",example("pcm",stem+".wav"))
+        reference=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        assert len(actual)==2*len(reference)==41*4096 and max(reference)>0.01
+        assert max(abs(a-b) for a,b in zip(actual[::2],reference))<0.00002
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional vector groups and adaptive run/level transitions OK")
+    # Position the ninth zero (at 2048 samples) in each possible lane.
+    # The adaptive threshold changes with the transform length.
+    for rate,n,bands in [(8000,512,18),(22050,1024,23),(32000,2048,25),
+                         (96000,4096,28),(192000,8192,28)]:
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,128,16,18,16,4,0,0,64)
+        payload=bytearray()
+        for i in range(12):
+            lane=i%4
+            pulse=["100110","101111","110001","100111"][lane]+str(i%2)
+            threshold=n//256+1
+            zeros=0 if lane>=threshold else max(0,(threshold-(3-lane)+3)//4)
+            body="00010"+"00000000"+"1"*bands+"0"+pulse+"11001"*zeros+"000010101100"
+            packet=f"{i:04b}00"+"0"*11+f"{len(body)+11:011b}"+body
+            payload+=int(packet.ljust(1024,"0"),2).to_bytes(128,"big")
+        stem=f"pro-adaptive-{rate}.wav"
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+        (root/stem).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        actual=array.array("f",example("pcm",stem))
+        ref=array.array("f",ff("-i",stem,"-f","f32le","-"))
+        assert len(actual)==2*len(ref)==22*n
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000001
+        example("seek",stem)
     # One long mono WMA Professional frame per packet. Exercise the
     # two run/level tables, varying scale steps, silence and overlap.
-    from struct import pack
     for rate,stride in ((44100,128),(48000,256)):
         stem=f"pro-{rate}"
         fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,stride,16,18,16,4,0,0,64)
