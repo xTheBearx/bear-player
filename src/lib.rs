@@ -200,10 +200,23 @@ impl Media {
             .max(self.timeline.duration(self.frames.len(), self.fps))
     }
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        if path.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64) {
+            return Self::playback(path);
+        }
+        Self::open_whole(path)
+    }
+    fn open_whole(path: &std::path::Path) -> Result<Self, String> {
         use std::io::Read;
         let mut b = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut b))
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        if file.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64) {
+            return Err(format!(
+                "Cannot stream {}. The container or codec is unsupported or the file is damaged.",
+                path.display()
+            ));
+        }
+        file.take(LIMIT as u64 + 1)
+            .read_to_end(&mut b)
             .map_err(|e| e.to_string())?;
         if b.len() > LIMIT {
             return Err("File exceeds 512 MiB".into());

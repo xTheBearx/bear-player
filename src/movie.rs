@@ -1,5 +1,7 @@
 #[path = "movie_frag.rs"]
 mod fragments;
+#[path = "movie_mkv.rs"]
+mod mkv;
 // ISO BMFF timestamped AVC + AAC. Only the metadata and sample offsets
 // remain resident. Audio and video have independent cursors and seek state.
 use super::{
@@ -109,6 +111,8 @@ pub(super) struct Movie {
     file: Option<File>,
     opus: Option<opus::Track>,
     vorbis: Option<vorbis::Track>,
+    pcm: Option<mkv::Pcm>,
+    mjpeg: bool,
     dolby: Option<Box<ac3::Decoder>>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
@@ -317,6 +321,10 @@ impl Movie {
             }
             self.captions.push(cues)
         }
+        if let Some(pcm) = &mut self.pcm {
+            self.samples = pcm.index(&self.audio)?;
+            return Some(());
+        }
         if self.dolby.is_some() {
             let first = read(r, *self.audio.first()?)?;
             m.rate = ac3::header(&first)?.0 as u32;
@@ -392,6 +400,9 @@ impl Movie {
         start: usize,
         end: usize,
     ) -> Option<()> {
+        if let Some(pcm) = &self.pcm {
+            return pcm.load(r, m, &self.audio, start, end);
+        }
         if let Some(d) = &mut self.dolby {
             let first = start / self.unit;
             if first != self.acursor {
@@ -529,7 +540,10 @@ impl Movie {
             let data = read(r, self.video[self.vcursor])?;
             m.capture_info = !retain;
             m.info = None;
-            if let Some(dec) = &mut self.hevc {
+            if self.mjpeg {
+                m.room()?;
+                m.frames.push(jpeg::decode(&data, m.w, m.h)?);
+            } else if let Some(dec) = &mut self.hevc {
                 dec.packet(m, &data, self.size)?
             } else if let Some(dec) = self.av1.as_mut() {
                 dec.packet(m, &data)?
@@ -752,302 +766,6 @@ impl Media {
         let ok = a.update(self, n, video);
         self.movie = Some(a);
         ok.ok_or_else(|| "Unsupported or damaged movie packet".into())
-    }
-}
-
-// Matroska SimpleBlock index. Skip clusters' payloads after reading a
-// bounded header, retaining only the offsets used by the playback cursors.
-fn uint(b: &[u8]) -> Option<u64> {
-    (b.len() <= 8).then(|| b.iter().fold(0, |n, &v| n * 256 + v as u64))
-}
-fn ebml<R: Read + Seek>(f: &mut R, p: &mut u64, end: u64) -> Option<(usize, u64, u64)> {
-    let header = read(f, (*p, (end.checked_sub(*p)? as usize).min(16)))?;
-    let mut s = header.as_slice();
-    let id = containers::vint(&mut s, true)?;
-    let len = containers::vint(&mut s, false)? as u64;
-    let start = *p + (header.len() - s.len()) as u64;
-    *p = start.checked_add(len)?;
-    (*p <= end).then_some((id, start, *p))
-}
-impl Movie {
-    fn mkv<R: Read + Seek>(m: &mut Media, f: &mut R, selected: usize) -> Option<Self> {
-        use containers::{element, elements, vint};
-        let end = f.seek(SeekFrom::End(0)).ok()?;
-        let mut pos = 0;
-        let mut movie = Self::default();
-        let mut ignored = vec![];
-        let mut text_tracks = vec![];
-        let mut styles = vec![];
-        let mut caption_bytes = 0;
-        let mut scale = 0.001;
-        let mut pts = vec![];
-        let mut audio_start = None;
-        let mut primed = false;
-        let mut delay = 0.;
-        let (mut video, mut audio) = (None, None);
-        let (mut p, last) = loop {
-            let (id, s, e) = ebml(f, &mut pos, end)?;
-            if id == 0x18538067 {
-                break (s, e);
-            }
-        };
-        while p < last {
-            let (id, mut begin, stop) = ebml(f, &mut p, last)?;
-            if id == 0x1941a469 && stop - begin <= 16 * 1024 * 1024 {
-                let data = read(f, (begin, (stop - begin) as usize))?;
-                for (_, entry) in elements(&data).filter(|v| v.0 == 0x61a7).take(8) {
-                    if let Some(font) = element(entry, 0x465c)
-                        && font.len() <= 4 * 1024 * 1024
-                        && movie.fonts.len() < 8
-                        && (font.starts_with(&[0, 1, 0, 0]) || font.starts_with(b"OTTO"))
-                    {
-                        movie.fonts.push(font.to_vec());
-                    }
-                }
-            } else if id == 0x1043a770 && stop - begin <= 4 * 1024 * 1024 {
-                movie.chapters =
-                    chapters::mkv(&read(f, (begin, (stop - begin) as usize))?).unwrap_or_default();
-            } else if id == 0x1549a966 {
-                if let Some(v) = element(&read(f, (begin, (stop - begin) as usize))?, 0x2ad7b1) {
-                    scale = uint(v)? as f64 / 1e9
-                }
-            } else if id == 0x1654ae6b {
-                let tracks = read(f, (begin, (stop - begin) as usize))?;
-                for (_, track) in elements(&tracks).filter(|x| x.0 == 174) {
-                    let num = |key| {
-                        let bytes = element(track, key)?;
-                        if bytes.len() > 8 {
-                            return None;
-                        }
-                        Some(bytes.iter().fold(0usize, |v, &x| v * 256 + x as usize))
-                    };
-                    let id = num(215)?;
-                    let private = element(track, 0x63a2);
-                    match element(track, 0x86)? {
-                        id_code @ (b"V_VP8" | b"V_VP9" | b"V_AV1") if video.is_none() => {
-                            if id_code == b"V_AV1" {
-                                movie.av1 = Some(Box::default())
-                            } else if id_code == b"V_VP9" {
-                                movie.vp9 = Some(Box::default())
-                            } else {
-                                movie.vp8 = Some(Box::default())
-                            }
-                            m.fps = 1e9 / num(0x23e383).unwrap_or(40000000) as f64;
-                            video = Some(id)
-                        }
-                        b"V_MPEG4/ISO/AVC" | b"V_MPEGH/ISO/HEVC" if video.is_none() => {
-                            if let Some(c) = element(track, 0xe0).and_then(|v| element(v, 0x55b0)) {
-                                let value =
-                                    |id| element(c, id).and_then(uint).unwrap_or(0) as usize;
-                                m.signal = color::Signal {
-                                    primaries: value(0x55bb),
-                                    transfer: value(0x55ba),
-                                    matrix: value(0x55b1),
-                                    full: value(0x55b9) == 2,
-                                };
-                            }
-                            movie.config = private?.to_vec();
-                            movie.configure(m, element(track, 0x86)? == b"V_MPEGH/ISO/HEVC")?;
-                            m.fps = 1e9 / num(0x23e383)? as f64;
-                            video = Some(id)
-                        }
-                        b"S_TEXT/UTF8" | b"S_TEXT/ASS" | b"S_TEXT/SSA" => {
-                            text_tracks.push((id, element(track, 0x86)? != b"S_TEXT/UTF8"));
-                            movie.captions.push(vec![]);
-                            let language = element(track, 0x22b59d)
-                                .or_else(|| element(track, 0x22b59c))
-                                .unwrap_or(b"eng");
-                            movie.languages.push(
-                                String::from_utf8_lossy(&language[..language.len().min(32)])
-                                    .into_owned(),
-                            );
-                            styles.push(text::styles(
-                                std::str::from_utf8(private.unwrap_or_default()).unwrap_or(""),
-                            ));
-                        }
-                        b"A_OPUS" | b"A_VORBIS" | b"A_AC3" | b"A_EAC3" | b"A_AAC" => {
-                            movie.tracks += 1;
-                            if movie.tracks - 1 != selected {
-                                ignored.push(id);
-                                continue;
-                            }
-                            delay = num(0x56aa).unwrap_or(0) as f64 * 1e-9;
-                            if matches!(element(track, 0x86)?, b"A_AC3" | b"A_EAC3") {
-                                movie.dolby = Some(Default::default());
-                                audio = Some(id);
-                                continue;
-                            }
-                            if element(track, 0x86)? == b"A_OPUS" {
-                                let header = private?;
-                                movie.opus = Some(opus::Track::new(header)?);
-                                // The Opus decoder already strips pre-skip at 48 kHz.
-                                delay -= u16::from_le_bytes(header.get(10..12)?.try_into().ok()?)
-                                    as f64
-                                    / 48000.;
-                                audio = Some(id);
-                                continue;
-                            }
-                            if element(track, 0x86)? == b"A_VORBIS" {
-                                movie.vorbis = Some(vorbis::Track::private(private?, m)?);
-                                audio = Some(id);
-                                continue;
-                            }
-                            (movie.index, movie.channels) = aac::config(private?)?;
-                            m.rate = aac::RATES[movie.index] as u32;
-                            audio = Some(id)
-                        }
-                        _ => return None,
-                    }
-                }
-            } else if id == 0x1f43b675 {
-                let mut clock = 0;
-                while begin < stop {
-                    crate::index::active()?;
-                    let (id, s, e) = ebml(f, &mut begin, stop)?;
-                    if id == 0xe7 {
-                        clock = uint(&read(f, (s, (e - s) as usize))?)?;
-                        continue;
-                    }
-                    let mut padding = 0;
-                    let mut group_key = false;
-                    let mut duration = None;
-                    let (s, e) = if id == 0xa0 {
-                        group_key = true;
-                        let mut cur = s;
-                        let mut block = None;
-
-                        while cur < e {
-                            let (key, start, last) = ebml(f, &mut cur, e)?;
-                            match key {
-                                0x75a2 if last - start <= 8 => {
-                                    padding = uint(&read(f, (start, (last - start) as usize))?)?
-                                }
-                                0xfb => group_key = false,
-                                0xa1 => block = Some((start, (last - start) as usize)),
-                                0x9b => {
-                                    duration =
-                                        Some(uint(&read(f, (start, (last - start) as usize))?)?)
-                                }
-                                _ => (),
-                            }
-                        }
-                        let (offset, n) = block?;
-                        (offset, offset + n as u64)
-                    } else if id == 0xa3 {
-                        (s, e)
-                    } else {
-                        continue;
-                    };
-                    let h = read(f, (s, (e - s).min(11) as usize))?;
-                    let mut b = h.as_slice();
-                    let track = vint(&mut b, false)?;
-                    if ignored.contains(&track) {
-                        continue;
-                    }
-                    if text_tracks.iter().any(|x| x.0 == track) {
-                        let packet = (s, (e - s) as usize);
-                        caption_bytes += packet.1;
-                        if caption_bytes > 16 * 1024 * 1024 {
-                            return None;
-                        }
-                        let data = read(f, packet)?;
-                        let mut b = data.as_slice();
-                        let track = vint(&mut b, false)?;
-                        let i = text_tracks.iter().position(|x| x.0 == track)?;
-                        let start = (clock as f64
-                            + i16::from_be_bytes(b.get(..2)?.try_into().ok()?) as f64)
-                            * scale;
-                        let mut value = std::str::from_utf8(b.get(3..)?).ok()?.to_owned();
-                        if text_tracks[i].1 {
-                            let mut fields = value.splitn(9, ',');
-                            let name = fields.nth(2)?;
-                            let style = styles[i].get(name).map(String::as_str).unwrap_or("");
-                            value = format!("{style}{}", fields.nth(5)?.replace(r"\N", "\n"));
-                        }
-                        movie.captions[i].push((start, start + duration? as f64 * scale, value));
-                        continue;
-                    }
-                    let flags = *b.get(2)?;
-                    if flags & 6 != 0 {
-                        return None;
-                    }
-                    let data = s + (h.len() - b.len() + 3) as u64;
-                    if data > e {
-                        return None;
-                    }
-                    let packet = (data, (e - data) as usize);
-                    if movie.video.len() + movie.audio.len() >= 4_000_000 {
-                        return None;
-                    }
-                    if video == Some(track) {
-                        if movie.vp8.is_some() || movie.vp9.is_some() {
-                            let tag = frame_tag(f, packet, *b.get(3)?, movie.vp9.is_some())?;
-                            if tag & 16 == 0 {
-                                if movie.hidden.len() >= 4000000 {
-                                    return None;
-                                }
-                                movie.hidden.push((movie.video.len(), packet));
-                                continue;
-                            }
-                            if tag & 1 == 0 {
-                                movie.keys.push(movie.video.len())
-                            }
-                        } else if group_key || flags & 128 != 0 {
-                            movie.keys.push(movie.video.len())
-                        }
-                        pts.push(
-                            (clock as f64
-                                + i16::from_be_bytes(b.get(..2)?.try_into().ok()?) as f64)
-                                * scale,
-                        );
-                        movie.video.push(packet)
-                    } else if audio == Some(track) {
-                        // Vorbis starts producing samples with its second packet.
-                        if (movie.vorbis.is_none() || primed) && audio_start.is_none() {
-                            audio_start = Some(
-                                (clock as f64
-                                    + i16::from_be_bytes(b.get(..2)?.try_into().ok()?) as f64)
-                                    * scale
-                                    - delay,
-                            );
-                        }
-                        primed = true;
-                        if let Some(t) = &mut movie.opus {
-                            if packet.1 > 65536 {
-                                return None;
-                            }
-                            t.add(&read(f, packet)?, &[packet], padding as u64)?;
-                        } else if let Some(t) = &mut movie.vorbis {
-                            t.add(packet, *b.get(3)?)?
-                        } else {
-                            movie.audio.push(packet)
-                        }
-                    } else {
-                        return None;
-                    }
-                }
-            }
-        }
-        if !movie.video.is_empty() && movie.keys.first() != Some(&0) {
-            return None;
-        }
-        if !pts.is_empty() {
-            if let Some(start) = audio_start {
-                movie.audio_offset = start - pts.iter().copied().reduce(f64::min)?;
-                if !movie.audio_offset.is_finite() || movie.audio_offset.abs() > 86400. {
-                    return None;
-                }
-            }
-            (m.timeline, movie.display) = Timeline::ordered(pts, 1. / m.fps)?;
-        }
-        movie.samples = movie
-            .vorbis
-            .as_ref()
-            .map_or(movie.audio.len() * 1024, |t| t.samples);
-        if let Some(t) = &movie.opus {
-            movie.samples = t.samples()?;
-        }
-        (!movie.video.is_empty() || movie.samples > 0).then_some(movie)
     }
 }
 

@@ -345,7 +345,7 @@ impl Media {
             return Ok(m);
         }
         index::active().ok_or("Open cancelled")?;
-        Self::open(path)
+        Self::open_whole(path)
     }
     pub fn fixed_video(&self) -> bool {
         self.stream
