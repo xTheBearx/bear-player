@@ -54,7 +54,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 ## 0.9 — HD and 4K
 
 - [x] HEVC 4:2:0 intra playback and seeking in Annex B, MP4 and Matroska
-- [ ] HEVC inter prediction, multiple slices, tiles and scaling lists
+- [x] HEVC P/B motion compensation, weighted prediction and presentation order
+- [ ] HEVC rectangular partition compatibility, multiple slices, tiles and scaling lists
 - [x] VP8 in IVF, WebM and Matroska
 - [x] VP9 profile 0, single-reference streams with frame-parallel entropy state
 - [ ] VP9 segmentation, compound prediction, backward probability adaptation and profiles 1–3

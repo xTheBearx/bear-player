@@ -500,11 +500,15 @@ impl Movie {
             if let Some(info) = m.info.as_mut() {
                 std::sync::Arc::make_mut(info).bytes = data.len()
             }
-            if self.video_decoder.poc == 0 {
+            let offset = self
+                .hevc
+                .as_ref()
+                .map_or(self.video_decoder.poc / 2, |d| d.poc);
+            if offset == 0 {
                 self.group_start = self.vcursor
             }
             let display = if self.display.is_empty() {
-                self.group_start + usize::try_from(self.video_decoder.poc).ok()? / 2
+                self.group_start + usize::try_from(offset).ok()?
             } else {
                 self.display[self.vcursor]
             };
@@ -583,6 +587,15 @@ impl Movie {
         }
         for i in 0..a.video.len() {
             a.video(&mut r, m, i, true)?
+        }
+        if a.hevc.is_some() && !a.display.is_empty() {
+            let mut sorted = a
+                .display
+                .into_iter()
+                .zip(std::mem::take(&mut m.frames))
+                .collect::<Vec<_>>();
+            sorted.sort_by_key(|x| x.0);
+            m.frames = sorted.into_iter().map(|x| x.1).collect();
         }
         Some(())
     }

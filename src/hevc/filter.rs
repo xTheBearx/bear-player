@@ -87,7 +87,13 @@ pub fn apply(f: &mut Frame) {
                     }
                     let a = f.pic.cell(x - usize::from(!hor), y - usize::from(hor));
                     let b = f.pic.cell(x, y);
-                    if a.loss || b.loss || coord % b.tu != 0 {
+                    let tu = coord % b.tu == 0;
+                    let intra = a.mv == [None; 2] || b.mv == [None; 2];
+                    if a.loss
+                        || b.loss
+                        || !tu && !b.edge[hor as usize]
+                        || !intra && !(tu && (a.coded || b.coded) || motion::different(a.mv, b.mv))
+                    {
                         continue;
                     }
                     let qp = (a.qp + b.qp + 1) >> 1;
@@ -99,7 +105,7 @@ pub fn apply(f: &mut Frame) {
                     } else {
                         2 * idx - 38
                     };
-                    let tc = TC[(qp + f.h.tc + 2).clamp(0, 53) as usize];
+                    let tc = TC[(qp + f.h.tc + if intra { 2 } else { 0 }).clamp(0, 53) as usize];
                     deblock(
                         &mut f.pic.planes[0],
                         x,
@@ -110,7 +116,7 @@ pub fn apply(f: &mut Frame) {
                         max,
                         false,
                     );
-                    if x % 8 == 0 && y % 8 == 0 && coord % 16 == 0 {
+                    if intra && x % 8 == 0 && y % 8 == 0 && coord % 16 == 0 {
                         for i in 1..3 {
                             let tc = TC[(chroma(qp + f.p.chroma[i - 1]) + f.h.tc + 2).clamp(0, 53)
                                 as usize];

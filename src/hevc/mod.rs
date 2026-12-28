@@ -1,6 +1,7 @@
 mod context;
 mod filter;
 mod intra;
+mod motion;
 mod params;
 mod residual;
 use super::{Media, avc::cabac::Reader, bits::Bits};
@@ -15,6 +16,9 @@ struct Cell {
     qp: i32,
     part: usize,
     skip: bool,
+    mv: motion::Motion,
+    edge: [bool; 2],
+    coded: bool,
 }
 struct Plane {
     data: Vec<i32>,
@@ -79,6 +83,7 @@ struct Sao {
     start: usize,
 }
 struct Frame<'a> {
+    refs: &'a [(i32, Picture)],
     s: &'a Sequence,
     p: &'a Parameters,
     h: &'a Slice,
@@ -266,6 +271,7 @@ impl Frame<'_> {
         }
         self.pic.fill(x, y, 1 << l, |c| {
             c.tu = 1 << l;
+            c.coded = flag;
             c.loss = self.loss
         });
         let mode = self.pic.cell(x, y).mode;
@@ -321,12 +327,16 @@ impl Frame<'_> {
             }
         } else {
             self.loss = self.p.loss && r.bin(LOSS)? != 0;
-            if self.h.kind != 2 {
-                return None;
+            let skip = self.h.kind != 2
+                && r.bin(SKIP + usize::from(left.skip) + usize::from(up.skip))? != 0;
+            self.inter = skip || self.h.kind != 2 && r.bin(PRED)? == 0;
+            if self.inter {
+                self.inter_block(r, x, y, l, skip)?
+            } else {
+                self.small = l == s.min && r.bin(PART)? == 0;
+                self.uv = intra::modes(r, &mut self.pic, x, y, n, self.small, 1 << s.ctb)?;
+                self.transform(r, x, y, l, 0, [true; 2])?;
             }
-            self.small = l == s.min && r.bin(PART)? == 0;
-            self.uv = intra::modes(r, &mut self.pic, x, y, n, self.small, 1 << s.ctb)?;
-            self.transform(r, x, y, l, 0, [true; 2])?;
             self.pic.fill(x, y, n, |c| {
                 c.depth = depth;
                 c.qp = self.qp;
@@ -344,6 +354,8 @@ pub(crate) struct Decoder {
     s: Option<Sequence>,
     p: Option<Parameters>,
     prev: i32,
+    refs: Vec<(i32, Picture)>,
+    pub poc: i32,
 }
 impl Decoder {
     pub fn nal(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
@@ -385,7 +397,18 @@ impl Decoder {
         if b[1] & 7 == 1 {
             self.prev = h.poc
         }
+        self.poc = h.poc;
+        if matches!(ty, 19 | 20) {
+            self.refs.clear()
+        }
+        self.refs.retain(|(poc, pic)| {
+            h.keep.contains(poc) && pic.planes[0].w == s.w && pic.planes[0].h == s.h
+        });
+        if (self.refs.len() + 1) * s.w * s.h * 12 > crate::LIMIT {
+            return None;
+        }
         let mut frame = Frame {
+            refs: &self.refs,
             s,
             p,
             h: &h,
@@ -435,21 +458,45 @@ impl Decoder {
             }
         }
         filter::apply(&mut frame);
-        frame.pic.output(m, s)
+        frame.pic.output(m, s)?;
+        if ty >= 16 || ty % 2 != 0 {
+            let pic = frame.pic;
+            self.refs.push((h.poc, pic))
+        }
+        Some(())
     }
 }
 pub fn annex(m: &mut Media, b: &[u8]) -> Option<()> {
     let mut d = Decoder::default();
+    let mut order = vec![];
+    let mut group = 0;
+    let mut add = |data: &[u8]| {
+        let n = m.frames.len();
+        d.nal(m, data)?;
+        if m.frames.len() > n {
+            if d.poc == 0 {
+                group = n
+            }
+            order.push((group, d.poc))
+        }
+        Some(())
+    };
     let mut pos = None;
     for (i, w) in b.windows(3).enumerate() {
         if w == [0, 0, 1] {
             if let Some(start) = pos {
-                d.nal(m, b.get(start..i)?)?
+                add(b.get(start..i)?)?
             }
             pos = Some(i + 3)
         }
     }
-    d.nal(m, b.get(pos?..)?)?;
+    add(b.get(pos?..)?)?;
+    let mut sorted = order
+        .into_iter()
+        .zip(std::mem::take(&mut m.frames))
+        .collect::<Vec<_>>();
+    sorted.sort_by_key(|x| x.0);
+    m.frames = sorted.into_iter().map(|x| x.1).collect();
     (!m.frames.is_empty()).then_some(())
 }
 

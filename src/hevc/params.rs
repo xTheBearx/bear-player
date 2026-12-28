@@ -272,6 +272,10 @@ pub struct Slice {
     pub temporal: bool,
     pub merge: usize,
     pub mvd_zero: bool,
+    pub denom: [usize; 3],
+    pub weights: [Vec<[(i32, i32); 3]>; 2],
+    pub col: Option<(usize, i32)>,
+    pub keep: Vec<i32>,
 }
 impl Slice {
     pub fn parse(r: &mut Bits, ty: usize, s: &Sequence, p: &Parameters, prev: i32) -> Option<Self> {
@@ -318,6 +322,9 @@ impl Slice {
             };
             h.temporal = s.temporal && r.flag()?;
         }
+        for &(v, _) in &set {
+            h.keep.push(h.poc.checked_add(v)?)
+        }
         if s.sao {
             h.sao = [r.flag()?, r.flag()?]
         }
@@ -351,22 +358,41 @@ impl Slice {
             swap = p.init && r.flag()?;
             if h.temporal {
                 let i = if h.kind == 0 && !r.flag()? { 1 } else { 0 };
-                if count[i] > 1 {
-                    r.ue()?;
-                }
+                let idx = if count[i] > 1 { r.ue()? } else { 0 };
+                h.col = Some((i, *h.refs[i].get(idx)?));
             }
             if p.weight[1 - h.kind] {
-                r.ue()?;
-                r.se()?;
-                for &n in &count[..2 - h.kind] {
-                    let a = r.get(n)?.count_ones();
-                    let b = r.get(n)?.count_ones();
-                    for _ in 0..a + 2 * b {
-                        r.se()?;
-                        r.se()?;
-                    }
-                    if a + b != 0 {
-                        return None;
+                let y = r.ue()?;
+                if y > 7 {
+                    return None;
+                }
+                let uv = usize::try_from((y as i32).checked_add(r.se()?)?).ok()?;
+                if uv > 7 {
+                    return None;
+                }
+                h.denom = [y, uv, uv];
+                for (i, &n) in count[..2 - h.kind].iter().enumerate() {
+                    let flags = [r.get(n)?, r.get(n)?];
+                    for j in 0..n {
+                        let mut weights = [(0, 0); 3];
+                        for c in 0..3 {
+                            let shift = h.denom[c];
+                            let mut w = 1 << shift;
+                            let mut off = 0;
+                            if flags[c.min(1)] & (1 << (n - 1 - j)) != 0 {
+                                let delta = r.se()?;
+                                off = r.se()?;
+                                if !(-128..128).contains(&delta) || !(-512..512).contains(&off) {
+                                    return None;
+                                }
+                                w += delta;
+                                if c > 0 {
+                                    off = (off + 128 - ((128 * w) >> shift)).clamp(-128, 127)
+                                }
+                            }
+                            weights[c] = (w, off << (s.depth - 8));
+                        }
+                        h.weights[i].push(weights)
                     }
                 }
             }
