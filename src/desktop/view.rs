@@ -638,6 +638,11 @@ pub(super) fn present(
         theme.ink,
         w - x - 12,
     );
+    if theme.skin == Skin::HiFi && w >= 1100 {
+        theme.stereo(b.c, w - 175, bottom + 49, p);
+        b.buttons
+            .push((rect(w - 63, bottom + 26, 48, 47), Action::VolumeDial));
+    }
     let status = if p.loader.busy() {
         "Opening media…".into()
     } else if p.diagnostics

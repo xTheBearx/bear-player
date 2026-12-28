@@ -95,6 +95,7 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
+    VolumeDial,
     Clear,
     Forget,
 }
@@ -138,6 +139,7 @@ pub struct Desktop {
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
     scrub: bool,
+    dial: Option<(i32, f32)>,
     hidden: bool,
 }
 impl Player {
@@ -820,6 +822,11 @@ impl Player {
             .find(|(r, _)| r.contains_point((x, y)))
             .map(|t| t.1)
     }
+    fn turn_dial(&mut self, y: i32) {
+        if let Some((start, volume)) = self.ui.dial {
+            self.volume = (volume + (start - y) as f32 / 160.).clamp(0., 1.);
+        }
+    }
     fn scrub(&mut self, x: i32, w: u32) {
         if let Some(m) = &self.media {
             self.seek((x - 20) as f64 / (w as f64 - 40.) * m.duration())
@@ -1102,6 +1109,15 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     }
                 }
                 Event::MouseWheel { y, .. }
+                    if y != 0
+                        && matches!(
+                            p.hit(p.ui.mouse.0, p.ui.mouse.1),
+                            Some(Action::VolumeDial)
+                        ) =>
+                {
+                    Action::Key(if y > 0 { K::Up } else { K::Down })
+                }
+                Event::MouseWheel { y, .. }
                     if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() =>
                 {
                     p.ui.bindings.wheel(y).unwrap()
@@ -1142,8 +1158,15 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     }
                     continue;
                 }
-                Event::MouseMotion { x, y, .. } => {
+                Event::MouseMotion {
+                    x, y, mousestate, ..
+                } => {
                     p.ui.mouse = (x, y);
+                    if mousestate.left() {
+                        p.turn_dial(y)
+                    } else {
+                        p.ui.dial = None
+                    }
                     if p.ui.scrub {
                         p.scrub(x, w)
                     }
@@ -1166,6 +1189,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         p.ui.hover = Some(i);
                         continue;
                     }
+                    Some(Action::VolumeDial) => {
+                        p.ui.dial = Some((y, p.volume));
+                        continue;
+                    }
                     Some(Action::Seek) => {
                         p.ui.scrub = true;
                         p.scrub(x, w);
@@ -1175,6 +1202,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     None => Action::Hide,
                 },
                 Event::MouseButtonUp { x, y, .. } => {
+                    p.ui.dial = None;
                     p.ui.scrub = false;
                     p.ui.hover = None;
                     if let Some(i) = p.ui.drag.take()
@@ -1398,6 +1426,18 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.pos, 6.);
         }
     }
+    c.window_mut().set_size(1100, 680).unwrap();
+    p.action(Action::SelectSkin(Skin::HiFi), &mut c).unwrap();
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(matches!(p.hit(1061, 617), Some(Action::VolumeDial)));
+    let before = p.volume;
+    p.ui.dial = Some((617, 0.5));
+    p.turn_dial(500);
+    assert_eq!(p.volume, 1.);
+    p.turn_dial(750);
+    assert_eq!(p.volume, 0.);
+    p.volume = before;
+    p.ui.dial = None;
     p.action(Action::SelectSkin(Skin::Northern), &mut c)
         .unwrap();
     c.window_mut().set_size(1000, 580).unwrap();

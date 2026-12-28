@@ -8,6 +8,7 @@ use sdl2::video::WindowContext;
 pub(super) enum Skin {
     #[default]
     Northern,
+    HiFi,
     Alchemy,
     Tech,
     Deco,
@@ -35,10 +36,17 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
     Color::RGB(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
 }
 impl Skin {
-    pub const ALL: &'static [Self] = &[Self::Northern, Self::Deco, Self::Tech, Self::Alchemy];
+    pub const ALL: &'static [Self] = &[
+        Self::Northern,
+        Self::Deco,
+        Self::Tech,
+        Self::Alchemy,
+        Self::HiFi,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Northern => "Northern Lights",
+            Self::HiFi => "Analog Hi-Fi",
             Self::Alchemy => "Alchemical",
             Self::Tech => "Technological",
             Self::Deco => "Art Deco",
@@ -65,6 +73,12 @@ impl Skin {
                 ],
                 6,
             ),
+            Self::HiFi => (
+                [
+                    0xf5eddd, 0xe1dace, 0xead1ae, 0x211e1b, 0x51493c, 0xa03b0a, 0x92887b,
+                ],
+                3,
+            ),
             Self::Northern => (
                 [
                     0x0b2426, 0x183b3c, 0x285353, 0xeffff9, 0xa0c6bf, 0x7ff5bf, 0x366361,
@@ -73,9 +87,11 @@ impl Skin {
             ),
         };
         let [panel, key, hover, ink, muted, native, edge] = colors.map(rgb);
+        let light = self == Skin::HiFi;
         let accent = custom
             .and_then(|i| COLORS.get(i))
             .copied()
+            .map(|v| if light { mix(v, Color::BLACK, 0.55) } else { v })
             .unwrap_or(native);
         Theme {
             skin: self,
@@ -85,7 +101,7 @@ impl Skin {
             ink,
             muted,
             accent,
-            on_accent: rgb(0x081719),
+            on_accent: if light { Color::WHITE } else { rgb(0x081719) },
             edge,
             radius,
         }
@@ -139,7 +155,11 @@ pub(super) struct Chrome<'a> {
 }
 impl Theme {
     pub fn stage_accent(self) -> Color {
-        self.accent
+        if self.on_accent == Color::WHITE {
+            mix(self.accent, Color::WHITE, 0.55)
+        } else {
+            self.accent
+        }
     }
     pub fn strips<'a>(
         self,
@@ -184,6 +204,23 @@ impl Theme {
                                     let dusk =
                                         mix(rgb(0x0b1022), rgb(0x302045), wave * 0.65 + t * 0.24);
                                     mix(dusk, rgb(0x504264), curtain * 0.10)
+                                }
+                                Skin::HiFi => {
+                                    if y < 5 || (top && y > 50) || (!top && y > 106) {
+                                        mix(
+                                            rgb(0x52260f),
+                                            rgb(0xb57746),
+                                            curtain * 0.5 + (row % 3) as f32 * 0.15,
+                                        )
+                                    } else {
+                                        let grain =
+                                            ((x * 17 + row * 31 + x / 23) % 19) as f32 / 300.;
+                                        mix(
+                                            rgb(0xa59d96),
+                                            rgb(0xfffcf2),
+                                            0.3 + 0.35 * (1. - t) + grain + (row % 3) as f32 * 0.03,
+                                        )
+                                    }
                                 }
                                 Skin::Northern => {
                                     let delta = wave - t;
@@ -319,6 +356,21 @@ impl Theme {
                     }
                 }
             }
+            Skin::HiFi => {
+                for y in [7, 48, bottom + 7, bottom + 104] {
+                    line(c, (1, y), (w - 1, y), self.edge)
+                }
+                for x in (635..w - 265).step_by(9) {
+                    for j in 0..3 {
+                        line(
+                            c,
+                            (x + j, 37),
+                            (x + 7 + j, 19),
+                            if j == 0 { self.edge } else { self.ink },
+                        )
+                    }
+                }
+            }
             Skin::Northern => {
                 for i in 1..w / 14 {
                     let x = i * 14;
@@ -400,6 +452,25 @@ impl Theme {
                 astrolabe(c, x, y, r, self.accent);
                 disc(c, x, y, r / 3, self.accent);
                 disc(c, x + r / 7, y - r / 11, r / 3, rgb(0x211936));
+            }
+            Skin::HiFi => {
+                let y = h / 2;
+                let r = (w / 7).min(h / 3).min(120);
+                disc(c, x, y, r, rgb(0x766453));
+                disc(c, x, y, r - 2, rgb(0x101418));
+                for i in (r / 3..r - 4).step_by(4) {
+                    for j in 0..100 {
+                        let a = j as f32 * std::f32::consts::TAU / 100.;
+                        line(
+                            c,
+                            polar(x, y, i, a),
+                            polar(x, y, i, a + 0.066),
+                            mix(rgb(0x1f222a), rgb(0x575353), (a * 2.).cos().abs().powi(5)),
+                        );
+                    }
+                }
+                disc(c, x, y, r / 3, rgb(0xe17428));
+                disc(c, x, y, 5, rgb(0x17161a));
             }
             Skin::Northern => {
                 for i in 0..h {
@@ -508,6 +579,12 @@ impl Theme {
             diamond(c, x, y, 3, self.ink);
             return;
         }
+        if self.skin == Skin::HiFi {
+            disc(c, x, y, 10, self.ink);
+            disc(c, x, y, 9, self.edge);
+            disc(c, x, y, 7, self.panel);
+            return;
+        }
         disc(c, x, y, 9, self.panel);
         disc(c, x, y, 7, self.accent);
     }
@@ -515,7 +592,25 @@ impl Theme {
         let x = r.center().x;
         let y = r.center().y;
         let primary = key == K::Space;
-        if self.skin == Skin::Deco && primary {
+        if self.skin == Skin::HiFi {
+            round(c, r, 4, rgb(0x181615));
+            let face = Rect::new(r.x() + 2, r.y() + 2, r.width() - 4, r.height() - 6);
+            round(
+                c,
+                face,
+                2,
+                if hover { rgb(0x5d544b) } else { rgb(0x302d2a) },
+            );
+            line(
+                c,
+                (r.left() + 4, r.top() + 2),
+                (r.right() - 5, r.top() + 2),
+                self.edge,
+            );
+            if primary {
+                line(c, (x - 14, y + 12), (x + 14, y + 12), rgb(0xffad4b))
+            }
+        } else if self.skin == Skin::Deco && primary {
             disc(c, x, y, 22, self.accent);
             disc(c, x, y, 21, self.panel);
             for i in 0..40 {
@@ -543,7 +638,9 @@ impl Theme {
         } else {
             self.keycap(c, r, false, hover);
         }
-        let fg = if primary && self.skin != Skin::Alchemy {
+        let fg = if self.skin == Skin::HiFi {
+            self.panel
+        } else if primary && self.skin != Skin::Alchemy {
             self.on_accent
         } else {
             self.ink
@@ -637,5 +734,49 @@ fn astrolabe(c: &mut WindowCanvas, x: i32, y: i32, r: i32, metal: Color) {
                 metal,
             );
         }
+    }
+}
+
+impl Theme {
+    pub fn stereo(self, c: &mut WindowCanvas, x: i32, y: i32, p: &Player) {
+        let mut peaks = [0f32; 2];
+        if p.playing
+            && let Some(m) = &p.media
+        {
+            let index = ((p.pos * m.rate as f64) as usize).saturating_sub(m.origin());
+            if let Some(samples) = m.samples.get(index..) {
+                for frame in samples.iter().take(1024) {
+                    for i in 0..2 {
+                        peaks[i] = peaks[i].max(frame[i].abs() * p.volume);
+                    }
+                }
+            }
+        }
+        for (i, level) in peaks.into_iter().enumerate() {
+            let center = x + i as i32 * 65;
+            round(c, Rect::new(center - 31, y - 18, 62, 36), 4, self.ink);
+            round(c, Rect::new(center - 28, y - 15, 56, 29), 2, rgb(0xffcb76));
+            for j in 0..=12 {
+                let a = -2.38 + j as f32 * 0.135;
+                line(
+                    c,
+                    polar(center, y + 14, 26, a),
+                    polar(center, y + 14, if j % 3 == 0 { 21 } else { 24 }, a),
+                    if j >= 10 { self.accent } else { self.ink },
+                );
+            }
+            let a = -2.38 + 1.62 * level.clamp(0., 1.).sqrt();
+            line(c, (center, y + 13), polar(center, y + 14, 24, a), self.ink);
+        }
+        let x = x + 136;
+        for j in 0..=20 {
+            let a = 2.36 + 4.71 * j as f32 / 20.;
+            line(c, polar(x, y, 21, a), polar(x, y, 23, a), self.ink);
+        }
+        disc(c, x, y, 19, self.ink);
+        disc(c, x, y, 17, self.edge);
+        disc(c, x, y, 15, self.panel);
+        let a = 2.36 + 4.71 * p.volume;
+        line(c, polar(x, y, 8, a), polar(x, y, 16, a), self.accent);
     }
 }
