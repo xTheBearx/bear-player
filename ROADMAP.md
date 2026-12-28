@@ -52,7 +52,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Opus multistream mapping family 1 and stereo downmix through 7.1
 - [ ] WMA and WMV
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
-- [ ] Authored DVD menu rendering, conditional commands, branching and multi-angle titles
+- [x] DVD menu selection and chapter seeking for non-interleaved camera angles
+- [ ] Authored DVD menu rendering, conditional commands, branching and interleaved camera angles
 
 ## 0.9 — HD and 4K
 

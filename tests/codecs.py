@@ -393,6 +393,14 @@ with tempfile.TemporaryDirectory() as temp:
     from dvd_fixture import make_disc
     make_disc(root)
     example("seek","VIDEO_TS.IFO")
+    from dvd_fixture import make_angles
+    angles=root/"angles"
+    angles.mkdir()
+    (angles/"audio.vob").write_bytes((root/"audio.vob").read_bytes())
+    ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6","-i","pair-48000.ac3","-vf","hflip",
+       "-c:v","mpeg2video","-c:a","copy","-f","vob","angles/second.vob")
+    make_angles(angles)
+    example("seek","angles/VIDEO_TS.IFO","angles/VTS_01_0.IFO/Title 01 Angle 2.dvd")
     # Dither is intentionally independent of the reference decoder.
     ff("-f","lavfi","-i","anoisesrc=seed=33:r=48000:d=0.35:a=0.45","-ac","1","-c:a","ac3","-b:a","96k","dither.ac3")
     a=array.array("f",example("pcm","dither.ac3"))[::2]

@@ -59,10 +59,20 @@ fn seconds(b: &[u8]) -> Option<f64> {
 }
 #[derive(Default)]
 struct Title {
+    angles: usize,
     ranges: Vec<(u64, u64)>,
     chapters: Vec<(f64, String)>,
 }
-fn parse(b: &[u8], n: usize) -> Option<Title> {
+fn selection(path: &Path) -> Option<(usize, usize)> {
+    let stem = path.file_stem()?.to_str()?.strip_prefix("Title ")?;
+    let (title, angle) = stem.split_once(" Angle ").unwrap_or((stem, "1"));
+    Some((title.parse().ok()?, angle.parse().ok()?))
+}
+
+fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
+    if !(1..=9).contains(&angle) {
+        return None;
+    }
     if !b.starts_with(b"DVDVIDEO-VTS") || !(1..=99).contains(&n) {
         return None;
     }
@@ -109,9 +119,35 @@ fn parse(b: &[u8], n: usize) -> Option<Title> {
             return None;
         }
         title.chapters.push((elapsed, format!("Chapter {}", i + 1)));
-        for c in info[(first - 1) * 24..(last - 1) * 24].chunks_exact(24) {
-            if c[0] & 0x30 != 0 {
-                return None;
+        let mut cells = info[(first - 1) * 24..(last - 1) * 24].chunks_exact(24);
+        while let Some(mut c) = cells.next() {
+            // An angle block is a set of alternatives, not consecutive
+            // playback time. Never concatenate interleaved sector ranges.
+            match c[0] & 0xf4 {
+                0 => {}
+                0x50 => {
+                    let mut count = 1;
+                    loop {
+                        let alt = cells.next()?;
+                        count += 1;
+                        if count > 9 {
+                            return None;
+                        }
+                        if count == angle {
+                            c = alt
+                        }
+                        match alt[0] & 0xf4 {
+                            0x90 => {}
+                            0xd0 => break,
+                            _ => return None,
+                        }
+                    }
+                    if angle > count || (title.angles != 0 && title.angles != count) {
+                        return None;
+                    }
+                    title.angles = count;
+                }
+                _ => return None,
             }
             let lo = u32at(c, 8)? as u64 * 2048;
             let hi = (u32at(c, 20)? as u64 + 1) * 2048;
@@ -122,7 +158,7 @@ fn parse(b: &[u8], n: usize) -> Option<Title> {
             elapsed += seconds(&c[4..8])?;
         }
     }
-    Some(title)
+    (angle <= title.angles.max(1)).then_some(title)
 }
 struct Span {
     start: u64,
@@ -137,25 +173,17 @@ pub(crate) struct Disc {
 }
 impl Disc {
     pub fn open(path: &Path) -> Option<(Self, Vec<(f64, String)>)> {
-        let (ifo, n) = if path.extension()?.eq_ignore_ascii_case("ifo") {
-            let first = titles(path)?.into_iter().next()?;
-            return Self::open(&first);
-        } else {
-            (
-                path.parent()?,
-                path.file_stem()?
-                    .to_str()?
-                    .strip_prefix("Title ")?
-                    .parse()
-                    .ok()?,
-            )
-        };
+        if path.extension()?.eq_ignore_ascii_case("ifo") {
+            return Self::open(&titles(path)?.into_iter().next()?);
+        }
+        let ifo = path.parent()?;
+        let (n, angle) = selection(path)?;
         let name = ifo.file_name()?.to_str()?.to_ascii_uppercase();
         if name.len() != 12 || !name.starts_with("VTS_") || !name.ends_with("_0.IFO") {
             return None;
         }
         let set = name.get(4..6)?.parse::<u8>().ok()?;
-        let title = parse(&read(ifo)?, n)?;
+        let title = parse(&read(ifo)?, n, angle)?;
         let mut files = vec![];
         let mut boundaries = vec![0u64];
         for k in 1..=9 {
@@ -239,6 +267,18 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
     else {
         return rows;
     };
+    if let Some((n, _)) = selection(path) {
+        if let Some(title) = read(ifo).and_then(|b| parse(&b, n, 1)) {
+            for angle in 1..=title.angles {
+                let name = if angle == 1 {
+                    format!("Title {n:02}.dvd")
+                } else {
+                    format!("Title {n:02} Angle {angle}.dvd")
+                };
+                rows.push((format!("Title {n} · Angle {angle}"), ifo.join(name), 0.));
+            }
+        }
+    }
     let manager = sibling(ifo, "VIDEO_TS.IFO".into());
     for (global, source) in [(true, manager.as_path()), (false, ifo)] {
         let Some(titles) = titles(source) else {
@@ -275,23 +315,20 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
                 let Some(target) = titles.get(title - 1) else {
                     continue;
                 };
-                let Some(time) = target
+                // A chapter button within this title keeps the selected angle.
+                let destination = if target.parent() == Some(ifo)
+                    && selection(path).map(|p| p.0) == selection(target).map(|p| p.0)
+                {
+                    path
+                } else {
+                    target.as_path()
+                };
+                let Some(time) = destination
                     .parent()
                     .and_then(read)
                     .and_then(|data| {
-                        parse(
-                            &data,
-                            if global {
-                                target
-                                    .file_stem()?
-                                    .to_str()?
-                                    .strip_prefix("Title ")?
-                                    .parse()
-                                    .ok()?
-                            } else {
-                                title
-                            },
-                        )
+                        let (n, angle) = selection(destination)?;
+                        parse(&data, n, angle)
                     })
                     .and_then(|t| t.chapters.get(chapter - 1).map(|x| x.0))
                 else {
@@ -303,7 +340,7 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
                         if global { "Disc" } else { "Root" },
                         i + 1
                     ),
-                    target.clone(),
+                    destination.to_owned(),
                     time,
                 ))
             }

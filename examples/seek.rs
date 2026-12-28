@@ -9,6 +9,8 @@ fn main() {
         let path = Path::new(&name);
         let reference = if name.ends_with("VIDEO_TS.IFO") {
             path.with_file_name("audio.vob")
+        } else if name.ends_with("Title 01 Angle 2.dvd") {
+            path.parent().unwrap().with_file_name("second.vob")
         } else if name.ends_with("sparse.mp4") {
             path.with_file_name("movie.mp4")
         } else {
@@ -22,7 +24,14 @@ fn main() {
             let title = bear_player::dvd::titles(path).unwrap().remove(0);
             let buttons = bear_player::dvd::menu(&title);
             assert_eq!(buttons[0].1, title);
-            assert_eq!(buttons[0].2, 0.2);
+            if path.parent().unwrap().ends_with("angles") {
+                assert_eq!(buttons.len(), 3);
+                assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));
+                let alternate = bear_player::dvd::menu(&buttons[1].1);
+                assert_eq!(alternate[2].1, buttons[1].1);
+                assert_eq!(alternate[2].2, 0.2);
+            }
+            assert_eq!(buttons.last().unwrap().2, 0.2);
             assert_eq!(Media::playback(&title).unwrap().duration(), live.duration());
         }
         assert!(

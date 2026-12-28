@@ -32,3 +32,26 @@ def make_disc(root):
     nav[0x8e] = nav[0x9e] = 1
     nav[0xbb+10:0xbb+18] = bytes([0x30, 5, 0, 2, 0, 1, 0, 0])
     (root / "VTS_01_0.VOB").write_bytes(nav)
+
+
+def make_angles(root):
+    """Two chapters each contain two independently stored camera angles."""
+    make_disc(root)
+    first = (root / "audio.vob").read_bytes()
+    second = (root / "second.vob").read_bytes()
+    assert len(second) % 2048 == 0
+    (root / "VTS_01_1.VOB").write_bytes(first)
+    (root / "VTS_01_2.VOB").write_bytes(second)
+    manager = root / "VIDEO_TS.IFO"
+    vmg = bytearray(manager.read_bytes())
+    vmg[2057] = 2
+    manager.write_bytes(vmg)
+    path = root / "VTS_01_0.IFO"
+    vts = bytearray(path.read_bytes())
+    pgc = 4112
+    vts[pgc+3] = 4
+    vts[pgc+237] = 3
+    a, b = len(first)//2048, len(second)//2048
+    for k,(start,end) in enumerate([(0,a//2),(a,a+b//2),(a//2,a),(a+b//2,a+b)]):
+        struct.pack_into(">B3xII8xI", vts, pgc+238+24*k, [0x50,0xd0][k%2], 0x45, start, end-1)
+    path.write_bytes(vts)
