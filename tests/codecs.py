@@ -394,6 +394,24 @@ with tempfile.TemporaryDirectory() as temp:
         assert sum((x-y)**2 for x,y in zip(a,b)) < 0.1*sum(x*x for x in b)
     example("seek","pair.opus")
     print("Opus SILK speech, stereo, Ogg and WebM seek OK")
+    # CELT-only packets, including independent left and right channels.
+    for ms,br,channels in [(2.5,64,1),(5,96,1),(10,48,1),(20,64,1),(20,128,2)]:
+        source="anoisesrc=seed=9:d=0.72:r=48000:a=0.2"
+        if channels==2:
+            source="aevalsrc=0.1*sin(2*PI*312*t)|0.1*sin(2*PI*420*t):s=48000:d=0.72"
+        name=f"celt-{ms}-{channels}.opus"
+        ff("-f","lavfi","-i",source,"-c:a","libopus","-application","lowdelay",
+           "-b:a",f"{br}k","-frame_duration",str(ms),name)
+        a=array.array("f",example("pcm",name))
+        b=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(a)==69120 and len(b)==34560*channels
+        for c in range(2):
+            x,y=a[c::2],b[c%channels::channels]
+            assert sum((i-j)**2 for i,j in zip(x,y))<0.04*sum(j*j for j in y),name
+        ff("-i",name,"-c","copy",name+".webm")
+        assert example("pcm",name+".webm")==a.tobytes()
+        example("seek",name,name+".webm")
+    print("Opus CELT waveform, container trim and seeking OK")
     for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
         name=f"{hz}-{br}.mp2"
         ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)

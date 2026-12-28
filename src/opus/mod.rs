@@ -1,10 +1,13 @@
 // RFC 6716 sections 4.1 and 4.2. The range coder works from the high
 // end of the interval. The first symbol absorbs integer division errors.
+mod celt;
+mod model;
 mod tables;
 use tables::*;
 struct Range<'a> {
     data: &'a [u8],
     pos: usize,
+    raw_bits: usize,
     range: u32,
     value: u32,
 }
@@ -13,6 +16,7 @@ impl<'a> Range<'a> {
         let mut s = Self {
             data,
             pos: 0,
+            raw_bits: 0,
             range: 128,
             value: 127 - (data.first().copied().unwrap_or(0) >> 1) as u32,
         };
@@ -430,10 +434,14 @@ use std::io::{Read, Seek, SeekFrom};
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
 fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
     let (&toc, mut b) = packet.split_first()?;
-    if toc >= 96 || packet.len() > 65536 {
+    if (96..128).contains(&toc) || packet.len() > 65536 {
         return None;
     }
-    let size = [480, 960, 1920, 2880][(toc >> 3 & 3) as usize];
+    let size = if toc >= 128 {
+        120 << (toc >> 3 & 3)
+    } else {
+        [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
+    };
     let (count, vbr) = match toc & 3 {
         0 => (1, false),
         1 => (2, false),
@@ -490,6 +498,7 @@ fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
 
 #[derive(Clone, Default)]
 struct Decoder {
+    celt: celt::Celt,
     silk: Silk,
     side: Silk,
     fec: [Silk; 2],
@@ -501,6 +510,21 @@ struct Decoder {
 impl Decoder {
     fn packet(&mut self, data: &[u8], gain: f64) -> Option<Vec<[f32; 2]>> {
         let (toc, parts, n) = frames(data)?;
+        if toc >= 128 {
+            if self.band.take().is_some() {
+                self.celt = Default::default();
+            }
+            let mut out = Vec::with_capacity(n);
+            for part in parts {
+                out.extend(
+                    self.celt
+                        .frame(toc, part)?
+                        .into_iter()
+                        .map(|pair| pair.map(|x| (x * gain).clamp(-1., 1.) as f32)),
+                );
+            }
+            return (out.len() == n).then_some(out);
+        }
         let bw = (toc >> 5) as usize;
         if self.band != Some(bw) {
             *self = Self {
