@@ -406,7 +406,7 @@ impl Sequence {
     }
     // ST 421 tables 91 and 92. Even with every SKIPMB set, the B
     // picture still selects a prediction direction per macroblock.
-    fn skipped_interlaced(
+    fn interlaced_prediction(
         &self,
         mut b: Bits,
         w: usize,
@@ -415,7 +415,9 @@ impl Sequence {
         bidir: bool,
     ) -> Option<Vec<u8>> {
         let adv = self.advanced?;
-        b.skip(8 * adv.counter as usize + 2 * adv.pulldown as usize + 2)?;
+        b.skip(8 * adv.counter as usize + 2 * adv.pulldown as usize)?;
+        let rounding = b.flag()?;
+        b.skip(1)?;
         let (q, _, _, _) = self.quant(&mut b)?;
         if adv.post {
             b.skip(2)?;
@@ -427,15 +429,18 @@ impl Sequence {
         } else {
             0
         };
-        for enabled in [self.extended, self.extended_dmv] {
+        let mut ranges = [0usize; 2];
+        for (level, enabled) in ranges.iter_mut().zip([self.extended, self.extended_dmv]) {
             if enabled {
                 for _ in 0..3 {
                     if !b.flag()? {
                         break;
                     }
+                    *level += 1;
                 }
             }
         }
+        let [range, extend] = ranges;
         let four = bidir || b.flag()?;
         let intensity = if b.flag()? {
             if bidir {
@@ -454,7 +459,11 @@ impl Sequence {
             None
         };
         let skip = bitplane(&mut b, mw, mh)?;
-        b.skip(9 + 2 * four as usize)?;
+        let modebook = b.get(2)?;
+        let mvbook = b.get(2)?;
+        b.skip(3)?;
+        let pair_book = b.get(2)?;
+        b.skip(2 * four as usize)?;
         QuantMap::read(&mut b, self.dquant, q)?;
         if self.variable_transform && b.flag()? {
             b.skip(2)?;
@@ -462,72 +471,157 @@ impl Sequence {
         table(&mut b)?;
         b.skip(1)?;
         let area = mw * mh * 256;
+        if !bidir {
+            if let Some((scale, shift)) = intensity {
+                let frame = decoder.reference.as_mut()?;
+                if frame.len() != area * 3 / 2 {
+                    return None;
+                }
+                compensate_intensity(frame, area, scale, shift);
+            }
+        }
         let future = decoder.reference.as_deref()?;
         if future.len() != area * 3 / 2 {
             return None;
         }
         let mut out = future.to_vec();
+        let past = if bidir {
+            decoder
+                .past
+                .as_deref()
+                .filter(|p| p.len() == future.len())?
+        } else {
+            future
+        };
+        let mut history = [
+            vec![[0; 2]; mw * mh],
+            vec![[0; 2]; if bidir { mw * mh } else { 0 }],
+        ];
         for k in 0..mw * mh {
-            if !match &skip {
-                Some(v) => v[k],
-                None => b.flag()?,
-            } {
-                return None;
-            }
-            if !bidir {
-                continue;
-            }
-            let past = decoder.past.as_deref()?;
-            if past.len() != out.len() {
-                return None;
-            }
-            let both = match &direct {
+            let skipped = match &skip {
                 Some(v) => v[k],
                 None => b.flag()?,
             };
-            let mode = if both {
-                if decoder.colocated.get(k)? != &[0, 0] {
+            if !skipped {
+                // Tables 160-167, 1-MV with differential and no residual.
+                let (code, n) = if four {
+                    [(0, 2), (0, 3), (28, 5), (1, 1)]
+                } else {
+                    [(0, 2), (5, 6), (10, 4), (1, 1)]
+                }[modebook];
+                if b.get(n)? != code {
                     return None;
                 }
+            }
+            let both = bidir
+                && match &direct {
+                    Some(v) => v[k],
+                    None => b.flag()?,
+                };
+            let mode = if !bidir {
+                0
+            } else if both {
                 2
+            } else if !b.flag()? {
+                usize::from(fraction >= 128)
+            } else if !b.flag()? {
+                usize::from(fraction < 128)
             } else {
-                let backward_first = fraction >= 128;
-                if !b.flag()? {
-                    usize::from(backward_first)
-                } else if !b.flag()? {
-                    usize::from(!backward_first)
-                } else {
-                    2
-                }
+                2
             };
-            if mode == 1 {
+            let mask = if skipped || both {
+                0
+            } else if mode == 2 {
+                // ST 421 tables 120-123. Forward precedes backward.
+                let codes =
+                    [[6, 5, 4, 7], [3, 4, 10, 11], [10, 4, 11, 3], [3, 11, 10, 4]][pair_book];
+                let mut prefix = 1;
+                loop {
+                    if prefix >= 8 {
+                        return None;
+                    }
+                    prefix = prefix * 2 + b.get(1)?;
+                    if let Some(mask) = codes.iter().position(|&v| v == prefix) {
+                        break mask;
+                    }
+                }
+            } else {
+                2 >> mode
+            };
+            let mut vectors = [[0; 2]; 2];
+            for dir in 0..=bidir as usize {
+                let mut mv = frame_predictor(&history[dir], k, mw);
+                if both {
+                    let scale = fraction - 256 * dir as i32;
+                    mv = decoder.colocated.get(k)?.map(|d| (d * scale + 128) >> 8);
+                } else if mask & (2 >> dir) != 0 {
+                    let delta = interlace_delta(&mut b, mvbook, range, extend)?;
+                    for axis in 0..2 {
+                        let limit = 1 << (WIDTHS[range][axis] - 1);
+                        mv[axis] = (mv[axis] + delta[axis] + limit).rem_euclid(2 * limit) - limit;
+                    }
+                }
+                vectors[dir] = mv;
+                history[dir][k] = mv;
+            }
+            if !self.filter && mode != 2 && (!bidir || mode == 1) && vectors[mode] == [0, 0] {
                 continue;
             }
+
             for (base, size) in [(0, 16), (area, 8), (area + area / 4, 8)] {
                 let stride = mw * size;
-                for row in 0..size {
-                    let offset = base + (k / mw * size + row) * stride + k % mw * size;
-                    for i in offset..offset + size {
-                        out[i] = if mode == 0 {
-                            past[i]
+                let luma = base == 0;
+                let mvs = if luma {
+                    vectors
+                } else {
+                    vectors.map(|mv| mv.map(|v| (v + i32::from(v & 3 == 3)) >> 1))
+                };
+                let bounds = if luma {
+                    [w, h]
+                } else {
+                    [w.div_ceil(2), h.div_ceil(2)]
+                };
+                for y in k / mw * size..(k / mw + 1) * size {
+                    for x in k % mw * size..(k % mw + 1) * size {
+                        let sample = |dir: usize| {
+                            interpolate_with_parity(
+                                &[past, future][dir][base..],
+                                stride,
+                                bounds,
+                                [x, y],
+                                mvs[dir],
+                                rounding,
+                                luma,
+                                true,
+                            )
+                        };
+                        out[base + y * stride + x] = if mode == 2 {
+                            ((sample(0) + sample(1) + 1) >> 1) as u8
                         } else {
-                            ((u16::from(past[i]) + u16::from(future[i]) + 1) >> 1) as u8
+                            sample(mode) as u8
                         };
                     }
                 }
             }
         }
+        if self.filter {
+            let flags = vec![false; mw * mh];
+            for (start, len, stride) in [
+                (0, area, mw * 16),
+                (area, area / 4, mw * 8),
+                (area + area / 4, area / 4, mw * 8),
+            ] {
+                field_deblock(&mut out[start..start + len], stride, q, &flags, start == 0);
+            }
+        }
+        if !bidir {
+            decoder.colocated = std::mem::take(&mut history[0]);
+        }
         self.finish(&mut b)?;
         if bidir {
             super::Decoder::crop(&out, w, h)
         } else {
-            if let Some((scale, shift)) = intensity {
-                compensate_intensity(&mut out, area, scale, shift);
-                decoder.past = Some(out.clone());
-            } else {
-                decoder.past = decoder.reference.take();
-            }
-            decoder.colocated = vec![[0; 2]; mw * mh];
+            decoder.past = decoder.reference.take();
             decoder.present(out, w, h)
         }
     }
@@ -555,7 +649,7 @@ impl Sequence {
                 if bidir && bits.flag()? {
                     return None;
                 }
-                return self.skipped_interlaced(bits, w, h, decoder, bidir);
+                return self.interlaced_prediction(bits, w, h, decoder, bidir);
             }
         }
         if self.b_picture(data) {
@@ -2256,6 +2350,82 @@ impl Intra {
 }
 // ST 421 progressive MVDATA and coded block patterns, books 115..122.
 const WIDTHS: [[usize; 2]; 4] = [[9, 8], [10, 9], [12, 10], [13, 11]];
+// ST 421 tables 140-143. A leading sentinel preserves zero prefixes.
+const IMV: [[u32; 72]; 4] = [
+    [
+        13, 28, 62, 50, 44, 116, 245, 240, 4, 24, 59, 40, 93, 252, 470, 990, 943, 21, 91, 102, 94,
+        82, 246, 333, 1014, 1012, 121, 383, 167, 234, 241, 181, 369, 360, 988, 103, 371, 511, 488,
+        489, 382, 1017, 1013, 1021, 190, 1482, 2041, 332, 361, 1018, 991, 1015, 368, 989, 11853,
+        5927, 2962, 1480, 1483, 2040, 942, 1016, 1019, 189646, 189647, 94816, 94817, 94818, 94819,
+        94820, 94821, 94822,
+    ],
+    [
+        15, 9, 23, 54, 33, 197, 280, 1718, 14, 20, 55, 48, 105, 172, 858, 1126, 4510, 25, 104, 87,
+        32, 106, 68, 347, 693, 2254, 22, 196, 143, 198, 142, 428, 562, 567, 12779, 42, 282, 799,
+        278, 276, 555, 1384, 1109, 25557, 215, 559, 566, 558, 1385, 1108, 3195, 4511, 27517, 398,
+        6878, 3193, 3438, 6388, 13759, 3192, 25556, 110065, 55033, 1761038, 1761039, 880512,
+        880513, 880514, 880515, 880516, 880517, 880518,
+    ],
+    [
+        10, 22, 23, 29, 39, 112, 511, 1008, 6, 16, 37, 57, 62, 71, 227, 509, 291, 30, 155, 154, 70,
+        73, 152, 453, 307, 1009, 34, 2043, 1011, 290, 1020, 578, 3619, 1155, 3616, 253, 576, 579,
+        2020, 2021, 2449, 8169, 2309, 4616, 508, 3620, 3618, 2448, 3622, 4085, 7243, 16336, 36941,
+        613, 7234, 1225, 3623, 7235, 7242, 36942, 16337, 36943, 9234, 591054, 591055, 295520,
+        295521, 295522, 295523, 295524, 295525, 295526,
+    ],
+    [
+        29, 17, 20, 16, 55, 37, 255, 205, 11, 49, 126, 123, 87, 231, 202, 451, 498, 26, 108, 114,
+        125, 85, 168, 403, 460, 406, 19, 245, 96, 109, 97, 169, 400, 976, 1019, 60, 204, 224, 73,
+        72, 173, 415, 1018, 829, 113, 508, 344, 402, 496, 497, 461, 901, 1381, 206, 401, 489, 900,
+        977, 998, 407, 999, 691, 828, 22094, 22095, 11040, 11041, 11042, 11043, 11044, 11045,
+        11046,
+    ],
+];
+
+fn interlace_delta(b: &mut Bits, book: usize, range: usize, extend: usize) -> Option<[i32; 2]> {
+    let mut prefix = 1;
+    for _ in 0..24 {
+        prefix = prefix * 2 + b.get(1)? as u32;
+        if let Some(idx) = IMV[book].iter().position(|&code| code == prefix) {
+            let mut delta = [0; 2];
+            for (axis, v) in delta.iter_mut().enumerate() {
+                if idx == 71 {
+                    *v = b.get(WIDTHS[range][axis])? as i32;
+                    continue;
+                }
+                let n = if axis == 0 {
+                    (idx + 1) % 9
+                } else {
+                    (idx + 1) / 9
+                };
+                if n > 0 {
+                    let extra = (extend >> axis) & 1;
+                    let start = (1i32 << (n - 1 + extra)) - extra as i32;
+                    let bits = b.get(n + extra)?;
+                    let d = start + (bits >> 1) as i32;
+                    *v = if bits & 1 == 0 { d } else { -d };
+                }
+            }
+            return Some(delta);
+        }
+    }
+    None
+}
+
+fn frame_predictor(v: &[[i32; 2]], k: usize, mw: usize) -> [i32; 2] {
+    if k < mw {
+        return if k > 0 { v[k - 1] } else { [0; 2] };
+    }
+    let up = v[k - mw];
+    if mw == 1 {
+        return up;
+    }
+    let x = k % mw;
+    let side = v[if x + 1 == mw { k - mw - 1 } else { k - mw + 1 }];
+    let left = if x == 0 { [0; 2] } else { v[k - 1] };
+    std::array::from_fn(|i| up[i].clamp(side[i].min(left[i]), side[i].max(left[i])))
+}
+
 fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i32; 2]> {
     if code == 36 {
         return None;
@@ -2282,16 +2452,37 @@ fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i3
 fn interpolate(
     src: &[u8],
     stride: usize,
+    bounds: [usize; 2],
+    position: [usize; 2],
+    v: [i32; 2],
+    round: bool,
+    cubic: bool,
+) -> i32 {
+    interpolate_with_parity(src, stride, bounds, position, v, round, cubic, false)
+}
+fn interpolate_with_parity(
+    src: &[u8],
+    stride: usize,
     [w, h]: [usize; 2],
     [x, y]: [usize; 2],
     v: [i32; 2],
     round: bool,
     cubic: bool,
+    interlaced: bool,
 ) -> i32 {
     let [dx, dy] = v.map(|d| d & 3);
     let sample = |i: i32, j: i32| {
         let sx = (x as i32 + (v[0] >> 2) + i).clamp(0, w as i32 - 1);
-        let sy = (y as i32 + (v[1] >> 2) + j).clamp(0, h as i32 - 1);
+        let sy = y as i32 + (v[1] >> 2) + j;
+        // Extend each field separately so vertical taps outside the
+        // coded image cannot sample a line from the opposite field.
+        let sy = if interlaced && h >= 2 {
+            let parity = sy & 1;
+            let last = h as i32 - 1;
+            sy.clamp(parity, last - ((last ^ parity) & 1))
+        } else {
+            sy.clamp(0, h as i32 - 1)
+        };
         src[sy as usize * stride + sx as usize] as i32
     };
     if dx == 0 && dy == 0 {
@@ -2713,8 +2904,44 @@ mod plane_tests {
 }
 
 #[cfg(test)]
-mod quant_tests {
+mod syntax_tests {
     use super::*;
+    #[test]
+    fn motion_prefixes_and_truncated_differentials() {
+        for (book, codes) in IMV.iter().enumerate() {
+            for (i, &code) in codes.iter().enumerate() {
+                let width = code.ilog2() as usize;
+                let bytes = (u64::from(code) << (64 - width)).to_be_bytes();
+                for extend in 0..4 {
+                    let widths = [(i + 1) % 9, (i + 1) / 9];
+                    let mut expected = [0; 2];
+                    let mut length = width;
+                    if i == 71 {
+                        length += WIDTHS[0].iter().sum::<usize>();
+                    } else {
+                        for (axis, n) in widths.into_iter().enumerate() {
+                            if n > 0 {
+                                let extra = (extend >> axis) & 1;
+                                length += n + extra;
+                                expected[axis] = if extra == 1 {
+                                    (1 << n) - 1
+                                } else {
+                                    1 << (n - 1)
+                                };
+                            }
+                        }
+                    }
+                    let mut b = Bits::new(&bytes);
+                    assert_eq!(interlace_delta(&mut b, book, 0, extend), Some(expected));
+                    assert_eq!(b.pos, length);
+                    b.pos = 0;
+                    b.end = length - 1;
+                    assert_eq!(interlace_delta(&mut b, book, 0, extend), None);
+                }
+            }
+        }
+    }
+
     #[test]
     fn reject_invalid_quantizer_signalling() {
         for (mode, q, byte) in [(3, 1, 0), (2, 31, 0), (2, 5, 0xe0), (1, 30, 0x84)] {

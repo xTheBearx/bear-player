@@ -103,7 +103,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Fully skipped interlaced VC-1 P and B frames, P intensity changes and zero-motion B directions
 - [x] Direct VC-1 B/B, B/BI and BI/B field pairs with stationary references and raw or compressed prediction maps
 - [x] VC-1 I/P field pairs with stationary single-reference prediction, both field orders and all eight 1-MV tables
-- [ ] Remaining VC-1 B modes and interlaced motion compensation
+- [x] Interlaced frame 1-MV prediction, four differential code tables, direct scaling paired B motion vectors and field deblocking without residuals
+- [ ] Interlaced VC-1 residuals, mixed field and multi-vector prediction and remaining B modes
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files
