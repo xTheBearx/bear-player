@@ -7,7 +7,7 @@ use super::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub type Pair = (Arc<Sps>, Arc<Pps>);
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Sets {
     seqs: BTreeMap<usize, (Vec<u8>, Arc<Sps>)>,
     raw: BTreeMap<usize, (usize, Vec<u8>)>,
@@ -58,6 +58,10 @@ impl Sets {
         let s = &self.seqs.values().next()?.1;
         let (w, h) = s.size();
         Some(([w, h], s.fps))
+    }
+    /// Sets that were in use before.
+    pub fn known(&self, id: usize) -> Option<Pair> {
+        self.parsed.get(&id).cloned()
     }
     pub fn get(&mut self, id: usize) -> Option<Pair> {
         if let Some(p) = self.parsed.get(&id) {

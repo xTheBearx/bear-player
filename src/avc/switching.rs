@@ -145,14 +145,15 @@ impl<P: Sample> Slice<'_, '_, P> {
             let near = near.inner(left, (x, y), 1);
             let at = base + y * 4 * step + x * 4;
             let mode = modes[y * 4 + x] as u8;
-            intra::four(&mut self.planes[0], at, step, mode, near, self.max[0])?;
+            let (out, start) = self.planes[0].tail();
+            intra::four(out, at - start, step, mode, near, self.max[0])?;
             self.switch_luma(k, at, step)
         }
         if self.format == 1 {
             let (base, step) = self.place(1, 8, 8);
             for p in 1..3 {
-                let plane = &mut self.planes[p];
-                intra::chroma(plane, base, step, 8, chroma, near, left, self.max[1])?
+                let (plane, start) = self.planes[p].tail();
+                intra::chroma(plane, base - start, step, 8, chroma, near, left, self.max[1])?
             }
             self.switch_chroma()
         }

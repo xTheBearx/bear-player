@@ -167,6 +167,7 @@ impl Picture {
     /// The state between two packets, for decoders that work with a crew.
     pub fn save(&self) -> Option<Self> {
         match self {
+            Self::Avc(d, size) => Some(Self::Avc(Box::new(d.save()?), *size)),
             Self::Hevc(d, size) => Some(Self::Hevc(Box::new(d.save()), *size)),
             _ => None,
         }
@@ -183,6 +184,7 @@ impl Picture {
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
         match self {
+            Self::Avc(d, size) => d.start(m, data, *size, crew, wanted),
             Self::Hevc(d, size) => d.start(m, data, *size, crew, wanted),
             _ => None,
         }
