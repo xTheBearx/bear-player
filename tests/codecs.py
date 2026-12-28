@@ -1936,7 +1936,9 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","intra1.wmv","-i","audio-v2-44100-2.wma","-c","copy",
        "-packet_size","512","mixed.wmv")
     assert example("rgb","mixed.wmv")==example("rgb","intra1.wmv")
-    assert example("pcm","mixed.wmv")==example("pcm","audio-v2-44100-2.wma")
+    # The two startup blocks place the first decoded WMA sample 93 ms
+    # after the first packet in this mux. Audio-only playback starts at PCM.
+    assert example("pcm","mixed.wmv")==bytes(4101*8)+example("pcm","audio-v2-44100-2.wma")
     example("seek","mixed.wmv")
     # Delayed audio spans a full 32768-sample window. Delayed video
     # holds one black picture until the first timestamp.

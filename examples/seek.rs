@@ -88,10 +88,11 @@ fn main() {
         }
         let count = all.frames.len();
         if path.ends_with("late-video.wmv") {
+            // The audio presentation origin follows 93 ms of WMA priming.
             for media in [&all, &live] {
-                assert_eq!(media.timeline.frame(0.199, media.fps), 0);
-                assert_eq!(media.timeline.frame(0.201, media.fps), 1);
-                assert_eq!(media.timeline.frame(0.241, media.fps), 2);
+                assert_eq!(media.timeline.frame(0.106, media.fps), 0);
+                assert_eq!(media.timeline.frame(0.108, media.fps), 1);
+                assert_eq!(media.timeline.frame(0.148, media.fps), 2);
             }
         }
         if path.file_stem().is_some_and(|s| s == "vfr") {

@@ -329,6 +329,15 @@ pub(crate) struct Track {
     size_bits: usize,
     checkpoints: std::collections::BTreeMap<usize, History>,
 }
+pub(crate) fn frame_samples(rate: usize, v1: bool) -> Option<usize> {
+    Some(match rate {
+        8000 | 11025 | 12000 | 16000 => 512,
+        24000 | 32000 if v1 => 1024,
+        22050 => 1024,
+        24000 | 32000 | 44100 | 48000 => 2048,
+        _ => return None,
+    })
+}
 impl Track {
     pub(crate) fn new(
         fmt: &[u8],
@@ -349,13 +358,7 @@ impl Track {
         {
             return None;
         }
-        let n = match rate {
-            8000 | 11025 | 12000 | 16000 => 512,
-            24000 | 32000 if v1 => 1024,
-            22050 => 1024,
-            24000 | 32000 | 44100 | 48000 => 2048,
-            _ => return None,
-        };
+        let n = frame_samples(rate, v1)?;
         let bitrate = le(fmt, 8)? as u64 * 8;
         // WMA selects a pair of run/level tables using the bit budget
         // per channel, with a stereo allowance for mid/side coding.

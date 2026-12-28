@@ -264,8 +264,9 @@ and invalid channel count variants. These checks cover a limited corpus.
 
 Run `python tests/sync.py` from the repository root with FFmpeg and ffprobe
 available. It generates three flashes and matching 10 ms audio pulses for
-each of fourteen fixture combinations, including SILK, hybrid, CELT and
-5.1 multistream Opus. A fifteenth fixture pairs flashes with E-AC-3 adaptive
+20 fixture combinations, including inter-coded AV1 in WebM and MP4, WMV1 and WMV2
+with WMA Standard, SILK, hybrid, CELT and 5.1 multistream Opus. An additional
+fixture pairs flashes with E-AC-3 adaptive
 hybrid transform bursts, accounting for their 202-sample onset delay.
 The indexed player reports image times
 and threshold crossings, which are checked against decoded reference samples

@@ -32,6 +32,7 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
 }
 struct Parser {
     first_ms: Option<usize>,
+    startup: [Option<usize>; 3],
     pictures: Option<Vec<(u64, usize, u64, bool)>>,
     id: usize,
     track: Track,
@@ -40,6 +41,31 @@ struct Parser {
     size: usize,
 }
 impl Parser {
+    // The WMA synthesis window discards two startup blocks. Anchor the
+    // first returned PCM sample at its presentation time, including when
+    // a single ASF media object carries more than one coded block.
+    fn audio_start(&self) -> Option<usize> {
+        let t = self.first_ms?;
+        let tag = short(&self.fmt, 0)?;
+        if matches!(tag, 0x160 | 0x161) {
+            let rate = le(&self.fmt, 4)?;
+            let n = wma::frame_samples(rate, tag == 0x160)?;
+            let estimate = t.checked_add((2000 * n + rate / 2) / rate)?;
+            // ASF uses integral milliseconds. Preserve muxer rounding when
+            // an object starts at this boundary instead of accumulating it.
+            Some(
+                self.startup
+                    .into_iter()
+                    .flatten()
+                    .min_by_key(|t| t.abs_diff(estimate))
+                    .filter(|t| t.abs_diff(estimate) <= 1)
+                    .unwrap_or(estimate),
+            )
+        } else {
+            Some(t)
+        }
+    }
+
     fn add(&mut self, offset: u64, len: usize) -> Option<()> {
         if len == 0 || self.track.entries.len() >= 4_000_000 {
             return None;
@@ -50,6 +76,12 @@ impl Parser {
     }
     fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
         self.first_ms.get_or_insert(time);
+        if self.startup[2].is_none()
+            && self.pictures.is_none()
+            && let Some(slot) = self.startup.iter_mut().find(|slot| slot.is_none())
+        {
+            *slot = Some(time);
+        }
         if let Some(v) = &mut self.pictures {
             let mut predicted = false;
             let vc_repeat = if matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
@@ -229,6 +261,7 @@ impl Parser {
         let (id, fmt) = sel?;
         let mut p = Self {
             first_ms: None,
+            startup: [None; 3],
             pictures: video.then(Vec::new),
             id,
             fmt,
@@ -271,7 +304,7 @@ pub(crate) struct Reader {
 impl Reader {
     pub(crate) fn open(path: &Path, r: impl Read) -> Option<(Self, u64)> {
         let p = Parser::parse(r, false)?;
-        let first_ms = p.first_ms?;
+        let first_ms = p.audio_start()?;
         let rate = le(&p.fmt, 4)? as u32;
         if rate == 0 {
             return None;
@@ -535,7 +568,7 @@ impl Video {
 }
 pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     let audio = Parser::parse(b, false);
-    let audio_start = audio.as_ref().and_then(|a| a.first_ms);
+    let audio_start = audio.as_ref().and_then(Parser::audio_start);
     let mut ok = false;
     if let Some(a) = audio {
         sound(m, a, b)?;
@@ -582,6 +615,7 @@ mod tests {
     fn parser() -> Parser {
         Parser {
             first_ms: None,
+            startup: [None; 3],
             pictures: None,
             id: 1,
             fmt: vec![],
