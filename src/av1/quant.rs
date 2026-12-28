@@ -53,18 +53,19 @@ const DC: [i32; 768] = [
 pub(super) struct Indices {
     base: usize,
     lossless: bool,
-    dc: [usize; 3],
-    ac: [usize; 3],
+    dc: [i32; 3],
+    ac: [i32; 3],
+    resolution: Option<usize>,
 }
 impl Indices {
     pub fn read(bits: &mut super::Bits, separate: bool) -> Option<Self> {
         let base = bits.get(8)?;
         let mut lossless = base == 0;
-        let mut read = |b: &mut super::Bits| -> Option<usize> {
+        let mut read = |b: &mut super::Bits| -> Option<i32> {
             let raw = if b.flag()? { b.get(7)? as i32 } else { 0 };
             let delta = if raw >= 64 { raw - 128 } else { raw };
             lossless &= delta == 0;
-            Some((base as i32 + delta).clamp(0, 255) as usize)
+            Some(delta)
         };
         let y = read(bits)?;
         let distinct = separate && bits.flag()?;
@@ -81,20 +82,32 @@ impl Indices {
         Some(Self {
             base,
             dc: [y, u[0], v[0]],
-            ac: [base, u[1], v[1]],
+            ac: [0, u[1], v[1]],
+            resolution: None,
             lossless,
         })
     }
     pub fn lossy(self) -> bool {
         !self.lossless
     }
-    pub fn delta_allowed(self) -> bool {
-        self.base != 0
+    pub fn delta_params(&mut self, b: &mut super::Bits) -> Option<()> {
+        if self.base != 0 && b.flag()? {
+            self.resolution = Some(b.get(2)?);
+            if b.flag()? {
+                return None;
+            } // independent loop-filter changes
+        }
+        Some(())
+    }
+    fn index(self, depth: usize, delta: i32) -> usize {
+        256 * ((depth - 8) / 2) + (self.base as i32 + delta).clamp(0, 255) as usize
     }
 }
 #[derive(Clone)]
 pub(super) struct Coeff {
     pub last_kind: usize,
+    current: Indices,
+    delta: [usize; 5],
     set1: [[usize; 17]; 2],
     set2: [usize; 13],
     set3: [[usize; 3]; 4],
@@ -129,6 +142,8 @@ impl Coeff {
         let i = usize::from(q.base > 20) + usize::from(q.base > 60) + usize::from(q.base > 120);
         Self {
             last_kind: 0,
+            current: q,
+            delta: [28160, 32120, 32677, 32768, 0],
             set1: [
                 [
                     4458, 5560, 7695, 9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474,
@@ -328,26 +343,58 @@ impl Coeff {
                 .chain(super::tx4::EXTRA[i].iter())
                 .copied()
                 .collect(),
-            ac: q
-                .ac
-                .map(|i| super::ac_tables::AC[256 * ((depth - 8) / 2) + i]),
+            ac: q.ac.map(|i| super::ac_tables::AC[q.index(depth, i)]),
             range: super::ac_tables::RANGE[i]
                 .iter()
                 .chain(super::tx4::RANGE[i].iter())
                 .copied()
                 .collect(),
             sign: [125, 102, 147, 119, 101, 135].map(|v| [v * 128, 32768, 0]),
-            step: q.dc.map(|i| DC[256 * ((depth - 8) / 2) + i]),
+            step: q.dc.map(|i| DC[q.index(depth, i)]),
             depth,
         }
     }
     pub fn configure(&mut self, q: Indices, reduced: bool) {
-        let i = 256 * ((self.depth - 8) / 2);
-        self.step = q.dc.map(|j| DC[i + j]);
-        self.ac = q.ac.map(|j| super::ac_tables::AC[i + j]);
+        self.current = q;
+        self.step = q.dc.map(|d| DC[q.index(self.depth, d)]);
+        self.ac = q.ac.map(|d| super::ac_tables::AC[q.index(self.depth, d)]);
         self.reduced = reduced;
     }
+    /// Only the first block in each superblock can change the running index.
+    pub fn update_index(
+        &mut self,
+        s: &mut Symbols,
+        b: super::partition::Block,
+        sb: usize,
+        skip: bool,
+    ) -> Option<()> {
+        let Some(res) = self.current.resolution else {
+            return Some(());
+        };
+        if b.x % sb != 0 || b.y % sb != 0 || (skip && b.w == sb && b.h == sb) {
+            return Some(());
+        }
+        let mut n = s.read(&mut self.delta)?;
+        let literal = |s: &mut Symbols, count: usize| -> Option<usize> {
+            let mut v = 0;
+            for _ in 0..count {
+                v = v * 2 + s.read(&mut [16384, 32768, 0])?;
+            }
+            Some(v)
+        };
+        if n == 3 {
+            let len = literal(s, 3)? + 1;
+            n = literal(s, len)? + (1 << len) + 1;
+        }
+        if n != 0 {
+            let d = (n << res) as i32 * (1 - 2 * literal(s, 1)? as i32);
+            self.current.base = (self.current.base as i32 + d).clamp(1, 255) as usize;
+            self.configure(self.current, self.reduced);
+        }
+        Some(())
+    }
     pub fn reset(&mut self) {
+        self.delta[4] = 0;
         fn clear<const N: usize>(a: &mut [[usize; N]]) {
             for c in a {
                 c[N - 1] = 0
@@ -723,6 +770,7 @@ pub(super) fn tile(
                         &mut frame.indices[b.y / 64 * width.div_ceil(64) + b.x / 64],
                     )?;
                 }
+                state.coeff.update_index(&mut s, b, sb, skip)?;
                 let mode = s.read(&mut ymode[above[b.x / 4].mode * 5 + side[row].mode])?;
                 intra_block(
                     &mut s,

@@ -415,7 +415,7 @@ impl Sequence {
         let keep = !self.reduced && update && !b.flag()?;
 
         let tiles = tiles::Tiles::parse(&mut b, self)?;
-        let q = quant::Indices::read(&mut b, self.separate)?;
+        let mut q = quant::Indices::read(&mut b, self.separate)?;
         if let Some(m) = model.as_deref_mut() {
             if q.lossy() && !keep {
                 m.quant = Some(quant_inter::State::new(Box::new(quant::Coeff::new(
@@ -428,9 +428,10 @@ impl Sequence {
         let mut select = false;
         let mut filters = filters::Filters::default();
         if q.lossy() {
-            if intrabc || q.delta_allowed() && b.flag()? {
+            if intrabc {
                 return None;
             }
+            q.delta_params(&mut b)?;
             filters = filters::Filters::read(&mut b, self.cdef, true)?;
             if self.restoration && b.get(6)? != 0 {
                 return None;
@@ -552,16 +553,14 @@ impl Decoder {
         }
         let keep = update && !b.flag()?;
         let tiles = tiles::Tiles::parse(&mut b, seq)?;
-        let q = quant::Indices::read(&mut b, seq.separate)?;
+        let mut q = quant::Indices::read(&mut b, seq.separate)?;
         if !tiles.single() {
             return None;
         }
         let mut select = false;
         let mut post = filters::Filters::default();
         if q.lossy() {
-            if q.delta_allowed() && b.flag()? {
-                return None;
-            }
+            q.delta_params(&mut b)?;
             post = filters::Filters::read(&mut b, seq.cdef, false)?;
             if seq.restoration && b.get(6)? != 0 {
                 return None;

@@ -201,6 +201,9 @@ impl Model {
                             &mut q.indices[b.y / 64 * width.div_ceil(64) + b.x / 64],
                         )?;
                     }
+                    if let Some(state) = self.quant.as_mut() {
+                        state.coeff.update_index(&mut s, b, sb, skip)?;
+                    }
                     let count = usize::from(b.y > 0 && above[b.x / 4].intra)
                         + usize::from(b.x > 0 && left[(b.y % sb) / 4].intra);
                     let context = match (adjacent, count) {
