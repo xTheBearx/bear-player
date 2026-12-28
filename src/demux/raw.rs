@@ -55,7 +55,7 @@ pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
 /// H.263 has start codes of its own.
 fn h263(input: &mut Input) -> Option<Layout> {
     let codec = Codec::Mpeg4(Flavour::H263([0; 4]));
-    let start = |b: &[u8]| b[..2] == [0, 0] && b[2] & 0xfc == 0x80;
+    let start = |b: &[u8]| b.starts_with(&[0, 0]) && b.get(2).is_some_and(|v| v & 0xfc == 0x80);
     let first = input.find(0, input.len, 3, start)?;
     let mut t = Track::new(codec, "");
     let mut places = vec![first];
