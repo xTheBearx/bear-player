@@ -460,7 +460,14 @@ impl Sequence {
         let skips = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
-        let fixed = !self.variable_transform || (b.flag()? && b.get(2)? == 0);
+        let kind = if !self.variable_transform {
+            0
+        } else if b.flag()? {
+            b.get(2)?
+        } else {
+            4
+        };
+        let fixed = kind != 4;
         let selector = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
         if let Some((frame, _)) = target {
@@ -655,23 +662,46 @@ impl Sequence {
                     for j in 0..6 {
                         let intra = local[j];
                         let mut residual = [0; 64];
+                        let mut coded = if intra { 15 } else { 0 };
+                        let mut split = 0;
                         if !intra && mask & (32 >> j) != 0 {
-                            let mut k = 0;
-                            loop {
-                                let (last, run, v) = escape.read(&mut b, book, q)?;
-                                k += run;
-                                let value = v * (2 * q as i32 + half as i32)
-                                    + if uniform { 0 } else { v.signum() * q as i32 };
-                                if !(-2048..=2047).contains(&value) {
-                                    return None;
+                            split = kind;
+                            let order = scan(kind, self.advanced.is_some());
+                            let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
+                            let parts = 64 / (tw * th);
+                            let pat = submask(&mut b, q, kind)?;
+                            for sub in 0..parts {
+                                if pat & (1 << (parts - sub - 1)) == 0 {
+                                    continue;
                                 }
-                                residual[*super::INTER.get(k)?] = value;
-                                if last {
-                                    break;
+                                let mut coeff = [0; 64];
+                                let mut k = 0;
+                                loop {
+                                    let (last, run, v) = escape.read(&mut b, book, q)?;
+                                    k += run;
+                                    let value = v * (2 * q as i32 + half as i32)
+                                        + if uniform { 0 } else { v.signum() * q as i32 };
+                                    if !(-2048..=2047).contains(&value) {
+                                        return None;
+                                    }
+                                    coeff[*order.get(k)?] = value;
+                                    if last {
+                                        break;
+                                    }
+                                    k += 1;
                                 }
-                                k += 1;
+                                let pixels = rect_inverse(coeff, tw, th);
+                                let ox = sub * tw % 8;
+                                let oy = (sub * tw / 8) * th;
+                                for row in 0..th {
+                                    for col in 0..tw {
+                                        let x = ox + col;
+                                        let y = oy + row;
+                                        coded |= 1 << (y / 4 * 2 + x / 4);
+                                        residual[y * 8 + x] = pixels[row * tw + col];
+                                    }
+                                }
                             }
-                            residual = inverse(residual);
                         }
                         let (start, stride, rows, bx, by, v) = if j < 4 {
                             (
@@ -696,7 +726,8 @@ impl Sequence {
                         if self.filter {
                             predictions[start / 64 + by / 8 * (stride / 8) + bx / 8] = Prediction {
                                 vector: if j < 4 { v } else { nominal }.map(|c| c as i16),
-                                coded: intra || mask & (32 >> j) != 0,
+                                coded,
+                                split,
                             };
                         }
                         let cache = &mut history[if j < 4 { 0 } else { j - 3 }];
@@ -1249,31 +1280,50 @@ fn smooth(p: &mut [u8], i: usize, d: usize, q: i32) -> bool {
 #[derive(Default, Clone, Copy)]
 struct Prediction {
     vector: [i16; 2],
-    coded: bool,
+    coded: u8,
+    split: usize,
 }
 fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
     let cols = stride / 8;
     let rows = p.len() / stride / 8;
+    // Section 8.6.2: process eight-pixel boundaries before internal
+    // four-pixel edges within each direction.
     for vertical in [false, true] {
         let (dx, dy, across, along) = if vertical {
             (1, 0, 1, stride)
         } else {
             (0, 1, stride, 1)
         };
-        for y in dy..rows {
-            for x in dx..cols {
-                if !blocks.is_empty() {
-                    let i = y * cols + x;
-                    let (a, b) = (blocks[i], blocks[i - dy * cols - dx]);
-                    if !a.coded && !b.coded && a.vector == b.vector {
-                        continue;
-                    }
-                }
-                for start in [0, 4] {
-                    let base = 8 * (y * stride + x) + start * along;
-                    if smooth(p, base + 2 * along, across, q as i32) {
-                        for offset in [0, 1, 3] {
-                            smooth(p, base + offset * along, across, q as i32);
+        for inner in [false, true] {
+            if inner && blocks.is_empty() {
+                continue;
+            }
+            for y in (if inner { 0 } else { dy })..rows {
+                for x in (if inner { 0 } else { dx })..cols {
+                    for part in 0..2 {
+                        if !blocks.is_empty() {
+                            let i = y * cols + x;
+                            let a = blocks[i];
+                            if inner && a.split & (if vertical { 2 } else { 1 }) == 0 {
+                                continue;
+                            }
+                            let b = if inner { a } else { blocks[i - dy * cols - dx] };
+                            let low = part * (1 + dx);
+                            let high = low + 1 + dy;
+                            let (u, v) = if inner { (high, low) } else { (low, high) };
+                            if a.vector == b.vector
+                                && a.coded & (1 << u) == 0
+                                && b.coded & (1 << v) == 0
+                            {
+                                continue;
+                            }
+                        }
+                        let base =
+                            8 * (y * stride + x) + 4 * (part * along + usize::from(inner) * across);
+                        if smooth(p, base + 2 * along, across, q as i32) {
+                            for offset in [0, 1, 3] {
+                                smooth(p, base + offset * along, across, q as i32);
+                            }
                         }
                     }
                 }
@@ -1281,7 +1331,6 @@ fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
         }
     }
 }
-
 // ST 421 section 8.5. Do not clamp corner pixels between passes.
 fn overlap_edges(p: &mut [i16], w: usize, mb: usize, map: &[bool]) {
     let enabled = |x: usize, y: usize| map.is_empty() || map[(y / mb) * (w / mb) + x / mb];
@@ -1342,30 +1391,95 @@ impl Plane {
         }
     }
 }
+// Progressive ST 421 tables 65–68, 236–241. The coefficient arrays
+// use a packed subblock stride, not the destination plane stride.
+fn submask(b: &mut Bits, q: usize, kind: usize) -> Option<usize> {
+    if kind == 0 {
+        return Some(1);
+    }
+    if kind != 3 {
+        return Some(if !b.flag()? {
+            3
+        } else if !b.flag()? {
+            1
+        } else {
+            2
+        });
+    }
+    const PREFIX: [[u8; 15]; 3] = [
+        [46, 44, 39, 43, 41, 90, 18, 42, 91, 40, 16, 38, 17, 47, 3],
+        [30, 8, 24, 31, 26, 36, 55, 29, 37, 25, 57, 19, 56, 54, 5],
+        [13, 14, 18, 10, 24, 32, 60, 11, 33, 19, 61, 17, 51, 50, 31],
+    ];
+    let codes = PREFIX[usize::from(q >= 5) + usize::from(q >= 13)];
+    let mut prefix = 1;
+    for _ in 0..6 {
+        prefix = prefix * 2 + b.get(1)? as u8;
+        if let Some(i) = codes.iter().position(|&v| v == prefix) {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+fn scan(kind: usize, advanced: bool) -> &'static [usize] {
+    match (kind, advanced) {
+        (0, _) => &super::INTER,
+        (1, false) => &[
+            0, 1, 2, 8, 3, 9, 10, 16, 4, 11, 17, 24, 18, 12, 5, 19, 25, 13, 20, 26, 27, 6, 21, 28,
+            14, 22, 29, 7, 30, 15, 23, 31,
+        ],
+        (2, false) => &[
+            0, 4, 1, 8, 5, 12, 9, 2, 16, 6, 13, 20, 10, 24, 17, 14, 28, 21, 18, 3, 25, 29, 7, 22,
+            11, 26, 15, 30, 19, 23, 27, 31,
+        ],
+        (1, true) => &[
+            0, 8, 1, 16, 2, 9, 10, 3, 24, 17, 4, 11, 18, 12, 5, 19, 25, 13, 20, 26, 27, 6, 21, 28,
+            14, 22, 29, 7, 30, 15, 23, 31,
+        ],
+        (2, true) => &[
+            0, 1, 4, 2, 5, 8, 9, 12, 6, 16, 13, 10, 20, 3, 17, 14, 24, 7, 28, 21, 18, 25, 29, 22,
+            11, 26, 15, 30, 19, 23, 27, 31,
+        ],
+        _ => &[0, 4, 8, 1, 5, 12, 9, 2, 6, 10, 13, 3, 7, 14, 11, 15],
+    }
+}
 fn inverse(a: [i32; 64]) -> [i32; 64] {
+    rect_inverse(a, 8, 8)
+}
+fn rect_inverse(a: [i32; 64], w: usize, h: usize) -> [i32; 64] {
+    const SHORT: [[i32; 4]; 2] = [[17, 22, 17, 10], [17, 10, -17, -22]];
     const ROWS: [[i32; 8]; 4] = [
         [12, 16, 16, 15, 12, 9, 6, 4],
         [12, 15, 6, -4, -12, -16, -16, -9],
         [12, 9, -6, -16, -12, 4, 16, 15],
         [12, 4, -16, -9, 12, 15, -6, -16],
     ];
-    let pass = |input: [i32; 64], vertical: bool| {
-        std::array::from_fn(|i| {
-            let x = i / 8;
-            let mut sum = if vertical { 64 + (x >= 4) as i32 } else { 4 };
-            for k in 0..8 {
-                let weight = ROWS[x.min(7 - x)][k];
-                sum += input[(i % 8) * 8 + k]
-                    * if x >= 4 && k % 2 == 1 {
-                        -weight
+    let pass = |input: [i32; 64], len: usize, vertical: bool| {
+        let mut out = [0; 64];
+        let count = w * h / len;
+        for x in 0..len {
+            for y in 0..count {
+                let mut sum = if vertical { 64 + i32::from(x >= 4) } else { 4 };
+                let row = x.min(len - 1 - x);
+                for k in 0..len {
+                    let weight = if len == 8 {
+                        ROWS[row][k]
                     } else {
-                        weight
+                        SHORT[row][k]
                     };
+                    sum += input[y * len + k]
+                        * if x >= len / 2 && k % 2 == 1 {
+                            -weight
+                        } else {
+                            weight
+                        };
+                }
+                out[x * count + y] = sum >> if vertical { 7 } else { 3 };
             }
-            sum >> if vertical { 7 } else { 3 }
-        })
+        }
+        out
     };
-    pass(pass(a, false), true)
+    pass(pass(a, w, false), h, true)
 }
 #[cfg(test)]
 mod tests {

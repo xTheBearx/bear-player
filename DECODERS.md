@@ -142,7 +142,8 @@ Advanced skipped frames reuse the preceding reference during indexed seeks.
 High-rate AC coding uses ST 421 tables 219–232 for small quantizer indices.
 Progressive P pictures support one or four motion vectors per macroblock, bilinear
 half-pixel prediction, bicubic half- and quarter-pixel luma prediction,
-integer displacements and fixed 8×8 inter residuals. Two-dimensional bicubic
+integer displacements and picture-level 8×8, 8×4, 4×8 and 4×4 transforms.
+Subblock filtering checks coded quadrants on each side of an edge. Two-dimensional bicubic
 filtering rounds after each axis and clips after the horizontal pass.
 Intra overlap smoothing preserves signed corner values until both edges
 have been processed. Advanced profile supports conditional overlap maps.
@@ -161,7 +162,7 @@ prediction, overlap smoothing and deblocking beside inter blocks.
 Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
 only inter predictors and switches to intra when fewer than two remain.
 Unsupported features include
-variable block sizes, B pictures,
+macroblock and block transform selection, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including

@@ -1909,6 +1909,43 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","partial.avi","-c","copy","-packet_size","512","partial.wmv")
     compare_video("partial.wmv",12)
     example("seek","partial.wmv")
+    # Frame-level 8x4, 4x8 and 4x4 transforms, including
+    # partially coded blocks and both internal edge orientations.
+    split_fields=[]
+    header[extra:extra+4]=bytes.fromhex("46a9880d")
+    movie=bytearray(header)
+    # Prefixes indexed by nonempty quadrant masks, in raster order.
+    masks={
+        4:"01110 01100 00111 01011 01001 011010 0010 01010 011011 01000 0000 00110 0001 01111 1",
+        7:"1110 000 1000 1111 1010 00100 10111 1101 00101 1001 11001 0011 11000 10110 01",
+        15:"101 110 0010 010 1000 00000 11100 011 00001 0011 11101 0001 10011 10010 1111",
+    }
+    for kind in (1,2,3):
+        for q in (4,7,15):
+            fields=f"{q:05b}"+("0" if q<=8 else "")+("1" if q<=12 else "01")
+            fields+="00000"+"00001"+f"{kind:02b}"+"110"
+            first=True
+            for mb in range(80):
+                fields+="0"+"010"+"000001"
+                if kind==3:
+                    pattern=1+mb%15
+                    fields+=masks[q].split()[pattern-1]
+                    count=pattern.bit_count()
+                else:
+                    fields+=["0","10","11"][mb%3]
+                    count=2 if mb%3==0 else 1
+                for k in range(count):
+                    fields+="0000011001"
+                    if first:
+                        fields+=("101" if q<8 else "0001")+"11"
+                        first=False
+                    fields+=format((mb+k)%(16 if kind==3 else 32),"06b")+str(mb%2)+"00101"
+            split_fields.append("00"+fields)
+            movie+=chunk(picture)+chunk("001"+fields)
+    (root/"split.avi").write_bytes(movie)
+    ff("-i","split.avi","-c","copy","-packet_size","512","split.wmv")
+    compare_video("split.wmv",18)
+    example("seek","split.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -2012,6 +2049,13 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","parts.vc1","-c","copy","-packet_size","512","parts.wmv")
     compare_video("parts.wmv",12)
     example("seek","parts.wmv")
+    small=sequence+unit(14,"0100110001011000")
+    for fields in split_fields:
+        small+=unit(13,picture)+unit(13,fields)
+    (root/"small.vc1").write_bytes(small)
+    ff("-r","25","-f","vc1","-i","small.vc1","-c","copy","-packet_size","512","small.wmv")
+    compare_video("small.wmv",18)
+    example("seek","small.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)
