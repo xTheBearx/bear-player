@@ -308,8 +308,9 @@ impl Seek for Disc {
 
 // DVD VM class 1 jump conditions compare two registers in bytes 6-7.
 // An unavailable operand must never make even a "not equal" test succeed.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Registers {
+    general: [Option<usize>; 16],
     angle: usize,
     title: usize,
     volume_title: Option<usize>,
@@ -318,6 +319,7 @@ struct Registers {
 impl Registers {
     fn read(&self, code: u8, button: usize) -> Option<usize> {
         match code {
+            0..=15 => self.general[code as usize],
             0x83 => Some(self.angle),
             0x84 => self.volume_title,
             0x85 => Some(self.title),
@@ -327,14 +329,26 @@ impl Registers {
         }
     }
     fn allows(&self, cmd: &[u8], button: usize) -> bool {
-        let op = cmd[1] >> 4;
-        if op == 0 {
-            return true;
-        }
-        let (Some(a), Some(b)) = (self.read(cmd[6], button), self.read(cmd[7], button)) else {
-            return false;
+        self.condition(cmd, button) == Some(true)
+    }
+    fn condition(&self, cmd: &[u8], button: usize) -> Option<bool> {
+        let op = cmd[1] >> 4 & 7;
+        let (left, right) = match cmd[0] {
+            0 => (3, 4),
+            0x30 if cmd[1] & 128 == 0 => (6, 6),
+            0x60..=0x7f => (2, 6),
+            _ => return None,
         };
-        match op {
+        if op == 0 {
+            return Some(true);
+        }
+        let a = self.read(cmd[left], button)?;
+        let b = if cmd[1] & 128 != 0 {
+            u16at(cmd, right)?
+        } else {
+            self.read(cmd[right + 1], button)?
+        };
+        Some(match op {
             1 => a & b != 0,
             2 => a == b,
             3 => a != b,
@@ -342,9 +356,77 @@ impl Registers {
             5 => a > b,
             6 => a <= b,
             7 => a < b,
-            _ => false,
-        }
+            _ => return None,
+        })
     }
+    // Resolve only a bounded, deterministic path to a direct jump. Values
+    // are local to this button. Never invent values for unknown registers.
+    fn run<'a>(mut self, commands: &'a [u8], button: usize) -> Option<&'a [u8]> {
+        let mut pc = 0usize;
+        for _ in 0..256 {
+            let cmd = commands.get(pc * 8..pc * 8 + 8)?;
+            pc += 1;
+            if !self.condition(cmd, button)? {
+                continue;
+            }
+            match (cmd[0], cmd[1] & 15) {
+                (0, 0) => {}
+                (0, 1) => pc = (cmd[7] as usize).checked_sub(1)?,
+                (0x30, _) => return Some(cmd),
+                (0x60..=0x7f, 0) => {
+                    let src = if cmd[0] & 16 != 0 {
+                        u16at(cmd, 4)?
+                    } else {
+                        self.read(cmd[5], button)?
+                    };
+                    let slot = self.general.get_mut(cmd[3] as usize)?;
+                    let prior = *slot;
+                    *slot = Some(match cmd[0] & 15 {
+                        1 => src,
+                        3 => (prior? + src).min(65535),
+                        4 => prior?.saturating_sub(src),
+                        5 => prior?.saturating_mul(src).min(65535),
+                        6 => prior?.checked_div(src).unwrap_or(65535),
+                        7 => prior?.checked_rem(src).unwrap_or(65535),
+                        9 => prior? & src,
+                        10 => prior? | src,
+                        11 => prior? ^ src,
+                        _ => return None,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+// The first menu language unit holds one-based program chain pointers.
+fn precommands(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
+    let offset = if global { 0xc8 } else { 0xd0 };
+    if u32at(ifo, offset)? == 0 {
+        return None;
+    }
+    let languages = table(ifo, offset)?;
+    if u16at(languages, 0)? == 0 {
+        return None;
+    }
+    let unit = languages.get(u32at(languages, 12)?..)?;
+    let unit = unit.get(..u32at(unit, 4)?.checked_add(1)?)?;
+    if chain == 0 || chain > u16at(unit, 0)? {
+        return None;
+    }
+    let pgc = unit.get(u32at(unit, 4 + chain * 8)?..)?;
+    let offset = u16at(pgc, 0xe4)?;
+    if offset < 236 {
+        return None;
+    }
+    let commands = pgc.get(offset..)?;
+    let size = u16at(commands, 0)? * 8;
+    if size > 128 * 8 || 8 + size > u16at(commands, 6)? + 1 {
+        return None;
+    }
+    commands.get(8..8 + size)
 }
 
 pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
@@ -369,6 +451,7 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
     let mut registers = Registers {
         angle: current,
         title: n,
+        general: Default::default(),
         volume_title: None,
         chapter: title
             .chapters
@@ -409,6 +492,7 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
         if file.take(4 << 20).read_to_end(&mut data).is_err() {
             continue;
         }
+        let navigation = std::cell::OnceCell::new();
         for sector in data.chunks_exact(2048) {
             if sector.get(38..45) != Some(&[0, 0, 1, 0xbf, 3, 0xd4, 0]) || sector[0x8e] & 3 == 0 {
                 continue;
@@ -419,9 +503,23 @@ pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
                 .enumerate()
             {
                 let cmd = &b[10..];
-                if !registers.allows(cmd, i + 1) {
+                let cmd = if cmd[..2] == [0x20, 4] {
+                    let Some(code) = navigation
+                        .get_or_init(|| read(source))
+                        .as_deref()
+                        .and_then(|b| precommands(b, global, u16at(cmd, 6)?))
+                    else {
+                        continue;
+                    };
+                    let Some(jump) = registers.clone().run(code, i + 1) else {
+                        continue;
+                    };
+                    jump
+                } else if registers.allows(cmd, i + 1) {
+                    cmd
+                } else {
                     continue;
-                }
+                };
                 let chapter = match (global, cmd[0], cmd[1] & 15) {
                     (true, 0x30, 2) | (false, 0x30, 3) => 1,
                     (false, 0x30, 5) => u16::from_be_bytes([cmd[2] & 3, cmd[3]]) as usize,
@@ -498,6 +596,7 @@ fn jump_conditions() {
         title: 1,
         chapter: 2,
         angle: 1,
+        general: Default::default(),
         volume_title: Some(3),
     };
     for (op, expected) in [true, false, false, true, false, false, true, true]
@@ -513,4 +612,18 @@ fn jump_conditions() {
     assert!(r.allows(&[0x30, 0x52, 0, 0, 0, 1, 0x88, 0x87], 1));
     assert!(!r.allows(&[0x30, 0x32, 0, 0, 0, 1, 0x83, 0x00], 1));
     assert!(!r.allows(&[0x30, 0xa2, 0, 0, 0, 1, 0x83, 0x85], 1));
+}
+
+#[test]
+fn program_bounds() {
+    let r = Registers::default();
+    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 1], 1).is_none());
+    assert!(r.clone().run(&[0, 1, 0, 0, 0, 0, 0, 0], 1).is_none());
+    assert!(r.clone().run(&[0x30, 0x32, 0, 0, 0, 1, 0, 1], 1).is_none());
+    assert!(r.clone().run(&[0x71, 0, 0, 16, 0, 1, 0, 0], 1).is_none());
+    let code = [
+        0x71, 0, 0, 0, 255, 255, 0, 0, 0x73, 0, 0, 0, 0, 1, 0, 0, 0, 0xa1, 0, 0, 255, 255, 0, 4,
+        0x30, 2, 0, 0, 0, 1, 0, 0,
+    ];
+    assert_eq!(r.run(&code, 1), Some(&code[24..]));
 }

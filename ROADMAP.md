@@ -61,7 +61,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files
 - [x] Conditional DVD button jumps using playback and button registers
-- [ ] Authored DVD menu rendering, general register programs and branching
+- [x] DVD LinkPGCN menu branches through conditional pre-commands and local registers
+- [ ] Authored DVD menu rendering, persistent register programs and title branching
 
 ## 0.9 — HD and 4K
 

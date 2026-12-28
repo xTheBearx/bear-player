@@ -26,16 +26,32 @@ def make_disc(root):
     vts[pgc+236:pgc+238] = bytes([1, 2])
     for k, (start, end) in enumerate([(0, cut), (cut, sectors)]):
         struct.pack_into(">4xII8xI", vts, pgc+238+24*k, 0x45, start, end-1)
+    # First menu language, one chain. Copy PTTN into GPRM0 and
+    # branch to the return jump when the current chapter exceeds one.
+    struct.pack_into(">I",vts,0xd0,3)
+    menu = bytearray(2048)
+    struct.pack_into(">H2xI2sBBI",menu,0,1,2047,b"en",0,128,16)
+    struct.pack_into(">H2xI4xI",menu,16,1,2031,16)
+    struct.pack_into(">H",menu,32+0xe4,236)
+    commands = bytes.fromhex(
+        "61 00 00 00 00 87 00 00 "
+        "00 d1 00 00 00 01 00 04 "
+        "30 05 00 02 00 01 00 00 "
+        "30 05 00 01 00 01 00 00")
+    struct.pack_into(">H4xH",menu,268,4,39)
+    menu[276:308] = commands
+    vts.extend(menu)
     (root / "VTS_01_0.IFO").write_bytes(vts)
     nav = bytearray(2048)
     nav[38:45] = bytes([0, 0, 1, 0xbf, 3, 0xd4, 0])
     nav[0x8e] = 1
-    nav[0x9e] = 3
+    nav[0x9e] = 4
     nav[0xbb+10:0xbb+18] = bytes([0x30, 5, 0, 2, 0, 1, 0, 0])
     # Chapter > title-in-set enables a return button in chapter two.
     # An unknown GPRM must not make a != comparison succeed.
     nav[0xbb+28:0xbb+36] = bytes([0x30, 0x55, 0, 1, 0, 1, 0x87, 0x85])
     nav[0xbb+46:0xbb+54] = bytes([0x30, 0x35, 0, 1, 0, 1, 0x87, 0])
+    nav[0xbb+64:0xbb+72] = bytes([0x20, 4, 0, 0, 0, 0, 0, 1])
     (root / "VTS_01_0.VOB").write_bytes(nav)
 
 

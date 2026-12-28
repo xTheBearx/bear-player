@@ -237,7 +237,7 @@ Open an unencrypted VIDEO_TS directory, its parent folder or VIDEO_TS.IFO. Each 
 
 For titles with separate or interleaved angles, choose an angle in the DVD menu to restart the title with that camera. Chapter buttons within the title retain the angle.
 
-The player provides native text controls for JumpTT, JumpVTS_TT and JumpVTS_PTT buttons from the first highlighted navigation pack in the first 4 MiB of each menu VOB. The menu evaluates direct jump conditions when opened using the current angle, title, chapter and button numbers. It hides jumps that require unknown registers. Animated menu graphics, general register programs, seamless camera switching and branching are outside this subset. Use a mounted directory for disc images.
+The player provides native text controls for JumpTT, JumpVTS_TT and JumpVTS_PTT buttons from the first highlighted navigation pack in the first 4 MiB of each menu VOB. The menu evaluates direct jump conditions when opened using the current angle, title, chapter and button numbers. It hides jumps that require unknown registers. LinkPGCN buttons can follow pre-commands in the first menu language unit. Each button has local registers and a 256-instruction limit. Supported paths use moves, arithmetic, bitwise operations, conditional Goto and direct jumps. Animated menu graphics, persistent register programs, seamless camera switching and branching are outside this subset. Use a mounted directory for disc images.
 
 ### Decoder lifetime checks
 

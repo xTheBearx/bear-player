@@ -29,9 +29,11 @@ fn main() {
             assert_eq!(later.len(), buttons.len() + 1);
             assert_eq!(later.last().unwrap().1, title);
             assert_eq!(later.last().unwrap().2, 0.);
-            assert!(later.last().unwrap().0.starts_with("Root 2 "));
+            assert!(later[later.len() - 2].0.starts_with("Root 2 "));
+            assert!(buttons.last().unwrap().0.starts_with("Root 4 "));
+            assert!(later.last().unwrap().0.starts_with("Root 4 "));
             if path.parent().unwrap().ends_with("angles") {
-                assert_eq!(buttons.len(), 3);
+                assert_eq!(buttons.len(), 4);
                 assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));
                 let alternate = bear_player::dvd::menu(&buttons[1].1);
                 assert_eq!(alternate[2].1, buttons[1].1);
