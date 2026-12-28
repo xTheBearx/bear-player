@@ -1,5 +1,25 @@
-//! AV1 sections 7.14 and 7.15 for intra frames without segmentation.
+//! AV1 sections 7.14 and 7.15 for frames without segmentation.
 use crate::bits::Bits;
+
+// Reference and mode adjustments persist through the primary reference
+// even on pictures where application of the adjustments is disabled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Deltas([i32; 10]);
+impl Default for Deltas {
+    fn default() -> Self {
+        Self([1, 0, 0, 0, -1, 0, -1, -1, 0, 0])
+    }
+}
+impl Deltas {
+    fn adjust(self, base: i32, mask: u8, global: bool) -> i32 {
+        let delta = if mask == 0 {
+            self.0[0]
+        } else {
+            self.0[1 + mask.trailing_zeros() as usize] + self.0[8 + usize::from(!global)]
+        };
+        (base + (delta << (base >> 5))).clamp(0, 63)
+    }
+}
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Filters {
@@ -7,14 +27,18 @@ pub(super) struct Filters {
     level: [i32; 4],
     sharp: i32,
     deltas: bool,
+    pub saved: Deltas,
     strength: [[i32; 2]; 8],
     bits: usize,
     damping: usize,
 }
 
 impl Filters {
-    pub fn read(b: &mut Bits<'_>, cdef: bool, intra: bool) -> Option<Self> {
-        let mut f = Self::default();
+    pub fn read(b: &mut Bits<'_>, cdef: bool, saved: Deltas) -> Option<Self> {
+        let mut f = Self {
+            saved,
+            ..Self::default()
+        };
         for level in &mut f.level[..2] {
             *level = b.get(6)? as i32;
         }
@@ -24,16 +48,11 @@ impl Filters {
             }
         }
         f.sharp = b.get(3)? as i32;
-        if b.flag()? {
-            if b.flag()? {
-                return None;
-            }
-            f.deltas = !intra;
-            // Default INTRA_FRAME reference delta is +1.
-            let enabled = f.level[..2] != [0, 0];
-            for (i, l) in f.level.iter_mut().enumerate() {
-                if intra && (*l > 0 || i < 2 && enabled) {
-                    *l = (*l + (1 << (*l >> 5))).min(63);
+        f.deltas = b.flag()?;
+        if f.deltas && b.flag()? {
+            for v in &mut f.saved.0 {
+                if b.flag()? {
+                    *v = ((b.get(7)? as i32) ^ 64) - 64;
                 }
             }
         }
@@ -71,6 +90,7 @@ impl Filters {
         coded: &[bool],
         indices: &[Option<usize>],
         refs: &[u8],
+        global: &[bool],
         restore: &super::restoration::Grid,
     ) {
         let shift = depth - 8;
@@ -116,13 +136,12 @@ impl Filters {
                         }
                         let col = ((u / 4) << sub) + sub;
                         let row = ((v / 4) << sub) + sub;
-                        let mask = refs[row * (w / 4) + col];
-                        let delta = match mask & mask.wrapping_neg() {
-                            0 => 1,
-                            8 | 32 | 64 => -1,
-                            _ => 0,
-                        };
-                        (base_level + (delta << (base_level >> 5))).clamp(0, 63)
+                        let index = row * (w / 4) + col;
+                        if refs.is_empty() {
+                            self.saved.adjust(base_level, 0, false)
+                        } else {
+                            self.saved.adjust(base_level, refs[index], global[index])
+                        }
                     };
                     let (u, v) = if pass == 0 { (x, y + i) } else { (x + i, y) };
                     let mut l = get_level(u, v);
@@ -346,5 +365,45 @@ fn edge(
             let pos = idx(k as isize - 2);
             img[pos] = (img[pos] as i32 + v).clamp(0, 2 * mid - 1) as u16;
         }
+    }
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::*;
+    #[test]
+    fn selective_updates_inherit_and_scale() {
+        // Two luma levels, chroma levels, sharpness, enable and update.
+        let bits = "10000001111100001000000100011".to_owned()
+            + "1"
+            + "1111110"
+            + "0"
+            + "0"
+            + "0"
+            + "0"
+            + "0"
+            + "0"
+            + "0"
+            + "1"
+            + "0000011"
+            + "1"
+            + "1000000";
+        let mut buf = [0u8; 8];
+        for (i, v) in bits.bytes().enumerate() {
+            buf[i / 8] |= (v - b'0') << (7 - i % 8);
+        }
+        let mut b = Bits::new(&buf);
+        let f = Filters::read(&mut b, false, Deltas::default()).unwrap();
+        assert_eq!(b.pos, bits.len());
+        assert_eq!(f.saved.adjust(32, 0, false), 28);
+        assert_eq!(f.saved.adjust(31, 8, true), 33);
+        assert_eq!(f.saved.adjust(32, 1, false), 0);
+        assert_eq!(f.saved.adjust(62, 1, true), 63);
+        let inactive = Filters::read(&mut Bits::new(&[0, 0]), false, f.saved).unwrap();
+        assert!(!inactive.deltas);
+        let inherited = Filters::read(&mut Bits::new(&[0, 1, 0]), false, inactive.saved).unwrap();
+        assert!(inherited.deltas);
+        assert_eq!(inherited.saved, f.saved);
+        assert!(Filters::read(&mut Bits::new(&buf[..6]), false, Deltas::default()).is_none());
     }
 }

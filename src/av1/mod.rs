@@ -400,6 +400,7 @@ impl Sequence {
         data: &[u8],
         groups: &[&[u8]],
         order: &mut usize,
+        saved: &mut filters::Deltas,
         grain: &mut Grain,
         model: &mut Option<Box<inter::Model>>,
     ) -> Option<Vec<u16>> {
@@ -441,7 +442,8 @@ impl Sequence {
                 return None;
             }
             q.delta_params(&mut b)?;
-            filters = filters::Filters::read(&mut b, self.cdef, true)?;
+            filters = filters::Filters::read(&mut b, self.cdef, Default::default())?;
+            *saved = filters.saved;
             if self.restoration {
                 filters.restore = restoration::Header::read(&mut b, self.sb, self.display)?;
             }
@@ -481,6 +483,7 @@ pub(crate) struct Decoder {
     grains: [Grain; 8],
     frames: [Option<std::sync::Arc<Vec<u16>>>; 8],
     models: [Option<Box<inter::Model>>; 8],
+    adjustments: [filters::Deltas; 8],
     transforms: [[motion::Global; 7]; 8],
     fields: [Option<std::sync::Arc<Vec<motion::Sample>>>; 8],
     order: [usize; 8],
@@ -575,7 +578,15 @@ impl Decoder {
         let mut post = filters::Filters::default();
         if q.lossy() {
             q.delta_params(&mut b)?;
-            post = filters::Filters::read(&mut b, seq.cdef, false)?;
+            post = filters::Filters::read(
+                &mut b,
+                seq.cdef,
+                if primary == 7 {
+                    Default::default()
+                } else {
+                    self.adjustments[refs[primary]]
+                },
+            )?;
             if seq.restoration {
                 post.restore = restoration::Header::read(&mut b, seq.sb, seq.display)?;
             }
@@ -671,6 +682,7 @@ impl Decoder {
                 self.grains[i] = grain.clone();
                 self.frames[i] = Some(frame.clone());
                 self.transforms[i] = global;
+                self.adjustments[i] = post.saved;
                 self.fields[i] = Some(saved.clone());
                 self.order[i] = order;
                 self.saved_alt[i] = alt;
@@ -766,13 +778,17 @@ impl Decoder {
             }
             let mut order = 0;
             let mut model = Some(Box::default());
-            let frame = seq.frame(header, &groups, &mut order, &mut grain, &mut model)?;
+            let mut saved = Default::default();
+            let frame = seq.frame(
+                header, &groups, &mut order, &mut saved, &mut grain, &mut model,
+            )?;
             self.showable.fill(false);
             self.grains.fill(grain.clone());
             self.order.fill(order);
             self.saved_alt.fill(order);
             self.frames.fill(Some(std::sync::Arc::new(frame.clone())));
             self.transforms.fill(Default::default());
+            self.adjustments.fill(saved);
             self.fields.fill(None);
             self.models.fill(model);
             frame

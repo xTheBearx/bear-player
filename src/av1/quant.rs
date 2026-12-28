@@ -813,6 +813,7 @@ pub(super) fn tile(
         &frame.coded,
         &frame.indices,
         &[],
+        &[],
         &restore,
     );
     Some(out)

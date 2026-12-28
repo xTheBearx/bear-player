@@ -347,6 +347,7 @@ impl Model {
                         let mut diff = false;
                         let mut is_new = false;
                         let mut avg = true;
+                        let mut global_pair = false;
                         if !pair_mode {
                             let mode = s.read(&mut self.modes.mode[ctx])?;
                             let mut idx = usize::from(matches!(mode, 1 | 4 | 5));
@@ -365,6 +366,7 @@ impl Model {
                             }
                             pair = stack[idx].0;
                             if mode == 6 {
+                                global_pair = true;
                                 pair = [first, second].map(|r| transforms[r].vector(b, precision));
                             }
                             for l in 0..2 {
@@ -553,6 +555,7 @@ impl Model {
                         for row in cy..(cy + h).min(height / 4) {
                             let span = row * pitch + cx..row * pitch + (cx + w).min(pitch);
                             grid[span.clone()].fill((1 << first) | (1 << second));
+                            global_mode[span.clone()].fill(global_pair);
                             skipped[span.clone()].fill(pair_mode);
                             average[span.clone()].fill(avg);
                             masks[span.clone()].fill(!map.is_empty());
@@ -1164,6 +1167,7 @@ impl Model {
                     &q.coded,
                     &q.indices,
                     &grid,
+                    &global_mode,
                     &restore,
                 );
             }
