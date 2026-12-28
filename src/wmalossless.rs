@@ -128,8 +128,7 @@ struct CrossFilter {
     history: std::collections::VecDeque<i32>,
 }
 impl CrossFilter {
-    fn apply(&mut self, planes: &mut [Vec<i32>], precision: usize, active: usize) -> Option<()> {
-        let half = 1i64 << (precision - 1);
+    fn apply(&mut self, planes: &mut [Vec<i32>], active: usize) -> Option<()> {
         let limit = self.weights.last()?.len();
         let channels = planes.len();
         for i in 0..planes[0].len() {
@@ -141,11 +140,7 @@ impl CrossFilter {
                         sum = sum.wrapping_add(x.wrapping_mul(i32::from(*w)));
                         *w = w.wrapping_add((error.signum() * x.signum()) as i16);
                     }
-                    let sample = i64::from(sum >> self.shift) + i64::from(error);
-                    if !(-half..half).contains(&sample) {
-                        return None;
-                    }
-                    plane[i] = sample as i32;
+                    plane[i] = error.checked_add(sum >> self.shift)?;
                 }
                 if self.history.len() == limit {
                     self.history.pop_front();
@@ -223,12 +218,12 @@ fn predict(
     channel.accumulator = accumulator;
     // Undo the encoder's cascade from the last filter to the first.
     for stage in channel.stages.iter_mut().rev() {
-        reconstruct(stage, reset, precision, pcm)?;
+        reconstruct(stage, reset, pcm)?;
     }
     Some(())
 }
 
-fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) -> Option<()> {
+fn reconstruct(filter: &mut Filter, reset: bool, pcm: &mut [i32]) -> Option<()> {
     let order = filter.weights.len();
     let shift = filter.shift;
     let mut history = std::mem::take(&mut filter.history);
@@ -237,7 +232,6 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
     // continuation carries residuals for every sample, including index zero.
     history.extend_from_slice(pcm);
     let weights = &mut filter.weights;
-    let half = 1i64 << (depth - 1);
     let rounding = (1i32 << shift) / 2;
     for i in offset + usize::from(reset)..history.len() {
         let error = history[i];
@@ -263,11 +257,9 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
             let delta = (if fast { step } else { step / 2 }) * error.signum() * x.signum();
             *w = w.wrapping_add(delta as i16);
         }
-        let value = i64::from(sum >> shift) + i64::from(error);
-        if !(-half..half).contains(&value) {
-            return None;
-        }
-        history[i] = value as i32;
+        // Intermediate differences can exceed the output bit depth.
+        // Check the PCM range only in restore, after all inverse filters.
+        history[i] = error.checked_add(sum >> shift)?;
     }
     pcm.copy_from_slice(&history[offset..]);
     // The reset rate persists for the unwritten part of a partially
@@ -566,7 +558,7 @@ fn decode_block(
             planes.push(values);
         }
         if let Some(cross) = &mut state.cross {
-            cross.apply(&mut planes, depth + usize::from(state.joint), active)?;
+            cross.apply(&mut planes, active)?;
         }
         if state.joint {
             let [mid, side] = planes.as_mut_slice() else {
@@ -575,8 +567,8 @@ fn decode_block(
             // The side signal is right minus left. Round the half
             // difference down even for negative odd differences.
             for (left, right) in mid.iter_mut().zip(side) {
-                *left -= *right >> 1;
-                *right += *left;
+                *left = left.checked_sub(*right >> 1)?;
+                *right = right.checked_add(*left)?;
             }
         }
         for (ch, (values, &weights)) in planes.iter_mut().zip(mix).enumerate() {
@@ -634,6 +626,43 @@ mod tests {
                 assert_eq!(b.pos, if end == bits { bits } else { 0 });
             }
         }
+    }
+
+    #[test]
+    fn difference_range_is_checked_after_integration() {
+        for depth in [16, 24] {
+            let half = 1i32 << (depth - 1);
+            let mut filter = FixedFilter {
+                shift: 0,
+                coefficients: vec![1],
+                history: vec![Default::default()],
+            };
+            let mut values = [-half, 2 * half - 1, 1 - 2 * half];
+            filter.apply(0, &mut values).unwrap();
+            assert_eq!(values, [-half, half - 1, -half]);
+            restore(&mut values, 1, half.into()).unwrap();
+            let mut invalid = [-1];
+            filter.apply(0, &mut invalid).unwrap();
+            assert!(restore(&mut invalid, 1, half.into()).is_none());
+            assert!(restore(&mut [half / 2], 2, half.into()).is_none());
+        }
+    }
+
+    #[test]
+    fn reject_overflow_in_predictor_sum() {
+        let mut stage = Filter {
+            shift: 0,
+            weights: vec![1; 8],
+            history: vec![1],
+            ..Filter::default()
+        };
+        assert!(reconstruct(&mut stage, false, &mut [i32::MAX]).is_none());
+        let mut cross = CrossFilter {
+            shift: 0,
+            weights: vec![vec![1, 0]],
+            history: [-1].into(),
+        };
+        assert!(cross.apply(&mut [vec![i32::MIN]], 1).is_none());
     }
 
     #[test]

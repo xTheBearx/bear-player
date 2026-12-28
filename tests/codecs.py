@@ -3749,6 +3749,56 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
         print(f"WMA Lossless 24-bit {mode} predictor accumulator and seeks OK")
+    # A first difference may be one bit wider than either PCM endpoint.
+    # The two adaptive stages see a silent history immediately before
+    # each step. The final unit-coefficient filter integrates the delta.
+    for depth in (16,24):
+        for cross in (False,True):
+            stem=f"lossless-step-{depth}-{cross}"
+            frames=[]
+            expected=array.array("f")
+            for i in range(19):
+                reset=i%3!=1
+                sign=1 if (i//3)%2 else -1
+                first=sign*3*(1<<(depth-3))
+                if reset:
+                    body="001010"+str(int(cross))+"0"*8
+                    if cross:
+                        body+="000011110"
+                    body+="0"+"001"+"0000001"*2+"1111"*2+"0"*11
+                    body+="0100"+"0"*depth+format(first%(1<<depth),f"0{depth}b")
+                else:
+                    body="0000100"
+                if i%3==0 and i!=18:
+                    frames.append(body+"0"*511+"00")
+                    expected.extend([sign*0.75]*512)
+                    continue
+                folded=4*abs(first)-int(first>0)
+                body+="0"*(511-int(reset))+"1"*32+"0"
+                # Pad the escape integer with leading zeros so the last
+                # frame ends flush with its packet.
+                size=(folded-32).bit_length()
+                size+=(-(6+2*10+len(body)+5+size+2))%8
+                body+=f"{size-1:05b}"+format(folded-32,f"0{size}b")+"00"
+                frames.append(body)
+                expected.extend([sign*0.75]*511+[-sign*0.75])
+            stride=(6+20+len(frames[-1]))//8
+            assert (stride*8).bit_length()==10
+            fmt=pack("<HHIIHHHHIIII",0x163,1,8000,stride*8000//512,stride,depth,18,depth,4,0,0,64)
+            data=bytearray()
+            for i,body in enumerate(frames):
+                packet=f"{i%16:04b}00"+"0"*10+f"{len(body)+10:010b}"+body
+                assert len(packet)<=stride*8
+                data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+            assert ff("-i",stem+".wav","-f","f32le","-")==expected.tobytes(),stem
+            ff("-i",stem+".wav","-c","copy",stem+".wma")
+            actual=array.array("f",example("pcm",stem+".wav"))
+            assert actual[::2]==actual[1::2]==expected,stem
+            assert actual.tobytes()==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+    print("WMA Lossless wide first differences across resets and continuations OK")
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
     for n,flags,base,peak,depth,joint,mode in [(512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),

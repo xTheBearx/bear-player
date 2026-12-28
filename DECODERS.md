@@ -441,7 +441,13 @@ as a signed 16-bit word, so the maximum code at shift 15 gives −32768.
 It keeps the low 32 bits of the dot product before the signed shift.
 Tests include one- and two-tap filters with positive and negative
 24-bit impulses, resets and continuation frames. A single unit coefficient with no shift integrates
-first differences. Both filters preserve history across reads and seeks.
+first differences. A step between two valid PCM samples can require
+an extra bit in the difference. Intermediate values retain signed 32-bit
+precision through the adaptive stages and stereo reconstruction. The
+decoder checks the output bit depth after the fixed filter and scaling.
+Tests switch between positive and negative 75% amplitude on reset and
+continuation frames at both bit depths, with and without the interleaved
+filter. Both filters preserve history across reads and seeks.
 Tests compare three through eight channels with a separate downmix of
 reference PCM. This includes inactive planes, resets, both sample depths
 and LFE contributions to prediction before the stereo downmix.
