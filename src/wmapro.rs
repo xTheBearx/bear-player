@@ -330,6 +330,7 @@ pub(crate) struct Track {
     lossless: bool,
     low_rate: bool,
     unprefixed: bool,
+    extended_final: bool,
     packets: u32,
     drc: bool,
     resets: Vec<usize>,
@@ -460,6 +461,7 @@ impl Track {
         let mut data = vec![0; stride];
         let width = (stride * 8).ilog2() as usize + 1;
         let mut pending = None;
+        let mut extended_final = false;
         r.seek(SeekFrom::Start(base)).ok()?;
         let mut resets = Vec::new();
         let mut trims = Vec::new();
@@ -557,14 +559,30 @@ impl Track {
                         }
                         let length = prefix << missing | bits.get(missing)?;
                         let total = available + carry;
-                        if length < width + 6 || (total > length && !final_fill) {
+                        // A saturated final frame may cross its nominal length
+                        // inside a full penultimate packet. Require the final
+                        // packet's fill marker before extending the frame.
+                        let extend = !lossless
+                            && length == stride * 8
+                            && total >= length
+                            && carry == capacity
+                            && packets - packet == 2
+                            && {
+                                let mut header = [0; 4];
+                                r.read_exact(&mut header).ok()?;
+                                r.seek(SeekFrom::Current(-4)).ok()?;
+                                let mut next = Bits::new(&header);
+                                next.skip(6)?;
+                                next.get(width)? == stride * 8
+                            };
+                        extended_final |= extend;
+                        if length < width + 6 || (total > length && !final_fill && !extend) {
                             return None;
                         }
                         prefix_bits.append(bits.clone(), carry - missing)?;
-                        if total >= length {
+                        if total >= length && !extend {
                             record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
-                        }
-                        if total < length {
+                        } else {
                             // An intermediate packet must be all continuation.
                             // Keep the original frame start as the only index entry.
                             if carry != capacity {
@@ -639,6 +657,7 @@ impl Track {
                 && channels == 2
                 && depth == 16,
             unprefixed,
+            extended_final,
             packets,
             drc,
             rate,
@@ -1087,13 +1106,21 @@ impl Track {
                 // gaps between continuation packets. The prefix bounds storage
                 // even when the first packet ends inside the prefix itself.
                 let mut end = self.stride * 8;
+                let extended = self.extended_final && index + 1 == self.starts.len();
+                let mut current = packet;
                 loop {
                     let mut b = Bits::new(&data);
                     b.pos = pos;
                     b.end = end;
                     let length = b.get(width);
-                    if length.is_some_and(|n| n <= end - pos) {
+                    if length.is_some_and(|n| n <= end - pos)
+                        && (!extended || current + 1 == self.packets)
+                    {
                         break;
+                    }
+                    current += 1;
+                    if current >= self.packets {
+                        return None;
                     }
                     r.read_exact(&mut extra).ok()?;
                     let mut tail = Bits::new(&extra);
@@ -1107,7 +1134,9 @@ impl Track {
                     };
                     if left == 0
                         || left > tail.end - tail.pos
-                        || (!final_fill && end - pos + left > length.unwrap_or((1 << width) - 1))
+                        || (!final_fill
+                            && !extended
+                            && end - pos + left > length.unwrap_or((1 << width) - 1))
                     {
                         return None;
                     }
@@ -1456,6 +1485,28 @@ mod tests {
         assert!(track(&header(), &packets[..256]).is_none());
         packets[130] ^= 0x80; // one-bit hole in the intermediate packet
         assert!(track(&header(), &packets).is_none());
+    }
+    #[test]
+    fn saturated_three_packet_tail_requires_both_markers() {
+        let mut data = silence();
+        data[130] = 0x40;
+        data[131] = 0;
+        let append = |data: &mut Vec<u8>, carry: u32| {
+            let mut packet = [0u8; 128];
+            packet[..4].copy_from_slice(&(carry << 15).to_be_bytes());
+            data.extend_from_slice(&packet);
+        };
+        append(&mut data, 1007);
+        assert!(track(&header(), &data).is_none());
+        append(&mut data, 1024);
+        let t = track(&header(), &data).unwrap();
+        assert_eq!(t.starts, [(0, 17), (1, 17)]);
+        assert!(t.extended_final);
+        for (offset, mask) in [(130, 1), (258, 0x80), (385, 1)] {
+            data[offset] ^= mask;
+            assert!(track(&header(), &data).is_none());
+            data[offset] ^= mask;
+        }
     }
     #[test]
     fn distinguish_zero_fill_from_a_split_length() {

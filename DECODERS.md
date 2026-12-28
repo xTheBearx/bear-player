@@ -610,10 +610,11 @@ Build the release examples pcm and seek, then run
 `python tests/wma_corpus.py /path/to/codec/wmapro/testdata/corpus`.
 Seven original ASF files cover stereo, 5.1 and 7.1 at 44.1–96 kHz.
 The test checks sample counts, peak error after stereo mixing and seeks.
-For six files the test also repacks compressed Windows frames into
+For all eight files the test also repacks compressed Windows frames into
 smaller WAV packets so at least one frame spans three packets in
 each file. Only length prefixes, link bits and packet headers change.
 Decoded PCM must match the original ASF exactly, including after seeks.
+For the low-rate file this comparison covers the base layer alone.
 The new boundaries are synthetic. Native three-packet streams and
 custom stereo matrices still need Windows encoder validation.
 FFmpeg reports a frame-size warning on the long 5.1 case. Both decoders
@@ -640,6 +641,12 @@ Packet sync and splice indicators are accepted. Option 0x80 adds a
 per-frame dynamic range byte which is consumed without adjusting gain.
 The final continuation can declare the entire packet size, including
 unused fill. A saturated length can extend into the assembled continuation.
+If the nominal length is reached in a full penultimate packet, the index
+checks for a final fill marker before extending the frame by one packet.
+Tests use a synthetic mono stream and a repacked 50,294-bit Windows
+5.1 frame. The latter starts inside a packet and ends in a third packet.
+The original two-packet version and the new three-packet version must
+produce identical PCM.
 When scaling between subframes, the midpoint uses the first and last
 included frequency bins.
 

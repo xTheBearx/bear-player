@@ -2591,9 +2591,9 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional long mono frames, PCM and seeks OK")
     # Windows encoders mark sync packets, add a DRC byte and can set
-    # the padding bit. The final frame in the small stream is longer
-    # than a packet and both length fields saturate at the packet size.
-    for stride in (128,256):
+    # the padding bit. The final frame occupies one, two or three packets.
+    # In the split cases both length fields saturate at the packet size.
+    for stride in (60,128,256):
         width=(8*stride).bit_length()
         capacity=8*stride-6-width
         data=bytearray()
@@ -2605,15 +2605,22 @@ with tempfile.TemporaryDirectory() as temp:
             bits=f"{prefix:0{width}b}"+body
             packet=f"{i%16:04b}10"+"0"*width+bits[:capacity]
             data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-            if length>capacity:
-                assert i==20 and length>stride*8
-                last=f"010110{8*stride:0{width}b}"+bits[capacity:]
-                data+=int(last.ljust(8*stride,"1"),2).to_bytes(stride,"big")
+            bits=bits[capacity:]
+            while bits:
+                count=capacity if len(bits)>capacity else 8*stride
+                part=f"{len(data)//stride%16:04b}10{count:0{width}b}"+bits[:capacity]
+                data+=int(part.ljust(8*stride,"1"),2).to_bytes(stride,"big")
+                bits=bits[capacity:]
         fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,stride,16,18,16,4,0,0,0xc0)
         wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
         (root/f"drc-{stride}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
     raw=example("pcm","drc-256.wav")
-    assert raw==example("pcm","drc-128.wav") and len(raw)==20*2048*8
+    assert raw==example("pcm","drc-128.wav")==example("pcm","drc-60.wav")
+    assert len(raw)==20*2048*8
+    ff("-i","drc-60.wav","-c","copy","drc-60.wma")
+    assert raw==example("pcm","drc-60.wma")
+    check_modes("drc-60.wma","pro-long-span")
+    example("seek","drc-60.wav","drc-60.wma")
     ff("-i","drc-128.wav","-c","copy","drc.wma")
     assert raw==example("pcm","drc.wma")
     example("seek","drc-128.wav","drc.wma")

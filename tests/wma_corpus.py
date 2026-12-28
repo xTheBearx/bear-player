@@ -40,6 +40,8 @@ LOSSLESS = {
 # Smaller packet sizes chosen to put a complete continuation packet
 # between the first and last bits of at least one Windows frame.
 SPAN_STRIDES = {
+    "pro-32000-2ch-16-32k": 512,
+    "pro-44100-6ch-16-128k-long": 4096,
     "pro-44100-2ch-16-128k": 1024,
     "pro-44100-2ch-16-128k-tonal": 2065,
     "pro-44100-6ch-16-128k": 2158,
@@ -50,8 +52,6 @@ SPAN_STRIDES = {
 
 
 def reframe(path, size):
-    # These six fixtures have exact length prefixes. Exclude the saturated
-    # long frame and the low-rate extension, whose lengths need special handling.
     wav = subprocess.check_output(
         ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-c:a", "copy", "-f", "wav", "-"],
         timeout=60)
@@ -66,6 +66,7 @@ def reframe(path, size):
     width = (stride*8).bit_length()
     frames = []
     pending = ""
+    saturated = False
     for offset in range(0, len(raw), stride):
         packet = f'{int.from_bytes(raw[offset:offset+stride], "big"):0{stride*8}b}'
         carry = int(packet[6:6+width], 2)
@@ -77,6 +78,16 @@ def reframe(path, size):
             joined = pending + payload[:carry]
             if len(joined) < length:
                 raise ValueError("incomplete frame")
+            if length == stride*8:
+                if (path.stem != "pro-44100-6ch-16-128k-long" or carry != length
+                        or offset+stride != len(raw)):
+                    raise ValueError("unexpected saturated continuation")
+                # Measured length including prefix and trailer, from section
+                # 4.4 of WaxFlow's docs/notes/wma-pro-bitstream.md.
+                length = 50294
+                if len(joined) < length or "1" in joined[length:]:
+                    raise ValueError("unexpected 5.1 tail or padding")
+                saturated = True
             frames.append(joined[width:length-1])
             pending = ""
         payload = payload[carry:]
@@ -84,7 +95,7 @@ def reframe(path, size):
             length = int(payload[:width], 2)
             if not length and "1" not in payload:
                 break
-            if not width+1 < length < stride*8:
+            if not width+1 < length <= stride*8:
                 raise ValueError("unexpected frame size")
             if length > len(payload):
                 pending = payload
@@ -103,16 +114,19 @@ def reframe(path, size):
     chunks = []
     for i, frame in enumerate(frames):
         length = width+len(frame)+1
-        if length >= 1 << width or length == size*8:
+        prefix = size*8 if saturated and i+1 == len(frames) else length
+        if prefix >= 1 << width or (prefix == size*8 and length <= prefix):
             raise ValueError("frame does not fit new length field")
         starts.append(starts[-1]+length)
-        chunks.append(f"{length:0{width}b}"+frame+str(int(i+1 < len(frames))))
+        chunks.append(f"{prefix:0{width}b}"+frame+str(int(i+1 < len(frames))))
     if not any((b-1)//capacity-a//capacity >= 2 for a, b in zip(starts, starts[1:])):
         raise ValueError("no frame spans three packets")
     bits = "".join(chunks)
     data = bytearray()
     for i, start in enumerate(range(0, len(bits), capacity)):
         carry = min(capacity, next(b for b in starts if b >= start)-start)
+        if saturated and start+capacity >= len(bits):
+            carry = size*8
         header = f"{i%16:04b}10{carry:0{width}b}"
         packet = header+bits[start:start+capacity].ljust(capacity, "0")
         data.extend(int(packet, 2).to_bytes(size, "big"))
@@ -153,15 +167,15 @@ def check(path, examples, channels, frames):
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
     subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
-    if path.stem in SPAN_STRIDES:
+    scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
+    if path.stem in PRO:
         with TemporaryDirectory() as tmp:
             split = Path(tmp)/"split.wav"
             split.write_bytes(reframe(path, SPAN_STRIDES[path.stem]))
             if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
                 raise ValueError(f"{path.name} three-packet PCM mismatch")
             subprocess.run([examples/("seek"+suffix), split], check=True, timeout=60)
-        print(f"{path.name} repacked three-packet PCM and seeks OK", flush=True)
-    scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
+        print(f"{path.name}{scope} repacked three-packet PCM and seeks OK", flush=True)
     print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 
 
