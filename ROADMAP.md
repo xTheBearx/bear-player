@@ -77,7 +77,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Progressive VC-1 Advanced profile intra pictures with WVC1 sequence and entry point headers in ASF
 - [x] All seven VC-1 macroblock bitplane modes including differential prediction and residual strips
 - [x] Fully skipped VC-1 P pictures and Advanced skipped frames with indexed reference reuse
-- [ ] VC-1 inter motion, remaining coefficient tables and filtering
+- [x] VC-1 high-rate intra and chroma AC coefficient tables
+- [ ] VC-1 inter motion and filtering
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

@@ -137,8 +137,9 @@ inverse quantization and the integer 8×8 transform. Tests use custom packets
 with nonzero luma and chroma coefficients and compare every RGB sample
 through ASF playback. Complete, unfragmented all-skip P pictures and
 Advanced skipped frames reuse the preceding reference during indexed seeks.
+High-rate AC coding uses ST 421 tables 219–232 for small quantizer indices.
 Other inter pictures, loop and overlap filtering, range
-reduction, scaled pictures and the high-rate AC tables at PQINDEX ≤ 8
+reduction and scaled pictures
 remain unsupported. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including

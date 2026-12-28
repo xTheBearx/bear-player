@@ -571,10 +571,13 @@ impl Sequence {
                     let mut a = [0i32; 64];
                     if coded {
                         let selector = if color { chroma } else { luma };
-                        if index <= 8 && selector == 0 {
-                            return None;
-                        }
-                        let book = 96 + selector * 2 + color as usize;
+                        // At low quantizer indices selector zero switches
+                        // to ST 421 tables 219–232 (books 113 and 114).
+                        let book = if index <= 8 && selector == 0 {
+                            113
+                        } else {
+                            96 + selector * 2
+                        } + color as usize;
                         let scan = if !ac {
                             &SCAN
                         } else if above {

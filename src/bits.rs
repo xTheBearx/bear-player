@@ -6,6 +6,7 @@ static BOOKS: LazyLock<Vec<Vec<Node>>> = LazyLock::new(|| {
         .lines()
         .chain(include_str!("wmv_vlc.txt").lines())
         .chain(include_str!("wma_vlc.txt").lines())
+        .chain(include_str!("vc1_vlc.txt").lines())
         .map(|line| {
             let mut t = vec![[0; 2]];
             for pair in line.split_whitespace() {

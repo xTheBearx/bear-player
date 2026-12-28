@@ -1271,13 +1271,15 @@ with tempfile.TemporaryDirectory() as temp:
         header[extra:extra+4]=bytes([profile,0xa1,0x80,0x0d])
         movie=bytearray(header)
         for i,q in enumerate([3,6,8,9,12,19]):
-            picture="0"*10+f"{q:05b}"+("0" if q<=8 else "")+"11110"
+            high=q<=8
+            picture="0"*10+f"{q:05b}"+("0000" if high else "11110")
             # Every block carries AC. Only the very first luma coded flag
             # differs from its predictor. Escape widths persist per picture.
             for mb in range(80):
                 picture+=("011100" if mb==0 else "00101")+"0"
                 for j in range(6):
-                    picture+=("1" if j<4 else "00")+"0000011001"
+                    escape=("1111010" if j<4 else "1110011") if high else "0000011"
+                    picture+=("1" if j<4 else "00")+escape+"001"
                     if mb==j==0:
                         picture+=("101" if q<8 else "0001")+"11"
                     picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
