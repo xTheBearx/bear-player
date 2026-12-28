@@ -164,7 +164,7 @@ struct Synth {
     post: Option<post::Post>,
     previous: [f64; 16],
     history: [f64; 16],
-    seed: u64,
+    frame_counter: u32,
     order: usize,
     second: bool,
     gains: [f64; 6],
@@ -513,6 +513,11 @@ impl Synth {
         let vectors = filters(g, &self.previous, self.order, alternate, self.second);
         let mut adaptive = g.adaptive.iter();
         for (j, &frame) in g.frames.iter().enumerate() {
+            // The phase advances on every coded frame, including speech
+            // and frames outside the final retained sample interval.
+            let x = self.frame_counter;
+            self.frame_counter = (x + 1) % 65535;
+            let noise_start = ((x * 49995 / (6 + 5 * (x % 9))) & 0xffff) as usize % 840;
             let current = vectors[j];
             let mode = (frame & 255) as usize;
             let use_pitch = frame & SPEECH == 0 && frame & ADAPTIVE != 0;
@@ -569,18 +574,6 @@ impl Synth {
                 let pair = (frame >> (14 * (1 - block.min(1)))) as usize;
                 let offset = (pair >> 6) & 255;
 
-                // Comfort noise uses one contiguous window per 160 samples.
-                // Advance once even for a partially trimmed frame. Speech
-                // leaves the random position generator untouched.
-                let noise_start = if blocks == 1 && prediction.is_none() {
-                    self.seed ^= self.seed >> 12;
-                    self.seed ^= self.seed << 25;
-                    self.seed ^= self.seed >> 27;
-                    let random = self.seed.wrapping_mul(2685821657736338717);
-                    ((random as u128 * (COMFORT.len() - size + 1) as u128) >> 64) as usize
-                } else {
-                    0
-                };
                 for n in 0..size {
                     let x = if let Some(signal) = &prediction {
                         signal[n]
@@ -663,6 +656,8 @@ impl Track {
     ) -> Option<Self> {
         let rate = le(fmt, 4)? as u32;
         let stride = short(fmt, 12)?;
+        // The Windows encoder also stores a format serial and preset
+        // metadata here. Only the synthesis fields below select tools.
         let flags = le(fmt, 36)?;
         if short(fmt, 0)? != 10
             || short(fmt, 2)? != 1
@@ -671,7 +666,6 @@ impl Track {
             || !(8000..=22050).contains(&rate)
             || stride < 4
             || bytes % stride as u64 != 0
-            || flags & !0xe077ff != 0
             || (flags >> 2) & 15 > 11
         {
             return None;
@@ -800,7 +794,7 @@ impl Track {
             order,
             second: flags & 8192 != 0,
             history: [0.; 16],
-            seed: 0xe6f237c79a0155bd,
+            frame_counter: 0,
             gains: [0.; 6],
             excitation: [0.; HISTORY],
             last_pitch: 0,
@@ -886,6 +880,24 @@ mod tests {
     fn packet(seq: u8, starts: u8, carry: u8, s: &str) -> Vec<u8> {
         bytes(&format!("{seq:04b}0{starts:06b}{carry:07b}{s:0<110}"))
     }
+    #[test]
+    fn noise_phase_advances_through_speech_and_wraps() {
+        let g = format!("10{}", "0".repeat(102));
+        let data = packet(0, 1, 0, &g);
+        let mut fmt = format(16);
+        fmt[36..40].copy_from_slice(&0x031980a7u32.to_le_bytes());
+        let track = Track::new(&fmt, 16, &mut Cursor::new(&data), 0).unwrap();
+        let mut state = track.checkpoints[0].clone();
+        state.frame_counter = 65533;
+        let mut group = track.groups.into_iter().next().unwrap();
+        group.frames = [SPEECH, SPEECH, 100];
+        state.render(&group, false, None).unwrap();
+        assert_eq!(state.frame_counter, 1);
+        assert_eq!(state.excitation[HISTORY - 160], COMFORT[0] * GAIN[100]);
+        fmt[36] = 0x31; // reserved denoise strength 12
+        assert!(Track::new(&fmt, 16, &mut Cursor::new(data), 0).is_none());
+    }
+
     #[test]
     fn split_trim_and_continuation() {
         let g = format!(
@@ -1137,7 +1149,15 @@ mod tests {
         // the default table. It must not be indexed as frame type 17.
         let hole = packet(0, 1, 0, &format!("10{}111111111110", "0".repeat(24)));
         assert!(decode(&mut m, &format(16), &hole).is_none());
-        for (i, v) in [(37, 8), (36, 48), (37, 128), (40, 32), (40, 252)] {
+        decode(&mut m, &format(16), &data).unwrap();
+        let reference = m.samples.clone();
+        for metadata in [8, 128] {
+            let mut f = format(16);
+            f[37] = metadata;
+            decode(&mut m, &f, &data).unwrap();
+            assert_eq!(m.samples, reference);
+        }
+        for (i, v) in [(36, 48), (40, 32), (40, 252)] {
             let mut f = format(16);
             f[i] = v;
             assert!(decode(&mut m, &f, &data).is_none());

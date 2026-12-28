@@ -720,7 +720,23 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 
 The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
 comfort noise, fixed and adaptive pulse frames in WAV and ASF with either spectral
-offset. It checks the entire stream before playback. Embedded music remains unsupported. Real encoder interoperability is unverified.
+offset. It checks the entire stream before playback. Embedded music remains unsupported.
+Windows metadata in the upper bits of the format word is accepted. The
+decoder still rejects reserved denoise strengths 12–15.
+
+The [Voice measurements](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-voice-bitstream.md)
+describe the frame counter, noise offset and format fields. To check
+[seven Windows test signals](https://github.com/ColeSpringer/WaxFlow/tree/689f5a78b526cf996a783dae16ff93848e9cf969/codec/wmavoice/testdata/corpus)
+from 8 to 22.05 kHz, build release examples pcm and seek and run
+`python tests/voice_corpus.py /path/to/codec/wmavoice/testdata/corpus`.
+The test repacks each encoded superframe into a separate short WAV
+packet because the [large packet tail issue](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-voice-oracle-corpus.md)
+affects the reference decoder. It requires identical player output from
+the original ASF and repacked WAV, verifies the original frame counts,
+and checks seeks and reference waveforms with and without enhancement.
+Across these seven files, peak absolute error without enhancement is
+below 0.000011. With enhancement, relative RMS error ranges from
+5.0% to 15.1%. These measurements cover speech and silence only.
 
 Frame codes can occupy any of the 22 slots in the eight prefix groups.
 The seventh escape pair terminates a fourteen-bit code. Unassigned
@@ -757,15 +773,16 @@ Fixed speech uses strength-dependent bandwidth expansion and derives
 tilt from the first two coefficients of the Wiener filter. Gain follows
 the target with a 150-sample smoothing time. Adaptive blocks and noise
 use faster gain tracking. Adaptive speech limits tilt to avoid amplifying
-low frequencies twice after pitch reinforcement. Comfort noise uses
-the base filter regardless of speech strength or tilt. The optional
+low frequencies twice after pitch reinforcement. Comfort noise bypasses
+speech denoising and tilt. Gain starts at zero. On noise frames it
+moves 1% of the way to unity at each sample. The optional
 high-pass filter still applies. The filter preserves history across mode
 changes. The settings were fitted with synthetic excitation and
 evaluated on separate inputs.
 
 The enhancement stage remains an approximation. In 24 synthetic
 fixed-speech comparisons at 8 and 16 kHz, error relative to reference
-RMS ranged from 2.3% to 18.0% across all twelve strengths. The mean
+RMS ranged from 2.1% to 18.0% across all twelve strengths. The mean
 fell from 11.8% to 10.6%. Each case was closer to the reference than
 unfiltered speech. For types 3–16, partial level correction, reduced tilt
 and sustained pitch reinforcement during transitions reduced mean
@@ -833,15 +850,16 @@ transitions between adaptive and fixed speech at 8, 11.025, 12, 16 and
 The index stores three packed spectral and excitation records per superframe, trimmed
 sample counts and offsets, up to four million superframes and 16 million adaptive blocks. A first seek
 runs synthesis from the nearest available checkpoint, which can take time
-on a long recording. Each 64-superframe checkpoint preserves the random
-generator and both filter histories. Split packets and partial final
+on a long recording. Each 64-superframe checkpoint preserves the frame
+counter and both filter histories. Split packets and partial final
 durations retain the same synthesis history as contiguous frames.
 
 Type 0 uses a 160-sample excitation window selected from 840 overlapping
-positions. The player makes one deterministic random selection per noise
-frame, including trimmed frames. Speech leaves that generator unchanged.
-The output is repeatable across seeks. Individual noise samples differ
-from the independent decoder because the position sequences differ.
+positions. The counter starts at zero, advances once per coded 160-sample
+frame, including speech and trimmed frames, and wraps after 65,535
+frames. A division based on the counter modulo nine selects a position
+after truncation to 16 bits. Tests compare both enhanced and unenhanced waveforms
+sample by sample and check wraparound after consecutive speech frames.
 
 The optional NumPy and SciPy script in tests/voice_calibration.py
 estimates spectral tables, gains and excitation coefficients from
@@ -866,7 +884,7 @@ autocorrelation at ten delays between 1 and 119 samples. In a separate
 40-stream synthetic comparison, the mean of the largest absolute
 autocorrelation errors per stream fell from 0.053 to 0.016. This
 comparison used 400 superframes per stream and both spectral offsets
-at 8 and 16 kHz. Real encoder validation is still needed.
+at 8 and 16 kHz. The Windows checks above also cover mixed input.
 
 The companion tests/voice_residual_calibration.py estimates
 both interpolation banks and the shared residual corrections. It

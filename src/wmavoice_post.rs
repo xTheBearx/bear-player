@@ -24,11 +24,11 @@ impl Post {
             history: [0.; TAPS],
             previous: 0.,
             hp: [0.; 2],
-            gain: 1.,
+            gain: 0.,
         })
     }
 
-    fn kernel(&self, a: &[f64], fixed: bool, comfort: bool) -> [f64; TAPS] {
+    fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
         // Expand the bandwidth to keep narrow resonances from dominating
         // the covariance. A finite impulse response also bounds the work.
         let mut damped = [0.; 16];
@@ -57,8 +57,6 @@ impl Post {
         let noise = r[0]
             * if fixed {
                 0.01 + self.strength * (0.03 + 0.0018 * self.strength)
-            } else if comfort {
-                0.015
             } else {
                 0.015 + self.strength * (0.024 + 0.0027 * self.strength)
             };
@@ -89,10 +87,16 @@ impl Post {
     }
 
     pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64], fixed: bool) {
-        // Only comfort noise uses a single 160-sample block. Preserve
-        // the base filter and high-pass state, but ignore speech controls.
+        // Comfort noise bypasses speech denoising. Advance the delay line
+        // so returning to speech never reuses stale history.
         let comfort = samples.len() == 160;
-        let b = self.kernel(a, fixed, comfort);
+        let b = if comfort {
+            let mut identity = [0.; TAPS];
+            identity[0] = 1.;
+            identity
+        } else {
+            self.kernel(a, fixed)
+        };
         let tilt = if comfort || !self.tilt {
             0.
         } else if fixed {
@@ -118,7 +122,13 @@ impl Post {
         let target = ((before + 1e-20) / (after + 1e-20)).sqrt().clamp(0.5, 3.);
         // Fixed speech benefits from gain smoothing over nearly one
         // frame. Keep faster tracking for short adaptive pulse blocks.
-        let speed = if fixed { 1. / 150. } else { 0.05 };
+        let speed = if comfort {
+            0.01
+        } else if fixed {
+            1. / 150.
+        } else {
+            0.05
+        };
         for x in samples {
             self.gain += speed * (target - self.gain);
             *x *= self.gain;

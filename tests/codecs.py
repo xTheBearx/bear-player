@@ -1801,8 +1801,8 @@ with tempfile.TemporaryDirectory() as temp:
     print("mixed speech tail error",error)
     assert error<0.00001
 
-    # WMA Voice comfort noise. The excitation is stochastic, so compare
-    # energy and normalized autocorrelation across a range of lag times.
+    # WMA Voice comfort noise. Compare the actual excitation sequence
+    # with and without enhancement, plus energy and autocorrelation.
     for vi,(idx,gain,flags,keep) in enumerate([
             (0,0,0,480),(0x555555,64,0,480),(0xabcdef,100,16384,480),
             (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479),
@@ -1854,6 +1854,10 @@ with tempfile.TemporaryDirectory() as temp:
                     plain=baseline
                 else:
                     assert all(a!=b for a,b in zip(plain,baseline))
+        delta=sum((a-b)**2 for a,b in zip(actual[::2],ref,strict=True))
+        relative=math.sqrt(delta/sum(x*x for x in ref))
+        print(stem,"noise waveform relative error",relative)
+        assert relative<0.0001
         def spectrum(x):
             energy=sum(a*a for a in x)
             return math.sqrt(energy/len(x)),[sum(a*b for a,b in zip(x,x[k:]))/energy
