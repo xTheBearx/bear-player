@@ -718,7 +718,7 @@ impl Canvas<'_> {
                     // The right half continues below the left one.
                     let stride = self.strides[plane];
                     for (k, line) in block.iter().enumerate() {
-                        for (half, v) in line.chunks_exact(4).enumerate() {
+                        for (half, v) in line.as_chunks::<4>().0.iter().enumerate() {
                             let at = (py + half * 8 + k) * stride + px / 4;
                             if let Some(o) = self.planes[plane].get_mut(at..at + 4) {
                                 o.copy_from_slice(v)

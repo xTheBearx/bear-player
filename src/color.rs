@@ -313,6 +313,8 @@ impl Signal {
         }
         self.lines(data, size, depth, chroma, first, out)
     }
+    // A clamp would keep what is no number.
+    #[allow(clippy::too_many_arguments, clippy::manual_clamp)]
     #[inline(always)]
     fn lines(
         self,
