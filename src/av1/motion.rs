@@ -148,6 +148,9 @@ impl Field {
             }
         }
     }
+    pub fn has_motion(&self) -> bool {
+        self.input.iter().any(|v| v.mv != [0; 2])
+    }
     pub fn lookup(&self, x: usize, y: usize, r: usize, precision: usize) -> Option<[i32; 2]> {
         if x / 2 >= self.width {
             return None;

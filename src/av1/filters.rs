@@ -111,7 +111,8 @@ impl Filters {
                         }
                         let col = ((u / 4) << sub) + sub;
                         let row = ((v / 4) << sub) + sub;
-                        let delta = match refs[row * (w / 4) + col] {
+                        let mask = refs[row * (w / 4) + col];
+                        let delta = match mask & mask.wrapping_neg() {
                             0 => 1,
                             8 | 32 | 64 => -1,
                             _ => 0,

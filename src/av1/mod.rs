@@ -537,17 +537,22 @@ impl Decoder {
             (order as i32 - self.order[i] as i32 + modulus / 2).rem_euclid(modulus) - modulus / 2
         });
         let mut field = motion::Field::new(seq.width, seq.height, distance, use_field);
-        // The supported visible-only prediction structure has past references.
         if use_field {
-            if distance.iter().any(|&d| d < 0) {
-                return None;
+            if self.saved_alt[refs[0]] != self.order[refs[3]]
+                && let Some(source) = &self.fields[refs[0]]
+            {
+                field.project(source, distance[0]);
             }
-            for r in [0, 1] {
-                if r == 0 && self.saved_alt[refs[0]] == self.order[refs[3]] {
-                    continue;
-                }
-                if let Some(source) = &self.fields[refs[r]] {
-                    field.project(source, distance[r])
+            // AV1 7.9.1 projects at most two additional fields. Future
+            // references move in the opposite direction in the current grid.
+            let mut left = 2;
+            for r in [4, 5, 6, 1] {
+                if left > 0
+                    && (r == 1 || distance[r] < 0)
+                    && let Some(source) = &self.fields[refs[r]]
+                {
+                    field.project(source, distance[r]);
+                    left -= 1;
                 }
             }
         }
@@ -567,8 +572,23 @@ impl Decoder {
             }
             select = b.flag()?;
         }
-        if b.flag()? {
-            return None;
+        let compound = b.flag()?;
+        let mut skip_pair = None;
+        if compound && seq.hint != 0 {
+            let nearest = |low| {
+                (0..7)
+                    .filter(|&i| distance[i] > low)
+                    .min_by_key(|&i| distance[i])
+            };
+            if let Some(a) = nearest(0)
+                && let Some(c) = (0..7)
+                    .filter(|&i| distance[i] < 0)
+                    .min_by_key(|&i| -distance[i])
+                    .or_else(|| nearest(distance[a]))
+                && b.flag()?
+            {
+                skip_pair = Some([a.min(c), a.max(c)]);
+            }
         }
         let warped = seq.warped && b.flag()? && !integer;
         let reduced = b.flag()?;
@@ -629,6 +649,8 @@ impl Decoder {
             seq.dual,
             post,
             select,
+            compound,
+            skip_pair,
         )?;
         let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];

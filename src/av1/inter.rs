@@ -1,4 +1,4 @@
-// Single-reference translation prediction with lossless residuals.
+// Inter prediction with quantized or lossless residuals.
 use super::residual::{Edge, Residual};
 use super::{
     Symbols,
@@ -8,6 +8,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct Model {
     pub(super) quant: Option<super::quant_inter::State>,
+    skip_mode: [[usize; 3]; 3],
+    comp_mode: [[usize; 3]; 5],
     tree: Tree,
     blend: super::blend::Model,
     vectors: super::motion::Motion,
@@ -32,6 +34,8 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             quant: None,
+            skip_mode: [32621, 20708, 8127].map(binary),
+            comp_mode: [26828, 24035, 12031, 10640, 2901].map(binary),
             tree: Default::default(),
             blend: Default::default(),
             vectors: Default::default(),
@@ -164,6 +168,8 @@ impl Model {
         dual: bool,
         post: super::filters::Filters,
         select: bool,
+        compound: bool,
+        skip_pair: Option<[usize; 2]>,
     ) -> Option<Arc<Vec<u16>>> {
         let mut quant = self
             .quant
@@ -174,8 +180,23 @@ impl Model {
         let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
         let mut uv_top = vec![false; width / 8 + 16];
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
+        let mut stationary = skip_pair.is_some()
+            && !field.has_motion()
+            && transforms.iter().all(|g| {
+                !g.affine
+                    && g.vector(
+                        super::partition::Block {
+                            x: 0,
+                            y: 0,
+                            w: 8,
+                            h: 8,
+                        },
+                        precision,
+                    ) == [0, 0]
+            });
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
+        let mut skipped = vec![false; grid.len()];
         let mut sizes = vec![[1u8; 2]; grid.len()];
         let mut blended = vec![false; grid.len()];
         let mut filters = vec![[0u8; 2]; grid.len()];
@@ -192,7 +213,14 @@ impl Model {
                     let adjacent = usize::from(b.x > 0) + usize::from(b.y > 0);
                     let skip_ctx =
                         above[b.x / 4].skip as usize + left[(b.y % sb) / 4].skip as usize;
-                    let skip = s.read(&mut self.skip[skip_ctx])? != 0;
+                    let pitch = width / 4;
+                    let index = b.y / 4 * pitch + b.x / 4;
+                    let mode_ctx = usize::from(b.x != 0 && skipped[index - 1])
+                        + usize::from(b.y != 0 && skipped[index - pitch]);
+                    let pair_mode = skip_pair.is_some()
+                        && b.w.min(b.h) >= 8
+                        && s.read(&mut self.skip_mode[mode_ctx])? != 0;
+                    let skip = pair_mode || s.read(&mut self.skip[skip_ctx])? != 0;
                     if let Some(q) = quant.as_mut()
                         && !skip
                     {
@@ -212,7 +240,7 @@ impl Model {
                         (2, 1) => 1,
                         _ => 3,
                     };
-                    if s.read(&mut self.inter[context])? == 0 {
+                    if !pair_mode && s.read(&mut self.inter[context])? == 0 {
                         for row in b.y / 4..((b.y + b.h).min(height) / 4) {
                             let start = row * (width / 4);
                             sizes[start + b.x / 4..start + (b.x + b.w).min(width) / 4]
@@ -278,6 +306,73 @@ impl Model {
                     let (cx, cy, w, h) = (b.x / 4, b.y / 4, b.w / 4, b.h / 4);
                     let up = at(cx, cy.wrapping_sub(1));
                     let side_ref = at(cx.wrapping_sub(1), cy);
+                    if pair_mode {
+                        let [first, second] = skip_pair?;
+                        if !stationary {
+                            return None;
+                        }
+                        let a = frames[refs[first]].as_ref()?;
+                        let c = frames[refs[second]].as_ref()?;
+                        let dst = Arc::make_mut(
+                            image.get_or_insert_with(|| Arc::new(vec![0; pixels * 3 / 2])),
+                        );
+                        if let Some(q) = quant.as_mut() {
+                            q.begin(&mut s, self.quant.as_mut()?, b, true)?;
+                        }
+                        for plane in 0..3 {
+                            let sub = usize::from(plane != 0);
+                            let base = [0, pixels, pixels + pixels / 4][plane];
+                            let stride = width >> sub;
+                            let x0 = b.x >> sub;
+                            let end = (b.x + b.w).min(width) >> sub;
+                            for row in (b.y >> sub)..((b.y + b.h).min(height) >> sub) {
+                                for col in x0..end {
+                                    let pos = base + row * stride + col;
+                                    dst[pos] = (a[pos] + c[pos] + 1) >> 1;
+                                }
+                                let k = row / 4 * (stride / 4);
+                                done[plane][k + x0 / 4..k + end / 4].fill(true);
+                            }
+                            if let Some(q) = quant.as_mut() {
+                                q.plane(&mut s, self.quant.as_mut()?, plane, b, true, None, depth)?;
+                            } else {
+                                return None;
+                            }
+                        }
+                        for row in cy..(cy + h).min(height / 4) {
+                            let span = row * pitch + cx..row * pitch + (cx + w).min(pitch);
+                            grid[span.clone()].fill((1 << first) | (1 << second));
+                            skipped[span.clone()].fill(true);
+                            sizes[span].fill([w as u8, h as u8]);
+                            if row % 2 != 0 {
+                                for col in (cx | 1..(cx + w).min(pitch)).step_by(2) {
+                                    field.store(col, row, first, [0; 2]);
+                                }
+                            }
+                        }
+                        uv_top[b.x / 8..(b.x + b.w) / 8].fill(false);
+                        uv_side[b.y % sb / 8..(b.y % sb + b.h) / 8].fill(false);
+                        let ctx = Context {
+                            skip: true,
+                            width: b.w,
+                            height: b.h,
+                            ..Default::default()
+                        };
+                        above[cx..cx + w].fill(ctx.clone());
+                        left[cy % (sb / 4)..cy % (sb / 4) + h].fill(ctx);
+                        continue;
+                    }
+                    if compound && b.w.min(b.h) >= 8 {
+                        let ctx = match (up.count_ones() > 1, side_ref.count_ones() > 1) {
+                            (true, true) => 4,
+                            (true, false) => 2 + usize::from(side_ref == 0 || side_ref > 8),
+                            (false, true) => 2 + usize::from(up == 0 || up > 8),
+                            (false, false) => usize::from((up > 8) ^ (side_ref > 8)),
+                        };
+                        if s.read(&mut self.comp_mode[ctx])? != 0 {
+                            return None;
+                        }
+                    }
                     let mut pick = |index: usize, first: usize, other: usize| -> Option<usize> {
                         let mut count = 0i32;
                         for mask in [up, side_ref] {
@@ -463,6 +558,7 @@ impl Model {
                         }
                         mv
                     };
+                    stationary &= mv == [0; 2];
                     let small = b.w.min(b.h);
                     let large = b.w.max(b.h);
                     let blend = if inter_intra
@@ -861,6 +957,8 @@ impl Model {
         for c in self
             .skip
             .iter_mut()
+            .chain(self.skip_mode.iter_mut())
+            .chain(self.comp_mode.iter_mut())
             .chain(self.reference.iter_mut().flatten())
             .chain(self.obmc.iter_mut())
             .chain(self.new_mv.iter_mut())
