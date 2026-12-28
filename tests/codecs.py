@@ -2448,6 +2448,18 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","fields.vc1","-c","copy","-packet_size","512","fields.wmv")
     compare_video("fields.wmv",15)
     example("seek","fields.wmv")
+    # I/P field pairs use a half-line parity offset even at zero motion.
+    # Cross both field orders and rounding controls with every 1-MV table.
+    ip=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+    for i in range(16):
+        ip+=unit(13,"11001"+str(i%2)+f"0{(i//2)%2}0"+field_body(i))
+        mode=["1","1","11","11","10","011","001","1001"][i%8]
+        quant="01001" if i<8 else "10011"
+        ip+=unit(12,quant+"001"+f"{i%8:03b}"+"0"*5+"110"+mode*40)
+    (root/"ip.vc1").write_bytes(ip)
+    ff("-r","25","-f","vc1","-i","ip.vc1","-c","copy","-packet_size","512","ip.wmv")
+    compare_video("ip.wmv",16)
+    example("seek","ip.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

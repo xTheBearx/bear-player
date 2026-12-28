@@ -167,7 +167,10 @@ including UVSAMP and skipped-picture syntax. Interlaced intra frames
 (FCM=10) support raw or compressed field transform maps, interlaced scans,
 field-aware deblocking and vertical overlap smoothing. Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
-luma and chroma in field order. Interlaced P frames with every macroblock skipped
+luma and chroma in field order. I/P pairs support a second field referencing
+the first with stationary one-vector macroblocks and no coded residual.
+The parity offset uses bilinear or bicubic luma interpolation and bilinear
+chroma interpolation, clamped at the visible field boundaries. Interlaced P frames with every macroblock skipped
 support intensity compensation. Fully skipped interlaced B frames accept
 forward, backward, interpolated or direct prediction with zero motion.
 Interlaced motion differences and coded residuals remain unsupported.

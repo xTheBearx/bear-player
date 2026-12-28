@@ -376,7 +376,7 @@ impl Sequence {
                     Some((byte >> 2) & 15)
                 } else {
                     match (byte >> 3) & 7 {
-                        0 => Some(12),
+                        0 | 1 => Some(12),
                         7 => Some(14),
                         _ => None,
                     }
@@ -1470,7 +1470,7 @@ impl Sequence {
             return None;
         }
         let pair = b.get(3)?;
-        if !matches!(pair, 0 | 7) {
+        if !matches!(pair, 0 | 1 | 7) {
             return None;
         }
         if adv.counter {
@@ -1483,7 +1483,8 @@ impl Sequence {
         } else {
             true
         };
-        b.skip(2)?;
+        let rounding = b.flag()?;
+        b.skip(1)?;
         if pair == 7 {
             if b.get(3)? == 7 && b.get(4)? >= 14 {
                 return None;
@@ -1498,10 +1499,13 @@ impl Sequence {
             }
         }
         let fh = h.div_ceil(2);
-        let fields = [
-            self.intra_plane_set(b, w, fh, false)?,
-            self.intra_plane_set(Bits::new(&second), w, fh, false)?,
-        ];
+        let first = self.intra_plane_set(b, w, fh, false)?;
+        let second = if pair == 1 {
+            self.predict_second_field(Bits::new(&second), w, fh, top_first, rounding, &first)?
+        } else {
+            self.intra_plane_set(Bits::new(&second), w, fh, false)?
+        };
+        let fields = [first, second];
         let width = w.next_multiple_of(16);
         let height = h.next_multiple_of(16);
         let mut output = Vec::with_capacity(width * height * 3 / 2);
@@ -1517,6 +1521,89 @@ impl Sequence {
             start += stride * (fh.next_multiple_of(16) / factor);
         }
         Some(output)
+    }
+    // ST 421 Table 88. A one-reference P field can use the preceding
+    // I field in the same picture. Even a stationary vector needs a
+    // half-line displacement because the fields have opposite parity.
+    fn predict_second_field(
+        &self,
+        mut b: Bits,
+        w: usize,
+        h: usize,
+        top_first: bool,
+        rounding: bool,
+        first: &[u8],
+    ) -> Option<Vec<u8>> {
+        let (q, _, _, _) = self.quant(&mut b)?;
+        if self.advanced?.post {
+            b.skip(2)?;
+        }
+        if b.get(2)? != 0 {
+            return None;
+        } // NUMREF=0, REFFIELD=0
+        for enabled in [self.extended, self.extended_dmv] {
+            if enabled {
+                for _ in 0..3 {
+                    if !b.flag()? {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut mode = 0;
+        while mode < 4 && !b.flag()? {
+            mode += 1;
+        }
+        if mode == 3 || mode == if q <= 12 { 1 } else { 4 } {
+            return None;
+        }
+        let cubic = mode != if q <= 12 { 4 } else { 0 };
+        let book = b.get(3)?;
+        b.skip(5)?; // IMVTAB and ICBPTAB
+        QuantMap::read(&mut b, self.dquant, q)?;
+        if self.variable_transform && b.flag()? {
+            b.skip(2)?;
+        }
+        table(&mut b)?;
+        b.skip(1)?;
+        // MBMODE 2, no residual and no differential vector (Tables 152–159).
+        let (code, len) = [
+            (1, 1),
+            (1, 1),
+            (3, 2),
+            (3, 2),
+            (2, 2),
+            (3, 3),
+            (1, 3),
+            (9, 4),
+        ][book];
+        for _ in 0..w.div_ceil(16) * h.div_ceil(16) {
+            if b.get(len)? != code {
+                return None;
+            }
+        }
+        self.finish(&mut b)?;
+        let mut out = Vec::with_capacity(first.len());
+        let mut offset = 0;
+        for factor in [1, 2, 2] {
+            let stride = w.next_multiple_of(16) / factor;
+            let rows = h.next_multiple_of(16) / factor;
+            for y in 0..rows {
+                for x in 0..stride {
+                    out.push(interpolate(
+                        &first[offset..],
+                        stride,
+                        [stride, h.div_ceil(factor)],
+                        [x, y],
+                        [0, if top_first { 2 } else { -2 }],
+                        rounding,
+                        cubic && factor == 1,
+                    ) as u8);
+                }
+            }
+            offset += stride * rows;
+        }
+        Some(out)
     }
     fn intra_plane_set(
         &self,
