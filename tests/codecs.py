@@ -1563,12 +1563,14 @@ with tempfile.TemporaryDirectory() as temp:
         wave[40]=5
         frames=bytearray()
         indices=["01" if n==1024 else "10" for n in sizes]
+        split_frames=[]
         for i in range(132):
             packet=indices[-1]+indices[0] if i==0 else ""
             for j in range(3):
                 packet+=indices[(j+1)%3]+"10111011"
                 packet+=("1010101010"+"0"*23) if j==0 and i==0 else "0"
                 packet+="000"*6+"011110"
+            split_frames.append((indices[-1]+indices[0] if i else "")+packet)
             frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
         wave[start:]=frames
         wave[start-4:start]=len(frames).to_bytes(4,"little")
@@ -1590,6 +1592,26 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(pcm)==131*2048*2 and pcm.tobytes()==example("pcm",stem+".wma")
         assert max(abs(x-period[i%2048]) for i,x in enumerate(pcm[::2][:-2048]))<1e-7
         example("seek",stem+".wav",stem+".wma")
+        # Repeat the exact same windows as reservoir frames. A 13-bit
+        # prefix splits the gain in every frame. Packet
+        # 128 crosses a seek checkpoint with the original envelope in use.
+        wave[40]=7
+        carry=8*stride-22-13
+        output=bytearray()
+        tail="0"*carry
+        for i,frame in enumerate(split_frames+["0"*13]):
+            packet=f"{i%16:04b}0001{carry:014b}"+tail+frame[:13]
+            output+=int(packet,2).to_bytes(stride,"big")
+            tail=frame[13:].ljust(carry,"0")
+        wave[start:]=output+bytes(len(output)%2)
+        wave[start-4:start]=len(output).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        stem+="-split"
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        assert pcm.tobytes()==example("pcm",stem+".wav")==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 mixed windows across split packets and checkpoint seeks OK")
     # Isolate one WMA1 short transform between silent blocks. Compare
     # dither and a replaced band against a direct cosine sum, including
     # the three omitted coefficients and the high-frequency tail.
@@ -1724,9 +1746,12 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-window encoder payload comparisons OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
-    # channel byte boundaries. Start each stream with one silent frame.
-    for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:
-        stem=f"reservoir{version}-{channels}"
+    # channel byte boundaries. Test a silent startup frame and a split
+    # first frame with no complete frame in the first packet.
+    for version,channels,width,primed in [(1,1,14,True),(1,2,13,True),
+            (2,1,14,True),(2,2,13,True),(1,1,14,False),(2,1,14,False),
+            (1,2,13,False),(2,2,13,False)]:
+        stem=f"reservoir{version}-{channels}-{primed}"
         ff("-f","lavfi","-i","sine=sample_rate=44100:duration=1.1",
            "-ac",str(channels),"-c:a",f"wmav{version}","-b:a","128k",stem+"-source.wav")
         wave=bytearray((root/(stem+"-source.wav")).read_bytes())
@@ -1742,8 +1767,8 @@ with tempfile.TemporaryDirectory() as temp:
         padding=16-width
         output=bytearray()
         for i,frame in enumerate(frames+[0]):
-            offset=tail+padding-(0 if i else channels+1)
-            header=((i%16)<<4)+(1 if i else 2)
+            offset=tail+padding-(channels+1 if primed and not i else 0)
+            header=((i%16)<<4)+(2 if primed and not i else 1)
             bits=((header<<width)+offset)<<(8*size+padding)
             if i:
                 bits|=(frames[i-1] & ((1<<tail)-1))<<(split+padding)
@@ -1754,11 +1779,16 @@ with tempfile.TemporaryDirectory() as temp:
         wave[4:8]=(len(wave)-8).to_bytes(4,"little")
         (root/(stem+".wav")).write_bytes(wave)
         ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
-        ref=array.array("f",ff("-i",stem+".wma","-f","f32le","-"))
+        # For unprimed stereo, the reference tool loses frames on the
+        # repacked stream. Compare the unchanged payloads before framing.
+        oracle=stem+"-source.wav" if not primed and channels==2 else stem+".wma"
+        ref=array.array("f",ff("-i",oracle,"-f","f32le","-"))
         actual=array.array("f",example("pcm",stem+".wma"))
         assert len(actual)==2*len(ref)//channels and max(ref)>0.05
         assert max(abs(x-ref[i//2*channels+i%channels]) for i,x in enumerate(actual))<0.00002
         assert actual.tobytes()==example("pcm",stem+".wav")
+        if not primed:
+            assert actual.tobytes()==example("pcm",stem+"-source.wav")
         example("seek",stem+".wav",stem+".wma")
     print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
     # Exercise the two low-rate run/level table pairs, including a

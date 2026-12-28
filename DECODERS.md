@@ -272,9 +272,13 @@ with isolated coefficients of opposite sign, and book 112 with pairs of
 substituted bands. The tests include explicitly selected noise bands.
 Both versions support a bit reservoir. The reader indexes the number of
 frames and the bit offset in each packet, then joins the split frame to the
-continuation in the next packet before applying overlap. It requires a complete
-frame in the first packet and at least one frame start in every packet, with
-a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
+continuation in the next packet before applying overlap. The first frame
+can be split across packets. Each packet must declare at least one frame
+start. The index accepts a maximum of four million packets. For mono,
+the split startup tests compare against FFmpeg on the repacked stream.
+For stereo without a silent lead-in, FFmpeg loses frames on the repacked
+stream. The tests compare against FFmpeg on the original encoder output
+and require identical Bear Player PCM before and after repacking. WMA v1 stereo aligns each channel to a byte boundary.
 WMA2 also accepts variable transforms from 128 to 2048 samples at
 all nine rates with
 flags 4–7, 12–15, 20–23 and 28–31. Adjacent window sizes control the overlap ramps.
@@ -290,6 +294,8 @@ match the original fixed-window PCM at nine rates from 8 to 48 kHz.
 Two 132-packet fixtures reuse one stepped exponent envelope while changing
 between 512- and 1024-sample windows. Their overlapping samples match a
 direct cosine sum in both size orders before the final window drains.
+Repacking the same 132 frames with each gain split across a packet
+boundary produces identical PCM through the seek checkpoint at packet 128.
 With flat exponents, 512- and 1024-point encoder coefficient payloads
 repacked as short windows match independently decoded fixed transforms.
 One-bit window indices at 28 kb/s per channel are checked at 22.05 kHz

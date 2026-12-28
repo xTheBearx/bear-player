@@ -416,7 +416,9 @@ impl Track {
                 b.skip(4)?;
                 let count = b.get(4)?;
                 let start = header_bits + b.get(width)?;
-                if count == 0 || (i == 0 && count == 1) || start > stride * 8 {
+                // A first packet with one start may contain only the head of
+                // the first frame. The continuation is read from packet two.
+                if count == 0 || start > stride * 8 {
                     return None;
                 }
                 starts.push((frames, start));
@@ -852,6 +854,14 @@ fn reservoir_bounds() {
     data[16] = 1;
     let parse = |d: &[u8]| Track::new(&fmt, 32, &mut Cursor::new(d), 0);
     assert_eq!(parse(&data).unwrap().count(), 2048);
+    // One frame start in the first packet is enough when a later
+    // packet completes it. The final unfinished frame is discarded.
+    data[0] = 1;
+    assert!(parse(&data).is_none());
+    data[16] = 2;
+    assert_eq!(parse(&data).unwrap().count(), 2048);
+    data[0] = 2;
+    data[16] = 1;
     assert!(parse(&data[..18]).is_none());
     data[17] = 255;
     assert!(parse(&data).is_none());
