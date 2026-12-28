@@ -2711,6 +2711,27 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","ip.vc1","-c","copy","-packet_size","512","ip.wmv")
     compare_video("ip.wmv",16)
     example("seek","ip.wmv")
+    # Two-reference P fields with the dominant and alternate predictor.
+    for case in range(8):
+        distance=["00","01","10","110"][case%4]
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0101010000011000")
+        order=str(case%2)+"010"
+        stream+=unit(13,"11000"+order+distance+field_body(1))+unit(12,field_body(2))
+        for i in range(8):
+            for j in range(2):
+                prefix="11011"+order+distance if j==0 else ""
+                head="1001111"+f"000{i:03b}000110"
+                alt=["10","00","11","11","00","01","1","10"][i]
+                dx=["1100","011","0100","000","0101","1101","001","11"][i]
+                body="".join(("001"+alt if (mb+i+j)%3==0 else "1") if case<2 else ("001"+dx+str((i+j+mb//5)%2)) for mb in range(40))
+                if case>=4:
+                    body="".join("001"+(alt if mb%3==1 else dx+str((mb+i)%2)) for mb in range(40))
+                stream+=unit(13-j,prefix+head+body)
+        name=f"tworef-{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",9)
+        example("seek",name+".wmv")
     # A P first field reads the previous woven anchor. A P second
     # field can refer to that anchor or the newly decoded first field.
     for case in range(4):

@@ -105,6 +105,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Direct VC-1 B/B, B/BI and BI/B field pairs with stationary references and raw or compressed prediction maps
 - [x] Separate VC-1 P and B field loop filtering with split transforms and visible-line edge extension
 - [x] VC-1 P/I and P/P field pairs with same- and opposite-parity reference selection and reverse seeking
+- [x] Two-reference VC-1 P fields with per-macroblock reference selection, differential motion and distance-based predictor scaling
 - [x] VC-1 single-reference P-field motion differences with signed vectors, parity offsets, chroma rounding and filtering
 - [x] Separate VC-1 B-field residuals for stationary direct, forward, backward and interpolated macroblocks
 - [x] Separate VC-1 P-field residuals with stationary prediction, including split transforms
@@ -116,7 +117,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Intra refresh in interlaced VC-1 P and B frames with directional AC prediction and mixed skipped blocks
 - [x] Separate-field intra refresh in P and B fields with raw direction maps, AC prediction and loop filtering
 - [x] Mixed direct and explicit B-field prediction with dominant field selection and opposite-parity ties
-- [ ] VC-1 B-field motion differences, two-reference P fields and remaining B modes
+- [ ] VC-1 B-field motion differences and remaining B modes
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

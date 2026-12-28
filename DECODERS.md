@@ -176,7 +176,10 @@ edges. Direct prediction extends the last visible line of each field.
 Direct and explicit predictions can share a field. A direct block uses
 the same field parity. Explicit blocks select the majority parity of
 available inter neighbors and break ties in favor of the opposite field.
-Nonzero B-field motion differences and two-reference P fields remain unsupported.
+Two-reference P fields select the dominant or alternate reference per
+macroblock and scale neighboring vectors for the signaled reference distance.
+Tests cover all eight two-reference tables, both field positions and the
+four distance ranges. Nonzero B-field motion differences remain unsupported.
 Intra refresh in P and B fields supports all eight one-vector mode
 tables, optional coded patterns, DC and AC prediction, field-local
 coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.

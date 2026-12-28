@@ -1814,16 +1814,19 @@ impl Sequence {
         };
         let rounding = b.flag()?;
         b.skip(1)?;
+        let mut refdist = 0;
         if pair >= 4 {
             if b.get(3)? == 7 && b.get(4)? >= 14 {
                 return None;
             }
-        } else if self.refdist && b.get(2)? == 3 {
-            let mut extra = 0;
-            while b.flag()? {
-                extra += 1;
-                if extra > 13 {
-                    return None;
+        } else if self.refdist {
+            refdist = b.get(2)?;
+            if refdist == 3 {
+                while b.flag()? {
+                    refdist += 1;
+                    if refdist > 16 {
+                        return None;
+                    }
                 }
             }
         }
@@ -1837,6 +1840,7 @@ impl Sequence {
                 rounding,
                 None,
                 decoder.and_then(|d| d.reference.as_deref()),
+                refdist,
             )?
         } else if matches!(pair, 4 | 5) {
             self.b_field(b, w, h, !top_first, rounding, None, decoder?)?
@@ -1862,6 +1866,7 @@ impl Sequence {
                 rounding,
                 Some(&first),
                 decoder.and_then(|d| d.reference.as_deref()),
+                refdist,
             )?
         } else {
             self.intra_plane_set(Bits::new(&second), w, fh, false)?
@@ -2059,34 +2064,14 @@ impl Sequence {
         rounding: bool,
         paired: Option<&[u8]>,
         previous: Option<&[u8]>,
+        refdist: usize,
     ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
             b.skip(2)?;
         }
-        if b.flag()? {
-            return None;
-        } // Two-reference prediction
-        let same = b.flag()?;
-        let mut separated = Vec::new();
-        let first = if let Some(first) = paired.filter(|_| !same) {
-            first
-        } else {
-            let frame = previous?;
-            let width = w.next_multiple_of(16);
-            let height = (2 * h).next_multiple_of(16);
-            let mut base = 0;
-            for factor in [1, 2, 2] {
-                let stride = width / factor;
-                for row in 0..h.next_multiple_of(16) / factor {
-                    let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom == same);
-                    let start = base + y * stride;
-                    separated.extend_from_slice(frame.get(start..start + stride)?);
-                }
-                base += stride * (height / factor);
-            }
-            &separated
-        };
+        let two = b.flag()?;
+        let selected = !two && b.flag()?;
         let mut ranges = [0; 2];
         for (level, enabled) in ranges.iter_mut().zip([self.extended, self.extended_dmv]) {
             if enabled {
@@ -2106,11 +2091,12 @@ impl Sequence {
             return None;
         }
         let cubic = mode != if q <= 12 { 4 } else { 0 };
-        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, false)?;
+        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, two)?;
         let halfpel = !cubic || mode == 2;
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
         let mut vectors = vec![[0i32; 2]; mw * mh];
-        let mut out = vec![0; first.len()];
+        let mut polarity = vec![None; mw * mh];
+        let mut out = vec![0; mw * mh * 384];
         for k in 0..mw * mh {
             let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
             if symbol < 2 {
@@ -2122,15 +2108,63 @@ impl Sequence {
             }
             let coded = symbol >= 4;
             let moving = symbol & 1 != 0;
-            let delta = if moving {
-                interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+            let (delta, alternate) = if !moving {
+                ([0, 0], false)
+            } else if two {
+                field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
             } else {
-                [0, 0]
+                (
+                    interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?,
+                    false,
+                )
             };
-            let mut v = single_field_predictor(&vectors, k, mw);
-            if k >= mw && k % mw != 0 {
-                let a = vectors[k - mw];
-                let c = vectors[k - 1];
+            let above = k.checked_sub(mw);
+            let left = if k % mw != 0 { Some(k - 1) } else { None };
+            let side = above.and_then(|u| {
+                if mw == 1 {
+                    None
+                } else if k % mw == mw - 1 {
+                    Some(u - 1)
+                } else {
+                    Some(u + 1)
+                }
+            });
+            let same = if two {
+                let votes = [above, left, side]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| polarity[i])
+                    .map(|same| if same { 1 } else { -1 })
+                    .sum::<i32>();
+                (votes > 0) ^ alternate
+            } else {
+                selected
+            };
+            polarity[k] = Some(same);
+            let candidate = |idx: Option<usize>| {
+                let i = idx?;
+                let mut v = vectors[i];
+                if polarity[i]? != same {
+                    for axis in 0..2 {
+                        let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                        v[axis] =
+                            scale_field(v[axis], axis, same, paired.is_some(), refdist, limit);
+                    }
+                }
+                Some(v)
+            };
+            let (a, c, d) = (candidate(above), candidate(left), candidate(side));
+            let mut v = match (a, c, d) {
+                (Some(up), left, Some(diag)) => {
+                    let l = left.unwrap_or_default();
+                    std::array::from_fn(|i| up[i].clamp(diag[i].min(l[i]), diag[i].max(l[i])))
+                }
+                (None, Some(l), Some(d)) => {
+                    std::array::from_fn(|i| 0i32.clamp(d[i].min(l[i]), d[i].max(l[i])))
+                }
+                _ => a.or(c).or(d).unwrap_or_default(),
+            };
+            if let (Some(a), Some(c)) = (a, c) {
                 if [a, c].iter().any(|p| {
                     (v[0] - p[0]).abs() + (v[1] - p[1]).abs() > if halfpel { 16 } else { 32 }
                 }) {
@@ -2138,7 +2172,7 @@ impl Sequence {
                 }
             }
             for axis in 0..2 {
-                let limit = 1 << (WIDTHS[ranges[0]][axis] - 1);
+                let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - usize::from(two && axis == 1));
                 let bias = i32::from(!same && bottom && axis == 1);
                 v[axis] =
                     (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
@@ -2147,6 +2181,7 @@ impl Sequence {
             let luma = v.map(|x| x << halfpel as usize);
             let chroma = luma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
             let mut base = 0;
+            let mut prev_base = 0;
             for factor in [1, 2, 2] {
                 let side = 16 / factor;
                 let stride = mw * side;
@@ -2161,11 +2196,24 @@ impl Sequence {
                 }
                 let x0 = k % mw * side;
                 let y0 = k / mw * side;
+                let (src, pitch) = if let Some(first) = paired.filter(|_| !same) {
+                    (first.get(base..)?, stride)
+                } else {
+                    let frame = previous?;
+                    if frame.len() != mw * 16 * (h * 2).next_multiple_of(16) * 3 / 2 {
+                        return None;
+                    }
+                    (
+                        frame.get(prev_base + usize::from(bottom == same) * stride..)?,
+                        2 * stride,
+                    )
+                };
+                prev_base += stride * ((h * 2).next_multiple_of(16) / factor);
                 for row in y0..y0 + side {
                     for x in x0..x0 + side {
                         out[base + row * stride + x] = interpolate(
-                            &first[base..],
-                            stride,
+                            src,
+                            pitch,
                             [w.div_ceil(factor), h.div_ceil(factor)],
                             [x, row],
                             mv,
@@ -3159,6 +3207,114 @@ const IMV: [[u32; 72]; 4] = [
     ],
 ];
 
+// ST 421 Tables 132–139. A leading sentinel preserves zero prefixes.
+const FIELD_MV: [[u32; 126]; 8] = [
+    [
+        28, 60, 43, 32, 78, 170, 336, 1896, 6, 58, 36, 122, 93, 236, 495, 956, 1375, 31, 35, 92,
+        77, 139, 318, 679, 1350, 2457, 22, 95, 68, 188, 135, 958, 651, 1068, 6067, 37, 475, 342,
+        492, 338, 957, 632, 1231, 5491, 41, 163, 493, 152, 134, 324, 757, 633, 3794, 238, 555,
+        1373, 535, 1919, 1348, 1230, 1064, 4267, 80, 949, 759, 678, 635, 552, 1517, 1513, 3837,
+        132, 1269, 1065, 2698, 2699, 2703, 7673, 4917, 24197, 494, 2749, 1067, 3032, 3025, 2456,
+        2537, 5405, 4276, 319, 5205, 2603, 2601, 5201, 5496, 6066, 5488, 8533, 306, 5072, 2132,
+        3795, 5489, 5204, 4916, 15345, 4279, 553, 24196, 8556, 2459, 15344, 5497, 12099, 4277,
+        10401, 554, 8557, 10400, 6048, 5073, 10981, 8532, 10980, 10809, 10808,
+    ],
+    [
+        11, 25, 54, 80, 471, 1845, 3444, 3413, 4, 61, 41, 87, 172, 429, 1908, 3763, 3447, 31, 56,
+        42, 110, 162, 892, 7803, 15241, 13784, 24, 116, 237, 163, 962, 1910, 2771, 15434, 29450,
+        52, 234, 242, 236, 483, 923, 3903, 15600, 11073, 114, 486, 480, 463, 427, 924, 1707, 7723,
+        13785, 239, 963, 431, 447, 428, 893, 3811, 7721, 14724, 212, 693, 890, 941, 921, 888, 1880,
+        2770, 15435, 347, 1704, 1841, 1928, 1931, 1904, 3859, 7363, 15601, 953, 3567, 3896, 1778,
+        1851, 1721, 3819, 3440, 7716, 1949, 5538, 5539, 7805, 3566, 3897, 3412, 6821, 6820, 1911,
+        15605, 7118, 7801, 3680, 3700, 3818, 7804, 7525, 1782, 13786, 15240, 5537, 15604, 3558,
+        7720, 3445, 7524, 1844, 29451, 13787, 11072, 7119, 7621, 7722, 3701, 3441, 3411,
+    ],
+    [
+        20, 18, 48, 35, 87, 197, 318, 638, 7, 34, 104, 94, 85, 199, 130, 845, 608, 27, 102, 100,
+        84, 178, 367, 707, 3377, 5861, 53, 191, 173, 129, 830, 733, 1270, 2821, 4913, 46, 131, 180,
+        179, 154, 842, 709, 1268, 5860, 33, 316, 381, 397, 413, 305, 622, 1686, 1229, 101, 841,
+        306, 393, 310, 392, 623, 515, 2845, 78, 1450, 1662, 609, 846, 847, 615, 1279, 1411, 182,
+        2903, 1269, 710, 706, 1689, 793, 1585, 2896, 172, 1423, 3376, 1687, 1028, 1464, 704, 1658,
+        2833, 412, 5665, 2457, 2844, 1271, 3043, 2902, 1417, 1029, 363, 6338, 4912, 3327, 3312,
+        2897, 3314, 1522, 2931, 256, 11329, 6339, 6636, 3042, 2820, 3319, 3313, 1520, 840, 11328,
+        6637, 6336, 6337, 3315, 3326, 1278, 1523, 1449,
+    ],
+    [
+        8, 20, 111, 210, 144, 685, 3339, 2448, 7, 54, 39, 77, 443, 883, 1225, 3343, 14124, 11, 49,
+        37, 195, 291, 587, 4910, 28251, 9346, 25, 106, 84, 170, 776, 3530, 9818, 24886, 24882, 43,
+        147, 193, 440, 884, 768, 13530, 49230, 13367, 107, 389, 423, 416, 844, 1690, 4908, 24883,
+        13354, 209, 1668, 684, 770, 581, 580, 6171, 9822, 19639, 152, 3340, 1554, 1764, 1539, 1172,
+        2338, 6170, 9813, 307, 2746, 4678, 4674, 6766, 3084, 6152, 24884, 49231, 885, 3077, 4679,
+        2346, 6676, 2747, 2449, 6223, 13368, 687, 7063, 9347, 13371, 4907, 4675, 13355, 18776,
+        27071, 585, 6764, 13531, 9389, 13534, 6222, 13364, 4695, 28250, 1543, 13365, 13369, 19638,
+        13370, 2452, 9812, 24885, 54140, 1372, 4672, 12306, 54141, 18777, 12440, 13366, 9823,
+        24614, 24887,
+    ],
+    [
+        21, 57, 54, 49, 126, 222, 495, 482, 4, 121, 107, 102, 104, 82, 450, 749, 1309, 29, 113,
+        106, 101, 96, 220, 1005, 1613, 3952, 22, 250, 224, 207, 200, 185, 902, 1555, 7878, 47, 166,
+        223, 245, 240, 167, 987, 1990, 3983, 127, 422, 496, 186, 210, 206, 483, 985, 1807, 80, 989,
+        423, 503, 162, 402, 1988, 1775, 3938, 249, 655, 986, 391, 488, 442, 886, 750, 1968, 389,
+        1305, 1806, 776, 978, 780, 3955, 3108, 3124, 369, 3549, 1473, 1959, 807, 653, 1563, 4018,
+        1503, 2008, 5988, 7908, 2995, 3917, 1496, 3548, 6218, 3225, 1989, 15758, 5989, 3125, 3953,
+        1474, 1304, 3004, 2945, 2951, 64307, 12439, 12438, 16077, 7833, 7964, 7965, 7909, 1308,
+        64306, 32152, 15759, 7832, 8039, 3005, 2944, 3224, 2950,
+    ],
+    [
+        29, 48, 110, 121, 77, 244, 493, 438, 5, 18, 32, 112, 105, 240, 499, 396, 870, 25, 115, 248,
+        134, 452, 267, 867, 1228, 3518, 63, 111, 228, 152, 454, 266, 866, 1728, 7923, 39, 143, 483,
+        458, 434, 911, 1966, 3935, 7249, 53, 199, 494, 482, 490, 265, 874, 1731, 3485, 125, 264,
+        985, 306, 270, 878, 1836, 3675, 14699, 34, 271, 984, 397, 436, 996, 615, 1815, 3988, 98,
+        1982, 1813, 564, 567, 1758, 1132, 7934, 9836, 104, 1995, 1964, 565, 875, 1981, 1729, 3628,
+        15870, 142, 3486, 3519, 2266, 3625, 3460, 7863, 6922, 9837, 140, 3966, 3484, 3960, 3934,
+        3930, 3629, 4919, 4916, 919, 15959, 15844, 14698, 15958, 7248, 6975, 15956, 6923, 910,
+        4534, 15957, 7348, 6974, 7862, 15845, 15871, 4917, 4535,
+    ],
+    [
+        9, 43, 89, 367, 554, 1141, 6123, 4451, 3, 46, 90, 190, 284, 557, 4452, 6124, 4453, 20, 70,
+        182, 383, 686, 4440, 4444, 17773, 3134736, 16, 68, 379, 755, 571, 6125, 8883, 8908, 17774,
+        88, 574, 279, 286, 687, 9207, 17775, 8909, 3134737, 84, 685, 682, 276, 680, 1363, 2280,
+        4606, 11727, 376, 1464, 1362, 2302, 2737, 4445, 4448, 3134738, 3134739, 378, 2736, 1509,
+        2281, 2300, 5862, 11720, 17796, 3134740, 683, 11742, 1369, 3060, 11721, 11722, 4602,
+        3134741, 3134742, 764, 4607, 1508, 2223, 4442, 4455, 11723, 17797, 3134743, 3063, 48981,
+        3134744, 11740, 17798, 48982, 3134745, 48983, 3134746, 1466, 17799, 17800, 11743, 8882,
+        3134747, 11726, 9206, 3134748, 12244, 3134749, 3134750, 3134751, 1567360, 1567361, 17772,
+        1567362, 1567363, 2934, 17801, 17802, 1567364, 1567365, 11741, 1567366, 1567367, 17803,
+        97961,
+    ],
+    [
+        7, 46, 79, 382, 610, 1222, 11481, 9790, 6, 18, 32, 88, 268, 617, 1081, 9991, 19582, 10, 45,
+        155, 271, 1434, 5703, 39479, 1263300, 78957, 17, 94, 383, 266, 1249, 5729, 11492, 1263301,
+        1263302, 157, 304, 269, 715, 1433, 2848, 4238, 91438, 1263303, 190, 313, 309, 307, 1439,
+        2496, 11482, 1263304, 1263305, 267, 1232, 1438, 1058, 1080, 2446, 4894, 45716, 16956, 306,
+        530, 531, 625, 1437, 1056, 11399, 11456, 1263306, 2872, 5715, 2466, 2858, 2850, 11495,
+        4228, 8479, 1263307, 2853, 5705, 2859, 2167, 5704, 5698, 11398, 11404, 1263308, 1082,
+        22967, 2115, 2855, 4236, 4237, 11405, 1263309, 1263310, 2871, 11493, 4229, 2854, 4935,
+        11428, 19583, 19738, 1263311, 2856, 631648, 631649, 11480, 9868, 45717, 45718, 91439,
+        91864, 2865, 9990, 16957, 2166, 11457, 4994, 11494, 91865, 91866, 91867,
+    ],
+];
+fn field_delta(b: &mut Bits, book: usize, range: usize, extend: usize) -> Option<([i32; 2], bool)> {
+    let symbol = inter_symbol(b, &FIELD_MV[book])?;
+    if symbol == 125 {
+        let x = b.get(WIDTHS[range][0])? as i32;
+        let y = b.get(WIDTHS[range][1])? as i32;
+        return Some(([x, (y + 1) >> 1], y & 1 != 0));
+    }
+    let row = (symbol + 1) / 9;
+    let mut delta = [0; 2];
+    for (axis, n) in [(0, (symbol + 1) % 9), (1, row >> 1)] {
+        if n == 0 {
+            continue;
+        }
+        let extra = (extend >> axis) & 1;
+        let bits = b.get(n + extra)?;
+        let magnitude = (1i32 << (n - 1 + extra)) - extra as i32 + (bits >> 1) as i32;
+        delta[axis] = if bits & 1 == 0 { magnitude } else { -magnitude };
+    }
+    Some((delta, row & 1 != 0))
+}
+
 fn interlace_delta(b: &mut Bits, book: usize, range: usize, extend: usize) -> Option<[i32; 2]> {
     let mut prefix = 1;
     for _ in 0..24 {
@@ -3248,18 +3404,34 @@ fn motion_predictor(p: &[FrameMotion], k: usize, w: usize, slot: usize, field: b
         .copied()
         .unwrap_or_default()
 }
-fn single_field_predictor(v: &[[i32; 2]], k: usize, mw: usize) -> [i32; 2] {
-    if k < mw {
-        return if k > 0 { v[k - 1] } else { [0; 2] };
+// ST 421 Figure 119 and Tables 113–114. Motion is expressed in
+// the field's native precision. Scale the candidates before the median.
+fn scale_field(n: i32, axis: usize, same: bool, second: bool, distance: usize, limit: i32) -> i32 {
+    let [opp, near, far, x, y, dx, dy] = [
+        [
+            [128, 512, 219, 32, 8, 37, 10],
+            [192, 341, 236, 48, 12, 20, 5],
+            [213, 307, 242, 53, 13, 14, 4],
+            [224, 293, 245, 56, 14, 11, 3],
+        ],
+        [
+            [128, 512, 219, 32, 8, 37, 10],
+            [64, 1024, 204, 16, 4, 52, 13],
+            [43, 1536, 200, 11, 3, 56, 14],
+            [32, 2048, 198, 8, 2, 58, 15],
+        ],
+    ][usize::from(second)][distance.min(3)];
+    if !same {
+        return n * opp >> 8;
     }
-    let up = v[k - mw];
-    if mw == 1 {
-        return up;
-    }
-    let x = k % mw;
-    let side = v[if x + 1 == mw { k - mw - 1 } else { k - mw + 1 }];
-    let left = if x == 0 { [0; 2] } else { v[k - 1] };
-    std::array::from_fn(|i| up[i].clamp(side[i].min(left[i]), side[i].max(left[i])))
+    let scaled = if n.abs() > [255, 63][axis] {
+        n
+    } else if n.abs() < [x, y][axis] {
+        n * near >> 8
+    } else {
+        (n * far >> 8) + n.signum() * [dx, dy][axis]
+    };
+    scaled.clamp(-limit, limit - 1)
 }
 
 fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i32; 2]> {
@@ -3777,6 +3949,7 @@ mod syntax_tests {
         for codes in INTER_CBP
             .iter()
             .map(|t| &t[1..])
+            .chain(FIELD_MV.iter().map(|t| &t[..]))
             .chain(QUAD_MASK.iter().map(|t| &t[..]))
             .chain(INTER_FOUR.iter().map(|t| &t[..]))
             .chain(FIELD_ONE.iter().map(|t| &t[..]))
