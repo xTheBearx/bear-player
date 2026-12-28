@@ -1,5 +1,5 @@
 // A message-only window receives Shell_NotifyIcon callbacks on the same
-// thread as SDL. SDL owns multimedia keys, avoiding duplicate key events.
+// thread as SDL. Leave foreground media keys to SDL.
 use super::{Command, State};
 use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
 type Handle = *mut c_void;
@@ -51,6 +51,8 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn RegisterHotKey(window: Handle, id: i32, modifiers: u32, key: u32) -> i32;
+    fn UnregisterHotKey(window: Handle, id: i32) -> i32;
     fn RegisterClassW(class: &Class) -> u16;
     fn UnregisterClassW(name: *const u16, instance: Handle) -> i32;
     fn CreateWindowExW(
@@ -91,6 +93,18 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn Shell_NotifyIconW(action: u32, data: *const Notify) -> i32;
 }
+const WM_HOTKEY: u32 = 0x312;
+const MOD_NOREPEAT: u32 = 0x4000;
+const MEDIA: [u32; 4] = [0xb0, 0xb1, 0xb2, 0xb3];
+fn media_command(key: usize) -> Option<Command> {
+    Some(match key {
+        0xb0 => Command::Next,
+        0xb1 => Command::Previous,
+        0xb2 => Command::Stop,
+        0xb3 => Command::Toggle,
+        _ => return None,
+    })
+}
 const CALLBACK: u32 = 0x8001;
 thread_local! {static QUEUE:RefCell<Vec<Command>>=const{RefCell::new(vec![])};}
 fn wide(s: &str) -> Vec<u16> {
@@ -98,6 +112,12 @@ fn wide(s: &str) -> Vec<u16> {
 }
 extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
+        if msg == WM_HOTKEY {
+            if let Some(action) = media_command(w) {
+                QUEUE.with_borrow_mut(|q| q.push(action));
+            }
+            return 0;
+        }
         if msg != CALLBACK {
             return DefWindowProcW(h, msg, w, l);
         }
@@ -145,6 +165,8 @@ extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
 }
 pub(super) struct Native {
     icon: Notify,
+    background: bool,
+    registered: [bool; 4],
     module: Handle,
 }
 impl Native {
@@ -196,11 +218,34 @@ impl Native {
             for (d, v) in data.tip.iter_mut().zip(wide("Bear Player")) {
                 *d = v
             }
-            let tray = Self { icon: data, module };
+            let tray = Self {
+                icon: data,
+                module,
+                background: false,
+                registered: [false; 4],
+            };
             if Shell_NotifyIconW(0, &tray.icon) == 0 {
                 return None;
             }
             Some(tray)
+        }
+    }
+    pub(super) fn background_keys(&mut self, enable: bool) {
+        if self.background == enable {
+            return;
+        }
+        self.background = enable;
+        // Some keys may already belong to another player. Only release
+        // successful registrations, and retry on the next focus change.
+        for (owned, key) in self.registered.iter_mut().zip(MEDIA) {
+            unsafe {
+                if enable {
+                    *owned = RegisterHotKey(self.icon.window, key as i32, MOD_NOREPEAT, key) != 0;
+                } else if *owned {
+                    UnregisterHotKey(self.icon.window, key as i32);
+                    *owned = false;
+                }
+            }
         }
     }
     pub(super) fn tick(&mut self, _: &State) -> Vec<Command> {
@@ -218,10 +263,32 @@ impl Native {
 }
 impl Drop for Native {
     fn drop(&mut self) {
+        self.background_keys(false);
         unsafe {
             Shell_NotifyIconW(2, &self.icon);
             DestroyWindow(self.icon.window);
             UnregisterClassW(wide("BearPlayerTray").as_ptr(), self.module);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn media_messages_route_once_and_ignore_unrelated_ids() {
+        for key in MEDIA.into_iter().chain([0x41]) {
+            handle(null_mut(), WM_HOTKEY, key as usize, 0);
+        }
+        let commands = QUEUE.with_borrow_mut(std::mem::take);
+        assert!(matches!(
+            commands.as_slice(),
+            [
+                Command::Next,
+                Command::Previous,
+                Command::Stop,
+                Command::Toggle
+            ]
+        ));
     }
 }

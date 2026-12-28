@@ -169,8 +169,9 @@ WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,
 nonzero vector differences, intra macroblocks, split residual transforms,
-in-loop filtering and reverse seeking. B-picture overlap smoothing and
-variable quantization remain unverified. Range reduction and scaled pictures
+in-loop filtering, intensity compensation and reverse seeking. Intra blocks
+in B pictures bypass overlap smoothing per ST 421 section 8.4.5.15.
+Variable quantization in B pictures is unsupported. Range reduction and scaled pictures
 are unsupported. WVC1 requires a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
 NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,

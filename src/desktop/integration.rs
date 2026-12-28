@@ -84,6 +84,8 @@ impl Controls {
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(native) = self.native.as_mut() {
             let state = snapshot(p, self.private);
+            #[cfg(windows)]
+            native.background_keys(state.loaded && !c.window().has_input_focus());
             for cmd in native.tick(&state) {
                 match cmd {
                     Command::Quit => {

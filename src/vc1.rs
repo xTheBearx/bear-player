@@ -418,19 +418,16 @@ impl Sequence {
             return super::Decoder::crop(&frame, w, h);
         }
         if self.needs_pair() {
-            decoder.past = decoder.reference.clone();
+            if distance == 0 {
+                decoder.past = decoder.reference.take();
+            }
             decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
         }
         let frame = if distance == 0 {
             self.decode(data, w, h)?
         } else {
             let mut frame = decoder.reference.take()?;
-            self.predicted(
-                data,
-                w,
-                h,
-                Some((&mut frame, distance, &mut decoder.colocated)),
-            )?;
+            self.predicted(data, w, h, Some((&mut frame, distance, decoder)))?;
             frame
         };
         decoder.present(frame, w, h)
@@ -731,7 +728,7 @@ impl Sequence {
         data: &[u8],
         w: usize,
         h: usize,
-        target: Option<(&mut Vec<u8>, usize, &mut Vec<[i32; 2]>)>,
+        target: Option<(&mut Vec<u8>, usize, &mut super::Decoder)>,
     ) -> Option<()> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
@@ -756,6 +753,9 @@ impl Sequence {
                 b.skip(2)?
             }
             if skipped {
+                if let Some((frame, _, decoder)) = target {
+                    decoder.past = Some(frame.clone());
+                }
                 return self.finish(&mut b);
             }
             rounding = b.flag()?;
@@ -835,7 +835,8 @@ impl Sequence {
         };
         let selector = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
-        if let Some((frame, _, colocated)) = target {
+        if let Some((frame, _, decoder)) = target {
+            let colocated = &mut decoder.colocated;
             let bilinear = mode == if q <= 12 { 4 } else { 0 };
             let halfpel = bilinear || mode == 2;
             let book = if index <= 8 && selector == 0 {
@@ -1184,7 +1185,12 @@ impl Sequence {
                     );
                 }
             }
-            *frame = output;
+            // B pictures use the same intensity-compensated past anchor as
+            // this P picture. Keep its buffer after motion compensation.
+            let past = std::mem::replace(frame, output);
+            if self.needs_pair() {
+                decoder.past = Some(past);
+            }
             return Some(());
         }
         if let Some(map) = skips {

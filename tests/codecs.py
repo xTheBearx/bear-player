@@ -1851,26 +1851,29 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",name+".wmv")
     # Exercise non-skipped B macroblocks. Intra and direct modes share the
     # same anchor pair. The split transforms use alternating residual signs.
-    for case,(tag,kind) in enumerate([("intra",0),("ac",0),("wide",1),("tall",2),("small",3)]):
-        header[extra:extra+4]=bytes.fromhex("46a9881d" if kind else "46a9801d")
+    for case,(tag,kind) in enumerate([("intra",0),("ac",0),("wide",1),("tall",2),("small",3),("overlap",0)]):
+        # ST 421 section 8.4.5.15 disables smoothing in B pictures even
+        # with OVERLAP set and a high quantizer on adjacent intra blocks.
+        overlap=tag=="overlap"
+        header[extra:extra+4]=bytes.fromhex("46a9821d" if overlap else "46a9881d" if kind else "46a9801d")
         movie=bytearray(header)
         for i,pic in enumerate(anchors):
             movie+=chunk("0001"+pic[3:])
             if not i:
                 continue
-            bits="0000000"+"001100"+"1"+"00000"*2+"0000"+("1"+f"{kind:02b}" if kind else "")+"110"
+            bits="0000000"+("10011" if overlap else "001100")+"1"+"00000"*2+"0000"+("1"+f"{kind:02b}" if kind else "")+"110"
             first=True
             for mb in range(80):
                 if not kind:
                     if mb%5==3:
                         bits+="11"
                         continue
-                    bits+="00"+("001101" if case==0 else "111")+str(i%2)
-                    if case:
+                    bits+="00"+("001101" if tag!="ac" else "111")+str(i%2)
+                    if tag=="ac":
                         bits+="11"
                     for j in range(6):
                         bits+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
-                        if case:
+                        if tag=="ac":
                             bits+="0000011001"+("10111" if first else "")
                             first=False
                             bits+=f"{(mb+j)%63:06b}{j%2}00101"
@@ -1903,6 +1906,17 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","intensity.avi","-c","copy","-packet_size","512","intensity.wmv")
     compare_video("intensity.wmv",12)
     example("seek","intensity.wmv")
+    # Direct B prediction must retain the brightness-adjusted past anchor.
+    header[extra:extra+4]=bytes.fromhex("46a1801d")
+    movie=bytearray(header)
+    for anchor,fields in zip(anchors,remapped):
+        movie+=chunk("0001"+anchor[3:])+chunk("001"+fields[2:])
+        movie+=chunk("0000000"+"001100"+"1"+"00000"*2+"0000110"+"11"*80)
+    (root/"bidirectional-light.avi").write_bytes(movie)
+    ff("-i","bidirectional-light.avi","-c","copy","-packet_size","512","bidirectional-light.wmv")
+    compare_video("bidirectional-light.wmv",18)
+    example("seek","bidirectional-light.wmv")
+    header[extra:extra+4]=bytes.fromhex("46a1800d")
     # Mixed one- and four-vector macroblocks. Four luma deltas
     # share a single chroma predictor. Include skipped neighbours.
     mixed_fields=[]
