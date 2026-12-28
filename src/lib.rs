@@ -13,6 +13,7 @@ mod images;
 mod index;
 mod inflate;
 mod jpeg;
+mod vp8;
 pub use index::{open_interruptible, set_index_directory};
 mod movie;
 mod mp2;
@@ -145,6 +146,7 @@ impl Media {
         let mut m = Self::default();
         match b.get(..4)? {
             _ if b.starts_with(&[255, 216, 255]) => images::jpeg(&mut m, b)?,
+            b"DKIF" => movie::Movie::decode(&mut m, b)?,
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
             b"\x89PNG" => png::decode(&mut m, b)?,

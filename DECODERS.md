@@ -86,3 +86,7 @@ Raw .ac3, .eac3 and .ec3 use the indexed audio reader. MPEG-TS supports native s
 AC-3 uses integer bit allocation, exponent reuse, grouped and signed quantizers, channel coupling, rematrixing and windowed overlap. Dither is seeded per frame so a seek produces repeatable samples. The short-block transform still needs independent transient fixtures. E-AC-3 currently accepts independent full-rate streams using conventional coupling and fixed frame duration. Dependent streams, spectral extension, adaptive hybrid transforms, enhanced coupling, alternate mixing metadata and additional substreams are unsupported. Frame CRC validation is pending.
 
 The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bitrate test checks energy and correlation because the reference decoder and player use independent random sequences. The six-channel test checks seeking through the stereo downmix, not speaker routing.
+
+## VP8
+
+The Rust decoder reads the frame header, segmentation map, range-coded mode and coefficient partitions, split motion vectors, reference updates, inverse Walsh and cosine transforms, subpixel predictions and loop filters. It accepts 8-bit 4:2:0 pictures of constant dimensions. The IVF and Matroska indexes group hidden references with the next visible picture. Seek restarts at the previous VP8 keyframe. Separate frame scaling hints are ignored. Tests compare RGB converted from independently decoded YUV against the player and seek between keyframes with and without Vorbis audio.

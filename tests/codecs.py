@@ -264,6 +264,13 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    for name,opts in [("sample.ivf",["-slices","4"]),("sample.webm",["-deadline","realtime","-cpu-used","8"])]:
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx","-g","10","-b:v","250k",*opts,name)
+        compare_video(name,30)
+        example("seek",name)
+    ff("-i","sample.ivf","-f","lavfi","-i","sine=duration=1.2","-c:v","copy","-c:a","libvorbis","av.webm")
+    compare_video("av.webm",30)
+    example("seek","av.webm")
     # Same YCbCr samples, different transfer characteristics.
     (root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))
     for transfer,level in [("smpte2084",213),("arib-std-b67",189),("bt709",130)]:

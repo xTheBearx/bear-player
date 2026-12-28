@@ -54,7 +54,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 ## 0.9 — HD and 4K
 
 - [ ] HEVC
-- [ ] VP8 and VP9
+- [x] VP8 in IVF, WebM and Matroska\n- [ ] VP9
 - [x] Optimize and measure 4K playback
 
 The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.
