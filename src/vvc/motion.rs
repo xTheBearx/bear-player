@@ -35,7 +35,11 @@ impl Vector {
     }
     /// Drop low bits with halves rounded towards zero, H.266 8.5.2.14.
     pub fn round(self, right: u32) -> Self {
-        let half = if right == 0 { 0 } else { (1 << (right - 1)) - 1 };
+        let half = if right == 0 {
+            0
+        } else {
+            (1 << (right - 1)) - 1
+        };
         self.map(|v| v.signum() * ((v.abs() + half) >> right))
     }
     /// Round to a coarser grid.
@@ -147,9 +151,21 @@ fn vectors_round_and_stretch() {
     assert_eq!(v.snap(3), Vector { x: -8, y: 24 });
     assert_eq!(v.stretch(4, 2), Vector { x: -18, y: 48 });
     assert_eq!(v.stretch(-2, 2), Vector { x: 9, y: -24 });
-    let far = Vector { x: FAR, y: -FAR - 1 };
-    assert_eq!(far.wrap(), Vector { x: -FAR, y: FAR - 1 });
+    let far = Vector {
+        x: FAR,
+        y: -FAR - 1,
+    };
+    assert_eq!(
+        far.wrap(),
+        Vector {
+            x: -FAR,
+            y: FAR - 1
+        }
+    );
     // Small vectors are kept whole, larger ones lose low bits.
-    assert_eq!(Vector { x: -30, y: 31 }.compress(), Vector { x: -30, y: 31 });
+    assert_eq!(
+        Vector { x: -30, y: 31 }.compress(),
+        Vector { x: -30, y: 31 }
+    );
     assert_eq!(Vector { x: 129, y: 0 }.compress().x, 128);
 }

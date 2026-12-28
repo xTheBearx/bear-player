@@ -213,7 +213,7 @@ struct Stream {
 impl Stream {
     fn new(track: Track) -> Self {
         let sink = match &track.codec {
-            Codec::Avc | Codec::Hevc | Codec::Mpeg => {
+            Codec::Avc | Codec::Hevc | Codec::Vvc | Codec::Mpeg => {
                 frames::Framer::new(&track.codec).map_or(Sink::None, |f| Sink::Video(Box::new(f)))
             }
             Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Opus => {
@@ -321,6 +321,7 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         0x0f | 0x11 => Codec::Aac,
         0x1b => Codec::Avc,
         0x24 => Codec::Hevc,
+        0x33 => Codec::Vvc,
         0xea => Codec::Vc1,
         0x81 | 0x84 | 0x87 | 0xa1 | 0xc1 | 0xc2 => Codec::Dolby,
         0x80 if bluray => name("Blu-ray PCM"),
@@ -328,7 +329,6 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         0x82 | 0x85 | 0x86 | 0xa2 => name("DTS"),
         0x83 => name("Dolby TrueHD"),
         0x10 => name("MPEG-4 Part 2"),
-        0x33 => name("H.266 / VVC"),
         0x90 | 0x91 => name("Blu-ray subtitles"),
         _ => name("Data"),
     };
@@ -345,6 +345,7 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
             (0x7f, _) if n >= 2 && body[0] == 0x80 => speakers = body[1] as usize,
             (0x6a | 0x7a, _) | (5, Some(b"AC-3" | b"EAC3")) => codec = Codec::Dolby,
             (5, Some(b"HEVC")) => codec = Codec::Hevc,
+            (5, Some(b"VVC ")) => codec = Codec::Vvc,
             (5, Some(b"VC-1")) => codec = Codec::Vc1,
             (5, Some(b"Opus")) => codec = Codec::Opus,
             (5, Some(b"AV01")) => codec = name("AV1 in MPEG-TS"),
@@ -450,6 +451,7 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
             let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
             codes.map(|w| (w[3], w[4])).find_map(|c| {
                 Some(match c {
+                    (0, 0x71 | 0x79 | 0x81 | 0xa1) => Codec::Vvc,
                     (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
                     (0x0f | 0x0d, _) => Codec::Vc1,
                     (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,

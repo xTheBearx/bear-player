@@ -135,6 +135,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
     let mut codec = match name.as_str() {
         "V_MPEG4/ISO/AVC" => Codec::Avc,
         "V_MPEGH/ISO/HEVC" => Codec::Hevc,
+        "V_MPEGI/ISO/VVC" => Codec::Vvc,
         "V_VP8" => Codec::Vp8,
         "V_VP9" => Codec::Vp9,
         "V_AV1" => {

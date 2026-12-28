@@ -116,7 +116,10 @@ pub fn dump(c: &Canvas, side: &Side) {
             }
             let u = &side.units[id as usize];
             if cell == side.cell(u.x as usize, u.y as usize) {
-                if c.slice.get((u.y as usize >> c.ctb) * c.ctbs + (u.x as usize >> c.ctb)).is_none_or(|v| *v as usize >= c.slices.len()) {
+                if c.slice
+                    .get((u.y as usize >> c.ctb) * c.ctbs + (u.x as usize >> c.ctb))
+                    .is_none_or(|v| *v as usize >= c.slices.len())
+                {
                     continue;
                 }
                 let block = (u.y as usize >> c.ctb) * c.ctbs + (u.x as usize >> c.ctb);

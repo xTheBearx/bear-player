@@ -6,6 +6,12 @@ pub fn is_hevc(b: &[u8]) -> bool {
         .take(1 << 16)
         .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66 | 68) && x[4] == 1)
 }
+/// Look for a sequence parameter set of H.266 near the start.
+pub fn is_vvc(b: &[u8]) -> bool {
+    b.windows(5)
+        .take(1 << 16)
+        .any(|x| x == [0, 0, 1, 0, 15 << 3 | 1])
+}
 /// Parameter sets of a configuration record or byte stream.
 pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![];
@@ -16,6 +22,10 @@ pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
                 .map(<[u8]>::to_vec),
         );
         return out;
+    }
+    if *codec == Codec::Vvc {
+        let list = crate::vvc::record(b).map_or(vec![], |r| r.1);
+        return list.into_iter().map(<[u8]>::to_vec).collect();
     }
     let mut list = |mut s: &[u8], count: usize| -> Option<usize> {
         let whole = s.len();
@@ -49,6 +59,8 @@ pub fn elementary(input: &mut Input, head: &[u8]) -> Option<Layout> {
         Codec::Mpeg
     } else if is_hevc(b) {
         Codec::Hevc
+    } else if is_vvc(b) {
+        Codec::Vvc
     } else if start < 8
         || b.windows(4)
             .any(|w| w[..3] == [0, 0, 1] && w[3] & 0x9f == 7)

@@ -130,50 +130,56 @@ impl Current {
         })
     }
 }
-impl Decoder {
-    /// Take a decoder configuration record of ISO/IEC 14496-15. Gives the
-    /// width of the length before every unit.
-    pub fn config(&mut self, m: &mut Media, b: &[u8]) -> Option<usize> {
-        let mut r = Bits::new(b);
-        r.skip(5)?;
-        let size = r.get(2)? + 1;
-        if r.flag()? {
-            // Output layer set, layers and rate, then format and profile.
-            r.skip(9)?;
-            let layers = r.get(3)?;
-            r.skip(4)?;
-            r.skip(2 + 3 + 3)?;
-            r.skip(2)?;
-            let bytes = r.get(6)?;
-            r.skip(8 + 8)?;
-            r.skip(8 * bytes)?;
-            if layers > 1 {
-                let mut levels = 0;
-                for _ in 0..layers - 1 {
-                    levels += r.flag()? as usize
-                }
-                r.skip(r.pos.wrapping_neg() % 8)?;
-                r.skip(8 * levels)?
-            }
-            let count = r.get(8)?;
-            r.skip(32 * count)?;
-            r.skip(16 * 3)?
+/// Read a decoder configuration record of ISO/IEC 14496-15: the width of the
+/// length before every unit and the parameter sets.
+pub(crate) fn record(b: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
+    let mut r = Bits::new(b);
+    if r.get(5)? != 31 {
+        return None;
+    }
+    let size = r.get(2)? + 1;
+    if r.flag()? {
+        // Output layer set, sublayers, rate, format and depth.
+        r.skip(9)?;
+        let layers = r.get(3)?;
+        r.skip(2 + 2 + 3 + 5)?;
+        // Profile, level and constraints.
+        r.skip(2)?;
+        let bytes = r.get(6)?;
+        r.skip(8 + 8 + 8 * bytes)?;
+        if layers > 1 {
+            let present = r.get(8)?;
+            r.skip(8 * present.count_ones() as usize)?
         }
-        for _ in 0..r.get(8)? {
-            r.skip(3)?;
-            let ty = r.get(5)?;
-            // Those for all pictures of a stream come without a count.
-            let count = if (12..=13).contains(&ty) {
-                1
-            } else {
-                r.get(16)?
-            };
-            for _ in 0..count {
-                let n = r.get(16)?;
-                let start = r.pos / 8;
-                self.nal(m, b.get(start..start + n)?)?;
-                r.skip(8 * n)?
-            }
+        let count = r.get(8)?;
+        r.skip(32 * count)?;
+        // Largest size and mean rate.
+        r.skip(16 * 3)?
+    }
+    let mut sets = vec![];
+    for _ in 0..r.get(8)? {
+        r.skip(3)?;
+        // Units for a whole stream come without a count.
+        let count = match r.get(5)? {
+            12 | 13 => 1,
+            _ => r.get(16)?,
+        };
+        for _ in 0..count {
+            let n = r.get(16)?;
+            let start = r.pos / 8;
+            sets.push(b.get(start..start + n)?);
+            r.skip(8 * n)?
+        }
+    }
+    Some((size, sets))
+}
+impl Decoder {
+    /// Take a decoder configuration record. Gives the width of the length
+    /// before every unit.
+    pub fn config(&mut self, m: &mut Media, b: &[u8]) -> Option<usize> {
+        let (size, sets) = record(b)?;
+        for set in sets {
+            self.nal(m, set)?
         }
         Some(size)
     }

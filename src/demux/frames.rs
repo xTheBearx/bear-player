@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, avc, hevc, mp2, mp3, opus, vp9};
+use crate::{aac, ac3, avc, hevc, mp2, mp3, opus, vp9, vvc};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -317,6 +317,7 @@ struct Unit {
 enum Scanner {
     Avc(Box<avc::Decoder>),
     Hevc(Box<hevc::Decoder>),
+    Vvc(Box<vvc::Decoder>),
     Mpeg,
 }
 /// Splits a byte stream into pictures while it passes by. Positions refer to
@@ -361,6 +362,7 @@ impl Framer {
             scanner: match codec {
                 Codec::Avc => Scanner::Avc(Box::default()),
                 Codec::Hevc => Scanner::Hevc(Box::default()),
+                Codec::Vvc => Scanner::Vvc(Box::default()),
                 Codec::Mpeg => Scanner::Mpeg,
                 _ => return None,
             },
@@ -442,6 +444,11 @@ impl Framer {
         let set = match (&self.scanner, b.first()) {
             (Scanner::Avc(_), Some(v)) => matches!(v & 31, 7 | 8 | 13 | 15),
             (Scanner::Hevc(_), Some(v)) => matches!(v >> 1 & 63, 32..=34),
+            // The type is in the second byte, and headers can be longer.
+            (Scanner::Vvc(_), _) => match b.get(1) {
+                Some(v) if !matches!(v >> 3, 14..=16) => return 1024,
+                v => v.is_some() || return 2,
+            },
             _ => false,
         };
         if set { 1 << 16 } else { 128 }
@@ -511,12 +518,41 @@ impl Framer {
                     _ => (),
                 }
             }
+            Scanner::Vvc(d) => {
+                if head.len() < 2 || head[0] != 0 {
+                    self.extend(end);
+                    return Some(());
+                }
+                match head[1] >> 3 {
+                    14..=16 => {
+                        d.scan(&head);
+                        set = true
+                    }
+                    12 | 13 | 17 | 20 | 23 | 26 | 28 | 29 => header = true,
+                    19 => {
+                        d.scan(&head);
+                        header = true
+                    }
+                    21 | 22 => {
+                        d.scan(&head);
+                    }
+                    0..=10 => {
+                        slice = true;
+                        picture = d
+                            .scan(&head)
+                            .filter(|p| p.start)
+                            .map(|p| (p.key, p.fresh, p.poc as i64, p.hidden))
+                    }
+                    _ => (),
+                }
+            }
             Scanner::Mpeg => return self.mpeg(from, end, &head),
         }
         if self.size[0] == 0 {
             let shape = match &self.scanner {
                 Scanner::Avc(d) => d.shape(),
                 Scanner::Hevc(d) => d.shape(),
+                Scanner::Vvc(d) => d.shape(),
                 Scanner::Mpeg => None,
             };
             if let Some((size, fps)) = shape {
@@ -809,7 +845,7 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     if n == 0
         || t.joined.is_some()
         || !t.prefix.is_empty()
-        || !matches!(t.codec, Codec::Avc | Codec::Hevc)
+        || !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc)
     {
         return Some(());
     }
@@ -846,7 +882,7 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
         }
         return Some(());
     };
-    if let (Scanner::Avc(_) | Scanner::Hevc(_), true) = (&framer.scanner, t.private.len() > 6) {
+    if !matches!(framer.scanner, Scanner::Mpeg) && t.private.len() > 6 {
         for set in raw::sets(&t.codec, &t.private) {
             framer.push(&[0, 0, 1])?;
             framer.push(&set)?
@@ -971,6 +1007,7 @@ pub fn nal_size(t: &Track) -> usize {
         (Codec::Hevc, Some(0 | 1)) if !t.private.starts_with(&[0, 0]) && t.private.len() > 22 => {
             (t.private[21] & 3) as usize + 1
         }
+        (Codec::Vvc, Some(v)) if v >> 3 == 31 => (v >> 1 & 3) as usize + 1,
         _ => t.nal,
     }
 }
@@ -1000,6 +1037,7 @@ fn plausible(codec: &Codec, b: &[u8]) -> bool {
                         (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0)
                     )
             }
+            Codec::Vvc => b[4] == 0 && b[5] & 7 > 0 && matches!(b[5] >> 3, 0..=10 | 12..=25),
             _ => {
                 b[4] & 129 == 0
                     && b[5] >> 3 == 0
@@ -1014,6 +1052,7 @@ fn slice(codec: &Codec, b: &[u8]) -> bool {
     let n = number(&b[..4]) as usize;
     let first = match codec {
         Codec::Avc => matches!(b[4] & 31, 1 | 5) && b[5] & 128 != 0,
+        Codec::Vvc => b[4] == 0 && b[5] >> 3 < 11 && b.get(6).is_some_and(|v| v & 128 != 0),
         _ => b[4] >> 1 < 22 && b[5] == 1 && b.get(6).is_some_and(|v| v & 128 != 0),
     };
     first
@@ -1024,7 +1063,7 @@ fn slice(codec: &Codec, b: &[u8]) -> bool {
 }
 /// A length-prefixed packet which carries parameter sets of its own.
 pub fn parameters(b: &[u8]) -> Option<Track> {
-    for codec in [Codec::Avc, Codec::Hevc] {
+    for codec in [Codec::Avc, Codec::Hevc, Codec::Vvc] {
         let mut s = b;
         let mut found = false;
         let mut whole = true;
@@ -1035,6 +1074,7 @@ pub fn parameters(b: &[u8]) -> Option<Track> {
             }
             found |= match codec {
                 Codec::Avc => s[4] & 31 == 7,
+                Codec::Vvc => s[5] >> 3 == 15,
                 _ => s[4] >> 1 == 33,
             };
             s = s.get(4 + number(&s[..4]) as usize..).unwrap_or_default()
@@ -1059,13 +1099,14 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
                         && b.get(5)
                             .is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244))
                 }
+                Codec::Vvc => b[4] == 0 && b[5] == 15 << 3 | 1 && number(&b[..4]) < 1024,
                 _ => b[4] == 66 && b[5] == 1 && number(&b[..4]) < 1024,
             }
             && b.get(4 + number(&b[..4]) as usize..)
                 .is_some_and(|n| n.len() < 6 || plausible(codec, n))
     };
     let mut choice = None;
-    for codec in [Codec::Avc, Codec::Hevc] {
+    for codec in [Codec::Avc, Codec::Hevc, Codec::Vvc] {
         let limit = end.min(start + (64 << 20));
         if let Some(p) = input.find(start, limit, 2048, |b| set(&codec, b))
             && choice.as_ref().is_none_or(|(q, _)| p < *q)

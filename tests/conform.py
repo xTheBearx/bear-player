@@ -1,30 +1,35 @@
 #!/usr/bin/env python3
 """Compare decoded pictures bit for bit with FFmpeg.
 
-Usage: python3 tests/conform.py [--json FILE] [--jobs N] PATH...
+Usage: python3 tests/conform.py [--json FILE] [--jobs N] [--ffmpeg PROGRAM] PATH...
 
 Each PATH is a stream or a directory of streams, such as a local copy of the
 JVT, JCT-VC, libvpx or Argon conformance suites. Streams are never stored in
-the repository. FFmpeg digests are cached beside the build output.
+the repository. FFmpeg digests are cached beside the build output. H.266 needs
+FFmpeg 7.1 or later, which BEAR_FFMPEG can name as well.
 """
 import argparse, collections, concurrent.futures, hashlib, json, os, pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "target/release/examples/conform"
 CACHE = ROOT / "target/conform"
+FFMPEG = os.environ.get("BEAR_FFMPEG", "ffmpeg")
 SKIP = {".md5", ".txt", ".pcm", ".wav", ".yuv", ".s16", ".sw", ".sh", ".f32"}
 
 
 def reference(path):
-    key = hashlib.sha256(b"unrotated" + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
+    # Versions of FFmpeg differ in what they can decode.
+    tool = "" if FFMPEG == "ffmpeg" else FFMPEG
+    key = f"unrotated{tool}{path}:{path.stat().st_size}"
+    key = hashlib.sha256(key.encode()).hexdigest()[:20]
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
     # Without the flag FFmpeg rounds odd cropping to aligned addresses.
     out = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
+        [FFMPEG, "-nostdin", "-v", "error", "-threads", "1",
          "-flags", "unaligned", "-noautorotate", "-i", path, "-map", "0:v:0",
-         "-fps_mode", "passthrough", "-autoscale", "0", "-f", "framehash", "-hash", "sha256", "-"],
+         "-fps_mode", "passthrough", "-noautoscale", "-f", "framehash", "-hash", "sha256", "-"],
         capture_output=True, text=True)
     rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -58,11 +63,14 @@ def check(path):
 
 
 def main():
+    global FFMPEG
     p = argparse.ArgumentParser()
     p.add_argument("paths", nargs="+", type=pathlib.Path)
     p.add_argument("--json")
     p.add_argument("--jobs", type=int, default=os.cpu_count())
+    p.add_argument("--ffmpeg", default=FFMPEG)
     a = p.parse_args()
+    FFMPEG = a.ffmpeg
     files = []
     for path in a.paths:
         files += sorted(f for f in path.rglob("*") if f.is_file()) if path.is_dir() else [path]

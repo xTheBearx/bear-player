@@ -85,8 +85,8 @@ fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
     let Some(last) = last else {
         return (0..t.packets.len()).map(absent).collect();
     };
-    // H.264 and H.265 may also begin with gradually refreshed pictures.
-    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc);
+    // H.264 to H.266 may also begin with gradually refreshed pictures.
+    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
     // Pictures shown before a key picture but stored after it may need
     // pictures of the missing part.
     let mut lead = None;
@@ -233,7 +233,7 @@ impl View {
             }
         } else {
             let data = t.changes[..n].last().map_or(&t.private, |c| &c.1);
-            if n != self.applied || matches!(t.codec, Codec::Avc | Codec::Hevc) {
+            if n != self.applied || matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc) {
                 self.decoder.configure(m, data)
             }
         }

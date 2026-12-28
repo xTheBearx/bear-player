@@ -27,7 +27,10 @@ impl Worker<'_> {
         }
         if let Some(c) = self.curve {
             let p = &mut self.pic.planes[0];
-            for row in p.data[u.y * p.stride + u.x..].chunks_mut(p.stride).take(u.h) {
+            for row in p.data[u.y * p.stride + u.x..]
+                .chunks_mut(p.stride)
+                .take(u.h)
+            {
                 for v in &mut row[..u.w] {
                     *v = c.forward[*v as usize]
                 }
@@ -82,7 +85,9 @@ impl Worker<'_> {
         if let Some(k) = explicit {
             let denom = k.denom[(c > 0) as usize] as u32;
             let get = |l: usize| -> (i32, i32) {
-                let w = usize::try_from(m.refs[l]).ok().and_then(|i| k.list[l].get(i));
+                let w = usize::try_from(m.refs[l])
+                    .ok()
+                    .and_then(|i| k.list[l].get(i));
                 w.map_or((1 << denom, 0), |w| {
                     (w.scale[c], w.offset[c] << (depth - 8))
                 })
@@ -286,9 +291,8 @@ impl Worker<'_> {
         let (x, y) = (u.x as isize, u.y as isize);
         let (w, h) = (u.w as isize, u.h as isize);
         let near = [(x - 1, y + h - 1), (x + w - 1, y - 1)];
-        let intra = |&(x, y): &(isize, isize)| {
-            self.neighbour(x, y, 0).is_some_and(|u| u.mode == INTRA)
-        };
+        let intra =
+            |&(x, y): &(isize, isize)| self.neighbour(x, y, 0).is_some_and(|u| u.mode == INTRA);
         let k = 1 + near.iter().filter(|p| intra(p)).count() as u32;
         for c in self.parts() {
             let [x, y, w, h] = self.scale(c, u.area());
@@ -351,7 +355,14 @@ impl Worker<'_> {
             }
         }
     }
-    fn copy_part(&mut self, u: &Cu, c: usize, from: [i32; 2], to: [usize; 2], size: (usize, usize)) {
+    fn copy_part(
+        &mut self,
+        u: &Cu,
+        c: usize,
+        from: [i32; 2],
+        to: [usize; 2],
+        size: (usize, usize),
+    ) {
         let ctb = self.s.ctb;
         let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
         let wide = (256 * 128) >> ctb;

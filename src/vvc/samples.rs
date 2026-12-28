@@ -120,8 +120,7 @@ fn window<'a>(
     wrap: i32,
     pad: &'a mut [u16; ROW * ROW],
 ) -> (&'a [u16], usize) {
-    let inside =
-        |[a, b, c, d]: [i32; 4]| x >= a && y >= b && x + w <= c && y + h <= d;
+    let inside = |[a, b, c, d]: [i32; 4]| x >= a && y >= b && x + w <= c && y + h <= d;
     if inside(limits) && clip.is_none_or(inside) {
         return (&p.data[y as usize * p.stride + x as usize..], p.stride);
     }
@@ -358,8 +357,7 @@ impl Place<'_> {
             y -= T as i32 / 2 - 1;
             h += T as i32 - 1
         }
-        let (src, stride) =
-            window(self.p, self.limits, [x, y, w, h], self.clip, self.wrap, pad);
+        let (src, stride) = window(self.p, self.limits, [x, y, w, h], self.clip, self.wrap, pad);
         let (w, h) = size;
         let s = self.shift;
         match taps {

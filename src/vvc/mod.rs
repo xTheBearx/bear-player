@@ -1,7 +1,7 @@
 // H.266 / VVC base layer: Main 10 and Main 10 4:4:4 with up to 12 bits.
 // The base layer of multilayer streams plays; other layers are skipped.
-mod alf;
 mod affine;
+mod alf;
 mod aps;
 mod cabac;
 mod context;
@@ -35,6 +35,7 @@ use header::*;
 use motion::*;
 use params::*;
 use picture::*;
+pub(crate) use show::record;
 use std::sync::Arc;
 #[derive(Clone)]
 struct Reference {

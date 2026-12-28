@@ -136,11 +136,7 @@ impl Worker<'_> {
             (Slope::new(p, n.is(Unit::SIX), nw, nh), ny)
         };
         let (x, y) = (u.x as i32 - nx as i32, u.y as i32 - top as i32);
-        [
-            s.at(x, y),
-            s.at(x + u.w as i32, y),
-            s.at(x, y + u.h as i32),
-        ]
+        [s.at(x, y), s.at(x + u.w as i32, y), s.at(x, y + u.h as i32)]
     }
     pub fn merge_subblocks(&mut self, u: &mut Cu, index: usize, most: usize) {
         let mut n = 0;
@@ -210,9 +206,8 @@ impl Worker<'_> {
     fn corners(&self, u: &Cu) -> [Option<Motion>; 4] {
         let (x, y) = (u.x as isize, u.y as isize);
         let (w, h) = (u.w as isize, u.h as isize);
-        let first = |places: &[(isize, isize)]| {
-            places.iter().find_map(|&(x, y)| self.mergeable(u, x, y))
-        };
+        let first =
+            |places: &[(isize, isize)]| places.iter().find_map(|&(x, y)| self.mergeable(u, x, y));
         let mut last = Motion::INTRA;
         if self.h.temporal {
             for l in 0..2 - self.sh.kind.min(1) {
@@ -385,7 +380,14 @@ impl Worker<'_> {
 }
 /// Build a model from the motion at three or two corners.
 fn construct(corners: &[Option<Motion>; 4], kind: usize, w: usize, h: usize) -> Option<Model> {
-    const USED: [&[usize]; 6] = [&[0, 1, 2], &[0, 1, 3], &[0, 2, 3], &[1, 2, 3], &[0, 1], &[0, 2]];
+    const USED: [&[usize]; 6] = [
+        &[0, 1, 2],
+        &[0, 1, 3],
+        &[0, 2, 3],
+        &[1, 2, 3],
+        &[0, 1],
+        &[0, 2],
+    ];
     let used = USED[kind];
     let mut c = [Motion::INTRA; 3];
     for (m, &i) in c.iter_mut().zip(used) {
@@ -430,11 +432,7 @@ fn construct(corners: &[Option<Motion>; 4], kind: usize, w: usize, h: usize) -> 
 }
 #[test]
 fn slopes() {
-    let p = [
-        Vector { x: 16, y: 0 },
-        Vector { x: 32, y: 8 },
-        Vector::ZERO,
-    ];
+    let p = [Vector { x: 16, y: 0 }, Vector { x: 32, y: 8 }, Vector::ZERO];
     let s = Slope::new(&p, false, 16, 16);
     assert_eq!(s.at(0, 0), p[0]);
     assert_eq!(s.at(16, 0), p[1]);

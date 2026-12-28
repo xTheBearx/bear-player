@@ -281,7 +281,11 @@ impl Worker<'_> {
         // The lists take turns so that the parts use different ones.
         let parts = [a, b].map(|i| {
             let m = &list[i];
-            let l = if m.refs[i & 1] >= 0 { i & 1 } else { 1 - (i & 1) };
+            let l = if m.refs[i & 1] >= 0 {
+                i & 1
+            } else {
+                1 - (i & 1)
+            };
             let mut p = Motion::INTRA;
             p.v[l] = m.v[l];
             p.refs[l] = m.refs[l];

@@ -3,13 +3,14 @@
 use crate::{
     Media, aac, ac3, av1, avc,
     demux::{Codec, Track, frames, raw},
-    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
+    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9, vvc,
     wmv::vc1,
 };
 pub(crate) enum Picture {
     /// The second value is the width of length fields, zero for start codes.
     Avc(Box<avc::Decoder>, usize),
     Hevc(Box<hevc::Decoder>, usize),
+    Vvc(Box<vvc::Decoder>, usize),
     Vp8(Box<vp8::Decoder>),
     Vp9(Box<vp9::Decoder>),
     Av1(Box<av1::Decoder>),
@@ -24,6 +25,7 @@ impl Picture {
         let mut p = match t.codec {
             Codec::Avc => Self::Avc(Box::default(), frames::nal_size(t)),
             Codec::Hevc => Self::Hevc(Box::default(), frames::nal_size(t)),
+            Codec::Vvc => Self::Vvc(Box::default(), frames::nal_size(t)),
             Codec::Vp8 => Self::Vp8(Box::default()),
             Codec::Vp9 => Self::Vp9(Box::default()),
             Codec::Av1 => Self::Av1(Box::default()),
@@ -73,6 +75,19 @@ impl Picture {
                     d.nal(m, data);
                 }
             }
+            Self::Vvc(d, size) => {
+                if data[0] >> 3 == 31 {
+                    if let Some(n) = d.config(m, data) {
+                        *size = n
+                    }
+                } else if data.starts_with(&[0, 0, 0]) || data.starts_with(&[0, 0, 1]) {
+                    for set in raw::sets(&Codec::Vvc, data) {
+                        d.nal(m, &set);
+                    }
+                } else {
+                    d.nal(m, data);
+                }
+            }
             Self::Av1(d) => {
                 // Only the sequence header; it shows nothing.
                 d.packet(m, data);
@@ -88,6 +103,7 @@ impl Picture {
         match self {
             Self::Avc(d, _) => d.reset(),
             Self::Hevc(d, _) => d.reset(),
+            Self::Vvc(d, _) => d.reset(),
             Self::Vp8(d) => d.reset(),
             Self::Vc1(Some(d)) => d.reset(),
             Self::Vc1(None) => (),
@@ -109,6 +125,12 @@ impl Picture {
                 }
             }
             Self::Hevc(d, size) => {
+                d.packet(m, data, *size)?;
+                if d.hidden {
+                    m.frames.truncate(before)
+                }
+            }
+            Self::Vvc(d, size) => {
                 d.packet(m, data, *size)?;
                 if d.hidden {
                     m.frames.truncate(before)
