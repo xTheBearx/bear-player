@@ -110,7 +110,7 @@ pub struct Unit {
     pub h: u8,
     pub mode: u8,
     pub depth: u8,
-    pub flags: u8,
+    pub flags: u16,
     /// Luma prediction mode.
     pub intra: u8,
     pub qp: i8,
@@ -118,26 +118,28 @@ pub struct Unit {
     pub chroma: [i8; 3],
 }
 impl Unit {
-    pub const SKIP: u8 = 1;
+    pub const SKIP: u16 = 1;
     /// Motion varies inside the unit.
-    pub const SUBBLOCKS: u8 = 2;
-    pub const AFFINE: u8 = 4;
+    pub const SUBBLOCKS: u16 = 2;
+    pub const AFFINE: u16 = 4;
     /// Six instead of four parameters.
-    pub const SIX: u8 = 8;
-    pub const MATRIX: u8 = 16;
-    pub const COMBINED: u8 = 32;
+    pub const SIX: u16 = 8;
+    pub const MATRIX: u16 = 16;
+    pub const COMBINED: u16 = 32;
     /// The residual is predicted, in luma and in chroma.
-    pub const DELTA: u8 = 64;
-    pub const DELTA_CHROMA: u8 = 128;
-    pub fn is(&self, flag: u8) -> bool {
+    pub const DELTA: u16 = 64;
+    pub const DELTA_CHROMA: u16 = 128;
+    /// Luma is predicted in stripes.
+    pub const STRIPES: u16 = 256;
+    pub fn is(&self, flag: u16) -> bool {
         self.flags & flag != 0
     }
 }
 /// Transform block that covers a cell: logarithms of its sides and what is
 /// coded.
-pub const CODED: u16 = 256;
-pub const CODED_CR: u16 = 512;
-pub const JOINT: u16 = 1024;
+pub const HAS: u16 = 256;
+pub const HAS_CR: u16 = 512;
+pub const HAS_JOINT: u16 = 1024;
 /// Edges of blocks on the left of a cell. The next bit is for its top.
 pub const LEFT: u8 = 1;
 pub const LEFT_PART: u8 = 4;

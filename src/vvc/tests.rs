@@ -44,3 +44,55 @@ fn headers() {
         );
     }
 }
+
+/// Decode the streams of a directory and compare the checksums they carry.
+#[test]
+#[ignore]
+fn checksums() {
+    let limit = std::env::var("BEAR_VVC_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let (mut whole, mut all) = (0, 0);
+    for path in streams() {
+        let data = std::fs::read(&path).unwrap();
+        let mut d = Decoder::default();
+        let mut m = Media::default();
+        let time = std::time::Instant::now();
+        let mut bad = 0;
+        for u in units(&data) {
+            let run = std::panic::AssertUnwindSafe(|| d.nal(&mut m, u));
+            match std::panic::catch_unwind(run) {
+                Ok(v) => bad += v.is_none() as usize,
+                _ => {
+                    println!("panicked at picture {}", d.results.len());
+                    bad += 1;
+                    break;
+                }
+            }
+            if limit.is_some_and(|n: usize| d.results.len() >= n) {
+                break;
+            }
+        }
+        d.finish(&mut m);
+        let r = &d.results;
+        let sent = r.iter().filter(|r| r.equal.is_some()).count();
+        let good = |r: &&hash::Outcome| r.equal.as_ref().is_some_and(|v| v.iter().all(|v| *v));
+        let equal = r.iter().filter(good).count();
+        let broken = r.iter().filter(|r| r.broken).count();
+        let first = r
+            .iter()
+            .position(|r| r.broken || r.equal.as_ref().is_some_and(|v| v.contains(&false)));
+        let ok = broken == 0 && bad == 0 && equal == sent && sent > 0;
+        whole += ok as usize;
+        all += 1;
+        println!(
+            "{} {} pictures {} sent {sent} equal {equal} broken {broken} bad {bad} {:.1}s first {:?}",
+            if ok { "ok  " } else { "FAIL" },
+            path.file_name().unwrap().display(),
+            r.len(),
+            time.elapsed().as_secs_f64(),
+            first.map(|i| (i, &r[i]))
+        );
+    }
+    println!("{whole} of {all} streams equal");
+}

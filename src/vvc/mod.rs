@@ -3,14 +3,23 @@
 mod aps;
 mod cabac;
 mod context;
+#[cfg(test)]
+mod hash;
 mod header;
+mod inter;
+mod intra;
 mod motion;
+mod palette;
 mod params;
 mod picture;
+mod residual;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod texture;
 mod transform;
+mod tree;
+mod unit;
 use super::{Media, bits::Bits};
 use aps::*;
 use header::*;
@@ -65,6 +74,11 @@ pub(crate) struct Decoder {
     pub hidden: bool,
     /// The last picture lacks slices or references.
     pub damaged: bool,
+    /// Checksum of the current picture and the results of all so far.
+    #[cfg(test)]
+    checksum: Option<hash::Checksum>,
+    #[cfg(test)]
+    results: Vec<hash::Outcome>,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -87,6 +101,10 @@ impl Default for Decoder {
             poc: 0,
             hidden: false,
             damaged: false,
+            #[cfg(test)]
+            checksum: None,
+            #[cfg(test)]
+            results: vec![],
         }
     }
 }
@@ -314,6 +332,11 @@ impl Decoder {
                 unescape(&b[2..], &mut body);
                 result = self.slice(m, ty, b[1] & 7, &body)
             }
+            #[cfg(test)]
+            24 => {
+                unescape(&b[2..], &mut body);
+                self.checksum = hash::Checksum::parse(&body).or(self.checksum.take())
+            }
             _ => (),
         }
         self.unescaped = body;
@@ -413,8 +436,64 @@ impl Decoder {
     /// Decode one slice of the current picture.
     fn part(&mut self, r: &mut Bits, ty: usize, own: bool) -> Option<()> {
         let c = self.current.as_mut()?;
-        let _h = Slice::parse(r, ty, &c.s, &c.p, &c.layout, &c.h, own)?;
-        Some(())
+        let sh = Slice::parse(r, ty, &c.s, &c.p, &c.layout, &c.h, own)?;
+        let data = r.data.get(r.pos.div_ceil(8)..)?;
+        let index = c.pic.slices.len() as u16;
+        let set = |i: u8| self.filters[i as usize].clone();
+        let info = SliceInfo {
+            deblock: sh.deblock.clone(),
+            mapped: sh.lmcs,
+            kind: sh.kind,
+            refs: Default::default(),
+            luma: sh.alf.luma.iter().map(|&i| set(i)).collect::<Option<_>>()?,
+            chroma: match sh.alf.cb || sh.alf.cr {
+                true => Some(set(sh.alf.chroma)?),
+                false => None,
+            },
+            cross: [sh.alf.cross[0].and_then(set), sh.alf.cross[1].and_then(set)],
+        };
+        let (dx, dy) = c.s.sub();
+        let mut w = unit::Worker {
+            c: cabac::Cabac::new(data, [Default::default(); context::COUNT]),
+            s: &c.s,
+            p: &c.p,
+            h: &c.h,
+            sh: &sh,
+            l: &c.layout,
+            side: &mut self.side,
+            curve: c.curve.as_deref().filter(|_| sh.lmcs),
+            scaling: c.scaling.as_deref(),
+            index,
+            dx,
+            dy,
+            place: (0, 0),
+            near: [[false; 3]; 2],
+            first_row: true,
+            alternatives: info.chroma.as_ref().map_or(0, |f| f.chroma.len()),
+            crosses: std::array::from_fn(|i| {
+                info.cross[i].as_ref().map_or(0, |f| f.cross[i].len())
+            }),
+            saved: None,
+            palette: Default::default(),
+            history: [0; 3],
+            recent: vec![],
+            copies: vec![],
+            last_qp: sh.qp,
+            pred_qp: sh.qp,
+            delta: 0,
+            delta_known: false,
+            chroma_offset: [0; 3],
+            chroma_known: false,
+            linear: false,
+            levels: vec![0; 3 << 14],
+            used: 0,
+            pieces: vec![],
+            work: Box::new([[0; 4096]; 3]),
+            factor: None,
+            pic: &mut c.pic,
+        };
+        w.pic.slices.push(info);
+        w.slice()
     }
     fn recycle(&mut self, keep: impl Fn(&Reference) -> bool) {
         for r in std::mem::take(&mut self.refs) {
@@ -428,7 +507,15 @@ impl Decoder {
         }
     }
     pub fn finish(&mut self, _m: &mut Media) -> Option<()> {
-        self.current = None;
+        let Some(c) = self.current.take() else {
+            return Some(());
+        };
+        #[cfg(test)]
+        self.results.push(hash::Outcome {
+            poc: c.pic.poc,
+            broken: c.broken,
+            equal: self.checksum.take().map(|h| h.compare(&c.pic)),
+        });
         Some(())
     }
 }
