@@ -5,7 +5,7 @@ use crate::mc::{self, Place, ROW, across, finish};
 use crate::planar::Plane;
 
 /// Most lines needed when the reference is five times as large.
-const TALL: usize = (63 * 80 + 15) / 16 + 8;
+const TALL: usize = (63usize * 80).div_ceil(16) + 8;
 
 #[derive(Default)]
 pub struct Buffers {
