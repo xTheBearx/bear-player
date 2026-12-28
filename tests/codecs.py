@@ -1290,11 +1290,14 @@ with tempfile.TemporaryDirectory() as temp:
     sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
     entry=unit(14,"0100010000011000")
     movie=sequence+entry
-    for i,q in enumerate([3,6,8,9,12,19]):
-        plane=["00000","0010"+"0"*8,"0011"+"0"*10,"010"+"0"*40][i%4]
+    for i,q in enumerate([3,6,8,9,12,19,5,11]):
+        # 10x8 macroblocks leave a residual column after twelve 3x2 tiles.
+        plane=["00000","0010"+"0"*8,"0011"+"0"*10,"010"+"0"*40,
+               "011"+"1"*12+"0","00001"+"1"*12+"0",
+               "0001"+"100"+"0"*39,"111"+"000111"*12+"1"+"1"*8][i]
         picture="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane+"11110"
         for mb in range(80):
-            picture+=("011100" if mb==0 else "00101")+("0" if i%4==0 else "")
+            picture+=("011100" if mb==0 else "00101")+("0" if i==0 else "")
             for j in range(6):
                 picture+=("1" if j<4 else "00")+"0000011001"
                 if mb==j==0:
@@ -1303,7 +1306,7 @@ with tempfile.TemporaryDirectory() as temp:
         movie+=unit(13,picture)
     (root/"advanced.vc1").write_bytes(movie)
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
-    compare_video("advanced.wmv",6)
+    compare_video("advanced.wmv",8)
     example("seek","advanced.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.

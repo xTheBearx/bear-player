@@ -118,26 +118,67 @@ impl Advanced {
         })
     }
 }
+// The six-bit tile VLC was checked against all 64 equivalent RAW masks
+// on a 3x2 macroblock picture. Two-set-bit masks occur in numeric order.
+fn tile(b: &mut Bits) -> Option<u8> {
+    const PAIRS: [u8; 15] = [3, 5, 6, 9, 10, 12, 17, 18, 20, 24, 33, 34, 36, 40, 48];
+    if b.flag()? {
+        return Some(0);
+    }
+    match b.get(3)? {
+        0 => PAIRS.get(b.get(4)?).copied(),
+        1 => match b.get(2)? {
+            3 => Some(63),
+            2 => {
+                let i = b.get(3)?;
+                if i >= 2 {
+                    Some(63 ^ (1 << (i - 2)))
+                } else if i == 0 {
+                    Some(63 ^ PAIRS.get(b.get(4)?)?)
+                } else {
+                    None
+                }
+            }
+            v => {
+                let x = ((v << 4) | b.get(4)?) as u8;
+                match x.count_ones() {
+                    2 => Some(x | 32),
+                    3 => Some(x),
+                    _ => None,
+                }
+            }
+        },
+        code => Some(1 << (code - 2)),
+    }
+}
+fn group(b: &mut Bits, flags: &mut [bool], start: usize, step: usize, count: usize) -> Option<()> {
+    if b.flag()? {
+        for i in 0..count {
+            flags[start + i * step] ^= b.flag()?
+        }
+    }
+    Some(())
+}
 // None denotes RAW coding, which stores the flags inside macroblocks.
 fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
     let invert = b.flag()?;
-    let mut flags = vec![invert; mw * mh];
-    match b.get(2)? {
+    let (mode, diff) = match b.get(2)? {
+        0 if b.flag()? => (2, true),
+        0 if b.flag()? => (3, true),
+        0 => return Some(None),
+        1 => (b.get(1)?, false),
+        n => (n, false),
+    };
+    let mut flags = vec![invert && !diff; mw * mh];
+    match mode {
         0 => {
-            if b.get(2)? != 0 {
-                return None;
+            for y in 0..mh {
+                group(b, &mut flags, y * mw, 1, mw)?
             }
-            return Some(None);
         }
         1 => {
-            let column = b.flag()?;
-            let (outer, inner) = if column { (mw, mh) } else { (mh, mw) };
-            for j in 0..outer {
-                if b.flag()? {
-                    for i in 0..inner {
-                        flags[if column { i * mw + j } else { j * mw + i }] ^= b.flag()?
-                    }
-                }
+            for x in 0..mw {
+                group(b, &mut flags, x, mw, mh)?
             }
         }
         2 => {
@@ -156,11 +197,47 @@ fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
                 }
             }
         }
-        _ => return None,
+        _ => {
+            let (tw, th) = if mh % 3 == 0 && mw % 3 != 0 {
+                (2, 3)
+            } else {
+                (3, 2)
+            };
+            let (rx, ry) = (mw % tw, mh % th);
+            for y in (ry..mh).step_by(th) {
+                for x in (rx..mw).step_by(tw) {
+                    let mask = tile(b)?;
+                    for k in 0..6 {
+                        flags[(y + k / tw) * mw + x + k % tw] ^= mask & (1 << k) != 0
+                    }
+                }
+            }
+            for x in 0..rx {
+                group(b, &mut flags, x, mw, mh)?
+            }
+            if ry != 0 && mw > rx {
+                group(b, &mut flags, rx, 1, mw - rx)?
+            }
+        }
+    }
+    if diff {
+        for i in 0..flags.len() {
+            let pred = if i == 0 {
+                invert
+            } else if i < mw {
+                flags[i - 1]
+            } else if i % mw == 0 {
+                flags[i - mw]
+            } else if flags[i - 1] == flags[i - mw] {
+                flags[i - 1]
+            } else {
+                invert
+            };
+            flags[i] ^= pred;
+        }
     }
     Some(Some(flags))
 }
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sequence {
     advanced: Option<Advanced>,
@@ -520,5 +597,36 @@ mod tests {
         assert!(seq.decode(&[0x20, 0, 0, 0], 16, 16).is_none());
         assert!(Sequence::wmv3(&[0x46, 0xa1]).is_none());
         assert!(Sequence::wmv3(&[0xc6, 0xa1, 0x80, 0x0d]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod plane_tests {
+    use super::*;
+    #[test]
+    fn all_tile_values_and_differential_prediction() {
+        // Exercise each prefix, including truncated and unused encodings.
+        let mut masks = [0usize; 64];
+        for bits in 0..8192u16 {
+            let bytes = (bits << 3).to_be_bytes();
+            let mut b = Bits::new(&bytes);
+            b.end = 13;
+            if let Some(mask) = tile(&mut b) {
+                if bits & ((1 << (13 - b.pos)) - 1) == 0 {
+                    masks[mask as usize] += 1
+                }
+            }
+        }
+        assert_eq!(masks, [1; 64]);
+        assert!(tile(&mut Bits::new(&[0x18])).is_none());
+        for (bytes, expected) in [
+            ([0b01100100, 0], [true, false, false, false, false, false]),
+            ([0b00001001, 0], [true, true, true, true, true, true]),
+        ] {
+            assert_eq!(
+                bitplane(&mut Bits::new(&bytes), 3, 2).unwrap().unwrap(),
+                expected
+            );
+        }
     }
 }

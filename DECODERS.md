@@ -139,9 +139,9 @@ through ASF playback. Inter pictures, loop and overlap filtering, range
 reduction, scaled pictures and the high-rate AC tables at PQINDEX ≤ 8
 remain unsupported. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
-start code emulation prevention and reads RAW, row skip, column skip and
-NORM2 AC prediction planes. Slices, field coding, HRD, range mapping,
-changing headers, mixed quantizers and other bitplane modes remain unsupported.
+start code emulation prevention and reads all seven bitplane modes including
+NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,
+changing headers and mixed quantizers remain unsupported.
 
 ## ASF audio
 
