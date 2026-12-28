@@ -228,6 +228,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VP9 compound prediction with hidden alternate reference frames
 - [x] VP9 backward probability adaptation and error-resilient context reset
 - [x] VP9 profiles 1–3 with 4:2:2, 4:4:4, RGB, 10-bit and 12-bit playback
+- [x] VP9 4:4:0 sampling, pictures of any size, scaled references and intra-only frames
+- [x] VP8 pictures changing their size at key frames
 - [x] Optimize and measure 4K playback
 
 The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.
@@ -309,4 +311,5 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 single-tile Wiener and self-guided restoration, 128-pixel quantized blocks, narrow chroma palette stride
 - [x] AV1 inherited deblocking deltas, shared and independent superblock filter adjustments
 - [x] AV1 compound global motion with per-reference affine warps, fractional blending and rotation, zoom and pan comparisons
+- [x] AV1 decoder covering all profiles: tiles, segmentation, quantization matrices, super-resolution, scaled references, layers and every chroma layout
 - [x] HDR tone mapping and automatic color space selection

@@ -394,3 +394,7 @@ impl Decoder {
 const SMALL: [i8; 18] = [
     0, 2, -1, 4, -2, 6, 8, 12, -3, 10, -5, -6, -4, 14, -7, 16, -8, -9,
 ];
+#[cfg(test)]
+pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
+    motion::SIX.iter().chain(&motion::LINEAR)
+}

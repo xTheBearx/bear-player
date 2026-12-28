@@ -319,7 +319,7 @@ impl Decoder {
                         shown = Some((f, grain));
                         continue;
                     }
-                    self.replace_missing(&s, &h);
+                    self.replace_missing(&s, &h)?;
                     let mut p = Pending {
                         header: h,
                         tiles: vec![],
@@ -391,13 +391,19 @@ impl Decoder {
         planar::show(m, &planes[..s.planes()], s.depth, chroma, signal)
     }
     /// References announced with another order hint were lost.
-    fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) {
-        let Some(expected) = h.expected else { return };
+    fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) -> Option<()> {
+        let Some(expected) = h.expected else {
+            return Some(());
+        };
         for (slot, order) in self.refs.iter_mut().zip(expected) {
             if slot.as_ref().is_none_or(|f| f.header.order != order) {
+                if s.width.max(s.height) > header::MAX_SIZE {
+                    return None;
+                }
                 *slot = Some(Arc::new(Frame::grey(s, order)));
             }
         }
+        Some(())
     }
     /// Decode all tiles of a frame, filter it and update the references.
     fn finish(&mut self, p: Pending) -> Option<Arc<Frame>> {
@@ -455,6 +461,8 @@ impl Decoder {
             segments,
             cdf,
         });
+        // Replaced references can be used again once nothing else holds them.
+        drop((refs, primary));
         for (i, slot) in self.refs.iter_mut().enumerate() {
             if refresh >> i & 1 == 1
                 && let Some(old) = slot.replace(f.clone())
@@ -594,6 +602,10 @@ impl Work {
         rows.flat_map(|row| row[..h.mi_cols].iter().map(|m| m.segment))
             .collect()
     }
+}
+#[cfg(test)]
+pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
+    tables::SUBPEL.iter().flatten()
 }
 #[cfg(test)]
 mod tests {

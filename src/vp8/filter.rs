@@ -1,6 +1,6 @@
 //! Loop filter (RFC 6386 section 15).
 use super::*;
-use crate::simd::vectorized;
+use crate::simd::{load, store, transpose, vectorized};
 
 /// Samples of N lines at one distance from an edge.
 type L<const N: usize> = [i16; N];
@@ -62,21 +62,29 @@ pub(super) fn apply(p: &mut [Plane; 3], x: usize, y: usize, m: &Mb, f: &Loop) {
         }
     }
 }
-/// Filter samples on both sides of an edge between v[3] and v[4].
+/// Filter samples on both sides of an edge between v[3] and v[4]. Returns
+/// whether any may have changed.
 #[inline(always)]
-fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) {
+fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) -> bool {
     let clip = |n: i16| n.clamp(-128, 127);
+    // Lines to filter have all bits set.
+    let mut on = [0; N];
+    for i in 0..N {
+        let diff = |k: usize| (s[k][i] - s[k + 1][i]).abs();
+        let sides = diff(0).max(diff(1)).max(diff(2));
+        let sides = sides.max(diff(4)).max(diff(5)).max(diff(6));
+        on[i] = -((2 * diff(3) + ((s[2][i] - s[5][i]).abs() >> 1) <= l.outer) as i16)
+            & -((l.simple | (sides <= l.inner)) as i16);
+    }
+    if on.iter().fold(0, |a, b| a | b) == 0 {
+        return false;
+    }
     for i in 0..N {
         let v: [i16; 8] = std::array::from_fn(|k| s[k][i]);
         let diff = |k: usize| (v[k] - v[k + 1]).abs();
-        let sides = diff(0).max(diff(1)).max(diff(2));
-        let sides = sides.max(diff(4)).max(diff(5)).max(diff(6));
-        // Masks with all bits set or none.
-        let on = -((2 * diff(3) + ((v[2] - v[5]).abs() >> 1) <= l.outer) as i16)
-            & -((l.simple | (sides <= l.inner)) as i16);
         let high = -((l.simple | (diff(2).max(diff(4)) > l.high)) as i16);
         let outer = clip(v[2] - v[5]) & (high | -(l.whole as i16));
-        let delta = clip(outer + 3 * (v[4] - v[3])) & on;
+        let delta = clip(outer + 3 * (v[4] - v[3])) & on[i];
         // A narrow filter, or a wide one between smooth macroblocks.
         let (a, b) = (clip(delta + 4) >> 3, clip(delta + 3) >> 3);
         let rest = ((a + 1) >> 1) & !high;
@@ -93,6 +101,7 @@ fn smooth<const N: usize>(s: &mut [L<N>; 8], l: Limits) {
             s[k + 1][i] = (v[k + 1] + change[k]).clamp(0, 255);
         }
     }
+    true
 }
 vectorized! {
     fn horizontal<const N: usize>(data: &mut [u16], at: usize, stride: usize, l: Limits) {
@@ -103,7 +112,9 @@ vectorized! {
                 *s = *v as i16;
             }
         }
-        smooth(&mut s, l);
+        if !smooth(&mut s, l) {
+            return;
+        }
         for (s, line) in s.iter().zip(data.chunks_mut(stride)) {
             for (s, v) in s.iter().zip(&mut line[..N]) {
                 *v = *s as u16;
@@ -113,16 +124,18 @@ vectorized! {
     fn vertical<const N: usize>(data: &mut [u16], at: usize, stride: usize, l: Limits) {
         let data = &mut data[at - 4..];
         let mut s = [[0; N]; 8];
-        for (j, line) in data.chunks(stride).take(N).enumerate() {
-            for (s, v) in s.iter_mut().zip(&line[..8]) {
-                s[j] = *v as i16;
+        for part in 0..N / 8 {
+            let t = transpose(load(&data[8 * part * stride..], stride));
+            for (s, t) in s.iter_mut().zip(t) {
+                s[8 * part..][..8].copy_from_slice(&t);
             }
         }
-        smooth(&mut s, l);
-        for (j, line) in data.chunks_mut(stride).take(N).enumerate() {
-            for (s, v) in s.iter().zip(&mut line[..8]) {
-                *v = s[j] as u16;
-            }
+        if !smooth(&mut s, l) {
+            return;
+        }
+        for part in 0..N / 8 {
+            let t = s.map(|s| s[8 * part..][..8].try_into().unwrap());
+            store(&mut data[8 * part * stride..], stride, transpose(t));
         }
     }
 }

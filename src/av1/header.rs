@@ -315,6 +315,9 @@ pub struct Header {
     pub gm: [(u8, [i32; 6]); 8],
     pub grain: Grain,
 }
+/// Largest width and height accepted, to bound the memory damaged headers can
+/// ask for.
+pub const MAX_SIZE: usize = 8192;
 pub const IDENTITY: [i32; 6] = [0, 0, 1 << PREC, 0, 0, 1 << PREC];
 const LF_REF: [i8; 8] = [1, 0, 0, 0, -1, 0, -1, -1];
 
@@ -568,6 +571,9 @@ impl Header {
     fn superres(&mut self, b: &mut Bits, s: &Sequence) -> Option<()> {
         if s.superres && b.flag()? {
             self.denom = b.get(3)? + 9;
+        }
+        if self.width.max(self.height) > MAX_SIZE {
+            return None;
         }
         self.upscaled = self.width;
         self.width = (self.upscaled * 8 + self.denom / 2) / self.denom;

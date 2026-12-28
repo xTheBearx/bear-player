@@ -546,7 +546,11 @@ fn read_magnitudes<const CLASS: usize>(
     let mut first = true;
     for (c, e) in scan.iter().enumerate().rev() {
         let at = e.level as usize;
-        let around = near.map(|d| levels[at + d]);
+        let window: &[u8; 4 * ROW + 1] = levels[at..][..4 * ROW + 1].try_into().unwrap();
+        let mut around = [0; 5];
+        for (v, d) in around.iter_mut().zip(near) {
+            *v = window[d];
+        }
         let mut level = if first {
             first = false;
             1 + sym.read(eob_cdf)

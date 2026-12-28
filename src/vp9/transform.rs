@@ -63,7 +63,8 @@ impl<T: Word> V<T> {
         self.zip(self, |v, _| f(v))
     }
 }
-type Lanes<T> = [V<T>; 32];
+/// Values of the transforms by position.
+type Lanes<T> = [V<T>];
 #[rustfmt::skip]
 const COS: [i32; 33] = [
     16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426, 15137, 14811, 14449, 14053, 13623,
@@ -170,9 +171,12 @@ fn dct_step<T: Word, const N: usize>(t: &mut Lanes<T>) {
 }
 #[inline(always)]
 fn dct<T: Word, const N: u32>(t: &mut Lanes<T>) {
-    let old = *t;
+    let t = &mut t[..1 << N];
     for i in 0..1 << N {
-        t[i] = old[brev(N, i)];
+        let j = brev(N, i);
+        if i < j {
+            t.swap(i, j);
+        }
     }
     dct_step::<T, 2>(t);
     if N >= 3 {
@@ -226,7 +230,9 @@ fn join<T: Word>(
 #[inline(always)]
 fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
     let n = 1usize << N;
-    let old = *t;
+    let t = &mut t[..n];
+    let mut old = [V::default(); 16];
+    old[..n].copy_from_slice(t);
     for i in 0..n / 2 {
         t[2 * i] = old[n - 1 - 2 * i];
         t[2 * i + 1] = old[2 * i];
@@ -278,7 +284,7 @@ fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
             }
         }
     }
-    let old = *t;
+    old[..n].copy_from_slice(t);
     for i in 0..n {
         let v = old[brev(N, i ^ (i >> 1))];
         let negative = if N == 3 {
@@ -295,16 +301,15 @@ fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
 }
 /// The whole transform of a block of N values squared.
 #[inline(always)]
-fn square<T: Word>(
+fn square<T: Word, const N: usize>(
     values: &mut [i32; 1024],
-    log: u32,
     kind: usize,
     rows: usize,
     out: &mut [u16],
     stride: usize,
     depth: usize,
 ) {
-    let n = 1usize << log;
+    let (n, log) = (N, N.ilog2());
     let line = |t: &mut Lanes<T>, sine: bool| match (log, sine) {
         (2, false) => dct::<T, 2>(t),
         (3, false) => dct::<T, 3>(t),
@@ -314,7 +319,7 @@ fn square<T: Word>(
         (3, _) => adst::<T, 3>(t),
         _ => adst::<T, 4>(t),
     };
-    let mut middle = [[V::<T>::default(); 32]; 4];
+    let mut middle = [[V::<T>::default(); N]; 4];
     for (from, middle) in (0..rows).step_by(8).zip(&mut middle) {
         let lines = values[from * n..]
             .chunks_exact_mut(n)
@@ -324,15 +329,15 @@ fn square<T: Word>(
                 t.0[lane] = T::from(std::mem::take(v));
             }
         }
-        line(middle, kind & 2 != 0);
+        line(&mut middle[..], kind & 2 != 0);
     }
     let shift = (log + 2).min(6);
     let max = (1 << depth) - 1;
     for x in (0..n).step_by(8) {
-        let mut t = [V::<T>::default(); 32];
+        let mut t = [V::<T>::default(); N];
         for (from, middle) in (0..rows).step_by(8).zip(&middle) {
-            for i in 0..8 {
-                for j in 0..8 {
+            for i in 0..n.min(8) {
+                for j in 0..n.min(8) {
                     t[from + i].0[j] = middle[x + j].0[i];
                 }
             }
@@ -355,13 +360,23 @@ vectorized! {
         values: &mut [i32; 1024], log: u32, kind: usize, rows: usize, out: &mut [u16],
         stride: usize,
     ) {
-        square::<i32>(values, log, kind, rows, out, stride, 8);
+        match log {
+            2 => square::<i32, 4>(values, kind, rows, out, stride, 8),
+            3 => square::<i32, 8>(values, kind, rows, out, stride, 8),
+            4 => square::<i32, 16>(values, kind, rows, out, stride, 8),
+            _ => square::<i32, 32>(values, kind, rows, out, stride, 8),
+        }
     }
     fn wide(
         values: &mut [i32; 1024], log: u32, kind: usize, rows: usize, out: &mut [u16],
         stride: usize, depth: usize,
     ) {
-        square::<i64>(values, log, kind, rows, out, stride, depth);
+        match log {
+            2 => square::<i64, 4>(values, kind, rows, out, stride, depth),
+            3 => square::<i64, 8>(values, kind, rows, out, stride, depth),
+            4 => square::<i64, 16>(values, kind, rows, out, stride, depth),
+            _ => square::<i64, 32>(values, kind, rows, out, stride, depth),
+        }
     }
     fn constant(out: &mut [u16], stride: usize, n: usize, v: i32, max: i32) {
         for o in out.chunks_mut(stride).take(n) {
