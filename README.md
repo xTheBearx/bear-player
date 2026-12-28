@@ -170,6 +170,15 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
+### Physical desktop check
+
+After a release build, run the command for your desktop from the repository root.
+
+- Windows — `py -3 tests/desktop_check.py target/release/bear-player.exe windows-check.json`
+- Linux — `python3 tests/desktop_check.py target/release/bear-player linux-check.json`
+
+Use a real desktop session, stereo speakers or headphones and a low starting volume. Close other players first. The script creates two temporary 30-second AVI clips, launches Bear Player in private mode and asks you to check stereo timing, view switching, pause and seek, device selection, tray controls and background transport keys. A moving bar sweeps once per second and a short tone alternates sides with a matching highlight. Answer in the terminal. Skip checks where the device or desktop lacks a control. Close the player after the last question. The script saves observations to a new local JSON file and returns success only when all checks pass. It does not upload the report. Automated CI uses dummy devices and tests Linux desktop commands on a private D-Bus session.
+
 ### Decoder benchmark and integrity scan
 
 ```sh
