@@ -802,7 +802,8 @@ with tempfile.TemporaryDirectory() as temp:
     print("Low-bitrate WMA and high-band noise substitution OK")
     # Exercise all block sizes down to 128 samples. Use both fresh and reused
     # scale factors, crossing the 128-packet random access checkpoint.
-    for rate,counts in [(44100,[25,25,17,15]),(8000,[18,18,17]),(22050,[23,23,14,10]),(32000,[25,25,16,15,11]),
+    for rate,counts in [(11025,[20,20,17]),(12000,[20,20,17]),(16000,[22,21,17]),
+                        (24000,[23,23,23,14,10]),(44100,[25,25,17,15]),(8000,[18,18,17]),(22050,[23,23,14,10]),(32000,[25,25,16,15,11]),
                         (44100,[25,25,17,15,12]),(48000,[25,25,17,15,12])]:
         stem=f"blocks{rate}-{len(counts)}"
         ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
@@ -822,6 +823,7 @@ with tempfile.TemporaryDirectory() as temp:
             packet="0"*(2*width) if pos==0 else ""
             for sub in range(1<<shift):
                 packet+=f"{sizes[pos+1]:0{width}b}"+"1"+"1100100"
+                packet+="0"*{11025:2,12000:3,16000:4}.get(rate,0)
                 if shift:
                     packet+="1" if sub==0 else "0"
                 if sub==0:

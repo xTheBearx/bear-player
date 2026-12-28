@@ -12,13 +12,30 @@ struct History {
     sizes: Option<(usize, usize)>,
     scales: [Vec<i32>; 2],
 }
+fn grid(rate: usize, n: usize, v1: bool) -> Vec<usize> {
+    let mut bands = vec![];
+    for hz in [
+        100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
+        3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500,
+    ] {
+        let step = if v1 { 1 } else { 4 };
+        let edge = ((2 * n * hz + rate * step / 2) / (rate * step) * step).min(n);
+        if edge > bands.last().copied().unwrap_or(0) {
+            bands.push(edge)
+        }
+        if edge == n {
+            break;
+        }
+    }
+    bands
+}
 // Short-block exponent band ends, measured with stepped exponents
-// and a uniform spectrum. Full-size bands use the frequency grid below.
+// and a uniform spectrum. Other sizes use the frequency grid above.
 fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
     Some(match (rate, n) {
         (44100 | 48000, 128) => &[4, 8, 12, 16, 20, 28, 36, 44, 56, 72, 92, 128],
         (32000, 128) => &[4, 8, 16, 20, 24, 36, 52, 76, 96, 124, 128],
-        (22050, 128) => &[4, 12, 16, 24, 32, 44, 64, 88, 112, 128],
+        (22050 | 24000, 128) => &[4, 12, 16, 24, 32, 44, 64, 88, 112, 128],
         (8000, 128) => &[
             4, 8, 12, 16, 20, 24, 28, 36, 40, 48, 56, 64, 76, 88, 100, 116, 128,
         ],
@@ -46,11 +63,11 @@ fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
         (32000, 256) => &[
             4, 12, 16, 20, 28, 36, 52, 72, 84, 104, 124, 152, 192, 248, 256,
         ],
-        (22050, 512) => &[
+        (22050 | 24000, 512) => &[
             4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
             356, 440, 512,
         ],
-        (22050, 256) => &[4, 12, 20, 24, 36, 48, 64, 88, 104, 124, 148, 180, 220, 256],
+        (22050 | 24000, 256) => &[4, 12, 20, 24, 36, 48, 64, 88, 104, 124, 148, 180, 220, 256],
         (8000, 256) => &[
             8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 256,
         ],
@@ -122,7 +139,7 @@ pub(crate) struct Track {
     header_bits: usize,
     n: usize,
     v1: bool,
-    bands: Vec<usize>,
+    bands: Vec<Vec<usize>>,
     windows: Vec<Vec<f64>>,
     size_bits: usize,
     checkpoints: std::collections::BTreeMap<usize, History>,
@@ -180,9 +197,6 @@ impl Track {
             44100 | 48000 if budget < 61 * hz => Some(40),
             _ => None,
         };
-        if flags & 4 != 0 && matches!(rate, 11025 | 12000 | 16000 | 24000) {
-            return None;
-        }
         let packets = usize::try_from(bytes / stride as u64).ok()?;
         if packets < 2 || packets.checked_mul(n).is_none() {
             return None;
@@ -224,20 +238,6 @@ impl Track {
                 return None;
             }
         }
-        let mut bands = vec![];
-        for hz in [
-            100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
-            3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 24500,
-        ] {
-            let step = if v1 { 1 } else { 4 };
-            let edge = ((2 * n * hz + rate * step / 2) / (rate * step) * step).min(n);
-            if edge > bands.last().copied().unwrap_or(0) {
-                bands.push(edge)
-            }
-            if edge == n {
-                break;
-            }
-        }
         let max_shift = if flags & 4 == 0 {
             0
         } else {
@@ -260,7 +260,17 @@ impl Track {
             starts,
             header_bits,
             v1,
-            bands,
+            bands: (0..=max_shift)
+                .map(|shift| {
+                    let size = n >> shift;
+                    if shift > 0 {
+                        if let Some(edges) = short_bands(rate, size) {
+                            return edges.to_vec();
+                        }
+                    }
+                    grid(rate, size, v1)
+                })
+                .collect(),
             windows: (0..=max_shift)
                 .map(|s| aac::window(n >> s, false))
                 .collect(),
@@ -351,11 +361,7 @@ impl Track {
         let normalization = if self.v1 { (n as f64 / 2.).sqrt() } else { 1. } / 32768.;
         let level = 10f64.powf(gain as f64 / 20.) * normalization;
         let scales = &mut h.scales;
-        let bands = if n == self.n {
-            &self.bands[..]
-        } else {
-            short_bands(self.rate, n)?
-        };
+        let bands = self.bands.get((self.n / n).ilog2() as usize)?;
         let stop = n - n * 9 / 100;
         let mut high = [vec![], vec![]];
         if let Some(percent) = self.noise {

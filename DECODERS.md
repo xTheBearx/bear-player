@@ -151,7 +151,7 @@ continuation in the next packet before applying overlap. It requires a complete
 frame in the first packet and at least one frame start in every packet, with
 a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
 WMA2 also accepts variable transforms from 128 to 2048 samples at
-8, 22.05, 32, 44.1 and 48 kHz with
+all nine rates with
 flags 5, 7, 21, 23, 29 and 31. Adjacent window sizes control the overlap ramps.
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
