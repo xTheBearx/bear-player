@@ -354,7 +354,7 @@ of floor(log₂(block length)) (nine bits at 512 samples).
 Varying this field did not change the reference PCM in synthetic tests.
 
 Predictive sequences begin with a reset and use one to eight adaptive filters per
-channel (16 to 256 taps in multiples of eight) with independent channels
+channel (8 to 256 taps in multiples of eight) with independent channels
 or joint stereo. The channel header lists all filter lengths followed
 by their individual shifts. The decoder reverses the filter cascade,
 maintaining independent weights and history for each stage. A reset can

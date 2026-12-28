@@ -481,7 +481,7 @@ fn decode_block(
             let mut stages = Vec::with_capacity(count);
             for _ in 0..count {
                 let order = 8 * (1 + b.get(7)?);
-                if !(16..=256).contains(&order) {
+                if !(8..=256).contains(&order) {
                     return None;
                 }
                 stages.push(Filter {

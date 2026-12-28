@@ -3227,6 +3227,9 @@ with tempfile.TemporaryDirectory() as temp:
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
     for n,flags,base,peak,depth,joint,mode in [(512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),
+                                          (512,64,0,180,16,False,"eight"),
+                                          (128,70,0,4000,24,True,"eight"),
+                                          (512,64,0,240,16,False,"seed-eight"),
                                           (512,64,1,180,16,True,"plain"),(128,70,23,4000,24,True,"plain"),
                                           (512,64,1,180,24,False,"cross"),
                                           (512,64,1,180,24,True,"cross"),
@@ -3257,7 +3260,7 @@ with tempfile.TemporaryDirectory() as temp:
                     if mode=="both":
                         body+="001011010"
                     body+="0"
-                elif mode=="seed":
+                elif mode in ("seed","seed-eight"):
                     body="00100001"
                 elif mode=="seed-cross":
                     # Six prior stereo pairs for each channel and the
