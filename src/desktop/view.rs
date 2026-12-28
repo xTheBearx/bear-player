@@ -19,6 +19,8 @@ pub(super) struct Surface<'a> {
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
+    /// File and place of the last picture.
+    last: Option<(std::path::PathBuf, Rect)>,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
 }
@@ -30,6 +32,7 @@ impl<'a> Surface<'a> {
             creator,
             cached: None,
             uploaded: None,
+            last: None,
             disc: None,
             second: None,
         }
@@ -46,7 +49,16 @@ fn stage(
 ) -> Result<(), String> {
     let accent = theme.accent;
     if let Some(m) = &p.media {
-        if m.frames.is_empty() {
+        if m.frames.is_empty() && m.video {
+            // Keep the picture until the one at the new position is ready.
+            if let (Some((_, _, tex)), Some((path, area))) = (&surface.cached, &surface.last)
+                && p.list.get(p.idx) == Some(path)
+                && area.right() <= w
+                && area.bottom() <= h
+            {
+                c.copy(tex, None, *area)?
+            }
+        } else if m.frames.is_empty() {
             fill(c, rect(0, 0, w, h), theme.window);
             if h < 210 {
                 label(
@@ -208,11 +220,15 @@ fn stage(
                 }
                 surface.uploaded = Some(key);
             }
-            c.copy(
-                &*tex,
-                None,
-                Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32),
-            )?;
+            let area = Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32);
+            c.copy(&*tex, None, area)?;
+            if surface
+                .last
+                .as_ref()
+                .is_none_or(|l| l.1 != area || l.0 != p.list[p.idx])
+            {
+                surface.last = Some((p.list[p.idx].clone(), area))
+            }
             inspect(c, f, p, m, rect((w - a) / 2, (h - b) / 2, a, b));
             if let Some(r) = reference {
                 fill(c, rect(w - 1, 0, 2, h), GRAY);

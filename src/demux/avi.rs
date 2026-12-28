@@ -175,10 +175,14 @@ fn indexed(
             .filter(|e| holds(base, e))
             .count()
     };
-    let (best, base) = bases
-        .into_iter()
-        .map(|b| (score(b, &mut holds), b))
-        .max_by_key(|b| b.0)?;
+    // Chunks of equal size fit at several places. The first guess is best.
+    let (mut best, mut base) = (0, 0);
+    for b in bases {
+        let n = score(b, &mut holds);
+        if n > best {
+            (best, base) = (n, b)
+        }
+    }
     if best == 0 {
         return None;
     }
@@ -223,6 +227,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut seen = 0usize;
     let mut chunks: Vec<Vec<(u64, u64, u32)>> = vec![];
     let mut places = [None; 2];
+    let mut lost = vec![];
+    let mut described = false;
     // Lists are entered simply by stepping over their headers.
     while pos + 8 <= end {
         index::active()?;
@@ -258,6 +264,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 continue;
             }
             b"LIST" if kind == b"strl" && n < 1 << 24 => {
+                described = true;
                 let data = input.get(pos + 12, n as usize - 4)?.to_vec();
                 if let Some((t, s)) = describe(&data) {
                     layout.tracks.push(t);
@@ -323,7 +330,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 )
         };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
-        if !data(&id) || i > 99 || !states.is_empty() && i >= states.len() {
+        if !data(&id) || i > 99 || i >= if described { states.len() } else { 8 } {
             // Find the next chunk whose successor is plausible too.
             layout.damaged = true;
             gaps += 1;
@@ -336,6 +343,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                                 .is_none_or(|c| data(c) || matches!(c, b"LIST" | b"JUNK" | b"idx1"))
                     })
             });
+            lost.push((pos, next.unwrap_or(end)));
             match next {
                 Some(p) => pos = p,
                 None => break,
@@ -408,7 +416,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         && let Some(at) = places[1]
         && let Some(found) = indexed(input, &mut layout, &mut states, places[0], at)
     {
-        chunks = found
+        chunks = found;
+        lost.clear()
     }
     let expected = layout.expected;
     if frames > 0
@@ -422,6 +431,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             layout.duration = total
         }
     }
+    spread(&mut layout, &lost, end);
     if expected > end + 1 {
         layout.truncated(end, expected)
     }
@@ -451,6 +461,55 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         .iter()
         .any(|t| !t.packets.is_empty())
         .then_some(layout)
+}
+/// Without an index only the size of a missing part tells how long it was.
+/// Move what follows it by that time, all tracks together.
+fn spread(layout: &mut Layout, lost: &[(u64, u64)], end: u64) {
+    let place = |t: &Track, at: u64| t.packets.partition_point(|p| p.pos < at);
+    // Runs of data with their time in every track.
+    let starts = [0].into_iter().chain(lost.iter().map(|l| l.1));
+    let ends = lost.iter().map(|l| l.0).chain([end]);
+    let runs: Vec<(u64, u64, f64)> = starts
+        .zip(ends)
+        .map(|(a, b)| {
+            let time = |t: &Track| {
+                let p = &t.packets[place(t, a)..place(t, b)];
+                p.last()
+                    .map_or(0., |l| l.time + l.length as f64 - p[0].time)
+            };
+            (a, b, layout.tracks.iter().map(time).fold(0., f64::max))
+        })
+        .collect();
+    let missing: u64 = lost.iter().map(|l| l.1 - l.0).sum();
+    let known: f64 = runs.iter().map(|r| r.2).sum();
+    if missing == 0 || known <= 0. {
+        return;
+    }
+    let rate = if layout.duration > known {
+        (layout.duration - known) / missing as f64
+    } else {
+        known / runs.iter().map(|r| r.1 - r.0).sum::<u64>().max(1) as f64
+    };
+    let mut clock = 0.;
+    for (k, &(a, b, length)) in runs.iter().enumerate() {
+        if k > 0 {
+            clock += (lost[k - 1].1 - lost[k - 1].0) as f64 * rate;
+            for t in &mut layout.tracks {
+                let part = place(t, a)..place(t, b);
+                let part = &mut t.packets[part];
+                let Some(first) = part.first().map(|p| p.time) else {
+                    continue;
+                };
+                for p in part {
+                    p.time += clock - first
+                }
+            }
+        }
+        clock += length
+    }
+    if layout.duration == 0. {
+        layout.duration = clock
+    }
 }
 fn guess(b: &[u8]) -> Option<Track> {
     if b.starts_with(&[0xff, 0xd8]) {
