@@ -1719,6 +1719,40 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",36)
         example("seek",name+".wmv")
+    # All four extended ranges, signed literal motion, edge pullback
+    # and explicit hybrid prediction in skipped macroblocks.
+    header[extra:extra+4]=bytes.fromhex("46a1c00d")
+    displacements=[]
+    movie=bytearray(header)
+    for r,(code,kx,ky) in enumerate([("0",9,8),("10",10,9),("110",12,10),("111",13,11)]):
+        # Insert MVRANGE after PQINDEX in the last intra fixture.
+        movie+=chunk(picture[:15]+code+picture[15:])
+        dx,dy=[(51,-38),(-76,43),(320,-180),(-514,269)][r]
+        bits="00101001"+code+"1"+"00000"+"0000110"
+        vectors={}
+        for y in range(8):
+            for x in range(10):
+                top=vectors.get((x,y-1),(0,0))
+                left=vectors.get((x-1,y),(0,0))
+                side=vectors.get((x+1 if x<9 else x-1,y-1),(0,0))
+                pred=[sorted(t)[1] for t in zip(top,left,side)] if y else left
+                pred=tuple(max(-60-64*p,min(64*(limit-p)-4,v))
+                           for v,p,limit in zip(pred,(x,y),(10,8)))
+                if x==y==0:
+                    bits+="0"+"0000100100110"+format(dx%(1<<kx),f"0{kx}b")+format(dy%(1<<ky),f"0{ky}b")
+                    pred=(dx,dy)
+                else:
+                    bits+="1"
+                    if x and y and any(sum(abs(a-b) for a,b in zip(pred,v))>32 for v in (top,left)):
+                        bits+=str(r%2)
+                        pred=top if r%2 else left
+                vectors[x,y]=pred
+        movie+=chunk(bits)
+        displacements.append("00"+bits[3:])
+    (root/"extended.avi").write_bytes(movie)
+    ff("-i","extended.avi","-c","copy","-packet_size","512","extended.wmv")
+    compare_video("extended.wmv",8)
+    example("seek","extended.wmv")
     # Advanced profile sequence, entry point and progressive pictures.
     # Start code emulation prevention applies independently to each unit.
     def unit(kind,bits):
@@ -1760,6 +1794,13 @@ with tempfile.TemporaryDirectory() as temp:
             movie+=unit(13,packet)
         movie+=unit(13,"1111")
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
+    extended=sequence+unit(14,"01000110000110000")
+    for displacement in displacements:
+        extended+=unit(13,picture)+unit(13,displacement)
+    (root/"far.vc1").write_bytes(extended)
+    ff("-r","25","-f","vc1","-i","far.vc1","-c","copy","-packet_size","512","far.wmv")
+    compare_video("far.wmv",8)
+    example("seek","far.wmv")
     (root/"overlap.vc1").write_bytes(overlap)
     ff("-r","25","-f","vc1","-i","overlap.vc1","-c","copy","-packet_size","512","overlap.wmv")
     compare_video("overlap.wmv",8)

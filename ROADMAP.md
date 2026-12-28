@@ -83,6 +83,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VC-1 one-vector bicubic half- and quarter-pixel luma prediction with directional rounding
 - [x] VC-1 in-loop deblocking on progressive intra and supported one-vector P pictures
 - [x] VC-1 intra overlap smoothing and Advanced profile conditional overlap maps
+- [x] VC-1 extended one-vector motion ranges, predictor pullback and hybrid selection
 - [ ] Remaining VC-1 inter motion and filtering
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles

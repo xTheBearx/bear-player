@@ -103,6 +103,9 @@ impl Advanced {
         } else {
             (self.width, self.height)
         };
+        if extended {
+            b.skip(1)?;
+        } // EXTENDED_DMV only affects interlaced motion
         if size != (w, h) || w > self.width || h > self.height || b.flag()? || b.flag()? {
             return None;
         }
@@ -478,6 +481,12 @@ impl Sequence {
                             }
                         }
                     }
+                    // Pull back the predictor before the hybrid decision, not
+                    // the reconstructed vector (ST 421 section 8.3.5.3.4).
+                    for (i, pos, extent) in [(0, x, width), (1, y, height)] {
+                        let origin = 64 * pos as i32;
+                        mv[i] = mv[i].clamp(-60 - origin, 4 * extent as i32 - 4 - origin);
+                    }
                     let delta = difference(&mut b, symbol % 37, range, halfpel)?;
                     if x > 0
                         && y > 0
@@ -492,11 +501,6 @@ impl Sequence {
                         mv[i] = (mv[i] + delta[i] + limit).rem_euclid(limit * 2) - limit;
                     }
                     vectors[x + 1] = mv;
-                    // Keep predictors within the one-macroblock border. Larger
-                    // excursions require the profile-specific pullback rules.
-                    if mv.iter().any(|v| v.abs() > 32) {
-                        return None;
-                    }
                     let mask = if symbol >= 37 {
                         if !fixed {
                             return None;
@@ -550,7 +554,7 @@ impl Sequence {
                         };
                         if self.filter {
                             predictions[start / 64 + by / 8 * (stride / 8) + bx / 8] = Prediction {
-                                vector: v.map(|c| c as i8),
+                                vector: v.map(|c| c as i16),
                                 coded: mask & (32 >> j) != 0,
                             };
                         }
@@ -564,6 +568,17 @@ impl Sequence {
                         } else {
                             [w.div_ceil(2), h.div_ceil(2)]
                         };
+                        // Simple/Main use a one-macroblock repeated border.
+                        // Bound the integer origin, retaining the subpixel phase
+                        // and the original predictor for subsequent blocks.
+                        let mut v = v;
+                        if self.advanced.is_none() && j < 4 {
+                            for (i, pos, extent) in [(0, x, width), (1, y, height)] {
+                                let origin = 16 * pos as i32;
+                                v[i] = 4 * (v[i] >> 2).clamp(-16 - origin, extent as i32 - origin)
+                                    + (v[i] & 3);
+                            }
+                        }
                         for (i, r) in residual.iter().enumerate() {
                             let px = bx + i % 8;
                             let py = by + i / 8;
@@ -673,7 +688,7 @@ impl Sequence {
         let mut overlap = self.overlap && q >= 9;
         let mut map = Vec::new();
         let mut raw = false;
-        if self.extended {
+        if self.extended && self.advanced.is_none() {
             for _ in 0..3 {
                 if !b.flag()? {
                     break;
@@ -972,7 +987,7 @@ fn smooth(p: &mut [u8], i: usize, d: usize, q: i32) -> bool {
 }
 #[derive(Default, Clone, Copy)]
 struct Prediction {
-    vector: [i8; 2],
+    vector: [i16; 2],
     coded: bool,
 }
 fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {

@@ -148,7 +148,8 @@ In-loop deblocking processes horizontal boundaries before vertical ones.
 Inter blocks sharing a motion vector and carrying no residual skip the filter.
 The decoder retains the full padded reference for motion compensation.
 Advanced profile sampling extends the coded edges instead of reading
-macroblock padding. Each vector component is limited to eight pixels.
+macroblock padding. All four progressive motion ranges support signed
+literal displacements, predictor pullback and explicit hybrid selection.
 Unsupported features include mixed and intra macroblocks in P pictures,
 intensity compensation, variable block sizes, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
