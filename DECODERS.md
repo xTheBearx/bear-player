@@ -175,7 +175,9 @@ differences and coded B-field residuals remain unsupported.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. I/P pairs support a second field referencing
-the first with stationary one-vector macroblocks and no coded residual.
+the first with stationary one-vector macroblocks. Unfiltered P fields accept
+coded residuals in all four transform sizes and all eight 1-MV and coded
+block pattern tables.
 The parity offset uses bilinear or bicubic luma interpolation and bilinear
 chroma interpolation, clamped at the visible field boundaries. Interlaced P frames with every macroblock skipped
 support intensity compensation. Fully skipped interlaced B frames accept

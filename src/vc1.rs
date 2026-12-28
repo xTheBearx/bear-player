@@ -1896,7 +1896,7 @@ impl Sequence {
         rounding: bool,
         first: &[u8],
     ) -> Option<Vec<u8>> {
-        let (q, _, _, _) = self.quant(&mut b)?;
+        let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
             b.skip(2)?;
         }
@@ -1920,21 +1920,7 @@ impl Sequence {
             return None;
         }
         let cubic = mode != if q <= 12 { 4 } else { 0 };
-        let book = b.get(3)?;
-        b.skip(5)?; // IMVTAB and ICBPTAB
-        QuantMap::read(&mut b, self.dquant, q)?;
-        if self.variable_transform && b.flag()? {
-            b.skip(2)?;
-        }
-        table(&mut b)?;
-        b.skip(1)?;
-        let (code, len) = Self::stationary_code(book);
-        for _ in 0..w.div_ceil(16) * h.div_ceil(16) {
-            if b.get(len)? != code {
-                return None;
-            }
-        }
-        self.finish(&mut b)?;
+        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, false)?;
         let mut out = Vec::with_capacity(first.len());
         let mut offset = 0;
         for factor in [1, 2, 2] {
@@ -1955,6 +1941,13 @@ impl Sequence {
             }
             offset += stride * rows;
         }
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        for k in 0..mw * mh {
+            if codes.has_residual(&mut b)? {
+                codes.add(&mut b, &mut out, k, mw, mh)?;
+            }
+        }
+        self.finish(&mut b)?;
         Some(out)
     }
     fn intra_plane_set(
@@ -2232,6 +2225,131 @@ impl QuantMap {
     }
 }
 
+// ST 421 Tables 88–89 and 94–95. Each field has an independent
+// escape-length history and a half-height grid of macroblocks.
+struct FieldCodes {
+    mode: usize,
+    cbp: usize,
+    quant: QuantMap,
+    fixed: Option<usize>,
+    book: usize,
+    half: bool,
+    uniform: bool,
+    escape: Escape,
+    filter: bool,
+}
+impl FieldCodes {
+    fn read(
+        seq: &Sequence,
+        b: &mut Bits,
+        q: usize,
+        index: usize,
+        half: bool,
+        uniform: bool,
+        bidir: bool,
+    ) -> Option<Self> {
+        let mode = b.get(3)?;
+        b.skip(2 + usize::from(bidir))?;
+        let cbp = b.get(3)?;
+        let quant = QuantMap::read(b, seq.dquant, q)?;
+        let fixed = if seq.variable_transform {
+            if b.flag()? { Some(b.get(2)?) } else { None }
+        } else {
+            Some(0)
+        };
+        let selector = table(b)?;
+        let book = if index <= 8 && selector == 0 {
+            114
+        } else {
+            97 + 2 * selector
+        };
+        b.skip(1)?;
+        let mut escape = Escape::new(q, quant);
+        escape.interlaced = true;
+        Some(Self {
+            mode,
+            cbp,
+            quant,
+            fixed,
+            book,
+            half,
+            uniform,
+            escape,
+            filter: seq.filter,
+        })
+    }
+    fn has_residual(&self, b: &mut Bits) -> Option<bool> {
+        // Tables 152–159, modes 2 and 4 (no differential vector).
+        let (plain, n) = Sequence::stationary_code(self.mode);
+        let (coded, m) = [
+            (1, 2),
+            (1, 3),
+            (9, 4),
+            (0, 1),
+            (3, 2),
+            (0, 2),
+            (1, 1),
+            (3, 2),
+        ][self.mode];
+        let mut prefix = 0;
+        for len in 1..=n.max(m) {
+            prefix = 2 * prefix + b.get(1)?;
+            if (prefix, len) == (plain, n) {
+                return Some(false);
+            }
+            if (prefix, len) == (coded, m) {
+                return Some(true);
+            }
+        }
+        None
+    }
+    fn add(&mut self, b: &mut Bits, out: &mut [u8], k: usize, mw: usize, mh: usize) -> Option<()> {
+        if self.filter {
+            return None;
+        }
+        let cbp = inter_symbol(b, &INTER_CBP[self.cbp])?;
+        let q = self.escape.picture;
+        let mq = self.quant.block(b, q, k % mw, k / mw, mw, mh)?;
+        let mut fixed = self.fixed;
+        let mut initial = None;
+        if fixed.is_none() {
+            let code = transform_code(b, q, true)?;
+            initial = Some(code % 8);
+            if code >= 8 {
+                fixed = Some(SHAPE[code % 8].0);
+            }
+        }
+        let area = mw * mh * 256;
+        for j in 0..6 {
+            if cbp & (32 >> j) == 0 {
+                continue;
+            }
+            let (residual, _, _) = coefficients(
+                b,
+                &mut self.escape,
+                self.book,
+                mq,
+                self.half && mq == q && !matches!(self.quant, QuantMap::Explicit),
+                self.uniform,
+                true,
+                &mut initial,
+                fixed,
+            )?;
+            let (base, size, x, y) = if j < 4 {
+                (0, 16, j % 2 * 8, j / 2 * 8)
+            } else {
+                (area + (j - 4) * area / 4, 8, 0, 0)
+            };
+            let stride = mw * size;
+            let origin = base + (k / mw * size + y) * stride + k % mw * size + x;
+            for (i, v) in residual.into_iter().enumerate() {
+                let dst = out.get_mut(origin + i / 8 * stride + i % 8)?;
+                *dst = (i32::from(*dst) + v).clamp(0, 255) as u8;
+            }
+        }
+        Some(())
+    }
+}
 // Escape widths and transform books are selected at picture level,
 // independently of the quantizer used to reconstruct a particular block.
 struct Escape {

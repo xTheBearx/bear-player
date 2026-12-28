@@ -2608,6 +2608,36 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","ip.vc1","-c","copy","-packet_size","512","ip.wmv")
     compare_video("ip.wmv",16)
     example("seek","ip.wmv")
+    # MBMODE 4 in the second field. Cycle all eight mode and CBP
+    # tables and mix uncoded predictions with coded luma blocks.
+    def field_residual(i,kind=0,direction=""):
+        mbmode=["01","001","1001","0","11","00","1","11"][i]
+        plain=["1","1","11","11","10","011","001","1001"][i]
+        cbp=["010010011","001001","101001","0011","01101","1101","011","111"][i]
+        body=""
+        for mb in range(40):
+            if mb%4==3:
+                body+=plain+direction
+                continue
+            body+=mbmode+direction+cbp
+            if kind:
+                body+="1111" if kind==3 else "0"
+            for sub in range([1,2,2,4][kind]):
+                body+="0000011001"+("000111" if mb==sub==0 else "")
+                body+=f"{(mb+i+sub)%[64,32,32,16][kind]:06b}{(mb+i+sub)%2}00101"
+        return body
+    for kind in range(4):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
+        stream+=unit(14,"0100010001011000")
+        for i in range(8):
+            stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
+            header="10011001"+f"{i:03b}00{i:03b}1{kind:02b}110"
+            stream+=unit(12,header+field_residual(i,kind))
+        name=f"pfield-residual-{kind}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
     # Direct B/B, B/BI and BI/B fields. Independently code each
     # FORWARDMB map and alternate the field order on every anchor.
     pairs=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
