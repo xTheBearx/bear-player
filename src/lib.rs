@@ -21,6 +21,7 @@ mod range;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};
+mod mdct;
 mod mix;
 mod movie;
 mod mp2;

@@ -345,7 +345,7 @@ impl Movie {
             return Some(());
         }
         self.unit = aac::unit(&read(r, self.audio[0])?, self.index, self.channels)?;
-        m.rate = aac::RATES[self.index] as u32 * (self.unit / 1024) as u32;
+        m.rate = aac::rate(self.index, self.unit);
         if self.timescale != 0 {
             self.samples = self.samples.checked_mul(m.rate as usize)? / self.timescale;
             self.trim = if self.trim == 0 {
