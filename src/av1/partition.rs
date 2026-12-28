@@ -4,6 +4,7 @@ use super::{Symbols, tables::PART};
 #[derive(Default, Clone)]
 pub(super) struct Context {
     pub mode: usize,
+    pub intra: bool,
     pub smooth: bool,
     pub width: usize,
     pub height: usize,

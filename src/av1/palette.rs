@@ -1,5 +1,6 @@
 // AV1 5.11. Palette caches are reset at each 64-pixel row.
 use super::{Symbols, tables::*};
+#[derive(Clone)]
 pub(super) struct Palette {
     y: [[[usize; 3]; 3]; 7],
     uv: [[usize; 3]; 2],
@@ -50,6 +51,19 @@ fn values(s: &mut Symbols, n: usize, cache: &[u16], luma: bool, depth: usize) ->
     Some(v)
 }
 impl Palette {
+    pub fn reset(&mut self) {
+        for a in self.y.iter_mut().flatten().chain(self.uv.iter_mut()) {
+            a[2] = 0
+        }
+        for a in self.size.iter_mut().flatten() {
+            a[7] = 0
+        }
+        for (i, rows) in self.colors.iter_mut().enumerate() {
+            for a in rows {
+                a[i % 7 + 2] = 0
+            }
+        }
+    }
     fn map(
         &mut self,
         s: &mut Symbols,

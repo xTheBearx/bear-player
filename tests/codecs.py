@@ -414,6 +414,22 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("scroll.ivf",4)
     example("seek","scroll.ivf")
 
+    # Three-pixel shifts of random vertical stripes exercise mixed
+    # intra/inter blocks and odd chroma motion in libaom 3.12.1.
+    rng=random.Random(110)
+    planes=[bytes(rng.randrange(256) for _ in range(n)) for n in (160,80,80)]
+    raw=bytearray()
+    for j in range(4):
+        for p,line in enumerate(planes):
+            shift=(3*j+(p!=0))>>(p!=0)
+            raw.extend((line[:1]*shift+line[:len(line)-shift])*(120>>(p!=0)))
+    (root/"mixed.yuv").write_bytes(raw)
+    ff("-f","rawvideo","-pix_fmt","yuv420p","-s","160x120","-i","mixed.yuv",
+       "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
+       "-cpu-used","6","mixed.ivf")
+    compare_video("mixed.ivf",4)
+    example("seek","mixed.ivf")
+
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.
     (root/"reuse.ivf").write_bytes(base64.b64decode(

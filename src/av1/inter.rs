@@ -12,7 +12,8 @@ pub(super) struct Model {
     drl: [[usize; 3]; 3],
     coef: Residual,
     skip: [[usize; 3]; 3],
-    inter: [usize; 3],
+    inter: [[usize; 3]; 4],
+    intra: super::intra::Intra,
     reference: [[[usize; 3]; 6]; 3],
     motion: [[usize; 4]; 22],
     obmc: [[usize; 3]; 22],
@@ -31,7 +32,8 @@ impl Default for Model {
             drl: [13104, 24560, 18945].map(binary),
             coef: Residual::default(),
             skip: [31671, 16515, 4576].map(binary),
-            inter: binary(806),
+            inter: [806, 16662, 20186, 26538].map(binary),
+            intra: Default::default(),
             reference: [
                 [4897, 1555, 4236, 8650, 904, 1444],
                 [16973, 16751, 19647, 24773, 11014, 15087],
@@ -98,6 +100,7 @@ impl Model {
         mut tree: Tree,
         mut skip: [[usize; 3]; 3],
         mut coef: Residual,
+        mut intra: super::intra::Intra,
     ) {
         tree.reset_counts();
         for c in &mut skip {
@@ -107,6 +110,8 @@ impl Model {
         self.skip = skip;
         coef.reset_counts();
         self.coef = coef;
+        intra.reset();
+        self.intra = intra;
     }
     pub fn decode(
         &mut self,
@@ -124,8 +129,14 @@ impl Model {
         refs: &[usize; 7],
         frames: &[Option<Arc<Vec<u16>>>; 8],
         depth: usize,
+        screen: bool,
+        filter_intra: bool,
+        edge: bool,
     ) -> Option<Arc<Vec<u16>>> {
-        let mut image = None;
+        let mut image: Option<Arc<Vec<u16>>> = None;
+        let pixels = width * height;
+        let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
+        let mut uv_top = vec![false; width / 8 + 16];
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
@@ -133,6 +144,7 @@ impl Model {
         let mut s = Symbols::new(data, update)?;
         let mut above = vec![Context::default(); width / 4 + 32];
         for y in (0..height).step_by(sb) {
+            let mut uv_side = [false; 16];
             let mut side = [[Edge::default(); 32]; 3];
             let mut left = vec![Context::default(); sb / 4];
             for x in (0..width).step_by(sb) {
@@ -142,8 +154,40 @@ impl Model {
                     let skip_ctx =
                         above[b.x / 4].skip as usize + left[(b.y % sb) / 4].skip as usize;
                     let skip = s.read(&mut self.skip[skip_ctx])? != 0;
-                    if s.read(&mut self.inter)? != 1 {
-                        return None;
+                    let count = usize::from(b.y > 0 && above[b.x / 4].intra)
+                        + usize::from(b.x > 0 && left[(b.y % sb) / 4].intra);
+                    let context = match (adjacent, count) {
+                        (_, 0) => 0,
+                        (1, 1) => 2,
+                        (2, 1) => 1,
+                        _ => 3,
+                    };
+                    if s.read(&mut self.inter[context])? == 0 {
+                        let target = image.get_or_insert_with(|| Arc::new(vec![0; pixels * 3 / 2]));
+                        self.intra.block(
+                            &mut s,
+                            b,
+                            skip,
+                            &mut above,
+                            &mut left,
+                            width,
+                            height,
+                            sb,
+                            screen,
+                            filter_intra,
+                            edge,
+                            depth,
+                            Arc::make_mut(target).as_mut_slice(),
+                            &mut done,
+                            &mut uv_top,
+                            &mut uv_side,
+                            &mut top,
+                            &mut side,
+                            &mut self.coef,
+                            None,
+                            None,
+                        )?;
+                        continue;
                     }
                     let at = |x: usize, y: usize| {
                         if x < width / 4 && y < height / 4 {
@@ -318,7 +362,7 @@ impl Model {
                         vectors[start + cx..start + (cx + w).min(width / 4)].fill((mv, new));
                         grid[start + cx..start + (cx + w).min(width / 4)].fill(mask as u8)
                     }
-                    if switchable && adjacent > 0 && b.w.min(b.h) >= 8 {
+                    if switchable && adjacent > count && b.w.min(b.h) >= 8 {
                         let size = match (b.w, b.h) {
                             (8, 8) => 3,
                             (8, 16) => 4,
@@ -353,7 +397,10 @@ impl Model {
                         image = Some(frames[refs[r]].clone()?)
                     }
                     let chroma = (b.w >= 8 || b.x % 8 != 0) && (b.h >= 8 || b.y % 8 != 0);
-                    let pixels = width * height;
+                    if chroma {
+                        uv_top[b.x / 8..b.x / 8 + (b.w / 8).max(1)].fill(false);
+                        uv_side[b.y % sb / 8..b.y % sb / 8 + (b.h / 8).max(1)].fill(false);
+                    }
                     for dy in (0..b.h.min(height - b.y)).step_by(64) {
                         for dx in (0..b.w.min(width - b.x)).step_by(64) {
                             for plane in 0..if chroma { 3 } else { 1 } {
@@ -366,7 +413,18 @@ impl Model {
                                 let ph = (b.h.min(64) >> p).max(4);
                                 let bottom = (y0 + ph).min(height >> p);
                                 let right = (x0 + pw).min(stride);
-                                if p == 1 && b.w.min(b.h) < 8 {
+                                for row in y0 / 4..bottom / 4 {
+                                    let start = row * (stride / 4);
+                                    done[plane][start + x0 / 4..start + right / 4].fill(true);
+                                }
+                                if p == 1
+                                    && b.w.min(b.h) < 8
+                                    && (y0..bottom).step_by(2).all(|j| {
+                                        (x0..right)
+                                            .step_by(2)
+                                            .all(|i| grid[(j / 2) * (width / 4) + i / 2] != 0)
+                                    })
+                                {
                                     // A shared chroma transform can cover up to four
                                     // distinct 4x4 luma predictors.
                                     for j in (y0..bottom).step_by(2) {
@@ -459,7 +517,10 @@ impl Model {
             d[2] = 0
         }
         self.coef.reset_counts();
-        self.inter[2] = 0;
+        for a in &mut self.inter {
+            a[2] = 0
+        }
+        self.intra.reset();
         for c in &mut self.motion {
             c[3] = 0
         }

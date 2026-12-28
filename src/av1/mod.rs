@@ -428,6 +428,9 @@ impl Decoder {
             &refs,
             &self.frames,
             seq.depth,
+            screen,
+            seq.filter,
+            seq.edge,
         )?;
         let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];
