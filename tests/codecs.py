@@ -3230,6 +3230,8 @@ with tempfile.TemporaryDirectory() as temp:
                                           (512,64,0,180,16,False,"eight"),
                                           (128,70,0,4000,24,True,"eight"),
                                           (512,64,0,240,16,False,"seed-eight"),
+                                          (512,64,1,180,24,False,"late"),
+                                          (128,70,1,4000,24,True,"late"),
                                           (512,64,1,180,16,True,"plain"),(128,70,23,4000,24,True,"plain"),
                                           (512,64,1,180,24,False,"cross"),
                                           (512,64,1,180,24,True,"cross"),
@@ -3281,6 +3283,8 @@ with tempfile.TemporaryDirectory() as temp:
                 body+="00000000010" if joint and i<16 else "00000000000"
                 means=[0,0]
             active="01" if joint and i==5 else "10" if joint and i==10 else "11"
+            if mode=="late" and i%4==0:
+                active=("01","10","00")[i//4%3]
             body+="0"+active+"0"
             for c in range(2):
                 if active[c]=="0":

@@ -373,6 +373,9 @@ indexed reset or cached predictor state. Up to 256 checkpoints spaced
 128 frames apart supplement the most recent playback position. A first
 seek into a long chain can require decoding from its beginning.
 Inactive and literal planes leave existing predictor state intact.
+A channel silent at reset can become active on a continuation. It starts
+with empty history and a Rice estimate of zero. Its first sample is
+a residual, with no separate initial sample field.
 Joint stereo adds a bit to the signed initial sample and predictor range
 for each plane. The decoder subtracts half the right-minus-left difference
 (rounded down) from the midpoint to recover the left sample, then adds

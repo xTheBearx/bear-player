@@ -223,9 +223,8 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
     let shift = filter.shift;
     let mut history = std::mem::take(&mut filter.history);
     let offset = history.len();
-    if !reset && offset == 0 {
-        return None;
-    }
+    // A plane silent at reset starts with empty history. Its first
+    // continuation carries residuals for every sample, including index zero.
     history.extend_from_slice(pcm);
     let weights = &mut filter.weights;
     let half = 1i64 << (depth - 1);
