@@ -73,7 +73,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Dense 4 GiB AVC/AAC and [10 and 25 GB Y4M movies](https://github.com/xTheBearx/bear-player/actions/runs/52193902398)
 - [x] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
 - [x] Thousands of random seeks and repeated pause/resume cycles
-- [ ] Leak monitoring, malformed and truncated inputs, decoder fuzzing
+- [x] Rust allocation lifetime checks on 19 playback fixtures and Linux endurance RSS logging
+- [x] Malformed and truncated inputs, deterministic image and PCM decoder fuzz tests
 - [ ] A/V synchronization measurements and reference comparisons for every new codec
 - [ ] Physical Windows and Linux tests
 

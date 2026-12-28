@@ -234,3 +234,18 @@ Under **Files → Local media servers**, Bear Player sends an IPv4 SSDP MediaSer
 Open an unencrypted VIDEO_TS directory, its parent folder or VIDEO_TS.IFO. Each title becomes a queue item. Opening VTS_nn_0.IFO limits the queue to that title set. **Video → DVD menu** lists titles and direct disc or root menu button destinations. **J** opens the selected title’s chapters. The indexed reader seeks across split VOBs without merging them on disk.
 
 This supports linear, single-angle titles and native text controls for unconditional JumpTT, JumpVTS_TT and JumpVTS_PTT buttons from the first highlighted navigation pack in the first 4 MiB of each menu VOB. Animated menu graphics, conditional register programs, branching and multi-angle titles are outside this subset. Use a mounted directory for disc images.
+
+### Decoder lifetime checks
+
+Run `cargo run --release --locked --example lifetime -- FILE...` with short
+local fixtures. After one warm-up it measures eight open, middle seek, rewind
+and close cycles per file. Each cycle must return to the original live Rust
+allocation count and byte total. The test also prints peak live bytes above
+baseline. It runs in a separate process so parallel tests cannot distort the
+counts. This measures Rust ownership in the decoding path. Native device memory,
+graphics resources and process RSS need separate monitoring. The Linux endurance
+test records RSS once a minute.
+
+`cargo test --locked --test robustness` runs deterministic truncation and
+payload mutation tests plus 1,024 generated PCM files with exact sample checks
+and invalid channel count variants. These checks cover a limited corpus.
