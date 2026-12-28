@@ -171,11 +171,17 @@ forward, backward and interpolated prediction. Tests cover scaled motion,
 nonzero vector differences, intra macroblocks, split residual transforms,
 in-loop filtering, intensity compensation and reverse seeking. Intra blocks
 in B pictures bypass overlap smoothing per ST 421 section 8.4.5.15.
-Variable quantization in B pictures is unsupported. Range reduction and scaled pictures
+Progressive P and B pictures and Advanced intra pictures accept edge,
+bilevel and explicit macroblock quantizers. Predictor coefficients are
+rescaled using ST 421 section 8.1.3.9. For DQUANT=2 the test compares
+against the equivalent explicit four-edge profile because the reference
+decoder produced identical output with and without the implicit edge change.
+Combined variable quantization and deblocking still need validation.
+Range reduction and scaled pictures
 are unsupported. WVC1 requires a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
 NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,
-changing headers and mixed quantizers remain unsupported.
+and changing headers remain unsupported.
 
 ## ASF audio
 

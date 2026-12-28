@@ -1849,6 +1849,28 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",18)
         example("seek",name+".wmv")
+    # Switch prediction directions between neighbours. A previous
+    # one-direction block contributes to both motion predictor planes.
+    header[extra:extra+4]=bytes.fromhex("46a1801d")
+    for case in range(4):
+        movie=bytearray(header)
+        for i,picture in enumerate(anchors):
+            movie+=chunk("0001"+picture[3:])+chunk(predicted("001",i)[1 if case==0 else 2])
+            bits="0000"+("000","001","010","000")[case]+"0011001"+"00000"*2+"0000110"
+            for mb in range(80):
+                mode=("0","10","11")[(mb+i)%3]
+                if mb%5==4 and case==3:
+                    bits+="11"
+                elif mb%4==3 or mode=="11":
+                    bits+="01"+mode
+                else:
+                    bits+="00"+"000000"+f"{(mb+i)%4:02b}"+mode
+            movie+=chunk(bits)
+        name=f"bidirectional-mix{case}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",18)
+        example("seek",name+".wmv")
     # Exercise non-skipped B macroblocks. Intra and direct modes share the
     # same anchor pair. The split transforms use alternating residual signs.
     for case,(tag,kind) in enumerate([("intra",0),("ac",0),("wide",1),("tall",2),("small",3),("overlap",0)]):
@@ -1888,6 +1910,33 @@ with tempfile.TemporaryDirectory() as temp:
         (root/(name+".avi")).write_bytes(movie)
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",11)
+        example("seek",name+".wmv")
+    # ST 421 tables 43–45. Cover fixed, edge, bilevel and explicit
+    # quantizers on the same P and B residuals. DQUANT=2 implies all
+    # four edges, equivalent to DQUANT=1 with DQPROFILE=00.
+    for case,dq in enumerate(["0","100010","10100111"+"10110","10111011","11001000","11010001","1111010","1110","010"]):
+        header[extra:extra+4]=bytes.fromhex("46a1901d" if case!=8 else "46a1a01d")
+        movie=bytearray(header)
+        for i in range(3):
+            movie+=chunk("0001"+anchors[-1][3:])
+            for direct in (False,True):
+                bits=("0000000"+"10011"+"1"+"00000"*2 if direct else "001"+"10011"+"1"+"00000")+"0000"+dq+"110"
+                for mb in range(80):
+                    bits+=("10" if direct else "0010")+"000001"
+                    if case==6:
+                        bits+=str((mb+i)%2)
+                    if case==7:
+                        bits+=("000","011","11101011")[(mb+i)%3]
+                    bits+="0000011001"+(("10111" if 0<case<8 else "000111") if mb==0 else "")
+                    bits+=f"{(mb+i)%64:06b}{mb%2}00101"
+                movie+=chunk(bits)
+        name=f"bidirectional-dq{case}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        if case==8:
+            assert example("rgb",name+".wmv")==example("rgb","bidirectional-dq1.wmv")
+        else:
+            compare_video(name+".wmv",9)
         example("seek",name+".wmv")
     # A skipped macroblock still uses a remapped reference. Exercise
     # inversion, signed offsets and clipping before fractional motion.
@@ -2178,6 +2227,26 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Signal quantizers after TRANSDCTAB for Advanced intra pictures.
+    stream=sequence+unit(14,"0100010010011000")
+    for i,dq in enumerate(("100010","10110011","11011001","1111010","1110")):
+        quant_picture="1101"+"10011"+"00000"+"11110"+dq
+        for mb in range(80):
+            quant_picture+=("011100" if mb==0 else "00101")+str(int(mb%3!=0))
+            if i==3:
+                quant_picture+=str(mb%2)
+            if i==4:
+                quant_picture+=("000","010","11101010")[mb%3]
+            for j in range(6):
+                quant_picture+=("01"+str((mb+j)%2) if j%2==0 else ("1" if j<4 else "00"))+"0000011001"
+                if mb==j==0:
+                    quant_picture+="10111"
+                quant_picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
+        stream+=unit(13,quant_picture)
+    (root/"quant.vc1").write_bytes(stream)
+    ff("-r","25","-f","vc1","-i","quant.vc1","-c","copy","-packet_size","512","quant.wmv")
+    compare_video("quant.wmv",5)
+    example("seek","quant.wmv")
     intensity=sequence+entry
     for fields in remapped:
         intensity+=unit(13,picture)+unit(13,fields)

@@ -1,7 +1,7 @@
 // Progressive VC-1, SMPTE ST 421 sections 6, 7.1, 8.1 and Annex A.
 // The legacy WMV decoder shares prefix codes, but the integer transform,
 // quantizers, boundary predictors and sequence syntax differ.
-use super::{Bits, Escape, FROM_LEFT, FROM_TOP, Neighbor, SCAN, table};
+use super::{Bits, FROM_LEFT, FROM_TOP, SCAN, table};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Advanced {
@@ -92,7 +92,7 @@ impl Advanced {
         let fast_uv = b.flag()?;
         let extended = b.flag()?;
         let dquant = b.get(2)?;
-        if dquant != 0 {
+        if dquant == 3 {
             return None;
         }
         let variable_transform = b.flag()?;
@@ -457,7 +457,7 @@ impl Sequence {
         let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
         let area = mw * mh * 256;
-        if self.dquant != 0 || past.len() != area * 3 / 2 || future.len() != past.len() {
+        if past.len() != area * 3 / 2 || future.len() != past.len() {
             return None;
         }
         let (q, index, half, uniform) = self.quant(&mut b)?;
@@ -478,6 +478,7 @@ impl Sequence {
         let skip = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
+        let quant_map = QuantMap::read(&mut b, self.dquant, q)?;
         let frame_kind = if !self.variable_transform {
             Some(0)
         } else if b.flag()? {
@@ -494,7 +495,7 @@ impl Sequence {
         let dc = 92 + 2 * b.get(1)?;
         let mut edges = [2 * mw, mw, mw].map(|cols| vec![None::<Neighbor>; 3 * cols]);
         let mut history = vec![[[0i32; 2]; 2]; mw * mh];
-        let mut escape = Escape::default();
+        let mut escape = Escape::new(q, quant_map);
         let mut out = vec![0; past.len()];
         for k in 0..mw * mh {
             let flag = |b: &mut Bits, plane: &Option<Vec<bool>>| match plane {
@@ -527,7 +528,9 @@ impl Sequence {
             };
             let (x, y) = (k % mw, k / mw);
             let mut vectors = [[0; 2]; 2];
-            if both {
+            // ST 421 section 8.4.5.6. A one-direction macroblock still
+            // supplies the scaled direct vector to the other predictor.
+            if !intra {
                 for (a, pos, extent) in [(0, x, mw), (1, y, mh)] {
                     let v = decoder.colocated.get(k)?[a];
                     let offset = pos as i32 * 8;
@@ -587,8 +590,15 @@ impl Sequence {
                 }
             }
             history[k] = vectors;
+            let mut mq = q;
+            if intra && !coded {
+                mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
+            }
             let ac = intra && b.flag()?;
             let mask = if coded { b.code(cbpbook)? } else { 0 };
+            if coded {
+                mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
+            }
             let mut fixed = frame_kind;
             let mut initial = None;
             if !intra && mask != 0 && fixed.is_none() {
@@ -674,8 +684,8 @@ impl Sequence {
                         col,
                         row,
                         slot,
-                        q,
-                        half,
+                        mq,
+                        half && mq == q && !matches!(quant_map, QuantMap::Explicit),
                         uniform,
                         dc,
                         j,
@@ -691,8 +701,8 @@ impl Sequence {
                             &mut b,
                             &mut escape,
                             book,
-                            q,
-                            half,
+                            mq,
+                            half && mq == q && !matches!(quant_map, QuantMap::Explicit),
                             uniform,
                             self.advanced.is_some(),
                             &mut initial,
@@ -771,9 +781,6 @@ impl Sequence {
             }
             b
         };
-        if self.dquant != 0 {
-            return None;
-        }
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced.is_some_and(|a| a.post) {
             b.skip(2)?
@@ -826,6 +833,7 @@ impl Sequence {
         let skips = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
+        let quant_map = QuantMap::read(&mut b, self.dquant, q)?;
         let frame_kind = if !self.variable_transform {
             Some(0)
         } else if b.flag()? {
@@ -870,7 +878,7 @@ impl Sequence {
             let mut predictions =
                 vec![Prediction::default(); if self.filter { frame.len() / 64 } else { 0 }];
             let mut vectors = vec![[[0i32, 0]; 4]; mw + 2];
-            let mut escape = Escape::default();
+            let mut escape = Escape::new(q, quant_map);
             // Three rows retain the top predictors while both rows of
             // the new macroblock overwrite the previous macroblock row.
             let mut history = [2 * mw, mw, mw].map(|cols| vec![None::<Neighbor>; 3 * cols]);
@@ -888,6 +896,7 @@ impl Sequence {
                         Some(flags) => flags[y * mw + x],
                         None => b.flag()?,
                     };
+                    let mut mq = q;
                     let mut pattern = if four && !skip { b.code(cbpbook)? } else { 0 };
                     let mut current = [[0i32; 2]; 4];
                     let mut local = [false; 6];
@@ -910,9 +919,13 @@ impl Sequence {
                                 continue;
                             }
                             local.fill(true);
+                            if symbol < 37 {
+                                mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
+                            }
                             ac = b.flag()?;
                             if symbol >= 37 {
                                 pattern = b.code(cbpbook)?;
+                                mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
                             }
                             break;
                         }
@@ -978,6 +991,7 @@ impl Sequence {
                             current.fill(mv);
                             if symbol >= 37 {
                                 pattern = b.code(cbpbook)?;
+                                mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
                             }
                         }
                     }
@@ -1000,6 +1014,9 @@ impl Sequence {
                         can_predict |=
                             (bx > 0 && intra_map[pos - 1]) || (by > 0 && intra_map[pos - cols]);
                         intra_map[pos] = true;
+                    }
+                    if four && (count < 4 || pattern != 0) {
+                        mq = quant_map.block(&mut b, q, x, y, mw, mh)?;
                     }
                     if four && can_predict {
                         ac = b.flag()?;
@@ -1049,8 +1066,8 @@ impl Sequence {
                                 &mut b,
                                 &mut escape,
                                 book,
-                                q,
-                                half,
+                                mq,
+                                half && mq == q && !matches!(quant_map, QuantMap::Explicit),
                                 uniform,
                                 self.advanced.is_some(),
                                 &mut initial,
@@ -1097,8 +1114,8 @@ impl Sequence {
                                 col,
                                 row,
                                 slot,
-                                q,
-                                half,
+                                mq,
+                                half && mq == q && !matches!(quant_map, QuantMap::Explicit),
                                 uniform,
                                 dc,
                                 j,
@@ -1305,8 +1322,15 @@ impl Sequence {
         let chroma = table(&mut b)?;
         let luma = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
+        let quant_map = if self.advanced.is_some() {
+            QuantMap::read(&mut b, self.dquant, q)?
+        } else {
+            QuantMap::Fixed
+        };
         let step = dc_step(q);
         let default = Neighbor {
+            q,
+            half,
             dc: if self.advanced.is_some() || overlap {
                 0
             } else {
@@ -1326,7 +1350,7 @@ impl Sequence {
                 p.wide = vec![0; p.bytes.len()];
             }
         }
-        let mut escape = Escape::default();
+        let mut escape = Escape::new(q, quant_map);
         for my in 0..h.div_ceil(16) {
             for mx in 0..w.div_ceil(16) {
                 let cbp = b.code(91)?;
@@ -1338,6 +1362,9 @@ impl Sequence {
                 if raw {
                     map.push(b.flag()?);
                 }
+                let mq = quant_map.block(&mut b, q, mx, my, w / 16, h / 16)?;
+                let half = half && mq == q && !matches!(quant_map, QuantMap::Explicit);
+                let q = mq;
                 for j in 0..6 {
                     let color = j >= 4;
                     let (plane, x, y) = if color {
@@ -1347,8 +1374,8 @@ impl Sequence {
                     };
                     let row = plane.stride;
                     let pos = (if color { 1 } else { 1 + j / 2 }) * row + x + 1;
-                    let [left, diag, top] =
-                        [pos - 1, pos - row - 1, pos - row].map(|k| plane.blocks[k]);
+                    let [left, diag, top] = [pos - 1, pos - row - 1, pos - row]
+                        .map(|k| plane.blocks[k].scaled(q, half));
                     let above = if self.advanced.is_some() && (x == 0 || y == 0) {
                         y != 0
                     } else {
@@ -1428,6 +1455,91 @@ impl Sequence {
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
     }
 }
+// ST 421 sections 7.1.1.31 and 7.1.3.4. Boundary bits run clockwise
+// from the left. Only the two all-macroblock profiles consume MQDIFF.
+#[derive(Clone, Copy)]
+enum QuantMap {
+    Implicit(usize),
+    Fixed,
+    Boundary(usize, usize),
+    Binary(usize),
+    Explicit,
+}
+impl QuantMap {
+    fn read(b: &mut Bits, mode: usize, q: usize) -> Option<Self> {
+        let edges = match mode {
+            0 => return Some(Self::Fixed),
+            1 if !b.flag()? => return Some(Self::Fixed),
+            1 => match b.get(2)? {
+                0 => 15,
+                1 => [3, 6, 12, 9][b.get(2)?],
+                2 => 1 << b.get(2)?,
+                _ if b.flag()? => 0,
+                _ => return Some(Self::Explicit),
+            },
+            2 => return Some(Self::Implicit(Self::delta(b, q + 1)?)),
+            _ => return None,
+        };
+        let alt = Self::delta(b, q + 1)?;
+        Some(if edges == 0 {
+            Self::Binary(alt)
+        } else {
+            Self::Boundary(edges, alt)
+        })
+    }
+    fn delta(b: &mut Bits, base: usize) -> Option<usize> {
+        let diff = b.get(3)?;
+        let n = if diff == 7 { b.get(5)? } else { base + diff };
+        (1..=31).contains(&n).then_some(n)
+    }
+    fn block(
+        self,
+        b: &mut Bits,
+        q: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    ) -> Option<usize> {
+        match self {
+            Self::Fixed => Some(q),
+            Self::Binary(alt) => Some(if b.flag()? { alt } else { q }),
+            Self::Explicit => Self::delta(b, q),
+            Self::Implicit(alt) => Some(if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
+                alt
+            } else {
+                q
+            }),
+            Self::Boundary(mask, alt) => {
+                let edges = (x == 0) as usize
+                    | ((y == 0) as usize) << 1
+                    | ((x + 1 == w) as usize) << 2
+                    | ((y + 1 == h) as usize) << 3;
+                Some(if edges & mask != 0 { alt } else { q })
+            }
+        }
+    }
+}
+
+// Escape widths and transform books are selected at picture level,
+// independently of the quantizer used to reconstruct a particular block.
+struct Escape {
+    reader: super::Escape,
+    picture: usize,
+    short: bool,
+}
+impl Escape {
+    fn new(picture: usize, map: QuantMap) -> Self {
+        Self {
+            reader: Default::default(),
+            picture,
+            short: picture < 8 || !matches!(map, QuantMap::Fixed | QuantMap::Implicit(_)),
+        }
+    }
+    fn read(&mut self, b: &mut Bits, book: usize) -> Option<(bool, usize, i32)> {
+        self.reader.read(b, book, self.short)
+    }
+}
 // Section 8.3.6. Both P and B blocks consume the same transform
 // selector and subblock masks. The coded quadrants drive deblocking.
 fn coefficients(
@@ -1448,14 +1560,14 @@ fn coefficients(
     } else if let Some(kind) = fixed {
         (kind, 0)
     } else {
-        SHAPE[transform_code(b, q, false)?]
+        SHAPE[transform_code(b, escape.picture, false)?]
     };
 
     let order = scan(kind, advanced);
     let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
     let parts = 64 / (tw * th);
     let pat = if embedded == 0 {
-        submask(b, q, kind)?
+        submask(b, escape.picture, kind)?
     } else {
         embedded
     };
@@ -1466,7 +1578,7 @@ fn coefficients(
         let mut coeff = [0; 64];
         let mut k = 0;
         loop {
-            let (last, run, v) = escape.read(b, book, q)?;
+            let (last, run, v) = escape.read(b, book)?;
             k += run;
             let value =
                 v * (2 * q as i32 + half as i32) + if uniform { 0 } else { v.signum() * q as i32 };
@@ -1493,6 +1605,33 @@ fn coefficients(
     }
     Some((residual, coded, kind))
 }
+#[derive(Clone, Copy)]
+struct Neighbor {
+    dc: i32,
+    coded: bool,
+    edges: [[i32; 7]; 2],
+    q: usize,
+    half: bool,
+}
+impl Neighbor {
+    // ST 421 section 8.1.3.9, table 74. Generate the rounded Q18
+    // reciprocal directly. Leave the cached unscaled predictor intact.
+    fn scaled(mut self, q: usize, half: bool) -> Self {
+        if self.q == q && self.half == half {
+            return self;
+        }
+        let scale = |v: i32, old: i32, new: i32| {
+            let recip = ((1 << 18) + new / 2) / new;
+            ((i64::from(v) * i64::from(old) * i64::from(recip) + 0x20000) >> 18) as i32
+        };
+        self.dc = scale(self.dc, dc_step(self.q), dc_step(q));
+        let step = |v: usize, h: bool| 2 * v as i32 + h as i32 - 1;
+        for value in self.edges.iter_mut().flatten() {
+            *value = scale(*value, step(self.q, self.half), step(q, half));
+        }
+        self
+    }
+}
 fn intra_coefficients(
     b: &mut Bits,
     escape: &mut Escape,
@@ -1511,10 +1650,10 @@ fn intra_coefficients(
     ac: bool,
 ) -> Option<[i32; 64]> {
     let top = ((row + 2) % 3) * cols + col;
-    let left = if col > 0 { cache[slot - 1] } else { None };
-    let up = if row > 0 { cache[top] } else { None };
+    let left = if col > 0 { cache[slot - 1] } else { None }.map(|v| v.scaled(q, half));
+    let up = if row > 0 { cache[top] } else { None }.map(|v| v.scaled(q, half));
     let diag = if col > 0 && row > 0 {
-        cache[top - 1].map_or(0, |v| v.dc)
+        cache[top - 1].map_or(0, |v| v.scaled(q, half).dc)
     } else {
         0
     };
@@ -1525,6 +1664,8 @@ fn intra_coefficients(
     let pred = if above { up } else { left };
     let active = ac && pred.is_some();
     let default = Neighbor {
+        q,
+        half,
         dc: 0,
         coded: false,
         edges: [[0; 7]; 2],
@@ -1599,6 +1740,8 @@ impl Intra {
                 delta as i32
             };
         let mut block = Neighbor {
+            q,
+            half,
             dc: d,
             coded,
             edges: [[0; 7]; 2],
@@ -1616,7 +1759,7 @@ impl Intra {
             };
             let mut k = 1;
             loop {
-                let (last, run, v) = escape.read(b, book, q)?;
+                let (last, run, v) = escape.read(b, book)?;
                 k += run;
                 a[*scan.get(k)?] = v;
                 if last {
@@ -2059,6 +2202,40 @@ mod plane_tests {
                 bitplane(&mut Bits::new(&bytes), 3, 2).unwrap().unwrap(),
                 expected
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod quant_tests {
+    use super::*;
+    #[test]
+    fn reject_invalid_quantizer_signalling() {
+        for (mode, q, byte) in [(3, 1, 0), (2, 31, 0), (2, 5, 0xe0), (1, 30, 0x84)] {
+            assert!(QuantMap::read(&mut Bits::new(&[byte]), mode, q).is_none());
+        }
+        assert!(QuantMap::read(&mut Bits::new(&[]), 1, 8).is_none());
+        for byte in [0xe0, 0xc0] {
+            assert!(
+                QuantMap::Explicit
+                    .block(&mut Bits::new(&[byte]), 29, 0, 0, 1, 1)
+                    .is_none()
+            );
+        }
+    }
+    #[test]
+    fn boundaries_do_not_consume_macroblock_bits() {
+        for (n, mask) in [1, 2, 4, 8].into_iter().enumerate() {
+            let map = QuantMap::Boundary(mask, 17);
+            for (i, (x, y)) in [(0, 1), (1, 0), (2, 1), (1, 2), (1, 1)]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    map.block(&mut Bits::new(&[]), 8, x, y, 3, 3),
+                    Some(if n == i { 17 } else { 8 })
+                );
+            }
         }
     }
 }

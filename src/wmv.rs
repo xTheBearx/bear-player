@@ -85,7 +85,7 @@ struct Escape {
     run: usize,
 }
 impl Escape {
-    fn read(&mut self, b: &mut Bits, book: usize, q: usize) -> Option<(bool, usize, i32)> {
+    fn read(&mut self, b: &mut Bits, book: usize, short_width: bool) -> Option<(bool, usize, i32)> {
         let mut v = b.code(book)?;
         let mode = if v != 0 {
             0
@@ -99,7 +99,7 @@ impl Escape {
         let (last, run, negative, level) = if mode == 3 {
             let last = b.flag()?;
             if self.level == 0 {
-                if q < 8 {
+                if short_width {
                     self.level = b.get(3)?;
                     if self.level == 0 {
                         self.level = 8 + b.get(1)?
@@ -463,7 +463,7 @@ fn picture(
                         let offset = half * if mode == 1 { 32 } else { 4 };
                         let mut k = usize::from(intra);
                         loop {
-                            let (last, run, v) = escape.read(&mut b, book, q)?;
+                            let (last, run, v) = escape.read(&mut b, book, q < 8)?;
                             k += run;
                             levels[offset + scan.get(k)?] = v;
                             k += 1;
