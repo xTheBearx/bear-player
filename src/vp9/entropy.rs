@@ -84,6 +84,7 @@ fn scan(size: usize, ty: usize) -> &'static [usize] {
 pub fn coeff(
     r: &mut Bool,
     h: &Header,
+    seg: usize,
     size: usize,
     ty: usize,
     dc: usize,
@@ -133,7 +134,7 @@ pub fn coeff(
             _ => 5,
         };
         nonzero = true;
-        let scale = h.q[usize::from(plane > 0)][usize::from(i > 0)];
+        let scale = h.q[seg][usize::from(plane > 0)][usize::from(i > 0)];
         let x = v * scale / if n == 32 { 2 } else { 1 };
         data[pos] = if r.flag()? { -x } else { x };
     }

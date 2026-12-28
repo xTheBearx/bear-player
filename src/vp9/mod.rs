@@ -29,6 +29,9 @@ impl Default for Prob {
 }
 #[derive(Default)]
 struct Header {
+    seg: Segments,
+    levels: [i32; 8],
+    old_map: Vec<u8>,
     refs: [Option<Arc<Picture>>; 3],
     previous: Option<Arc<Picture>>,
     hp: bool,
@@ -47,7 +50,7 @@ struct Header {
     level: i32,
     sharp: i32,
     adjust: [i32; 6],
-    q: [[i32; 2]; 2],
+    q: [[[i32; 2]; 2]; 8],
     key: bool,
 }
 fn signed(r: &mut Bits, n: usize) -> Option<i32> {
@@ -148,13 +151,19 @@ impl Header {
             }
         }
         self.lossless = q == 0 && delta == [0; 3];
-        let ix = |n: i32| (q + n).clamp(0, 255) as usize;
-        self.q = [
-            [DC[ix(delta[0])], AC[ix(0)]],
-            [DC[ix(delta[1])], AC[ix(delta[2])]],
-        ];
-        if r.flag()? {
-            return None;
+        self.seg = dec.seg.clone();
+        self.seg.read(&mut r)?;
+        if self.seg.enabled && !self.key {
+            self.old_map = std::mem::take(&mut dec.map);
+        }
+        for k in 0..8 {
+            let base = self.seg.value(k, 0, q).clamp(0, 255);
+            self.levels[k] = self.seg.value(k, 1, self.level).clamp(0, 63);
+            let ix = |n: i32| (base + n).clamp(0, 255) as usize;
+            self.q[k] = [
+                [DC[ix(delta[0])], AC[ix(0)]],
+                [DC[ix(delta[1])], AC[ix(delta[2])]],
+            ];
         }
         let sb = w.div_ceil(64);
         while 64 << self.tile_x < sb {
@@ -203,6 +212,8 @@ impl Header {
 }
 #[derive(Clone, Copy, Default)]
 struct Cell {
+    seg: usize,
+    predicted: bool,
     reference: usize,
     motion: usize,
     mv: [motion::Mv; 4],
@@ -298,7 +309,28 @@ impl Picture {
             h: height,
             ..Default::default()
         };
-        cell.skip = r.bit(h.prob.skip[a.skip as usize + l.skip as usize])?;
+        if h.seg.enabled {
+            cell.predicted = !h.key
+                && h.seg.update
+                && h.seg.temporal
+                && r.bit(h.seg.predict[a.predicted as usize + l.predicted as usize])?;
+            if h.seg.update && !cell.predicted {
+                cell.seg = r.tree(
+                    &[2, 4, 6, 8, 10, 12, 0, -1, -2, -3, -4, -5, -6, -7],
+                    &h.seg.tree,
+                )?;
+            } else if !h.key && h.old_map.len() == self.rows * self.cols {
+                let mut id = 7;
+                for j in y..(y + height.div_ceil(8)).min(self.rows) {
+                    for i in x..(x + w.div_ceil(8)).min(self.cols) {
+                        id = id.min(h.old_map[j * self.cols + i])
+                    }
+                }
+                cell.seg = id as usize
+            }
+        }
+        cell.skip = h.seg.feature(cell.seg, 3).is_some()
+            || r.bit(h.prob.skip[a.skip as usize + l.skip as usize])?;
         let ctx = match (y > 0, x > self.start) {
             (false, false) => 0,
             (true, false) => 2 * (a.reference == 0) as usize,
@@ -308,7 +340,13 @@ impl Picture {
                 n => n,
             },
         };
-        let inter = !h.key && r.bit(h.prob.motion.intra[ctx])?;
+        let inter = if h.key {
+            false
+        } else if let Some(id) = h.seg.feature(cell.seg, 2) {
+            id != 0
+        } else {
+            r.bit(h.prob.motion.intra[ctx])?
+        };
         let max = ((w.min(height) / 4).ilog2() as usize).min(3);
         cell.tx = if h.tx == 4 && max != 0 && !(inter && cell.skip) {
             let mut u = if y == 0 || a.skip { max } else { a.tx };
@@ -414,8 +452,8 @@ impl Picture {
                     let side = &mut p.left[py / 4..(py + n) / 4];
                     let mut data = [0; 1024];
                     let ctx = top.contains(&1) as usize + side.contains(&1) as usize;
-                    let coded =
-                        !cell.skip && entropy::coeff(r, h, tx, ty, ctx, i, inter, &mut data)?;
+                    let coded = !cell.skip
+                        && entropy::coeff(r, h, cell.seg, tx, ty, ctx, i, inter, &mut data)?;
                     any |= coded;
                     top.fill(coded as usize);
                     side.fill(coded as usize);
@@ -493,6 +531,8 @@ impl Picture {
 }
 #[derive(Default)]
 pub(crate) struct Decoder {
+    seg: Segments,
+    map: Vec<u8>,
     slots: [Option<Arc<Picture>>; 8],
     contexts: [Prob; 4],
     adjust: [i32; 6],
@@ -540,6 +580,14 @@ impl Decoder {
             p.width = m.w.div_ceil(d);
             p.height = m.h.div_ceil(d);
         }
+        if header.seg.enabled {
+            if header.seg.update {
+                self.map = pic.cells.iter().map(|c| c.seg as u8).collect()
+            } else {
+                self.map = header.old_map
+            }
+        }
+        self.seg = header.seg;
         self.adjust = header.adjust;
         if header.keep {
             self.contexts[header.context] = header.prob
@@ -584,5 +632,66 @@ impl Decoder {
             b = &b[n..];
         }
         Some(())
+    }
+}
+
+// VP9 sections 6.2 and 6.4. Segment features and the 8x8 map have
+// independent update flags and persist across hidden reference pictures.
+#[derive(Default, Clone)]
+struct Segments {
+    enabled: bool,
+    update: bool,
+    temporal: bool,
+    absolute: bool,
+    tree: [u8; 7],
+    predict: [u8; 3],
+    data: [[Option<i32>; 4]; 8],
+}
+impl Segments {
+    fn read(&mut self, r: &mut Bits) -> Option<()> {
+        self.enabled = r.flag()?;
+        if !self.enabled {
+            return Some(());
+        }
+        self.update = r.flag()?;
+        if self.update {
+            let probability = |r: &mut Bits| -> Option<u8> {
+                Some(if r.flag()? { r.get(8)? as u8 } else { 255 })
+            };
+            for p in &mut self.tree {
+                *p = probability(r)?
+            }
+            self.temporal = r.flag()?;
+            if self.temporal {
+                for p in &mut self.predict {
+                    *p = probability(r)?
+                }
+            }
+        }
+        if r.flag()? {
+            self.absolute = r.flag()?;
+            for row in &mut self.data {
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = if r.flag()? {
+                        Some(match i {
+                            0 => signed(r, 8)?,
+                            1 => signed(r, 6)?,
+                            2 => r.get(2)? as i32,
+                            _ => 0,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+    fn feature(&self, k: usize, i: usize) -> Option<i32> {
+        self.data[k][i].filter(|_| self.enabled)
+    }
+    fn value(&self, k: usize, i: usize, base: i32) -> i32 {
+        self.feature(k, i)
+            .map_or(base, |v| if self.absolute { v } else { base + v })
     }
 }

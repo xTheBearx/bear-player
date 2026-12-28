@@ -275,6 +275,12 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx-vp9","-threads","1","-b:v","250k",*opts,name)
         compare_video(name,30)
         example("seek",name)
+    for mode in (1,2,3,4):
+        name=f"segmented-{mode}.ivf"
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","20","-c:v","libvpx-vp9",
+           "-threads","1","-b:v","250k","-aq-mode",str(mode),"-g","10",name)
+        compare_video(name,20)
+        example("seek",name)
     for name,pix in [("intra.hevc","yuv420p"),("ten.hevc","yuv420p10le")]:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","8","-pix_fmt",pix,
            "-c:v","libx265","-x265-params","log-level=error:pools=none:wpp=0:keyint=1",name)

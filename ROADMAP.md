@@ -62,7 +62,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] HEVC rectangular B-picture partition compatibility
 - [x] VP8 in IVF, WebM and Matroska
 - [x] VP9 profile 0, single-reference streams with frame-parallel entropy state
-- [ ] VP9 segmentation, compound prediction, backward probability adaptation and profiles 1–3
+- [x] VP9 segmentation and adaptive quantization
+- [ ] VP9 compound prediction, backward probability adaptation and profiles 1–3
 - [x] Optimize and measure 4K playback
 
 The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.

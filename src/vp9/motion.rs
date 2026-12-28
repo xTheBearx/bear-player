@@ -245,7 +245,9 @@ pub fn modes(
             .find(|&&r| r != 0)
             .map_or(2, |&r| 4 * (r == 1) as usize),
     };
-    c.reference = if !r.bit(prob.single[ctx1 * 2])? {
+    c.reference = if let Some(id) = h.seg.feature(c.seg, 2) {
+        id as usize
+    } else if !r.bit(prob.single[ctx1 * 2])? {
         1
     } else {
         let ctx = match factors.as_slice() {
@@ -262,7 +264,12 @@ pub fn modes(
     let (ctx, base) = refs(pic, h, c, x, y, None);
     let decode = |r: &mut Bool| r.tree(&[-2, 2, 0, 4, -1, -3], &prob.mode[ctx * 3..]);
     let small = c.w < 8 || c.h < 8;
-    if !small {
+    if h.seg.feature(c.seg, 3).is_some() {
+        if small {
+            return None;
+        }
+        c.motion = 2
+    } else if !small {
         c.motion = decode(r)?
     }
     c.filter = if h.filter == 4 {

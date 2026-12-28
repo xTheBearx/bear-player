@@ -55,7 +55,7 @@ pub fn apply(pic: &mut Picture, h: &Header) {
                     for y in (sy..p.height.min(sy + 64 / d)).step_by(4) {
                         for x in (sx..p.width.min(sx + 64 / d)).step_by(4) {
                             let cell = pic.cells[(y / 8 * d) * pic.cols + x / 8 * d];
-                            let level = (h.level
+                            let level = (h.levels[cell.seg]
                                 + (h.adjust[cell.reference]
                                     + if cell.reference > 0 {
                                         h.adjust[4 + usize::from(cell.motion != 2)]
