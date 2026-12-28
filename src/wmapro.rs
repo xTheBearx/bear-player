@@ -15,8 +15,30 @@ const ENDS: [[usize; 26]; 2] = [
         656, 812, 1024, 1324, 1764, N,
     ],
 ];
+// Both endpoints of the signed six-bit range introduce five-bit
+// increments. A full increment signals that another group follows.
+fn quantizer(b: &mut Bits<'_>) -> Option<i32> {
+    let raw = b.get(6)? as i32;
+    let mut value = if raw >= 32 { raw - 64 } else { raw };
+    if matches!(value, -32 | 31) {
+        loop {
+            let delta = b.get(5)? as i32;
+            value += value.signum() * delta;
+            // Bound pathological gain and extension chains before synthesis.
+            if value.abs() > 255 {
+                return None;
+            }
+            if delta < 31 {
+                break;
+            }
+        }
+    }
+    Some(value)
+}
+
 pub(crate) struct Track {
     rate: usize,
+    depth: i32,
     stride: usize,
     // Packet number and bit offset of each length prefix.
     starts: Vec<(u32, u32)>,
@@ -26,12 +48,13 @@ impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
+        let depth = short(fmt, 18)? as i32;
         if short(fmt, 0)? != 0x162
             || short(fmt, 2)? != 1
             || !matches!(rate, 44100 | 48000)
-            || short(fmt, 14)? != 16
+            || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
-            || short(fmt, 18)? != 16
+            || !(8..=32).contains(&depth)
             || !matches!(le(fmt, 20)?, 0 | 4)
             || short(fmt, 32)? != 0x40
             || fmt.len() < 36
@@ -115,6 +138,7 @@ impl Track {
         }
         Some(Self {
             rate,
+            depth,
             stride,
             starts,
             window: aac::window(N, false),
@@ -144,11 +168,11 @@ impl Track {
             if !b.flag()? || b.get(10)? != 0 {
                 return None;
             }
-            let raw = b.get(6)? as i32;
-            let quant = if raw >= 32 { raw - 64 } else { raw };
-            if matches!(quant, -32 | 31) {
-                return None;
-            }
+            let quant = quantizer(&mut b)?;
+            // The valid bits in the extension control the scale. The
+            // container can still report a nominal 16-bit output.
+            let base_db = 90 * self.depth / 16 + quant;
+            let full_scale = (1u64 << (self.depth - 1)) as f64;
             let step = b.get(2)? as i32 + 1;
             let mut scale = [0i32; 26];
             let mut level = 0;
@@ -168,8 +192,8 @@ impl Track {
                 pos += symbol >> 8;
                 let bin = spectrum.get_mut(pos)?;
                 let band = ends.partition_point(|&end| end <= pos);
-                let db = 90 + quant + (scale[band] - peak) * step;
-                let gain = 10f64.powf(db as f64 / 20.) / 32768.;
+                let db = base_db + (scale[band] - peak) * step;
+                let gain = 10f64.powf(db as f64 / 20.) / full_scale;
                 let mag = (symbol & 255) as f64;
                 *bin = if b.flag()? { -mag } else { mag } * gain;
                 pos += 1;
@@ -264,6 +288,22 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extended_quantizer_limits() {
+        for (prefix, sign) in [(31u16, 1), (32, -1)] {
+            let bytes = ((prefix << 10) | (31 << 5) | 3).to_be_bytes();
+            let mut b = Bits::new(&bytes);
+            assert_eq!(quantizer(&mut b), Some(sign * (prefix as i32 + 34)));
+            assert_eq!(b.pos, 16);
+            let mut b = Bits::new(&bytes);
+            b.end = 15;
+            assert_eq!(quantizer(&mut b), None);
+        }
+        let mut flood = [255; 8];
+        flood[0] = 0x7f;
+        assert_eq!(quantizer(&mut Bits::new(&flood)), None);
+    }
+
     fn header() -> Vec<u8> {
         let mut f = vec![0u8; 36];
         for (offset, value) in [

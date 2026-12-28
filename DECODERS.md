@@ -313,10 +313,18 @@ The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-16-bit mono audio, 44.1 or 48 kHz, 18 bytes of extended format data and
+8- to 32-bit mono audio, 44.1 or 48 kHz, 18 bytes of extended format data and
 encode options 0x40. It decodes length-prefixed 2048-sample frames in each
-packet, including silence, signed quantizers from −31 to 30, four scale
+packet, including silence, extended signed quantizers, four scale
 steps and explicit run/level coding. The first frame primes the overlap.
+The extended header supplies the valid bit count, even when the nominal
+WAV depth is 16. Measured pulse levels give a base gain in dB of
+floor(90 × valid bits / 16), normalized by 2 to the power of (valid bits − 1).
+Quantizer endpoints −32 and +31 introduce five-bit increments in the
+same direction. A value of 31 continues the chain. Bear Player rejects
+absolute quantizers above 255 to bound synthesis gain. Tests compare
+each overlapping block separately, including quiet frames and mixed
+nominal and valid depths at both sample rates.
 The index stores up to four million frame locations. Packets can hold
 multiple frames. A frame can cross one packet boundary, including within
 its length prefix. Seeking reads one predecessor and up to 16 output frames.

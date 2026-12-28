@@ -1896,6 +1896,37 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.00002
         example("seek",name+".wav",name+".wma")
     print("Packed and split WMA Professional frames OK")
+    # Explicit gain extensions on both sides of the signed range.
+    # Valid bits in the extended header may differ from the WAV field.
+    for rate in (44100,48000):
+        for nominal,depth in [(8,8),(16,16),(16,20),(24,24),(16,24),(32,32)]:
+            stem=f"pro-gain-{rate}-{nominal}-{depth}"
+            fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,128,nominal,18,depth,4,0,0,64)
+            data=bytearray()
+            levels=[-95,-65,-63,-62,-33,-32,-31,0,30,31,32,45,61,62,63,0]
+            for i,q in enumerate(levels*3):
+                base=min(31,max(-32,q))
+                gain=f"{base%64:06b}"
+                if base in (-32,31):
+                    repeats,last=divmod(abs(q-base),31)
+                    gain+="11111"*repeats+f"{last:05b}"
+                # One signed coefficient, uniform scale across all bands.
+                body="00011"+"0"*10+gain+"00"+"1"*26+"000"+str(i%2)+"010101100"
+                packet=f"{i%16:04b}"+"0"*13+f"{len(body)+11:011b}"+body
+                data+=int(packet.ljust(1024,"0"),2).to_bytes(128,"big")
+            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+            ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            actual=array.array("f",example("pcm",stem+".wav"))
+            assert len(actual)==2*len(ref)==47*4096 and max(map(abs,ref))>0.1
+            for j in range(0,len(ref),2048):
+                block=ref[j:j+2048]
+                error=max(abs(a-b) for a,b in zip(actual[2*j:2*j+4096:2],block))
+                assert error<0.00001*max(map(abs,block)),(stem,j,error,max(map(abs,block)))
+            assert actual.tobytes()==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional sample precision and extended gains OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.
