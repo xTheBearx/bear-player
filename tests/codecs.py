@@ -402,6 +402,23 @@ with tempfile.TemporaryDirectory() as temp:
         data[-2:]=crc.to_bytes(2,"big")
         return bytes(data)
     assert mapped(512)==dep
+    # E.1.3.2.27. Repackage the stereo core with block offsets just
+    # below, at and above the 512-word boundary.
+    original=f"{int.from_bytes(core,'big'):0{len(core)*8}b}"
+    assert original[107]=="0"
+    for words in (511,512,513):
+        width=4+(words-1).bit_length()
+        offsets="".join(f"{pos+5*width:0{width}b}" for pos in (2378,3781,4356,4931,5506))
+        bits=original[:21]+f"{words-1:011b}"+original[32:107]+"1"+offsets+original[108:-16]
+        data=checksum(bytearray(int(bits.ljust(words*16,"0"),2).to_bytes(words*2,"big")))
+        name=f"block-start-{words}.eac3"
+        (root/name).write_bytes(data*8)
+        pcm=array.array("f",example("pcm",name))
+        ref=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(pcm)==len(ref)==8*1536*2
+        assert max(abs(x-y) for x,y in zip(pcm,ref))<0.002
+        example("seek",name)
+    print("E-AC-3 variable-width block offsets and seeking OK")
     for mask,channels in [(512,4),(40960,2)]:
         name=f"dependent-{mask}.eac3"
         (root/name).write_bytes((core+mapped(mask))*8)

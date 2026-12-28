@@ -1051,7 +1051,12 @@ impl Decoder {
             e.spectral.attenuations(b, n)?
         }
         if count != 1 && b.flag()? {
-            return None;
+            // ETSI TS 102 366 E.1.3.2.27. Sequential decoding already
+            // locates each block. Skip the optional bit offsets, whose
+            // width changes at powers of two in 16-bit words.
+            let words = b.data.len() / 2;
+            let width = 4 + (usize::BITS - words.checked_sub(1)?.leading_zeros()) as usize;
+            b.skip((count - 1) * width)?;
         }
         f.a.slow = 19;
         f.a.fast = 83;
