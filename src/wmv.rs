@@ -551,6 +551,8 @@ fn picture(
 #[derive(Default)]
 pub(crate) struct Decoder {
     reference: Option<Vec<u8>>,
+    past: Option<Vec<u8>>,
+    colocated: Vec<[i32; 2]>,
 }
 impl Decoder {
     pub(crate) fn decode(
@@ -576,6 +578,14 @@ impl Decoder {
         self.present(frame, w, h)
     }
     fn present(&mut self, frame: Vec<u8>, w: usize, h: usize) -> Option<Vec<u8>> {
+        let visible = Self::crop(&frame, w, h)?;
+        self.reference = Some(frame);
+        Some(visible)
+    }
+    pub(crate) fn anchor_pixels(&self, w: usize, h: usize) -> Option<Vec<u8>> {
+        Self::crop(self.reference.as_deref()?, w, h)
+    }
+    fn crop(frame: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         let width = w.next_multiple_of(16);
         let height = h.next_multiple_of(16);
         let mut visible = Vec::with_capacity(w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
@@ -591,7 +601,6 @@ impl Decoder {
             }
             start = end;
         }
-        self.reference = Some(frame);
         Some(visible)
     }
 }

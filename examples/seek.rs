@@ -148,6 +148,15 @@ fn main() {
                 assert!(live.frames[0] == all.frames[n], "{name} frame {n}")
             }
         }
+        if path
+            .file_stem()
+            .is_some_and(|v| v.to_string_lossy().starts_with("bidirectional-"))
+        {
+            for n in (0..count).rev() {
+                live.prepare(n).unwrap();
+                assert!(live.frames[0] == all.frames[n], "{name} reverse frame {n}");
+            }
+        }
         println!("Seek OK {name}")
     }
 }

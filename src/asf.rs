@@ -33,7 +33,7 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
 struct Parser {
     first_ms: Option<usize>,
     startup: [Option<usize>; 3],
-    pictures: Option<Vec<(u64, usize, u64, bool)>>,
+    pictures: Option<Vec<(u64, usize, u64, bool, bool)>>,
     id: usize,
     track: Track,
     fmt: Vec<u8>,
@@ -84,6 +84,7 @@ impl Parser {
         }
         if let Some(v) = &mut self.pictures {
             let mut predicted = false;
+            let mut bidir = false;
             let vc_repeat = if matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
                 let (w, h) = (le(&self.fmt, 0)?, le(&self.fmt, 4)?);
                 let extra = self.fmt.get(51..)?;
@@ -92,8 +93,11 @@ impl Parser {
                 } else {
                     wmv::vc1::Sequence::wvc1(extra, w, h)
                 };
+                bidir = seq.is_some_and(|s| s.b_picture(payload));
                 predicted = seq.is_some_and(|s| s.wmv3_predicted(payload));
-                size == payload.len() && seq.and_then(|s| s.repeats(payload, w, h)).is_some()
+                size == payload.len()
+                    && !seq.is_some_and(|s| s.needs_pair())
+                    && seq.and_then(|s| s.repeats(payload, w, h)).is_some()
             } else {
                 false
             };
@@ -110,7 +114,7 @@ impl Parser {
                     && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?)
                         .is_some();
             let (start, end) = if repeat {
-                let &(a, _, b, _) = v.last()?;
+                let &(a, _, b, _, _) = v.last()?;
                 (a, b)
             } else {
                 (
@@ -118,7 +122,7 @@ impl Parser {
                     self.track.length.checked_add(size as u64)?,
                 )
             };
-            v.push((start, time, end, key));
+            v.push((start, time, end, key && !bidir, bidir));
         }
         Some(())
     }
@@ -387,9 +391,12 @@ struct Picture {
     // Nearest independent frame and the frame supplying these pixels.
     anchor: usize,
     source: usize,
+    distance: usize,
+    future: Option<usize>,
 }
 struct Pictures {
     offsets: Vec<Picture>,
+    display: Vec<usize>,
     timeline: Timeline,
     fps: f64,
     w: usize,
@@ -410,17 +417,42 @@ impl Pictures {
         };
         // An empty byte range represents black before the first picture.
         if let Some(t) = audio_start.filter(|&t| t < frames[0].1) {
-            frames.insert(0, (0, t, 0, true));
+            frames.insert(0, (0, t, 0, true, false));
         }
         let (timeline, _) = Timeline::ordered(
             frames.iter().map(|f| f.1 as f64 / 1000.).collect(),
             1. / fps,
         )?;
         let mut offsets = Vec::<Picture>::with_capacity(frames.len());
+        // Decode the future anchor before its dependent B pictures. Keep
+        // each B run ahead of that anchor on the presentation timeline.
+        let mut display = Vec::with_capacity(frames.len());
         let mut anchor = 0;
-        for (i, (start, _, end, key)) in frames.into_iter().enumerate() {
-            if key {
-                anchor = i
+        let mut prior = 0;
+        let mut distance = 0;
+        let mut held = None;
+        for (i, (start, _, end, key, bidir)) in frames.into_iter().enumerate() {
+            if bidir {
+                if held.is_none() {
+                    return None;
+                }
+                display.push(i);
+            } else {
+                if let Some(old) = held.take() {
+                    display.push(old);
+                }
+                if start == end {
+                    display.push(i)
+                } else {
+                    held = Some(i);
+                }
+                prior = anchor;
+                if key {
+                    anchor = i;
+                    distance = 0;
+                } else {
+                    distance += 1;
+                }
             }
             let source = offsets
                 .last()
@@ -429,12 +461,18 @@ impl Pictures {
             offsets.push(Picture {
                 start,
                 end,
-                anchor,
+                anchor: if bidir { prior } else { anchor },
                 source,
+                distance,
+                future: held.filter(|_| bidir),
             });
+        }
+        if let Some(old) = held {
+            display.push(old);
         }
         Some(Self {
             offsets,
+            display,
             timeline,
             fps,
             w: le(&p.fmt, 0)?,
@@ -484,6 +522,7 @@ pub(crate) struct Video {
     input: BufReader<Elementary>,
     audio: Option<(Reader, u64)>,
     current: Option<usize>,
+    decoded_from: usize,
     decoder: wmv::Decoder,
 }
 impl Video {
@@ -504,6 +543,7 @@ impl Video {
                 input,
                 audio,
                 current: None,
+                decoded_from: 0,
                 decoder: Default::default(),
             },
             n as u64,
@@ -532,8 +572,19 @@ impl Video {
         Some(())
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
-        let target = *self.pictures.offsets.get(n)?;
+        let target = *self.pictures.offsets.get(*self.pictures.display.get(n)?)?;
         if self.current == Some(target.source) {
+            return Some(());
+        }
+        // The just-displayed B picture already required this anchor.
+        // Present it directly without decoding the entire GOP again.
+        if self.current.and_then(|i| self.pictures.offsets[i].future) == Some(target.source) {
+            let pixels = self
+                .decoder
+                .anchor_pixels(self.pictures.w, self.pictures.h)?;
+            m.frames.clear();
+            m.yuv(&pixels, b"420")?;
+            self.current = Some(target.source);
             return Some(());
         }
         if self.current.is_none() {
@@ -542,13 +593,22 @@ impl Video {
         let first = self
             .current
             .take()
-            .filter(|&i| i >= target.anchor && i < target.source)
-            .map_or(target.anchor, |i| i + 1);
+            .filter(|&i| {
+                self.decoded_from <= target.anchor && i >= target.anchor && i < target.source
+            })
+            .map_or_else(
+                || {
+                    self.decoded_from = target.anchor;
+                    self.decoder = Default::default();
+                    target.anchor
+                },
+                |i| i + 1,
+            );
         let mut data = Vec::new();
         for i in first..=target.source {
             index::active()?;
             let pic = self.pictures.offsets[i];
-            if pic.source != i {
+            if pic.source != i || (i != target.source && pic.future.is_some()) {
                 continue;
             }
             let len = usize::try_from(pic.end - pic.start).ok()?;
@@ -560,7 +620,7 @@ impl Video {
             self.input.read_exact(&mut data).ok()?;
             m.frames.clear();
             self.pictures
-                .show(m, &data, &mut self.decoder, i - pic.anchor)?;
+                .show(m, &data, &mut self.decoder, pic.distance)?;
         }
         self.current = Some(target.source);
         Some(())
@@ -590,6 +650,7 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
             data.extend_from_slice(b.get(pos as usize..(pos + end - start) as usize)?);
         }
+        let base = m.frames.len();
         let mut decoder = wmv::Decoder::default();
         for (i, pic) in pictures.offsets.iter().enumerate() {
             index::active()?;
@@ -601,10 +662,16 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
                     m,
                     data.get(pic.start as usize..pic.end as usize)?,
                     &mut decoder,
-                    i - pic.anchor,
+                    pic.distance,
                 )?;
             }
             ok = true;
+        }
+        if pictures.display.iter().enumerate().any(|(n, &i)| n != i) {
+            let mut decoded = m.frames.split_off(base);
+            for index in pictures.display {
+                m.frames.push(std::mem::take(decoded.get_mut(index)?));
+            }
         }
     }
     ok.then_some(())

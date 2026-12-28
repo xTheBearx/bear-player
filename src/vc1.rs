@@ -338,6 +338,15 @@ impl Sequence {
         }
         None
     }
+    pub(crate) fn needs_pair(self) -> bool {
+        self.bframes && self.advanced.is_none()
+    }
+    pub(crate) fn b_picture(self, data: &[u8]) -> bool {
+        self.needs_pair()
+            && data
+                .first()
+                .is_some_and(|v| v & (48 >> (self.range as usize + self.interp as usize)) == 0)
+    }
     pub(crate) fn wmv3_predicted(self, data: &[u8]) -> bool {
         self.advanced.is_none()
             && data
@@ -352,11 +361,35 @@ impl Sequence {
         decoder: &mut super::Decoder,
         distance: usize,
     ) -> Option<Vec<u8>> {
+        if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+            return None;
+        }
+        if self.b_picture(data) {
+            let mut b = Bits::new(data);
+            b.skip(4 + self.interp as usize + self.range as usize)?;
+            let code = b.get(3)?;
+            let code = if code == 7 { 7 + b.get(4)? } else { code };
+            let frame = if code == 22 {
+                self.decode(data, w, h)?
+            } else {
+                self.bidirectional(b, w, h, code, decoder, distance)?
+            };
+            return super::Decoder::crop(&frame, w, h);
+        }
+        if self.needs_pair() {
+            decoder.past = decoder.reference.clone();
+            decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
+        }
         let frame = if distance == 0 {
             self.decode(data, w, h)?
         } else {
             let mut frame = decoder.reference.take()?;
-            self.predicted(data, w, h, Some((&mut frame, distance)))?;
+            self.predicted(
+                data,
+                w,
+                h,
+                Some((&mut frame, distance, &mut decoder.colocated)),
+            )?;
             frame
         };
         decoder.present(frame, w, h)
@@ -367,17 +400,228 @@ impl Sequence {
     pub(crate) fn repeats(&self, data: &[u8], w: usize, h: usize) -> Option<()> {
         self.predicted(data, w, h, None)
     }
+    // ST 421 section 8.4.5, figures 68-70. Direct motion scales the
+    // collocated vector from the later anchor in quarter-sample units.
+    fn bidirectional(
+        &self,
+        mut b: Bits,
+        w: usize,
+        h: usize,
+        code: usize,
+        decoder: &super::Decoder,
+        distance: usize,
+    ) -> Option<Vec<u8>> {
+        let scale = *[
+            128, 85, 170, 64, 192, 51, 102, 153, 204, 43, 215, 37, 74, 111, 148, 185, 222, 32, 96,
+            160, 224,
+        ]
+        .get(code)?;
+        let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        let area = mw * mh * 256;
+        if self.dquant != 0 || past.len() != area * 3 / 2 || future.len() != past.len() {
+            return None;
+        }
+        let (q, index, half, uniform) = self.quant(&mut b)?;
+        let mut range = 0;
+        if self.extended {
+            for _ in 0..3 {
+                if !b.flag()? {
+                    break;
+                }
+                range += 1;
+            }
+        }
+        let cubic = b.flag()?;
+        let direct = bitplane(&mut b, mw, mh)?;
+        let skip = bitplane(&mut b, mw, mh)?;
+        let mvbook = 115 + b.get(2)?;
+        let cbpbook = 119 + b.get(2)?;
+        let fixed = !self.variable_transform || (b.flag()? && b.get(2)? == 0);
+        let selector = table(&mut b)?;
+        let book = if index <= 8 && selector == 0 {
+            114
+        } else {
+            97 + 2 * selector
+        };
+        b.skip(1)?;
+        let mut history = vec![[[0i32; 2]; 2]; mw * mh];
+        let mut escape = Escape::default();
+        let mut out = vec![0; past.len()];
+        for k in 0..mw * mh {
+            let flag = |b: &mut Bits, plane: &Option<Vec<bool>>| match plane {
+                Some(flags) => Some(flags[k]),
+                None => b.flag(),
+            };
+            let both = flag(&mut b, &direct)?;
+            let skipped = flag(&mut b, &skip)?;
+            let first = if !skipped && !both {
+                b.code(mvbook)? + 1
+            } else {
+                0
+            };
+            let delta = difference(&mut b, first % 37, range, !cubic)?;
+            let mode = if both {
+                2
+            } else if !b.flag()? {
+                usize::from(scale >= 128)
+            } else if !b.flag()? {
+                usize::from(scale < 128)
+            } else {
+                2
+            };
+            let (x, y) = (k % mw, k / mw);
+            let mut vectors = [[0; 2]; 2];
+            if both {
+                for (a, pos, extent) in [(0, x, mw), (1, y, mh)] {
+                    let v = decoder.colocated.get(k)?[a];
+                    let offset = pos as i32 * 8;
+                    let v = 4 * (v >> 2).clamp(-8 - offset, extent as i32 * 8 - offset) + (v & 3);
+                    for i in 0..2 {
+                        let product = v * (scale - 256 * i as i32);
+                        let d = if cubic {
+                            (product + 128) >> 8
+                        } else {
+                            2 * ((product + 255) >> 9)
+                        };
+                        vectors[i][a] =
+                            d.clamp(-60 - 8 * offset, 64 * extent as i32 - 4 - 8 * offset);
+                    }
+                }
+            }
+            let mut coded = both && !skipped;
+            if !both {
+                let mut diffs = [[0; 2]; 2];
+                diffs[mode.min(1)] = delta;
+                coded = first >= 37;
+                if mode == 2 && coded {
+                    let second = b.code(mvbook)? + 1;
+                    diffs[0] = difference(&mut b, second % 37, range, !cubic)?;
+                    coded = second >= 37;
+                }
+                for dir in 0..2 {
+                    if mode != 2 && mode != dir {
+                        continue;
+                    }
+                    for (axis, pos, extent) in [(0, x, mw), (1, y, mh)] {
+                        let left = if x == 0 { 0 } else { history[k - 1][dir][axis] };
+                        let predictor = if y == 0 {
+                            left
+                        } else {
+                            let up = history[k - mw][dir][axis];
+                            if mw == 1 {
+                                up
+                            } else {
+                                let side = history
+                                    [if x + 1 == mw { k - mw - 1 } else { k - mw + 1 }][dir][axis];
+                                up.clamp(side.min(left), side.max(left))
+                            }
+                        };
+                        let origin = pos as i32 * 32;
+                        let v = predictor.clamp(-28 - origin, extent as i32 * 32 - 4 - origin);
+                        let limit = 1 << (WIDTHS[range][axis] - 1);
+                        vectors[dir][axis] =
+                            (v + diffs[dir][axis] + limit).rem_euclid(2 * limit) - limit;
+                    }
+                }
+            }
+            history[k] = vectors;
+            let mask = if coded { b.code(cbpbook)? } else { 0 };
+            if mask != 0 && !fixed {
+                return None;
+            }
+            for p in 0..3 {
+                let size = if p == 0 { 16 } else { 8 };
+                let stride = mw * size;
+                let base = [0, area, area + area / 4][p];
+                let mv: [[i32; 2]; 2] = std::array::from_fn(|i| {
+                    let v = vectors[i];
+                    if p == 0 {
+                        v
+                    } else {
+                        v.map(|t| {
+                            let d = (t + i32::from(t & 3 == 3)) >> 1;
+                            // Match the legacy WMV3 decoder convention on the second
+                            // pass of bidirectional compensation.
+                            if self.fast_uv && mode == 2 && i == 1 {
+                                d.signum() * ((d.abs() + 1) & !1)
+                            } else if self.fast_uv {
+                                d / 2 * 2
+                            } else {
+                                d
+                            }
+                        })
+                    }
+                });
+                for py in y * size..(y + 1) * size {
+                    for px in x * size..(x + 1) * size {
+                        let sample = |i: usize| {
+                            interpolate(
+                                &[past, future][i][base..],
+                                stride,
+                                [stride, mh * size],
+                                [px, py],
+                                mv[i],
+                                distance % 2 == 0,
+                                p == 0 && cubic,
+                            )
+                        };
+                        out[base + py * stride + px] = if mode == 2 {
+                            (sample(0) + sample(1) + 1) >> 1
+                        } else {
+                            sample(mode)
+                        } as u8;
+                    }
+                }
+            }
+            for j in 0..6 {
+                if mask & (32 >> j) == 0 {
+                    continue;
+                }
+                let mut coeff = [0; 64];
+                let mut z = 0;
+                loop {
+                    let (last, run, v) = escape.read(&mut b, book, q)?;
+                    z += run;
+                    let value = v * (2 * q as i32 + half as i32)
+                        + if uniform { 0 } else { v.signum() * q as i32 };
+                    if !(-2048..=2047).contains(&value) {
+                        return None;
+                    }
+                    coeff[*super::INTER.get(z)?] = value;
+                    if last {
+                        break;
+                    }
+                    z += 1;
+                }
+                let (base, stride) = if j < 4 {
+                    (
+                        (16 * y + 8 * (j / 2)) * mw * 16 + 16 * x + 8 * (j % 2),
+                        mw * 16,
+                    )
+                } else {
+                    (area + (j - 4) * area / 4 + 8 * y * mw * 8 + 8 * x, mw * 8)
+                };
+                for (i, r) in inverse(coeff).into_iter().enumerate() {
+                    let dst = &mut out[base + i / 8 * stride + i % 8];
+                    *dst = (*dst as i32 + r).clamp(0, 255) as u8;
+                }
+            }
+        }
+        self.finish(&mut b)?;
+        Some(out)
+    }
     fn predicted(
         &self,
         data: &[u8],
         w: usize,
         h: usize,
-        target: Option<(&mut Vec<u8>, usize)>,
+        target: Option<(&mut Vec<u8>, usize, &mut Vec<[i32; 2]>)>,
     ) -> Option<()> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
         }
-        let mut rounding = target.as_ref().is_some_and(|(_, n)| n % 2 == 0);
+        let mut rounding = target.as_ref().is_some_and(|(_, n, _)| n % 2 == 0);
         let payload;
         let mut b = if let Some(adv) = self.advanced {
             payload = self.payload(data, w, h)?;
@@ -469,7 +713,7 @@ impl Sequence {
         };
         let selector = table(&mut b)?;
         let dc = 92 + 2 * b.get(1)?;
-        if let Some((frame, _)) = target {
+        if let Some((frame, _, colocated)) = target {
             let bilinear = mode == if q <= 12 { 4 } else { 0 };
             let halfpel = bilinear || mode == 2;
             let book = if index <= 8 && selector == 0 {
@@ -666,6 +910,9 @@ impl Sequence {
                         a.sort_unstable();
                         (a[(count - 1) / 2] + a[count / 2]) / 2
                     });
+                    if self.needs_pair() {
+                        colocated[y * mw + x] = chroma;
+                    }
                     // Deblocking compares the nominal chroma vector before
                     // FASTUVMC rounds it for sample interpolation.
                     let nominal = chroma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
@@ -939,7 +1186,10 @@ impl Sequence {
         } else {
             let mut b = Bits::new(data);
             b.skip(2 + self.interp as usize)?;
-            if self.range && b.flag()? || b.flag()? || self.bframes && !b.flag()? {
+            if self.range && b.flag()?
+                || b.flag()?
+                || self.bframes && !b.flag()? && b.get(7)? != 127
+            {
                 return None;
             }
             b.skip(7)?;

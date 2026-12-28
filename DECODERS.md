@@ -162,7 +162,7 @@ prediction, overlap smoothing and deblocking beside inter blocks.
 Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
 only inter predictors and switches to intra when fewer than two remain.
 Transform sizes can also be selected per macroblock or per coded inter block.
-Unsupported features include B pictures,
+WMV3 Main profile supports progressive B and BI pictures. ASF playback reorders coded anchors and keeps the pair available for direct, forward, backward and interpolated prediction. B-picture tests cover scaled motion, nonzero vector differences, fixed 8×8 residuals and reverse seeking. Unsupported features include intra blocks inside B pictures, B-picture in-loop filtering, Advanced profile B prediction,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including

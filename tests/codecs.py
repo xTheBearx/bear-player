@@ -1784,6 +1784,7 @@ with tempfile.TemporaryDirectory() as temp:
     for profile,tag in [(0x06,"simple"),(0x46,"main"),(0x46,"filtered"),(0x46,"overlap")]:
         header[extra:extra+4]=bytes([profile,0xa9 if tag=="filtered" else 0xa1,0x82 if tag=="overlap" else 0x80,0x0d])
         movie=bytearray(header)
+        anchors=[]
         for i,q in enumerate([3,6,8,9,12,19]):
             high=q<=8
             picture="0"*10+f"{q:05b}"+("0000" if high else "11110")
@@ -1797,6 +1798,7 @@ with tempfile.TemporaryDirectory() as temp:
                     if mb==j==0:
                         picture+=("101" if q<8 else "0001")+"11"
                     picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+            anchors.append(picture)
             movie+=chunk(picture)
             for packet in predicted("001",i):
                 movie+=chunk(packet)
@@ -1807,6 +1809,45 @@ with tempfile.TemporaryDirectory() as temp:
         (root/(name+".avi")).write_bytes(movie)
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",36)
+        example("seek",name+".wmv")
+    # Decode-order anchors followed by B or BI pictures. The AVI mux
+    # template marks even dependent pictures as keys, testing header parsing.
+    header[extra:extra+4]=bytes.fromhex("46a1801d")
+    for case,(fraction,cubic,choice,mode) in enumerate([
+            ("000","0",0,"11"),("000","1",2,"11"),
+            ("001","1",0,"11"),("010","1",0,"11"),
+            ("000","0",1,"010"),("000","0",1,"0110"),
+            ("001","0",1,"0111"),("000","0",None,None)]):
+        movie=bytearray(header)
+        for i,picture in enumerate(anchors):
+            movie+=chunk("0001"+picture[3:])
+            if choice is None:
+                if i:
+                    movie+=chunk("00001111111"+picture[3:])
+            else:
+                movie+=chunk(predicted("001",i)[choice])
+                movie+=chunk("0000"+fraction+"001100"+cubic+"00000"*2+"0000110"+mode*80)
+        name=f"bidirectional-{case}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",11 if choice is None else 18)
+        example("seek",name+".wmv")
+    # First macroblock has explicit forward, backward or dual motion.
+    # Direct and one-vector residuals carry an escaped coefficient.
+    motion=["00"+"000000"+"00"+mode+("01"+mode)*79 for mode in ("0","10","11")]
+    residue="000001"+"0000011001"+"10111"+"000000010000"
+    motion.extend(["00"+"010"+"11"+"000000"+"00"+"0111"*79,
+                   "10"+residue+"11"*79,"00"+"010"+"0"+residue+"010"*79])
+    for case,blocks in enumerate(motion):
+        movie=bytearray(header)
+        for i,picture in enumerate(anchors):
+            movie+=chunk("0001"+picture[3:])
+            movie+=chunk(predicted("001",i)[1])
+            movie+=chunk("0000000"+"001100"+"1"+"00000"*2+"0000110"+blocks)
+        name=f"bidirectional-explicit-{case}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",18)
         example("seek",name+".wmv")
     # A skipped macroblock still uses a remapped reference. Exercise
     # inversion, signed offsets and clipping before fractional motion.
