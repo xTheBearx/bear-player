@@ -324,6 +324,9 @@ and 26 zero deltas respectively. With fixed headers it followed 24 for
 positions in the reference packets gives matching PCM at all five sizes.
 Those counts are diagnostic results for this reference build. The player
 keeps the frequency grid pending verification with legacy encoder output.
+Run `python3 tests/wma1_windows.py` after building the release `pcm` example
+to compare both layouts against the local FFmpeg build. The diagnostic
+prints the error for each layout and requires one match per window size.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
