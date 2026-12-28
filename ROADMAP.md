@@ -92,6 +92,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless literal blocks, omitted low bits, 16/24-bit PCM, multichannel downmix and indexed WAV/ASF playback
 - [x] WMA Lossless reset frames with single-stage adaptive prediction, Rice residuals, inactive channels, 16- and 24-bit PCM comparisons and seeks
 - [x] WMA Lossless adaptive Rice decay, common factor restoration and omitted low bits in predictive frames
+- [x] WMA Lossless optional per-channel position fields in reset and continuation frames
 - [x] WMA Lossless single-stage continuation frames with bounded predictor checkpoints and sample-exact WAV/ASF seek comparisons
 - [x] WMA Lossless predictor cascades with one to eight stages per channel, unequal orders and 24-bit stereo tests at 128 and 512 samples per frame
 - [x] WMA Lossless joint stereo including 17- and 25-bit differences, inactive planes and scaling after stereo reconstruction

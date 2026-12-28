@@ -318,6 +318,9 @@ or 0x46. Literal channel planes contain 16- or 24-bit signed samples,
 optionally with a common number of trailing zero bits omitted.
 The reader shares the WMA Professional packet index and continuation
 handling. Every frame contributes samples, including the first.
+Each active predictive plane may carry an optional field with a width
+of log₂(frame length) (nine bits at 512 samples).
+Varying this field did not change the reference PCM in synthetic tests.
 
 Predictive sequences begin with a reset and use one to eight adaptive filters per
 channel (16 to 256 taps in multiples of eight) with independent channels

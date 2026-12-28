@@ -191,7 +191,9 @@ fn predict(
     pcm: &mut [i32],
 ) -> Option<()> {
     if b.flag()? {
-        return None;
+        // Optional per-plane position. Its width tracks the frame size.
+        // Varying the position leaves reference PCM unchanged.
+        b.skip(pcm.len().checked_ilog2()? as usize)?;
     }
     let precision = depth + usize::from(joint);
     if reset {

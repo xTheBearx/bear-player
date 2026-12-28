@@ -2815,7 +2815,11 @@ with tempfile.TemporaryDirectory() as temp:
             for c in range(2):
                 if active[c]=="0":
                     continue
-                body+="0"
+                if (i+c)%3==0:
+                    position=(0,n//2,n-1)[i//3%3] if c==0 else (i*13)%n
+                    body+="1"+format(position,f"0{n.bit_length()-1}b")
+                else:
+                    body+="0"
                 if reset:
                     initial=-(2**(depth-1)+71) if mode=="plain" and joint and c and i==24 else 0
                     bits=depth+int(joint)
