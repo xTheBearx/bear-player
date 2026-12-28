@@ -540,48 +540,26 @@ impl Sequence {
                 for dir in 0..=bidir as usize {
                     motion[dir][k].intra = true;
                 }
-                for j in 0..6 {
-                    let (plane, cols, col, row) = if j < 4 {
-                        (0, mw * 2, 2 * (k % mw) + j % 2, 2 * (k / mw) + j / 2)
-                    } else {
-                        (j - 3, mw, k % mw, k / mw)
-                    };
-                    let slot = row % 3 * cols + col;
-                    let r = inverse(intra_coefficients(
-                        &mut b,
-                        &mut escape,
-                        &mut edges[plane],
-                        cols,
-                        col,
-                        row,
-                        slot,
-                        mq,
-                        half && mq == q && !matches!(quant_map, QuantMap::Explicit),
-                        uniform,
-                        dc,
-                        j,
-                        mask,
-                        book,
-                        ac,
-                    )?);
-                    let base = [0, area, area + area / 4][plane];
-                    let field = j < 4 && fields[k];
-                    for (i, v) in r.into_iter().enumerate() {
-                        let y = if field {
-                            16 * (k / mw) + 2 * (i / 8) + j / 2
-                        } else {
-                            8 * row + i / 8
-                        };
-                        out[base + 8 * cols * y + 8 * col + i % 8] = (128 + v).clamp(0, 255) as u8;
-                    }
-                }
+                intra_refresh(
+                    &mut b,
+                    &mut escape,
+                    &mut edges,
+                    &mut out,
+                    k,
+                    mw,
+                    mq,
+                    half && mq == q && !matches!(quant_map, QuantMap::Explicit),
+                    uniform,
+                    dc,
+                    mask,
+                    book,
+                    ac,
+                    fields[k],
+                    None,
+                )?;
                 continue;
             }
-            for j in 0..2 {
-                let start = (2 * (k / mw) + j) % 3 * mw * 2 + 2 * (k % mw);
-                edges[0][start..start + 2].fill(None);
-                edges[j + 1][k % (mw * 3)] = None;
-            }
+            clear_neighbors(&mut edges, k, mw);
             let quad = kind >= 8;
             let two = matches!(kind,5..=7 | 11..=13);
             fields[k] = matches!(kind, 1 | 4 | 6 | 7 | 9 | 12);
@@ -1905,19 +1883,6 @@ impl Sequence {
         }
         Some(output)
     }
-    fn stationary_code(book: usize) -> (usize, usize) {
-        // MBMODE 2, no residual and no differential vector (Tables 152–159).
-        [
-            (1, 1),
-            (1, 1),
-            (3, 2),
-            (3, 2),
-            (2, 2),
-            (3, 3),
-            (1, 3),
-            (9, 4),
-        ][book]
-    }
     // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
     // can average same-parity anchors when the future motion is zero.
     fn b_field(
@@ -1970,9 +1935,19 @@ impl Sequence {
         let mut field = vec![0; mw * mh * 384];
         let mut direct = None;
         for k in 0..mw * mh {
-            let (coded, false) = codes.macroblock(&mut b)? else {
+            let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
+            if symbol < 2 {
+                codes.intra(&mut b, &mut field, k, mw, mh, symbol == 1)?;
+                continue;
+            }
+            if let Some(edges) = codes.neighbors.as_mut() {
+                clear_neighbors(edges, k, mw);
+            }
+            let coded = symbol >= 4;
+            let moving = symbol & 1 != 0;
+            if moving {
                 return None;
-            };
+            }
             let f = match &forward {
                 Some(flags) => flags[k],
                 None => b.flag()?,
@@ -2114,7 +2089,16 @@ impl Sequence {
         let mut vectors = vec![[0i32; 2]; mw * mh];
         let mut out = vec![0; first.len()];
         for k in 0..mw * mh {
-            let (coded, moving) = codes.macroblock(&mut b)?;
+            let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
+            if symbol < 2 {
+                codes.intra(&mut b, &mut out, k, mw, mh, symbol == 1)?;
+                continue;
+            }
+            if let Some(edges) = codes.neighbors.as_mut() {
+                clear_neighbors(edges, k, mw);
+            }
+            let coded = symbol >= 4;
+            let moving = symbol & 1 != 0;
             let delta = if moving {
                 interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?
             } else {
@@ -2465,7 +2449,88 @@ impl QuantMap {
 
 // ST 421 Tables 88–89 and 94–95. Each field has an independent
 // escape-length history and a half-height grid of macroblocks.
+fn clear_neighbors(edges: &mut [Vec<Option<Neighbor>>; 3], k: usize, mw: usize) {
+    for j in 0..2 {
+        let start = (2 * (k / mw) + j) % 3 * mw * 2 + 2 * (k % mw);
+        edges[0][start..start + 2].fill(None);
+        edges[j + 1][k % (mw * 3)] = None;
+    }
+}
+fn intra_refresh(
+    b: &mut Bits,
+    escape: &mut Escape,
+    edges: &mut [Vec<Option<Neighbor>>; 3],
+    out: &mut [u8],
+    k: usize,
+    mw: usize,
+    mq: usize,
+    half: bool,
+    uniform: bool,
+    dc: usize,
+    mask: usize,
+    book: usize,
+    ac: bool,
+    field_tx: bool,
+    mut filter: Option<&mut [Prediction]>,
+) -> Option<()> {
+    let area = out.len() / 3 * 2;
+    for j in 0..6 {
+        let (plane, cols, col, row) = if j < 4 {
+            (0, mw * 2, 2 * (k % mw) + j % 2, 2 * (k / mw) + j / 2)
+        } else {
+            (j - 3, mw, k % mw, k / mw)
+        };
+        let slot = row % 3 * cols + col;
+        if let Some(filter) = filter.as_deref_mut() {
+            let base = [0, area, area + area / 4][plane];
+            filter[base / 64 + row * cols + col].coded = 15;
+        }
+        let r = inverse(intra_coefficients(
+            b,
+            escape,
+            &mut edges[plane],
+            cols,
+            col,
+            row,
+            slot,
+            mq,
+            half,
+            uniform,
+            dc,
+            j,
+            mask,
+            book,
+            ac,
+        )?);
+        let base = [0, area, area + area / 4][plane];
+        let field = j < 4 && field_tx;
+        for (i, v) in r.into_iter().enumerate() {
+            let y = if field {
+                16 * (k / mw) + 2 * (i / 8) + j / 2
+            } else {
+                8 * row + i / 8
+            };
+            out[base + 8 * cols * y + 8 * col + i % 8] = (128 + v).clamp(0, 255) as u8;
+        }
+    }
+
+    Some(())
+}
+// ST 421 tables 152–159. Intra modes omit the raw FORWARDMB bit.
+const FIELD_ONE: [[u32; 6]; 8] = [
+    [32, 33, 3, 9, 5, 17],
+    [32, 33, 3, 5, 9, 17],
+    [48, 49, 7, 2, 25, 13],
+    [52, 53, 7, 27, 2, 12],
+    [20, 21, 6, 11, 7, 4],
+    [20, 21, 11, 6, 4, 7],
+    [32, 33, 9, 17, 3, 5],
+    [48, 49, 25, 13, 7, 2],
+];
 struct FieldCodes {
+    dc: usize,
+    neighbors: Option<[Vec<Option<Neighbor>>; 3]>,
+
     mv: usize,
     mode: usize,
     cbp: usize,
@@ -2502,10 +2567,13 @@ impl FieldCodes {
         } else {
             97 + 2 * selector
         };
-        b.skip(1)?;
+        let dc = 92 + 2 * b.get(1)?;
         let mut escape = Escape::new(q, quant);
         escape.interlaced = true;
+        escape.separate_field = true;
         Some(Self {
+            dc,
+            neighbors: None,
             mode,
             mv,
             cbp,
@@ -2517,6 +2585,48 @@ impl FieldCodes {
             escape,
             edges: seq.filter.then(Vec::new),
         })
+    }
+    fn intra(
+        &mut self,
+        b: &mut Bits,
+        out: &mut [u8],
+        k: usize,
+        mw: usize,
+        mh: usize,
+        coded: bool,
+    ) -> Option<()> {
+        let q = self.escape.picture;
+        let mq = self.quant.block(b, q, k % mw, k / mw, mw, mh)?;
+        let ac = b.flag()?;
+        let mask = if coded {
+            inter_symbol(b, &INTER_CBP[self.cbp])?
+        } else {
+            0
+        };
+        let edges = self
+            .neighbors
+            .get_or_insert_with(|| [2 * mw, mw, mw].map(|n| vec![None; n * 3]));
+        if let Some(filter) = &mut self.edges {
+            filter.resize(out.len() / 64, Prediction::default());
+        }
+        intra_refresh(
+            b,
+            &mut self.escape,
+            edges,
+            out,
+            k,
+            mw,
+            mq,
+            self.half && mq == q && !matches!(self.quant, QuantMap::Explicit),
+            self.uniform,
+            self.dc,
+            mask,
+            self.book,
+            ac,
+            false,
+            self.edges.as_deref_mut(),
+        )?;
+        Some(())
     }
     fn filter(&self, out: &mut [u8], width: usize, bidir: bool) {
         let Some(edges) = &self.edges else {
@@ -2544,58 +2654,6 @@ impl FieldCodes {
                 bidir,
             );
         }
-    }
-    fn macroblock(&self, b: &mut Bits) -> Option<(bool, bool)> {
-        // Tables 152–159. Modes 3 and 5 carry a vector differential.
-        let diff = [
-            (1, 3),
-            (1, 2),
-            (0, 1),
-            (11, 4),
-            (3, 3),
-            (2, 2),
-            (1, 4),
-            (5, 3),
-        ][self.mode];
-        let both = [
-            (1, 4),
-            (1, 4),
-            (5, 3),
-            (4, 3),
-            (0, 2),
-            (3, 2),
-            (1, 2),
-            (0, 1),
-        ][self.mode];
-        let (plain, n) = Sequence::stationary_code(self.mode);
-        let (coded, m) = [
-            (1, 2),
-            (1, 3),
-            (9, 4),
-            (0, 1),
-            (3, 2),
-            (0, 2),
-            (1, 1),
-            (3, 2),
-        ][self.mode];
-        let mut prefix = 0;
-        for len in 1..=4 {
-            prefix = 2 * prefix + b.get(1)?;
-            let key = (prefix, len);
-            if key == (plain, n) {
-                return Some((false, false));
-            }
-            if key == (coded, m) {
-                return Some((true, false));
-            }
-            if key == diff {
-                return Some((false, true));
-            }
-            if key == both {
-                return Some((true, true));
-            }
-        }
-        None
     }
     fn add(&mut self, b: &mut Bits, out: &mut [u8], k: usize, mw: usize, mh: usize) -> Option<()> {
         let cbp = inter_symbol(b, &INTER_CBP[self.cbp])?;
@@ -2654,6 +2712,7 @@ impl FieldCodes {
 // independently of the quantizer used to reconstruct a particular block.
 struct Escape {
     reader: super::Escape,
+    separate_field: bool,
     interlaced: bool,
     picture: usize,
     short: bool,
@@ -2662,6 +2721,7 @@ impl Escape {
     fn new(picture: usize, map: QuantMap) -> Self {
         Self {
             reader: Default::default(),
+            separate_field: false,
             interlaced: false,
             picture,
             short: picture < 8 || !matches!(map, QuantMap::Fixed | QuantMap::Implicit(_)),
@@ -2900,7 +2960,7 @@ impl Intra {
         if coded {
             let scan = if in_p_picture && !interlaced {
                 &super::INTER
-            } else if interlaced && !ac {
+            } else if interlaced && (!ac || escape.separate_field) {
                 INTER_SCAN
             } else if !ac {
                 &SCAN
@@ -3696,6 +3756,7 @@ mod syntax_tests {
             .map(|t| &t[1..])
             .chain(QUAD_MASK.iter().map(|t| &t[..]))
             .chain(INTER_FOUR.iter().map(|t| &t[..]))
+            .chain(FIELD_ONE.iter().map(|t| &t[..]))
             .chain(INTER_ONE.iter().map(|t| &t[..]))
         {
             for (idx, &code) in codes.iter().enumerate() {

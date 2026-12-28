@@ -175,6 +175,9 @@ checks every eight-pixel boundary and uses coded subblocks for internal
 edges. Direct prediction extends the last visible line of each field.
 Combining direct and explicit prediction in a field, nonzero B-field motion
 differences and two-reference P fields remain unsupported.
+Intra refresh in P and B fields supports all eight one-vector mode
+tables, optional coded patterns, DC and AC prediction, field-local
+coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. P/I and P/P pairs can predict from the

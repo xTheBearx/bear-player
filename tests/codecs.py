@@ -2785,6 +2785,41 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",8)
         example("seek",name+".wmv")
+    # Intra macroblocks in separately coded P and B fields. Cycle the
+    # eight 1-MV tables, alternate AC prediction and omit raw direction
+    # flags on intra macroblocks even with a raw FORWARDMB plane.
+    for case in range(8):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+ (unit(14,"0100110000011000") if case%4>=2 else entry)
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            if case>=4:
+                stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+                if not i:
+                    continue
+            else:
+                stream+=unit(13,"11001"+order+field_body(i))
+            mode=["0000","0000","1000","1010","010","010","0000","1000"][i]
+            plain=["1","1","11","11","10","011","001","1001"][i]
+            body=("100111"+"00000"+f"{i:03b}"+"0"*6 if case>=4 else "10011001"+f"{i:03b}"+"0"*5)+"110"
+            first=True
+            for mb in range(40):
+                if case%4>=2 and mb%3==1:
+                    body+=plain+("1" if case>=4 else "")
+                    continue
+                body+=mode+str(case%2)+str(i%2)+("1" if case%2 else "")
+                for j in range(6):
+                    body+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
+                    if case%2:
+                        body+="0000011001"+("000111" if first else "")+f"{(mb+j)%63:06b}{j%2}00101"
+                        first=False
+            if case>=4:
+                stream+=unit(13,"11100"+order+"000"+body)
+            stream+=unit(12,body)
+        name=f"fieldrefresh{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8 if case<4 else 15)
+        example("seek",name+".wmv")
     # Direct B/B, B/BI and BI/B fields. Independently code each
     # FORWARDMB map and alternate the field order on every anchor.
     pairs=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
