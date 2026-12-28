@@ -2149,9 +2149,41 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wav")==example("pcm",source)
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 encoder VLC payloads in full-size variable windows OK")
+    # Repack the fixed run/level payload without changing its coefficients.
+    # Only escape positions need extra leading zeroes in a larger frame.
+    entries=Path("src/vlc.txt").read_text().splitlines()[89].split()
+    codes={bin(int(key,16))[3:]:int(value,16)
+           for key,value in (entry.split(":") for entry in entries)}
+    def widen_runs(payload,n,shift,gain):
+        mag_bits=13-sum(gain>=threshold for threshold in (15,32,40,45))
+        run_bits=n.bit_length()-1
+        pos=0
+        k=3
+        result=""
+        while k<n-n*9//100:
+            start=pos
+            while payload[start:pos] not in codes:
+                pos+=1
+                if pos>len(payload): raise ValueError("truncated WMA1 coefficient code")
+            symbol=codes[payload[start:pos]]
+            result+=payload[start:pos]
+            if symbol==0:
+                break
+            if symbol==1:
+                result+=payload[pos:pos+mag_bits]+"0"*shift
+                pos+=mag_bits
+                run=payload[pos:pos+run_bits]
+                k+=int(run,2)
+                result+=run
+                pos+=run_bits
+            else:
+                k+=(symbol-1)>>8
+            result+=payload[pos]
+            pos+=1
+            k+=1
+        return result
     # Compare short windows with independently decoded fixed transforms
-    # of the same length. Each source packet follows silent transforms,
-    # so its padding can stay at the end of the destination packet.
+    # of the same length. Each source packet follows silent transforms.
     for rate,n,shift,bands,target,kbps,stereo in [(22050,1024,1,23,44100,128,False),
             (8000,512,2,18,44100,128,False),(8000,512,1,18,22050,28,False),
             (8000,512,1,18,22050,28,True)]:
@@ -2169,7 +2201,7 @@ with tempfile.TemporaryDirectory() as temp:
         stride=int.from_bytes(wave[32:34],"little")
         assert length%stride==0
         fixed=bytearray()
-        variable=bytearray()
+        packets=[]
         size=format(shift,"01b" if kbps<32 else "02b")
         silent=(1<<shift)-1
         for i in range(start,start+length,stride):
@@ -2177,7 +2209,7 @@ with tempfile.TemporaryDirectory() as temp:
             fixed+=bytes(stride*silent)+raw
             body=format(int.from_bytes(raw,"big"),f"0{stride*8}b")
             # Verify the encoder's flat VLC envelope before extending
-            # it to the destination grid. Leave run/level data intact.
+            # it to the destination grid.
             end=13+bands-1
             assert body[0]=="1" and body[1:8]!="1111111" and body[13:end]=="0"*(bands-1)
             packet=(size*2 if i==start else "")+(size+("000" if stereo else "0"))*silent+size
@@ -2185,10 +2217,13 @@ with tempfile.TemporaryDirectory() as temp:
             if stereo:
                 # Silent left channel still ends at the next byte boundary.
                 packet+="0"*(-len(packet)%8)
-            packet+=body[end:]
-            variable+=int(packet.ljust(8*(stride+4),"0"),2).to_bytes(stride+4,"big")
+            packet+=widen_runs(body[end:],n,shift,1+int(body[1:8],2))
+            packets.append(packet)
+        dest_stride=(max(map(len,packets))+7)//8
+        variable=b"".join(int(p.ljust(8*dest_stride,"0"),2).to_bytes(dest_stride,"big")
+                          for p in packets)
         for name,frames,hz,width,flags in [(stem+"-control.wav",fixed,rate,stride,1),
-                                           (stem+".wav",variable,target,stride+4,5)]:
+                                           (stem+".wav",variable,target,dest_stride,5)]:
             if stereo and flags==5:
                 wave[22:24]=(2).to_bytes(2,"little")
                 wave[28:32]=(kbps*250).to_bytes(4,"little")
@@ -3656,6 +3691,82 @@ with tempfile.TemporaryDirectory() as temp:
     assert max(abs(x-y) for x,y in zip(actual,expected))<0.000001
     example("seek","substitute.wav")
     print("Low-bitrate WMA and high-band noise substitution OK")
+    # The 0x0d WMA2 compatibility marker is specific to extended headers.
+    for rate,ch,extra in [(8000,1,8),(16000,2,10),(22050,1,10),(44100,2,8),(48000,1,10)]:
+        stem=f"extended-vlc-{rate}"
+        ff("-f","lavfi","-i",f"anoisesrc=r={rate}:d=1.1:a=0.2:seed=431",
+           "-ac",str(ch),"-c:a","wmav2","-b:a","128k",stem+"-base.wav")
+        wave=bytearray((root/(stem+"-base.wav")).read_bytes())
+        assert wave[36:38]==bytes([10,0]) and wave[42]==1
+        del wave[38+extra:48]
+        wave[36]=extra
+        wave[16]=18+extra
+        wave[42]=13
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        expected=ff("-i",stem+"-base.wav","-f","f32le","-")
+        assert expected==ff("-i",stem+".wav","-f","f32le","-")
+        actual=example("pcm",stem+".wav")
+        assert actual==example("pcm",stem+"-base.wav")==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        print(stem,"fixed VLC marker OK")
+    # An escaped run uses the full frame width even in short blocks.
+    # Follow it with two more coefficients so a one-bit error propagates.
+    for version,rate,counts in [(1,44100,[25,25,25,25,22]),(2,44100,[25,25,17,15,12]),
+                                (2,22050,[23,23,14,10]),(2,8000,[18,18,17]),
+                                (2,16000,[22,21,17])]:
+        full=2048 if rate==44100 else 1024 if rate==22050 else 512
+        width=full.bit_length()-1
+        stem=f"escape-v{version}-{rate}"
+        ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
+           "-c:a",f"wmav{version}","-b:a","128k",stem+"-base.wav")
+        wave=bytearray((root/(stem+"-base.wav")).read_bytes())
+        if version==2 and full==2048:
+            # Six bytes of private data keep flag 13 in variable mode.
+            del wave[44:48]
+            wave[16]=24
+            wave[36]=6
+        start=wave.index(b"data")+8
+        stride=int.from_bytes(wave[32:34],"little")
+        wave[38+2*version]=13 if full==2048 else 5
+        for shift in range(1,len(counts)):
+            size=format(shift,"03b" if full==2048 else "02b")
+            name=stem+f"-{shift}"
+            frames=bytearray()
+            for i in range(9):
+                packet=size*2 if i==0 else ""
+                for j in range(1<<shift):
+                    packet+=size+"1"+"1001010"+("0000" if rate==16000 else "")+"1"
+                    packet+="01010"+"0"*(counts[shift]-1) if version==1 else "0"*counts[shift]
+                    packet+="111100000001"+f"{24:09b}{17:0{width}b}"+"0"+"000"*2+"011110"
+                frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+            wave[start:]=frames
+            wave[start-4:start]=len(frames).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            (root/(name+".wav")).write_bytes(wave)
+            ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+            raw=example("pcm",name+".wav")
+            assert raw==example("pcm",name+".wma")
+            example("seek",name+".wav",name+".wma")
+            pcm=array.array("f",raw)[::2]
+            assert len(pcm)==8*full and max(pcm)>0.001
+            if version==1:
+                # Isolate the run width from the legacy exponent-grid ambiguity.
+                n=full>>shift
+                def sample(t):
+                    phase=math.pi*(t+0.5)/n
+                    value=sum(m*math.cos((phase+math.pi/2)*(k+20.5))
+                              for k,m in enumerate((24,1,1)))
+                    return value*math.sin(phase/2)*10**(75/20)*math.sqrt(2/n)/32768
+                period=[sample(t)+sample(t+n) for t in range(n)]
+                error=max(abs(x-period[(i-full//2+n//2)%n]) for i,x in enumerate(pcm[:-full]))
+            else:
+                ref=array.array("f",ff("-i",name+".wav","-f","f32le","-"))
+                assert len(ref)==len(pcm)
+                error=max(abs(x-y) for x,y in zip(pcm,ref))
+            print(name,"peak error",error)
+            assert error<0.000001
     # Exercise all block sizes down to 128 samples. Use both fresh and reused
     # scale factors, crossing the 128-packet random access checkpoint.
     for rate,counts in [(11025,[20,20,17]),(12000,[20,20,17]),(16000,[22,21,17]),

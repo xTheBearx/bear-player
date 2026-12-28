@@ -71,6 +71,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 short-window playback with repacked 512- and 1024-point encoder coefficient payloads
 - [x] Low-bitrate WMA1 mono and stereo at 24 and 28 kb/s at all nine sample rates, including 32 kHz noise bands
 - [x] WMA1 short VLC blocks with one-bit window indices and stereo channel alignment at 28 kb/s per channel
+- [x] WMA1 and WMA2 short-transform coefficient escapes using full-frame run widths
+- [x] Distinguish WMA2 compact and extended flag 0x0D profiles in WAV and ASF
 - [x] WMA1 mixed 512- and 1024-sample VLC windows with reused exponents across packet boundaries
 - [x] Experimental WMA Pro long mono run/level frames at 44.1 and 48 kHz in WAV and ASF
 - [x] Indexed WMA Pro packed frames, split length prefixes and final continuation packets

@@ -291,7 +291,18 @@ stream. The tests compare against FFmpeg on the original encoder output
 and require identical Bear Player PCM before and after repacking. WMA v1 stereo aligns each channel to a byte boundary.
 WMA2 also accepts variable transforms from 128 to 2048 samples at
 all nine rates with
-flags 4–7, 12–15, 20–23 and 28–31. Adjacent window sizes control the overlap ramps.
+flags 4–7, 12–15, 20–23 and 28–31. WMA2 option 13 (0x0D) is a
+compatibility exception. With at least eight bytes of codec data the
+decoder uses fixed VLC blocks. Six- and seven-byte extensions keep
+variable windows. Tests compare extended profiles with the same
+fixed-window encoder output at five rates. Adjacent window sizes
+control the overlap ramps.
+
+In both versions an escaped coefficient transmits a zero run using
+the full frame width (9, 10 or 11 bits). Its destination still has to
+fit the current block. Tests follow the escape with two coefficients
+to check bit alignment. WMA2 is compared with independent output and
+WMA1 with direct cosine sums at 128 through 1024 samples.
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
 checkpoints). A first seek can scan earlier packets without running their

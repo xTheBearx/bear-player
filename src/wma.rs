@@ -356,7 +356,14 @@ impl Track {
             0
         } else {
             let extra = short(fmt, 16)?;
-            short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?
+            let options = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
+            // With extended WMA2 codec data, 0x0d signals fixed VLC
+            // blocks. The compact six-byte form uses variable blocks.
+            if !v1 && extra >= 8 && options == 0x0d {
+                1
+            } else {
+                options
+            }
         };
         if !(flags <= 3 || matches!(flags, 4..=7 | 12..=15 | 20..=23 | 28..=31))
             || !(1..=2).contains(&channels)
@@ -640,7 +647,10 @@ impl Track {
                         0 => break,
                         1 => {
                             let mag = b.get(width)?;
-                            (b.get(n.ilog2() as usize)?, mag)
+                            // The escape field keeps its full-frame width
+                            // even for a short transform. The position is
+                            // still bounded by this block's coded bins.
+                            (b.get(self.n.ilog2() as usize)?, mag)
                         }
                         symbol if self.book >= 108 => ((symbol - 1) >> 9, (symbol - 1) & 511),
                         symbol => ((symbol - 1) >> 8, (symbol - 1) & 255),
@@ -895,4 +905,34 @@ fn reservoir_bounds() {
     data[17] = 0;
     data[16] = 0;
     assert!(parse(&data).is_none());
+}
+
+#[test]
+fn wma2_extended_vlc_marker() {
+    let mut fmt = [0u8; 28];
+    fmt[..4].copy_from_slice(&[0x61, 1, 1, 0]);
+    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&743u16.to_le_bytes());
+    for (tag, extra, flags, width) in [
+        (0x61, 6, 13, 3),
+        (0x61, 7, 13, 3),
+        (0x61, 8, 13, 0),
+        (0x61, 10, 13, 0),
+        (0x61, 10, 21, 3),
+        (0x60, 10, 13, 3),
+    ] {
+        fmt[0] = tag;
+        fmt[16] = extra;
+        fmt[if tag == 0x60 { 20 } else { 22 }] = flags;
+        let track = Track::new(
+            &fmt[..18 + extra as usize],
+            743 * 8,
+            &mut Cursor::new([]),
+            0,
+        )
+        .unwrap();
+        assert_eq!(track.size_bits, width);
+        assert!(!track.lsp);
+    }
 }
