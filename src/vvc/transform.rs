@@ -306,7 +306,7 @@ fn tables_match_the_first_rows() {
     assert_eq!(ODD8[1], [87, 57, 9, -43, -80, -90, -70, -25]);
     assert_eq!(SINES4[1], [74, 74, 0, -74]);
     assert_eq!(SINES4[2], [84, -29, -74, 55]);
-    assert_eq!(SINES8[1], [46, 78, 85, 60, 17, -32, -71, -86]);
+    assert_eq!(SINES8[1], [46, 78, 86, 71, 32, -17, -60, -85]);
 }
 #[test]
 fn constant_blocks() {

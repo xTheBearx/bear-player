@@ -485,11 +485,11 @@ fn modes_keep_their_angles() {
     assert_eq!(widen(66, 2, 6), -1);
     assert_eq!(widen(34, 2, 6), 34);
     assert_eq!(probable(0, 1), [1, 50, 18, 46, 54]);
-    assert_eq!(probable(66, 66), [66, 65, 2, 64, 3]);
+    assert_eq!(probable(66, 66), [66, 65, 3, 64, 4]);
 }
 #[test]
 fn flat_borders_stay_flat() {
-    for mode in -14..=80 {
+    for mode in 0..=66 {
         for (w, h) in [(4, 4), (16, 8), (8, 64), (64, 64)] {
             for luma in [false, true] {
                 let mut b = Border {
@@ -500,7 +500,7 @@ fn flat_borders_stay_flat() {
                 let s = Shape {
                     w,
                     h,
-                    mode,
+                    mode: widen(mode, w.ilog2() as usize, h.ilog2() as usize),
                     luma,
                     part: false,
                     delta: false,
@@ -508,7 +508,10 @@ fn flat_borders_stay_flat() {
                 };
                 let mut out = [0; 4096];
                 predict(&mut b, &s, &mut out, 64);
-                assert!((0..h).all(|y| out[y * 64..][..w].iter().all(|&v| v == 700)));
+                assert!(
+                    (0..h).all(|y| out[y * 64..][..w].iter().all(|&v| v == 700)),
+                    "{s:?} {out:?}"
+                );
             }
         }
     }

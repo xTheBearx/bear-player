@@ -1,8 +1,11 @@
 // H.266 / VVC base layer: Main 10 and Main 10 4:4:4 with up to 16 bits.
 // The base layer of multilayer streams plays; other layers are skipped.
+mod alf;
 mod aps;
 mod cabac;
 mod context;
+mod deblock;
+mod filter;
 #[cfg(test)]
 mod hash;
 mod header;
@@ -13,6 +16,7 @@ mod palette;
 mod params;
 mod picture;
 mod residual;
+mod sao;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -46,6 +50,36 @@ struct Current {
     shown: bool,
     ty: usize,
 }
+impl Current {
+    /// Run the loop filters over the finished picture.
+    fn filter(&mut self, side: &Side, strips: &mut filter::Strips) {
+        let mut parts = vec![];
+        if self.s.subpictures.len() > 1 {
+            parts.resize(self.pic.slice.len(), 0);
+            for (i, p) in self.s.subpictures.iter().enumerate() {
+                let [x, y, w, h] = p.area;
+                for row in parts.chunks_mut(self.pic.ctbs).skip(y).take(h) {
+                    if let Some(row) = row.get_mut(x..x + w) {
+                        row.fill(i as u16)
+                    }
+                }
+            }
+        }
+        let (dx, dy) = self.s.sub();
+        filter::Frame {
+            s: &self.s,
+            p: &self.p,
+            curve: self.curve.as_deref(),
+            pic: &mut self.pic,
+            side,
+            bounds: &self.h.boundary,
+            parts: &parts,
+            dx,
+            dy,
+        }
+        .run(strips)
+    }
+}
 /// Stored parameter sets with the bytes they were read from.
 type Stored<T> = Option<(Vec<u8>, Arc<T>)>;
 pub(crate) struct Decoder {
@@ -60,6 +94,7 @@ pub(crate) struct Decoder {
     refs: Vec<Reference>,
     spare: Vec<Canvas>,
     side: Side,
+    strips: filter::Strips,
     /// Count of the previous picture that others may depend on.
     prev: i32,
     /// The next random access point starts a new sequence.
@@ -93,6 +128,7 @@ impl Default for Decoder {
             refs: vec![],
             spare: vec![],
             side: Side::default(),
+            strips: Default::default(),
             prev: 0,
             fresh: true,
             skip: false,
@@ -507,9 +543,12 @@ impl Decoder {
         }
     }
     pub fn finish(&mut self, _m: &mut Media) -> Option<()> {
-        let Some(c) = self.current.take() else {
+        let Some(mut c) = self.current.take() else {
             return Some(());
         };
+        c.filter(&self.side, &mut self.strips);
+        #[cfg(test)]
+        tests::dump(&c.pic, &self.side);
         #[cfg(test)]
         self.results.push(hash::Outcome {
             poc: c.pic.poc,

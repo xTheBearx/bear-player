@@ -333,6 +333,13 @@ impl Worker<'_> {
     /// Predict and reconstruct a unit.
     pub fn rebuild(&mut self, u: &Cu) {
         let intra = u.unit.mode == INTRA;
+        #[cfg(test)]
+        if std::env::var("BEAR_VVC_TRACE").is_ok() {
+            eprintln!(
+                "U {} {:?} {} {} {} {} {u:?} pieces {:?}",
+                self.pic.poc, u.tree, u.x, u.y, u.w, u.h, self.pieces
+            )
+        }
         if !intra {
             self.predict_unit(u);
             self.cover(u)
@@ -346,6 +353,16 @@ impl Worker<'_> {
             if p.luma {
                 if intra {
                     self.predict_luma(u, &p)
+                }
+                #[cfg(test)]
+                if std::env::var("BEAR_VVC_TRACE").is_ok() {
+                    let pl = &self.pic.planes[0];
+                    eprintln!(
+                        "P {} {} {:?}",
+                        u.x,
+                        u.y,
+                        &pl.data[p.area[1] * pl.stride + p.area[0]..][..p.area[2]]
+                    )
                 }
                 if p.coded[0] || u.act {
                     if !u.act {
@@ -605,7 +622,7 @@ impl Worker<'_> {
         let [x, y, w, h] = p.area;
         let stripes = u.stripes != Stripes::None;
         let wide = w.max(4);
-        if x % wide != 0 {
+        if w < 4 && x % 4 != 0 {
             // Predicted together with the first narrow stripe.
             return;
         }
@@ -615,6 +632,10 @@ impl Worker<'_> {
             (2 * w, 2 * h)
         };
         let mut b = self.border(0, [x, y, wide, h], around, u.line);
+        #[cfg(test)]
+        if std::env::var("BEAR_VVC_TRACE").is_ok() && x == 104 && y == 0 {
+            eprintln!("B {around:?} {:?} {:?}", &b.left, &b.top)
+        }
         let plane = &mut self.pic.planes[0];
         let out = &mut plane.data[y * plane.stride + x..];
         let depth = self.s.depth;
