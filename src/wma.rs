@@ -350,6 +350,7 @@ pub(crate) struct Track {
     noise: Option<usize>,
     lsp: bool,
     compact_noise: bool,
+    probe_at: Option<usize>,
     alternate: Vec<Vec<usize>>,
     rate: usize,
     channels: usize,
@@ -505,6 +506,7 @@ impl Track {
         };
         let mut track = Self {
             compact_noise: false,
+            probe_at: None,
             alternate: Vec::new(),
             book,
             noise,
@@ -539,44 +541,66 @@ impl Track {
             checkpoints: Default::default(),
         };
         if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 {
-            // Some variable WMA1 packets have no high-band flags. Probe
-            // whole packets, never change interpretation midstream or on
-            // a seek. Prefer the ordinary grid when both parses succeed.
-            let limit = packets.min(256).min((1024 * 1024) / stride);
-            let mut probe = Vec::new();
             r.seek(SeekFrom::Start(base)).ok()?;
-            // Both interpretations use the same buffered prefix. Only
-            // read past 16 packets when silence leaves too little evidence.
-            let mut matches = |candidate: &Self| -> Option<bool> {
-                let mut count = limit.min(16);
-                loop {
-                    let old = probe.len();
-                    if count * stride > old {
-                        probe.resize(count * stride, 0);
-                        r.read_exact(&mut probe[old..]).ok()?;
-                    }
-                    match candidate.probe_activity(&probe) {
-                        None => return Some(false),
-                        Some(active) if active >= 2 => return Some(true),
-                        _ if probe.len() == limit * stride => return Some(false),
-                        _ => count = (2 * probe.len() / stride).min(limit),
-                    }
-                }
-            };
-            if !matches(&track)? {
-                track.compact_noise = noise.is_some();
-                if !track.lsp {
-                    track.alternate = (0..=max_shift)
-                        .map(|shift| alternate_grid(rate, n, shift, max_shift))
-                        .collect();
-                }
-                if !matches(&track)? {
-                    track.compact_noise = false;
-                    track.alternate.clear();
-                }
-            }
+            track.select_layout(r, 0, &History::default())?;
         }
         Some(track)
+    }
+
+    // A long silent introduction is identical in both WMA1 layouts.
+    // Bound each lookahead, deferring the next one until playback reaches
+    // the first packet for which no decision has been made.
+    fn select_layout(&mut self, r: &mut impl Read, first: usize, history: &History) -> Option<()> {
+        let packets = if self.starts.is_empty() {
+            self.frames
+        } else {
+            self.starts.len()
+        };
+        let remaining = packets.checked_sub(first)?;
+        let limit = remaining.min(256).min((1024 * 1024) / self.stride);
+        let mut probe = Vec::new();
+        let mut retry = None;
+        let mut matches = |candidate: &Self| -> Option<bool> {
+            let mut count = limit.min(16);
+            loop {
+                crate::index::active()?;
+                let old = probe.len();
+                if count * candidate.stride > old {
+                    probe.resize(count * candidate.stride, 0);
+                    r.read_exact(&mut probe[old..]).ok()?;
+                }
+                match candidate.probe_activity(&probe, first, history.clone()) {
+                    None => return Some(false),
+                    Some((active, _)) if active >= 2 => return Some(true),
+                    Some((_, next)) if probe.len() == limit * candidate.stride => {
+                        // Revisit a lone active packet at the edge. All earlier
+                        // packets were silent so the overlap and scale state
+                        // are still independent of the chosen layout.
+                        if remaining > limit && next > first {
+                            retry = Some(next);
+                        }
+                        return Some(false);
+                    }
+                    _ => count = (2 * probe.len() / candidate.stride).min(limit),
+                }
+            }
+        };
+        self.probe_at = None;
+        if !matches(self)? {
+            self.compact_noise = self.noise.is_some();
+            if !self.lsp {
+                let max_shift = self.windows.len() - 1;
+                self.alternate = (0..=max_shift)
+                    .map(|shift| alternate_grid(self.rate, self.n, shift, max_shift))
+                    .collect();
+            }
+            if !matches(self)? {
+                self.compact_noise = false;
+                self.alternate.clear();
+                self.probe_at = retry;
+            }
+        }
+        Some(())
     }
     // Playback and layout probes must use the same bit offsets. Keep the
     // original header in place so WMA1 stereo alignment is unchanged.
@@ -618,17 +642,22 @@ impl Track {
         ))
     }
 
-    fn probe_activity(&self, data: &[u8]) -> Option<usize> {
-        let mut history = History::default();
+    fn probe_activity(
+        &self,
+        data: &[u8],
+        first: usize,
+        mut history: History,
+    ) -> Option<(usize, usize)> {
         let mut active = 0;
         let mut reader = Cursor::new(data);
         let mut bytes = vec![0; self.stride];
         let mut continuation = vec![0; self.stride];
-        let mut frame = 0;
+        let mut frame = self.starts.get(first).map_or(first, |s| s.0);
         // In a reservoir the last packet in the probe supplies only
         // continuation bits. Its own final frame is still incomplete.
         let limit = (data.len() / self.stride).saturating_sub(usize::from(!self.starts.is_empty()));
-        for packet in 0..limit {
+        let mut first_active = first + limit;
+        for packet in first..first + limit {
             let (mut bits, next) =
                 self.read_packet(&mut reader, packet, &mut bytes, &mut continuation)?;
             if !self.starts.is_empty() {
@@ -651,6 +680,7 @@ impl Track {
                 frame += 1;
             }
             if before != history.active_blocks {
+                first_active = first_active.min(packet);
                 active += 1;
             }
             while bits.pos < bits.end {
@@ -659,7 +689,7 @@ impl Track {
                 }
             }
         }
-        Some(active)
+        Some((active, first_active))
     }
     pub(crate) fn count(&self) -> usize {
         (self.frames - 1) * self.n
@@ -989,6 +1019,11 @@ impl Track {
                     .entry(packet)
                     .or_insert_with(|| history.clone());
             }
+            if self.probe_at == Some(packet) && frame < self.frames {
+                let position = base.checked_add((packet * self.stride) as u64)?;
+                self.select_layout(r, packet, &history)?;
+                r.seek(SeekFrom::Start(position)).ok()?;
+            }
             if !self.starts.is_empty() {
                 history.sizes = None
             }
@@ -1129,7 +1164,7 @@ fn legacy_noise_layout_requires_consistent_packets() {
     fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
     fmt[16] = 4;
     fmt[20] = 12;
-    let probe = |packets: &[&str]| {
+    let build = |packets: &[&str]| {
         let mut data = Vec::new();
         for (i, body) in packets.iter().enumerate() {
             let header = if i == 0 { "0101" } else { "" };
@@ -1140,10 +1175,11 @@ fn legacy_noise_layout_requires_consistent_packets() {
                     .to_be_bytes(),
             );
         }
-        Track::new(&fmt, data.len() as u64, &mut Cursor::new(data), 0)
-            .unwrap()
-            .compact_noise
+        let mut input = Cursor::new(data);
+        let track = Track::new(&fmt, input.get_ref().len() as u64, &mut input, 0).unwrap();
+        (track, input)
     };
+    let probe = |packets: &[&str]| build(packets).0.compact_noise;
     let silent = "010010";
     let block = |flags: &str| {
         format!(
@@ -1162,9 +1198,26 @@ fn legacy_noise_layout_requires_consistent_packets() {
     let mut delayed = vec![silent; 40];
     delayed.extend([compact.as_str(), compact.as_str()]);
     assert!(probe(&delayed));
-    let mut beyond_limit = vec![silent; 256];
-    beyond_limit.extend([compact.as_str(), compact.as_str()]);
-    assert!(!probe(&beyond_limit));
+    for lead in [255, 256, 513] {
+        let mut delayed = vec![silent; lead];
+        delayed.extend([compact.as_str(), compact.as_str(), silent]);
+        let (mut track, mut input) = build(&delayed);
+        assert!(!track.compact_noise);
+        assert_eq!(input.position(), 256 * 16);
+        let mut media = Media::default();
+        track
+            .load(&mut input, 0, &mut media, (lead - 1) * 512)
+            .unwrap();
+        assert!(track.compact_noise);
+        assert_eq!(track.probe_at, None);
+        let decoded = media.samples.clone();
+        track.load(&mut input, 0, &mut media, 0).unwrap();
+        assert!(media.samples.iter().flatten().all(|&x| x == 0.));
+        track
+            .load(&mut input, 0, &mut media, (lead - 1) * 512)
+            .unwrap();
+        assert_eq!(media.samples, decoded);
+    }
 
     // A long silent stream must not cause an unbounded read. Supply
     // only the prefix at a nonzero stream offset, with no trailing data.

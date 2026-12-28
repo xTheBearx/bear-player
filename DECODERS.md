@@ -315,15 +315,22 @@ up to 16 packets for a second layout observed with synthetic reference
 decodes. If a consistent prefix contains fewer than two active packets,
 the decoder doubles the prefix until it finds enough evidence, reaches
 the end of the stream or hits 256 packets or 1 MiB, whichever comes first.
-Both layouts reuse the buffered bytes. Tests cover 40 silent frames
-before LSP and VLC audio, including split reservoir packets. Short blocks omit the high-band flags. Dither stops after the
+Both layouts reuse the buffered bytes. If a probe ends in silence,
+playback or a seek can trigger another bounded read when it reaches the
+untested packet. A lone active packet near the edge is reconsidered
+with the following packets before rendering it. For reservoir packets,
+the last packet supplies continuation bits and becomes the next starting
+point. This preserves the startup limit even on long silent recordings.
+The choice is fixed before the first active packet is rendered. Tests
+include 514 silent frames before VLC audio, 255 before LSP audio and
+split reservoir packets with one or two frames per packet. Short blocks omit the high-band flags. Dither stops after the
 low bands and a short noise tail. Higher positions retain the last
 spectral values written there, including across full-to-short transitions.
 The seek cache tracks these values and the dither phase. The compact
 interpretation requires at least two active packets and zero padding
 in every probed packet. The ordinary grid takes precedence when both
-layouts fit. Long silent introductions and nonzero padding can prevent
-detection. Synthetic mono WAV and ASF samples cover 11.025, 12, 16,
+layouts fit. Nonzero padding or a single active packet with no other
+activity in the following lookahead can prevent detection. Synthetic mono WAV and ASF samples cover 11.025, 12, 16,
 24, 32 and 48 kHz, including seeks after packet 128. This heuristic
 has not been validated with an original encoder.
 

@@ -1995,9 +1995,9 @@ with tempfile.TemporaryDirectory() as temp:
         width=3 if full==2048 else 2
         fmt=pack("<HHIIHHHHH",0x160,1,rate,32000,stride,16,4,0,13)
         pattern=list(range(len(deltas)))+[1,0]
-        # Forty silent frames also put the first active frame past the
-        # initial probe when reservoir packets hold two frames each.
-        lead=40 if rate==44100 else 0
+        # At 44.1 kHz both one- and two-frame reservoir packets exceed
+        # the 256-packet startup budget before any channel is active.
+        lead=514 if rate==44100 else 40 if rate==16000 else 0
         sequence=[0]*lead+pattern*(24 if rate in (16000,44100,48000) else 4)
         packets=[]
         data=bytearray()
@@ -2049,7 +2049,7 @@ with tempfile.TemporaryDirectory() as temp:
             size=f"{shift:0{width}b}"
             silent=(size+"0")*(1<<shift)
             # Delay the first useful layout evidence past packet 16.
-            lead=40 if rate==16000 and shift==1 else 2
+            lead=255 if rate==16000 and shift==1 else 40 if rate==12000 and shift==1 else 2
             packets=[size*2+silent]+[silent]*(lead-1)
             sizes=[shift]*lead
             for i in range(65 if shift==1 else 7):
