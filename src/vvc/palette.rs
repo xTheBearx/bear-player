@@ -1,5 +1,5 @@
 // Palette mode, H.266 7.3.11.6 and 8.4.5.3.
-use super::{context::*, tree::Tree, unit::*, *};
+use super::{context::*, tree::Tree, unit::*};
 type Colour = [u16; 3];
 /// Colours of earlier units.
 #[derive(Clone, Default)]

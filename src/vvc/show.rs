@@ -183,6 +183,25 @@ impl Decoder {
         }
         Some(size)
     }
+    /// Take only the parameter sets of an access unit.
+    pub fn prepare(&mut self, m: &mut Media, mut b: &[u8], size: usize) {
+        let mut take = |unit: &[u8]| {
+            if unit.get(1).is_some_and(|v| (15..=18).contains(&(v >> 3))) {
+                self.nal(m, unit);
+            }
+        };
+        if size == 0 {
+            return units(b).for_each(take);
+        }
+        while b.len() > size {
+            let len = b[..size].iter().fold(0usize, |a, &v| 256 * a + v as usize);
+            let Some(unit) = b.get(size..size + len) else {
+                return;
+            };
+            take(unit);
+            b = &b[size + len..]
+        }
+    }
     /// Decode one access unit. `size` is the width of length prefixes, or
     /// zero for start codes. At most one picture is added to the frames.
     pub fn packet(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> Option<()> {

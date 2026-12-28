@@ -142,3 +142,19 @@ pub fn dump(c: &Canvas, side: &Side) {
         eprintln!("S {} {:?} {} {}", c.poc, s.deblock, s.mapped, s.kind)
     }
 }
+#[test]
+#[ignore]
+fn packets() {
+    let path = std::env::var("BEAR_VVC_FILE").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let mut input = crate::demux::Input::new(Box::new(file)).unwrap();
+    let l = crate::demux::open(&mut input, "", false).unwrap().unwrap();
+    for t in &l.tracks {
+        for p in &t.packets {
+            println!(
+                "{} {} {} {} {} {}",
+                p.pos, p.size, p.time, p.key, p.hidden, p.broken
+            )
+        }
+    }
+}

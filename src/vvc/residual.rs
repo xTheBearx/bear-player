@@ -9,8 +9,6 @@ pub struct Coding {
     /// Only a sixteenth of long sides can have coefficients.
     pub short: bool,
     pub reverse: bool,
-    /// Block without a transform.
-    pub skip: bool,
     pub delta: bool,
     /// Parameters of the range extensions.
     pub extended: bool,

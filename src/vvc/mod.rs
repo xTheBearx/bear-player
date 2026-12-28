@@ -494,18 +494,28 @@ impl Decoder {
         let data = r.data.get(r.pos.div_ceil(8)..)?;
         let index = c.pic.slices.len() as u16;
         let set = |i: u8| self.filters[i as usize].clone();
+        // Missing luma filters cost less than a missing picture.
+        let mut damaged = false;
+        let luma = sh.alf.luma.iter().map(|&i| {
+            set(i).or_else(|| {
+                damaged = true;
+                m.recovery.then(Default::default)
+            })
+        });
+        let luma = luma.collect::<Option<_>>()?;
         let info = SliceInfo {
             deblock: sh.deblock.clone(),
             mapped: sh.lmcs,
             kind: sh.kind,
             refs: Default::default(),
-            luma: sh.alf.luma.iter().map(|&i| set(i)).collect::<Option<_>>()?,
+            luma,
             chroma: match sh.alf.cb || sh.alf.cr {
                 true => Some(set(sh.alf.chroma)?),
                 false => None,
             },
             cross: [sh.alf.cross[0].and_then(set), sh.alf.cross[1].and_then(set)],
         };
+        self.damaged |= damaged;
         let (dx, dy) = c.s.sub();
         let refs = targets(&mut self.refs, c, &sh, m.recovery, &mut self.damaged)?;
         let mut info = info;

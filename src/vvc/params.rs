@@ -517,10 +517,9 @@ impl Sequence {
         if count > 1000 || count > cols * rows {
             return None;
         }
-        let mut same = false;
         if count > 1 {
             self.independent = r.flag()?;
-            same = r.flag()?;
+            let same = r.flag()?;
             self.subpictures.clear();
             for i in 0..count {
                 let mut p = whole;

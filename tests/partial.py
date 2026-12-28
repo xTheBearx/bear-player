@@ -3,15 +3,17 @@
 
 Usage: python3 tests/partial.py [NAME...]
 
-Needs FFmpeg to make the files. Each is cut short or loses its start, middle,
+Needs FFmpeg to make the files, and one with libvvenc for those with H.266;
+BEAR_FFMPEG can name it. Each is cut short or loses its start, middle,
 end or many small blocks, as downloads in progress do. The parts that are there
 must play as in the whole file and at the right time.
 """
-import json, pathlib, random, subprocess as sp, sys, tempfile
+import json, os, pathlib, random, subprocess as sp, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXE = ROOT / "target/release/examples/partial"
+FFMPEG = os.environ.get("BEAR_FFMPEG", "ffmpeg")
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", "25", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "veryfast", "-x265-params", "log-level=error:keyint=25", "-pix_fmt", "yuv420p"]
 AAC = ["-c:a", "aac"]
@@ -38,12 +40,21 @@ FILES = {
     "opus.opus": ["-vn", "-c:a", "libopus"],
     "wav.wav": ["-vn", "-c:a", "pcm_s16le"],
 }
+VVC = ["-c:v", "libvvenc", "-preset", "faster", "-g", "25", "-pix_fmt", "yuv420p10le"]
+if " libvvenc " in sp.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout:
+    FILES |= {
+        "vvc.mkv": VVC + AAC,
+        "vvc.ts": VVC + AAC,
+        "vvc-front.mp4": VVC + AAC + ["-movflags", "faststart"],
+        "vvc.vvc": VVC + ["-an"],
+    }
 # Least share of the time line that must be right, for pictures and sound.
 LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55, "blocks": 0.3}
 # Without its index such a file cannot be read; only a clear message is due.
-INDEX = {("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
-         ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
-         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start")}
+INDEX = {("h264-end.mp4", "cut"), ("h264-end.mp4", "end"),
+         ("wav.wav", "start"), ("flac.flac", "start"),
+         ("h264-front.mp4", "start"), ("vvc-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
+         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("vvc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start")}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 # Nothing marks the sound in media data without an index, and Vorbis needs its
@@ -51,8 +62,8 @@ SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 MUTE = {("vp8.webm", "start"), ("h264-inband.mp4", "cut"), ("h264-inband.mp4", "end")}
 # Such files have no times, or none that say how much is missing in front, so
 # places on the time line are estimated.
-CLOCKLESS = {"h264.h264", "mp3.mp3"}
-ADRIFT = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "opus.opus"}
+CLOCKLESS = {"h264.h264", "vvc.vvc", "mp3.mp3"}
+ADRIFT = {"h264.ts", "hevc.ts", "vvc.ts", "mpeg2.ts", "mpeg2.mpg", "opus.opus"}
 
 
 def damage(data):
@@ -75,7 +86,7 @@ def damage(data):
 def check(job):
     name, folder = job
     path = folder / name
-    p = sp.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=12:r=25",
+    p = sp.run([FFMPEG, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=12:r=25",
                 "-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*(200+20*t)*t)|0.4*sin(2*PI*(200+20*t)*t)':d=12:s=48000",
                 *FILES[name], path], capture_output=True, text=True)
     if p.returncode:
@@ -100,7 +111,7 @@ def main():
                 print("FAIL", name, note)
                 failed += 1
             for kind, r in rows or []:
-                silent = name.endswith(".h264") or (name, kind) in MUTE
+                silent = name.endswith((".h264", ".vvc")) or (name, kind) in MUTE
                 sound = name.rsplit(".")[-1] in ("mp3", "flac", "opus", "wav")
                 bad = []
                 if r["error"]:

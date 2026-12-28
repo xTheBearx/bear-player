@@ -113,6 +113,12 @@ impl Picture {
             Self::Jpeg | Self::Raw(..) => (),
         }
     }
+    /// Take what a packet that cannot be decoded has for later ones.
+    pub fn prepare(&mut self, m: &mut Media, data: &[u8]) {
+        if let Self::Vvc(d, size) = self {
+            d.prepare(m, data, *size)
+        }
+    }
     /// Decode a packet. Returns whether it has a picture to show, which is
     /// then the last frame of the media.
     pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {

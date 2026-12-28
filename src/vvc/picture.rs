@@ -1,5 +1,5 @@
 // Pictures and the side information of the picture being decoded.
-use super::{aps::*, header::*, motion::*, params::*};
+use super::{aps::*, motion::*, params::*};
 use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct Plane {
@@ -150,7 +150,6 @@ pub const HAS_CR: u16 = 512;
 pub const HAS_JOINT: u16 = 1024;
 /// Edges of blocks on the left of a cell. The next bit is for its top.
 pub const LEFT: u8 = 1;
-pub const LEFT_PART: u8 = 4;
 pub const LEFT_CHROMA: u8 = 16;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Sao {

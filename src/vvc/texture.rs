@@ -14,7 +14,6 @@ pub struct Piece {
     pub plain: [bool; 3],
     start: [usize; 3],
     extent: [Extent; 3],
-    part: usize,
 }
 #[derive(Default)]
 struct State {
@@ -154,7 +153,6 @@ impl Worker<'_> {
             area,
             chroma: has.then_some([x >> self.dx, y >> self.dy, w >> self.dx, h >> self.dy]),
             luma: u.has_luma(),
-            part,
             ..Default::default()
         }
     }
@@ -242,7 +240,6 @@ impl Worker<'_> {
                 hide: self.sh.hide,
                 short: self.s.mts && u.half.is_some(),
                 reverse: self.sh.reverse_last,
-                skip: p.plain[i],
                 delta,
                 extended: self.s.rice,
                 base: match (self.s.rice, self.s.depth > 12, self.sh.kind == I) {

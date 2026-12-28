@@ -459,7 +459,14 @@ fn luma(
             let turn = &TURNS[turn];
             match own {
                 Some(f) => {
-                    let t = &f.luma[f.class[class] as usize];
+                    let Some(t) = f.luma.get(f.class[class] as usize) else {
+                        // The set is missing.
+                        for k in 0..12 {
+                            value[k][4 * bx..4 * bx + 4].fill(0);
+                            clip[k][4 * bx..4 * bx + 4].fill(0)
+                        }
+                        continue;
+                    };
                     for k in 0..12 {
                         let i = turn[k] as usize;
                         value[k][4 * bx..4 * bx + 4].fill(t.value[i]);

@@ -279,7 +279,18 @@ impl View {
         while self.cursor < t.packets.len() {
             let i = self.cursor;
             if self.lost[i] {
-                gap = true;
+                // Pictures left out because they lead a key picture are no
+                // gap behind it.
+                let n = self.keys.partition_point(|&k| (k as usize) < i);
+                let key = self.keys[..n].last().map(|&k| t.packets[k as usize].time);
+                let leads = key.is_some_and(|k| t.packets[i].time < k);
+                gap |= !leads;
+                // Later pictures may still use what it brings for them.
+                if t.codec == Codec::Vvc
+                    && let Some(data) = t.data(input, &t.packets[i])
+                {
+                    self.decoder.prepare(m, &data)
+                }
                 self.cursor += 1;
                 continue;
             }
