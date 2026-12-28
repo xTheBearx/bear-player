@@ -1482,10 +1482,14 @@ with tempfile.TemporaryDirectory() as temp:
     # Adaptive speech. Cases 17–19 mix frame types, including fixed
     # speech, and seeks across both checkpoint boundaries.
     import random
+    sustained_errors=[]
     for rate in [8000,11025,12000,16000,22050]:
-        for mode in (range(3,20) if rate in (8000,16000) else [17,18,19]):
-            rng=random.Random(123)
-            stem=f"pitch-{rate}-{mode}"
+        cases=[(m,False) for m in (range(3,20) if rate in (8000,16000) else [17,18,19])]
+        if rate in (8000,16000):
+            cases.extend((m,True) for m in (17,18,19))
+        for mode,sustained in cases:
+            rng=random.Random(714 if sustained else 123)
+            stem=f"pitch-{rate}-{mode}"+("-sustained" if sustained else "")
             private=bytearray(46)
             wide=rate>=16000
             private[18:22]=pack("<I",4096 if wide else 0)
@@ -1506,7 +1510,10 @@ with tempfile.TemporaryDirectory() as temp:
                     double=[0,2,5][(m-8)%3]
                     width=5-(blocks.bit_length()-1)
                     spectral=34 if wide else 24
-                    bits+=f"{rng.getrandbits(spectral):0{spectral}b}"
+                    # Vary just the low five bits to exercise pitch
+                    # reinforcement without abrupt spectral changes.
+                    index=(0x41ae3f^rng.getrandbits(5)) if sustained else rng.getrandbits(spectral)
+                    bits+=f"{index:0{spectral}b}"
                     if mode>=17 and (i*3+j)%23==6:
                         bits+="01"+f"{20:08b}{32:06b}{87:08b}{32:06b}"
                         continue
@@ -1542,9 +1549,11 @@ with tempfile.TemporaryDirectory() as temp:
             # Use the same pitch transitions and inserted fixed speech
             # to test enhancement and state recovery across checkpoints.
             if mode>=17 and rate in (8000,16000):
-                for preset in (0,5,10,11):
+                for preset in ((0,11) if sustained else (0,5,10,11)):
                     flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
                     key=f"{stem}-post-{preset}"
+                    if sustained:
+                        flags &= ~0x780
                     wave=bytearray((root/(stem+".wav")).read_bytes())
                     wave[56:60]=pack("<I",flags|(4096 if wide else 0))
                     (root/(key+".wav")).write_bytes(wave)
@@ -1554,12 +1563,18 @@ with tempfile.TemporaryDirectory() as temp:
                     ref=[max(-1,min(1,b)) for b in ref]
                     ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
                     print(key,"relative RMS",ratio)
-                    assert ratio<(0.48 if wide and mode==18 else 0.30),key
+                    if sustained:
+                        assert ratio<0.17,key
+                        sustained_errors.append(ratio)
+                    else:
+                        assert ratio<(0.48 if wide and mode==18 else 0.30),key
                     if preset==11 and mode==19:
                         check_modes(key+".wav","voice-adaptive","voice-fixed","voice-postfilter")
                         ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
+
+    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.14
 
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
     for rate in [8000,11025,12000,16000,22050]:

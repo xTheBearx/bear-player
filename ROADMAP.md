@@ -135,6 +135,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Voice sparse frame tables through the fourteen-bit terminal code and split comfort-noise gains
 - [x] Experimental WMA Voice postfilter with twelve strengths, tilt, gain control, high-pass filtering and seek state
 - [x] Calibrate fixed-speech tilt and gain smoothing and measure 24 mixed adaptive WMA Voice filter cases
+- [x] Adaptive WMA Voice pitch enhancement for types 3–16, with spectral change detection and sustained speech seek checks
 - [ ] Validate noise and postfilter fidelity against encoder output, resolve remaining WMA Voice noise modes and decode embedded music
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks

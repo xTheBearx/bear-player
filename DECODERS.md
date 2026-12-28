@@ -680,9 +680,21 @@ uses the covariance of the bandwidth-expanded LPC impulse response.
 The decoder applies a strength-dependent noise estimate, optional tilt
 compensation, smoothed block gain and a two-pole high-pass stage for
 projection settings 9–15. It processes each synthesis block and ignores
-the optional scheduling hints. Filters operate on output only, leaving
-pitch and LPC feedback unchanged. Checkpoints include filter history,
+the optional scheduling hints. The Wiener filter operates on the
+synthesized output. Checkpoints include filter history,
 gain and high-pass state, even when seeking past trimmed samples.
+
+With enhancement enabled, adaptive modes 3–16 also reinforce pitch
+before LPC synthesis. The decoder searches around the first transmitted
+pitch for the strongest positive correlation in each 80-sample half.
+It searches up to nine samples either side for asymmetric pulses and
+three for the other adaptive pulses. The delayed excitation gain is
+proportional to the correlation divided by the delayed signal energy,
+capped at 0.6 before normalization. The blend fades to zero as the RMS
+change in line spectral frequencies reaches 0.12 radians. This reduces
+errors during rapid spectral changes. The adaptive codebook retains
+the original excitation. The LPC history follows the enhanced signal.
+Type 2 uses the output filter alone.
 
 Fixed speech uses strength-dependent bandwidth expansion and derives
 tilt from the first two coefficients of the Wiener filter. Gain follows
@@ -695,8 +707,10 @@ The enhancement stage remains an approximation. In 24 synthetic
 fixed-speech comparisons at 8 and 16 kHz, error relative to reference
 RMS ranged from 2.3% to 18.0% across all twelve strengths. The mean
 fell from 11.8% to 10.6%. Each case was closer to the reference than
-unfiltered speech. In 24 mixed adaptive speech comparisons the mean
-was 26.3%. The largest difference, 46.0%, occurred with 16 kHz
+unfiltered speech. For 12 sustained adaptive speech cases with slowly
+changing spectral parameters, mean error fell from 17.2% to 12.7%.
+For 24 cases with abrupt changes, mean error fell from 26.3% to
+26.1%. The largest difference, 45.9%, occurred with 16 kHz
 asymmetric pulses and maximum strength. These statistics describe
 synthetic signals only. Tests also verify sample-exact seeks against
 continuous playback across changes between fixed and adaptive speech,

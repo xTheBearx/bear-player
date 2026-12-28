@@ -1,6 +1,7 @@
 // Original approximation to the optional speech enhancement stage.
 // Estimate a causal Wiener filter from each block's synthesis envelope.
-// Neither the LPC history nor the pitch feedback sees the filtered signal.
+// Pitch enhancement precedes LPC synthesis. The Wiener filter operates
+// on the output only. Neither modifies the adaptive excitation history.
 const TAPS: usize = 24;
 
 #[derive(Clone)]
@@ -122,5 +123,81 @@ impl Post {
                 *x = y;
             }
         }
+    }
+}
+
+// Estimate the delay around the first pitch in the frame, independently
+// for each 80-sample half. A negative correlation cannot win. Limit the
+// delayed contribution and normalize so a constant input stays constant.
+pub(super) fn enhance_pitch(
+    source: &[f64; super::HISTORY + 160],
+    pitch: usize,
+    radius: usize,
+    mix: f64,
+    output: &mut [f64; 160],
+) {
+    for (half, block) in output.chunks_exact_mut(80).enumerate() {
+        let start = super::HISTORY + half * 80;
+        let first = pitch.saturating_sub(radius).max(1);
+        let last = (pitch + radius).min(super::HISTORY);
+        let mut best = 0.;
+        let mut delay = 0;
+        for lag in first..=last {
+            let dot = block
+                .iter()
+                .zip(&source[start - lag..])
+                .map(|(x, y)| x * y)
+                .sum::<f64>();
+            if dot > best {
+                best = dot;
+                delay = lag;
+            }
+        }
+        if delay == 0 {
+            continue;
+        }
+        let past = &source[start - delay..start - delay + 80];
+        let energy = past.iter().map(|x| x * x).sum::<f64>();
+        let gain = 0.6 * (best / energy.max(1e-24)).min(1.);
+        let blend = mix * gain / (1. + gain);
+        for (x, y) in block.iter_mut().zip(past) {
+            *x += blend * (y - *x);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enhance_pitch;
+    use crate::wmavoice::HISTORY;
+
+    #[test]
+    fn pitch_blend_uses_unmodified_history_and_independent_half_frames() {
+        let mut source = [0.; HISTORY + 160];
+        source[HISTORY - 80..HISTORY].fill(1.);
+        source[HISTORY..HISTORY + 80].fill(2.);
+        source[HISTORY + 80..].fill(1.);
+        let mut out = [0.; 160];
+        out.copy_from_slice(&source[HISTORY..]);
+        let dry = out;
+        enhance_pitch(&source, 80, 0, 0., &mut out);
+        assert_eq!(out, dry);
+        enhance_pitch(&source, 80, 0, 1., &mut out);
+        assert!(out[..80].iter().all(|x| (x - 1.625).abs() < 1e-12));
+        assert!(out[80..].iter().all(|x| (x - 1.6 / 1.3).abs() < 1e-12));
+    }
+
+    #[test]
+    fn pitch_search_handles_silence_opposite_polarity_and_extreme_lags() {
+        for pitch in [1, HISTORY] {
+            let mut out = [0.; 160];
+            enhance_pitch(&[0.; HISTORY + 160], pitch, 9, 1., &mut out);
+            assert_eq!(out, [0.; 160]);
+        }
+        let mut source = [-1.; HISTORY + 160];
+        source[HISTORY..].fill(1.);
+        let mut out = [1.; 160];
+        enhance_pitch(&source, 170, 9, 1., &mut out);
+        assert_eq!(out, [1.; 160]);
     }
 }

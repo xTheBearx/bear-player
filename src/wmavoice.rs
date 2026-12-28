@@ -538,9 +538,17 @@ impl Synth {
                 None
             };
             let size = 160 / blocks;
+            // The adaptive codebook must retain the original excitation.
+            // Gather the entire frame before enhancing either half, since
+            // a candidate pitch can be shorter than the analysis window.
+            let mut source = [0.; HISTORY + 160];
+            let mut pitch = 0;
+            if use_pitch && mode >= 3 && self.post.is_some() {
+                let first = (*adaptive.as_slice().first()? >> 52) as usize;
+                pitch = if mode >= 8 { first / 4 } else { first };
+                source[..HISTORY].copy_from_slice(&self.excitation);
+            }
             for block in 0..blocks {
-                let t = (block as f64 + 0.5) / blocks as f64;
-                let a = predictor(&self.previous, &current, self.order, t);
                 let prediction = if let Some((pitch, w)) = &window {
                     let data = (pitch << 52) | ((w[block].gain as u64) << 45);
                     Some(self.adaptive_block(mode, data, size, block, Some(&w[block])))
@@ -567,9 +575,8 @@ impl Synth {
                 } else {
                     0
                 };
-                let mut samples = [0.; 160];
                 for n in 0..size {
-                    let mut x = if let Some(signal) = &prediction {
+                    let x = if let Some(signal) = &prediction {
                         signal[n]
                     } else if blocks == 2 {
                         FIXED[offset + n] * SCALE[pair & 63]
@@ -577,6 +584,32 @@ impl Synth {
                         COMFORT[noise_start + n] * GAIN[(frame & 255) as usize]
                     };
                     self.excitation[HISTORY - size + n] = x;
+                }
+            }
+            let mut voiced = [0.; 160];
+            voiced.copy_from_slice(&self.excitation[HISTORY - 160..]);
+            if pitch > 0 {
+                let change = self.previous[..self.order]
+                    .iter()
+                    .zip(current)
+                    .map(|(p, c)| (p - c) * (p - c))
+                    .sum::<f64>()
+                    / self.order as f64;
+                // Back off when adjacent line spectral frequencies move
+                // apart. Strong pitch reinforcement can smear a transient.
+                let mix = (1. - change.sqrt() / 0.12).clamp(0., 1.);
+                if mix > 0. {
+                    source[HISTORY..].copy_from_slice(&voiced);
+                    let radius = if mode >= 8 { 3 } else { 9 };
+                    post::enhance_pitch(&source, pitch, radius, mix, &mut voiced);
+                }
+            }
+            for block in 0..blocks {
+                let t = (block as f64 + 0.5) / blocks as f64;
+                let a = predictor(&self.previous, &current, self.order, t);
+                let mut samples = [0.; 160];
+                for n in 0..size {
+                    let mut x = voiced[block * size + n];
                     for (&c, &y) in a[..self.order].iter().zip(&self.history) {
                         x -= c * y
                     }
