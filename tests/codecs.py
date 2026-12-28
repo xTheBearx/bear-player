@@ -1998,7 +1998,10 @@ with tempfile.TemporaryDirectory() as temp:
         # At 44.1 kHz both one- and two-frame reservoir packets exceed
         # the 256-packet startup budget before any channel is active.
         lead=514 if rate==44100 else 40 if rate==16000 else 0
-        sequence=[0]*lead+pattern*(24 if rate in (16000,44100,48000) else 4)
+        # At 44.1 kHz the first 32 audible frames fit both layouts.
+        # The ordinary grid interprets 102 zero deltas as 34 coefficients.
+        flat=32 if rate==44100 else 0
+        sequence=[0]*(lead+flat)+pattern*(24 if rate in (16000,44100,48000) else 4)
         packets=[]
         data=bytearray()
         for i,k in enumerate(sequence):
@@ -2017,8 +2020,11 @@ with tempfile.TemporaryDirectory() as temp:
                         packet+="0"+("000" if (i+j)%2 else "001")*40+"011110"
                         continue
                     packet+="1"
-                step=(7*i+13*j)%deltas[k]
-                packet+="01010"+"0"*step+"1010"+"0"*(deltas[k]-1-step)
+                if i<lead+flat:
+                    packet+="01010"+"0"*deltas[k]
+                else:
+                    step=(7*i+13*j)%deltas[k]
+                    packet+="01010"+"0"*step+"1010"+"0"*(deltas[k]-1-step)
                 packet+=("000" if (i+j)%2 else "001")*40+"011110"
             packets.append(packet)
             data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")

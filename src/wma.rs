@@ -559,48 +559,47 @@ impl Track {
         let remaining = packets.checked_sub(first)?;
         let limit = remaining.min(256).min((1024 * 1024) / self.stride);
         let mut probe = Vec::new();
-        let mut retry = None;
-        let mut matches = |candidate: &Self| -> Option<bool> {
-            let mut count = limit.min(16);
-            loop {
-                crate::index::active()?;
-                let old = probe.len();
-                if count * candidate.stride > old {
-                    probe.resize(count * candidate.stride, 0);
-                    r.read_exact(&mut probe[old..]).ok()?;
-                }
-                match candidate.probe_activity(&probe, first, history.clone()) {
-                    None => return Some(false),
-                    Some((active, _)) if active >= 2 => return Some(true),
-                    Some((_, next)) if probe.len() == limit * candidate.stride => {
-                        // Revisit a lone active packet at the edge. All earlier
-                        // packets were silent so the overlap and scale state
-                        // are still independent of the chosen layout.
-                        if remaining > limit && next > first {
-                            retry = Some(next);
-                        }
-                        return Some(false);
-                    }
-                    _ => count = (2 * probe.len() / candidate.stride).min(limit),
-                }
-            }
-        };
-        self.probe_at = None;
-        if !matches(self)? {
-            self.compact_noise = self.noise.is_some();
-            if !self.lsp {
-                let max_shift = self.windows.len() - 1;
-                self.alternate = (0..=max_shift)
-                    .map(|shift| alternate_grid(self.rate, self.n, shift, max_shift))
-                    .collect();
-            }
-            if !matches(self)? {
-                self.compact_noise = false;
-                self.alternate.clear();
-                self.probe_at = retry;
-            }
+        let mut count = limit.min(16);
+        let mut alternate = Vec::new();
+        if !self.lsp {
+            let max_shift = self.windows.len() - 1;
+            alternate = (0..=max_shift)
+                .map(|shift| alternate_grid(self.rate, self.n, shift, max_shift))
+                .collect();
         }
-        Some(())
+        self.probe_at = None;
+        loop {
+            crate::index::active()?;
+            let old = probe.len();
+            probe.resize(count * self.stride, 0);
+            r.read_exact(&mut probe[old..]).ok()?;
+
+            // A flat VLC envelope can also parse as a shorter envelope
+            // followed by extra coefficients. Compare the same prefix in
+            // both layouts until a later block breaks the tie.
+            let ordinary = self.probe_activity(&probe, first, history.clone());
+            self.compact_noise = self.noise.is_some();
+            std::mem::swap(&mut self.alternate, &mut alternate);
+            let legacy = self.probe_activity(&probe, first, history.clone());
+            if ordinary.is_none() && legacy.is_some_and(|(active, _)| active >= 2) {
+                return Some(());
+            }
+            self.compact_noise = false;
+            std::mem::swap(&mut self.alternate, &mut alternate);
+            let Some((active, next)) = legacy else {
+                return Some(());
+            };
+            if count == limit {
+                // Revisit silence or a lone active packet at the edge.
+                // Once active output is committed, keep the ordinary
+                // interpretation for the rest of an unresolved tie.
+                if active < 2 && remaining > limit && next > first {
+                    self.probe_at = Some(next);
+                }
+                return Some(());
+            }
+            count = (2 * count).min(limit);
+        }
     }
     // Playback and layout probes must use the same bit offsets. Keep the
     // original header in place so WMA1 stereo alignment is unchanged.

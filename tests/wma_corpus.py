@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from struct import pack
+from tempfile import TemporaryDirectory
 
 PRO = {
     # Reference and player both decode the low-rate base layer only.
@@ -33,6 +35,90 @@ LOSSLESS = {
     "ll-44100-2ch-24-pad": (2, 16384),
     "ll-48000-6ch-24": (6, 8192),
 }
+
+
+# Smaller packet sizes chosen to put a complete continuation packet
+# between the first and last bits of at least one Windows frame.
+SPAN_STRIDES = {
+    "pro-44100-2ch-16-128k": 1024,
+    "pro-44100-2ch-16-128k-tonal": 2065,
+    "pro-44100-6ch-16-128k": 2158,
+    "pro-48000-6ch-24-384k": 4096,
+    "pro-48000-8ch-16-128k": 2048,
+    "pro-96000-2ch-24-384k": 4096,
+}
+
+
+def reframe(path, size):
+    # These six fixtures have exact length prefixes. Exclude the saturated
+    # long frame and the low-rate extension, whose lengths need special handling.
+    wav = subprocess.check_output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-c:a", "copy", "-f", "wav", "-"],
+        timeout=60)
+    fmt = wav[20:20+int.from_bytes(wav[16:20], "little")]
+    if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
+        # WAV wraps multichannel and high-resolution formats in WAVEFORMATEXTENSIBLE.
+        fmt = fmt[24:26]+fmt[2:16]+pack("<H", 18)+fmt[40:]
+    if len(fmt) != 36 or fmt[:2] != b"\x62\x01":
+        raise ValueError("expected WMA Pro WAVEFORMATEX")
+    raw = wav[wav.index(b"data\xff\xff\xff\xff", 56)+8:]
+    stride = int.from_bytes(fmt[12:14], "little")
+    width = (stride*8).bit_length()
+    frames = []
+    pending = ""
+    for offset in range(0, len(raw), stride):
+        packet = f'{int.from_bytes(raw[offset:offset+stride], "big"):0{stride*8}b}'
+        carry = int(packet[6:6+width], 2)
+        payload = packet[6+width:]
+        if bool(carry) != bool(pending):
+            raise ValueError("unexpected continuation")
+        if pending:
+            length = int(pending[:width], 2)
+            joined = pending + payload[:carry]
+            if len(joined) < length:
+                raise ValueError("incomplete frame")
+            frames.append(joined[width:length-1])
+            pending = ""
+        payload = payload[carry:]
+        while payload:
+            length = int(payload[:width], 2)
+            if not length and "1" not in payload:
+                break
+            if not width+1 < length < stride*8:
+                raise ValueError("unexpected frame size")
+            if length > len(payload):
+                pending = payload
+                break
+            frames.append(payload[width:length-1])
+            if payload[length-1] == "0":
+                break
+            payload = payload[length:]
+    if pending:
+        raise ValueError("missing final packet")
+
+    # Rewrite only the size and next-frame flag. Preserve all audio bits.
+    width = (size*8).bit_length()
+    capacity = size*8-6-width
+    starts = [0]
+    chunks = []
+    for i, frame in enumerate(frames):
+        length = width+len(frame)+1
+        if length >= 1 << width or length == size*8:
+            raise ValueError("frame does not fit new length field")
+        starts.append(starts[-1]+length)
+        chunks.append(f"{length:0{width}b}"+frame+str(int(i+1 < len(frames))))
+    if not any((b-1)//capacity-a//capacity >= 2 for a, b in zip(starts, starts[1:])):
+        raise ValueError("no frame spans three packets")
+    bits = "".join(chunks)
+    data = bytearray()
+    for i, start in enumerate(range(0, len(bits), capacity)):
+        carry = min(capacity, next(b for b in starts if b >= start)-start)
+        header = f"{i%16:04b}10{carry:0{width}b}"
+        packet = header+bits[start:start+capacity].ljust(capacity, "0")
+        data.extend(int(packet, 2).to_bytes(size, "big"))
+    fmt = fmt[:12]+pack("<H", size)+fmt[14:]
+    body = b"WAVEfmt "+pack("<I", len(fmt))+fmt+b"data"+pack("<I", len(data))+data
+    return b"RIFF"+pack("<I", len(body))+body
 
 
 def stereo(samples, channels):
@@ -67,6 +153,14 @@ def check(path, examples, channels, frames):
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
     subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
+    if path.stem in SPAN_STRIDES:
+        with TemporaryDirectory() as tmp:
+            split = Path(tmp)/"split.wav"
+            split.write_bytes(reframe(path, SPAN_STRIDES[path.stem]))
+            if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
+                raise ValueError(f"{path.name} three-packet PCM mismatch")
+            subprocess.run([examples/("seek"+suffix), split], check=True, timeout=60)
+        print(f"{path.name} repacked three-packet PCM and seeks OK", flush=True)
     scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
     print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 

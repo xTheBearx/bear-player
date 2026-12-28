@@ -312,9 +312,10 @@ frequency grid.
 
 For WMA1 variable LSP or VLC streams, the player initially checks
 up to 16 packets for a second layout observed with synthetic reference
-decodes. If a consistent prefix contains fewer than two active packets,
-the decoder doubles the prefix until it finds enough evidence, reaches
-the end of the stream or hits 256 packets or 1 MiB, whichever comes first.
+decodes. If both layouts fit, or the alternate layout alone fits with
+fewer than two active packets, the decoder doubles the prefix until
+it resolves the ambiguity, reaches the end of the stream or hits
+256 packets or 1 MiB, whichever comes first.
 Both layouts reuse the buffered bytes. If a probe ends in silence,
 playback or a seek can trigger another bounded read when it reaches the
 untested packet. A lone active packet near the edge is reconsidered
@@ -322,14 +323,16 @@ with the following packets before rendering it. For reservoir packets,
 the last packet supplies continuation bits and becomes the next starting
 point. This preserves the startup limit even on long silent recordings.
 The choice is fixed before the first active packet is rendered. Tests
-include 514 silent frames before VLC audio, 255 before LSP audio and
-split reservoir packets with one or two frames per packet. Short blocks omit the high-band flags. Dither stops after the
+include 514 silent frames followed by 32 ambiguous VLC frames, 255
+silent frames before LSP audio and split reservoir packets with one
+or two frames per packet. Short blocks omit the high-band flags.
+Dither stops after the
 low bands and a short noise tail. Higher positions retain the last
 spectral values written there, including across full-to-short transitions.
 The seek cache tracks these values and the dither phase. The compact
 interpretation requires at least two active packets and zero padding
 in every probed packet. The ordinary grid takes precedence when both
-layouts fit. Nonzero padding or a single active packet with no other
+layouts still fit at the read limit. Nonzero padding or a single active packet with no other
 activity in the following lookahead can prevent detection. Synthetic mono WAV and ASF samples cover 11.025, 12, 16,
 24, 32 and 48 kHz, including seeks after packet 128. This heuristic
 has not been validated with an original encoder.
@@ -607,6 +610,12 @@ Build the release examples pcm and seek, then run
 `python tests/wma_corpus.py /path/to/codec/wmapro/testdata/corpus`.
 Seven original ASF files cover stereo, 5.1 and 7.1 at 44.1–96 kHz.
 The test checks sample counts, peak error after stereo mixing and seeks.
+For six files the test also repacks compressed Windows frames into
+smaller WAV packets so at least one frame spans three packets in
+each file. Only length prefixes, link bits and packet headers change.
+Decoded PCM must match the original ASF exactly, including after seeks.
+The new boundaries are synthetic. Native three-packet streams and
+custom stereo matrices still need Windows encoder validation.
 FFmpeg reports a frame-size warning on the long 5.1 case. Both decoders
 return all 16,384 frames listed in the [signal inventory](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-pro-oracle-corpus.md).
 The eighth file uses 32 kHz stereo at 32 kb/s. Bear Player accepts its

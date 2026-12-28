@@ -117,6 +117,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Detect compact LSP and alternate VLC layouts across WMA1 bit reservoir boundaries with 34 split-stream checks
 - [x] Detect delayed WMA1 LSP and VLC audio after silent packets, with bounded reads and reservoir seek tests
 - [x] Retry WMA1 packet layout detection during playback and seeking past long silent introductions while keeping each read bounded
+- [x] Compare both WMA1 layouts through ambiguous audible prefixes in WAV, ASF and split-packet seek tests
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
 - [x] Portable ASF fixture checker with exact lossless source comparison, independent WMA1 samples and seek tests
 - [x] Record WMA modes and require selected modes in fixtures passing profile, PCM and seek checks
@@ -127,6 +128,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Read 32 kHz Windows WMA Pro 0x20c6 payload lengths and decode the base spectrum with indexed seeking
 - [x] Add portable replay of original ASF reference captures with checksum checks and separate low/high-band PCM errors at 32 kHz
 - [ ] Reconstruct the 0x20c6 extension and validate the complete audio against Windows output
+- [x] Check byte-identical PCM and seeking on six original Windows WMA Pro signals repacked across three packets
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
 - [x] WMA Lossless 32-bit adaptive filter accumulation and signed 16-bit weight updates at both limits
