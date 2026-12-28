@@ -128,7 +128,16 @@ Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
 macroblock or coded block. Each half has its own run and level sequence.
 Intra AC prediction uses directional scans and adds the selected neighbor’s
 quantized edge before dequantization. Both scan orders were measured with
-isolated coefficients. WMV3/VC-1 remains unsupported.
+isolated coefficients.
+
+WMV3 supports progressive Simple and Main profile intra pictures following
+[SMPTE ST 421](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf),
+sections 6–8 and Annex A. It uses differential DC, directional AC prediction,
+inverse quantization and the integer 8×8 transform. Tests use custom packets
+with nonzero luma and chroma coefficients and compare every RGB sample
+through ASF playback. Inter pictures, loop and overlap filtering, range
+reduction, scaled pictures and the high-rate AC tables at PQINDEX ≤ 8
+remain unsupported. Advanced profile is not yet supported.
 
 ## ASF audio
 

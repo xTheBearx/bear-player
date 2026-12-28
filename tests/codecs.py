@@ -1039,6 +1039,35 @@ with tempfile.TemporaryDirectory() as temp:
         assert error<0.00002,(stem,error)
         assert actual.tobytes()==example("pcm",stem+".wav")
         example("seek",stem+".wav",stem+".wma")
+    # Supply our own VC-1 payloads. Use an AVI header as a muxing template
+    # since the test encoder does not produce WMV3.
+    avi=ff("-f","lavfi","-i","color=s=160x120:r=25","-frames:v","1",
+           "-c:v","wmv2","-f","avi","-")
+    header=bytearray(avi[:avi.index(b"movi")+4].replace(b"WMV2",b"WMV3"))
+    extra=header.index(b"strf")+48
+    def chunk(bits):
+        payload=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
+        return b"00dc"+len(payload).to_bytes(4,"little")+payload+bytes(len(payload)%2)
+    for profile,tag in [(0x06,"simple"),(0x46,"main")]:
+        header[extra:extra+4]=bytes([profile,0xa1,0x80,0x0d])
+        movie=bytearray(header)
+        for i,q in enumerate([3,6,8,9,12,19]):
+            picture="0"*10+f"{q:05b}"+("0" if q<=8 else "")+"11110"
+            # Every block carries AC. Only the very first luma coded flag
+            # differs from its predictor. Escape widths persist per picture.
+            for mb in range(80):
+                picture+=("011100" if mb==0 else "00101")+"0"
+                for j in range(6):
+                    picture+=("1" if j<4 else "00")+"0000011001"
+                    if mb==j==0:
+                        picture+=("101" if q<8 else "0001")+"11"
+                    picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+            movie+=chunk(picture)
+        name=f"vc1-{tag}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",6)
+        example("seek",name+".wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

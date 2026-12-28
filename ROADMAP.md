@@ -73,7 +73,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMV2 8×4 and 4×8 inter transforms selected per picture, macroblock or block
 - [x] WMV1 and WMV2 macroblock run/level table switching
 - [x] WMV1 and WMV2 directional intra AC prediction
-- [ ] WMV3/VC-1 decoding
+- [x] Progressive VC-1 Simple and Main profile intra pictures in WMV3 ASF with indexed seeking
+- [ ] VC-1 Advanced profile, inter pictures, remaining coefficient tables and filtering
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

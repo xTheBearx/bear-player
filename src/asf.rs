@@ -57,6 +57,7 @@ impl Parser {
             }
             let second = self.fmt[30] == b'2';
             let repeat = !key
+                && matches!(self.fmt[30], b'1' | b'2')
                 && size == payload.len()
                 && (!second || self.fmt.get(53..55)? == [0xb4, 0x80])
                 && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?).is_some();
@@ -190,7 +191,7 @@ impl Parser {
                 }
                 let fmt = obj.get(78..78 + le(obj, 64)?)?;
                 if video {
-                    if matches!(fmt.get(27..31)?, b"WMV1" | b"WMV2") && fmt.len() >= 51 {
+                    if matches!(fmt.get(27..31)?, b"WMV1" | b"WMV2" | b"WMV3") && fmt.len() >= 51 {
                         sel = Some((id & 127, fmt.to_vec()))
                     }
                     continue;
@@ -343,6 +344,7 @@ struct Pictures {
     w: usize,
     h: usize,
     second: bool,
+    vc1: Option<wmv::vc1::Sequence>,
 }
 impl Pictures {
     fn new(p: &mut Parser, audio_start: Option<usize>) -> Option<Self> {
@@ -386,6 +388,11 @@ impl Pictures {
             fps,
             w: le(&p.fmt, 0)?,
             h: le(&p.fmt, 4)?,
+            vc1: if p.fmt[30] == b'3' {
+                Some(wmv::vc1::Sequence::wmv3(p.fmt.get(51..)?)?)
+            } else {
+                None
+            },
             second: p.fmt[30] == b'2',
         })
     }
@@ -403,7 +410,11 @@ impl Pictures {
             m.frames.push(vec![0; self.w * self.h * 3]);
             return Some(());
         }
-        let pixels = decoder.decode(data, self.second, self.w, self.h, distance)?;
+        let pixels = if let Some(sequence) = self.vc1 {
+            sequence.decode(data, self.w, self.h)?
+        } else {
+            decoder.decode(data, self.second, self.w, self.h, distance)?
+        };
         m.yuv(&pixels, b"420")?;
         Some(())
     }

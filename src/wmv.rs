@@ -1,3 +1,5 @@
+#[path="vc1.rs"]
+pub(crate) mod vc1;
 // WMV1 and WMV2 intra and predicted pictures. Prefix books 91..101 use the shared
 // numeric assignments in SMPTE ST 421 tables 168, 173–179, 184–186,
 // 191–193, 198–200, 205–207 and 212–214. AC entries also store the
