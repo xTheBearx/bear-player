@@ -29,8 +29,8 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
             name("MS MPEG-4")
         }
-        b"HFYU" | b"FFVH" => name("HuffYUV"),
-        b"FFV1" => name("FFV1"),
+        b"HFYU" | b"FFVH" => Codec::Huff,
+        b"FFV1" => Codec::Ffv1,
         b"ULRG" | b"ULRA" | b"ULY0" | b"ULY2" | b"ULY4" | b"ULH0" | b"ULH2" => name("Ut Video"),
         b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
         b"CVID" => name("Cinepak"),

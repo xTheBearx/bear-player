@@ -184,6 +184,7 @@ pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
         "422" => C422,
         "440" => C440,
         "411" => C411,
+        "410" => C410,
         "444" => C444,
         "" => Mono,
         _ => return None,

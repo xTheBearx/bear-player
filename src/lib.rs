@@ -22,8 +22,10 @@ pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
 pub mod dvd;
+mod ffv1;
 mod flac;
 mod hevc;
+mod huffyuv;
 mod idct;
 mod images;
 mod index;

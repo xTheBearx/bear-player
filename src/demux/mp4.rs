@@ -568,6 +568,8 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
         b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420"
         | b"v210" => (Codec::Raw(name.try_into().unwrap()), None),
+        b"FFV1" => (Codec::Ffv1, atom(extra, b"glbl")),
+        b"HFYU" | b"FFVH" => (Codec::Huff, atom(extra, b"glbl")),
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {
@@ -580,7 +582,6 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
                 b"png " => "PNG",
                 b"vvc1" | b"vvi1" => "H.266 / VVC",
                 b"dvc " | b"dvcp" | b"dvpp" | b"dv5n" | b"dv5p" | b"dvhq" | b"dvh6" => "DV",
-                b"FFV1" => "FFV1",
                 b"CFHD" => "GoPro CineForm",
                 b"mp4a" => "Audio",
                 _ => "Unknown video",

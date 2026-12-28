@@ -218,6 +218,9 @@ pub(crate) enum Codec {
     /// MPEG-1 and MPEG-2 video.
     Mpeg,
     Jpeg,
+    Ffv1,
+    /// HuffYUV and FFVHUFF.
+    Huff,
     Vc1,
     /// Raw pictures and their FourCC, zero for RGB from an AVI file.
     Raw([u8; 4]),
@@ -249,6 +252,8 @@ impl Codec {
                 | Self::Av1
                 | Self::Mpeg
                 | Self::Jpeg
+                | Self::Ffv1
+                | Self::Huff
                 | Self::Vc1
                 | Self::Raw(_)
         )
@@ -271,7 +276,7 @@ impl Codec {
     }
     /// Pictures that do not refer to others.
     pub fn intra(&self) -> bool {
-        matches!(self, Self::Jpeg | Self::Raw(_))
+        matches!(self, Self::Jpeg | Self::Raw(_) | Self::Huff)
     }
     pub fn name(&self) -> &str {
         match self {
@@ -282,6 +287,8 @@ impl Codec {
             Self::Av1 => "AV1",
             Self::Mpeg => "MPEG-1/2 video",
             Self::Jpeg => "Motion JPEG",
+            Self::Ffv1 => "FFV1",
+            Self::Huff => "HuffYUV",
             Self::Vc1 => "VC-1",
             Self::Raw(_) => "Uncompressed video",
             Self::Aac => "AAC",

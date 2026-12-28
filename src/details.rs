@@ -171,6 +171,7 @@ fn samples(chroma: Chroma) -> &'static str {
         Chroma::C422 => "4:2:2",
         Chroma::C440 => "4:4:0",
         Chroma::C411 => "4:1:1",
+        Chroma::C410 => "4:1:0",
         Chroma::C444 => "4:4:4",
         Chroma::Rgb => "RGB",
     }

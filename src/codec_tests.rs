@@ -210,3 +210,94 @@ fn starts_again_after_a_gap() {
         assert!(play(&mut d, &mut m, &list) == expected);
     }
 }
+/// The video track of a small file with its packets.
+pub(crate) fn movie(text: &str) -> (demux::Track, Vec<Vec<u8>>) {
+    let file = std::io::Cursor::new(fixture(text));
+    let mut input = demux::Input::new(Box::new(file)).unwrap();
+    let mut layout = demux::open(&mut input, "a", false).unwrap().unwrap();
+    let t = layout.tracks.remove(0);
+    let list = t.packets.iter();
+    let packets = list.map(|p| t.data(&mut input, p).unwrap()).collect();
+    (t, packets)
+}
+/// Pictures of a small file. Damaged copies of it must not cause a panic.
+pub(crate) fn hurt(text: &str, rounds: usize) -> Vec<Vec<u8>> {
+    let (t, packets) = movie(text);
+    let start = |recovery| {
+        let mut m = Media {
+            w: t.size[0],
+            h: t.size[1],
+            recovery,
+            ..Default::default()
+        };
+        let d = codec::Picture::new(&mut m, &t).unwrap();
+        (m, d)
+    };
+    let (mut m, mut d) = start(false);
+    for p in &packets {
+        assert_eq!(d.packet(&mut m, p), Some(true))
+    }
+    let good = m.frames;
+    let mut seed = 1u32;
+    let mut random = move |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n.max(1)
+    };
+    for round in 0..rounds {
+        let (mut m, mut d) = start(round % 2 == 0);
+        for p in &packets {
+            let mut p = p.clone();
+            match round % 3 {
+                0 => p.truncate(random(p.len())),
+                1 => {
+                    // Headers above all.
+                    let n = random(p.len().min(40));
+                    p[n] ^= 1 << random(8)
+                }
+                _ => {
+                    for _ in 0..4 {
+                        let n = random(p.len());
+                        p[n] = random(256) as u8
+                    }
+                }
+            }
+            m.frames.clear();
+            d.packet(&mut m, &p);
+        }
+        // Decoding recovers by itself.
+        for (p, good) in packets.iter().zip(&good) {
+            m.frames.clear();
+            d.reset();
+            if t.codec.intra() {
+                assert_eq!(d.packet(&mut m, p), Some(true));
+                assert_eq!(m.frames.last(), Some(good))
+            }
+        }
+        // The setup of the stream itself.
+        let mut bad = t.clone();
+        if !bad.private.is_empty() {
+            let n = random(bad.private.len());
+            bad.private[n] ^= 1 << random(8);
+            let mut m = Media {
+                w: t.size[0],
+                h: t.size[1],
+                ..Default::default()
+            };
+            if let Some(mut d) = codec::Picture::new(&mut m, &bad) {
+                d.packet(&mut m, &packets[0]);
+            }
+        }
+    }
+    good
+}
+#[test]
+fn lossless_formats_agree() {
+    let one = hurt(include_str!("../tests/fixtures/ffv1.avi.b64"), 120);
+    let two = hurt(include_str!("../tests/fixtures/huff.avi.b64"), 120);
+    assert_eq!(one.len(), 3);
+    assert!(one == two && one[0].iter().any(|&v| v > 200));
+    assert_eq!(
+        hurt(include_str!("../tests/fixtures/golomb.avi.b64"), 120).len(),
+        3
+    )
+}

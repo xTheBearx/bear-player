@@ -143,6 +143,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         "V_MPEG1" | "V_MPEG2" => Codec::Mpeg,
         "V_MJPEG" => Codec::Jpeg,
+        "V_FFV1" => Codec::Ffv1,
         "V_UNCOMPRESSED" => Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?),
         "A_OPUS" => Codec::Opus,
         "A_VORBIS" => Codec::Vorbis,
@@ -184,7 +185,6 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
                 "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => "MPEG-4 Part 2",
                 "V_THEORA" => "Theora",
                 "V_PRORES" => "Apple ProRes",
-                "V_FFV1" => "FFV1",
                 "A_DTS" | "A_DTS/EXPRESS" | "A_DTS/LOSSLESS" => "DTS",
                 "A_TRUEHD" => "Dolby TrueHD",
                 "A_ALAC" => "Apple Lossless",

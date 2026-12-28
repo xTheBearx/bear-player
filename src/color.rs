@@ -214,6 +214,7 @@ pub(crate) enum Chroma {
     C422,
     C440,
     C411,
+    C410,
     C444,
     /// Green, blue and red planes at full resolution.
     Rgb,
@@ -227,6 +228,7 @@ impl Chroma {
             Self::C422 => Some((2, 1)),
             Self::C440 => Some((1, 2)),
             Self::C411 => Some((4, 1)),
+            Self::C410 => Some((4, 4)),
             Self::C444 | Self::Rgb => Some((1, 1)),
         }
     }

@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, alac, avc, hevc, mp2, mp3, opus, vp9};
+use crate::{aac, ac3, alac, avc, ffv1, hevc, mp2, mp3, opus, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -874,6 +874,7 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
                 Codec::Vp8 => b.first().map(|v| v & 1 == 0),
                 Codec::Vp9 => vp9::key(&b),
                 Codec::Av1 => Some(av1_key(&b)),
+                Codec::Ffv1 => Some(ffv1::key(&b)),
                 _ => Some(true),
             };
             p.key = key.unwrap_or(false);
