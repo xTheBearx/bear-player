@@ -273,6 +273,7 @@ fn picture(
     let mut frame_transform = Some(0);
     let mut mb = 91;
     let mut mvbook = 107;
+    let local_tables;
     let (chroma, luma, dc) = if inter {
         if second {
             map = skip_map(&mut b, w / 16, h / 16)?;
@@ -284,19 +285,15 @@ fn picture(
             } else {
                 None
             };
-            if b.flag()? {
-                return None;
-            }
-            let choice = table(&mut b)?;
+            local_tables = b.flag()?;
+            let choice = if local_tables { 0 } else { table(&mut b)? };
             let dc = 92 + b.get(1)? * 2;
             mvbook = 106 + b.get(1)?;
             (97 + choice * 2, 96 + choice * 2, dc)
         } else {
             skip = b.flag()?;
-            if b.flag()? {
-                return None;
-            }
-            let choice = table(&mut b)?;
+            local_tables = b.flag()?;
+            let choice = if local_tables { 0 } else { table(&mut b)? };
             let dc = 92 + b.get(1)? * 2;
             mvbook = 106 + b.get(1)?;
             mb = 102;
@@ -313,14 +310,13 @@ fn picture(
             }
             b.skip(17)?;
         }
-        if b.flag()? {
-            return None;
-        }
-        (
-            97 + table(&mut b)? * 2,
-            96 + table(&mut b)? * 2,
-            92 + b.get(1)? * 2,
-        )
+        local_tables = b.flag()?;
+        let (c, l) = if local_tables {
+            (0, 0)
+        } else {
+            (table(&mut b)?, table(&mut b)?)
+        };
+        (97 + 2 * c, 96 + 2 * l, 92 + b.get(1)? * 2)
     };
     let scales = [8 + q.saturating_sub(4) / 2, 8 + q.saturating_sub(3) / 2];
     let empty = scales.map(|scale| Neighbor {
@@ -345,6 +341,17 @@ fn picture(
             let symbol = if skipped { 0 } else { b.code(mb)? };
             let intra = !inter || symbol >= 64;
             let cbp = symbol & 63;
+            if intra && b.flag()? {
+                return None;
+            }
+            // The local selector follows the intra prediction flag and
+            // precedes motion data. Uncoded macroblocks omit it.
+            let (chroma, luma) = if local_tables && cbp != 0 {
+                let index = table(&mut b)?;
+                (97 + index * 2, 96 + index * 2)
+            } else {
+                (chroma, luma)
+            };
             let mb_transform = if intra || cbp == 0 {
                 Some(0)
             } else if frame_transform.is_some() || b.flag()? {
@@ -359,9 +366,6 @@ fn picture(
             };
             vectors[mx + 1] = mv;
             let quarter = extended && (mv[0] | mv[1]) & 1 != 0 && b.flag()?;
-            if intra && b.flag()? {
-                return None;
-            }
             for j in 0..6 {
                 let color = j >= 4;
                 let scale = scales[color as usize];
@@ -578,6 +582,28 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_run_level_books() {
+        for (second, key, predicted) in [
+            (
+                false,
+                &[7, 124, 140, 62, 171, 129, 155, 128, 133, 64][..],
+                &[71, 193, 224, 205, 192, 64][..],
+            ),
+            (
+                true,
+                &[0, 27, 85, 192, 205, 192, 66, 160][..],
+                &[140, 47, 216, 12, 220, 4, 0][..],
+            ),
+        ] {
+            let key = picture(key, second, 16, 16, None, 0).unwrap();
+            assert_eq!(key[0], 145);
+            assert_eq!(key[7 * 16], 111);
+            let p = picture(predicted, second, 16, 16, Some(&[128; 384]), 1).unwrap();
+            assert_eq!(p[0], 140);
+            assert_eq!(p[8], 128);
+        }
+    }
     #[test]
     fn split_residuals() {
         // Opposite DC offsets in each half. Signal the transform at

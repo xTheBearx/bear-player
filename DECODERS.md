@@ -95,7 +95,7 @@ The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bit
 
 ## ASF video
 
-The WMV1 and WMV2 decoder handles single-slice intra pictures with frame-level
+The WMV1 and WMV2 decoder handles single-slice intra pictures with frame-level or macroblock
 run/level tables, predicted DC and coded-block patterns, all three coefficient
 escape forms, and 8×8 inverse transforms. The prefix assignments shared with
 SMPTE ST 421 are listed by table number in src/wmv.rs. Synthetic tests compare
@@ -126,7 +126,7 @@ uses a separable four-tap luma filter with intermediate clipping and
 optional horizontal quarter offsets. Chroma stays at half-sample precision.
 Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
 macroblock or coded block. Each half has its own run and level sequence.
-AC prediction, macroblock table switching and WMV3/VC-1 remain unsupported.
+AC prediction and WMV3/VC-1 remain unsupported.
 
 ## ASF audio
 
