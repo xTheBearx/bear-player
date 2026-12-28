@@ -31,8 +31,8 @@ def compare_audio(name, delay=0):
 
 
 def compare_video(name,frames=13,lossy_idct=False):
-    if name in ("ten.h264","twelve.h264"):
-        depth = 10 if name == "ten.h264" else 12
+    if name in ("ten.h264","twelve.h264","ten.hevc"):
+        depth = 12 if name == "twelve.h264" else 10
         full = ff("-i", name, "-vsync", "0", "-pix_fmt", f"yuv420p{depth}le", "-f", "rawvideo", "-")
         raw = bytes(v >> (depth-8) for v in array.array("H", full))
     else:
@@ -274,6 +274,15 @@ with tempfile.TemporaryDirectory() as temp:
     for name,opts in [("vp9.ivf",["-g","10"]),("vp9.webm",["-lossless","1"])]:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx-vp9","-threads","1","-b:v","250k",*opts,name)
         compare_video(name,30)
+        example("seek",name)
+    for name,pix in [("intra.hevc","yuv420p"),("ten.hevc","yuv420p10le")]:
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","8","-pix_fmt",pix,
+           "-c:v","libx265","-x265-params","log-level=error:pools=none:wpp=0:keyint=1",name)
+        compare_video(name,8)
+        example("seek",name)
+    for name in ["intra.mp4","intra.mkv"]:
+        ff("-r","25","-i","intra.hevc","-c","copy",name)
+        compare_video(name,8)
         example("seek",name)
     # Same YCbCr samples, different transfer characteristics.
     (root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))

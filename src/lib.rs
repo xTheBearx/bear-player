@@ -9,6 +9,7 @@ mod color;
 mod containers;
 pub mod dvd;
 mod flac;
+mod hevc;
 mod images;
 mod index;
 mod inflate;
@@ -160,7 +161,14 @@ impl Media {
             [0, 0, 1, 186] => transport::program(&mut m, b)?,
             [0, 0, 1, 179] => mpeg::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
-                avc::annex(&mut m, b)?
+                if b.windows(5)
+                    .take(128)
+                    .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66) && x[4] == 1)
+                {
+                    hevc::annex(&mut m, b)?
+                } else {
+                    avc::annex(&mut m, b)?
+                }
             }
             [11, 119, _, _] => ac3::decode(&mut m, b)?,
             _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,

@@ -71,7 +71,7 @@ impl<'a> Reader<'a> {
         self.renorm()?;
         Some(v)
     }
-    fn bypass(&mut self) -> Option<usize> {
+    pub(crate) fn bypass(&mut self) -> Option<usize> {
         self.offset = self.offset * 2 + self.bits.get(1)? as u16;
         if self.offset >= self.range {
             self.offset -= self.range;
@@ -395,5 +395,35 @@ impl<'a> Reader<'a> {
             }] = val
         }
         Some((data, v.len()))
+    }
+}
+
+// H.265 uses the same arithmetic coding engine and different initialization.
+impl<'a> Reader<'a> {
+    pub(crate) fn hevc(bits: Bits<'a>, qp: i32, init: &[u8], past: Option<&[u8]>) -> Option<Self> {
+        let mut reader = Self::new(bits, qp, 0)?;
+        for (i, &v) in init.iter().enumerate() {
+            let m = (v >> 4) as i32 * 5 - 45;
+            let n = (v & 15) as i32 * 8 - 16;
+            let p = ((m * qp.clamp(0, 51) >> 4) + n).clamp(1, 126) as u8;
+            reader.states[i] = if let Some(old) = past {
+                *old.get(i)?
+            } else if p < 64 {
+                2 * p
+            } else {
+                2 * (127 - p) + 1
+            }
+        }
+        Some(reader)
+    }
+    pub(crate) fn contexts(&self) -> &[u8] {
+        &self.states
+    }
+    pub(crate) fn raw(&mut self, n: usize) -> Option<usize> {
+        let mut v = 0;
+        for _ in 0..n {
+            v = v * 2 + self.bypass()?
+        }
+        Some(v)
     }
 }

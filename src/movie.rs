@@ -140,6 +140,7 @@ pub(super) struct Movie {
     vp8: Option<Box<vp8::Decoder>>,
     hidden: Vec<(usize, Packet)>,
     video_decoder: avc::Decoder,
+    hevc: Option<hevc::Decoder>,
     config: Vec<u8>,
     gap: Option<(usize, usize)>,
 }
@@ -177,7 +178,7 @@ impl Movie {
             let (codec, f) = atoms(atom(t, b"stsd")?.get(8..)?).next()?;
             let times = atom(t, b"stts")?;
             match codec {
-                b"avc1" | b"avc3" if a.video.is_empty() => {
+                b"avc1" | b"avc3" | b"hvc1" | b"hev1" if a.video.is_empty() => {
                     let mdhd = atom(mdia, b"mdhd")?;
                     let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
                     m.dimensions(
@@ -197,8 +198,9 @@ impl Movie {
                             full: c.get(10).is_some_and(|v| v & 128 != 0),
                         };
                     }
-                    a.config = atom(f.get(78..)?, b"avcC")?.to_vec();
-                    a.size = a.video_decoder.config(m, &a.config)?;
+                    let hevc = matches!(codec, b"hvc1" | b"hev1");
+                    a.config = atom(f.get(78..)?, if hevc { b"hvcC" } else { b"avcC" })?.to_vec();
+                    a.configure(m, hevc)?;
                     a.video = packets(t)?;
                     (m.timeline, a.display) =
                         Timeline::mp4(times, atom(t, b"ctts"), a.video.len(), scale)?;
@@ -414,6 +416,16 @@ impl Movie {
         }
         Some(())
     }
+    fn configure(&mut self, m: &mut Media, hevc: bool) -> Option<()> {
+        self.size = if hevc {
+            self.hevc
+                .insert(Default::default())
+                .config(m, &self.config)?
+        } else {
+            self.video_decoder.config(m, &self.config)?
+        };
+        Some(())
+    }
     pub(super) fn video<R: Read + Seek>(
         &mut self,
         r: &mut R,
@@ -451,7 +463,9 @@ impl Movie {
             let data = read(r, self.video[self.vcursor])?;
             m.capture_info = !retain;
             m.info = None;
-            if self.vp8.is_some() || self.vp9.is_some() {
+            if let Some(dec) = &mut self.hevc {
+                dec.packet(m, &data, self.size)?
+            } else if self.vp8.is_some() || self.vp9.is_some() {
                 let mut decode = |m: &mut Media, bytes: &[u8]| {
                     if let Some(d) = self.vp9.as_mut() {
                         d.packet(m, bytes)
@@ -606,7 +620,7 @@ impl Movie {
         }
         let next = next?;
         self.video_decoder = Default::default();
-        self.size = self.video_decoder.config(m, &self.config)?;
+        self.configure(m, self.hevc.is_some())?;
         self.pending.clear();
         self.shown = None;
         self.vcursor = next;
@@ -720,7 +734,7 @@ impl Movie {
                             m.fps = 1e9 / num(0x23e383).unwrap_or(40000000) as f64;
                             video = Some(id)
                         }
-                        b"V_MPEG4/ISO/AVC" if video.is_none() => {
+                        b"V_MPEG4/ISO/AVC" | b"V_MPEGH/ISO/HEVC" if video.is_none() => {
                             if let Some(c) = element(track, 0xe0).and_then(|v| element(v, 0x55b0)) {
                                 let value =
                                     |id| element(c, id).and_then(uint).unwrap_or(0) as usize;
@@ -732,7 +746,7 @@ impl Movie {
                                 };
                             }
                             movie.config = private?.to_vec();
-                            movie.size = movie.video_decoder.config(m, &movie.config)?;
+                            movie.configure(m, element(track, 0x86)? == b"V_MPEGH/ISO/HEVC")?;
                             m.fps = 1e9 / num(0x23e383)? as f64;
                             video = Some(id)
                         }
@@ -932,7 +946,33 @@ impl Movie {
             if size == 0 {
                 continue;
             }
-            let id = read(file, (start, 1))?[0] & 31;
+            let header = read(file, (start, 1))?[0];
+            if header == 64 || header == 66 {
+                movie.hevc.get_or_insert_with(Default::default);
+            }
+            if let Some(dec) = &mut movie.hevc {
+                let ty = header >> 1;
+                match ty {
+                    33 | 34 => {
+                        let data = read(file, (start, size))?;
+                        let old = &mut params[(ty - 33) as usize];
+                        if old.as_ref().is_some_and(|b| *b != data) {
+                            return None;
+                        }
+                        dec.nal(m, &data)?;
+                        *old = Some(data)
+                    }
+                    0..=31 => {
+                        if (16..=21).contains(&ty) {
+                            movie.keys.push(movie.video.len())
+                        }
+                        movie.video.push((start, size))
+                    }
+                    _ => (),
+                }
+                continue;
+            }
+            let id = header & 31;
             match id {
                 7 | 8 => {
                     let data = read(file, (start, size))?;

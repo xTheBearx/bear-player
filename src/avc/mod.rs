@@ -1,5 +1,5 @@
 mod bidir;
-mod cabac;
+pub(crate) mod cabac;
 mod filter;
 mod tables;
 // Planar 4:2:0 AVC. Keep reference pictures in YCbCr.
@@ -10,7 +10,7 @@ mod residual;
 use super::{Media, bits::Bits};
 use plane::Plane;
 impl Bits<'_> {
-    fn ue(&mut self) -> Option<usize> {
+    pub(crate) fn ue(&mut self) -> Option<usize> {
         let mut n = 0;
         while !self.flag()? {
             n += 1;
@@ -20,7 +20,7 @@ impl Bits<'_> {
         }
         Some((1 << n) - 1 + self.get(n)?)
     }
-    fn se(&mut self) -> Option<i32> {
+    pub(crate) fn se(&mut self) -> Option<i32> {
         let n = self.ue()? as i32;
         Some(if n % 2 == 0 { -n / 2 } else { (n + 1) / 2 })
     }

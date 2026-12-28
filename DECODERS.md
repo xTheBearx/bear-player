@@ -94,3 +94,14 @@ The Rust decoder reads the frame header, segmentation map, range-coded mode and 
 ## VP9
 
 The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single-reference motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size and frame-parallel probability state. Segmentation, compound prediction, backward probability adaptation, scaled references and profiles 1–3 are incomplete.
+
+### HEVC intra pictures
+
+The native H.265 decoder handles 4:2:0 intra pictures, including Main 10
+samples, CABAC, planar/DC/angular prediction, inverse transforms, adaptive
+quantization, wavefront rows, deblocking and sample adaptive offsets.
+Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use a single
+slice per picture with default scaling. Inter prediction, tiles, PCM and
+range extensions remain unsupported. The RGB display reduces decoded
+samples to eight bits per channel. The tests compare reconstructed pixels
+against independent 8-bit and 10-bit decodes and seek through each container.
