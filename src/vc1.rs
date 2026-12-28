@@ -1611,12 +1611,20 @@ impl Sequence {
         }
         let fh = h.div_ceil(2);
         let first = if matches!(pair, 4 | 5) {
-            self.direct_field(b, w, h, !top_first, decoder?)?
+            self.b_field(b, w, h, !top_first, rounding, None, decoder?)?
         } else {
             self.intra_plane_set(b, w, fh, false)?
         };
         let second = if matches!(pair, 4 | 6) {
-            self.direct_field(Bits::new(&second), w, h, top_first, decoder?)?
+            self.b_field(
+                Bits::new(&second),
+                w,
+                h,
+                top_first,
+                rounding,
+                Some(&first),
+                decoder?,
+            )?
         } else if pair == 1 {
             self.predict_second_field(Bits::new(&second), w, fh, top_first, rounding, &first)?
         } else {
@@ -1654,12 +1662,14 @@ impl Sequence {
     }
     // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
     // can average same-parity anchors when the future motion is zero.
-    fn direct_field(
+    fn b_field(
         &self,
         mut b: Bits,
         w: usize,
         h: usize,
         bottom: bool,
+        rounding: bool,
+        paired: Option<&[u8]>,
         decoder: &super::Decoder,
     ) -> Option<Vec<u8>> {
         let (q, _, _, _) = self.quant(&mut b)?;
@@ -1692,6 +1702,14 @@ impl Sequence {
         }
         table(&mut b)?;
         b.skip(1)?;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Prediction {
+            Forward,
+            Backward,
+            Direct,
+            Interpolated,
+        }
+        let mut modes = Vec::with_capacity(mw * mh);
         for k in 0..mw * mh {
             if b.get(len)? != code {
                 return None;
@@ -1700,32 +1718,91 @@ impl Sequence {
                 Some(flags) => flags[k],
                 None => b.flag()?,
             };
-            if f || b.get(2)? != 2 {
+            modes.push(if f {
+                Prediction::Forward
+            } else if !b.flag()? {
+                Prediction::Backward
+            } else if !b.flag()? {
+                Prediction::Direct
+            } else if !b.flag()? {
+                Prediction::Interpolated
+            } else {
                 return None;
-            }
+            }); // INTERPMVP carries a second vector.
         }
         self.finish(&mut b)?;
         let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
         let height = h.next_multiple_of(16);
         let size = mw * 16 * height * 3 / 2;
+        // Mixed direct and explicit motion also requires per-block
+        // reference polarity prediction. Reject it until that is tracked.
+        let direct = modes.contains(&Prediction::Direct);
         if past.len() != size
             || future.len() != size
-            || decoder.colocated.iter().any(|v| *v != [0, 0])
+            || (direct
+                && (modes.iter().any(|m| *m != Prediction::Direct)
+                    || decoder.colocated.iter().any(|v| *v != [0, 0])))
         {
             return None;
         }
-        let mut field = Vec::new();
+        let cubic = mode != if q <= 12 { 3 } else { 0 };
+        let mut field = Vec::with_capacity(mw * mh * 384);
         let mut offset = 0;
         for factor in [1, 2, 2] {
             let stride = mw * 16 / factor;
-            for row in 0..mh * 16 / factor {
+            let rows = mh * 16 / factor;
+            let visible = h.div_ceil(2 * factor);
+            let plane = stride * (height / factor);
+            let opposite = |anchor: &[u8]| -> Vec<u8> {
+                if direct {
+                    return Vec::new();
+                }
+                anchor[offset..offset + plane]
+                    .chunks_exact(stride)
+                    .skip(usize::from(!bottom))
+                    .step_by(2)
+                    .flatten()
+                    .copied()
+                    .collect()
+            };
+            // Forward prediction in the second field references the first
+            // field of this picture, before the two fields are woven.
+            let previous;
+            let forward = if let Some(first) = paired {
+                &first[field.len()..]
+            } else {
+                previous = opposite(past);
+                &previous[..]
+            };
+            let ahead = opposite(future);
+            for row in 0..rows {
                 let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom);
                 let start = offset + y * stride;
-                for i in start..start + stride {
-                    field.push(((past[i] as u16 + future[i] as u16 + 1) >> 1) as u8);
+                for x in 0..stride {
+                    let sample = |src: &[u8]| {
+                        interpolate(
+                            src,
+                            stride,
+                            [stride, visible],
+                            [x, row],
+                            [0, if bottom { 2 } else { -2 }],
+                            rounding,
+                            cubic && factor == 1,
+                        )
+                    };
+                    let mb = (row * factor / 16) * mw + x * factor / 16;
+                    let value = match modes[mb] {
+                        Prediction::Direct => {
+                            (past[start + x] as i32 + future[start + x] as i32 + 1) >> 1
+                        }
+                        Prediction::Forward => sample(forward),
+                        Prediction::Backward => sample(&ahead),
+                        Prediction::Interpolated => (sample(forward) + sample(&ahead) + 1) >> 1,
+                    };
+                    field.push(value as u8);
                 }
             }
-            offset += stride * (height / factor);
+            offset += plane;
         }
         Some(field)
     }

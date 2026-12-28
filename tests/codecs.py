@@ -2579,6 +2579,22 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","bfields.vc1","-c","copy","-packet_size","512","bfields.wmv")
     compare_video("bfields.wmv",15)
     example("seek","bfields.wmv")
+    # Explicit B directions with no residual or differential motion.
+    for label,direction in [("forward","1"),("backward","00"),("interp","0110"),("mixed","")]:
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            if i:
+                quant="10011" if i<4 else "01001"
+                modes=("1"+direction)*40 if direction else ("11"+"100"+"10110"+"100")*10
+                body=quant+"1"+"00000"+"0"*9+"110"+modes
+                stream+=unit(13,"11100"+order+"000"+body)+unit(12,body)
+        name="bfields-"+label
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

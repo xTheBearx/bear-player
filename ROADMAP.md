@@ -101,6 +101,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Progressive VC-1 edge, bilevel and explicit macroblock quantizers with DC and AC predictor scaling
 - [x] Interlaced VC-1 intra frames, mixed field transforms, field-aware filtering and I/I or BI/BI field pairs in either order
 - [x] Fully skipped interlaced VC-1 P and B frames, P intensity changes and zero-motion B directions
+- [x] Forward, backward and interpolated prediction within stationary VC-1 B fields
 - [x] Direct VC-1 B/B, B/BI and BI/B field pairs with stationary references and raw or compressed prediction maps
 - [x] VC-1 I/P field pairs with stationary single-reference prediction, both field orders and all eight 1-MV tables
 - [x] Interlaced frame 1-MV prediction, four differential code tables, direct scaling paired B motion vectors and field deblocking without residuals
