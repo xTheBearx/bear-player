@@ -711,6 +711,10 @@ fn clipped(e: &Entry, s: &Stream) -> bool {
         1 | 2 | 4 | 5 | 7 | 0x0f | 0x10 => c[7],
         _ => c[6],
     };
+    // Some writers name the wrong kind.
+    if s.pieces.len() == 1 && e.duration * e.rate > 1.5 {
+        return true;
+    }
     match wrap {
         1 | 2 if c[..4] == [0x0d, 1, 3, 1] => wrap == 2,
         _ => s.pieces.len() == 1 || (s.pieces.len() as f64) < e.duration * e.rate * 0.7,

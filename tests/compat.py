@@ -224,6 +224,7 @@ CASES = [
          "-bufsize", "2000000", "-rc_init_occupancy", "2000000", "-g", "0", "-flags", "+ildct+low_delay", "-dc", "10", "-non_linear_quant", "1", "-intra_vlc", "1", "-ps", "1",
          "-qmin", "1", "-qmax", "12"], a=PCM16, s="720x608", tol="idct"),
     case("opatom-dnxhd.mxf", "-f", "mxf_opatom", v=["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], s="1920x1080", d=1),
+    case("opatom-mpeg2.mxf", "-f", "mxf_opatom", v=["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "50M", "-g", "1"], s="1280x720", tol="idct"),
     case("opatom-sound.mxf", "-f", "mxf_opatom", "-ac", "1", a=PCM16),
     # Audio only
     case("aac.m4a", a=AAC), case("aac-44.m4a", a=AAC, rate=44100), case("aac.aac", a=AAC),
