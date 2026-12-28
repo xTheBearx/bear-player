@@ -364,6 +364,8 @@ def align(a, b):
     """Best correlation of the two signals within 4096 samples, and its lag."""
     if not len(a) or not len(b):
         return 0.0, 0, 0.0
+    if not a.any() and not b.any():
+        return 1.0, 0, 1.0
     if min(len(a), len(b)) < 8192:
         a, b = (np.pad(v, ((0, max(0, 8192 - len(v))), (0, 0))) for v in (a, b))
     n = min(len(a), len(b), 1 << 17)

@@ -224,21 +224,20 @@ impl Compressed {
         }
         format = s.format;
         if format.kind == Kind::Adts {
-            // Band replication may first appear after a few packets.
-            let mut probe = aac::Decoder::default();
+            // The first sound packet tells whether bands are replicated.
             let mut p = *s.anchors.first()?;
             for _ in 0..4.min(s.frames) {
                 let Some((at, n)) = s.locate(f, p) else {
                     break;
                 };
-                let mut out = vec![];
-                let _ = probe.adts(&read(f, at, n)?, &mut out);
-                if probe.enhanced {
-                    s.unit *= 2;
-                    s.rate *= 2;
+                if s.ad.adts(&read(f, at, n)?, &mut vec![]).is_some() {
                     break;
                 }
                 p = at + n as u64;
+            }
+            if s.ad.enhanced {
+                s.unit *= 2;
+                s.rate *= 2;
             }
             s.reset();
         }
@@ -249,8 +248,7 @@ impl Compressed {
         self.mp = Default::default();
         self.layer2 = Default::default();
         self.dolby = Default::default();
-        self.ad = Default::default();
-        self.ad.enhanced = self.format.kind == Kind::Adts && self.unit != self.format.unit;
+        self.ad.restart();
     }
     pub(super) fn load<R: Read + Seek>(
         &mut self,
@@ -262,7 +260,7 @@ impl Compressed {
         if target != self.next {
             self.reset();
             let warm = target.saturating_sub(match self.format.kind {
-                Kind::Adts if self.ad.enhanced => target,
+                Kind::Adts if self.ad.adaptive() => target,
                 Kind::Adts => 2,
                 Kind::Dolby => ac3::preroll(self.unit),
                 Kind::Low => 2,

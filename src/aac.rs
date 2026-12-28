@@ -1,27 +1,217 @@
-// MPEG-4 AAC Low Complexity, 1024/128 coefficient filter bank.
+// MPEG-4 AAC: Main, Low Complexity and Long Term Prediction profiles with
+// 1024 or 960 coefficients and any channel arrangement.
 use super::{
     LIMIT, Media,
     bits::Bits,
     coeff::{BAND128, BAND1024},
+    mix::{self, Speaker},
+    sbr::{self, Sbr},
 };
-use std::f64::consts::PI;
+use std::{
+    f64::consts::PI,
+    sync::{LazyLock, Mutex},
+};
 pub const RATES: [usize; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
 pub fn header(b: &[u8]) -> Option<(usize, usize, usize, usize)> {
     let h = b.get(..7)?;
-    if h[0] != 255 || h[1] & 246 != 240 || h[2] >> 6 != 1 || h[6] & 3 != 0 {
+    // Main, LC and LTP. Scalable sampling rate streams are not decoded.
+    if h[0] != 255 || h[1] & 246 != 240 || h[2] >> 6 == 2 {
         return None;
     }
     let idx = (h[2] >> 2 & 15) as usize;
     let nc = ((h[2] & 1) * 4 + (h[3] >> 6)) as usize;
     let len = ((h[3] & 3) as usize * 2048 + h[4] as usize * 8 + (h[5] >> 5) as usize) as usize;
-    let start = if h[1] & 1 == 0 { 9 } else { 7 };
-    (idx < 13 && (1..=2).contains(&nc) && len > start).then_some((idx, nc, start, len))
+    // With a checksum the positions of additional blocks follow the header.
+    let start = if h[1] & 1 == 0 { 7 + 2 * blocks(b) } else { 7 };
+    (idx < 13 && len > start).then_some((idx, nc, start, len))
 }
 /// Raw data blocks in an ADTS frame.
 pub(super) fn blocks(b: &[u8]) -> usize {
     (b[6] & 3) as usize + 1
+}
+const FC: Speaker = mix::FC;
+const NO: Speaker = mix::NONE;
+const FRONT: [Speaker; 2] = [mix::FL, mix::FR];
+const SIDE: [Speaker; 2] = [mix::SL, mix::SR];
+const BACK: [Speaker; 2] = [mix::BL, mix::BR];
+const HIGH: [Speaker; 2] = [12, 14];
+const SINGLE: usize = 0;
+const PAIR: usize = 1;
+const COUPLING: usize = 2;
+const LOW: usize = 3;
+type Element = (usize, [Speaker; 2]);
+const CENTRE: Element = (SINGLE, [FC, NO]);
+const SUB: Element = (LOW, [mix::LFE, NO]);
+/// Elements of the predefined channel configurations. Configuration 7 has
+/// wide front channels on paper, but encoders store the usual 7.1 in it.
+fn standard(config: usize) -> Option<&'static [Element]> {
+    Some(match config {
+        1 => &[CENTRE],
+        2 => &[(PAIR, FRONT)],
+        3 => &[CENTRE, (PAIR, FRONT)],
+        4 => &[CENTRE, (PAIR, FRONT), (SINGLE, [mix::BC, NO])],
+        5 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK)],
+        6 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK), SUB],
+        7 | 12 => &[CENTRE, (PAIR, FRONT), (PAIR, SIDE), (PAIR, BACK), SUB],
+        11 => &[
+            CENTRE,
+            (PAIR, FRONT),
+            (PAIR, BACK),
+            (SINGLE, [mix::BC, NO]),
+            SUB,
+        ],
+        13 => &[
+            CENTRE,
+            (PAIR, [mix::FLC, mix::FRC]),
+            (PAIR, FRONT),
+            (PAIR, SIDE),
+            (PAIR, BACK),
+            (SINGLE, [mix::BC, NO]),
+            SUB,
+            SUB,
+            (SINGLE, [13, NO]),
+            (PAIR, HIGH),
+            (PAIR, HIGH),
+            (SINGLE, [11, NO]),
+            (PAIR, [15, 17]),
+            (SINGLE, [16, NO]),
+            (SINGLE, [NO, NO]),
+            (PAIR, [NO, NO]),
+        ],
+        14 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK), SUB, (PAIR, HIGH)],
+        _ => return None,
+    })
+}
+#[derive(Clone, PartialEq, Debug)]
+struct Place {
+    kind: usize,
+    tag: Option<usize>,
+    weights: [[f32; 2]; 2],
+}
+fn places(elements: &[Element], tags: &[usize]) -> Vec<Place> {
+    let count = |e: &Element| if e.0 == PAIR { 2 } else { 1 };
+    let speakers: Vec<_> = elements
+        .iter()
+        .flat_map(|e| &e.1[..count(e)])
+        .copied()
+        .collect();
+    let mut weights = mix::weights(&speakers).into_iter();
+    elements
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let mut w = [[0.; 2]; 2];
+            for v in &mut w[..count(e)] {
+                *v = weights.next().unwrap_or_default()
+            }
+            Place {
+                kind: e.0,
+                tag: tags.get(i).copied(),
+                weights: w,
+            }
+        })
+        .collect()
+}
+/// Program config element: an arbitrary list of tagged elements.
+fn program(r: &mut Bits) -> Option<Vec<Place>> {
+    // Tag, profile and rate.
+    r.skip(10)?;
+    let mut counts = [0; 6];
+    for (n, bits) in counts.iter_mut().zip([4, 4, 4, 2, 3, 4]) {
+        *n = r.get(bits)?
+    }
+    for bits in [4, 4, 3] {
+        if r.flag()? {
+            r.skip(bits)?
+        }
+    }
+    let (mut elements, mut tags) = (vec![], vec![]);
+    for (row, &n) in counts[..3].iter().enumerate() {
+        let mut list = vec![];
+        for _ in 0..n {
+            list.push((r.flag()? as usize, r.get(4)?))
+        }
+        let total: usize = list.iter().map(|e| e.0 + 1).sum();
+        // An odd channel is the front or rear centre.
+        let mut left = total;
+        let mut side = 0;
+        for (kind, tag) in list {
+            let pair = [FRONT, SIDE, BACK][row];
+            let speakers = if kind == PAIR {
+                left -= 2;
+                pair
+            } else {
+                left -= 1;
+                if row == 0 && total % 2 == 1 && left == total - 1 {
+                    [FC, NO]
+                } else if row == 2 && total % 2 == 1 && left == 0 {
+                    [mix::BC, NO]
+                } else {
+                    side += 1;
+                    [pair[(side - 1) % 2], NO]
+                }
+            };
+            elements.push((kind, speakers));
+            tags.push(tag);
+        }
+    }
+    for _ in 0..counts[3] {
+        elements.push(SUB);
+        tags.push(r.get(4)?);
+    }
+    r.skip(4 * counts[4] + 5 * counts[5])?;
+    r.pos = r.pos.next_multiple_of(8);
+    let n = r.get(8)?;
+    r.skip(8 * n)?;
+    (!elements.is_empty()).then(|| places(&elements, &tags))
+}
+/// Decoder parameters of a stream besides its rate.
+#[derive(Clone, PartialEq, Debug)]
+struct Setup {
+    object: usize,
+    /// Coefficients of a long window.
+    frame: usize,
+    /// Explicitly signalled band replication, and whether it keeps the rate.
+    replicated: Option<bool>,
+    half: bool,
+    places: Vec<Place>,
+}
+/// Containers pass a single number along with every packet. Values up to 14
+/// are channel configurations of plain LC streams, others select a setup.
+static SETUPS: Mutex<Vec<Setup>> = Mutex::new(vec![]);
+const REGISTERED: usize = 256;
+impl Setup {
+    fn plain(config: usize) -> Option<Self> {
+        Some(Self {
+            object: 2,
+            frame: 1024,
+            replicated: None,
+            half: false,
+            places: match config {
+                0 => vec![],
+                _ => places(standard(config)?, &[]),
+            },
+        })
+    }
+    fn of(code: usize) -> Option<Self> {
+        match code.checked_sub(REGISTERED) {
+            None => Self::plain(code),
+            Some(i) => SETUPS.lock().ok()?.get(i).cloned(),
+        }
+    }
+    fn code(self, config: usize) -> Option<usize> {
+        if config > 0 && Self::plain(config).as_ref() == Some(&self) {
+            return Some(config);
+        }
+        let mut all = SETUPS.lock().ok()?;
+        let i = all.iter().position(|s| *s == self).or_else(|| {
+            all.push(self);
+            (all.len() < 4096).then_some(all.len() - 1)
+        })?;
+        Some(REGISTERED + i)
+    }
 }
 #[derive(Clone)]
 struct Windows {
@@ -30,36 +220,116 @@ struct Windows {
     max: usize,
     groups: Vec<usize>,
     edges: &'static [usize],
+    /// Distance between short windows.
+    step: usize,
+    /// Main profile prediction flags and the reset group.
+    predict: Option<Vec<bool>>,
+    reset: usize,
+    /// Long term prediction may be present, in either channel of a pair.
+    predicted: bool,
+    ltp: Option<Ltp>,
+}
+#[derive(Clone)]
+struct Ltp {
+    lag: usize,
+    gain: f64,
+    used: Vec<bool>,
+}
+impl Ltp {
+    fn parse(r: &mut Bits, max: usize) -> Option<Self> {
+        let lag = r.get(11)?;
+        let gain = [
+            0.570829, 0.696616, 0.813004, 0.911304, 0.984900, 1.067894, 1.194601, 1.369533,
+        ][r.get(3)?];
+        let mut used = vec![];
+        for _ in 0..max.min(40) {
+            used.push(r.flag()?)
+        }
+        Some(Self { lag, gain, used })
+    }
+}
+const PREDICTED: [usize; 13] = [33, 33, 38, 40, 40, 40, 41, 41, 37, 37, 37, 34, 34];
+/// The shorter transforms use the same bands up to their length.
+static BANDS: LazyLock<Vec<[&'static [usize]; 4]>> = LazyLock::new(|| {
+    let cut = |edges: &'static [usize], n: usize| -> &'static [usize] {
+        let mut v: Vec<_> = edges.iter().copied().filter(|&e| e < n).collect();
+        v.push(n);
+        Box::leak(v.into_boxed_slice())
+    };
+    (0..13)
+        .map(|i| {
+            [
+                BAND1024[i],
+                BAND128[i],
+                cut(BAND1024[i], 960),
+                cut(BAND128[i], 120),
+            ]
+        })
+        .collect()
+});
+#[derive(Clone, Copy)]
+struct Context {
+    idx: usize,
+    object: usize,
+    frame: usize,
 }
 impl Windows {
-    fn parse(r: &mut Bits, idx: usize) -> Option<Self> {
-        if r.flag()? {
-            return None;
-        }
+    fn parse(r: &mut Bits, c: Context) -> Option<Self> {
+        // A reserved bit which some encoders set.
+        r.skip(1)?;
         let seq = r.get(2)?;
         let kbd = r.flag()?;
         let short = seq == 2;
         let max = r.get(if short { 4 } else { 6 })?;
-        let mut groups = vec![1];
-        if short {
-            for _ in 0..7 {
-                if r.flag()? {
-                    *groups.last_mut()? += 1
-                } else {
-                    groups.push(1)
-                }
-            }
-        } else if r.flag()? {
-            return None;
-        }
-        let edges = if short { BAND128[idx] } else { BAND1024[idx] };
-        (max < edges.len()).then_some(Self {
+        let edges = BANDS[c.idx][usize::from(short) + if c.frame == 960 { 2 } else { 0 }];
+        let mut w = Self {
             seq,
             kbd,
             max,
-            groups,
+            groups: vec![1],
             edges,
-        })
+            step: c.frame / 8,
+            predict: None,
+            reset: 0,
+            predicted: false,
+            ltp: None,
+        };
+        if max >= edges.len() {
+            return None;
+        }
+        if short {
+            for _ in 0..7 {
+                if r.flag()? {
+                    *w.groups.last_mut()? += 1
+                } else {
+                    w.groups.push(1)
+                }
+            }
+        } else if r.flag()? {
+            match c.object {
+                1 => {
+                    if r.flag()? {
+                        w.reset = r.get(5)?;
+                        if !(1..=30).contains(&w.reset) {
+                            return None;
+                        }
+                    }
+                    let mut used = vec![];
+                    for _ in 0..max.min(PREDICTED[c.idx]) {
+                        used.push(r.flag()?)
+                    }
+                    w.predict = Some(used)
+                }
+                4 => {
+                    w.predicted = true;
+                    if r.flag()? {
+                        w.ltp = Some(Ltp::parse(r, max)?)
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(w)
     }
     fn bands(&self) -> Vec<(usize, usize, usize)> {
         let mut v = vec![];
@@ -69,8 +339,8 @@ impl Windows {
                 for win in base..base + count {
                     v.push((
                         i * self.max + j,
-                        win * 128 + self.edges[j],
-                        win * 128 + self.edges[j + 1],
+                        win * self.step + self.edges[j],
+                        win * self.step + self.edges[j + 1],
                     ))
                 }
             }
@@ -93,11 +363,11 @@ struct Channel {
     filters: Vec<Filter>,
 }
 impl Channel {
-    fn parse(r: &mut Bits, idx: usize, common: Option<&Windows>, rng: &mut u32) -> Option<Self> {
+    fn parse(r: &mut Bits, c: Context, common: Option<&Windows>, rng: &mut u32) -> Option<Self> {
         let mut sf = r.get(8)? as i32;
         let w = match common {
             Some(v) => v.clone(),
-            None => Windows::parse(r, idx)?,
+            None => Windows::parse(r, c)?,
         };
         let short = w.seq == 2;
         let width = if short { 3 } else { 5 };
@@ -174,9 +444,9 @@ impl Channel {
         let mut filters = vec![];
         if r.flag()? {
             let limit = if short {
-                [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14][idx]
+                [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14][c.idx]
             } else {
-                [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39][idx]
+                [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39][c.idx]
             };
             for win in 0..if short { 8 } else { 1 } {
                 let count = r.get(if short { 1 } else { 2 })?;
@@ -188,7 +458,7 @@ impl Channel {
                 for _ in 0..count {
                     let bottom = top.saturating_sub(r.get(if short { 4 } else { 6 })?);
                     let order = r.get(if short { 3 } else { 5 })?;
-                    if order > if short { 7 } else { 12 } {
+                    if order > if short { 7 } else { 20 } {
                         return None;
                     }
                     if order > 0 {
@@ -209,7 +479,7 @@ impl Channel {
                             }
                             lpc.push(k)
                         }
-                        let bound = |s: usize| win * 128 + w.edges[s.min(w.max).min(limit)];
+                        let bound = |s: usize| win * w.step + w.edges[s.min(w.max).min(limit)];
                         filters.push(Filter {
                             start: bound(bottom),
                             end: bound(top),
@@ -289,8 +559,11 @@ impl Channel {
         for (i, start, end) in w.bands() {
             if books[i] != 13 {
                 for j in start..end {
-                    let v = q[j] as f64;
-                    x[j] = v.signum() * v.abs().powf(4. / 3.) * gain[i]
+                    let v = POWERS
+                        .get(q[j].unsigned_abs() as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    x[j] = if q[j] < 0 { -v } else { v } * gain[i]
                 }
             }
         }
@@ -302,15 +575,22 @@ impl Channel {
             filters,
         })
     }
-    fn filter(&mut self) {
+    /// Undo temporal noise shaping, or apply it to a prediction.
+    fn filter(&self, x: &mut [f64; 1024], forward: bool) {
         for f in &self.filters {
-            let slice = &mut self.x[f.start..f.end];
+            let slice = &mut x[f.start..f.end];
             if f.reverse {
                 slice.reverse()
             }
-            for j in 0..slice.len() {
+            for step in 0..slice.len() {
+                let j = if forward {
+                    slice.len() - 1 - step
+                } else {
+                    step
+                };
                 for k in 0..j.min(f.lpc.len()) {
-                    slice[j] -= f.lpc[k] * slice[j - 1 - k]
+                    let v = f.lpc[k] * slice[j - 1 - k];
+                    slice[j] += if forward { v } else { -v }
                 }
             }
             if f.reverse {
@@ -318,6 +598,168 @@ impl Channel {
             }
         }
     }
+}
+static POWERS: LazyLock<Vec<f64>> =
+    LazyLock::new(|| (0..8208).map(|i| (i as f64).powf(4. / 3.)).collect());
+/// Backward adaptive predictor of one Main profile coefficient, computed with
+/// 16-bit floating point state (ISO/IEC 13818-7, 13.3).
+#[derive(Clone)]
+struct Predictor {
+    r: [f32; 2],
+    cor: [f32; 2],
+    var: [f32; 2],
+}
+impl Default for Predictor {
+    fn default() -> Self {
+        Self {
+            r: [0.; 2],
+            cor: [0.; 2],
+            var: [1.; 2],
+        }
+    }
+}
+impl Predictor {
+    fn run(&mut self, x: &mut f64, used: bool) {
+        let cut = |v: f32| f32::from_bits(v.to_bits() & 0xffff0000);
+        let near = |v: f32| f32::from_bits(v.to_bits().wrapping_add(0x8000) & 0xffff0000);
+        let even = |v: f32| {
+            let b = v.to_bits();
+            f32::from_bits(b.wrapping_add(0x7fff + (b >> 16 & 1)) & 0xffff0000)
+        };
+        const A: f32 = 0.953125;
+        const DECAY: f32 = 0.90625;
+        let k: [f32; 2] = std::array::from_fn(|i| {
+            if self.var[i] > 1. {
+                self.cor[i] * even(A / self.var[i])
+            } else {
+                0.
+            }
+        });
+        let [r0, r1] = self.r;
+        if used {
+            *x += near(k[0] * r0 + k[1] * r1) as f64
+        }
+        let e0 = *x as f32;
+        let e1 = e0 - k[0] * r0;
+        self.cor[1] = cut(DECAY * self.cor[1] + r1 * e1);
+        self.var[1] = cut(DECAY * self.var[1] + 0.5 * (r1 * r1 + e1 * e1));
+        self.cor[0] = cut(DECAY * self.cor[0] + r0 * e0);
+        self.var[0] = cut(DECAY * self.var[0] + 0.5 * (r0 * r0 + e0 * e0));
+        self.r = [cut(A * e0), cut(A * (r0 - k[0] * e0))];
+    }
+}
+/// Coupling channel: a spectrum or signal added to other elements.
+struct Coupling {
+    /// Before noise shaping, before the transform, or 3 for after it.
+    point: usize,
+    /// Kind, tag and channel selection of each target.
+    targets: Vec<(usize, usize, usize)>,
+    gains: Vec<Vec<f64>>,
+    source: Channel,
+    signal: Vec<f32>,
+}
+impl Coupling {
+    fn parse(r: &mut Bits, c: Context, rng: &mut u32) -> Option<Self> {
+        let independent = r.flag()?;
+        let mut targets = vec![];
+        let mut lists = 0;
+        for _ in 0..=r.get(3)? {
+            let kind = r.get(1)?;
+            let tag = r.get(4)?;
+            let select = if kind == PAIR { r.get(2)? } else { 2 };
+            lists += if select == 3 { 2 } else { 1 };
+            targets.push((kind, tag, select));
+        }
+        let late = r.flag()?;
+        let point = match (independent, late) {
+            (true, _) => 3,
+            (_, late) => late as usize,
+        };
+        let sign = r.flag()?;
+        let scale = [0.125, 0.25, 0.5, 1.][r.get(2)?];
+        let source = Channel::parse(r, c, None, rng)?;
+        let mut gains = vec![];
+        for list in 0..lists {
+            let mut gain = 0;
+            let mut value = 1.;
+            let common = if list == 0 || point == 3 {
+                true
+            } else {
+                r.flag()?
+            };
+            if list > 0 && common {
+                gain = r.code(17)? as i32 - 60;
+                value = 2f64.powf(-scale * gain as f64)
+            }
+            let mut bands = vec![value; source.books.len().max(1)];
+            if !common {
+                for (band, &book) in bands.iter_mut().zip(&source.books) {
+                    if book != 0 {
+                        let delta = r.code(17)? as i32 - 60;
+                        if delta != 0 {
+                            gain += delta;
+                            let (t, s) = if sign {
+                                (gain >> 1, if gain & 1 != 0 { -1. } else { 1. })
+                            } else {
+                                (gain, 1.)
+                            };
+                            value = s * 2f64.powf(-scale * t as f64)
+                        }
+                    }
+                    *band = value
+                }
+            }
+            gains.push(bands)
+        }
+        Some(Self {
+            point,
+            targets,
+            gains,
+            source,
+            signal: vec![],
+        })
+    }
+    /// Gains for one channel of an element.
+    fn lists(&self, kind: usize, tag: usize, ch: usize) -> Vec<&Vec<f64>> {
+        let mut v = vec![];
+        let mut i = 0;
+        for &(k, t, select) in &self.targets {
+            if (k, t) == (kind, tag) {
+                let own = match select {
+                    0 => true,
+                    3 => true,
+                    1 => ch == 1,
+                    _ => ch == 0,
+                };
+                if own {
+                    v.extend(self.gains.get(i + usize::from(select == 3 && ch == 1)))
+                }
+            }
+            i += if select == 3 { 2 } else { 1 }
+        }
+        v
+    }
+    fn spectrum(&self, lists: &[&Vec<f64>], x: &mut [f64; 1024]) {
+        for gain in lists {
+            for (i, start, end) in self.source.w.bands() {
+                if self.source.books[i] != 0 {
+                    for j in start..end {
+                        x[j] += gain[i] * self.source.x[j]
+                    }
+                }
+            }
+        }
+    }
+}
+/// The standard windows are used in every frame.
+static WINDOWS: LazyLock<Vec<Vec<f64>>> = LazyLock::new(|| {
+    [1024, 128, 960, 120]
+        .into_iter()
+        .flat_map(|n| [window(n, false), window(n, true)])
+        .collect()
+});
+fn shape(frame: usize, short: bool, kbd: bool) -> &'static [f64] {
+    &WINDOWS[usize::from(kbd) + if short { 2 } else { 0 } + if frame == 960 { 4 } else { 0 }]
 }
 pub(super) fn window(n: usize, kbd: bool) -> Vec<f64> {
     if !kbd {
@@ -330,7 +772,7 @@ pub(super) fn window(n: usize, kbd: bool) -> Vec<f64> {
     for i in 0..=n {
         let z = 2. * i as f64 / n as f64 - 1.;
         let a = (PI
-            * if n == 128 {
+            * if n == 128 || n == 120 {
                 6.
             } else if n == 256 {
                 5.
@@ -353,111 +795,192 @@ pub(super) fn window(n: usize, kbd: bool) -> Vec<f64> {
     result.iter_mut().for_each(|v| *v = (*v / sum).sqrt());
     result
 }
-// Factor the IMDCT into a DCT-IV via a zero-padded, phase-shifted FFT.
-pub(super) fn inverse(x: &[f64]) -> Vec<f64> {
-    let n = x.len();
-    let size = 2 * n;
-    let mut z = vec![(0., 0.); size];
-    for (i, &v) in x.iter().enumerate() {
-        let (s, c) = (PI * i as f64 / size as f64).sin_cos();
-        z[i.reverse_bits() >> (usize::BITS - size.ilog2())] = (v * c, v * s)
-    }
-    let mut span = 2;
-    while span <= size {
-        let (s, c) = (2. * PI / span as f64).sin_cos();
-        for row in z.chunks_exact_mut(span) {
-            let (mut a, mut b) = (1., 0.);
-            for i in 0..span / 2 {
-                let j = i + span / 2;
-                let (u, v) = row[j];
-                let (p, q) = row[i];
-                let (re, im) = (a * u - b * v, a * v + b * u);
-                row[i] = (p + re, q + im);
-                row[j] = (p - re, q - im);
-                (a, b) = (a * c - b * s, b * c + a * s)
+pub(super) use super::mdct::inverse;
+/// Filter bank and prediction state of one channel.
+#[derive(Default)]
+struct State {
+    last: Vec<f64>,
+    shape: bool,
+    predictors: Vec<Predictor>,
+    /// Two frames of output for long term prediction.
+    output: Vec<f64>,
+}
+impl State {
+    fn predict(&mut self, ch: &mut Channel, c: Context) {
+        if c.object != 1 {
+            return;
+        }
+        let w = &ch.w;
+        if w.seq == 2 || self.predictors.is_empty() {
+            self.predictors = vec![Default::default(); 672];
+        }
+        if w.seq == 2 {
+            return;
+        }
+        for sfb in 0..PREDICTED[c.idx].min(w.edges.len() - 1) {
+            let used = w
+                .predict
+                .as_ref()
+                .is_some_and(|p| p.get(sfb) == Some(&true));
+            for k in w.edges[sfb]..w.edges[sfb + 1] {
+                if let Some(p) = self.predictors.get_mut(k) {
+                    p.run(&mut ch.x[k], used)
+                }
             }
         }
-        span *= 2
-    }
-    let d: Vec<_> = (0..n)
-        .map(|i| {
-            let (s, c) = (PI * (i as f64 + 0.5) / size as f64).sin_cos();
-            (z[i].0 * c - z[i].1 * s) / n as f64
-        })
-        .collect();
-    (0..size)
-        .map(|i| {
-            let j = i + n / 2;
-            if j < n {
-                d[j]
-            } else if j < size {
-                -d[size - 1 - j]
-            } else {
-                -d[j - size]
+        if w.reset != 0 {
+            for p in self.predictors.iter_mut().skip(w.reset - 1).step_by(30) {
+                *p = Default::default()
             }
-        })
-        .collect()
-}
-#[derive(Default)]
-pub struct Decoder {
-    sbr: super::sbr::Sbr,
-    pub enhanced: bool,
-    last: [Vec<f64>; 2],
-    shape: [bool; 2],
-    rng: u32,
-}
-impl Decoder {
-    fn render(&mut self, mut ch: Channel, c: usize) -> Vec<f32> {
-        ch.filter();
-        let mut y = [0.; 2048];
-        let seq = ch.w.seq;
-        let prev = self.shape[c];
-        self.shape[c] = ch.w.kbd;
-        if seq == 2 {
+        }
+    }
+    // Predict the spectrum from earlier output, which overlaps this frame.
+    fn long_term(&self, ch: &mut Channel, frame: usize) {
+        let (Some(ltp), false) = (&ch.w.ltp, ch.w.seq == 2) else {
+            return;
+        };
+        if self.output.len() != 2 * frame || self.last.len() != frame {
+            return;
+        }
+        let known = 2 * frame - ltp.lag.min(2 * frame);
+        let mut y: Vec<_> = self.output[known..]
+            .iter()
+            .chain(&self.last)
+            .take(2 * frame)
+            .map(|v| v * ltp.gain)
+            .collect();
+        y.resize(2 * frame, 0.);
+        self.window(&mut y, &ch.w, frame);
+        let mut x = [0.; 1024];
+        x[..frame].copy_from_slice(&super::mdct::forward(&y));
+        ch.filter(&mut x, true);
+        for (sfb, _) in ltp.used.iter().enumerate().filter(|v| *v.1) {
+            for k in ch.w.edges[sfb]..ch.w.edges[sfb + 1] {
+                ch.x[k] += x[k]
+            }
+        }
+    }
+    // Slopes of a long, start or stop window.
+    fn window(&self, y: &mut [f64], w: &Windows, frame: usize) {
+        for side in 0..2 {
+            let short = w.seq == if side == 0 { 3 } else { 1 };
+            let win = shape(frame, short, if side == 0 { self.shape } else { w.kbd });
+            let flat = (frame - win.len()) / 2;
+            for i in 0..frame {
+                let j = if side == 0 { i } else { 2 * frame - 1 - i };
+                y[j] *= if i < flat {
+                    0.
+                } else {
+                    win.get(i - flat).copied().unwrap_or(1.)
+                }
+            }
+        }
+    }
+    fn render(&mut self, ch: &Channel, c: Context) -> Vec<f32> {
+        let n = c.frame;
+        let mut y = vec![0.; 2 * n];
+        if ch.w.seq == 2 {
+            let step = n / 8;
             for i in 0..8 {
-                let v = inverse(&ch.x[i * 128..i * 128 + 128]);
-                let a = window(128, if i == 0 { prev } else { ch.w.kbd });
-                let b = window(128, ch.w.kbd);
-                for j in 0..256 {
-                    y[448 + i * 128 + j] += v[j] * if j < 128 { a[j] } else { b[255 - j] }
+                let v = super::mdct::inverse(&ch.x[i * step..(i + 1) * step]);
+                let a = shape(n, true, if i == 0 { self.shape } else { ch.w.kbd });
+                let b = shape(n, true, ch.w.kbd);
+                let at = (n - step) / 2 + i * step;
+                for j in 0..step {
+                    y[at + j] += v[j] * a[j];
+                    y[at + step + j] += v[step + j] * b[step - 1 - j]
                 }
             }
         } else {
-            let v = inverse(&ch.x);
-            for side in 0..2 {
-                let short = if side == 0 { seq == 3 } else { seq == 1 };
-                let win = window(
-                    if short { 128 } else { 1024 },
-                    if side == 0 { prev } else { ch.w.kbd },
-                );
-                for i in 0..1024 {
-                    let j = if side == 0 { i } else { 2047 - i };
-                    y[j] = v[j]
-                        * if short {
-                            if i < 448 {
-                                0.
-                            } else if i >= 576 {
-                                1.
-                            } else {
-                                win[i - 448]
-                            }
-                        } else {
-                            win[i]
-                        }
-                }
-            }
+            y = super::mdct::inverse(&ch.x[..n]);
+            self.window(&mut y, &ch.w, n);
         }
-        self.last[c].resize(1024, 0.);
-        let samples = (0..1024)
-            .map(|i| ((y[i] + self.last[c][i]) / 32768.) as f32)
-            .collect();
-        self.last[c].copy_from_slice(&y[1024..]);
+        self.shape = ch.w.kbd;
+        self.last.resize(n, 0.);
+        for (v, old) in y.iter_mut().zip(&self.last) {
+            *v += old
+        }
+        self.last.copy_from_slice(&y[n..]);
+        y.truncate(n);
+        let samples = y.iter().map(|v| (v / 32768.) as f32).collect();
+        if c.object == 4 {
+            self.output.resize(2 * n, 0.);
+            self.output.drain(..n);
+            self.output.extend(y);
+        }
         samples
+    }
+}
+#[derive(Default)]
+struct Track {
+    kind: usize,
+    tag: usize,
+    ch: [State; 2],
+    sbr: Sbr,
+}
+struct Parsed {
+    kind: usize,
+    tag: usize,
+    ch: Vec<Channel>,
+    sbr: Option<Vec<sbr::Data>>,
+}
+#[derive(Default)]
+pub struct Decoder {
+    tracks: Vec<Track>,
+    setup: Option<(usize, Setup)>,
+    /// Output has twice the core rate.
+    pub enhanced: bool,
+    /// The stream began without band replication.
+    basic: bool,
+    rng: u32,
+}
+impl Decoder {
+    /// Forget all signal history but not the format of the stream.
+    pub(super) fn restart(&mut self) {
+        self.tracks.clear()
+    }
+    /// Every frame may depend on all earlier ones.
+    pub(super) fn adaptive(&self) -> bool {
+        self.enhanced
+            || self
+                .setup
+                .as_ref()
+                .is_some_and(|s| s.1.half || s.1.object != 2)
+    }
+    fn track(&mut self, kind: usize, tag: usize) -> &mut Track {
+        let i = self
+            .tracks
+            .iter()
+            .position(|t| (t.kind, t.tag) == (kind, tag))
+            .unwrap_or_else(|| {
+                self.tracks.push(Track {
+                    kind,
+                    tag,
+                    ..Default::default()
+                });
+                self.tracks.len() - 1
+            });
+        &mut self.tracks[i]
     }
     /// One ADTS frame including its header.
     pub fn adts(&mut self, b: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
         let (idx, nc, start, _) = header(b)?;
-        self.packet(b.get(start..)?, idx, nc, out)
+        let mut r = Bits::new(b);
+        r.skip(start * 8)?;
+        if self.setup.is_none() {
+            let mut setup = Setup::plain(nc)?;
+            setup.object = (b[2] >> 6) as usize + 1;
+            self.setup = Some((nc, setup))
+        }
+        let n = blocks(b);
+        for _ in 0..n {
+            self.block(&mut r, idx, nc, out)?;
+            r.pos = r.pos.next_multiple_of(8);
+            if n > 1 && b[1] & 1 == 0 {
+                r.skip(16)?
+            }
+        }
+        Some(())
     }
     pub fn packet(
         &mut self,
@@ -466,70 +989,86 @@ impl Decoder {
         nc: usize,
         out: &mut Vec<[f32; 2]>,
     ) -> Option<()> {
+        self.block(&mut Bits::new(data), idx, nc, out)
+    }
+    fn block(
+        &mut self,
+        r: &mut Bits,
+        idx: usize,
+        nc: usize,
+        out: &mut Vec<[f32; 2]>,
+    ) -> Option<()> {
         if idx >= 13 || out.len() + 1024 > LIMIT / 8 {
             return None;
         }
+        if self.setup.as_ref().is_none_or(|s| s.0 != nc) {
+            let setup = Setup::of(nc)?;
+            self.enhanced = setup.replicated == Some(true) && !setup.half;
+            self.basic = setup.replicated == Some(false);
+            self.setup = Some((nc, setup));
+            self.tracks.clear();
+        }
+        let setup = &mut self.setup.as_mut()?.1;
+        let c = Context {
+            idx,
+            object: setup.object,
+            frame: setup.frame,
+        };
+        let half = setup.half;
         // Make perceptual noise reproducible across seeks without storing RNG checkpoints.
-        self.rng = data
+        self.rng = r.data[r.pos / 8..]
             .iter()
             .fold(0x72154b7du32, |v, &b| v.rotate_left(5) ^ b as u32);
-        let mut r = Bits::new(data);
-        let start = out.len();
-        let mut decoded = false;
+        let mut elements: Vec<Parsed> = vec![];
+        let mut couplings: Vec<(usize, Coupling)> = vec![];
         loop {
-            match r.get(3)? {
-                id @ 0..=1 => {
-                    if decoded || nc != id + 1 {
+            let id = match r.get(3) {
+                Some(id) => id,
+                // The end marker is sometimes missing.
+                None if !elements.is_empty() => break,
+                None => return None,
+            };
+            match id {
+                SINGLE | PAIR | LOW => {
+                    let tag = r.get(4)?;
+                    let ch = self.element(r, c, id, tag)?;
+                    if elements.len() >= 64 || elements.iter().any(|e| (e.kind, e.tag) == (id, tag))
+                    {
                         return None;
                     }
-                    decoded = true;
-                    r.skip(4)?;
-                    let mut mask = vec![];
-                    let common = if id == 1 && r.flag()? {
-                        let w = Windows::parse(&mut r, idx)?;
-                        let mode = r.get(2)?;
-                        if mode == 3 {
-                            return None;
-                        }
-                        for _ in 0..w.max * w.groups.len() {
-                            mask.push(mode == 2 || mode == 1 && r.flag()?)
-                        }
-                        Some(w)
-                    } else {
-                        None
-                    };
-                    let mut a = Channel::parse(&mut r, idx, common.as_ref(), &mut self.rng)?;
-                    let mut b = if id == 1 {
-                        Some(Channel::parse(&mut r, idx, common.as_ref(), &mut self.rng)?)
-                    } else {
-                        None
-                    };
-                    if let (Some(w), Some(b)) = (common, &mut b) {
-                        for (i, start, end) in w.bands() {
-                            for j in start..end {
-                                if b.books[i] >= 14 {
-                                    b.x[j] = a.x[j]
-                                        * b.gain[i]
-                                        * if (b.books[i] == 14) ^ mask[i] {
-                                            -1.
-                                        } else {
-                                            1.
-                                        }
-                                } else if mask[i] && a.books[i] != 13 && b.books[i] != 13 {
-                                    let (x, y) = (a.x[j], b.x[j]);
-                                    a.x[j] = x + y;
-                                    b.x[j] = x - y
-                                }
-                            }
-                        }
+                    elements.push(Parsed {
+                        kind: id,
+                        tag,
+                        ch,
+                        sbr: None,
+                    })
+                }
+                COUPLING => {
+                    let tag = r.get(4)?;
+                    if couplings.len() >= 16 {
+                        return None;
                     }
-                    let l = self.render(a, 0);
-                    let h = if let Some(b) = b {
-                        self.render(b, 1)
-                    } else {
-                        l.clone()
-                    };
-                    out.extend(l.into_iter().zip(h).map(|(x, y)| [x, y]))
+                    couplings.push((tag, Coupling::parse(r, c, &mut self.rng)?))
+                }
+                4 => {
+                    // Data stream element.
+                    r.skip(4)?;
+                    let align = r.flag()?;
+                    let mut n = r.get(8)?;
+                    if n == 255 {
+                        n += r.get(8)?
+                    }
+                    if align {
+                        r.pos = r.pos.next_multiple_of(8)
+                    }
+                    r.skip(8 * n)?
+                }
+                5 => {
+                    let places = program(r)?;
+                    // Only the first program counts.
+                    if elements.is_empty() {
+                        self.setup.as_mut()?.1.places = places
+                    }
                 }
                 6 => {
                     let mut n = r.get(4)?;
@@ -538,9 +1077,16 @@ impl Decoder {
                     }
                     let end = r.pos + n * 8;
                     if end > r.end {
-                        return None;
+                        if elements.is_empty() {
+                            return None;
+                        }
+                        break;
                     }
-                    if n > 0 && decoded {
+                    if n > 0
+                        && c.frame == 1024
+                        && !self.basic
+                        && let Some(e) = elements.last_mut().filter(|e| e.kind < 2)
+                    {
                         let ty = r.get(4)?;
                         if ty == 13 || ty == 14 {
                             if ty == 14 {
@@ -548,45 +1094,259 @@ impl Decoder {
                             }
                             let mut payload = r.clone();
                             payload.end = end;
-                            self.sbr.apply(&mut payload, 2 * RATES[idx], nc, out)?;
-                            self.enhanced = true;
+                            self.enhanced |= !half;
+                            let (kind, tag) = (e.kind, e.tag);
+                            // Damaged data only loses the upper bands.
+                            e.sbr = self.track(kind, tag).sbr.parse(
+                                &mut payload,
+                                2 * RATES[idx],
+                                kind + 1,
+                            )
                         }
                     }
                     r.pos = end;
                 }
-                7 => {
-                    return (decoded
-                        && out.len() - start == if self.enhanced { 2048 } else { 1024 })
-                    .then_some(());
-                }
-                _ => return None,
+                _ => break,
             }
         }
+        if elements.is_empty() {
+            return None;
+        }
+        self.basic |= !self.enhanced && !half;
+        for (tag, k) in &mut couplings {
+            let mut x = k.source.x;
+            k.source.filter(&mut x, false);
+            k.source.x = x;
+            if k.point == 3 {
+                k.signal = self.track(COUPLING, *tag).ch[0].render(&k.source, c)
+            }
+        }
+        let weights = arrange(&self.setup.as_ref()?.1.places, &elements);
+        let (enhanced, count) = (self.enhanced, elements.len());
+        let start = out.len();
+        out.resize(start + c.frame * if enhanced { 2 } else { 1 }, [0.; 2]);
+        for (mut e, mut gain) in elements.into_iter().zip(weights) {
+            let track = self.track(e.kind, e.tag);
+            let mut pcm = vec![[0.; 2]; c.frame];
+            for (i, ch) in e.ch.iter_mut().enumerate() {
+                let state = &mut track.ch[i];
+                let couple = |x: &mut [f64; 1024], point| {
+                    for (_, k) in couplings.iter().filter(|k| k.1.point == point) {
+                        k.spectrum(&k.lists(e.kind, e.tag, i), x)
+                    }
+                };
+                couple(&mut ch.x, 0);
+                state.long_term(ch, c.frame);
+                let mut x = ch.x;
+                ch.filter(&mut x, false);
+                couple(&mut x, 1);
+                ch.x = x;
+                let mut y = state.render(ch, c);
+                for (_, k) in couplings.iter().filter(|k| k.1.point == 3) {
+                    for g in k.lists(e.kind, e.tag, i) {
+                        for (y, v) in y.iter_mut().zip(&k.signal) {
+                            *y += v * g[0] as f32
+                        }
+                    }
+                }
+                for (p, v) in pcm.iter_mut().zip(y) {
+                    p[i] = v
+                }
+            }
+            if enhanced || half {
+                let single = e.kind == SINGLE && count == 1;
+                let stereo;
+                (pcm, stereo) = track.sbr.apply(e.sbr, &pcm, e.kind == PAIR, single, half);
+                if stereo {
+                    gain = [[1., 0.], [0., 1.]]
+                }
+            }
+            for (o, p) in out[start..].iter_mut().zip(&pcm) {
+                for side in 0..2 {
+                    o[side] += p[0] * gain[0][side] + p[1] * gain[1][side]
+                }
+            }
+        }
+        Some(())
     }
+    /// Spectra of a single channel or a channel pair element.
+    fn element(&mut self, r: &mut Bits, c: Context, id: usize, tag: usize) -> Option<Vec<Channel>> {
+        let mut mask = vec![];
+        let mut common = None;
+        let mut second = None;
+        if id == PAIR && r.flag()? {
+            let w = Windows::parse(r, c)?;
+            // The second channel has prediction parameters of its own.
+            if w.predicted && r.flag()? {
+                second = Some(Ltp::parse(r, w.max)?)
+            }
+            let mode = r.get(2)?;
+            if mode == 3 {
+                return None;
+            }
+            for _ in 0..w.max * w.groups.len() {
+                mask.push(mode == 2 || mode == 1 && r.flag()?)
+            }
+            common = Some(w)
+        }
+        let mut a = Channel::parse(r, c, common.as_ref(), &mut self.rng)?;
+        if id != PAIR {
+            self.track(id, tag).ch[0].predict(&mut a, c);
+            return Some(vec![a]);
+        }
+        if let Some(w) = &mut common {
+            w.ltp = second
+        }
+        let mut b = Channel::parse(r, c, common.as_ref(), &mut self.rng)?;
+        if let Some(w) = &common {
+            for (i, start, end) in w.bands() {
+                if mask[i] && a.books[i] < 13 && b.books[i] < 13 {
+                    for j in start..end {
+                        let (x, y) = (a.x[j], b.x[j]);
+                        a.x[j] = x + y;
+                        b.x[j] = x - y
+                    }
+                }
+            }
+        }
+        let [p, q] = &mut self.track(id, tag).ch;
+        p.predict(&mut a, c);
+        q.predict(&mut b, c);
+        for (i, start, end) in b.w.bands() {
+            if b.books[i] >= 14 {
+                let flip = common.is_some() && mask[i];
+                let gain = b.gain[i] * if (b.books[i] == 14) ^ flip { -1. } else { 1. };
+                for j in start..end {
+                    b.x[j] = a.x[j] * gain
+                }
+            }
+        }
+        Some(vec![a, b])
+    }
+}
+/// Mixing gains of each element. Streams do not always hold the elements
+/// which their configuration promises.
+fn arrange(places: &[Place], elements: &[Parsed]) -> Vec<[[f32; 2]; 2]> {
+    let kinds = |p: &[Element]| {
+        p.len() == elements.len() && p.iter().zip(elements).all(|(p, e)| p.0 == e.kind)
+    };
+    let mut taken = vec![false; places.len()];
+    let mut find = |e: &Parsed, exact: bool| {
+        let i = places.iter().zip(&taken).position(|(p, &t)| {
+            !t && p.kind == e.kind && (!exact || p.tag.is_none_or(|t| t == e.tag))
+        })?;
+        taken[i] = true;
+        Some(places[i].weights)
+    };
+    let known: Option<Vec<_>> = elements
+        .iter()
+        .map(|e| find(e, true).or_else(|| find(e, false)))
+        .collect();
+    if let Some(v) = known {
+        return v;
+    }
+    let guess = (1..=14).filter_map(standard).find(|p| kinds(p));
+    let guess: Vec<Element> = match guess {
+        Some(p) => p.to_vec(),
+        // Two single channels are a stereo pair.
+        None if elements.len() == 2 && elements.iter().all(|e| e.kind == SINGLE) => {
+            vec![(SINGLE, [mix::FL, NO]), (SINGLE, [mix::FR, NO])]
+        }
+        None => elements
+            .iter()
+            .map(|e| (e.kind, [[FC, NO], FRONT, [NO, NO], SUB.1][e.kind]))
+            .collect(),
+    };
+    self::places(&guess, &[])
+        .into_iter()
+        .map(|p| p.weights)
+        .collect()
 }
 pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     super::packets::decode(m, b)
 }
+// Escape values are allowed for the usual rates only.
+fn rate_index(r: &mut Bits) -> Option<usize> {
+    match r.get(4)? {
+        15 => {
+            let rate = r.get(24)?;
+            RATES.iter().position(|&v| v == rate)
+        }
+        i => (i < 13).then_some(i),
+    }
+}
+/// Rate index and stream parameters of an AudioSpecificConfig.
 pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     let mut r = Bits::new(b);
-    let object = r.get(5)?;
-    let idx = r.get(4)?;
+    let object = |r: &mut Bits| match r.get(5)? {
+        31 => Some(32 + r.get(6)?),
+        v => Some(v),
+    };
+    let mut kind = object(&mut r)?;
+    let idx = rate_index(&mut r)?;
     let nc = r.get(4)?;
-    if idx >= 13 || !(1..=2).contains(&nc) {
+    let mut extension = None;
+    let mut replicated = None;
+    if matches!(kind, 5 | 29) {
+        extension = Some(rate_index(&mut r)?);
+        replicated = Some(true);
+        kind = object(&mut r)?;
+    }
+    if !matches!(kind, 1 | 2 | 4) {
         return None;
     }
-    if object == 5 || (object == 29 && nc == 1) {
-        let ext = r.get(4)?;
-        if *RATES.get(ext)? != RATES[idx] * 2 || r.get(5)? != 2 {
-            return None;
+    let mut setup = Setup::plain(nc)?;
+    setup.object = kind;
+    if r.flag()? {
+        setup.frame = 960
+    }
+    if r.flag()? {
+        r.skip(14)?
+    }
+    r.skip(1)?;
+    if nc == 0 {
+        setup.places = program(&mut r)?
+    }
+    // Backward compatible signalling after the core parameters.
+    if replicated.is_none()
+        && r.get(11) == Some(0x2b7)
+        && object(&mut r) == Some(5)
+        && let Some(present) = r.flag()
+    {
+        replicated = Some(present);
+        if present {
+            extension = Some(rate_index(&mut r)?)
         }
-    } else if object != 2 {
-        return None;
     }
-    (r.get(3)? == 0).then_some((idx, nc))
+    if setup.frame == 960 {
+        replicated = None
+    }
+    setup.replicated = replicated;
+    if replicated == Some(true) {
+        setup.half = extension == Some(idx)
+    }
+    Some((idx, setup.code(nc)?))
 }
+/// Sample frames per packet.
 pub fn unit(data: &[u8], idx: usize, nc: usize) -> Option<usize> {
     let mut out = vec![];
     Decoder::default().packet(data, idx, nc, &mut out)?;
     Some(out.len())
+}
+/// Output rate for a packet size of the core or of band replication.
+pub fn rate(idx: usize, unit: usize) -> u32 {
+    (RATES[idx] * if unit > 1024 { 2 } else { 1 }) as u32
+}
+#[test]
+fn configurations() {
+    assert_eq!(config(&[0x12, 0x10]), Some((4, 2)));
+    assert_eq!(config(&[0x11, 0xb0]), Some((3, 6)));
+    // Explicit band replication over a 22050 Hz core.
+    let (idx, code) = config(&[0x2b, 0x8a, 0x08, 0x00]).unwrap();
+    assert_eq!((idx, code >= REGISTERED), (7, true));
+    assert_eq!(Setup::of(code).unwrap().replicated, Some(true));
+    assert_eq!(config(&[0x2b, 0x8a, 0x08, 0x00]), Some((idx, code)));
+    // Scalable sampling rate.
+    assert_eq!(config(&[0x1a, 0x10]), None);
+    assert_eq!(config(&[0x12]), None);
 }
