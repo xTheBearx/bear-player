@@ -13,7 +13,9 @@ mod inflate;
 mod jpeg;
 pub use index::{open_interruptible, set_index_directory};
 mod movie;
+mod mp2;
 mod mp3;
+mod mpeg;
 pub mod png;
 mod qmf;
 mod sbr;
@@ -112,10 +114,13 @@ impl Media {
             {
                 transport::decode(&mut m, b)?
             }
+            [0, 0, 1, 186] => transport::program(&mut m, b)?,
+            [0, 0, 1, 179] => mpeg::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 avc::annex(&mut m, b)?
             }
             _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,
+            _ if mp2::header(b).is_some() => mp2::decode(&mut m, b)?,
             _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,
             b"OggS" => flac::ogg(&mut m, b)?,
             b"fLaC" => flac::decode(&mut m, b)?,

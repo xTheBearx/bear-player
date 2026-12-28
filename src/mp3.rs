@@ -323,7 +323,7 @@ impl Info {
         Some(x)
     }
 }
-struct Bank {
+pub(super) struct Bank {
     over: [f64; 576],
     history: [f64; 1024],
 }
@@ -397,16 +397,22 @@ impl Bank {
             }
         }
         for i in 0..18 {
-            self.history.copy_within(0..960, 64);
-            for j in 0..64 {
-                self.history[j] = (0..32).map(|k| MATRIX[j][k] * x[k * 18 + i]).sum()
-            }
-            for j in 0..32 {
-                let v: f64 = (0..16)
-                    .map(|k| self.history[k * 64 + (k % 2) * 32 + j] * SYNTH[k * 32 + j] as f64)
-                    .sum();
-                samples[i * 32 + j] = (v / 65536.) as f32
-            }
+            let band = std::array::from_fn(|k| x[k * 18 + i]);
+            samples[i * 32..i * 32 + 32].copy_from_slice(&self.synthesize(band));
+        }
+        samples
+    }
+    pub(super) fn synthesize(&mut self, x: [f64; 32]) -> [f32; 32] {
+        let mut samples = [0.; 32];
+        self.history.copy_within(0..960, 64);
+        for j in 0..64 {
+            self.history[j] = (0..32).map(|k| MATRIX[j][k] * x[k]).sum()
+        }
+        for j in 0..32 {
+            let v: f64 = (0..16)
+                .map(|k| self.history[k * 64 + (k % 2) * 32 + j] * SYNTH[k * 32 + j] as f64)
+                .sum();
+            samples[j] = (v / 65536.) as f32
         }
         samples
     }
@@ -497,6 +503,9 @@ impl Decoder {
 }
 pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     let mut b = b.get(offset(b)?..)?;
+    if crate::mp2::header(b).is_some() {
+        return crate::mp2::decode(m, b);
+    }
     if super::aac::header(b).is_some() {
         return super::aac::decode(m, b);
     }

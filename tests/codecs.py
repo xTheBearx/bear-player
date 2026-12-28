@@ -29,7 +29,7 @@ def compare_audio(name, delay=0):
     assert rms < 0.0001, (name, rms)
 
 
-def compare_video(name,frames=13):
+def compare_video(name,frames=13,lossy_idct=False):
     if name in ("ten.h264","twelve.h264"):
         depth = 10 if name == "ten.h264" else 12
         full = ff("-i", name, "-vsync", "0", "-pix_fmt", f"yuv420p{depth}le", "-f", "rawvideo", "-")
@@ -48,6 +48,15 @@ def compare_video(name,frames=13):
             for c in (y+409*v, y-100*u-208*v, y+516*u):
                 expected.append(max(0, min(255, (c+128) >> 8)))
     actual = example("rgb", name)
+    if lossy_idct:
+        # The MPEG IDCT permits rounding differences. Bound both individual
+        # channel errors and drift in each predicted picture.
+        assert len(actual) == len(expected)
+        for k in range(0,len(actual),57600):
+            delta=[abs(x-y) for x,y in zip(actual[k:k+57600],expected[k:k+57600])]
+            assert max(delta)<=8 and sum(delta)<5760, (name,k,max(delta),sum(delta))
+        print(name, frames, "frames within MPEG IDCT tolerance")
+        return
     assert actual == expected, (name, sum(a != b for a, b in zip(actual, expected)))
     print(name, frames, "matching RGB frames")
 
@@ -254,6 +263,28 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
+        name=f"{hz}-{br}.mp2"
+        ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)
+        compare_audio(name)
+        example("seek",name)
+    for codec, name, flags in [
+        ("mpeg1video","test.m1v",[]),
+        ("mpeg2video","test.m2v",[]),
+        ("mpeg2video","alternate.m2v",["-intra_vlc","1","-alternate_scan","1","-non_linear_quant","1","-qmax","28"]),
+        ("mpeg2video","broadcast.ts",[])]:
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","24","-c:v",codec,
+           "-bf","2","-q:v","3",*flags,name)
+        compare_video(name,24,True)
+    for name,source,fmt in [("film.mpg","test.m1v","mpeg"),("disc.vob","test.m2v","vob")]:
+        ff("-i",source,"-i","48000-192.mp2","-c","copy","-f",fmt,name)
+        assert example("rgb",name)==example("rgb",source)
+        def start_time(track):
+            return float(sp.check_output(["ffprobe","-loglevel","error","-select_streams",track,
+                "-show_entries","stream=start_time","-of","default=nw=1:nk=1",name],cwd=root))
+        shift=round(48000*(start_time("a:0")-start_time("v:0")))
+        pcm=example("pcm","48000-192.mp2")
+        assert example("pcm",name)==bytes(8*max(0,shift))+pcm[8*max(0,-shift):]
     ff("-f","lavfi","-i","color=red:size=64x48","-frames:v","1","-threads:v","1","cover.jpg")
     cover=example("rgb","cover.jpg")
     assert len(cover)==64*48*3 and min(cover[0::3])>230 and max(cover[1::3])<25

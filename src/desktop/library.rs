@@ -24,7 +24,8 @@ pub const FILTERS: [&str; 4] = ["All", "Audio", "Video", "Images"];
 fn category(p: &Path) -> usize {
     match extension(p).as_str() {
         "png" | "bmp" | "gif" | "jpg" | "jpeg" => 3,
-        "mp4" | "ts" | "m2ts" | "mts" | "mov" | "mkv" | "avi" | "y4m" | "264" | "h264" | "avc" => 2,
+        "mp4" | "ts" | "mpg" | "mpeg" | "vob" | "m1v" | "m2v" | "m2ts" | "mts" | "mov" | "mkv"
+        | "avi" | "y4m" | "264" | "h264" | "avc" => 2,
         _ => 1,
     }
 }

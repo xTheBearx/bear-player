@@ -1,5 +1,5 @@
 // ITU T.81, baseline sequential DCT, one interleaved scan with explicit tables.
-const Z: [usize; 64] = [
+pub(super) const Z: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -71,7 +71,7 @@ struct Component {
 fn word(b: &[u8]) -> Option<usize> {
     Some(u16::from_be_bytes(b.get(..2)?.try_into().ok()?) as usize)
 }
-fn transform(input: [f32; 64], matrix: &[[f32; 8]; 8]) -> [f32; 64] {
+pub(super) fn transform(input: [f32; 64], matrix: &[[f32; 8]; 8]) -> [f32; 64] {
     let mut temp = [0.; 64];
     let mut out = [0.; 64];
     for y in 0..8 {
@@ -170,15 +170,7 @@ pub(super) fn decode(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    let matrix = std::array::from_fn(|x| {
-        std::array::from_fn(|u| {
-            if u == 0 {
-                0.5 / 2f32.sqrt()
-            } else {
-                0.5 * ((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI / 16.).cos()
-            }
-        })
-    });
+    let matrix = basis();
     let mut r = Reader {
         data: b,
         byte: 0,
@@ -244,4 +236,16 @@ pub(super) fn decode(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         }
     }
     Some(result)
+}
+
+pub(super) fn basis() -> [[f32; 8]; 8] {
+    std::array::from_fn(|x| {
+        std::array::from_fn(|u| {
+            if u == 0 {
+                0.5 / 2f32.sqrt()
+            } else {
+                0.5 * ((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI / 16.).cos()
+            }
+        })
+    })
 }

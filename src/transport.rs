@@ -67,14 +67,41 @@ impl Track {
         if b.is_empty() {
             return Some(());
         }
-        if b.get(..3)? != [0, 0, 1] || *b.get(6)? & 0xc0 != 0x80 {
+        if b.get(..3)? != [0, 0, 1] {
             return None;
         }
         let n = word(b, 4)?;
         let end = if n == 0 { b.len() } else { 6 + n };
-        let offset = 9 + *b.get(8)? as usize;
-        if b[7] & 128 != 0 {
-            let mut t = clock(b.get(9..offset)?)?;
+        let (offset, stamp) = if *b.get(6)? & 0xc0 == 0x80 {
+            if b[6] & 0x30 != 0 {
+                return None;
+            }
+            let offset = 9 + *b.get(8)? as usize;
+            (
+                offset,
+                if b[7] & 128 != 0 {
+                    Some(clock(b.get(9..offset)?)?)
+                } else {
+                    None
+                },
+            )
+        } else {
+            // ISO 11172-1 PES stuffing and optional STD buffer scale/size.
+            let mut i = 6;
+            while *b.get(i)? == 255 {
+                i += 1
+            }
+            if b[i] & 192 == 64 {
+                i += 2
+            }
+            match *b.get(i)? {
+                0x0f => (i + 1, None),
+                0x20..=0x2f => (i + 5, Some(clock(&b[i..])?)),
+                0x30..=0x3f => (i + 10, Some(clock(&b[i..])?)),
+                _ => return None,
+            }
+        };
+        if let Some(mut t) = stamp {
             if let Some(&last) = self.pts.last() {
                 while t < last - (1 << 32) {
                     t += 1 << 33
@@ -177,8 +204,47 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     }
     audio.finish()?;
     video.finish()?;
+    render(m, audio, video)
+}
+pub(super) fn program(m: &mut Media, mut data: &[u8]) -> Option<()> {
+    let mut audio = Track::default();
+    let mut video = Track::default();
+    while !data.is_empty() {
+        let id = *data.strip_prefix(&[0, 0, 1])?.first()?;
+        if id == 0xb9 {
+            break;
+        }
+        let size = match id {
+            0xba => match *data.get(4)? {
+                0x40..=0x7f => 14 + (*data.get(13)? as usize & 7),
+                0x20..=0x2f => 12,
+                _ => return None,
+            },
+            0xbb..=0xff => 6 + word(data, 4)?,
+            _ => return None,
+        };
+        let packet = data.get(..size)?;
+        data = &data[size..];
+        let (track, kind) = match id {
+            0xe0..=0xef => (&mut video, 2),
+            0xc0..=0xdf => (&mut audio, 3),
+            _ => continue,
+        };
+        if track.pid == 0 {
+            track.pid = id as usize;
+            track.kind = kind
+        }
+        if track.pid == id as usize {
+            track.packet.extend_from_slice(packet);
+            track.finish()?;
+        }
+    }
+    render(m, audio, video)
+}
+fn render(m: &mut Media, audio: Track, video: Track) -> Option<()> {
     match video.kind {
         0 => (),
+        1 | 2 => crate::mpeg::decode(m, &video.data)?,
         0x1b => avc::annex(m, &video.data)?,
         _ => return None,
     }

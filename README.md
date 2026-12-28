@@ -40,6 +40,9 @@ cargo run --release -- "clip.avi" "album.m3u8"
 
 | Files | Implemented subset |
 |---|---|
+| MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
+| M1V, M2V, MPG, MPEG, VOB | MPEG-1/2 4:2:0 frame pictures with frame prediction. Short clips only. Standard program stream audio IDs for Layer II/III |
+| TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |
 | MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
 | AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
 | H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, mixed MBAFF pairs and complementary fields within the [tested subset](DECODERS.md) |

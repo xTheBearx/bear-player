@@ -166,6 +166,11 @@ pub fn rgb420(data: &[u8], w: usize, h: usize) -> Vec<u8> {
 #[test]
 fn compare_rows() {
     let mut implementations = vec![best()];
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        implementations.push(neon);
+    }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("sse4.1") {
         implementations.push(x86::sse);

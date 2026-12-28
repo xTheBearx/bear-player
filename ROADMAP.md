@@ -42,7 +42,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 ## 0.8 — Formats
 
 - [x] PNG, BMP and GIF playback and slideshows
-- [ ] MPEG-1/2 video and MPEG-TS
+- [x] MPEG-1/2 video and MPEG-TS
 - [ ] AC-3 and E-AC-3
 - [ ] Vorbis and Opus in Ogg and WebM
 - [ ] WMA and WMV
@@ -60,7 +60,7 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 
 - [x] Windows and Linux installers
 - [ ] Two continuous hours of playback
-- [ ] Dense 4, 10 and 25 GB movies (4 GiB test exists)
+- [x] Dense 4 GiB AVC/AAC and [10 and 25 GB Y4M movies](https://github.com/xTheBearx/bear-player/actions/runs/52193902398)
 - [x] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
 - [x] Thousands of random seeks and repeated pause/resume cycles
 - [ ] Leak monitoring, malformed and truncated inputs, decoder fuzzing

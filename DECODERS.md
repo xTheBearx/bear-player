@@ -65,4 +65,12 @@ For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for
 
 ### Transport streams
 
-Open .ts, .mts and .m2ts files with 188-byte TS or 192-byte timestamped packets. The first PAT program and first supported video and audio tracks are used. AVC, ADTS AAC and Layer III are supported. The reader checks PSI CRCs, continuity counters and PES bounds, aligns audio onset and uses presentation timestamps when one is present per frame. This path currently uses the 512 MiB in-memory reader. Scrambled streams, discontinuities and program changes are unsupported.
+Open .ts, .mts and .m2ts files with 188-byte TS or 192-byte timestamped packets. The first PAT program and first supported video and audio tracks are used. AVC, MPEG-1 and MPEG-2 video, ADTS AAC and Layer II and III audio are supported. The reader checks PSI CRCs, continuity counters and PES bounds, aligns audio onset and uses presentation timestamps when one is present per frame. This path currently uses the 512 MiB in-memory reader. Scrambled streams, discontinuities and program changes are unsupported.
+
+### MPEG video, systems and Layer II
+
+The original frame-picture decoder implements MPEG-1 and MPEG-2 4:2:0 sequence and picture headers, GOP reordering, I/P/B slices, skipped macroblocks, bidirectional half-pel frame prediction, both coefficient VLC tables, linear and nonlinear quantizers, zigzag and alternate scans, field DCT in frame pictures and mismatch control. Interlaced field prediction, field pictures, scalability, pulldown cadence, changing geometry and damaged video are outside this subset. The cosine transform is shared with baseline JPEG. The four 24-frame synthetic comparisons allow at most eight RGB codes of difference per channel and less than 0.1 mean absolute error per frame for IDCT rounding.
+
+The in-memory systems reader also accepts MPEG-1 and MPEG-2 program packs and MPEG video in TS. It selects the first standard video and audio stream IDs. Private streams, DVD navigation and encryption are unsupported. The 512 MiB input and decoded RGB limits apply independently, so high-resolution movies may exceed the decoded limit after a few seconds.
+
+Layer II uses ISO 11172-3 subband allocation, grouped and ungrouped quantization and the shared synthesis filter bank. The low sample rate extension uses ISO 13818-3. Standalone MP2 files use the bounded playback path with cached seek anchors. The tests check seven stereo rate/bitrate combinations from 16 to 48 kHz and compare the timing of program stream audio against packet timestamps. Free-format frames and CRC verification are unsupported.

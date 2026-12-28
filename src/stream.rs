@@ -34,7 +34,8 @@ impl Stream {
         let (layout, base, stride, len) = match &h[..4] {
             _ if h.starts_with(b"ID3")
                 || aac::header(&h).is_some()
-                || mp3::header(&h).is_some() =>
+                || mp3::header(&h).is_some()
+                || mp2::header(&h).is_some() =>
             {
                 let p = mp3::offset(&h)? as u64;
                 let c = Compressed::index(&mut file, p, end, index::Cache::for_file(path))?;
@@ -324,10 +325,13 @@ struct Compressed {
     next: usize,
     pos: u64,
     mp: mp3::Decoder,
+    layer2: [mp3::Bank; 2],
     ad: aac::Decoder,
 }
 fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
-    if let Some((rate, len)) = mp3::header(h) {
+    if let Some((rate, len, _)) = mp2::header(h) {
+        Some((rate, len, 1152))
+    } else if let Some((rate, len)) = mp3::header(h) {
         Some((rate, len, if rate >= 32000 { 1152 } else { 576 }))
     } else {
         let (i, _, _, len) = aac::header(h)?;
@@ -398,6 +402,7 @@ impl Compressed {
             next: 0,
             pos: base,
             mp: Default::default(),
+            layer2: Default::default(),
             ad: Default::default(),
         })
     }
@@ -405,6 +410,7 @@ impl Compressed {
         let target = n / self.unit;
         if target != self.next {
             self.mp = Default::default();
+            self.layer2 = Default::default();
             self.ad = Default::default();
             let warm = if self.unit == 2048 {
                 0
@@ -430,7 +436,9 @@ impl Compressed {
             let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
             let b = read(f, self.pos, len)?;
             let before = m.samples.len();
-            let result = if self.unit == 1152 || self.unit == 576 {
+            let result = if let Some((_, _, table)) = mp2::header(&b) {
+                mp2::frame(&b, table, &mut self.layer2, m)
+            } else if self.unit == 1152 || self.unit == 576 {
                 self.mp.frame(&b, &mut m.samples)
             } else {
                 let (idx, nc, start, _) = aac::header(&b)?;
@@ -448,6 +456,7 @@ impl Compressed {
                 self.ad = Default::default();
                 // Keep the MP3 bit reservoir for subsequent dependent frames.
                 self.mp.reset_signal();
+                self.layer2 = Default::default();
             }
             self.pos += len as u64;
             self.next += 1
