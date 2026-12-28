@@ -54,7 +54,6 @@ impl Worker<'_> {
             let a = sh.blocks[i] as usize;
             (a % l.cols, a / l.cols)
         };
-        let mut parts = sh.parts.iter();
         for i in 0..=last {
             let (cx, cy) = place(i);
             let left = l.left[cx] == cx;
@@ -71,7 +70,7 @@ impl Worker<'_> {
                 let new = tile(cx, cy) != tile(px, py);
                 // Every part of the slice data is one codeword.
                 if new || self.s.sync && py != cy {
-                    self.c.restart(*parts.next()?);
+                    self.c.restart(self.c.position());
                     self.start(new)
                 }
             }

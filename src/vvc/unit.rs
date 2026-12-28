@@ -251,9 +251,7 @@ impl Worker<'_> {
         let mut coded = true;
         match mode {
             PALETTE => {
-                self.palette_unit(&mut u)?;
-                self.finish_unit(&mut u);
-                return Some(());
+                return self.palette_unit(&mut u);
             }
             INTRA => {
                 if !chroma {

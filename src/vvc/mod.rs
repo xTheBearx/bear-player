@@ -529,7 +529,23 @@ impl Decoder {
             pic: &mut c.pic,
         };
         w.pic.slices.push(info);
-        w.slice()
+        let r = w.slice();
+        #[cfg(test)]
+        if std::env::var("BEAR_VVC_TRACE").is_ok() {
+            eprintln!(
+                "R {:?} {} kind {} qp {} poc {} ty {ty} place {:?} parts {:?} at {} of {}",
+                r,
+                index,
+                sh.kind,
+                sh.qp,
+                w.pic.poc,
+                w.place,
+                sh.parts,
+                w.c.position(),
+                data.len()
+            )
+        }
+        r
     }
     fn recycle(&mut self, keep: impl Fn(&Reference) -> bool) {
         for r in std::mem::take(&mut self.refs) {

@@ -432,8 +432,8 @@ impl Frame<'_> {
         }
         let d = &self.pic.slices[slice as usize].deblock;
         let depth = self.s.depth;
-        let limit = tc(quantiser + 2 * (strength - 1) + 2 * d.tc[0], depth);
-        let beta = beta(quantiser + 2 * d.beta[0], depth);
+        let limit = tc(quantiser + 2 * (strength - 1) + d.tc[0], depth);
+        let beta = beta(quantiser + d.beta[0], depth);
         if limit == 0 || beta == 0 {
             return;
         }
@@ -475,8 +475,8 @@ impl Frame<'_> {
                 |u: &Unit, v: u16| u.chroma[if v & HAS_JOINT != 0 { 2 } else { c - 1 }] as i32;
             let level = (quantiser(p, a) + quantiser(q, b) + 1) >> 1;
             let d = &self.pic.slices[slice as usize].deblock;
-            let limit = tc(level + 2 * (strength - 1) + 2 * d.tc[c], depth);
-            let beta = beta(level + 2 * d.beta[c], depth);
+            let limit = tc(level + 2 * (strength - 1) + d.tc[c], depth);
+            let beta = beta(level + d.beta[c], depth);
             if limit == 0 {
                 continue;
             }

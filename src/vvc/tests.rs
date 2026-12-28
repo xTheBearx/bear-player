@@ -130,5 +130,8 @@ pub fn dump(c: &Canvas, side: &Side) {
             }
         }
     }
-    std::fs::write(format!("{dir}/{}.txt", c.poc), text).unwrap()
+    std::fs::write(format!("{dir}/{}.txt", c.poc), text).unwrap();
+    for s in &c.slices {
+        eprintln!("S {} {:?} {} {}", c.poc, s.deblock, s.mapped, s.kind)
+    }
 }
