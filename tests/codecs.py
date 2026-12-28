@@ -2953,6 +2953,49 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Four-vector fields and adjacent one-vector blocks at the right edge.
+    for case in range(8):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100000000011000")
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11001"+order+field_body(i))
+            body="1001100"+"0000"+"0"*10+"110"
+            for mb in range(40):
+                if case>=4 and (mb+i)%3==1:
+                    body+="011101"+str(mb%2)
+                    continue
+                body+="0100110"
+                for j in range(4):
+                    axis=case%2 if case%4<2 else (j+i+case)%2
+                    body+=("101","00")[axis]+str((j+mb+i)%2)
+            stream+=unit(12,body)
+        name=f"fourfield{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
+    for case in range(8):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100000000011000")
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            if not i:
+                continue
+            for j in range(2):
+                body="10011"+"000"+"00000"+"0"*11+"110"
+                for mb in range(40):
+                    direction=str(case%2 if case<4 else (mb+i+j)%2)
+                    four=case<6 or (mb+i)%3!=1
+                    body+=("01001"+direction+"10") if four else ("011"+direction+("" if direction=="1" else "0"))
+                    for d in range(4 if four else 1):
+                        axis=case//2 if case<4 else (i+j+d+case)%2
+                        body+=("1100","1111")[axis]+str((mb+i+j+d)%2)
+                stream+=unit(13-j,("11100"+order+"000" if not j else "")+body)
+        name=f"bfour{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):

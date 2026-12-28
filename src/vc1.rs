@@ -1944,12 +1944,10 @@ impl Sequence {
         while mode < 3 && !b.flag()? {
             mode += 1;
         }
-        if mode == if q <= 12 { 1 } else { 3 } {
-            return None;
-        }
+        let mixed = mode == if q <= 12 { 1 } else { 3 };
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(32));
         let forward = bitplane(&mut b, mw, mh)?;
-        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, true)?;
+        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, true, mixed)?;
         #[derive(Clone, Copy, PartialEq)]
         enum Prediction {
             Forward,
@@ -1965,12 +1963,12 @@ impl Sequence {
         }
         let cubic = mode != if q <= 12 { 3 } else { 0 };
         let mut field = vec![0; mw * mh * 384];
-        let mut polarity = [vec![None; mw * mh], vec![None; mw * mh]];
-        let mut vectors = [vec![[0; 2]; mw * mh], vec![[0; 2]; mw * mh]];
+        let mut polarity = [vec![None; 4 * mw * mh], vec![None; 4 * mw * mh]];
+        let mut vectors = [vec![[0; 2]; 4 * mw * mh], vec![[0; 2]; 4 * mw * mh]];
         let halfpel = !cubic || mode == 2;
         let stationary = decoder.colocated.iter().all(|v| *v == [0, 0]);
         for k in 0..mw * mh {
-            let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
+            let symbol = codes.symbol(&mut b)?;
             if symbol < 2 {
                 codes.intra(&mut b, &mut field, k, mw, mh, symbol == 1)?;
                 continue;
@@ -1978,8 +1976,8 @@ impl Sequence {
             if let Some(edges) = codes.neighbors.as_mut() {
                 clear_neighbors(edges, k, mw);
             }
-            let coded = symbol >= 4;
-            let moving = symbol & 1 != 0;
+            let coded = matches!(symbol, 4 | 5 | 7);
+            let four = symbol >= 6;
 
             let f = match &forward {
                 Some(flags) => flags[k],
@@ -1987,7 +1985,7 @@ impl Sequence {
             };
             let prediction = if f {
                 Prediction::Forward
-            } else if !b.flag()? {
+            } else if four || !b.flag()? {
                 Prediction::Backward
             } else if !b.flag()? {
                 Prediction::Direct
@@ -2001,95 +1999,106 @@ impl Sequence {
             }
             // Each direction maintains a separate reference field and vector
             // context, even if only the other direction contributes pixels.
-            for dir in 0..2 {
-                let coded = if dir == 0 {
-                    moving && !direct && prediction != Prediction::Backward
+            let mask = if four {
+                inter_symbol(&mut b, &QUAD_MASK[codes.quad?])?
+            } else {
+                0
+            };
+            for block in 0..if four { 4 } else { 1 } {
+                let moving = if four {
+                    mask & (8 >> block) != 0
                 } else {
-                    second || moving && prediction == Prediction::Backward
+                    symbol & 1 != 0
                 };
-                let (delta, flip) = if coded {
-                    field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
-                } else {
-                    ([0; 2], false)
-                };
-                let above = k.checked_sub(mw);
-                let left = if k % mw != 0 { Some(k - 1) } else { None };
-                let side = above.and_then(|i| {
-                    if mw == 1 {
-                        None
-                    } else if k % mw == mw - 1 {
-                        Some(i - 1)
+                let idx = 4 * k + block;
+
+                for dir in 0..2 {
+                    // ST 421 §10.4.6.1 fills an unused direction with one dominant predictor.
+                    let split = four && dir == usize::from(!f);
+                    if block != 0 && !split {
+                        continue;
+                    }
+                    let end = if split { idx + 1 } else { idx + 4 };
+                    let coded = if dir == 0 {
+                        moving && !direct && prediction != Prediction::Backward
                     } else {
-                        Some(i + 1)
-                    }
-                });
-                let votes = [above, left, side]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| polarity[dir][i])
-                    .map(|v| if v { 1 } else { -1 })
-                    .sum::<i32>();
-                // ST 421 Figure 126. Use the co-located field, independent of decode order.
-                let (source, source_same) = decoder.field_anchors[usize::from(bottom)]
-                    .get(k)
-                    .copied()
-                    .unwrap_or(([0; 2], true));
-                let same = if direct {
-                    source_same
-                } else {
-                    (votes > 0) ^ flip
-                };
-                polarity[dir][k] = Some(same);
-                if direct {
-                    let scale = fraction - 256 * dir as i32;
-                    vectors[dir][k] = source.map(|v| {
-                        if halfpel {
-                            (v * scale + 255) >> 9
-                        } else {
-                            (v * scale + 128) >> 8
-                        }
-                    });
-                    continue;
-                }
-                let candidate = |i: Option<usize>| {
-                    let i = i?;
-                    let mut mv = vectors[dir][i];
-                    if polarity[dir][i]? != same {
-                        for axis in 0..2 {
-                            let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
-                            mv[axis] = if dir == 1 && paired.is_none() {
-                                scale_backward(mv[axis], axis, same, distances[dir], limit)
+                        second || moving && prediction == Prediction::Backward
+                    };
+                    let (delta, flip) = if coded {
+                        field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+                    } else {
+                        ([0; 2], false)
+                    };
+                    let [above, left, side] = field_candidates(k, mw, block, split);
+                    let votes = [above, left, side]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| polarity[dir][i])
+                        .map(|v| if v { 1 } else { -1 })
+                        .sum::<i32>();
+                    // ST 421 Figure 126. Use the co-located field, independent of decode order.
+                    let (source, source_same) = decoder.field_anchors[usize::from(bottom)]
+                        .get(k)
+                        .copied()
+                        .unwrap_or(([0; 2], true));
+                    let same = if direct {
+                        source_same
+                    } else {
+                        (votes > 0) ^ flip
+                    };
+                    polarity[dir][idx..end].fill(Some(same));
+                    if direct {
+                        let scale = fraction - 256 * dir as i32;
+                        vectors[dir][idx..end].fill(source.map(|v| {
+                            if halfpel {
+                                (v * scale + 255) >> 9
                             } else {
-                                scale_field(
-                                    mv[axis],
-                                    axis,
-                                    same,
-                                    paired.is_some(),
-                                    distances[dir],
-                                    limit,
-                                )
-                            };
+                                (v * scale + 128) >> 8
+                            }
+                        }));
+                        continue;
+                    }
+                    let candidate = |i: Option<usize>| {
+                        let i = i?;
+                        let mut mv = vectors[dir][i];
+                        if polarity[dir][i]? != same {
+                            for axis in 0..2 {
+                                let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                                mv[axis] = if dir == 1 && paired.is_none() {
+                                    scale_backward(mv[axis], axis, same, distances[dir], limit)
+                                } else {
+                                    scale_field(
+                                        mv[axis],
+                                        axis,
+                                        same,
+                                        paired.is_some(),
+                                        distances[dir],
+                                        limit,
+                                    )
+                                };
+                            }
                         }
+                        Some(mv)
+                    };
+                    let mut v = match (candidate(above), candidate(left), candidate(side)) {
+                        (Some(a), c, Some(d)) => {
+                            let l = c.unwrap_or_default();
+                            std::array::from_fn(|i| a[i].clamp(l[i].min(d[i]), l[i].max(d[i])))
+                        }
+                        (None, Some(l), Some(d)) => {
+                            std::array::from_fn(|i| 0i32.clamp(l[i].min(d[i]), l[i].max(d[i])))
+                        }
+                        (a, c, d) => a.or(c).or(d).unwrap_or_default(),
+                    };
+                    for axis in 0..2 {
+                        let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                        let bias = i32::from(!same && bottom && axis == 1);
+                        v[axis] = (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit)
+                            - limit
+                            + bias;
                     }
-                    Some(mv)
-                };
-                let mut v = match (candidate(above), candidate(left), candidate(side)) {
-                    (Some(a), c, Some(d)) => {
-                        let l = c.unwrap_or_default();
-                        std::array::from_fn(|i| a[i].clamp(l[i].min(d[i]), l[i].max(d[i])))
-                    }
-                    (None, Some(l), Some(d)) => {
-                        std::array::from_fn(|i| 0i32.clamp(l[i].min(d[i]), l[i].max(d[i])))
-                    }
-                    (a, c, d) => a.or(c).or(d).unwrap_or_default(),
-                };
-                for axis in 0..2 {
-                    let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
-                    let bias = i32::from(!same && bottom && axis == 1);
-                    v[axis] =
-                        (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
+                    vectors[dir][idx..end].fill(v);
                 }
-                vectors[dir][k] = v;
             }
             let mut base = 0;
             let mut dest = 0;
@@ -2105,50 +2114,65 @@ impl Sequence {
                     None => (&past[opposite..], stride * 2),
                 };
                 let ahead = &future[opposite..];
-                let offsets = [0usize, 1].map(|dir| {
-                    let mut mv = vectors[dir][k].map(|v| v << halfpel as usize);
-                    if factor == 2 {
-                        mv = mv.map(|v| (v + i32::from(v & 3 == 3)) >> 1);
-                    }
-                    if polarity[dir][k] != Some(true) {
-                        mv[1] += if bottom { 2 } else { -2 };
-                    }
-                    if factor == 2 && self.fast_uv {
-                        mv = mv.map(|v| v / 2 * 2);
-                    }
-                    mv
-                });
-                for row in k / mw * side..(k / mw + 1) * side {
-                    for x in k % mw * side..(k % mw + 1) * side {
-                        let sample = |dir: usize| {
-                            let (src, pitch) = if polarity[dir][k] == Some(true) {
-                                (
-                                    &[past, future][dir][base + usize::from(bottom) * stride..],
-                                    stride * 2,
-                                )
-                            } else if dir == 0 {
-                                (previous, step)
-                            } else {
-                                (ahead, stride * 2)
-                            };
-                            interpolate(
-                                src,
-                                pitch,
-                                [w.div_ceil(factor), visible],
-                                [x, row],
-                                offsets[dir],
-                                rounding,
-                                cubic && factor == 1,
+                for part in 0..if four && factor == 1 { 4 } else { 1 } {
+                    let extent = if four { 8 } else { side };
+                    let samples = [0usize, 1].map(|dir| {
+                        if four && factor == 2 {
+                            field_representative(&vectors[dir], &polarity[dir], k, halfpel)
+                        } else {
+                            (
+                                vectors[dir][4 * k + part].map(|v| v << halfpel as usize),
+                                polarity[dir][4 * k + part] == Some(true),
                             )
-                        };
-                        let value = match prediction {
-                            Prediction::Forward => sample(0),
-                            Prediction::Backward => sample(1),
-                            Prediction::Interpolated | Prediction::Direct => {
-                                (sample(0) + sample(1) + 1) >> 1
-                            }
-                        };
-                        field[dest + row * stride + x] = value as u8;
+                        }
+                    });
+                    let offsets = [0usize, 1].map(|dir| {
+                        let mut mv = samples[dir].0;
+                        if factor == 2 {
+                            mv = mv.map(|v| (v + i32::from(v & 3 == 3)) >> 1);
+                        }
+                        if !samples[dir].1 {
+                            mv[1] += if bottom { 2 } else { -2 };
+                        }
+                        if factor == 2 && self.fast_uv {
+                            mv = mv.map(|v| v / 2 * 2);
+                        }
+                        mv
+                    });
+                    let y0 = k / mw * side + 8 * (part / 2);
+                    let x0 = k % mw * side + 8 * (part % 2);
+                    for row in y0..y0 + extent {
+                        for x in x0..x0 + extent {
+                            let sample = |dir: usize| {
+                                let (src, pitch) = if samples[dir].1 {
+                                    (
+                                        &[past, future][dir][base + usize::from(bottom) * stride..],
+                                        stride * 2,
+                                    )
+                                } else if dir == 0 {
+                                    (previous, step)
+                                } else {
+                                    (ahead, stride * 2)
+                                };
+                                interpolate(
+                                    src,
+                                    pitch,
+                                    [w.div_ceil(factor), visible],
+                                    [x, row],
+                                    offsets[dir],
+                                    rounding,
+                                    cubic && factor == 1,
+                                )
+                            };
+                            let value = match prediction {
+                                Prediction::Forward => sample(0),
+                                Prediction::Backward => sample(1),
+                                Prediction::Interpolated | Prediction::Direct => {
+                                    (sample(0) + sample(1) + 1) >> 1
+                                }
+                            };
+                            field[dest + row * stride + x] = value as u8;
+                        }
                     }
                 }
                 base += stride * (height / factor);
@@ -2198,19 +2222,20 @@ impl Sequence {
         while mode < 4 && !b.flag()? {
             mode += 1;
         }
-        if mode == 3 || mode == if q <= 12 { 1 } else { 4 } {
+        let mixed = mode == if q <= 12 { 1 } else { 4 };
+        if mode == 3 {
             return None;
         }
-        let cubic = mode != if q <= 12 { 4 } else { 0 };
-        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, two)?;
+        let cubic = mixed || mode != if q <= 12 { 4 } else { 0 };
+        let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, two, mixed)?;
         let halfpel = !cubic || mode == 2;
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
-        let mut vectors = vec![[0i32; 2]; mw * mh];
-        let mut polarity = vec![None; mw * mh];
+        let mut vectors = vec![[0i32; 2]; 4 * mw * mh];
+        let mut polarity = vec![None; 4 * mw * mh];
         anchor.resize(mw * mh, ([0; 2], true));
         let mut out = vec![0; mw * mh * 384];
         for k in 0..mw * mh {
-            let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
+            let symbol = codes.symbol(&mut b)?;
             if symbol < 2 {
                 codes.intra(&mut b, &mut out, k, mw, mh, symbol == 1)?;
                 continue;
@@ -2218,134 +2243,153 @@ impl Sequence {
             if let Some(edges) = codes.neighbors.as_mut() {
                 clear_neighbors(edges, k, mw);
             }
-            let coded = symbol >= 4;
-            let moving = symbol & 1 != 0;
-            let (delta, alternate) = if !moving {
-                ([0, 0], false)
-            } else if two {
-                field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+            let coded = matches!(symbol, 4 | 5 | 7);
+            let four = symbol >= 6;
+            let mask = if four {
+                inter_symbol(&mut b, &QUAD_MASK[codes.quad?])?
             } else {
-                (
-                    interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?,
-                    false,
-                )
+                0
             };
-            let above = k.checked_sub(mw);
-            let left = if k % mw != 0 { Some(k - 1) } else { None };
-            let side = above.and_then(|u| {
-                if mw == 1 {
-                    None
-                } else if k % mw == mw - 1 {
-                    Some(u - 1)
+            for block in 0..if four { 4 } else { 1 } {
+                let moving = if four {
+                    mask & (8 >> block) != 0
                 } else {
-                    Some(u + 1)
-                }
-            });
-            let same = if two {
-                let votes = [above, left, side]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| polarity[i])
-                    .map(|same| if same { 1 } else { -1 })
-                    .sum::<i32>();
-                (votes > 0) ^ alternate
-            } else {
-                selected
-            };
-            polarity[k] = Some(same);
-            let candidate = |idx: Option<usize>| {
-                let i = idx?;
-                let mut v = vectors[i];
-                if polarity[i]? != same {
-                    for axis in 0..2 {
-                        let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
-                        v[axis] =
-                            scale_field(v[axis], axis, same, paired.is_some(), refdist, limit);
+                    symbol & 1 != 0
+                };
+                let (delta, alternate) = if !moving {
+                    ([0, 0], false)
+                } else if two {
+                    field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+                } else {
+                    (
+                        interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?,
+                        false,
+                    )
+                };
+                let [above, left, side] = field_candidates(k, mw, block, four);
+                let same = if two {
+                    let votes = [above, left, side]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| polarity[i])
+                        .map(|same| if same { 1 } else { -1 })
+                        .sum::<i32>();
+                    (votes > 0) ^ alternate
+                } else {
+                    selected
+                };
+
+                let candidate = |idx: Option<usize>| {
+                    let i = idx?;
+                    let mut v = vectors[i];
+                    if polarity[i]? != same {
+                        for axis in 0..2 {
+                            let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                            v[axis] =
+                                scale_field(v[axis], axis, same, paired.is_some(), refdist, limit);
+                        }
+                    }
+                    Some(v)
+                };
+                let (a, c, d) = (candidate(above), candidate(left), candidate(side));
+                let mut v = match (a, c, d) {
+                    (Some(up), left, Some(diag)) => {
+                        let l = left.unwrap_or_default();
+                        std::array::from_fn(|i| up[i].clamp(diag[i].min(l[i]), diag[i].max(l[i])))
+                    }
+                    (None, Some(l), Some(d)) => {
+                        std::array::from_fn(|i| 0i32.clamp(d[i].min(l[i]), d[i].max(l[i])))
+                    }
+                    _ => a.or(c).or(d).unwrap_or_default(),
+                };
+                if let (Some(a), Some(c)) = (a, c) {
+                    if [a, c].iter().any(|p| {
+                        (v[0] - p[0]).abs() + (v[1] - p[1]).abs() > if halfpel { 16 } else { 32 }
+                    }) {
+                        v = if b.flag()? { a } else { c };
                     }
                 }
-                Some(v)
-            };
-            let (a, c, d) = (candidate(above), candidate(left), candidate(side));
-            let mut v = match (a, c, d) {
-                (Some(up), left, Some(diag)) => {
-                    let l = left.unwrap_or_default();
-                    std::array::from_fn(|i| up[i].clamp(diag[i].min(l[i]), diag[i].max(l[i])))
+                for axis in 0..2 {
+                    let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - usize::from(two && axis == 1));
+                    let bias = i32::from(!same && bottom && axis == 1);
+                    v[axis] =
+                        (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
                 }
-                (None, Some(l), Some(d)) => {
-                    std::array::from_fn(|i| 0i32.clamp(d[i].min(l[i]), d[i].max(l[i])))
-                }
-                _ => a.or(c).or(d).unwrap_or_default(),
-            };
-            if let (Some(a), Some(c)) = (a, c) {
-                if [a, c].iter().any(|p| {
-                    (v[0] - p[0]).abs() + (v[1] - p[1]).abs() > if halfpel { 16 } else { 32 }
-                }) {
-                    v = if b.flag()? { a } else { c };
-                }
+                let index = 4 * k + block;
+                let end = if four { index + 1 } else { index + 4 };
+                vectors[index..end].fill(v);
+                polarity[index..end].fill(Some(same));
             }
-            for axis in 0..2 {
-                let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - usize::from(two && axis == 1));
-                let bias = i32::from(!same && bottom && axis == 1);
-                v[axis] =
-                    (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
-            }
-            vectors[k] = v;
-            let luma = v.map(|x| x << halfpel as usize);
-            anchor[k] = (luma, same);
+            let (luma, selected) = field_representative(&vectors, &polarity, k, halfpel);
+            anchor[k] = (luma, selected);
             let chroma = luma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
             let mut base = 0;
             let mut prev_base = 0;
             for factor in [1, 2, 2] {
                 let side = 16 / factor;
                 let stride = mw * side;
-                let nominal = if factor == 1 { luma } else { chroma };
-                let mut mv = nominal;
-                if !same {
-                    mv[1] += if bottom { 2 } else { -2 };
-                }
-                // FASTUVMC rounds the displaced sample, after the parity shift.
-                if factor == 2 && self.fast_uv {
-                    mv = mv.map(|t| t / 2 * 2);
-                }
-                let x0 = k % mw * side;
-                let y0 = k / mw * side;
-                let (src, pitch) = if let Some(first) = paired.filter(|_| !same) {
-                    (first.get(base..)?, stride)
-                } else {
-                    let frame = previous?;
-                    if frame.len() != mw * 16 * (h * 2).next_multiple_of(16) * 3 / 2 {
-                        return None;
+                for part in 0..if four && factor == 1 { 4 } else { 1 } {
+                    let idx = k * 4 + part;
+                    let same = if factor == 1 {
+                        polarity[idx]?
+                    } else {
+                        selected
+                    };
+                    let nominal = if factor == 1 {
+                        vectors[idx].map(|v| v << halfpel as usize)
+                    } else {
+                        chroma
+                    };
+                    let extent = if four { 8 } else { side };
+                    let mut mv = nominal;
+                    if !same {
+                        mv[1] += if bottom { 2 } else { -2 };
                     }
-                    (
-                        frame.get(prev_base + usize::from(bottom == same) * stride..)?,
-                        2 * stride,
-                    )
-                };
-                prev_base += stride * ((h * 2).next_multiple_of(16) / factor);
-                for row in y0..y0 + side {
-                    for x in x0..x0 + side {
-                        out[base + row * stride + x] = interpolate(
-                            src,
-                            pitch,
-                            [w.div_ceil(factor), h.div_ceil(factor)],
-                            [x, row],
-                            mv,
-                            rounding,
-                            cubic && factor == 1,
-                        ) as u8;
+                    // FASTUVMC rounds the displaced sample, after the parity shift.
+                    if factor == 2 && self.fast_uv {
+                        mv = mv.map(|t| t / 2 * 2);
                     }
-                }
-                if let Some(edges) = &mut codes.edges {
-                    if edges.is_empty() {
-                        edges.resize(out.len() / 64, Prediction::default());
+                    let x0 = k % mw * side + part % 2 * 8;
+                    let y0 = k / mw * side + part / 2 * 8;
+                    let (src, pitch) = if let Some(first) = paired.filter(|_| !same) {
+                        (first.get(base..)?, stride)
+                    } else {
+                        let frame = previous?;
+                        if frame.len() != mw * 16 * (h * 2).next_multiple_of(16) * 3 / 2 {
+                            return None;
+                        }
+                        (
+                            frame.get(prev_base + usize::from(bottom == same) * stride..)?,
+                            2 * stride,
+                        )
+                    };
+
+                    for row in y0..y0 + extent {
+                        for x in x0..x0 + extent {
+                            out[base + row * stride + x] = interpolate(
+                                src,
+                                pitch,
+                                [w.div_ceil(factor), h.div_ceil(factor)],
+                                [x, row],
+                                mv,
+                                rounding,
+                                cubic && factor == 1,
+                            ) as u8;
+                        }
                     }
-                    for y in (y0..y0 + side).step_by(8) {
-                        for x in (x0..x0 + side).step_by(8) {
-                            edges[base / 64 + y / 8 * (stride / 8) + x / 8].vector =
-                                nominal.map(|v| v as i16);
+                    if let Some(edges) = &mut codes.edges {
+                        if edges.is_empty() {
+                            edges.resize(out.len() / 64, Prediction::default());
+                        }
+                        for y in (y0..y0 + extent).step_by(8) {
+                            for x in (x0..x0 + extent).step_by(8) {
+                                edges[base / 64 + y / 8 * (stride / 8) + x / 8].vector =
+                                    nominal.map(|v| v as i16);
+                            }
                         }
                     }
                 }
+                prev_base += stride * ((h * 2).next_multiple_of(16) / factor);
                 base += stride * mh * side;
             }
             if coded {
@@ -2711,7 +2755,19 @@ const FIELD_ONE: [[u32; 6]; 8] = [
     [32, 33, 9, 17, 3, 5],
     [48, 49, 25, 13, 7, 2],
 ];
+// ST 421 Tables 144–151, mixed one- and four-vector fields.
+const FIELD_MIXED: [[u32; 8]; 8] = [
+    [80, 81, 7, 11, 4, 21, 41, 6],
+    [40, 41, 11, 14, 15, 4, 21, 6],
+    [80, 81, 21, 11, 4, 7, 41, 6],
+    [120, 121, 31, 12, 13, 14, 61, 2],
+    [116, 117, 59, 30, 31, 6, 28, 2],
+    [120, 121, 61, 13, 14, 2, 31, 12],
+    [48, 49, 14, 15, 4, 5, 25, 13],
+    [120, 121, 2, 13, 14, 61, 12, 31],
+];
 struct FieldCodes {
+    quad: Option<usize>,
     dc: usize,
     neighbors: Option<[Vec<Option<Neighbor>>; 3]>,
 
@@ -2727,6 +2783,13 @@ struct FieldCodes {
     edges: Option<Vec<Prediction>>,
 }
 impl FieldCodes {
+    fn symbol(&self, b: &mut Bits) -> Option<usize> {
+        if self.quad.is_some() {
+            inter_symbol(b, &FIELD_MIXED[self.mode])
+        } else {
+            inter_symbol(b, &FIELD_ONE[self.mode])
+        }
+    }
     fn read(
         seq: &Sequence,
         b: &mut Bits,
@@ -2735,10 +2798,12 @@ impl FieldCodes {
         half: bool,
         uniform: bool,
         bidir: bool,
+        mixed: bool,
     ) -> Option<Self> {
         let mode = b.get(3)?;
         let mv = b.get(2 + usize::from(bidir))?;
         let cbp = b.get(3)?;
+        let quad = if mixed { Some(b.get(2)?) } else { None };
         let quant = QuantMap::read(b, seq.dquant, q)?;
         let fixed = if seq.variable_transform {
             if b.flag()? { Some(b.get(2)?) } else { None }
@@ -2756,6 +2821,7 @@ impl FieldCodes {
         escape.interlaced = true;
         escape.separate_field = true;
         Some(Self {
+            quad,
             dc,
             neighbors: None,
             mode,
@@ -3540,6 +3606,62 @@ fn scale_backward(n: i32, axis: usize, same: bool, dist: usize, limit: i32) -> i
     };
     v.clamp(-limit, limit - 1)
 }
+// ST 421 Figures 115–116. Each macroblock occupies four raster-order slots.
+fn field_candidates(k: usize, w: usize, j: usize, four: bool) -> [Option<usize>; 3] {
+    let i = k * 4;
+    let up = k.checked_sub(w).map(|u| u * 4);
+    let left = (k % w != 0).then(|| i - 4);
+    let right = k % w == w - 1;
+    match j {
+        0 => [
+            up.map(|u| u + 2),
+            left.map(|l| l + 1),
+            up.and_then(|u| {
+                if four {
+                    Some(if k % w == 0 { u + 3 } else { u - 1 })
+                } else if w == 1 {
+                    None
+                } else {
+                    Some(if right { u - 2 } else { u + 6 })
+                }
+            }),
+        ],
+        1 => [
+            up.map(|u| u + 3),
+            Some(i),
+            up.map(|u| if right { u + 2 } else { u + 6 }),
+        ],
+        2 => [Some(i), left.map(|l| l + 3), Some(i + 1)],
+        _ => [Some(i + 1), Some(i + 2), Some(i)],
+    }
+}
+// Figures 123 and 125 select the majority reference field for chroma
+// and direct prediction. A tie favors the current field's parity.
+fn field_representative(
+    v: &[[i32; 2]],
+    p: &[Option<bool>],
+    k: usize,
+    half: bool,
+) -> ([i32; 2], bool) {
+    let i = 4 * k;
+    let n = p[i..i + 4].iter().filter(|&&x| x == Some(true)).count();
+    let same = n >= 2;
+    let count = n.max(4 - n);
+    (
+        std::array::from_fn(|axis| {
+            let mut values = std::array::from_fn::<_, 4, _>(|j| {
+                if p[i + j] == Some(same) {
+                    v[i + j][axis] << half as usize
+                } else {
+                    i32::MAX
+                }
+            });
+            values.sort_unstable();
+            (values[(count - 1) / 2] + values[count / 2]) / 2
+        }),
+        same,
+    )
+}
 fn scale_field(n: i32, axis: usize, same: bool, second: bool, distance: usize, limit: i32) -> i32 {
     let [opp, near, far, x, y, dx, dy] = [
         [
@@ -4086,6 +4208,7 @@ mod syntax_tests {
             .chain(FIELD_MV.iter().map(|t| &t[..]))
             .chain(QUAD_MASK.iter().map(|t| &t[..]))
             .chain(INTER_FOUR.iter().map(|t| &t[..]))
+            .chain(FIELD_MIXED.iter().map(|t| &t[..]))
             .chain(FIELD_ONE.iter().map(|t| &t[..]))
             .chain(INTER_ONE.iter().map(|t| &t[..]))
         {

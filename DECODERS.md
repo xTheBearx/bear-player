@@ -182,6 +182,10 @@ Tests cover all eight two-reference tables, both field positions and the
 four distance ranges. B fields decode signed motion differences in all eight two-reference tables
 and maintain independent forward and backward vector histories. The first
 backward field uses the distinct scaling constants in ST 421 Table 115.
+Mixed P and B fields switch between one vector and four 8×8 luma
+vectors. Chroma and direct prediction use the median of the vectors
+with majority reference parity, favoring the current parity on ties.
+A B macroblock fills the unused direction with one dominant predictor.
 Direct B fields retain the top and bottom anchor vectors in quarter-sample
 units and their reference parity. Each B macroblock scales the vector from
 the corresponding anchor field by its temporal fraction. Tests cover I/P,
