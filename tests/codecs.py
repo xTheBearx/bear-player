@@ -1553,6 +1553,39 @@ with tempfile.TemporaryDirectory() as temp:
             assert abs(pcm[512-n+2*t]-expected)<1e-8,(n,t,pcm[512-n+2*t],expected)
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-block noise and direct IMDCT comparison OK")
+    # Preserve real encoder VLC payloads under variable window headers.
+    # Compare against decoding the original fixed-window streams, since
+    # the reference decoder disagrees on variable WMA1 band layouts.
+    for rate in (11025,12000,16000,22050,24000,32000,44100,48000):
+        stem=f"legacy-vlc-{rate}"
+        source=stem+"-fixed.wav"
+        ff("-f","lavfi","-i",f"anoisesrc=seed=31:r={rate}:d=0.6:a=0.2",
+           "-c:a","wmav1","-b:a","128k",source)
+        wave=bytearray((root/source).read_bytes())
+        start=wave.index(b"data")+8
+        length=int.from_bytes(wave[start-4:start],"little")
+        stride=int.from_bytes(wave[32:34],"little")
+        assert wave[40]==1 and length%stride==0
+        wave[40]=5
+        wave[32:34]=(stride+1).to_bytes(2,"little")
+        frames=bytearray()
+        # Two bits each for previous, current and next in the first
+        # packet. Only the next size is needed in following packets.
+        for i in range(start,start+length,stride):
+            body=int.from_bytes(wave[i:i+stride],"big")
+            frames+=(body<<(2 if i==start else 6)).to_bytes(stride+1,"big")
+        wave[start:]=frames+bytes(len(frames)%2)
+        wave[start-4:start]=len(frames).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        expected=array.array("f",ff("-i",source,"-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wma"))
+        assert len(actual)==2*len(expected) and max(expected)>0.01
+        assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
+        assert actual.tobytes()==example("pcm",stem+".wav")==example("pcm",source)
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 encoder VLC payloads in full-size variable windows OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:

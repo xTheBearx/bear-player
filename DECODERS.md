@@ -192,7 +192,9 @@ inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Shor
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
 frequency grid. Experimental WMA1 variable VLC uses the WMA1 single-bin grid
 for each block size. Synthetic 256, 512 and 1024 sample blocks match a direct
-cosine sum. FFmpeg does not agree on those packet boundaries, so legacy
+cosine sum. Full-size mono VLC payloads repacked with variable-window headers
+match the original fixed-window PCM at eight rates from 11.025 to 48 kHz.
+FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
 encoder interoperability, including short-window noise, remains unverified.
 WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
