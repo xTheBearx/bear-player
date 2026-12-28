@@ -84,13 +84,26 @@ struct Sao {
     offset: [i32; 4],
     start: usize,
 }
+#[derive(Clone, Copy, Default)]
+struct BlockSettings {
+    sao: [Sao; 3],
+    region: usize,
+    slice: usize,
+    tile: usize,
+    across: bool,
+    disabled: bool,
+    beta: i32,
+    tc: i32,
+}
 struct Frame<'a> {
+    region: usize,
+    tile: usize,
     refs: &'a [(i32, Picture)],
     s: &'a Sequence,
     p: &'a Parameters,
     h: &'a Slice,
     pic: Picture,
-    sao: Vec<[Sao; 3]>,
+    sao: Vec<BlockSettings>,
     qp: i32,
     prior: i32,
     delta: bool,
@@ -110,12 +123,13 @@ fn chroma(qp: i32) -> i32 {
 }
 impl Frame<'_> {
     fn sao(&mut self, r: &mut Reader, col: usize, row: usize, cols: usize) -> Option<()> {
+        let k = row * cols + col;
         let mut values = [Sao::default(); 3];
         if self.h.sao.contains(&true) {
-            if col > 0 && self.sao.len() > self.h.first && r.bin(SAOM)? != 0 {
-                values = *self.sao.last()?
-            } else if row > 0 && self.sao.len() >= self.h.first + cols && r.bin(SAOM)? != 0 {
-                values = self.sao[self.sao.len() - cols]
+            if col > 0 && self.sao[k - 1].region == self.region && r.bin(SAOM)? != 0 {
+                values = self.sao[k - 1].sao
+            } else if row > 0 && self.sao[k - cols].region == self.region && r.bin(SAOM)? != 0 {
+                values = self.sao[k - cols].sao
             } else {
                 for i in 0..3 {
                     if !self.h.sao[i.min(1)] {
@@ -152,7 +166,16 @@ impl Frame<'_> {
                 }
             }
         }
-        self.sao.push(values);
+        self.sao[k] = BlockSettings {
+            sao: values,
+            region: self.region,
+            slice: self.h.first,
+            tile: self.tile,
+            across: self.h.across,
+            disabled: self.h.disabled,
+            beta: self.h.beta,
+            tc: self.h.tc,
+        };
         Some(())
     }
     fn qp_delta(&mut self, r: &mut Reader) -> Option<()> {
@@ -312,12 +335,12 @@ impl Frame<'_> {
             return Some(());
         }
         let depth = s.ctb - l;
-        let left = if x > 0 && self.pic.cell(x - 1, y).region == self.h.first + 1 {
+        let left = if x > 0 && self.pic.cell(x - 1, y).region == self.region {
             self.pic.cell(x - 1, y)
         } else {
             Cell::default()
         };
-        let up = if y > 0 && self.pic.cell(x, y - 1).region == self.h.first + 1 {
+        let up = if y > 0 && self.pic.cell(x, y - 1).region == self.region {
             self.pic.cell(x, y - 1)
         } else {
             Cell::default()
@@ -340,7 +363,7 @@ impl Frame<'_> {
                 self.tree(r, x + i % 2 * (n / 2), y + i / 2 * (n / 2), l - 1)?
             }
         } else {
-            self.pic.fill(x, y, n, |c| c.region = self.h.first + 1);
+            self.pic.fill(x, y, n, |c| c.region = self.region);
             self.loss = self.p.loss && r.bin(LOSS)? != 0;
             let skip = self.h.kind != 2
                 && r.bin(SKIP + usize::from(left.skip) + usize::from(up.skip))? != 0;
@@ -355,7 +378,7 @@ impl Frame<'_> {
             self.pic.fill(x, y, n, |c| {
                 c.depth = depth;
                 c.qp = self.qp;
-                c.region = self.h.first + 1
+                c.region = self.region
             });
         }
         if depth == group || !split && depth < group {
@@ -366,7 +389,7 @@ impl Frame<'_> {
 }
 #[derive(Default)]
 pub(crate) struct Decoder {
-    partial: Option<(Picture, Vec<[Sao; 3]>, usize, i32)>,
+    partial: Option<(Picture, Vec<BlockSettings>, usize, i32, usize)>,
     s: Option<Sequence>,
     p: Option<Parameters>,
     prev: i32,
@@ -423,16 +446,24 @@ impl Decoder {
         if (self.refs.len() + 1) * s.w * s.h * 12 > crate::LIMIT {
             return None;
         }
-        let (mut pic, sao) = if h.first == 0 {
+        let n = 1 << s.ctb;
+        let cols = s.w.div_ceil(n);
+        let rows = s.h.div_ceil(n);
+        let layout = match &p.tiles {
+            Some(t) => t.layout(cols, rows)?,
+            None => vec![[0, cols, 0, rows]],
+        };
+        let (pic, sao) = if h.first == 0 {
             if self.partial.is_some() {
                 return None;
             }
-            (Picture::new(s), vec![])
+            (Picture::new(s), vec![BlockSettings::default(); cols * rows])
         } else {
-            let (prev, sao, kind, poc) = self.partial.take()?;
+            let (prev, sao, kind, poc, next) = self.partial.take()?;
             if kind != ty
                 || poc != h.poc
-                || sao.len() != h.first
+                || next != h.first
+                || sao.len() != cols * rows
                 || prev.planes[0].w != s.w
                 || prev.planes[0].h != s.h
             {
@@ -440,10 +471,9 @@ impl Decoder {
             }
             (prev, sao)
         };
-        for plane in &mut pic.planes {
-            plane.region = h.first as u32 + 1
-        }
         let mut frame = Frame {
+            region: 0,
+            tile: 0,
             refs: &self.refs,
             s,
             p,
@@ -458,9 +488,6 @@ impl Decoder {
             uv: 0,
             inter: false,
         };
-        let n = 1 << s.ctb;
-        let cols = s.w.div_ceil(n);
-        let rows = s.h.div_ceil(n);
         let mut at = bits.pos / 8;
         let mut bytestream = at;
         for &skip in &removed {
@@ -470,37 +497,74 @@ impl Decoder {
         }
         let mut saved = None;
         let mut r = Reader::hevc(bits, h.qp, &INIT[h.init], None)?;
-        let first_row = h.first / cols;
-        'picture: for row in first_row..rows {
-            if row > first_row && p.sync {
-                bytestream += h.offsets.get(row - first_row - 1)?;
-                at = bytestream - removed.partition_point(|&x| x < bytestream);
-                r = Reader::hevc(
-                    Bits::new(raw.get(at..)?),
-                    h.qp,
-                    &INIT[h.init],
-                    saved.as_deref(),
-                )?;
-                frame.prior = h.qp;
+        // Tile scan order differs from raster order. Slice addresses and
+        // filter lookups use raster addresses, entry points use byte offsets.
+        let (sx, sy) = (h.first % cols, h.first / cols);
+        let start = layout
+            .iter()
+            .position(|&[a, b, c, d]| (a..b).contains(&sx) && (c..d).contains(&sy))?;
+        let mut offsets = h.offsets.iter();
+        'picture: for (tile, &[left, right, top, bottom]) in layout.iter().enumerate().skip(start) {
+            frame.tile = tile;
+            frame.region = 1 + if tile == start {
+                h.first
+            } else {
+                top * cols + left
+            };
+            for plane in &mut frame.pic.planes {
+                plane.region = frame.region as u32
             }
-            for col in h.first.saturating_sub(row * cols)..cols {
-                frame.sao(&mut r, col, row, cols)?;
-                frame.tree(&mut r, col * n, row * n, s.ctb)?;
-                if col == 1 && p.sync {
-                    saved = Some(r.contexts().to_vec())
+            let y0 = if tile == start { sy } else { top };
+            for row in y0..bottom {
+                let first = tile == start && row == y0;
+                if !first && (row == top || p.sync) {
+                    bytestream += offsets.next()?;
+                    at = bytestream - removed.partition_point(|&x| x < bytestream);
+                    r = Reader::hevc(
+                        Bits::new(raw.get(at..)?),
+                        h.qp,
+                        &INIT[h.init],
+                        if row == top { None } else { saved.as_deref() },
+                    )?;
+                    frame.prior = h.qp;
                 }
-                let last = row + 1 == rows && col + 1 == cols;
-                if r.terminate()? {
-                    if last {
-                        break 'picture;
+                saved = None;
+                for col in (if first { sx } else { left })..right {
+                    if frame.sao[row * cols + col].region != 0 {
+                        return None;
                     }
-                    self.partial = Some((frame.pic, frame.sao, ty, h.poc));
-                    return Some(());
-                }
-                if last {
-                    return None;
+                    frame.sao(&mut r, col, row, cols)?;
+                    frame.tree(&mut r, col * n, row * n, s.ctb)?;
+                    if col == left + 1 && p.sync && (!first || sx == left) {
+                        saved = Some(r.contexts().to_vec())
+                    }
+                    let last = col + 1 == right && row + 1 == bottom && tile + 1 == layout.len();
+                    if r.terminate()? {
+                        if offsets.next().is_some() {
+                            return None;
+                        }
+                        if last {
+                            break 'picture;
+                        }
+                        let next = if col + 1 < right {
+                            row * cols + col + 1
+                        } else if row + 1 < bottom {
+                            (row + 1) * cols + left
+                        } else {
+                            let t = layout.get(tile + 1)?;
+                            t[2] * cols + t[0]
+                        };
+                        self.partial = Some((frame.pic, frame.sao, ty, h.poc, next));
+                        return Some(());
+                    }
+                    if last {
+                        return None;
+                    }
                 }
             }
+        }
+        if frame.sao.iter().any(|v| v.region == 0) {
+            return None;
         }
         filter::apply(&mut frame);
         frame.pic.output(m, s)?;

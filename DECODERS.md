@@ -102,9 +102,11 @@ samples, CABAC, planar/DC/angular prediction, inverse transforms, adaptive
 quantization, spatial and temporal motion candidates, fractional-sample
 interpolation, weighted prediction, wavefront rows, deblocking and sample adaptive offsets.
 Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use independent
-slices with matching filter settings and flat, default or custom scaling lists. Use closed GOPs for reliable random access. Some streams
+slices and flat, default or custom scaling lists. Tile layouts support uniform
+spacing and explicit dimensions. The tiled regression uses two independent
+slices, one per column. Use closed GOPs for reliable random access. Some streams
 with rectangular inter partitions fail decoding, including an x265
-rect=1:rd=5 test at 160×120. Tiles, long-term references, PCM and
+rect=1:rd=5 test at 160×120. Dependent slice segments, long-term references, PCM and
 range extensions remain unsupported. The RGB display reduces decoded
 samples to eight bits per channel. The tests compare reconstructed pixels
 against independent 8-bit and 10-bit decodes and seek through each container.

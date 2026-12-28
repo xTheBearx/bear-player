@@ -121,7 +121,7 @@ impl Frame<'_> {
                 return None;
             }
             let cell = self.pic.cell(a - 1, b - 1);
-            if cell.region != self.h.first + 1 {
+            if cell.region != self.region {
                 return None;
             }
             let m = cell.mv;

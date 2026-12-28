@@ -193,6 +193,7 @@ impl Sequence {
 }
 #[derive(Default, Clone)]
 pub struct Parameters {
+    pub tiles: Option<Tiles>,
     pub dependent: bool,
     pub scaling: Option<residual::Scaling>,
     pub output: bool,
@@ -241,10 +242,11 @@ impl Parameters {
         p.offset = r.flag()?;
         p.weight = [r.flag()?, r.flag()?];
         p.loss = r.flag()?;
-        if r.flag()? {
-            return None;
-        }
+        let tiled = r.flag()?;
         p.sync = r.flag()?;
+        if tiled {
+            p.tiles = Some(Tiles::parse(r)?)
+        }
         p.across = r.flag()?;
         if r.flag()? {
             p.override_filter = r.flag()?;
@@ -446,10 +448,10 @@ impl Slice {
             }
         }
         h.across = p.across && (!h.disabled || h.sao.contains(&true)) && r.flag()?;
-        if p.sync {
+        if p.sync || p.tiles.is_some() {
             let n = r.ue()?;
             if n > 0 {
-                if n > s.h.div_ceil(1 << s.ctb) {
+                if n >= count {
                     return None;
                 }
                 let bits = r.ue()? + 1;
@@ -472,4 +474,89 @@ impl Slice {
         }
         Some(h)
     }
+}
+
+#[derive(Clone)]
+pub struct Tiles {
+    cols: usize,
+    rows: usize,
+    widths: Vec<usize>,
+    heights: Vec<usize>,
+    pub across: bool,
+}
+impl Tiles {
+    fn parse(r: &mut Bits) -> Option<Self> {
+        let cols = r.ue()? + 1;
+        let rows = r.ue()? + 1;
+        if cols > 20 || rows > 22 {
+            return None;
+        }
+        let uniform = r.flag()?;
+        let mut lengths = |n| -> Option<Vec<usize>> {
+            if uniform {
+                return Some(vec![]);
+            }
+            (1..n).map(|_| Some(1 + r.ue()?)).collect()
+        };
+        Some(Self {
+            cols,
+            rows,
+            widths: lengths(cols)?,
+            heights: lengths(rows)?,
+            across: r.flag()?,
+        })
+    }
+    fn bounds(len: usize, n: usize, sizes: &[usize]) -> Option<Vec<usize>> {
+        if n > len {
+            return None;
+        }
+        if sizes.is_empty() {
+            return Some((0..=n).map(|k| k * len / n).collect());
+        }
+        let mut out = vec![0];
+        for &s in sizes {
+            let end = out.last()? + s;
+            if end >= len {
+                return None;
+            }
+            out.push(end)
+        }
+        out.push(len);
+        Some(out)
+    }
+    pub fn layout(&self, w: usize, h: usize) -> Option<Vec<[usize; 4]>> {
+        let cols = Self::bounds(w, self.cols, &self.widths)?;
+        let rows = Self::bounds(h, self.rows, &self.heights)?;
+        let mut out = vec![];
+        for y in rows.windows(2) {
+            for x in cols.windows(2) {
+                out.push([x[0], x[1], y[0], y[1]])
+            }
+        }
+        Some(out)
+    }
+}
+
+#[test]
+fn nonuniform_tiles() {
+    let t = Tiles {
+        cols: 3,
+        rows: 2,
+        widths: vec![1, 3],
+        heights: vec![2],
+        across: false,
+    };
+    assert_eq!(
+        t.layout(7, 5).unwrap(),
+        [
+            [0, 1, 0, 2],
+            [1, 4, 0, 2],
+            [4, 7, 0, 2],
+            [0, 1, 2, 5],
+            [1, 4, 2, 5],
+            [4, 7, 2, 5]
+        ]
+    );
+    assert!(t.layout(4, 5).is_none());
+    assert!(t.layout(7, 2).is_none());
 }

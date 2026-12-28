@@ -299,6 +299,12 @@ with tempfile.TemporaryDirectory() as temp:
        "-x265-params","log-level=error:pools=2:wpp=1:ctu=32:slices=2:crf=10","slices.hevc")
     compare_video("slices.hevc",8)
     example("seek","slices.hevc")
+    # Synthetic 80x120 testsrc2 picture, packed twice as independent
+    # 5x8 CTU tiles. The second slice starts at raster address 5.
+    tiled=Path(__file__).parent/"fixtures"/"tiles.hevc.b64"
+    (root/"tiles.hevc").write_bytes(base64.decodebytes(tiled.read_bytes()))
+    compare_video("tiles.hevc",1)
+    example("seek","tiles.hevc")
     # Same YCbCr samples, different transfer characteristics.
     (root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))
     for transfer,level in [("smpte2084",213),("arib-std-b67",189),("bt709",130)]:

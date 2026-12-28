@@ -77,7 +77,13 @@ pub fn apply(f: &mut Frame) {
     let s = f.s;
     let max = (1 << s.depth) - 1;
     let scale = 1 << (s.depth - 8);
-    if !f.h.disabled {
+    let cols = s.w.div_ceil(1 << s.ctb);
+    let settings = |x: usize, y: usize| f.sao[(y >> s.ctb) * cols + (x >> s.ctb)];
+    let across = |a: BlockSettings, b: BlockSettings| {
+        (a.tile == b.tile || f.p.tiles.as_ref().is_some_and(|t| t.across))
+            && (a.slice == b.slice || b.across)
+    };
+    if f.sao.iter().any(|v| !v.disabled) {
         for hor in [false, true] {
             for y in (0..s.h).step_by(4) {
                 for x in (0..s.w).step_by(4) {
@@ -89,7 +95,9 @@ pub fn apply(f: &mut Frame) {
                     let b = f.pic.cell(x, y);
                     let tu = coord % b.tu == 0;
                     let intra = a.mv == [None; 2] || b.mv == [None; 2];
-                    if !f.h.across && a.region != b.region
+                    let ops = settings(x, y);
+                    if ops.disabled
+                        || !across(settings(x - usize::from(!hor), y - usize::from(hor)), ops)
                         || a.loss
                         || b.loss
                         || !tu && !b.edge[hor as usize]
@@ -98,7 +106,7 @@ pub fn apply(f: &mut Frame) {
                         continue;
                     }
                     let qp = (a.qp + b.qp + 1) >> 1;
-                    let idx = (qp + f.h.beta).clamp(0, 51);
+                    let idx = (qp + ops.beta).clamp(0, 51);
                     let beta = if idx < 16 {
                         0
                     } else if idx < 29 {
@@ -106,7 +114,7 @@ pub fn apply(f: &mut Frame) {
                     } else {
                         2 * idx - 38
                     };
-                    let tc = TC[(qp + f.h.tc + if intra { 2 } else { 0 }).clamp(0, 53) as usize];
+                    let tc = TC[(qp + ops.tc + if intra { 2 } else { 0 }).clamp(0, 53) as usize];
                     deblock(
                         &mut f.pic.planes[0],
                         x,
@@ -119,7 +127,7 @@ pub fn apply(f: &mut Frame) {
                     );
                     if intra && x % 8 == 0 && y % 8 == 0 && coord % 16 == 0 {
                         for i in 1..3 {
-                            let tc = TC[(chroma(qp + f.p.chroma[i - 1]) + f.h.tc + 2).clamp(0, 53)
+                            let tc = TC[(chroma(qp + f.p.chroma[i - 1]) + ops.tc + 2).clamp(0, 53)
                                 as usize];
                             deblock(
                                 &mut f.pic.planes[i],
@@ -138,15 +146,15 @@ pub fn apply(f: &mut Frame) {
         }
     }
     for (plane, p) in f.pic.planes.iter_mut().enumerate() {
-        if !f.h.sao[plane.min(1)] {
+        if !f.sao.iter().any(|v| v.sao[plane].kind != 0) {
             continue;
         }
         let src = p.data.clone();
-        let cols = s.w.div_ceil(1 << s.ctb);
+
         let d = if plane == 0 { 1 } else { 2 };
         for y in 0..p.h {
             for x in 0..p.w {
-                let op = f.sao[(y * d >> s.ctb) * cols + (x * d >> s.ctb)][plane];
+                let op = settings(x * d, y * d).sao[plane];
                 if op.kind == 0 || f.pic.grid[(y * d / 4) * f.pic.cols + x * d / 4].loss {
                     continue;
                 }
@@ -164,13 +172,9 @@ pub fn apply(f: &mut Frame) {
                         continue;
                     }
                     let a = (dy * p.w as i32 + dx) as usize;
-                    if !f.h.across && f.h.first != 0 {
-                        let at = |j: usize| {
-                            f.pic.grid[(j / p.w * d / 4) * f.pic.cols + j % p.w * d / 4].region
-                        };
-                        if at(k - a) != at(k) || at(k + a) != at(k) {
-                            continue;
-                        }
+                    let at = |j: usize| settings(j % p.w * d, j / p.w * d);
+                    if !across(at(k - a), at(k)) || !across(at(k), at(k + a)) {
+                        continue;
                     }
                     match (v - src[k - a]).signum() + (v - src[k + a]).signum() {
                         -2 => op.offset[0],
