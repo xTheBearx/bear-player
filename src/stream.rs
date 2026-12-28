@@ -490,6 +490,8 @@ impl Compressed {
             } else {
                 target.saturating_sub(if self.unit == 1152 || self.unit == 576 {
                     48
+                } else if matches!(self.unit, 256 | 512 | 768 | 1536) {
+                    ac3::preroll(self.unit)
                 } else {
                     2
                 })

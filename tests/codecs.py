@@ -419,6 +419,32 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(x-y) for x,y in zip(pcm,ref))<0.002
         example("seek",name)
     print("E-AC-3 variable-width block offsets and seeking OK")
+    # E.2.7. Signal a left-channel onset in a later frame. Compare to
+    # a separate time-domain reconstruction using the original stereo PCM.
+    onset,extension=3972,72
+    bits=original[:58]+"1"+original[59:107]+"1"+f"{onset//4:010b}{extension:08b}"+"0"+original[107:]
+    marked=checksum(bytearray(int(bits[:len(original)],2).to_bytes(len(core),"big")))
+    name="transient.eac3"
+    (root/name).write_bytes((marked+core*3)*5)
+    (root/"plain.eac3").write_bytes(core*20)
+    plain=array.array("f",example("pcm","plain.eac3"))
+    actual=array.array("f",example("pcm",name))
+    assert len(actual)==len(plain)==20*1536*2
+    expected=plain[:]
+    pn=256+onset%256
+    for base in range(0,len(plain)//2,4*1536):
+        start=base+onset-pn-extension-256
+        source=base+onset-512-2*pn
+        for j in range(base+onset-start):
+            fade=min(j/255,(base+onset-start-j-1)/127,1)
+            weight=math.sin(math.pi*fade/2)**2
+            expected[2*(start+j)]=plain[2*(start+j)]*(1-weight)+plain[2*(source+j)]*weight
+    assert max(abs(x-y) for x,y in zip(plain,expected))>0.01
+    assert max(abs(x-y) for x,y in zip(actual,expected))<0.002
+    ff("-i",name,"-c","copy",name+".mkv")
+    assert example("pcm",name+".mkv")==actual.tobytes()
+    example("seek",name,name+".mkv")
+    print("E-AC-3 transient pre-noise correction across frames and seeks OK")
     for mask,channels in [(512,4),(40960,2)]:
         name=f"dependent-{mask}.eac3"
         (root/name).write_bytes((core+mapped(mask))*8)

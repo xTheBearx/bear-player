@@ -709,6 +709,11 @@ impl Frame {
             for k in 0..256 {
                 let v = d.delay[j - 1][k] + y[k] * -512. * d.window[k];
                 d.delay[j - 1][k] = y[k + 256] * -512. * d.window[255 - k];
+                let v = if self.e.active && j <= n {
+                    d.transients[j - 1].sample(v)
+                } else {
+                    v
+                };
                 for t in 0..2 {
                     pcm[k][t] += v as f32 * weights[t]
                 }
@@ -718,7 +723,66 @@ impl Frame {
         Some(())
     }
 }
+// ETSI TS 102 366 E.2.7. The latest signalled onset is sample 4092.
+// Replay its signalling frame plus one block for transform overlap.
+pub(super) fn preroll(unit: usize) -> usize {
+    4096usize.div_ceil(unit) + 1
+}
+
+#[derive(Default)]
+struct Transient {
+    // A short delay line of original, pre-downmix samples. The longest
+    // synthesis delay is 256 + 508 samples. Never feed a fade back into it.
+    history: Vec<f64>,
+    cursor: usize,
+    events: Vec<Correction>,
+}
+struct Correction {
+    remaining: usize,
+    span: usize,
+    lag: usize,
+}
+impl Transient {
+    fn schedule(&mut self, onset: usize, extension: usize) {
+        // The affected interval begins one block before the onset block.
+        let pre = 256 + onset % 256;
+        self.events.push(Correction {
+            remaining: onset,
+            span: pre + extension + 256,
+            lag: 256 + pre - extension,
+        });
+    }
+    fn sample(&mut self, x: f64) -> f64 {
+        if self.history.is_empty() {
+            self.history.resize(768, 0.);
+        }
+        let mut value = x;
+        for event in &mut self.events {
+            let n = event.remaining;
+            if n == 0 {
+                continue;
+            }
+            event.remaining -= 1;
+            if n > event.span {
+                continue;
+            }
+            let phase = if n <= 128 {
+                (n - 1) as f64 / 127.
+            } else {
+                ((event.span - n) as f64 / 255.).min(1.)
+            };
+            let blend = 0.5 - 0.5 * (std::f64::consts::PI * phase).cos();
+            let prior = self.history[(self.cursor + 768 - event.lag) % 768];
+            value += (prior - value) * blend;
+        }
+        self.history[self.cursor] = x;
+        self.cursor = (self.cursor + 1) % 768;
+        value
+    }
+}
+
 pub(super) struct Decoder {
+    transients: [Transient; 5],
     extensions: Vec<Decoder>,
     suppress: u16,
     locations: u16,
@@ -728,6 +792,7 @@ pub(super) struct Decoder {
 impl Default for Decoder {
     fn default() -> Self {
         Self {
+            transients: Default::default(),
             extensions: vec![],
             suppress: 0,
             locations: 0,
@@ -998,7 +1063,8 @@ impl Decoder {
             e.ecpl_joined[k] = true
         }
         e.snr = b.get(2)?;
-        if b.flag()? || e.snr == 3 {
+        let transient = b.flag()?;
+        if e.snr == 3 {
             return None;
         }
         e.short = b.flag()?;
@@ -1047,6 +1113,13 @@ impl Decoder {
                 c.fine = fine
             }
         }
+        if transient {
+            for state in &mut self.transients[..n] {
+                if b.flag()? {
+                    state.schedule(b.get(10)? * 4, b.get(8)?);
+                }
+            }
+        }
         if atten {
             e.spectral.attenuations(b, n)?
         }
@@ -1058,6 +1131,9 @@ impl Decoder {
             let width = 4 + (usize::BITS - words.checked_sub(1)?.leading_zeros()) as usize;
             b.skip((count - 1) * width)?;
         }
+        for state in &mut self.transients[n..] {
+            *state = Default::default()
+        }
         f.a.slow = 19;
         f.a.fast = 83;
         f.a.sgain = 1240;
@@ -1066,6 +1142,9 @@ impl Decoder {
         for i in 0..count {
             f.e.block = i;
             f.block(b, self, out)?
+        }
+        for state in &mut self.transients[..n] {
+            state.events.retain(|e| e.remaining > 0)
         }
         Some(())
     }

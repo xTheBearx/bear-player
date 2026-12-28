@@ -46,6 +46,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] AC-3 and independent E-AC-3 playback within the [documented subset](DECODERS.md)
 - [x] E-AC-3 dependent streams, speaker maps, indexed seeking and radio playback
 - [x] E-AC-3 optional block-start tables with variable-width offsets
+- [x] E-AC-3 transient pre-noise processing across frames and random seeks
 - [x] E-AC-3 spectral extension with attenuation, coordinate reuse and noise blending
 - [x] Enhanced coupling, amplitude reconstruction and coordinate reuse
 - [ ] E-AC-3 adaptive hybrid transforms

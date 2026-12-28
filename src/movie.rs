@@ -396,7 +396,7 @@ impl Movie {
         if let Some(d) = &mut self.dolby {
             let first = start / self.unit;
             if first != self.acursor {
-                self.acursor = first.saturating_sub(1);
+                self.acursor = first.saturating_sub(ac3::preroll(self.unit));
                 *d = Default::default()
             }
             m.samples.clear();
