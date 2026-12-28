@@ -24,7 +24,7 @@ impl Picture {
             Codec::Vp8 => Self::Vp8(Box::default()),
             Codec::Vp9 => Self::Vp9(Box::default()),
             Codec::Av1 => Self::Av1(Box::default()),
-            Codec::Mpeg => Self::Mpeg(Box::new(mpeg::Decoder::new())),
+            Codec::Mpeg => Self::Mpeg(Box::default()),
             Codec::Jpeg => Self::Jpeg,
             Codec::Raw(four) => Self::Raw(four, t.private.clone(), t.bits),
             _ => return None,

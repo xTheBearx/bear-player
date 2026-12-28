@@ -20,6 +20,7 @@ pub use containers::native_pictures;
 pub mod dvd;
 mod flac;
 mod hevc;
+mod idct;
 mod images;
 mod index;
 mod inflate;
