@@ -1,5 +1,9 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
+mod intra;
+mod palette;
+mod residual;
 mod symbol;
+mod tables;
 pub use symbol::Symbols;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,4 +88,182 @@ mod tests {
         assert!(s.finish().is_none());
         assert!(Symbols::new(&[0x80], true).unwrap().finish().is_some());
     }
+}
+
+use crate::{Media, bits::Bits};
+struct Sequence {
+    reduced: bool,
+    width: usize,
+    height: usize,
+    hint: usize,
+    screen: usize,
+    choose_integer: bool,
+    superres: bool,
+    separate: bool,
+}
+impl Sequence {
+    fn read(data: &[u8]) -> Option<Self> {
+        let mut b = Bits::new(data);
+        if b.get(3)? != 0 {
+            return None;
+        }
+        let still = b.flag()?;
+        let reduced = b.flag()?;
+        if reduced {
+            if !still {
+                return None;
+            }
+            b.skip(5)?;
+        } else {
+            if b.flag()? {
+                return None;
+            }
+            let delay = b.flag()?;
+            for _ in 0..=b.get(5)? {
+                if b.get(12)? != 0 {
+                    return None;
+                }
+                if b.get(5)? > 7 {
+                    b.skip(1)?
+                }
+                if delay && b.flag()? {
+                    b.skip(4)?
+                }
+            }
+        }
+        let x = b.get(4)? + 1;
+        let y = b.get(4)? + 1;
+        let width = b.get(x)? + 1;
+        let height = b.get(y)? + 1;
+        if width % 64 != 0
+            || height % 64 != 0
+            || width > 4096
+            || height > 4096
+            || width * height > 4096 * 2304
+        {
+            return None;
+        }
+        if (!reduced && b.flag()?) || b.flag()? {
+            return None;
+        }
+        b.skip(2)?;
+        let mut hint = 0;
+        let mut screen = 2;
+        let mut choose_integer = true;
+        if !reduced {
+            b.skip(4)?;
+            let order = b.flag()?;
+            if order {
+                b.skip(2)?
+            }
+            if !b.flag()? {
+                screen = b.get(1)?
+            }
+            if screen != 0 && !b.flag()? {
+                choose_integer = false;
+                b.skip(1)?
+            }
+            if order {
+                hint = b.get(3)? + 1
+            }
+        }
+        let superres = b.flag()?;
+        b.skip(2)?;
+        if b.get(2)? != 0 {
+            return None;
+        }
+        if b.flag()? {
+            b.skip(16)?;
+            if !matches!(b.get(8)?, 2 | 5 | 6) {
+                return None;
+            }
+        }
+        if b.flag()? {
+            return None;
+        }
+        b.skip(2)?;
+        let separate = b.flag()?;
+        if b.flag()? || !b.flag()? || b.get(b.end - b.pos)? != 0 {
+            return None;
+        }
+        Some(Self {
+            reduced,
+            width,
+            height,
+            hint,
+            screen,
+            choose_integer,
+            superres,
+            separate,
+        })
+    }
+    fn frame(&self, data: &[u8]) -> Option<Vec<u8>> {
+        let mut b = Bits::new(data);
+        // Visible key frame, no override dimensions, one uniform tile.
+        if !self.reduced && b.get(4)? != 1 {
+            return None;
+        }
+        let update = !b.flag()?;
+        let screen = self.screen == 1 || self.screen == 2 && b.flag()?;
+        if screen && self.choose_integer {
+            b.skip(1)?
+        }
+        if !self.reduced && b.flag()? {
+            return None;
+        }
+        b.skip(self.hint)?;
+        if self.superres && b.flag()? || b.flag()? || screen && b.flag()? {
+            return None;
+        }
+        if !self.reduced && update {
+            b.skip(1)?
+        }
+        if !b.flag()? || self.width > 64 && b.flag()? || self.height > 64 && b.flag()? {
+            return None;
+        }
+        // All quantizer deltas zero, no segmentation or quantization matrices.
+        if b.get(9)? != 0 || self.separate && b.flag()? || b.get(4)? != 0 {
+            return None;
+        }
+        b.skip(1)?;
+        if b.get((8 - b.pos % 8) % 8)? != 0 {
+            return None;
+        }
+        intra::tile(
+            data.get(b.pos / 8..)?,
+            update,
+            self.width,
+            self.height,
+            screen,
+        )
+    }
+}
+pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
+    let mut seq = None;
+    let mut picture = None;
+    while !data.is_empty() {
+        let (obu, tail) = Obu::parse(data)?;
+        data = tail;
+        if obu.temporal_id != 0 || obu.spatial_id != 0 {
+            return None;
+        }
+        match obu.kind {
+            1 if seq.is_none() => seq = Some(Sequence::read(obu.payload)?),
+            2 if obu.payload.is_empty() => {}
+            5 | 15 => {}
+            6 if picture.is_none() => {
+                let seq = seq.as_ref()?;
+                if m.w != 0 && (seq.width, seq.height) != (m.w, m.h) {
+                    return None;
+                }
+                m.w = seq.width;
+                m.h = seq.height;
+                m.room()?;
+                picture = Some(seq.frame(obu.payload)?);
+            }
+            _ => return None,
+        }
+    }
+    m.yuv(&picture?, b"420")?;
+    Some(())
 }

@@ -1,0 +1,140 @@
+// AV1 5.11. Palette caches are reset at each 64-pixel row.
+use super::{Symbols, tables::*};
+pub(super) struct Palette {
+    y: [[usize; 3]; 3],
+    uv: [[usize; 3]; 2],
+    size: [[usize; 8]; 2],
+    colors: [[[usize; 9]; 5]; 14],
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            y: [32450, 7946, 129].map(|v| [v, 32768, 0]),
+            uv: [32461, 21488].map(|v| [v, 32768, 0]),
+            size: [Y_SIZE[6], UV_SIZE[6]],
+            colors: COLORS,
+        }
+    }
+}
+fn literal(s: &mut Symbols, n: usize) -> Option<usize> {
+    let mut v = 0;
+    for _ in 0..n {
+        v = v * 2 + s.read(&mut [16384, 32768, 0])?
+    }
+    Some(v)
+}
+fn values(s: &mut Symbols, n: usize, cache: &[u8], luma: bool) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    for &c in cache {
+        if v.len() == n {
+            break;
+        }
+        if literal(s, 1)? != 0 {
+            v.push(c)
+        }
+    }
+    if v.len() < n {
+        v.push(literal(s, 8)? as u8)
+    }
+    if v.len() < n {
+        let mut bits = 5 + literal(s, 2)?;
+        while v.len() < n {
+            let x = (*v.last()? as usize + literal(s, bits)? + luma as usize).min(255);
+            v.push(x as u8);
+            let range = 256 - x - luma as usize;
+            bits =
+                bits.min(usize::BITS as usize - range.saturating_sub(1).leading_zeros() as usize);
+        }
+    }
+    v.sort_unstable();
+    Some(v)
+}
+impl Palette {
+    fn map(&mut self, s: &mut Symbols, n: usize, p: usize) -> Option<Vec<usize>> {
+        let w = 64 >> p;
+        let mut map = vec![0usize; w * w];
+        let bits = n.ilog2() as usize;
+        let cap = (2 << bits) - n;
+        let first = literal(s, bits)?;
+        map[0] = if first < cap {
+            first
+        } else {
+            2 * first - cap + literal(s, 1)?
+        };
+        for d in 1..2 * w - 1 {
+            for x in (d.saturating_sub(w - 1)..=d.min(w - 1)).rev() {
+                let y = d - x;
+                let k = y * w + x;
+                let mut scores = [0; 8];
+                if x > 0 {
+                    scores[map[k - 1]] += 2
+                }
+                if y > 0 {
+                    scores[map[k - w]] += 2
+                }
+                if x > 0 && y > 0 {
+                    scores[map[k - w - 1]] += 1
+                }
+                let mut order = [0, 1, 2, 3, 4, 5, 6, 7];
+                order[..n].sort_by_key(|&v| std::cmp::Reverse(scores[v]));
+                let ctx = match scores[order[0]] + 2 * (scores[order[1]] + scores[order[2]]) {
+                    2 => 0,
+                    5 => 4,
+                    6 => 3,
+                    7 => 2,
+                    8 => 1,
+                    _ => return None,
+                };
+                map[k] = order[s.read(&mut self.colors[7 * p + n - 2][ctx][..=n])?];
+            }
+        }
+        Some(map)
+    }
+    pub fn read(
+        &mut self,
+        s: &mut Symbols,
+        above: &mut bool,
+        left: &mut [Vec<u8>; 2],
+    ) -> Option<[Vec<u8>; 3]> {
+        let mut list: [Vec<u8>; 3] = Default::default();
+        if s.read(&mut self.y[*above as usize + usize::from(!left[0].is_empty())])? != 0 {
+            let n = 2 + s.read(&mut self.size[0])?;
+            list[0] = values(s, n, &left[0], true)?;
+        }
+        *above = !list[0].is_empty();
+        if s.read(&mut self.uv[*above as usize])? != 0 {
+            let n = 2 + s.read(&mut self.size[1])?;
+            list[1] = values(s, n, &left[1], false)?;
+            if literal(s, 1)? == 0 {
+                for _ in 0..n {
+                    list[2].push(literal(s, 8)? as u8)
+                }
+            } else {
+                let bits = 4 + literal(s, 2)?;
+                let mut v = literal(s, 8)? as u8;
+                list[2].push(v);
+                for _ in 1..n {
+                    let delta = literal(s, bits)? as u8;
+                    v = if delta != 0 && literal(s, 1)? != 0 {
+                        v.wrapping_sub(delta)
+                    } else {
+                        v.wrapping_add(delta)
+                    };
+                    list[2].push(v);
+                }
+            }
+        }
+        let mut out: [Vec<u8>; 3] = Default::default();
+        for p in 0..2 {
+            left[p].clone_from(&list[p]);
+            left[p].dedup();
+            if !list[p].is_empty() {
+                let ids = self.map(s, list[p].len(), p)?;
+                for c in p..=2 * p {
+                    out[c] = ids.iter().map(|&i| list[c][i]).collect()
+                }
+            }
+        }
+        Some(out)
+    }
+}

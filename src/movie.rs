@@ -140,6 +140,7 @@ pub(super) struct Movie {
         (Vec<u8>, Option<usize>, Option<std::sync::Arc<FrameInfo>>),
     >,
     audio_decoder: aac::Decoder,
+    av1: bool,
     vp9: Option<Box<vp9::Decoder>>,
     vp8: Option<Box<vp8::Decoder>>,
     hidden: Vec<(usize, Packet)>,
@@ -518,6 +519,8 @@ impl Movie {
             m.info = None;
             if let Some(dec) = &mut self.hevc {
                 dec.packet(m, &data, self.size)?
+            } else if self.av1 {
+                av1::packet(m, &data)?
             } else if self.vp8.is_some() || self.vp9.is_some() {
                 let mut decode = |m: &mut Media, bytes: &[u8]| {
                     if let Some(d) = self.vp9.as_mut() {
@@ -1217,7 +1220,8 @@ impl Movie {
         let end = file.seek(SeekFrom::End(0)).ok()?;
         let header = read(file, (0, 32))?;
         let nine = &header[8..12] == b"VP90";
-        if !nine && &header[4..12] != b"\0\0 \0VP80" {
+        let av1 = &header[4..12] == b"\0\0 \0AV01";
+        if !nine && !av1 && &header[4..12] != b"\0\0 \0VP80" {
             return None;
         }
         let fps = le(&header, 16)? as f64 / le(&header, 20)? as f64;
@@ -1226,7 +1230,8 @@ impl Movie {
         }
         m.fps = fps;
         let mut movie = Self {
-            vp8: (!nine).then(Box::default),
+            av1,
+            vp8: (!nine && !av1).then(Box::default),
             vp9: nine.then(Box::default),
             ..Default::default()
         };
@@ -1247,7 +1252,11 @@ impl Movie {
             if pos > end {
                 return None;
             }
-            let tag = frame_tag(file, packet, h[12], nine)?;
+            let tag = if av1 {
+                16
+            } else {
+                frame_tag(file, packet, h[12], nine)?
+            };
             if tag & 16 == 0 {
                 movie.hidden.push((movie.video.len(), packet));
                 continue;

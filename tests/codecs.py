@@ -264,6 +264,54 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    # Fixed libaom keyframes so changes in the host encoder's partition
+    # choices cannot silently change the modes under test. Lossless 4:2:0,
+    # -cpu-used 6 -g 1 -crf 0. Flat fields and a three-level palette.
+    for name,w,h,frames,encoded in [
+        ("av1-0.ivf",256,192,4,
+         "REtJRgAAIABBVjAxAAHAABkAAAABAAAABAAAAAAAAAAuAAAAAAAAAAAAAAASAAoLAAAAA7/9+bXyAIAyHRAAgAAAAEsX"
+         "ytby1Mhk4tpr6tU+uSSIPTeyChOALgAAAAEAAAAAAAAAEgAKCwAAAAO//fm18gCAMh0QAIAAAABLF9wXO1MhlRVW+rVN"
+         "Rxzyswly3CpvkC4AAAACAAAAAAAAABIACgsAAAADv/35tfIAgDIdEACAAAAASxfr2q1rxr3qy+4ebRog/Nmly/3hYfAt"
+         "AAAAAwAAAAAAAAASAAoLAAAAA7/9+bXyAIAyHBAAgAAAAEr4CcbFW6j5rfVqmoMxD9ox1huRW+Q="
+        ),
+        ("av1-1.ivf",64,64,1,
+         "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"
+        ),
+    ]:
+        (root/name).write_bytes(base64.b64decode(encoded))
+        raw=ff("-i",name,"-pix_fmt","yuv420p","-f","rawvideo","-")
+        size=w*h
+        assert len(raw)==size*3//2*frames
+        expected=bytearray()
+        for start in range(0,len(raw),size*3//2):
+            for i in range(size):
+                j=start+size+(i//w//2)*(w//2)+i%w//2
+                y=298*(raw[start+i]-16)+128
+                u,v=raw[j]-128,raw[j+size//4]-128
+                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+        assert example("rgb",name)==expected,name
+        example("seek",name)
+        print(name,frames,"lossless AV1 frames matched and seek OK")
     for name,opts in [("sample.ivf",["-slices","4"]),("sample.webm",["-deadline","realtime","-cpu-used","8"])]:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx","-g","10","-b:v","250k",*opts,name)
         compare_video(name,30)
