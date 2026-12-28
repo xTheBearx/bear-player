@@ -239,6 +239,22 @@ the Windows decoder output. No recording or network access is required.
 An unavailable profile is reported as a failure. Use `--case lossless`
 or repeat `--case` to select specific profiles. See `--help` for the list.
 
+To probe WMA Voice with an explicit encoder setting, use the optional
+cases below. Replace `voice16` with `voice8` for 8 kHz. Repeat the same
+case selection during replay.
+
+```bat
+py -3 tests/windows_wma.py generate target\voice-check --case voice16-speech --case voice16-music --case voice16-mixed
+```
+
+The helper writes the requested class to the stream property vault and
+reads it back before encoding. The music setting uses the same synthetic
+test signal. Mixed mode lets the encoder classify the input automatically.
+The forced speech and music checks require a build with `wma-trace` and
+reject the opposite class or missing evidence. Embedded music decoding
+is still unsupported, so a music fixture should fail the comparison.
+Keep the fixture and report for decoder development.
+
 Copy the fixture directory to another computer and run
 `python tests/windows_wma.py replay target/wma-check` to repeat the
 comparison without Windows. Each run writes `results.json` locally.

@@ -24,6 +24,13 @@ CASES = {
 }
 
 
+# Keep the original default fixture set compatible with earlier runs.
+DEFAULT_CASES = tuple(CASES)
+for rate in (8, 16):
+    for mode in ("speech", "music", "mixed"):
+        CASES[f"voice{rate}-{mode}"] = (*CASES[f"voice{rate}"], mode)
+
+
 def source(rate, channels):
     """Six seconds of silence, voiced pulses, transients and stereo noise."""
     rng = random.Random(719)
@@ -120,11 +127,13 @@ def profile(media):
 
 
 def replay(directory, examples, case):
-    tag, _, channels, _, _ = case
+    tag, _, channels = case[:3]
     suffix = ".exe" if os.name == "nt" else ""
     media = directory/"sample.wma"
     reference = (directory/"reference.s16").read_bytes()
     result = dict(profile=profile(media))
+    if len(case) == 6:
+        result["requested_class"] = case[5]
     if tag == 0x163:
         original = (directory/"source.s16").read_bytes()
         result["reference_matches_source"] = reference == original
@@ -142,7 +151,21 @@ def replay(directory, examples, case):
             result[tool+"_error"] = str(error)
     result["passed"] = bool(result["profile"] == case[:3] and result.get("matches") and result.get("seek")
                             and result.get("reference_matches_source", True))
+    check_class(result)
     return result
+
+
+def check_class(result):
+    # A driver can accept the property yet silently emit speech. Require
+    # positive trace evidence before accepting forced class comparisons.
+    mode = result.get("requested_class")
+    if mode not in ("music", "speech"):
+        return
+    modes = set(result.get("observed_modes", []))
+    speech = bool(modes & {"voice-noise", "voice-fixed", "voice-adaptive"})
+    music = "voice-music" in modes
+    result["class_matches"] = (music and not speech if mode == "music" else speech and not music)
+    result["passed"] &= result["class_matches"]
 
 
 def coverage(report, required):
@@ -158,6 +181,18 @@ def coverage(report, required):
 
 
 def self_test(examples, required=()):
+    for mode, seen, expected in [
+            ("music", ["voice-fixed"], False), ("music", [], False),
+            ("speech", ["voice-noise"], True), ("speech", ["voice-music"], False),
+            ("music", ["voice-music"], True), ("music", ["voice-music", "voice-adaptive"], False)]:
+        record = dict(passed=True, requested_class=mode, observed_modes=seen)
+        check_class(record)
+        if record["passed"] != expected:
+            raise ValueError(f"voice class validation failed {record}")
+        record["passed"] = False
+        check_class(record)
+        if record["passed"]:
+            raise ValueError("mode detection overrode a failed decoder comparison")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         pcm = source(44100, 2)
@@ -236,6 +271,24 @@ def self_test(examples, required=()):
                     raise ValueError(f"missing arithmetic diagnostic {observed}")
             else:
                 raise ValueError("invalid predictor unexpectedly accepted")
+            # A valid Voice packet header followed by a music marker
+            # with no valid payload must never count as verified coverage.
+            private = bytearray(46)
+            groups = "".join(f"{j//3:03b}" for j in range(17))
+            private[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
+            fmt = struct.pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, 46) + private
+            packet = int("00000000001".ljust(480, "0"), 2).to_bytes(60, "big")
+            body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
+                    +b"data"+struct.pack("<I", len(packet))+packet)
+            (directory/"music-marker.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
+            observed = {}
+            try:
+                invoke([examples/tool, "music-marker.wav", "--wma-modes"], directory, observed)
+            except RuntimeError:
+                if observed.get("observed_modes") != ["voice-music"]:
+                    raise ValueError(f"missing music diagnostic {observed}")
+            else:
+                raise ValueError("invalid music payload unexpectedly accepted")
 
 
 def main():
@@ -263,7 +316,7 @@ def main():
     elif not folder.is_dir():
         parser.error("missing fixture directory")
     report = {}
-    for name in args.case or list(CASES):
+    for name in args.case or DEFAULT_CASES:
         case = CASES[name]
         directory = folder/name
         try:

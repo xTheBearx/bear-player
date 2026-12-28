@@ -8,6 +8,8 @@
 #include <wrl/client.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 #include <fstream>
 #include <vector>
 
@@ -116,7 +118,31 @@ static void reference(DWORD rate, WORD channels) {
     if (!out) throw E_FAIL;
 }
 
-static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index) {
+// The Format SDK stream property is a UTF-16 class name, unlike the
+// integer mode used by the Media Foundation encoder.
+static void voice_class(IWMStreamConfig* config, const char* mode) {
+    std::wstring value;
+    if (!std::strcmp(mode, "music")) value = g_wszMusicClassMode;
+    else if (!std::strcmp(mode, "speech")) value = g_wszSpeechClassMode;
+    else if (!std::strcmp(mode, "mixed")) value = g_wszMixedClassMode;
+    else throw E_INVALIDARG;
+    ComPtr<IWMPropertyVault> vault;
+    CHECK(config->QueryInterface(IID_PPV_ARGS(&vault)));
+    DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(WCHAR));
+    CHECK(vault->SetProperty(g_wszMusicSpeechClassMode, WMT_TYPE_STRING,
+        reinterpret_cast<BYTE*>(value.data()), bytes));
+    WCHAR stored[64] = {};
+    DWORD size = sizeof(stored);
+    WMT_ATTR_DATATYPE type;
+    CHECK(vault->GetPropertyByName(g_wszMusicSpeechClassMode, &type,
+        reinterpret_cast<BYTE*>(stored), &size));
+    if (type != WMT_TYPE_STRING || size != bytes || std::memcmp(value.c_str(), stored, bytes))
+        throw E_FAIL;
+    std::printf("requested WMA Voice class %s\n", mode);
+}
+
+static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, const char* mode) {
+    if (mode && tag != 10) throw E_INVALIDARG;
     ComPtr<IWMProfileManager> manager;
     CHECK(WMCreateProfileManager(&manager));
     ComPtr<IWMCodecInfo3> codecs;
@@ -144,6 +170,7 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index) {
             if (index) { --index; continue; }
             std::printf("codec %lu format %lu tag %04x rate %lu channels %u bytes/sec %lu\n",
                 i, j, tag, rate, channels, fmt.nAvgBytesPerSec);
+            if (mode) voice_class(config.Get(), mode);
             encode(manager.Get(), config.Get(), rate, channels);
             reference(rate, channels);
             return 0;
@@ -154,11 +181,11 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 6 || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    if ((argc != 6 && argc != 7) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     int status = 1;
     try {
         status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
-            std::atoi(argv[4]) != 0, std::atoi(argv[5]));
+            std::atoi(argv[4]) != 0, std::atoi(argv[5]), argc == 7 ? argv[6] : nullptr);
     } catch (HRESULT hr) {
         std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n", static_cast<unsigned long>(hr));
     }
