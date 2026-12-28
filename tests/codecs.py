@@ -2974,6 +2974,33 @@ with tempfile.TemporaryDirectory() as temp:
             ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
             compare_video(name+".wmv",17)
             example("seek",name+".wmv")
+    # Test separately signaled forward/backward differences and half-
+    # versus quarter-pixel prediction with a non-default REFDIST.
+    for case,direction in enumerate(("1","00","0110","0111")*2):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0101000000011000")
+        for i in range(9):
+            order=str(i%2)+"010"
+            stream+=unit(13,"11000"+order+["00","01","10","110"][i%4]+field_body(i))+unit(12,field_body(i+1))
+            if i:
+                for j in range(2):
+                    idx=(i+j)%8
+                    prefix="11100"+order+"000" if j==0 else ""
+                    head=("10011" if i<5 else "01001")+"100000"+f"000{idx:03b}000110"
+                    dx=["1100","011","0100","000","0101","1101","001","11"][idx]
+                    if case>=4:
+                        dx=["1111","1111","1011","011","1101","1001","0100","010"][idx]
+                    body=""
+                    for mb in range(40):
+                        sign=(mb//5+i)%2
+                        body+="001"+direction+dx+str(sign)
+                        if case%4==3:
+                            body+=dx+str(1-sign)
+                    stream+=unit(13-j,prefix+head+body)
+        name=f"bmove-{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",17)
+        example("seek",name+".wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
