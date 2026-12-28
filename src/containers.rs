@@ -47,6 +47,7 @@ impl Media {
         signal: color::Signal,
         (w, h): (usize, usize),
     ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
         self.room()?;
         if native() {
             self.frames.push(data.to_vec());
@@ -69,6 +70,7 @@ impl Media {
         chroma: color::Chroma,
         signal: color::Signal,
     ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
         let (width, height) = (self.w, self.h);
         if (w, h) == (width, height) || NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
             return self.picture(data, depth, chroma, signal);

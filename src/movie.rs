@@ -735,6 +735,17 @@ impl Movie {
         }
         Self::new(m, input, layout, selected).map(Some)
     }
+    pub fn describe(&mut self, out: &mut crate::Details, m: &Media) {
+        // The length needs the media with its movie, which is taken apart here.
+        let length = self.duration(m);
+        crate::details::layout(
+            out,
+            &mut self.input,
+            &self.layout,
+            Some((m, length)),
+            &self.missing,
+        )
+    }
     /// Decode the first picture and sound.
     fn begin(&mut self, m: &mut Media) -> Result<(), String> {
         if self.audio.is_some() && self.sound(m, 0).is_none() {

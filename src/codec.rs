@@ -3,7 +3,8 @@
 use crate::{
     Media, aac, ac3, av1, avc,
     demux::{Codec, Track, frames, raw},
-    flac, hevc, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9, wmv::vc1,
+    flac, hevc, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
+    wmv::vc1,
 };
 pub(crate) enum Picture {
     /// The second value is the width of length fields, zero for start codes.

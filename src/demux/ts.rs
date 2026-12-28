@@ -266,8 +266,8 @@ impl Stream {
                         // An entry point stands in front of every picture
                         // that needs no other.
                         let code = |w: &[u8]| w[..3] == [0, 0, 1] && matches!(w[3], 14 | 15);
-                        p.key = self.track.codec != Codec::Vc1
-                            || data.windows(4).take(64).any(code);
+                        p.key =
+                            self.track.codec != Codec::Vc1 || data.windows(4).take(64).any(code);
                         if self.track.codec == Codec::Vc1
                             && self.track.private.is_empty()
                             && data.windows(4).take(64).any(|w| w == [0, 0, 1, 15])

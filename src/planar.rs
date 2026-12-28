@@ -41,6 +41,7 @@ pub(crate) fn show(
     signal: Signal,
 ) -> Option<()> {
     let first = planes.first()?;
+    m.native = Some((depth, chroma, signal));
     if m.w == 0 {
         (m.w, m.h) = (first.w, first.h);
     }

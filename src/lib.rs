@@ -15,10 +15,12 @@ mod coeff;
 mod color;
 mod containers;
 mod demux;
+mod details;
 #[doc(hidden)]
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use demux::dump;
+pub use details::{Details, details};
 pub mod dvd;
 mod flac;
 mod hevc;
@@ -31,9 +33,9 @@ mod range;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};
+mod mc;
 mod mdct;
 mod mix;
-mod mc;
 mod movie;
 mod mp2;
 mod mp3;
@@ -102,6 +104,8 @@ pub struct Media {
     origin: usize,
     pub rate: u32,
     signal: color::Signal,
+    /// Depth, sample layout and colours of the last picture.
+    native: Option<(usize, color::Chroma, color::Signal)>,
     pub samples: Vec<[f32; 2]>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
@@ -182,6 +186,7 @@ impl Default for Media {
             origin: 0,
             rate: 48000,
             signal: Default::default(),
+            native: None,
             samples: vec![],
             first_field: None,
             frames: vec![],
