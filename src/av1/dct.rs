@@ -67,7 +67,13 @@ fn inverse(t: &mut [i32], limit: i32) {
 }
 pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: usize) {
     let limit = 1 << (depth + 5).max(15);
-    let shift = if w == h && w >= 16 { 2 } else { 1 };
+    let shift = if w.min(h) == 4 {
+        0
+    } else if w == h && w >= 16 {
+        2
+    } else {
+        1
+    };
     for row in t.chunks_exact_mut(w).take(32) {
         if row.iter().all(|&v| v == 0) {
             continue;
@@ -83,7 +89,7 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
             inverse(row, 1 << (depth + 7));
         }
         for v in row {
-            *v = ((*v + (1 << (shift - 1))) >> shift).clamp(-limit, limit - 1)
+            *v = ((*v + ((1 << shift) >> 1)) >> shift).clamp(-limit, limit - 1)
         }
     }
     let mut col = [0; 64];
@@ -106,6 +112,16 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
 // emits the final butterflies in bit-reversed Gray code order.
 fn adst(t: &mut [i32], limit: i32) {
     let n = t.len();
+    if n == 4 {
+        let [x, y, z, w] = [t[0], t[1], t[2], t[3]].map(i64::from);
+        let a = 1321 * x + 3803 * z + 2482 * w;
+        let b = 2482 * x - 1321 * z - 3803 * w;
+        let c = 3344 * y;
+        t.copy_from_slice(
+            &[a + c, b + c, 3344 * (x - z + w), a + b - c].map(|v| ((v + 2048) >> 12) as i32),
+        );
+        return;
+    }
     debug_assert!(matches!(n, 8 | 16));
     let mut buf = [0; 16];
     let a = &mut buf[..n];

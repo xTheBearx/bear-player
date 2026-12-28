@@ -20,6 +20,7 @@ mod subpel;
 mod symbol;
 mod tables;
 mod tiles;
+mod tx4;
 mod warp;
 pub use symbol::Symbols;
 

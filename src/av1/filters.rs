@@ -55,13 +55,21 @@ impl Filters {
         coded: &[bool],
     ) {
         let shift = depth - 8;
-        let mut sizes = vec![[0u8; 2]; (w / 8) * (h / 8)];
-        for &(plane, x, y, bw, bh) in blocks {
-            if plane == 0 {
-                for j in (y..(y + bh).min(h)).step_by(8) {
-                    for i in (x..(x + bw).min(w)).step_by(8) {
-                        sizes[j / 8 * (w / 8) + i / 8] = [bw as u8, bh as u8];
-                    }
+        let mut sizes = vec![[0u8; 2]; w * h / 16 + w * h / 64];
+        let addr = |p: usize, x: usize, y: usize| {
+            if p == 0 {
+                y / 4 * (w / 4) + x / 4
+            } else {
+                w * h / 16 + y / 4 * (w / 8) + x / 4
+            }
+        };
+        for &(p, x, y, bw, bh) in blocks {
+            if p == 2 {
+                continue;
+            }
+            for j in (y..(y + bh).min(h >> p)).step_by(4) {
+                for i in (x..(x + bw).min(w >> p)).step_by(4) {
+                    sizes[addr(p, i, j)] = [bw as u8, bh as u8];
                 }
             }
         }
@@ -91,13 +99,13 @@ impl Filters {
                         base + i * step[1 - pass],
                         step[pass],
                         p == 0,
-                        p == 0 && [bw, bh][pass] >= 16 && {
+                        {
                             let (u, v) = if pass == 0 {
                                 (x - 1, y + i)
                             } else {
                                 (x + i, y - 1)
                             };
-                            sizes[v / 8 * (w / 8) + u / 8][pass] >= 16
+                            [bw, bh][pass].min(sizes[addr(p, u, v)][pass] as usize)
                         },
                         shift,
                         [lim, 2 * (l + 2) + lim, l >> 4],
@@ -111,7 +119,7 @@ impl Filters {
         let src = img.to_vec();
         for y in (0..h).step_by(8) {
             for x in (0..w).step_by(8) {
-                if !coded[y / 16 * w.div_ceil(16) + x / 16] {
+                if !coded[y / 8 * w.div_ceil(8) + x / 8] {
                     continue;
                 }
                 let (dir, var) = direction(&src[y * w + x..], w, shift);
@@ -224,15 +232,13 @@ fn direction(src: &[u16], stride: usize, shift: usize) -> (usize, i32) {
     (d, (cost[d] - cost[(d + 4) % 8]) >> 10)
 }
 
-// Luma and chroma transforms span at least 8 samples. Frame
-// dimensions are rounded up to 8 luma samples (4 chroma), so even a clipped
-// boundary has all seven luma or three chroma samples needed on either side.
+// Only the smaller adjacent transform can determine the tap span.
 fn edge(
     img: &mut [u16],
     i: usize,
     step: usize,
     y: bool,
-    wide: bool,
+    size: usize,
     shift: usize,
     params: [i32; 3],
 ) {
@@ -242,7 +248,13 @@ fn edge(
     if 2 * (get(-1) - get(0)).abs() + (get(-2) - get(1)).abs() / 2 > blimit {
         return;
     }
-    let len = if y { 3 } else { 2 };
+    let len = if size < 8 {
+        1
+    } else if y {
+        3
+    } else {
+        2
+    };
     let delta = |a, b| {
         (get(a) - get(b))
             .abs()
@@ -251,8 +263,8 @@ fn edge(
     if (1..=len).any(|k| delta(k, k - 1) > limit) {
         return;
     }
-    if (1..=len).all(|k| delta(k, 0) <= 1 << shift) {
-        let n = if wide && (4..=6).all(|k| delta(k, 0) <= 1 << shift) {
+    if size >= 8 && (1..=len).all(|k| delta(k, 0) <= 1 << shift) {
+        let n = if y && size >= 16 && (4..=6).all(|k| delta(k, 0) <= 1 << shift) {
             6
         } else {
             len

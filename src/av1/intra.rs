@@ -378,15 +378,8 @@ impl Intra {
         }
         let mut cache: [Vec<u16>; 2] = Default::default();
         let colors = if mv.is_none() && screen && bw * bh >= 64 && bw.max(bh) <= 64 {
-            let ctx = usize::from(!u.palette[0].is_empty()) + usize::from(!l.palette[0].is_empty());
-            cache.clone_from(&l.palette);
-            if by % 64 != 0 {
-                for p in 0..2 {
-                    cache[p].extend_from_slice(&u.palette[p]);
-                    cache[p].sort_unstable();
-                    cache[p].dedup()
-                }
-            }
+            let (ctx, colors) = super::palette::Palette::cache(u, l, by);
+            cache = colors;
             palette.read(
                 &mut s,
                 bw,

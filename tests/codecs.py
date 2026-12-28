@@ -381,7 +381,8 @@ with tempfile.TemporaryDirectory() as temp:
     # encoder's transform and filter decisions stable across CI versions.
     # CRF 25 fixtures cover chroma gradients and mixed 16x16 intra modes.
     # The 80x80 CRF 20 clips exercise split luma and diagonal prediction.
-    for depth,w,h,encoded in [
+    # Hard edges exercise quantized palettes and 8x16 / 16x8 blocks.
+    for vector,(depth,w,h,encoded) in enumerate([
         (8,32,32,
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
         (8,160,120,
@@ -405,8 +406,14 @@ with tempfile.TemporaryDirectory() as temp:
          "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAAuAAAAAAAAAAAAAAASAAoLQAAAAzT55tfLGEAyHRQAIoAAggACS4AADyb7UYEwus9mn6V0B/DOkhIQ"),
         (8,80,80,
          "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAApAAAAAAAAAAAAAAASAAoKAAAAAzT55tfIAjIZFAAigAAAJAAIA2RpjRp3uPjdjaavr7mVoA=="),
-    ]:
-        name=f"quant-{depth}-{w}.ivf"
+        (8,64,64,
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAnAAAAAAAAAAAAAAASAAoKAAAAAq//m18gCDIXFAAsgAAAkAAg2HW8ixU9ARjAN5VGPoA="),
+        (8,32,32,
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAkAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIUFAA0AAAAoAAgxXdYrSnr6FI8E0A="),
+        (8,16,16,
+         "REtJRgAAIABBVjAxEAAQABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKAAAAAZ/5tfIAgDIQFAA0AAAAoAAAo+dHlw18sA=="),
+    ]):
+        name=f"quant-{vector}-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))
         raw=ff("-i",name,"-f","rawvideo","-")
         if depth>8:

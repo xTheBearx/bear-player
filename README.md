@@ -52,7 +52,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
-| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Experimental quantized key frames with 16–64 pixel blocks and DC/AC residuals. Limited translational inter blocks with residuals and film grain on supported pictures. See [decoder limits](DECODERS.md). |
+| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Experimental quantized key frames with 8–64 pixel blocks and DC/AC residuals. Limited translational inter blocks with residuals and film grain on supported pictures. See [decoder limits](DECODERS.md). |
 | VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
 | VP9 | Profiles 0–3 in IVF and WebM, including indexed keyframe seeking and superframes |
 | HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |

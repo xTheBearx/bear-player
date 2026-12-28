@@ -207,7 +207,7 @@ pub(super) fn large(
     for i in 0..na {
         a[i + 1] = if y == 0 {
             if x == 0 { mid - 1 } else { left }
-        } else if x + i < stride && (i < w || done[(y / 8 - 1) * stride.div_ceil(8) + (x + i) / 8])
+        } else if x + i < stride && (i < w || done[(y / 4 - 1) * stride.div_ceil(4) + (x + i) / 4])
         {
             data[base - stride + i] as i32
         } else {
@@ -217,7 +217,7 @@ pub(super) fn large(
     for i in 0..nb {
         b[i + 1] = if x == 0 {
             if y == 0 { mid + 1 } else { top }
-        } else if y + i < height && (i < h || done[(y + i) / 8 * stride.div_ceil(8) + x / 8 - 1]) {
+        } else if y + i < height && (i < h || done[(y + i) / 4 * stride.div_ceil(4) + x / 4 - 1]) {
             data[base + i * stride - 1] as i32
         } else {
             b[i]

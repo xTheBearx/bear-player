@@ -111,6 +111,23 @@ impl Palette {
         }
         Some(map)
     }
+    pub fn cache(
+        top: &super::partition::Context,
+        left: &super::partition::Context,
+        y: usize,
+    ) -> (usize, [Vec<u16>; 2]) {
+        let ctx =
+            usize::from(!top.palette[0].is_empty()) + usize::from(!left.palette[0].is_empty());
+        let mut cache = left.palette.clone();
+        if y % 64 != 0 {
+            for p in 0..2 {
+                cache[p].extend_from_slice(&top.palette[p]);
+                cache[p].sort_unstable();
+                cache[p].dedup();
+            }
+        }
+        (ctx, cache)
+    }
     pub fn read(
         &mut self,
         s: &mut Symbols,
