@@ -120,6 +120,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Mixed direct and explicit B-field prediction with dominant field selection and opposite-parity ties
 - [x] Nonzero B-field motion differences, independent directional predictors and reference polarity scaling
 - [x] Direct B-field motion from moving I/P, P/I and P/P anchors with temporal scaling and reference polarity
+- [x] Per-field intensity compensation of top, bottom and both reference fields in either order
 - [x] VC-1 mixed and four-vector modes within separately coded P and B fields
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles

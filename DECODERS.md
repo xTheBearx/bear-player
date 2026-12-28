@@ -182,6 +182,9 @@ Tests cover all eight two-reference tables, both field positions and the
 four distance ranges. B fields decode signed motion differences in all eight two-reference tables
 and maintain independent forward and backward vector histories. The first
 backward field uses the distinct scaling constants in ST 421 Table 115.
+P fields accept intensity compensation on the top, bottom or both
+reference fields. The decoder carries any adjustment to the previous
+anchor across both fields while preserving the displayed picture.
 Mixed P and B fields switch between one vector and four 8×8 luma
 vectors. Chroma and direct prediction use the median of the vectors
 with majority reference parity, favoring the current parity on ties.

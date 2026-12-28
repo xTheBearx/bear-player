@@ -3033,6 +3033,40 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Field-specific intensity compensation applied to current and previous anchors.
+    for case in range(6):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+        for i in range(8):
+            order=str(case%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11001"+order+field_body(i))
+            top=f"{[20,44,0,32][i%4]:06b}{(i*7)%64:06b}"
+            bottom=f"{[32,0,40,16][i%4]:06b}{(i*9)%64:06b}"
+            intensity=("00"+top,"01"+bottom,"1"+top+bottom)[case//2]
+            body="1001100"+"0001"+"1"+intensity+"0"*8+"110"+"1"*40
+            stream+=unit(12,body)
+        name=f"icfield{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
+    for case in range(6):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+        for i in range(8):
+            order=str(case%2)+f"0{(i//2)%2}0"
+            if not i%2:
+                stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+                continue
+            top=f"{[20,44,0,32][i//2]:06b}{(i*7)%64:06b}"
+            bottom=f"{[32,0,40,16][i//2]:06b}{(i*9)%64:06b}"
+            intensity=("00"+top,"01"+bottom,"1"+top+bottom)[case//2]
+            body="1001101"+"0001"+"1"+intensity+"0"*8+"110"+"1"*40
+            stream+=unit(13,"11011"+order+body)
+            stream+=unit(12,"10011011"+"0"*8+"110"+"1"*40)
+        name=f"icprev{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):

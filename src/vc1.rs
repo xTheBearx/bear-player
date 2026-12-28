@@ -872,10 +872,11 @@ impl Sequence {
             && matches!(self.advanced_type(data), Some(0 | 12))
             && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
         {
-            let (frame, refdist, anchors) = self.field_pair(data, pos, w, h, Some(decoder))?;
+            let (frame, refdist, anchors, adjusted) =
+                self.field_pair(data, pos, w, h, Some(decoder))?;
             decoder.field_distance = refdist;
             decoder.field_anchors = anchors;
-            decoder.past = decoder.reference.take();
+            decoder.past = adjusted.or(decoder.reference.take());
             decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
             return decoder.present(frame, w, h);
         }
@@ -1793,7 +1794,7 @@ impl Sequence {
         w: usize,
         h: usize,
         decoder: Option<&super::Decoder>,
-    ) -> Option<(Vec<u8>, usize, super::FieldAnchors)> {
+    ) -> Option<(Vec<u8>, usize, super::FieldAnchors, Option<Vec<u8>>)> {
         let adv = self.advanced?;
         let first = self.payload(&data[..pos], w, h)?;
         let mut rest = &data[pos..];
@@ -1821,6 +1822,7 @@ impl Sequence {
         let rounding = b.flag()?;
         b.skip(1)?;
         let mut refdist = 0;
+        let mut adjusted = None;
         let mut anchors: super::FieldAnchors = Default::default();
         let mut distances = [0; 2];
         let mut fraction = 0;
@@ -1852,6 +1854,7 @@ impl Sequence {
                 rounding,
                 None,
                 decoder.and_then(|d| d.reference.as_deref()),
+                &mut adjusted,
                 refdist,
                 &mut anchors[usize::from(!top_first)],
             )?
@@ -1891,6 +1894,7 @@ impl Sequence {
                 rounding,
                 Some(&first),
                 decoder.and_then(|d| d.reference.as_deref()),
+                &mut adjusted,
                 refdist,
                 &mut anchors[usize::from(top_first)],
             )?
@@ -1912,7 +1916,7 @@ impl Sequence {
             }
             start += stride * (fh.next_multiple_of(16) / factor);
         }
-        Some((output, refdist, anchors))
+        Some((output, refdist, anchors, adjusted))
     }
     // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
     // can average same-parity anchors when the future motion is zero.
@@ -2198,6 +2202,7 @@ impl Sequence {
         rounding: bool,
         paired: Option<&[u8]>,
         previous: Option<&[u8]>,
+        adjusted_prev: &mut Option<Vec<u8>>,
         refdist: usize,
         anchor: &mut Vec<([i32; 2], bool)>,
     ) -> Option<Vec<u8>> {
@@ -2222,10 +2227,57 @@ impl Sequence {
         while mode < 4 && !b.flag()? {
             mode += 1;
         }
-        let mixed = mode == if q <= 12 { 1 } else { 4 };
+        let mut adjusted_pair = None;
+
         if mode == 3 {
-            return None;
+            mode = 0;
+            while mode < 3 && !b.flag()? {
+                mode += 1;
+            }
+            if mode == 3 {
+                mode = 4;
+            }
+            // Table 109. Parameters are ordered by parity, independently
+            // of whether the top or bottom field is decoded first.
+            let both = b.flag()?;
+            let target = !both && b.flag()?;
+            for parity in [false, true] {
+                if !both && parity != target {
+                    continue;
+                }
+                let gain = b.get(6)? as i32;
+                let bias = (b.get(6)? as i32 + 32) % 64 - 32;
+                if let Some(first) = paired.filter(|_| parity != bottom) {
+                    let mut pixels = first.to_vec();
+                    compensate_intensity(&mut pixels, first.len() / 3 * 2, gain, bias);
+                    adjusted_pair = Some(pixels);
+                } else if let Some(prev) = previous {
+                    let buf = adjusted_prev.get_or_insert_with(|| prev.to_vec());
+                    let mut start = 0;
+                    for factor in [1, 2, 2] {
+                        let stride = w.next_multiple_of(16) / factor;
+                        let end = start + stride * ((h * 2).next_multiple_of(16) / factor);
+                        for line in buf
+                            .get_mut(start..end)?
+                            .chunks_exact_mut(stride)
+                            .skip(parity as usize)
+                            .step_by(2)
+                        {
+                            compensate_intensity(
+                                line,
+                                if factor == 1 { stride } else { 0 },
+                                gain,
+                                bias,
+                            );
+                        }
+                        start = end;
+                    }
+                }
+            }
         }
+        let paired = adjusted_pair.as_deref().or(paired);
+        let previous = adjusted_prev.as_deref().or(previous);
+        let mixed = mode == if q <= 12 { 1 } else { 4 };
         let cubic = mixed || mode != if q <= 12 { 4 } else { 0 };
         let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, two, mixed)?;
         let halfpel = !cubic || mode == 2;
