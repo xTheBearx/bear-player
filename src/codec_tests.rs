@@ -117,7 +117,7 @@ fn damage(file: &[u8], rounds: u32) {
         }
     }
 }
-fn fixture(text: &str) -> Vec<u8> {
+pub(crate) fn fixture(text: &str) -> Vec<u8> {
     let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let values: Vec<u32> = text
         .bytes()

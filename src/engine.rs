@@ -168,9 +168,9 @@ struct Seek {
 struct Stop(Arc<AtomicBool>);
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 /// Counts the decoding threads that still hold a file.
-struct Working;
+pub struct Working;
 impl Working {
-    fn new() -> Self {
+    pub fn new() -> Self {
         WORKERS.fetch_add(1, Ordering::SeqCst);
         Self
     }

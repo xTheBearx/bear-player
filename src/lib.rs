@@ -2,6 +2,7 @@
 mod wide;
 mod aac;
 mod ac3;
+mod alac;
 mod asf;
 pub mod av1;
 mod avc;
@@ -47,6 +48,8 @@ mod pieces;
 mod planar;
 pub mod png;
 mod qmf;
+mod repair;
+pub use repair::repair;
 mod rtp;
 mod sbr;
 mod simd;

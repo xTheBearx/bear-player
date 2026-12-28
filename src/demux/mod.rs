@@ -229,6 +229,8 @@ pub(crate) enum Codec {
     Opus,
     Vorbis,
     Flac,
+    /// Apple Lossless.
+    Alac,
     Pcm,
     /// Subtitle text, and the same with leading fields of a script line.
     Text,
@@ -260,6 +262,7 @@ impl Codec {
                 | Self::Opus
                 | Self::Vorbis
                 | Self::Flac
+                | Self::Alac
                 | Self::Pcm
         )
     }
@@ -287,6 +290,7 @@ impl Codec {
             Self::Opus => "Opus",
             Self::Vorbis => "Vorbis",
             Self::Flac => "FLAC",
+            Self::Alac => "Apple Lossless",
             Self::Pcm => "PCM",
             Self::Text => "Text",
             Self::Script => "SubStation Alpha",
@@ -447,6 +451,17 @@ impl Track {
             return Some(bytes);
         }
         Some([&self.prefix[..], &bytes].concat())
+    }
+    /// Take units with a length of four bytes in front, which a framer saw as
+    /// start codes of three.
+    pub fn join(&mut self, chunks: Vec<(u64, u64, u32)>) {
+        for p in &mut self.packets {
+            p.pos = p.pos.saturating_sub(1)
+        }
+        if let Some(p) = self.packets.last_mut() {
+            p.size += 1
+        }
+        self.joined = Some(Joined::Chunks(chunks))
     }
     pub fn bytes(&self) -> u64 {
         self.packets.iter().map(|p| p.size as u64).sum()

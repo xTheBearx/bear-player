@@ -9,6 +9,8 @@ pub enum Dialog {
     Save,
     Subtitle,
     Playlist,
+    /// A file that shows how to repair the current one.
+    Healthy,
 }
 
 pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
@@ -23,6 +25,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             Dialog::Playlist => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
+            }
+            Dialog::Healthy => {
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp'"
             }
             Dialog::Subtitle => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
@@ -60,6 +65,12 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             Dialog::Playlist => {
                 z.arg("--file-filter=Playlists | *.m3u *.m3u8 *.pls");
+            }
+            Dialog::Healthy => {
+                z.args([
+                    "--title=Choose a healthy file from the same camera or program",
+                    "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.MP4 *.MOV",
+                ]);
             }
             Dialog::Subtitle => {
                 z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");

@@ -1016,6 +1016,15 @@ impl Decoder {
     ) -> Option<()> {
         self.block(&mut Bits::new(data), idx, nc, out)
     }
+    /// Bytes of the packet that begins here, which only its end mark tells.
+    pub fn extent(&mut self, data: &[u8], (idx, nc): (usize, usize)) -> Option<usize> {
+        let mut r = Bits::new(data);
+        self.block(&mut r, idx, nc, &mut vec![])?;
+        let mut end = r.clone();
+        end.pos = r.pos.checked_sub(3)?;
+        let rest = r.pos.next_multiple_of(8) - r.pos;
+        (end.get(3)? == 7 && r.get(rest)? == 0).then_some(r.pos / 8)
+    }
     fn block(
         &mut self,
         r: &mut Bits,

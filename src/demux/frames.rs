@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, avc, hevc, mp2, mp3, opus, vp9};
+use crate::{aac, ac3, alac, avc, hevc, mp2, mp3, opus, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -19,6 +19,16 @@ pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
                 _ => *b.get(1)? as usize & 63,
             };
             Some((frame * n) as f64 / 48000.)
+        }
+        Codec::Alac => {
+            // Short packets tell their length in bits 23 to 54.
+            let short = b.get(2)? & 16 != 0;
+            let n = if short {
+                (number(b.get(2..7)?) >> 1) as u32 as usize
+            } else {
+                number(alac::cookie(&t.private)?.get(..4)?) as usize
+            };
+            Some(n as f64 / t.rate.max(1) as f64)
         }
         Codec::Flac => {
             let code = *b.get(2)? >> 4;
@@ -67,7 +77,11 @@ fn opus(b: &[u8]) -> Option<(usize, usize, usize)> {
     (size > 0).then_some((at, size, trim))
 }
 /// Rate, bytes and samples of a self-contained sound frame.
-fn sync(codec: &Codec, latm: &mut Option<aac::Latm>, b: &[u8]) -> Option<(usize, usize, usize)> {
+pub fn sync(
+    codec: &Codec,
+    latm: &mut Option<aac::Latm>,
+    b: &[u8],
+) -> Option<(usize, usize, usize)> {
     match codec {
         Codec::Aac if aac::loas(b).is_some() => {
             let n = aac::loas(b)?;
@@ -379,6 +393,27 @@ impl Framer {
             interlaced: false,
             mpeg: Mpeg::default(),
         })
+    }
+    /// Learn parameter sets that are kept apart from the pictures. Returns the
+    /// position where the stream goes on.
+    pub fn prime(&mut self, sets: Vec<Vec<u8>>) -> Option<u64> {
+        for set in sets {
+            self.push(&[0, 0, 1])?;
+            self.push(&set)?
+        }
+        self.close(self.pos)?;
+        self.open = None;
+        self.sets.clear();
+        Some(self.pos)
+    }
+    /// One unit of `n` bytes behind a prefix of four, of which `head` holds
+    /// the beginning.
+    pub fn unit(&mut self, head: &[u8], n: u64) -> Option<()> {
+        self.push(&[0, 0, 0, 1])?;
+        self.push(head)?;
+        self.pos += n - head.len() as u64;
+        self.tail = !0;
+        Some(())
     }
     /// A time stamp or a gap applies to the first picture that starts here.
     pub fn mark(&mut self, time: f64, broken: bool) {
@@ -847,13 +882,7 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
         return Some(());
     };
     if let (Scanner::Avc(_) | Scanner::Hevc(_), true) = (&framer.scanner, t.private.len() > 6) {
-        for set in raw::sets(&t.codec, &t.private) {
-            framer.push(&[0, 0, 1])?;
-            framer.push(&set)?
-        }
-        framer.close(framer.pos)?;
-        framer.open = None;
-        framer.sets.clear();
+        framer.prime(raw::sets(&t.codec, &t.private))?;
     }
     let mut units: Vec<Unit> = vec![];
     for (i, p) in t.packets.iter().enumerate() {
@@ -986,7 +1015,7 @@ fn join(mut b: &[u8], size: usize) -> Vec<u8> {
     out
 }
 /// Whether `b` begins a length-prefixed unit that `codec` could contain.
-fn plausible(codec: &Codec, b: &[u8]) -> bool {
+pub fn plausible(codec: &Codec, b: &[u8]) -> bool {
     if b.len() < 6 {
         return false;
     }
@@ -1010,10 +1039,24 @@ fn plausible(codec: &Codec, b: &[u8]) -> bool {
 }
 /// Whether a unit can be a whole picture. Coded data never contains two zero
 /// bytes with a small one after them, unlike most other data.
-fn slice(codec: &Codec, b: &[u8]) -> bool {
+pub fn slice(codec: &Codec, b: &[u8]) -> bool {
     let n = number(&b[..4]) as usize;
     let first = match codec {
-        Codec::Avc => matches!(b[4] & 31, 1 | 5) && b[5] & 128 != 0,
+        // The first macroblock, a kind that fits and a likely parameter set.
+        Codec::Avc => {
+            let kinds: &[u8] = match b[4] & 31 {
+                // Codes of the slice types I and SI, or of any below ten.
+                5 => &[0b011, 0b00101, 0b0001000, 0b0001010],
+                1 => &[0b1, 0b010, 0b011, 0b00110, 0b00111, 0b0001000],
+                _ => return false,
+            };
+            let v = b[5] << 1;
+            b[5] & 128 != 0
+                && kinds.iter().any(|&k| {
+                    let n = 2 * (8 - k.leading_zeros()) - 1;
+                    v >> (8 - n) == k
+                })
+        }
         _ => b[4] >> 1 < 22 && b[5] == 1 && b.get(6).is_some_and(|v| v & 128 != 0),
     };
     first
@@ -1102,11 +1145,7 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
             break;
         }
         // The scanner sees start codes of the same length as the prefix.
-        framer.push(&[0, 0, 0, 1])?;
-        let head = &head[4..head.len().min(4 + n as usize)];
-        framer.push(head)?;
-        framer.pos += n - head.len() as u64;
-        framer.tail = !0;
+        framer.unit(&head[4..head.len().min(4 + n as usize)], n)?;
         chunks.push((joined, pos, 4 + n as u32));
         joined += 4 + n;
         pos += 4 + n
@@ -1114,12 +1153,7 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
     let mut t = Track::new(codec, "recovered");
     t.nal = 4;
     framer.finish(&mut t, 25.)?;
-    // Three of four prefix bytes were counted.
-    for p in &mut t.packets {
-        p.pos = p.pos.saturating_sub(1);
-        p.size += 1
-    }
-    t.joined = Some(Joined::Chunks(chunks));
+    t.join(chunks);
     t.packets.iter().any(|p| p.key).then_some(t)
 }
 #[test]

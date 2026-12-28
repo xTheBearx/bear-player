@@ -1,7 +1,7 @@
 // What a file is and what made it, for display. Most of it comes from the
 // container. Encoders also leave their name in the streams themselves.
 use crate::{
-    Media, aac, ac3,
+    Media, aac, ac3, alac,
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
     le, short,
@@ -413,6 +413,13 @@ fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, usize, Stri
                 channels = speakers((b[2] >> 1 & 7) as usize + 1);
                 let bits = (b[2] & 1) << 4 | b[3] >> 4;
                 profile = format!("{} bits", bits + 1)
+            }
+        }
+        Codec::Alac => {
+            if let Some(d) = alac::Info::new(&t.private) {
+                rate = d.rate;
+                channels = speakers(d.channels);
+                profile = format!("{} bits", d.depth())
             }
         }
         _ => (),

@@ -116,9 +116,7 @@ pub(super) fn floating(custom: Option<usize>) -> Theme {
 }
 /// A plate that lets some of the picture through.
 pub(super) fn glass(c: &mut WindowCanvas, r: Rect) {
-    c.set_blend_mode(sdl2::render::BlendMode::Blend);
-    round(c, r, 6, Color::RGBA(20, 22, 26, 219));
-    c.set_blend_mode(sdl2::render::BlendMode::None)
+    round(c, r, 6, Color::RGBA(20, 22, 26, 219))
 }
 pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Color) {
     c.set_draw_color(color);

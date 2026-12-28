@@ -150,6 +150,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
             data = private.get(8..).unwrap_or_default().to_vec();
             Codec::Flac
         }
+        "A_ALAC" => Codec::Alac,
         "A_AC3" | "A_EAC3" | "A_AC3/BSID9" | "A_AC3/BSID10" => Codec::Dolby,
         "A_MPEG/L1" | "A_MPEG/L2" | "A_MPEG/L3" => Codec::Mpa,
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => Codec::Pcm,

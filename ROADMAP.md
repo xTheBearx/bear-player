@@ -323,7 +323,10 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] One light and dark interface in place of the skins, with file details and a status bar
 - [x] Recently played files off by default
 - [ ] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
-- [ ] Apple Lossless and DTS
+- [x] Fullscreen picture with floating controls that hide
+- [x] Repair MP4 and MOV files without an index after the pattern of a healthy file (`tests/repair.py`)
+- [x] Apple Lossless
+- [ ] DTS
 - [ ] ProRes and DNxHD
 - [ ] Theora, Sorenson H.263, FFV1 and HuffYUV
 - [ ] VVC

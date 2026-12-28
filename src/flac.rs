@@ -2,13 +2,17 @@
 // without a table and playback resumes after damaged or missing data.
 use super::{LIMIT, Media, be, mix};
 use std::io::{Read, Seek, SeekFrom};
-struct Bits<'a> {
+#[derive(Clone)]
+pub(crate) struct Bits<'a> {
     data: &'a [u8],
-    pos: usize,
+    pub pos: usize,
 }
-impl Bits<'_> {
+impl<'a> Bits<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
     // At least 57 valid bits, zero-filled beyond the end.
-    fn peek(&self) -> u64 {
+    pub fn peek(&self) -> u64 {
         let i = self.pos / 8;
         let word = match self.data.get(i..i + 8) {
             Some(b) => u64::from_be_bytes(b.try_into().unwrap()),
@@ -21,11 +25,11 @@ impl Bits<'_> {
         };
         word << (self.pos % 8)
     }
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub fn skip(&mut self, n: usize) -> Option<()> {
         self.pos += n;
         (self.pos <= self.data.len() * 8).then_some(())
     }
-    fn read(&mut self, n: usize) -> Option<usize> {
+    pub fn read(&mut self, n: usize) -> Option<usize> {
         if n == 0 {
             return Some(0);
         }
@@ -33,7 +37,7 @@ impl Bits<'_> {
         self.skip(n)?;
         Some(v as usize)
     }
-    fn signed(&mut self, n: usize) -> Option<i64> {
+    pub fn signed(&mut self, n: usize) -> Option<i64> {
         if n == 0 {
             return Some(0);
         }
@@ -41,7 +45,7 @@ impl Bits<'_> {
         self.skip(n)?;
         Some(v)
     }
-    fn unary(&mut self) -> Option<usize> {
+    pub fn unary(&mut self) -> Option<usize> {
         let mut n = 0;
         loop {
             let z = self.peek().leading_zeros().min(56) as usize;

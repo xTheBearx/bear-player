@@ -118,14 +118,49 @@ pub fn reason(input: &mut Input) -> String {
         return "The file's index is damaged or describes no playable track".into();
     }
     if boxes.iter().any(|b| &b.kind == b"mdat") {
-        return "This MP4 keeps its index (moov) at the end, and that part is missing. \
-                Download the end of the file first"
+        return "This MP4 has its index (moov) at the end, which is missing. \
+                Download the rest, or use File › Repair"
             .into();
     }
     if input.peek(0, 4096).iter().all(|&b| b == 0) {
         return super::START.into();
     }
     "Unsupported or invalid file".into()
+}
+/// The index of a movie and its tracks, each with the box that describes it.
+pub fn model(input: &mut Input) -> Option<(Vec<u8>, Vec<(Track, Vec<u8>)>)> {
+    let layout = parse(input, Holes::default())?;
+    let boxes = walk(input, &mut Layout::new(""))?;
+    let index = boxes.iter().find(|b| &b.kind == b"moov")?;
+    let data = input.get(index.body, (index.end - index.body) as usize)?;
+    let data = data.to_vec();
+    // The same tracks as in the layout, which leaves odd ones out.
+    let models: Vec<_> = atoms(&data)
+        .filter(|(k, b)| *k == b"trak" && describe(b, 1.).is_some())
+        .map(|t| t.1.to_vec())
+        .collect();
+    (models.len() == layout.tracks.len()).then_some(())?;
+    Some((data, layout.tracks.into_iter().zip(models).collect()))
+}
+/// Where the media data of a file without an index lies.
+pub fn media(input: &mut Input) -> (u64, u64) {
+    let found = input.find(0, 1 << 20, 16, |b| b.get(4..8) == Some(b"mdat"));
+    let Some(pos) = found else {
+        return (0, input.len);
+    };
+    let head = input.peek(pos, 16).to_vec();
+    let size = be(&head, 0).unwrap_or(0) as u64;
+    let (body, size) = match head.get(8..16) {
+        Some(b) if size == 1 => (pos + 16, number(b)),
+        _ => (pos + 8, size),
+    };
+    // The size is filled in last, if at all.
+    let end = pos.saturating_add(size);
+    if end > body && end <= input.len {
+        (body, end)
+    } else {
+        (body, input.len)
+    }
 }
 struct State {
     id: usize,
@@ -686,7 +721,10 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
             t.private = atom(extra, b"dfLa")?.get(8..)?.to_vec();
             Codec::Flac
         }
-        b"alac" => Codec::Other("Apple Lossless".into()),
+        b"alac" => {
+            t.private = atom(extra, b"alac")?.to_vec();
+            Codec::Alac
+        }
         b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Other("DTS".into()),
         b"mlpa" => Codec::Other("Dolby TrueHD".into()),
         b"samr" | b"sawb" => Codec::Other("AMR".into()),

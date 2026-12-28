@@ -9,6 +9,7 @@ pub mod files;
 mod integration;
 mod library;
 mod look;
+mod mend;
 pub(super) mod picture;
 use look::Look;
 mod updates;
@@ -169,6 +170,7 @@ pub struct Desktop {
     over: Option<bool>,
     /// Left end, width and top of the seek bar as last drawn.
     track: (i32, i32, i32),
+    mend: mend::Mend,
     /// Size and time of a file with missing parts when it was opened.
     stamp: Option<(u64, Option<std::time::SystemTime>)>,
     tried: Option<(f64, Instant)>,
@@ -530,8 +532,12 @@ impl Player {
         }
     }
     fn dialog(&mut self, d: Dialog) {
-        if d == Dialog::Save && self.list.is_empty() {
-            self.msg = "Nothing to save".into();
+        if self.list.is_empty() && matches!(d, Dialog::Save | Dialog::Healthy) {
+            self.msg = match d {
+                Dialog::Save => "Nothing to save",
+                _ => "Open the damaged file first",
+            }
+            .into();
             return;
         }
         self.audio.pause();
@@ -542,6 +548,7 @@ impl Player {
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
+            Ok(mut v) if d == Dialog::Healthy => self.mend(v.remove(0)),
             Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
             Err(e) => self.msg = e,
         }
@@ -1116,6 +1123,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             p.msg = message;
         }
         p.update_capture(w as i32, h as i32);
+        p.update_mend();
         let typing = matches!(
             p.ui.menu,
             Some(

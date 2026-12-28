@@ -31,6 +31,8 @@ Files with missing parts play as far as their data goes, whether the start, the 
 
 Some formats describe their contents in one place only. An MP4 or MOV file needs its index, which is at the start or at the end. Matroska, FLV, FLAC, Opus and WAV files need their first few kilobytes. Without that part the player says which part to download first. AVI, MPEG-TS, MPEG-PS, MP3 and raw H.264, H.265 and MPEG video play without their start. Raw H.264 and H.265 files and formats without a clock play what is there without gaps in time.
 
+**File → Repair with a healthy file…** gives an MP4 or MOV recording a new index when its own was never written, for example after the battery of a camera ran out. Choose any intact recording from the same camera or program with the same settings. The player finds the pictures and the sound in the damaged file, writes a copy named “(repaired)” beside it and plays that. The damaged file is not changed. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound. Opus sound cannot be recovered. `python3 tests/repair.py` checks it.
+
 `python3 tests/partial.py` damages 21 kinds of files in six ways each and compares what is left with the whole file.
 
 ## Default applications
@@ -95,6 +97,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
 | WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby or DTS data stored as samples is reported instead of played as noise |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
+| Apple Lossless | 16, 20, 24 and 32 bit, one to eight channels, in MP4, MOV and Matroska |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, OBU, WebM, Matroska and MP4, including fragmented MP4 |
 | VP8 | All profiles in IVF, WebM, Matroska and AVI |
@@ -103,7 +106,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
 | Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
 | AVI | OpenDML and older files, with or without an index. H.264, H.265, VP8, VP9, AV1, MPEG-1/2, VC-1, Motion JPEG and uncompressed video |
-| MOV / MP4 | H.264, H.265, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
+| MOV / MP4 | H.264, H.265, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
 | MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
 | FLV | H.264, H.265, AV1 or VP9 with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
 | JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |

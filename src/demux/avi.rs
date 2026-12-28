@@ -68,6 +68,7 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
         0x2000 => Codec::Dolby,
         0xff | 0x1600 | 0x706d | 0xa106 | 0x4143 => Codec::Aac,
         0xf1ac => Codec::Flac,
+        0x6c61 => Codec::Alac,
         0x2001 => name("DTS"),
         0x160..=0x163 | 10 => name("Windows Media Audio"),
         0x674f..=0x6771 => name("Vorbis in AVI"),

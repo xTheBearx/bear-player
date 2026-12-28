@@ -1,7 +1,7 @@
 // One interface to all decoders. Pictures come one per packet in decoding
 // order. Sound packets append their sample frames.
 use crate::{
-    Media, aac, ac3, av1, avc,
+    Media, aac, ac3, alac, av1, avc,
     demux::{Codec, Track, frames, raw},
     flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
     wmv::vc1,
@@ -296,6 +296,7 @@ pub(crate) enum Sound {
     Opus(Box<opus::Stream>),
     Vorbis(Box<vorbis::Decoder>),
     Flac(flac::Info),
+    Alac(alac::Info),
     Pcm(pcm::Format),
 }
 impl Sound {
@@ -363,6 +364,11 @@ impl Sound {
                 let rate = info.rate;
                 (Self::Flac(info), rate)
             }
+            Codec::Alac => {
+                let info = alac::Info::new(&t.private)?;
+                let rate = info.rate;
+                (Self::Alac(info), rate)
+            }
             Codec::Pcm => {
                 let f = t.pcm.clone()?;
                 let rate = f.rate;
@@ -396,6 +402,7 @@ impl Sound {
             Self::Opus(d) => d.packet(data, out),
             Self::Vorbis(d) => d.packet(data, out),
             Self::Flac(d) => d.frame(data, out).map(|_| ()),
+            Self::Alac(d) => d.packet(data, out),
             Self::Pcm(f) => f.decode(data, out),
         }
     }
@@ -411,6 +418,7 @@ impl Sound {
             }
             Self::Dolby(_) => ac3::unit(b),
             Self::Opus(_) => opus::duration(b),
+            Self::Alac(d) => Some(d.length()),
             _ => None,
         }
     }
@@ -424,7 +432,7 @@ impl Sound {
             Self::Dolby(_) => ac3::preroll(unit),
             // Predicted band energies settle within 240 ms.
             Self::Opus(_) => 11520usize.div_ceil(unit.max(120)),
-            Self::Flac(_) | Self::Pcm(_) => 0,
+            Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) => 0,
         }
     }
     pub fn reset(&mut self) {
@@ -437,7 +445,7 @@ impl Sound {
             Self::Dolby(d) => **d = Default::default(),
             Self::Opus(d) => d.reset(),
             Self::Vorbis(d) => d.reset(),
-            Self::Flac(_) | Self::Pcm(_) => (),
+            Self::Flac(_) | Self::Alac(_) | Self::Pcm(_) => (),
         }
     }
     /// After a damaged packet. The bit reservoir of MP3 stays valid.
