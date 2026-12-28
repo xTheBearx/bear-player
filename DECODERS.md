@@ -170,15 +170,17 @@ support direct B fields with stationary anchors, including
 raw and compressed FORWARDMB maps. Stationary B fields also support
 forward, backward and interpolated macroblocks in the same field. The second
 field uses the already reconstructed first field for forward prediction.
-Unfiltered B fields accept residuals with all four transform sizes.
+B fields accept residuals with all four transform sizes. The loop filter
+checks every eight-pixel boundary and uses coded subblocks for internal
+edges. Direct prediction extends the last visible line of each field.
 Combining direct and explicit prediction in a field, nonzero field motion
-differences and loop filtering of separate-field residuals remain unsupported.
+differences and two-reference P fields remain unsupported.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. I/P pairs support a second field referencing
-the first with stationary one-vector macroblocks. Unfiltered P fields accept
+the first with stationary one-vector macroblocks. P fields accept
 coded residuals in all four transform sizes and all eight 1-MV and coded
-block pattern tables.
+block pattern tables. Filtering uses the coded subblock masks.
 The parity offset uses bilinear or bicubic luma interpolation and bilinear
 chroma interpolation, clamped at the visible field boundaries. Interlaced P frames with every macroblock skipped
 support intensity compensation. Fully skipped interlaced B frames accept

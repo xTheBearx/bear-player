@@ -103,8 +103,9 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Fully skipped interlaced VC-1 P and B frames, P intensity changes and zero-motion B directions
 - [x] Forward, backward and interpolated prediction within stationary VC-1 B fields
 - [x] Direct VC-1 B/B, B/BI and BI/B field pairs with stationary references and raw or compressed prediction maps
+- [x] Separate VC-1 P and B field loop filtering with split transforms and visible-line edge extension
 - [x] Separate VC-1 B-field residuals for stationary direct, forward, backward and interpolated macroblocks
-- [x] Separate VC-1 P-field residuals with stationary prediction, including split transforms without loop filtering
+- [x] Separate VC-1 P-field residuals with stationary prediction, including split transforms
 - [x] VC-1 I/P field pairs with stationary single-reference prediction, both field orders and all eight 1-MV tables
 - [x] Interlaced frame 1-MV prediction, four differential code tables, direct scaling, paired B motion vectors and field deblocking
 - [x] VC-1 interlaced frame residuals with all eight CBPCY tables, field transforms, split transform scans and subblock filtering

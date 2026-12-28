@@ -2678,18 +2678,19 @@ with tempfile.TemporaryDirectory() as temp:
                 body+="0000011001"+("000111" if mb==sub==0 else "")
                 body+=f"{(mb+i+sub)%[64,32,32,16][kind]:06b}{(mb+i+sub)%2}00101"
         return body
-    for kind in range(4):
-        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
-        stream+=unit(14,"0100010001011000")
-        for i in range(8):
-            stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
-            header="10011001"+f"{i:03b}00{i:03b}1{kind:02b}110"
-            stream+=unit(12,header+field_residual(i,kind))
-        name=f"pfield-residual-{kind}"
-        (root/(name+".vc1")).write_bytes(stream)
-        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
-        compare_video(name+".wmv",8)
-        example("seek",name+".wmv")
+    for filtered in (False,True):
+        for kind in range(4):
+            stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
+            stream+=unit(14,"0100110001011000" if filtered else "0100010001011000")
+            for i in range(8):
+                stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
+                header="10011001"+f"{i:03b}00{i:03b}1{kind:02b}110"
+                stream+=unit(12,header+field_residual(i,kind))
+            name=f"pfield-residual-{kind}-{filtered}"
+            (root/(name+".vc1")).write_bytes(stream)
+            ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+            compare_video(name+".wmv",8)
+            example("seek",name+".wmv")
     # Direct B/B, B/BI and BI/B fields. Independently code each
     # FORWARDMB map and alternate the field order on every anchor.
     pairs=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
@@ -2729,24 +2730,25 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
-    for label,direction in [("direct","010"),("forward","1"),("backward","00"),("interp","0110")]:
-        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
-        stream+=unit(14,"0100010001011000")
-        for i in range(9):
-            order=str(i%2)+"010"
-            stream+=unit(13,"11000"+order+field_body(i))+unit(12,field_body(i+1))
-            if i:
-                for j in range(2):
-                    idx=(i+j)%8
-                    kind=idx%4
-                    prefix="11100"+order+"000" if j==0 else ""
-                    head="10011100000"+f"{idx:03b}000{idx:03b}1{kind:02b}110"
-                    stream+=unit(13-j,prefix+head+field_residual(idx,kind,direction))
-        name="bfield-residual-"+label
-        (root/(name+".vc1")).write_bytes(stream)
-        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
-        compare_video(name+".wmv",17)
-        example("seek",name+".wmv")
+    for filtered in (False,True):
+        for label,direction in [("direct","010"),("forward","1"),("backward","00"),("interp","0110")]:
+            stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
+            stream+=unit(14,"0100110001011000" if filtered else "0100010001011000")
+            for i in range(9):
+                order=str(i%2)+"010"
+                stream+=unit(13,"11000"+order+field_body(i))+unit(12,field_body(i+1))
+                if i:
+                    for j in range(2):
+                        idx=(i+j)%8
+                        kind=idx%4
+                        prefix="11100"+order+"000" if j==0 else ""
+                        head="10011100000"+f"{idx:03b}000{idx:03b}1{kind:02b}110"
+                        stream+=unit(13-j,prefix+head+field_residual(idx,kind,direction))
+            name=f"bfield-residual-{label}-{filtered}"
+            (root/(name+".vc1")).write_bytes(stream)
+            ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+            compare_video(name+".wmv",17)
+            example("seek",name+".wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

@@ -1903,7 +1903,7 @@ impl Sequence {
                 };
                 let ahead = &future[opposite..];
                 for row in k / mw * side..(k / mw + 1) * side {
-                    let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom);
+                    let y = 2 * row.min(visible - 1) + usize::from(bottom);
                     for x in k % mw * side..(k % mw + 1) * side {
                         let sample = |src: &[u8], pitch| {
                             interpolate(
@@ -1938,6 +1938,7 @@ impl Sequence {
             }
         }
         self.finish(&mut b)?;
+        codes.filter(&mut field, mw * 16, true);
         Some(field)
     }
     // ST 421 Table 88. A one-reference P field can use the preceding
@@ -2004,6 +2005,7 @@ impl Sequence {
             }
         }
         self.finish(&mut b)?;
+        codes.filter(&mut out, mw * 16, false);
         Some(out)
     }
     fn intra_plane_set(
@@ -2292,7 +2294,7 @@ struct FieldCodes {
     half: bool,
     uniform: bool,
     escape: Escape,
-    filter: bool,
+    edges: Option<Vec<Prediction>>,
 }
 impl FieldCodes {
     fn read(
@@ -2331,8 +2333,35 @@ impl FieldCodes {
             half,
             uniform,
             escape,
-            filter: seq.filter,
+            edges: seq.filter.then(Vec::new),
         })
+    }
+    fn filter(&self, out: &mut [u8], width: usize, bidir: bool) {
+        let Some(edges) = &self.edges else {
+            return;
+        };
+        if !bidir && edges.is_empty() {
+            return;
+        }
+        let area = out.len() / 3 * 2;
+        for (start, len, stride) in [
+            (0, area, width),
+            (area, area / 4, width / 2),
+            (area + area / 4, area / 4, width / 2),
+        ] {
+            let blocks = if edges.is_empty() {
+                &[][..]
+            } else {
+                &edges[start / 64..(start + len) / 64]
+            };
+            filter_edges(
+                &mut out[start..start + len],
+                stride,
+                self.escape.picture,
+                blocks,
+                bidir,
+            );
+        }
     }
     fn has_residual(&self, b: &mut Bits) -> Option<bool> {
         // Tables 152–159, modes 2 and 4 (no differential vector).
@@ -2360,9 +2389,6 @@ impl FieldCodes {
         None
     }
     fn add(&mut self, b: &mut Bits, out: &mut [u8], k: usize, mw: usize, mh: usize) -> Option<()> {
-        if self.filter {
-            return None;
-        }
         let cbp = inter_symbol(b, &INTER_CBP[self.cbp])?;
         let q = self.escape.picture;
         let mq = self.quant.block(b, q, k % mw, k / mw, mw, mh)?;
@@ -2380,7 +2406,7 @@ impl FieldCodes {
             if cbp & (32 >> j) == 0 {
                 continue;
             }
-            let (residual, _, _) = coefficients(
+            let (residual, coded, split) = coefficients(
                 b,
                 &mut self.escape,
                 self.book,
@@ -2398,6 +2424,18 @@ impl FieldCodes {
             };
             let stride = mw * size;
             let origin = base + (k / mw * size + y) * stride + k % mw * size + x;
+            if let Some(edges) = &mut self.edges {
+                if edges.is_empty() {
+                    edges.resize(out.len() / 64, Prediction::default());
+                }
+                edges[base / 64
+                    + (k / mw * size + y) / 8 * (stride / 8)
+                    + (k % mw * size + x) / 8] = Prediction {
+                    coded,
+                    split,
+                    vector: [0, 0],
+                };
+            }
             for (i, v) in residual.into_iter().enumerate() {
                 let dst = out.get_mut(origin + i / 8 * stride + i % 8)?;
                 *dst = (i32::from(*dst) + v).clamp(0, 255) as u8;
@@ -3072,6 +3110,11 @@ fn field_deblock(
     }
 }
 fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
+    filter_edges(p, stride, q, blocks, false);
+}
+// B fields filter all 8-pixel boundaries. Internal 4-pixel edges
+// still depend on the transform shape and coded subblocks.
+fn filter_edges(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction], all_outer: bool) {
     let cols = stride / 8;
     let rows = p.len() / stride / 8;
     // Section 8.6.2: process eight-pixel boundaries before internal
@@ -3099,7 +3142,8 @@ fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
                             let low = part * (1 + dx);
                             let high = low + 1 + dy;
                             let (u, v) = if inner { (high, low) } else { (low, high) };
-                            if a.vector == b.vector
+                            if (inner || !all_outer)
+                                && a.vector == b.vector
                                 && a.coded & (1 << u) == 0
                                 && b.coded & (1 << v) == 0
                             {
