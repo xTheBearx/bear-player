@@ -35,6 +35,7 @@ mod timing;
 mod transport;
 mod vorbis;
 mod wma;
+mod wmalossless;
 mod wmapro;
 mod wmv;
 pub use timing::Timeline;
@@ -305,7 +306,7 @@ impl Media {
         let format = wave_format(f)?;
         let f = format.as_ref();
         let tag = short(f, 0)?;
-        if tag == 0x162 {
+        if matches!(tag, 0x162 | 0x163) {
             return wmapro::decode(self, f, d);
         }
         if matches!(tag, 0x160 | 0x161) {

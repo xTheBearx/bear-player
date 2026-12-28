@@ -308,9 +308,21 @@ with mono and right-channel-only stereo, including byte alignment after
 an uncoded channel. These tests cover WAV and ASF playback and seeking.
 FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
 encoder interoperability, including short-window noise, remains unverified.
-WMA Lossless and Voice remain unsupported.
+WMA Voice remains unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
+
+WMA Lossless (experimental) accepts **literal blocks only** in WAV and
+ASF, tag 0x0163, options 0x40, 0x42, 0x44 or 0x46. This is the mode that stores signed sample
+values directly. Streams containing compressed prediction blocks remain
+unsupported. Channel planes contain 16- or 24-bit samples, optionally
+with a common number of trailing zero bits omitted. The reader shares
+the WMA Professional packet index and continuation handling. Every
+frame contributes samples, including the first. Mono and stereo tests
+check exact output against the signed source values. Three to eight
+channels use the same stereo downmix as WMA Professional. Synthetic
+reference decodes returned the expected samples but also reported a
+drain error. Interoperability with real encoder output is unverified.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
 8- to 32-bit audio with one to eight channels, 18 bytes of codec data and options 0x40, 0x42, 0x44 or 0x46.

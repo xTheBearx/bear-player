@@ -2186,6 +2186,83 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional escaped runs, magnitudes and seeks OK")
+    # WMA Lossless literal blocks have no priming frame. Compare directly
+    # to the known source values, including both signed extrema.
+    for rate,n,ch,depth,flags in [
+        (8000,512,1,16,64),(22050,1024,2,16,64),(44100,2048,1,24,64),
+        (48000,2048,2,24,64),(96000,4096,2,16,64),(96000,8192,1,24,66),
+        (22050,512,2,24,68),(8000,128,2,16,70)]:
+        stem=f"lossless-raw-{rate}-{flags}"
+        stride=n*ch*depth//8+32
+        width=(stride*8).bit_length()
+        fmt=pack("<HHIIHHHHIIII",0x163,ch,rate,stride*rate//n,stride,depth,18,depth,
+                 4 if ch==1 else 3,0,0,flags)
+        data=bytearray()
+        expected=array.array("f")
+        for i in range(21):
+            shift=i%6
+            bits=depth-shift
+            half=1<<(bits-1)
+            channels=[]
+            for c in range(ch):
+                values=[-half,half-1,0,-1]+[((j*719+i*103+c*71)%(2*half))-half for j in range(n-4)]
+                channels.append(values)
+            for l,r in zip(channels[0],channels[-1]):
+                expected.extend((l/half,r/half))
+            body="0001"+("0" if not shift else "1"+f"{shift:05b}")
+            body+="".join(format(x%(2*half),f"0{bits}b") for values in channels for x in values)+"00"
+            packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        for ext in (".wav",".wma"):
+            assert example("pcm",stem+ext)==expected.tobytes(),(stem,ext)
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Lossless literal blocks, omitted low bits and indexed seeks OK")
+    # Split consecutive literal blocks. A packet can also
+    # carry the following frame. Check the first and last PCM samples.
+    for ch,mask in [(3,7),(4,51),(5,55),(6,63),(7,319),(8,1599)]:
+        stem=f"lossless-surround-{ch}"
+        n=512
+        stride=n*ch*2+128
+        width=(stride*8).bit_length()
+        fmt=pack("<HHIIHHHHIIII",0x163,ch,8000,stride*8000//n,stride,16,18,16,mask,0,0,64)
+        data=bytearray()
+        expected=array.array("f")
+        order=[j for j in range(11) if mask>>j&1]
+        frames=[]
+        for i in range(20):
+            values={k:(i+1)*(k+31)*(-1)**k for k in order}
+            l=values[0]+sum(values.get(k,0) for k in (2,4,8,9))/math.sqrt(2)
+            r=values[1]+sum(values.get(k,0) for k in (2,5,8,10))/math.sqrt(2)
+            expected.extend([l/32768,r/32768]*n)
+            body="00010"+"".join(f"{values[k]%65536:016b}"*n for k in order)+"00"
+            frames.append(f"{len(body)+width:0{width}b}"+body)
+        # Pack frames across packet boundaries and terminate on the last tail.
+        payload=8*stride-6-width
+        remaining=""
+        seq=0
+        while frames or remaining:
+            content=remaining
+            carry=len(remaining)
+            while frames and len(content)<payload:
+                item=frames.pop(0)
+                if frames and len(content)+len(item)<payload:
+                    item=item[:-1]+"1"
+                content+=item
+            remaining=content[payload:]
+            packet=f"{seq%16:04b}00"+format(carry,f"0{width}b")+content[:payload]
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+            seq+=1
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==len(expected) and max(abs(a-b) for a,b in zip(actual,expected))<1e-7,stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Lossless packet continuations and multichannel speaker routing OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

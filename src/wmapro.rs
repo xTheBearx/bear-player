@@ -261,6 +261,7 @@ impl Coupling {
 }
 
 pub(crate) struct Track {
+    lossless: bool,
     rate: usize,
     channels: usize,
     mix: Vec<[f64; 2]>,
@@ -279,7 +280,9 @@ impl Track {
         let n = frame_samples(rate, short(fmt, 32)?)?;
         let channels = short(fmt, 2)?;
         let depth = short(fmt, 18)? as i32;
-        if short(fmt, 0)? != 0x162
+        let lossless = short(fmt, 0)? == 0x163;
+        if (!lossless && short(fmt, 0)? != 0x162)
+            || (lossless && !matches!(depth, 16 | 24))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -360,10 +363,14 @@ impl Track {
                 }
             }
         }
-        if pending.is_some() || starts.len() < 2 || starts.len().checked_mul(n).is_none() {
+        if pending.is_some()
+            || starts.len() <= usize::from(!lossless)
+            || starts.len().checked_mul(n).is_none()
+        {
             return None;
         }
         Some(Self {
+            lossless,
             rate,
             channels,
             mix: speakers(channels, le(fmt, 20)?)?,
@@ -376,7 +383,7 @@ impl Track {
         })
     }
     pub(crate) fn count(&self) -> usize {
-        (self.starts.len() - 1) * self.n
+        (self.starts.len() - usize::from(!self.lossless)) * self.n
     }
 
     fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<[f64; 2]>> {
@@ -558,7 +565,7 @@ impl Track {
         first: usize,
         count: usize,
     ) -> Option<()> {
-        if first >= self.starts.len() - 1 {
+        if first >= self.count() / self.n {
             return None;
         }
         m.origin = first * self.n;
@@ -569,7 +576,8 @@ impl Track {
         let mut extra = vec![0; self.stride];
         let mut cached = None;
         let mut previous: Option<Vec<[f64; 2]>> = None;
-        for &(packet, offset) in &self.starts[first..=(first + count).min(self.starts.len() - 1)] {
+        let limit = (first + count + usize::from(!self.lossless)).min(self.starts.len());
+        for &(packet, offset) in &self.starts[first..limit] {
             crate::index::active()?;
             if cached != Some(packet) {
                 r.seek(SeekFrom::Start(
@@ -594,6 +602,20 @@ impl Track {
                     left -= take;
                 }
             }
+            if self.lossless {
+                let mut frame = Bits::new(&data);
+                frame.pos = pos;
+                let begin = m.samples.len();
+                m.samples.resize(begin + self.n, [0.; 2]);
+                crate::wmalossless::raw(
+                    &mut frame,
+                    width,
+                    &self.mix,
+                    self.depth as usize,
+                    &mut m.samples[begin..],
+                )?;
+                continue;
+            }
             let block = self.frame(&data, pos)?;
             if let Some(last) = previous {
                 m.samples.extend(
@@ -613,7 +635,7 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
     if t.count() > LIMIT / 8 {
         return None;
     }
-    t.range(&mut Cursor::new(audio), 0, m, 0, t.starts.len() - 1)
+    t.range(&mut Cursor::new(audio), 0, m, 0, t.count() / t.n)
 }
 
 #[cfg(test)]

@@ -74,7 +74,7 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | 3G2 | [3GPP2 C.S0050](https://www.3gpp2.org/Public_html/Specs/C.S0050-B_v1.0_070521.pdf#page=15) |
 | AMR / AMR-WB | [3GPP TS 26.090 and 26.190](https://portal.3gpp.org/desktopmodules/Specifications/SpecificationDetails.aspx?specificationId=1392) |
 | ASF | [Microsoft revision 01.20.05, sections 3 and 5](https://exse.eyewated.com/fls/54b3ed95bbfb1a92.pdf) · [Archived Microsoft specification](https://legacyupdate.net/download-center/download/14995/advanced-systems-format-asf-specification) |
-| WMA | [Community notes only](https://wiki.multimedia.cx/index.php/Windows_Media_Audio) |
+| WMA | [Microsoft audio decoder and format tags](https://learn.microsoft.com/en-us/windows/win32/medfound/windowsmediaaudiodecoder) · [Community notes](https://wiki.multimedia.cx/index.php/Windows_Media_Audio). Still seeking full bitstream specifications for Standard, Professional, Lossless and Voice. |
 | RealMedia | [Secondary reference](https://docs.fileformat.com/video/rm/) |
 | DV | [ITU-R reference and IEC 61834 family](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1618-0-200305-S%21%21PDF-E.pdf#page=48) |
 | MXF | [SMPTE ST 377-1 catalog](https://www.intertekinform.com/en-us/standards/smpte-st-377-1-2019-1038086_saig_smpte_smpte_2821116/) |

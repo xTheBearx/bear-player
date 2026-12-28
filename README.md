@@ -42,7 +42,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
 | ASF video | WMV1 and WMV2 intra and motion-compensated pictures, plus progressive WMV3 and WVC1 intra and predicted pictures with one or four motion vectors per macroblock. Includes progressive Main and Advanced profile B and BI pictures, interlaced WVC1 intra frames and field pairs, limited interlaced P and B prediction, indexed seeking and optional ASF audio. |
-| ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Pro one- to eight-channel vector and run/level frames at 14 rates from 8 to 192 kHz in WAV and ASF. See [decoder limits](DECODERS.md). |
+| ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Lossless literal blocks only. Experimental WMA Pro one- to eight-channel vector and run/level frames at 14 rates from 8 to 192 kHz in WAV and ASF. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
 | M1V, M2V, MPG, MPEG, VOB | MPEG-1/2 4:2:0 frame pictures with frame prediction. Indexed playback. Standard program stream audio IDs for Layer II/III |
 | TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |

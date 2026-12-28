@@ -294,7 +294,7 @@ impl Parser {
                 let fmt = format.as_ref();
                 if matches!(
                     short(fmt, 0)?,
-                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 0x160..=0x162
+                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 0x160..=0x163
                 ) {
                     sel = Some((id & 127, fmt.to_vec()))
                 }
@@ -356,7 +356,7 @@ impl Reader {
         let end = p.track.length;
         let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
         let (audio, count) = match short(&p.fmt, 0)? {
-            0x162 => {
+            0x162 | 0x163 => {
                 let t = wmapro::Track::new(&p.fmt, end, &mut input, 0)?;
                 let n = t.count();
                 (Audio::Pro(t), n as u64)

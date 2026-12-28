@@ -132,7 +132,7 @@ impl Stream {
                             } else {
                                 fmt
                             };
-                            if matches!(short(&fmt, 0)?, 0x160..=0x162) {
+                            if matches!(short(&fmt, 0)?, 0x160..=0x163) {
                                 let bytes = if n == u32::MAX as usize {
                                     data64?
                                 } else {
@@ -141,7 +141,7 @@ impl Stream {
                                 if p.checked_add(bytes)? > end {
                                     return None;
                                 }
-                                if short(&fmt, 0)? == 0x162 {
+                                if matches!(short(&fmt, 0)?, 0x162 | 0x163) {
                                     let t = wmapro::Track::new(&fmt, bytes, &mut file, p)?;
                                     let count = t.count();
                                     break (Layout::Pro(t), p, 1, count as u64);
