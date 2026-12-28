@@ -1,0 +1,71 @@
+"""Check synchronized flashes and pulses through the indexed player and test oracle."""
+from pathlib import Path
+import array
+import json
+import math
+import subprocess
+import tempfile
+import wave
+
+
+def check(root):
+    marks=[5,15,25]
+    samples=array.array('h',[0])*(48000*6//5)
+    for index in marks:
+        for n in range(480):
+            samples[index*1920+n]=round(24000*math.sin(2*math.pi*n/48))
+    with wave.open(str(root/"clicks.wav"),"wb") as w:
+        w.setparams((1,2,48000,0,'NONE',''))
+        w.writeframes(samples.tobytes())
+    with (root/"flash.y4m").open("wb") as v:
+        v.write(b"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C420\n")
+        for i in range(30):
+            v.write(b"FRAME\n"+bytes([235 if i in marks else 16])*19200+b"\x80"*9600)
+    for name,video,audio,flags in [
+        ("avc.mp4","libx264","aac",["-bf","0","-aac_pns","0"]),
+        ("hevc.mp4","libx265","aac",["-x265-params","log-level=error:pools=none:wpp=0:open-gop=0","-aac_pns","0"]),
+        ("vp8.webm","libvpx","libvorbis",[]),
+        ("vp9.webm","libvpx-vp9","libvorbis",[]),
+        ("opus.webm","libvpx","libopus",["-ar","16000","-application","voip"]),
+        ("late.mkv","libx264","ac3",["-bf","0"]),
+        ("early.mkv","libx264","ac3",["-bf","0"]),
+        ("ac3.mkv","libx264","ac3",["-bf","0"]),
+        ("eac3.mkv","libx264","eac3",["-bf","0"]),
+        ("mpeg1.mpg","mpeg1video","mp2",["-bf","0"]),
+        ("mpeg2.ts","mpeg2video","mp2",["-bf","0"]),
+    ]:
+        path=root/name
+        def ff(*args):
+            return subprocess.check_output(["ffmpeg","-y","-loglevel","error",*args],cwd=root)
+        speech=audio=="libopus"
+        intentional={"late.mkv":60,"early.mkv":-60}.get(name,0)
+        ff("-i","flash.y4m","-itsoffset",str(intentional/1000),"-i","clicks.wav","-threads","1","-c:v",video,"-c:a",audio,
+           "-b:a","12000" if speech else "128k","-ac","1" if speech else "2",*flags,name)
+        output=subprocess.check_output(["target/release/examples/sync",path],text=True)
+        def times(tag):
+            return [float(s.split()[1]) for s in output.splitlines() if s.startswith(tag)]
+        vid,aud=times("video"),times("audio")
+        rgb=ff("-i",name,"-vsync","0","-pix_fmt","gray","-f","rawvideo","-")
+        assert [i for i,v in enumerate(rgb[::19200]) if v>128]==marks
+        pcm=array.array('f',ff("-i",name,"-ar","48000","-f","f32le","-"))[::1 if speech else 2]
+        probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries",
+            "frame=media_type,best_effort_timestamp_time","-of","json",path]))["frames"]
+        def origin(kind):
+            return next(float(f["best_effort_timestamp_time"]) for f in probe
+                if f["media_type"]==kind and "best_effort_timestamp_time" in f)
+        skew=origin("audio")-origin("video")
+        ref=[next(j for j in range(i*1920-3000,i*1920+3000) if abs(pcm[j])>.25)/48000 for i in marks]
+        assert len(aud)==len(vid)==3,(name,aud,vid)
+        errors=[round((a-v)*1000,3) for a,v in zip(aud,vid)]
+        delta=max(abs(a-b-skew) for a,b in zip(aud,ref))
+        print(name,errors,"ms, max reference difference",round(delta*1000,3),"ms",flush=True)
+        assert delta<.001,(name,ref,aud,skew)
+        assert max(abs(v-i/25) for v,i in zip(vid,marks))<0.001
+        assert max(abs(e-intentional) for e in errors)<1
+        assert max(errors)-min(errors)<1
+
+
+if __name__=="__main__":
+    subprocess.run(["cargo","build","--release","--locked","--example","sync"],check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp))

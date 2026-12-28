@@ -126,6 +126,9 @@ pub(super) struct Movie {
     trim: usize,
     priming: usize,
     samples: usize,
+    raw_samples: usize,
+    audio_offset: f64,
+    shift: i64,
     unit: usize,
     timescale: usize,
     acursor: usize,
@@ -285,6 +288,16 @@ impl Movie {
         (!a.video.is_empty() || !a.audio.is_empty()).then_some(a)
     }
     fn setup<R: Read + Seek>(&mut self, m: &mut Media, r: &mut R) -> Option<()> {
+        self.setup_tracks(m, r)?;
+        self.raw_samples = self.samples;
+        if self.samples > 0 && self.audio_offset != 0. {
+            self.shift = (self.audio_offset * m.rate as f64).round() as i64;
+            self.samples =
+                usize::try_from((self.samples as i64).checked_add(self.shift)?.max(0)).ok()?;
+        }
+        Some(())
+    }
+    fn setup_tracks<R: Read + Seek>(&mut self, m: &mut Media, r: &mut R) -> Option<()> {
         for (packets, edges) in self.timed.drain(..) {
             let mut cues = vec![];
             let mut bytes = 0;
@@ -349,6 +362,37 @@ impl Movie {
         start: usize,
         end: usize,
     ) -> Option<()> {
+        if self.shift == 0 {
+            return self.read_samples(r, m, start, end);
+        }
+        let raw = |n: usize| usize::try_from((n as i64).checked_sub(self.shift)?.max(0)).ok();
+        let (a, b) = (raw(start)?, raw(end)?);
+        let prefix = (end - start).checked_sub(b - a)?;
+        if a < b {
+            self.read_samples(r, m, a, b)?;
+            // Dolby windows may start at an earlier sync frame.
+            let discard = a.checked_sub(m.origin)?;
+            if discard > m.samples.len() {
+                return None;
+            }
+            m.samples.drain(..discard);
+        } else {
+            m.samples.clear()
+        }
+        if prefix > 0 {
+            m.samples.resize(prefix + m.samples.len(), [0.; 2]);
+            m.samples.rotate_right(prefix);
+        }
+        m.origin = start;
+        Some(())
+    }
+    fn read_samples<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        start: usize,
+        end: usize,
+    ) -> Option<()> {
         if let Some(d) = &mut self.dolby {
             let first = start / self.unit;
             if first != self.acursor {
@@ -378,12 +422,12 @@ impl Movie {
         }
         // End streamed windows at an AAC packet boundary. A partial window
         // would otherwise force a decoder reset on each sequential refill.
-        let end = if end < self.samples {
+        let end = if end < self.raw_samples {
             (end + self.trim)
                 .div_ceil(self.unit)
                 .saturating_mul(self.unit)
                 .saturating_sub(self.trim)
-                .min(self.samples)
+                .min(self.raw_samples)
         } else {
             end
         };
@@ -722,6 +766,9 @@ impl Movie {
         let mut caption_bytes = 0;
         let mut scale = 0.001;
         let mut pts = vec![];
+        let mut audio_start = None;
+        let mut primed = false;
+        let mut delay = 0.;
         let (mut video, mut audio) = (None, None);
         let (mut p, last) = loop {
             let (id, s, e) = ebml(f, &mut pos, end)?;
@@ -807,13 +854,19 @@ impl Movie {
                                 ignored.push(id);
                                 continue;
                             }
+                            delay = num(0x56aa).unwrap_or(0) as f64 * 1e-9;
                             if matches!(element(track, 0x86)?, b"A_AC3" | b"A_EAC3") {
                                 movie.dolby = Some(Default::default());
                                 audio = Some(id);
                                 continue;
                             }
                             if element(track, 0x86)? == b"A_OPUS" {
-                                movie.opus = Some(opus::Track::new(private?)?);
+                                let header = private?;
+                                movie.opus = Some(opus::Track::new(header)?);
+                                // The Opus decoder already strips pre-skip at 48 kHz.
+                                delay -= u16::from_le_bytes(header.get(10..12)?.try_into().ok()?)
+                                    as f64
+                                    / 48000.;
                                 audio = Some(id);
                                 continue;
                             }
@@ -932,6 +985,16 @@ impl Movie {
                         );
                         movie.video.push(packet)
                     } else if audio == Some(track) {
+                        // Vorbis starts producing samples with its second packet.
+                        if (movie.vorbis.is_none() || primed) && audio_start.is_none() {
+                            audio_start = Some(
+                                (clock as f64
+                                    + i16::from_be_bytes(b.get(..2)?.try_into().ok()?) as f64)
+                                    * scale
+                                    - delay,
+                            );
+                        }
+                        primed = true;
                         if let Some(t) = &mut movie.opus {
                             if packet.1 > 65536 {
                                 return None;
@@ -952,6 +1015,12 @@ impl Movie {
             return None;
         }
         if !pts.is_empty() {
+            if let Some(start) = audio_start {
+                movie.audio_offset = start - pts.iter().copied().reduce(f64::min)?;
+                if !movie.audio_offset.is_finite() || movie.audio_offset.abs() > 86400. {
+                    return None;
+                }
+            }
             (m.timeline, movie.display) = Timeline::ordered(pts, 1. / m.fps)?;
         }
         movie.samples = movie

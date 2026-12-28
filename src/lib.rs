@@ -23,6 +23,7 @@ mod mp2;
 mod mp3;
 mod mpeg;
 pub mod network;
+mod opus;
 pub mod png;
 mod qmf;
 mod rtp;
@@ -31,7 +32,6 @@ mod stream;
 pub mod text;
 mod timing;
 mod transport;
-mod opus;
 mod vorbis;
 pub use timing::Timeline;
 #[derive(Clone, Debug)]
@@ -180,8 +180,8 @@ impl Media {
                     .starts_with(b"\x01vorbis")
                 {
                     vorbis::decode(&mut m, b)?
-                } else if b.get(27+*b.get(26)? as usize..)?.starts_with(b"OpusHead") {
-                    movie::Movie::decode(&mut m,b)?
+                } else if b.get(27 + *b.get(26)? as usize..)?.starts_with(b"OpusHead") {
+                    movie::Movie::decode(&mut m, b)?
                 } else {
                     flac::ogg(&mut m, b)?
                 }

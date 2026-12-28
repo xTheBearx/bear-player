@@ -76,7 +76,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Thousands of random seeks and repeated pause/resume cycles
 - [x] Rust allocation lifetime checks on 19 playback fixtures and Linux endurance RSS logging
 - [x] Malformed and truncated inputs, deterministic image and PCM decoder fuzz tests
-- [ ] A/V synchronization measurements and reference comparisons for every new codec
+- [x] Indexed A/V timing measurements across AVC, HEVC, VP8, VP9, MPEG-1/2, AAC, Vorbis, Opus SILK, AC-3, E-AC-3 and MP2
+- [ ] Extend reference and synchronization coverage as remaining codecs land
 - [ ] Physical Windows and Linux tests
 
 ## 1.1 — Library, network and tools

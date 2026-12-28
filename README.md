@@ -250,3 +250,13 @@ test records RSS once a minute.
 `cargo test --locked --test robustness` runs deterministic truncation and
 payload mutation tests plus 1,024 generated PCM files with exact sample checks
 and invalid channel count variants. These checks cover a limited corpus.
+
+### Audio and video timing tests
+
+Run `python tests/sync.py` from the repository root with FFmpeg and ffprobe
+available. It generates three flashes and matching 10 ms audio pulses for
+each of eleven fixture combinations. The indexed player reports image times
+and threshold crossings, which are checked against decoded reference samples
+and container timestamps. Two tests deliberately advance or delay audio by
+60 ms. The tolerance is one millisecond on the decoded timeline. Device
+latency and physical display timing require separate checks.

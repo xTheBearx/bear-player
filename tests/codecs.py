@@ -647,6 +647,9 @@ with tempfile.TemporaryDirectory() as temp:
     print(example("seek",*he).decode())
 
     # Measure decoder ownership independently of the desktop renderer and OS caches.
+    import sync
+    (root/"timing").mkdir()
+    sync.check(root/"timing")
     print(example("lifetime","movie.mp4","video.y4m","signal.wav","signal.flac",
           "44100.mp3","lc.aac","sample.ivf","vp9.webm","inter.mp4","inter.hevc",
           "noise-48000-2.ogg","pair-48000.ac3","pair-48000.eac3","48000-192.mp2",
