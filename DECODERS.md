@@ -344,8 +344,10 @@ An optional adaptive filter uses two to 32 prior sample times in mono or
 stereo. It reconstructs each sample in channel order before undoing joint
 stereo. The right predictor can use the current left value. An inactive
 plane contributes zeros to the shared history without adapting its weights.
-An alternative mode integrates first differences after stereo reconstruction.
-Both modes preserve their history across reads and seek checkpoints.
+A fixed predictor can follow stereo reconstruction, alone or in combination
+with the adaptive filter. Its one to 16 coefficients use a shared shift
+of zero to 15 bits. A single unit coefficient with no shift integrates
+first differences. Both filters preserve history across reads and seeks.
 Arithmetic coding, other prefilter configurations and multichannel
 coupling remain unsupported.
 The decoder rejects reconstructed samples outside the signed output range.

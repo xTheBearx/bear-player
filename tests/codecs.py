@@ -2699,7 +2699,9 @@ with tempfile.TemporaryDirectory() as temp:
                                           (512,64,1,180,24,False,"cross"),
                                           (512,64,1,180,24,True,"cross"),
                                           (512,64,1,180,24,False,"delta"),
-                                          (512,64,1,180,24,True,"delta")]:
+                                          (512,64,1,180,24,True,"delta"),
+                                          (512,64,1,180,24,False,"fixed"),
+                                          (512,64,1,180,24,True,"both")]:
         stem=f"cascade-{n}-{joint}-{mode}"
         rng=random.Random(515)
         frames=[]
@@ -2712,6 +2714,15 @@ with tempfile.TemporaryDirectory() as temp:
                     body="00100"+str(int(joint))+"1"+f"{i//2:04b}"+"110000"
                 elif mode=="delta":
                     body="00101"+str(int(joint))+"0"*10
+                elif mode in ("fixed","both"):
+                    order=2+i//2
+                    shift=8+i//4
+                    body="00101"+str(int(joint))+str(int(mode=="both"))
+                    body+=f"{order-1:04b}{shift:04b}"
+                    body+="".join(format(1+j*3,f"0{shift}b") for j in range(order))
+                    if mode=="both":
+                        body+="001011010"
+                    body+="0"
                 for count in (1+i//4,8-i//4):
                     body+=f"{count-1:03b}"
                     body+="".join(f"{j+base:07b}" for j in range(count))

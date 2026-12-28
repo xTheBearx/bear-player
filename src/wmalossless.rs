@@ -48,10 +48,49 @@ struct Channel {
 pub(crate) struct State {
     channels: Vec<Channel>,
     joint: bool,
-    sums: Vec<i32>,
+    fixed: Option<FixedFilter>,
     cross: Option<CrossFilter>,
     decay: usize,
     factor: i64,
+}
+
+#[derive(Clone)]
+struct FixedFilter {
+    shift: usize,
+    coefficients: Vec<i64>,
+    history: Vec<std::collections::VecDeque<i32>>,
+}
+impl FixedFilter {
+    fn read(b: &mut Bits, channels: usize) -> Option<Self> {
+        let count = 1 + b.get(4)?;
+        let shift = b.get(4)?;
+        let coefficients = (0..count)
+            .map(|_| Some(1 + b.get(shift)? as i64))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            shift,
+            coefficients,
+            history: vec![Default::default(); channels],
+        })
+    }
+    fn apply(&mut self, ch: usize, values: &mut [i32]) -> Option<()> {
+        let history = self.history.get_mut(ch)?;
+        for sample in values {
+            // At most 16 products of 32-bit samples and 16-bit gains.
+            let sum: i64 = history
+                .iter()
+                .rev()
+                .zip(&self.coefficients)
+                .map(|(&x, &k)| i64::from(x) * k)
+                .sum();
+            *sample = i32::try_from(i64::from(*sample) + (sum >> self.shift)).ok()?;
+            if history.len() == self.coefficients.len() {
+                history.pop_front();
+            }
+            history.push_back(*sample);
+        }
+        Some(())
+    }
 }
 
 // Two to 32 prior sample times. Later channels can also use the
@@ -265,20 +304,19 @@ pub(crate) fn decode_frame(
         if b.flag()? {
             return None;
         } // arithmetic coding
-        let difference = b.flag()?;
+        let fixed = b.flag()?;
         state.joint = b.flag()?;
         if state.joint && mix.len() != 2 {
             return None;
         }
         let cross = b.flag()?;
-        state.sums.clear();
+        state.fixed = if fixed {
+            Some(FixedFilter::read(b, mix.len())?)
+        } else {
+            None
+        };
         state.cross = None;
-        if difference {
-            if cross || b.get(9)? != 0 {
-                return None;
-            }
-            state.sums.resize(mix.len(), 0);
-        } else if cross {
+        if cross {
             if mix.len() > 2 {
                 return None;
             }
@@ -381,11 +419,8 @@ pub(crate) fn decode_frame(
             }
         }
         for (ch, (values, &weights)) in planes.iter_mut().zip(mix).enumerate() {
-            if let Some(total) = state.sums.get_mut(ch) {
-                for x in values.iter_mut() {
-                    *total = total.checked_add(*x)?;
-                    *x = *total;
-                }
+            if let Some(fixed) = &mut state.fixed {
+                fixed.apply(ch, values)?;
             }
             restore(values, scale, half)?;
             mix_plane(samples, values, depth, weights);
