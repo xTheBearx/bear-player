@@ -386,6 +386,8 @@ transform lengths down to 128 samples. Adjacent transforms overlap on
 the shorter window, even across packet boundaries. Reused envelopes
 map each new band midpoint to the original scale grid. The gain and the
 run width for escaped coefficients follow the current subframe.
+Tests compare 8-, 16- and 24-bit escapes in 128-, 256-, 512- and
+1024-sample subframes against reference PCM.
 Tests include 128–2048 sample transitions, mixed layouts, silent leading
 blocks, stereo coupling, six-channel input and random seeks. Independent
 channel layouts and differential updates to an existing scale envelope

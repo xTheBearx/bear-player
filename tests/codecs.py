@@ -2177,6 +2177,39 @@ with tempfile.TemporaryDirectory() as temp:
     assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002
     example("seek","pro-remap.wav")
     print("WMA Professional cross-size scale reuse OK")
+    # Escape run widths follow the current transform, even with the
+    # same frame length and when the first transform is silent.
+    for shift in (1,2,3,4):
+        n=2048>>shift
+        stem=f"pro-short-escape-{n}"
+        fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,256,16,18,16,4,0,0,64+shift*8)
+        payload=bytearray()
+        for i in range(24):
+            body="1"*[0,2,7,15,46][shift]
+            for j in range(1<<shift):
+                body+="00" if j else "000"
+                if j!=i%(1<<shift):
+                    body+="0"
+                    continue
+                book=i%2
+                body+="11"+"0"*(n.bit_length()-2)+"100001"
+                body+=("1" if j else "")+"00"+"1"*[0,26,23,19,14][shift]+str(book)
+                esc=["01001010","111100010"][book]
+                for k,run in enumerate(("0","1011","110"+format(n//2,f"0{n.bit_length()-1}b"))):
+                    value=[132,320,686][k]+i
+                    body+=esc+"1"*k+"0"+format(value,f"0{8*(k+1)}b")+run+str((i+k)%2)
+                body+=["0101011","1111111"][book]
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            payload+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==2*len(ref)==23*4096 and max(map(abs,ref))>0.001
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+        example("seek",stem+".wav")
+    print("WMA Professional short subframe coefficient escapes OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
