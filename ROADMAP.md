@@ -84,6 +84,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Pro shared subframes down to 128 samples, unequal windows, cross-size scale reuse and indexed seeking
 - [x] Both WMA Pro run/level tables with all 512 pairs, signed escapes, long runs and truncation checks
 - [x] All 121 WMA Pro scale differences from −60 to +60 and indexed playback across scale changes
+- [x] WMA Pro differential scale updates, escaped band runs and peak normalization across subframe sizes
 - [x] WMA Pro double, half and quarter frame options and ASF timing for 54 rate and frame-length combinations
 - [x] WMA Lossless literal blocks, omitted low bits, 16/24-bit PCM, multichannel downmix and indexed WAV/ASF playback
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles

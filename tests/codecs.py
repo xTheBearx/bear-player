@@ -2162,7 +2162,8 @@ with tempfile.TemporaryDirectory() as temp:
         for j,shift in enumerate(layout):
             body+=("00" if j else "000")+"11"+"0"*(10-shift)+"000000"
             if j:
-                body+="0"
+                # Update two bands, then reuse the new grid in the next block.
+                body+="111011101" if i>=18 and j==1 else "0"
             else:
                 body+="00"+("001" if i%2 else "01")*(26 if shift==1 else 23)
             body+="0"+("00"+str((j+i)%2))*((2048>>shift)-1)+"0101011"
@@ -2291,6 +2292,30 @@ with tempfile.TemporaryDirectory() as temp:
     assert actual.tobytes()==example("pcm",stem+".wma")
     example("seek",stem+".wav",stem+".wma")
     print("All 121 WMA Professional scale differences and seeks OK")
+    # A flat first envelope followed by sparse changes over a unit spectrum.
+    # Sweep every prefix with both signs, then exercise the explicit run,
+    # the final band (no terminator) and multiple changes in one block.
+    stem="pro-scale-updates"
+    fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,512,16,18,16,4,0,0,72)
+    words=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[6].split()]
+    esc="100001100"
+    updates=[word+sign+"01" for sign in "01" for word in words if word not in (esc,"01")]
+    assert len(updates)==236
+    updates+=["01","11011101",esc+"0000011100110101",esc+"00000011110010","01"]
+    data=bytearray()
+    for i,update in enumerate(updates):
+        body="1100011"+"0"*15+f"{i%4:02b}"+"1"*26+"00101011"
+        body+="0011"+"0"*15+"1"+update+"0"+"000"*1000+"010101100"
+        packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+        data+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm",stem+".wav"))
+    assert len(actual)==2*len(ref)==(len(updates)-1)*4096 and max(map(abs,ref))>0.001
+    assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+    example("seek",stem+".wav")
+    print("WMA Professional sparse scale updates and seeks OK")
     # Long VLC prefixes and escaped magnitudes of all three widths.
     # Use a high bin after the short runs to check the size-dependent run.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

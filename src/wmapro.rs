@@ -276,6 +276,35 @@ pub(crate) struct Track {
     starts: Vec<(u32, u32)>,
     window: Vec<Vec<f64>>,
 }
+#[derive(Clone, Copy)]
+struct Envelope {
+    shift: usize,
+    step: i32,
+    values: [i32; 28],
+}
+
+impl Envelope {
+    fn update(&mut self, b: &mut Bits, bands: usize) -> Option<()> {
+        let mut pos = 0;
+        while pos < bands {
+            let code = b.code(129)?;
+            let (run, magnitude) = match code {
+                0 => break,
+                0xffff => {
+                    let magnitude = b.get(8)?;
+                    (b.get(5)?, magnitude)
+                }
+                _ => (code >> 8, code & 255),
+            };
+            pos += run;
+            let delta = magnitude as i32 * self.step;
+            *self.values[..bands].get_mut(pos)? += if b.flag()? { delta } else { -delta };
+            pos += 1;
+        }
+        Some(())
+    }
+}
+
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
@@ -451,7 +480,7 @@ impl Track {
         b: &mut Bits,
         shift: usize,
         first: bool,
-        history: &mut [Option<(usize, [i32; 28])>],
+        history: &mut [Option<Envelope>],
     ) -> Option<Vec<[f64; 2]>> {
         let n = self.n >> shift;
         let edges = &self.edges[shift];
@@ -498,46 +527,44 @@ impl Track {
             let full_scale = (1u64 << (self.depth - 1)) as f64;
             // Both scale envelopes are transmitted even for a silent channel.
             for ch in 0..self.channels {
-                let scales = if first || b.flag()? {
+                let update = first || b.flag()?;
+                let mut env = history[ch].unwrap_or(Envelope {
+                    shift,
+                    step: 1,
+                    values: [0; 28],
+                });
+                if env.shift != shift {
+                    // Map from the last transmitted grid. An exact midpoint
+                    // tie belongs to the lower band.
+                    let old = env;
+                    let mut start = 0;
+                    for (band, end) in edges.iter().copied().chain([n]).enumerate() {
+                        let middle = (start + end) * (self.n >> old.shift);
+                        let source =
+                            self.edges[old.shift].partition_point(|&edge| 2 * edge * n < middle);
+                        env.values[band] = old.values[source];
+                        start = end;
+                    }
+                    env.shift = shift;
+                }
+                if update {
                     if history[ch].is_some() {
-                        return None;
-                    }
-                    let step = b.get(2)? as i32 + 1;
-                    let mut level = 0;
-                    let mut values = [0i32; 28];
-                    for v in &mut values[..bands] {
-                        level += b.code(125)? as i32 - 60;
-                        *v = level * step;
-                    }
-                    let peak = *values[..bands].iter().max()?;
-                    for v in &mut values[..bands] {
-                        *v -= peak
-                    }
-                    history[ch] = Some((shift, values));
-                    values
-                } else {
-                    match history[ch] {
-                        None => [0; 28],
-                        Some((k, values)) if k == shift => values,
-                        Some((k, values)) => {
-                            // Match the midpoint of each target band against
-                            // the original envelope. A midpoint exactly on
-                            // an old boundary belongs to the lower band.
-                            let mut mapped = [0; 28];
-                            let mut start = 0;
-                            for (band, end) in edges.iter().copied().chain([n]).enumerate() {
-                                let middle = (start + end) * (self.n >> k);
-                                let source =
-                                    self.edges[k].partition_point(|&edge| 2 * edge * n < middle);
-                                mapped[band] = values[source];
-                                start = end;
-                            }
-                            mapped
+                        env.update(b, bands)?;
+                    } else {
+                        env.step = b.get(2)? as i32 + 1;
+                        let mut level = 0;
+                        for v in &mut env.values[..bands] {
+                            level += b.code(125)? as i32 - 60;
+                            *v = level * env.step;
                         }
                     }
-                };
+                    history[ch] = Some(env);
+                }
+                // Resampling may discard the peak band even on a reuse block.
+                let scales = env.values;
+                let peak = *scales[..bands].iter().max()?;
                 for (gain, scale) in gains[ch].iter_mut().zip(&scales[..bands]) {
-                    let db = base_db + adjust[ch] + scale;
+                    let db = base_db + adjust[ch] + scale - peak;
                     *gain = 10f64.powf(db as f64 / 20.) / full_scale;
                 }
             }
@@ -755,6 +782,29 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_escape_must_fit_the_envelope() {
+        // Nine-bit escape, magnitude 3, skip 25 bands, positive sign.
+        let bytes = [0x86, 0x01, 0xe6];
+        let decode = |end, bands| {
+            let mut b = Bits::new(&bytes);
+            b.end = end;
+            let mut env = Envelope {
+                shift: 1,
+                step: 4,
+                values: [0; 28],
+            };
+            env.update(&mut b, bands)?;
+            Some((b.pos, env.values[25]))
+        };
+        for end in 0..23 {
+            assert_eq!(decode(end, 26), None);
+        }
+        assert_eq!(decode(23, 25), None);
+        assert_eq!(decode(23, 26), Some((23, 12)));
+        assert_eq!(decode(23, 27), None); // missing terminator
+    }
+
     #[test]
     fn escaped_run_requires_every_bit() {
         // Width prefix 110, 24-bit value, long-run prefix and 11 bits.

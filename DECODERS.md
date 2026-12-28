@@ -390,8 +390,16 @@ Tests compare 8-, 16- and 24-bit escapes in 128-, 256-, 512- and
 1024-sample subframes against reference PCM.
 Tests include 128–2048 sample transitions, mixed layouts, silent leading
 blocks, stereo coupling, six-channel input and random seeks. Independent
-channel layouts and differential updates to an existing scale envelope
-remain unsupported.
+channel layouts remain unsupported.
+
+Book 129 updates individual scale bands in later subframes. It contains
+118 run and magnitude pairs, an end marker and an escape carrying an
+eight-bit magnitude and a five-bit run. Each change has a sign and uses
+the channel's original step size. Reaching the final band ends the list
+without a marker. A change commits the mapped grid for subsequent reuse.
+Gain normalization uses the peak of the current grid because resizing
+can discard a peak. Tests cover both signs of every pair, explicit runs,
+multiple changes, truncation and changes between different block sizes.
 
 The vector decoder reads groups of four coefficients. Book 126 contains
 126 groups and a prefix that switches to two pairs. Book 127 contains
