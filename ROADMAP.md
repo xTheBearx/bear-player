@@ -64,7 +64,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking
-- [ ] WMV2 extended prediction and transform modes, AC prediction and WMV3/VC-1
+- [x] WMV2 four-tap motion interpolation, quarter offsets and block, row and column skip maps
+- [ ] WMV2 alternative transforms, macroblock table switching, AC prediction and WMV3/VC-1
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

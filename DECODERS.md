@@ -120,10 +120,12 @@ half-sample shifts identified both motion difference tables. Single-coefficient
 patterns established the inter scan. The regression suite compares moving
 crops at three quantizers with independent reference output.
 
-WMV2 P pictures currently use the common frame header with no skip map,
-standard half-sample interpolation and 8×8 transforms. Extended interpolation,
-alternative block transforms, AC prediction, macroblock table switching and
-WMV3/VC-1 remain unsupported.
+WMV2 P pictures support explicit skip maps grouped by macroblock, row or
+column and all three quantizer-dependent CBP choices. Extended motion
+uses a separable four-tap luma filter with intermediate clipping and
+optional horizontal quarter offsets. Chroma stays at half-sample precision.
+Alternative block transforms, AC prediction, macroblock table switching
+and WMV3/VC-1 remain unsupported.
 
 ## ASF audio
 

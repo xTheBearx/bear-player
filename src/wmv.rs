@@ -125,6 +125,30 @@ fn motion(b: &mut Bits, book: usize, neighbors: &[Vector], x: usize, y: usize) -
     }
     Some(result)
 }
+// WMV2 can signal a skip bit for every macroblock, or group the
+// bits by row or column and mark an entire group as skipped.
+fn skip_map(b: &mut Bits, mw: usize, mh: usize) -> Option<Vec<bool>> {
+    let mode = b.get(2)?;
+    if mode == 0 {
+        return Some(Vec::new());
+    }
+    let mut map = vec![false; mw * mh];
+    let (groups, len) = if mode == 3 { (mw, mh) } else { (mh, mw) };
+    for g in 0..groups {
+        let all = mode != 1 && b.flag()?;
+        for i in 0..len {
+            let pos = if mode == 3 { i * mw + g } else { g * mw + i };
+            map[pos] = all || b.flag()?;
+        }
+    }
+    Some(map)
+}
+
+#[derive(Clone, Copy)]
+enum Filter {
+    Half(i32),
+    Extended(bool),
+}
 fn predict(
     prev: &[u8],
     width: usize,
@@ -132,7 +156,7 @@ fn predict(
     x: usize,
     y: usize,
     mv: Vector,
-    round: i32,
+    filter: Filter,
 ) -> i32 {
     let [dx, dy] = mv;
     let sx = x as i32 + (dx >> 1);
@@ -140,6 +164,34 @@ fn predict(
     let at = |i: i32, j: i32| {
         prev[j.clamp(0, height as i32 - 1) as usize * width + i.clamp(0, width as i32 - 1) as usize]
             as i32
+    };
+    let round = match filter {
+        Filter::Half(r) => r,
+        Filter::Extended(quarter) => {
+            // Filter each row first, saturating the intermediate samples. A
+            // horizontal quarter-pixel averages two vertically filtered columns.
+            let tap =
+                |a: i32, b: i32, c: i32, d: i32| ((9 * (b + c) - a - d + 8) >> 4).clamp(0, 255);
+            let column = |half: bool| {
+                let row = |y| {
+                    if half {
+                        tap(at(sx - 1, y), at(sx, y), at(sx + 1, y), at(sx + 2, y))
+                    } else {
+                        at(sx + (dx & 1), y)
+                    }
+                };
+                if dy & 1 == 0 {
+                    row(sy)
+                } else {
+                    tap(row(sy - 1), row(sy), row(sy + 1), row(sy + 2))
+                }
+            };
+            return if quarter {
+                (column(true) + column(false) + 1) >> 1
+            } else {
+                column(dx & 1 != 0)
+            };
+        }
     };
     let a = at(sx, sy);
     match (dx & 1, dy & 1) {
@@ -175,15 +227,24 @@ fn picture(
         return None;
     }
     let mut skip = false;
+    let mut map = Vec::new();
+    let mut extended = false;
     let mut mb = 91;
     let mut mvbook = 107;
     let (chroma, luma, dc) = if inter {
         if second {
-            if b.get(10)? != 35 {
+            map = skip_map(&mut b, w / 16, h / 16)?;
+            let choice = table(&mut b)?;
+            mb = 103 + ((q - 1) / 10 + 3 - choice) % 3;
+            extended = b.flag()?;
+            // Frame-wide 8x8 transform and run/level selection.
+            if !b.flag()? || table(&mut b)? != 0 || b.flag()? {
                 return None;
             }
-            mb = 103 + (q - 1) / 10;
-            (97, 96, 94)
+            let choice = table(&mut b)?;
+            let dc = 92 + b.get(1)? * 2;
+            mvbook = 106 + b.get(1)?;
+            (97 + choice * 2, 96 + choice * 2, dc)
         } else {
             skip = b.flag()?;
             if b.flag()? {
@@ -230,7 +291,11 @@ fn picture(
     let mut vectors = vec![[0; 2]; mw + 2];
     for my in 0..mh {
         for mx in 0..mw {
-            let skipped = skip && b.flag()?;
+            let skipped = if map.is_empty() {
+                skip && b.flag()?
+            } else {
+                map[my * mw + mx]
+            };
             let symbol = if skipped { 0 } else { b.code(mb)? };
             let intra = !inter || symbol >= 64;
             let cbp = symbol & 63;
@@ -240,6 +305,7 @@ fn picture(
                 motion(&mut b, mvbook, &vectors, mx, my)?
             };
             vectors[mx + 1] = mv;
+            let quarter = extended && (mv[0] | mv[1]) & 1 != 0 && b.flag()?;
             if intra && b.flag()? {
                 return None;
             }
@@ -333,7 +399,11 @@ fn picture(
                                 xx,
                                 yy,
                                 vector,
-                                (distance & 1) as i32,
+                                if extended && !color {
+                                    Filter::Extended(quarter)
+                                } else {
+                                    Filter::Half((distance & 1) as i32)
+                                },
                             )
                         };
                         out[base + yy * width + xx] =
@@ -432,12 +502,36 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
 mod tests {
     use super::*;
     #[test]
+    fn extended_prediction_and_skip_maps() {
+        // Three equivalent encodings of a diagonal shift in only the
+        // bottom-right macroblock, each with a different CBP table.
+        let prev: Vec<_> = (0..2304)
+            .map(|i| (2 * (i % 48) + 6 * (i / 48)) as u8)
+            .collect();
+        let mut expected = None;
+        for packet in [
+            [0x8d, 0xf9, 0x8c, 0xe8],
+            [0x8e, 0xb5, 0x8d, 0xa0],
+            [0x8f, 0xd7, 0x8c, 0xd0],
+        ] {
+            let frame = picture(&packet, true, 48, 32, Some(&prev), 1).unwrap();
+            assert_eq!(&frame[..48 * 16], &prev[..48 * 16]);
+            assert_eq!(frame[20 * 48 + 31], 182);
+            assert_eq!(frame[20 * 48 + 35], 188);
+            assert_eq!(&frame, expected.get_or_insert_with(|| frame.clone()));
+            assert!(picture(&packet[..2], true, 48, 32, Some(&prev), 1).is_none());
+        }
+        let p = [0, 0, 255, 255];
+        assert_eq!(predict(&p, 4, 1, 1, 0, [1, 0], Filter::Extended(true)), 192);
+        assert_eq!(predict(&p, 4, 1, 0, 0, [1, 0], Filter::Extended(false)), 0);
+    }
+    #[test]
     fn half_sample_edges_and_rounding() {
         let p = [3, 10, 5, 8];
-        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], 0), 6);
-        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], 1), 7);
-        assert_eq!(predict(&p, 2, 2, 1, 1, [-1, -1], 1), 7);
-        assert_eq!(predict(&p, 2, 2, 0, 1, [-31, 31], 0), 5);
+        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], Filter::Half(0)), 6);
+        assert_eq!(predict(&p, 2, 2, 0, 0, [1, 0], Filter::Half(1)), 7);
+        assert_eq!(predict(&p, 2, 2, 1, 1, [-1, -1], Filter::Half(1)), 7);
+        assert_eq!(predict(&p, 2, 2, 0, 1, [-31, 31], Filter::Half(0)), 5);
         assert!(
             Decoder::default()
                 .decode(&[0x47, 0x7c], false, 16, 16, 1)
