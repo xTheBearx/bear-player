@@ -323,7 +323,10 @@ Predictive sequences begin with a reset and use one to eight adaptive filters pe
 channel (16 to 256 taps in multiples of eight) with independent channels
 or joint stereo. The channel header lists all filter lengths followed
 by their individual shifts. The decoder reverses the filter cascade,
-maintaining independent weights and history for each stage. It reads an initial magnitude and signed
+maintaining independent weights and history for each stage. A reset can
+supply initial weights for a prefix of each stage. The decoder aligns
+the transmitted values to each stage’s shift and interprets the low
+16 bits as signed. It rejects counts that exceed the filter order. It reads an initial magnitude and signed
 sample, then decodes signed Rice residuals with an escape for large
 quotients. All eight decay settings update an integer running estimate
 of the folded residual. Previous sample and residual signs control the
@@ -344,6 +347,10 @@ An optional adaptive filter uses two to 32 prior sample times for one to
 eight channels. It reconstructs each sample in channel order before undoing joint
 stereo. Each predictor can use earlier channels at the same sample time. An inactive
 plane contributes zeros to the shared history without adapting its weights.
+This filter can also carry its own initial weights in channel order,
+with all previous sample times followed by the coefficients for earlier
+channels at the current sample time. Tests include a six-channel stream
+with 87 explicit starting weights.
 A fixed predictor can follow stereo reconstruction, alone or in combination
 with the adaptive filter. Its one to 16 coefficients use a shared shift
 of zero to 15 bits. A single unit coefficient with no shift integrates

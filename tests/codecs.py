@@ -2579,6 +2579,12 @@ with tempfile.TemporaryDirectory() as temp:
         frames=[]
         for i in range(35):
             header="001"+"0"*5
+            if ch==6 and i==5:
+                # Two prior six-channel samples and the current
+                # sample's earlier channels, in speaker order.
+                header="0010001"+"00001111"+"1"+"0110"
+                header+="".join(format((j*17)%39,"08b") for j in range(12*ch+ch*(ch-1)//2))
+                header+="0"
             for c in range(ch):
                 order=16+8*((i+c)%31)
                 header+="000"+f"{order//8-1:07b}{15-c%2:04b}"
@@ -2760,7 +2766,9 @@ with tempfile.TemporaryDirectory() as temp:
                                           (512,64,1,180,24,False,"delta"),
                                           (512,64,1,180,24,True,"delta"),
                                           (512,64,1,180,24,False,"fixed"),
-                                          (512,64,1,180,24,True,"both")]:
+                                          (512,64,1,180,24,True,"both"),
+                                          (512,64,1,240,16,False,"seed"),
+                                          (512,64,1,450,24,True,"seed-cross")]:
         stem=f"cascade-{n}-{joint}-{mode}"
         rng=random.Random(515)
         frames=[]
@@ -2782,10 +2790,24 @@ with tempfile.TemporaryDirectory() as temp:
                     if mode=="both":
                         body+="001011010"
                     body+="0"
+                elif mode=="seed":
+                    body="00100001"
+                elif mode=="seed-cross":
+                    # Six prior stereo pairs for each channel and the
+                    # current left value for the right channel.
+                    body="0010011"+"00101101"+"1"+"1110"
+                    body+="".join(format((37*j-389)%65536,"016b") for j in range(25))
+                    body+="1"
                 for count in (1+i//4,8-i//4):
                     body+=f"{count-1:03b}"
                     body+="".join(f"{j+base:07b}" for j in range(count))
                     body+="".join(f"{15-j%2:04b}" for j in range(count))
+                    if mode.startswith("seed"):
+                        for j in range(count):
+                            order=8*(j+base+1)
+                            width=6+j
+                            body+=format(1,f"0{(order-1).bit_length()}b")+f"{width-2:04b}"
+                            body+=format(1+j,f"0{width}b")+format((1<<width)-1,f"0{width}b")
                 body+="00000000010" if joint and i<16 else "00000000000"
                 means=[0,0]
             active="01" if joint and i==5 else "10" if joint and i==10 else "11"

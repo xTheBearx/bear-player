@@ -98,6 +98,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless cross-channel prediction through eight speakers, inactive planes, resets and WAV/ASF seeks
 - [x] WMA Lossless first differences and adaptive interleaved prediction, including joint stereo, inactive planes and seek history
 - [x] WMA Lossless fixed prediction with one to 16 coefficients and combined adaptive, joint stereo and fixed filters
+- [x] WMA Lossless initial weights for individual prediction stages and the adaptive channel filter, with stereo and six-channel comparisons, bounds and short-read tests
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks

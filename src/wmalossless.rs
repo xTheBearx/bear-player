@@ -38,6 +38,22 @@ struct Filter {
     history: Vec<i32>,
 }
 
+impl Filter {
+    fn read_weights(&mut self, b: &mut Bits) -> Option<()> {
+        let bits = self.weights.len().next_power_of_two().ilog2() as usize;
+        let count = 1 + b.get(bits)?;
+        let width = 2 + b.get(4)?;
+        for weight in self.weights.get_mut(..count)? {
+            // Align the transmitted fraction to the stage's binary
+            // point before interpreting the low word as signed.
+            let raw = b.get(width)? as u64;
+            let aligned = (raw << (self.shift + 2)) >> width;
+            *weight = i32::from(aligned as i16);
+        }
+        Some(())
+    }
+}
+
 #[derive(Clone, Default)]
 struct Channel {
     accumulator: u64,
@@ -319,17 +335,33 @@ pub(crate) fn decode_frame(
         if cross {
             let order = 2 * (1 + b.get(4)?) * mix.len();
             let shift = b.get(4)?;
-            if b.get(2)? != 0 {
-                return None;
+            let mut weights: Vec<_> = (0..mix.len()).map(|ch| vec![0; order + ch]).collect();
+            if b.flag()? {
+                let width = 2 + b.get(4)?;
+                for (ch, row) in weights.iter_mut().enumerate() {
+                    // Previous sample times are newest first, but within
+                    // each time the channels are written left to right.
+                    for group in row[ch..].chunks_exact_mut(mix.len()) {
+                        for weight in group.iter_mut().rev() {
+                            *weight = i32::from(b.get(width)? as i16);
+                        }
+                    }
+                }
+                // Coefficients for the current sample follow the complete
+                // history matrix, in lower triangular channel order.
+                for (ch, row) in weights.iter_mut().enumerate() {
+                    for weight in row[..ch].iter_mut().rev() {
+                        *weight = i32::from(b.get(width)? as i16);
+                    }
+                }
             }
             state.cross = Some(CrossFilter {
                 shift,
-                weights: (0..mix.len()).map(|ch| vec![0; order + ch]).collect(),
+                weights,
                 history: Default::default(),
             });
-        } else if b.flag()? {
-            return None;
         }
+        let seeded = b.flag()?;
         // Filter orders precede the shifts within each channel.
         state.channels.clear();
         for _ in mix {
@@ -347,6 +379,11 @@ pub(crate) fn decode_frame(
             }
             for stage in &mut stages {
                 stage.shift = b.get(4)?;
+            }
+            if seeded {
+                for stage in &mut stages {
+                    stage.read_weights(b)?;
+                }
             }
             state.channels.push(Channel {
                 stages,
@@ -432,6 +469,25 @@ pub(crate) fn decode_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn predictor_seed_bounds() {
+        let mut filter = Filter {
+            weights: vec![0; 24],
+            shift: 15,
+            ..Filter::default()
+        };
+        // Five count bits, four width bits, then two six-bit weights.
+        let data = 0b00001_0100_000100_111110_00000000000u32.to_be_bytes();
+        for end in 0..=21 {
+            let mut b = Bits::new(&data);
+            b.end = end;
+            assert_eq!(filter.read_weights(&mut b).is_some(), end == 21);
+        }
+        assert_eq!(&filter.weights[..3], &[8192, -4096, 0]);
+        // A five-bit count can exceed this non-power-of-two order.
+        assert!(filter.read_weights(&mut Bits::new(&[0xff; 80])).is_none());
+    }
+
     #[test]
     fn seek_cache_respects_resets_and_limits() {
         let mut cache = Cache::default();
