@@ -1282,10 +1282,13 @@ with tempfile.TemporaryDirectory() as temp:
                         picture+=("101" if q<8 else "0001")+"11"
                     picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
             movie+=chunk(picture)
+            # Compressed and RAW all-skip P pictures.
+            movie+=chunk("0010011001"+"1010"+"0"*8+"0000110")
+            movie+=chunk("0010011001"+"00000"+"0000110"+"1"*80)
         name=f"vc1-{tag}"
         (root/(name+".avi")).write_bytes(movie)
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        compare_video(name+".wmv",6)
+        compare_video(name+".wmv",18)
         example("seek",name+".wmv")
     # Advanced profile sequence, entry point and progressive pictures.
     # Start code emulation prevention applies independently to each unit.
@@ -1315,9 +1318,11 @@ with tempfile.TemporaryDirectory() as temp:
                     picture+=("101" if q<8 else "0001")+"11"
                 picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
         movie+=unit(13,picture)
+        movie+=unit(13,"1111")
+        movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
     (root/"advanced.vc1").write_bytes(movie)
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
-    compare_video("advanced.wmv",8)
+    compare_video("advanced.wmv",24)
     example("seek","advanced.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.

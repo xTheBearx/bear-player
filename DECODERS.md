@@ -135,7 +135,9 @@ WMV3 supports progressive Simple and Main profile intra pictures following
 sections 6–8 and Annex A. It uses differential DC, directional AC prediction,
 inverse quantization and the integer 8×8 transform. Tests use custom packets
 with nonzero luma and chroma coefficients and compare every RGB sample
-through ASF playback. Inter pictures, loop and overlap filtering, range
+through ASF playback. Complete, unfragmented all-skip P pictures and
+Advanced skipped frames reuse the preceding reference during indexed seeks.
+Other inter pictures, loop and overlap filtering, range
 reduction, scaled pictures and the high-rate AC tables at PQINDEX ≤ 8
 remain unsupported. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes

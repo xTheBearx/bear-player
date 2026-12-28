@@ -51,16 +51,31 @@ impl Parser {
     fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
         self.first_ms.get_or_insert(time);
         if let Some(v) = &mut self.pictures {
-            let key = stream & 128 != 0;
+            let vc_repeat =
+                if size == payload.len() && matches!(self.fmt.get(27..31)?, b"WMV3" | b"WVC1") {
+                    let (w, h) = (le(&self.fmt, 0)?, le(&self.fmt, 4)?);
+                    let extra = self.fmt.get(51..)?;
+                    let seq = if self.fmt[30] == b'3' {
+                        wmv::vc1::Sequence::wmv3(extra)
+                    } else {
+                        wmv::vc1::Sequence::wvc1(extra, w, h)
+                    };
+                    seq.and_then(|s| s.repeats(payload, w, h)).is_some()
+                } else {
+                    false
+                };
+            let key = stream & 128 != 0 && !vc_repeat;
             if !key && v.is_empty() {
                 return None;
             }
             let second = self.fmt[30] == b'2';
-            let repeat = !key
-                && matches!(self.fmt.get(27..31)?, b"WMV1" | b"WMV2")
-                && size == payload.len()
-                && (!second || self.fmt.get(53..55)? == [0xb4, 0x80])
-                && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?).is_some();
+            let repeat = vc_repeat
+                || !key
+                    && matches!(self.fmt.get(27..31)?, b"WMV1" | b"WMV2")
+                    && size == payload.len()
+                    && (!second || self.fmt.get(53..55)? == [0xb4, 0x80])
+                    && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?)
+                        .is_some();
             let (start, end) = if repeat {
                 let &(a, _, b, _) = v.last()?;
                 (a, b)

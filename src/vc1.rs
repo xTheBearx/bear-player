@@ -91,11 +91,13 @@ impl Advanced {
         if b.flag()? {
             return None;
         } // loop filtering
-        b.skip(2)?;
-        if b.get(2)? != 0 {
+        b.skip(1)?;
+        let extended = b.flag()?;
+        let dquant = b.get(2)?;
+        if dquant != 0 {
             return None;
         }
-        b.skip(1)?;
+        let variable_transform = b.flag()?;
         let overlap = b.flag()?;
         let quantizer = b.get(2)?;
         let size = if b.flag()? {
@@ -112,7 +114,9 @@ impl Advanced {
             quantizer,
             interp: false,
             bframes: false,
-            extended: false,
+            extended,
+            dquant,
+            variable_transform,
             range: false,
             multires: false,
         })
@@ -241,6 +245,8 @@ fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sequence {
     advanced: Option<Advanced>,
+    dquant: usize,
+    variable_transform: bool,
     quantizer: usize,
     interp: bool,
     bframes: bool,
@@ -265,7 +271,8 @@ impl Sequence {
         }
         b.skip(1)?;
         let extended = b.flag()?;
-        b.skip(3)?;
+        let dquant = b.get(2)?;
+        let variable_transform = b.flag()?;
         if b.flag()? {
             return None;
         }
@@ -282,6 +289,8 @@ impl Sequence {
         }
         Some(Self {
             advanced: None,
+            dquant,
+            variable_transform,
             quantizer,
             interp,
             bframes,
@@ -321,6 +330,114 @@ impl Sequence {
         }
         None
     }
+    // A P picture whose entire skip plane is set has no residuals and
+    // its motion predictors start and remain zero. Index it as an alias
+    // only after checking every flag and the end of the picture.
+    pub(crate) fn repeats(&self, data: &[u8], w: usize, h: usize) -> Option<()> {
+        if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+            return None;
+        }
+        let payload;
+        let mut b = if let Some(adv) = self.advanced {
+            payload = self.payload(data, w, h)?;
+            let mut b = Bits::new(&payload);
+            let skipped = b.flag()?;
+            if skipped && b.get(3)? != 7 {
+                return None;
+            }
+            if adv.counter {
+                b.skip(8)?
+            }
+            if adv.pulldown {
+                b.skip(2)?
+            }
+            if skipped {
+                return self.finish(&mut b);
+            }
+            b.skip(1)?;
+            b
+        } else {
+            let mut b = Bits::new(data);
+            b.skip(2 + self.interp as usize)?;
+            if self.range && b.flag()? || !b.flag()? {
+                return None;
+            }
+            b
+        };
+        if self.dquant != 0 {
+            return None;
+        }
+        let (q, _, _, _) = self.quant(&mut b)?;
+        if self.advanced.is_some_and(|a| a.post) {
+            b.skip(2)?
+        }
+        if self.extended {
+            for _ in 0..3 {
+                if !b.flag()? {
+                    break;
+                }
+            }
+        }
+        if self.multires && b.get(2)? != 0 {
+            return None;
+        }
+        let mut mode = 0;
+        while mode < 4 && !b.flag()? {
+            mode += 1
+        }
+        if mode == 3 || mode == if q <= 12 { 1 } else { 4 } {
+            return None;
+        }
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        let skips = bitplane(&mut b, mw, mh)?;
+        b.skip(4)?;
+        if self.variable_transform && b.flag()? {
+            b.skip(2)?
+        }
+        table(&mut b)?;
+        b.skip(1)?;
+        if let Some(map) = skips {
+            if !map.iter().all(|f| *f) {
+                return None;
+            }
+        } else {
+            for _ in 0..mw * mh {
+                if !b.flag()? {
+                    return None;
+                }
+            }
+        }
+        self.finish(&mut b)
+    }
+    fn finish(&self, b: &mut Bits) -> Option<()> {
+        if self.advanced.is_some() && !b.flag()? {
+            return None;
+        }
+        let n = b.end - b.pos;
+        (n < 8 && b.get(n)? == 0).then_some(())
+    }
+    fn quant(&self, b: &mut Bits) -> Option<(usize, usize, bool, bool)> {
+        let index = b.get(5)?;
+        if index == 0 {
+            return None;
+        }
+        let half = index <= 8 && b.flag()?;
+        let uniform = match self.quantizer {
+            0 => index <= 8,
+            1 => b.flag()?,
+            2 => false,
+            _ => true,
+        };
+        let q = if self.quantizer == 0 {
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                21, 22, 23, 24, 25, 27, 29, 31,
+            ][index]
+        } else {
+            index
+        };
+        Some((q, index, half, uniform))
+    }
     pub(crate) fn decode(&self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
@@ -349,25 +466,7 @@ impl Sequence {
             b.skip(7)?;
             b
         };
-        let index = b.get(5)?;
-        if index == 0 {
-            return None;
-        }
-        let half = index <= 8 && b.flag()?;
-        let uniform = match self.quantizer {
-            0 => index <= 8,
-            1 => b.flag()?,
-            2 => false,
-            _ => true,
-        };
-        let q = if self.quantizer == 0 {
-            [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                21, 22, 23, 24, 25, 27, 29, 31,
-            ][index]
-        } else {
-            index
-        };
+        let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.overlap && q >= 9 {
             return None;
         }
