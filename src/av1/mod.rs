@@ -1,6 +1,7 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
 mod ac_tables;
 mod blend;
+mod compound;
 mod dct;
 mod directional;
 mod gaussian;

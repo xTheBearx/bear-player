@@ -154,6 +154,77 @@ pub(super) fn sample(
     filter: [u8; 2],
     depth: usize,
 ) -> Option<()> {
+    interpolate(
+        src,
+        stride,
+        height,
+        x,
+        y,
+        w,
+        h,
+        mv,
+        p,
+        filter,
+        depth,
+        false,
+        |i, j, v| dst[j * out_stride + i] = v as u16,
+    )
+}
+pub(super) fn compound(
+    src: &[u16],
+    dst: &mut [i32],
+    stride: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    mv: [i32; 2],
+    p: usize,
+    filter: [u8; 2],
+    depth: usize,
+) -> Option<()> {
+    interpolate(
+        src,
+        stride,
+        height,
+        x,
+        y,
+        w,
+        h,
+        mv,
+        p,
+        filter,
+        depth,
+        true,
+        |i, j, v| dst[j * w + i] += v,
+    )
+}
+fn interpolate(
+    src: &[u16],
+    stride: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    mv: [i32; 2],
+    p: usize,
+    filter: [u8; 2],
+    depth: usize,
+    compound: bool,
+    mut emit: impl FnMut(usize, usize, i32),
+) -> Option<()> {
+    let extra = if !compound {
+        0
+    } else if depth == 12 {
+        2
+    } else {
+        4
+    };
+    if w > 64 || h > 64 {
+        return None;
+    }
     let [dy, dx] = mv.map(|v| v << (1 - p));
     let kernel = |len: usize, phase: i32, filter: usize| {
         let idx = if len <= 4 && filter < 3 {
@@ -169,7 +240,7 @@ pub(super) fn sample(
         for j in y..y + h {
             let from = row(j, 0) * stride;
             for i in x..x + w {
-                dst[(j - y) * out_stride + i - x] = src[from + col(i, 0)]
+                emit(i - x, j - y, (src[from + col(i, 0)] as i32) << extra);
             }
         }
         return Some(());
@@ -196,8 +267,17 @@ pub(super) fn sample(
                 .enumerate()
                 .map(|(t, c)| c * tmp[(j + t) * w + i])
                 .sum::<i32>();
-            dst[j * out_stride + i] =
-                ((val + (1 << (13 - shift))) >> (14 - shift)).clamp(0, (1 << depth) - 1) as u16;
+            let round = 14 - shift - extra;
+            let sample = (val + (1 << (round - 1))) >> round;
+            emit(
+                i,
+                j,
+                if compound {
+                    sample
+                } else {
+                    sample.clamp(0, (1 << depth) - 1)
+                },
+            );
         }
     }
     Some(())

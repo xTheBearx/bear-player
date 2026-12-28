@@ -180,20 +180,14 @@ impl Model {
         let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
         let mut uv_top = vec![false; width / 8 + 16];
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
-        let mut stationary = skip_pair.is_some()
-            && !field.has_motion()
-            && transforms.iter().all(|g| {
-                !g.affine
-                    && g.vector(
-                        super::partition::Block {
-                            x: 0,
-                            y: 0,
-                            w: 8,
-                            h: 8,
-                        },
-                        precision,
-                    ) == [0, 0]
-            });
+        let mut secondary = vec![
+            [0i32; 2];
+            if skip_pair.is_some() {
+                width * height / 16
+            } else {
+                0
+            }
+        ];
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
         let mut skipped = vec![false; grid.len()];
@@ -308,9 +302,20 @@ impl Model {
                     let side_ref = at(cx.wrapping_sub(1), cy);
                     if pair_mode {
                         let [first, second] = skip_pair?;
-                        if !stationary {
-                            return None;
-                        }
+                        let pair = super::compound::nearest(
+                            b,
+                            width,
+                            height,
+                            [first, second],
+                            field,
+                            transforms,
+                            precision,
+                            &grid,
+                            &sizes,
+                            &vectors,
+                            &secondary,
+                        );
+                        let selected = [if filter == 4 { 0 } else { filter as u8 }; 2];
                         let a = frames[refs[first]].as_ref()?;
                         let c = frames[refs[second]].as_ref()?;
                         let dst = Arc::make_mut(
@@ -325,11 +330,44 @@ impl Model {
                             let stride = width >> sub;
                             let x0 = b.x >> sub;
                             let end = (b.x + b.w).min(width) >> sub;
-                            for row in (b.y >> sub)..((b.y + b.h).min(height) >> sub) {
-                                for col in x0..end {
-                                    let pos = base + row * stride + col;
-                                    dst[pos] = (a[pos] + c[pos] + 1) >> 1;
+                            let y0 = b.y >> sub;
+                            let bottom = (b.y + b.h).min(height) >> sub;
+                            let mut values = [0i32; 4096];
+                            let extra = if depth == 12 { 2 } else { 4 };
+                            for ty in (y0..bottom).step_by(64) {
+                                for tx in (x0..end).step_by(64) {
+                                    let tw = (end - tx).min(64);
+                                    let th = (bottom - ty).min(64);
+                                    values[..tw * th].fill(0);
+                                    for (src, mv) in [(a, pair[0]), (c, pair[1])] {
+                                        super::subpel::compound(
+                                            &src[base..],
+                                            &mut values,
+                                            stride,
+                                            height >> sub,
+                                            tx,
+                                            ty,
+                                            tw,
+                                            th,
+                                            mv,
+                                            sub,
+                                            selected,
+                                            depth,
+                                        )?;
+                                    }
+                                    for j in 0..th {
+                                        for i in 0..tw {
+                                            dst[base + (ty + j) * stride + tx + i] = ((values
+                                                [j * tw + i]
+                                                + (1 << extra))
+                                                >> (extra + 1))
+                                                .clamp(0, (1 << depth) - 1)
+                                                as u16;
+                                        }
+                                    }
                                 }
+                            }
+                            for row in y0..bottom {
                                 let k = row / 4 * (stride / 4);
                                 done[plane][k + x0 / 4..k + end / 4].fill(true);
                             }
@@ -343,10 +381,13 @@ impl Model {
                             let span = row * pitch + cx..row * pitch + (cx + w).min(pitch);
                             grid[span.clone()].fill((1 << first) | (1 << second));
                             skipped[span.clone()].fill(true);
+                            vectors[span.clone()].fill((pair[0], false));
+                            secondary[span.clone()].fill(pair[1]);
+                            filters[span.clone()].fill(selected);
                             sizes[span].fill([w as u8, h as u8]);
                             if row % 2 != 0 {
                                 for col in (cx | 1..(cx + w).min(pitch)).step_by(2) {
-                                    field.store(col, row, first, [0; 2]);
+                                    field.store(col, row, first, pair[0]);
                                 }
                             }
                         }
@@ -376,7 +417,8 @@ impl Model {
                     let mut pick = |index: usize, first: usize, other: usize| -> Option<usize> {
                         let mut count = 0i32;
                         for mask in [up, side_ref] {
-                            count += i32::from(first & mask != 0) - i32::from(other & mask != 0);
+                            count += (first & mask).count_ones() as i32
+                                - (other & mask).count_ones() as i32;
                         }
                         let ctx = (1 + count.signum()) as usize;
                         s.read(&mut self.reference[ctx][index])
@@ -401,10 +443,14 @@ impl Model {
                                    y: usize,
                                    close: bool,
                                    weight: usize| {
-                        if at(x, y) != mask {
+                        if at(x, y) & mask == 0 {
                             return false;
                         }
-                        let (v, is_new) = vectors[y * (width / 4) + x];
+                        let k = y * (width / 4) + x;
+                        let (mut v, is_new) = vectors[k];
+                        if grid[k].trailing_zeros() as usize != r {
+                            v = secondary[k];
+                        }
                         new_near |= close && is_new;
                         if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
                             e.1 += weight
@@ -558,7 +604,7 @@ impl Model {
                         }
                         mv
                     };
-                    stationary &= mv == [0; 2];
+
                     let small = b.w.min(b.h);
                     let large = b.w.max(b.h);
                     let blend = if inter_intra
@@ -703,12 +749,12 @@ impl Model {
                         if !local && (!global || small < 8 || transforms[r].translation) {
                             for dir in 0..if dual { 2 } else { 1 } {
                                 let k = cy * (width / 4) + cx;
-                                let a = if up == mask {
+                                let a = if up & mask != 0 {
                                     filters[k - width / 4][dir]
                                 } else {
                                     3
                                 };
-                                let l = if side_ref == mask {
+                                let l = if side_ref & mask != 0 {
                                     filters[k - 1][dir]
                                 } else {
                                     3
