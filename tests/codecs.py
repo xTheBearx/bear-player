@@ -735,17 +735,18 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wav")
         example("seek",stem+".wav",stem+".wma")
     print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
-    # Long, half, quarter and eighth windows. Use both fresh and reused
+    # Exercise all block sizes down to 128 samples. Use both fresh and reused
     # scale factors, crossing the 128-packet random access checkpoint.
-    for rate,counts in [(8000,[18,18]),(22050,[23,23,14]),(32000,[25,25,16,15]),
-                        (44100,[25,25,17,15]),(48000,[25,25,17,15])]:
-        stem=f"blocks{rate}"
+    for rate,counts in [(44100,[25,25,17,15]),(8000,[18,18,17]),(22050,[23,23,14,10]),(32000,[25,25,16,15,11]),
+                        (44100,[25,25,17,15,12]),(48000,[25,25,17,15,12])]:
+        stem=f"blocks{rate}-{len(counts)}"
         ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
            "-c:a","wmav2","-b:a","128k",stem+"-base.wav")
         wave=bytearray((root/(stem+"-base.wav")).read_bytes())
         start=wave.index(b"data")+8
         size=int.from_bytes(wave[32:34],"little")
-        wave[42]=5
+        width=3 if len(counts)>4 else 2
+        wave[42]=21 if width==3 else 5
         pattern=list(range(len(counts)))+[1,0]
         sequence=pattern*(23 if rate==44100 else 4)
         sizes=[shift for shift in sequence for _ in range(1<<shift)]
@@ -753,9 +754,9 @@ with tempfile.TemporaryDirectory() as temp:
         pos=0
         output=bytearray()
         for shift in sequence:
-            packet="0000" if pos==0 else ""
+            packet="0"*(2*width) if pos==0 else ""
             for sub in range(1<<shift):
-                packet+=f"{sizes[pos+1]:02b}"+"1"+"1100100"
+                packet+=f"{sizes[pos+1]:0{width}b}"+"1"+"1100100"
                 if shift:
                     packet+="1" if sub==0 else "0"
                 if sub==0:

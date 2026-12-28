@@ -14,6 +14,12 @@ struct History {
 // and a uniform spectrum. Full-size bands use the frequency grid below.
 fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
     Some(match (rate, n) {
+        (44100 | 48000, 128) => &[4, 8, 12, 16, 20, 28, 36, 44, 56, 72, 92, 128],
+        (32000, 128) => &[4, 8, 16, 20, 24, 36, 52, 76, 96, 124, 128],
+        (22050, 128) => &[4, 12, 16, 24, 32, 44, 64, 88, 112, 128],
+        (8000, 128) => &[
+            4, 8, 12, 16, 20, 24, 28, 36, 40, 48, 56, 64, 76, 88, 100, 116, 128,
+        ],
         (44100, 1024) => &[
             4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
             356, 440, 556, 720, 1024,
@@ -78,7 +84,7 @@ impl Track {
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if !(matches!(flags, 1 | 3) || (!v1 && matches!(flags, 5 | 7)))
+        if !(matches!(flags, 1 | 3) || (!v1 && matches!(flags, 5 | 7 | 21 | 23 | 29 | 31)))
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -156,11 +162,12 @@ impl Track {
         let max_shift = if flags & 4 == 0 {
             0
         } else {
-            (if bitrate / channels as u64 >= 32000 {
-                3
-            } else {
-                1
-            })
+            ((flags >> 3)
+                + if bitrate / channels as u64 >= 32000 {
+                    3
+                } else {
+                    1
+                })
             .min(n.ilog2() as usize - 7)
         };
         Some(Self {
