@@ -5,6 +5,7 @@ use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
+    let flags = flags & !0x80; // Optional per-frame DRC byte.
     let base = match rate {
         8000..=16000 => 512,
         16001..=22050 => 1024,
@@ -316,6 +317,7 @@ struct ProFrame {
 
 pub(crate) struct Track {
     lossless: bool,
+    drc: bool,
     resets: Vec<usize>,
     trims: Vec<(usize, usize)>,
     prediction: std::sync::Mutex<crate::wmalossless::Cache>,
@@ -361,6 +363,7 @@ impl Envelope {
 
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
+        let drc = short(fmt, 32)? & 0x80 != 0;
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
         let n = frame_samples(rate, short(fmt, 32)?)?;
@@ -372,7 +375,7 @@ impl Track {
         let depth = short(fmt, 18)? as i32;
         let lossless = short(fmt, 0)? == 0x163;
         if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && (!matches!(depth, 16 | 24)))
+            || (lossless && (drc || !matches!(depth, 16 | 24)))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -400,7 +403,7 @@ impl Track {
             if max_shift != 0 {
                 Self::layout(&mut bits, channels, n, max_shift, |_, _, _| {})?;
             }
-            Some((false, Self::trim(&mut bits, channels, n)?.len()))
+            Some((false, Self::trim(&mut bits, channels, n, drc)?.len()))
         };
         let mut record = |index, (reset, kept): (bool, usize)| -> Option<()> {
             if reset && kept != 0 {
@@ -422,11 +425,18 @@ impl Track {
             crate::index::active()?;
             r.read_exact(&mut data).ok()?;
             let mut bits = Bits::new(&data);
-            bits.skip(4)?;
-            if bits.get(2)? != 0 {
-                return None;
-            }
-            let carry = bits.get(width)?;
+            // Packet sequence, sync and splice indicators. The sync flag
+            // is set on ordinary packets from the Windows encoder.
+            bits.skip(6)?;
+            let declared = bits.get(width)?;
+            // The encoder uses the whole packet size as a sentinel
+            // for the last continuation, including unused tail space.
+            let final_fill = !lossless && declared == stride * 8 && packet + 1 == packets;
+            let carry = if final_fill {
+                bits.end - bits.pos
+            } else {
+                declared
+            };
             if carry > bits.end - bits.pos {
                 return None;
             }
@@ -446,11 +456,11 @@ impl Track {
                     }
                     let length = prefix << missing | bits.get(missing)?;
                     let total = available + carry;
-                    if length < width + 6 || total > length {
+                    if length < width + 6 || (total > length && !final_fill) {
                         return None;
                     }
                     prefix_bits.append(bits.clone(), carry - missing)?;
-                    if total == length {
+                    if total >= length {
                         record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
                     }
                     if total < length {
@@ -521,6 +531,7 @@ impl Track {
         }
         Some(Self {
             lossless,
+            drc,
             rate,
             channels,
             mix: speakers(channels, le(fmt, 20)?)?,
@@ -624,9 +635,12 @@ impl Track {
         Some(())
     }
 
-    fn trim(b: &mut Bits, channels: usize, n: usize) -> Option<std::ops::Range<usize>> {
+    fn trim(b: &mut Bits, channels: usize, n: usize, drc: bool) -> Option<std::ops::Range<usize>> {
         if channels > 1 && b.flag()? {
             return None;
+        }
+        if drc {
+            b.skip(8)?;
         }
         if !b.flag()? {
             return Some(0..n);
@@ -647,7 +661,12 @@ impl Track {
         if end > b.end || end < b.pos + 6 {
             return None;
         }
-        b.end = end;
+        // A packet-sized length may be a lower bound. Only the assembled
+        // bits are available to the coefficient reader in that case.
+        let saturated = length == self.stride * 8;
+        if !saturated {
+            b.end = end;
+        }
         let max_shift = self.window.len() - 1;
         let mut layout = vec![Vec::new(); self.channels];
         Self::layout(
@@ -657,7 +676,7 @@ impl Track {
             max_shift,
             |ch, start, shift| layout[ch].push((start, shift)),
         )?;
-        let keep = Self::trim(&mut b, self.channels, self.n)?;
+        let keep = Self::trim(&mut b, self.channels, self.n, self.drc)?;
         let mut blocks = vec![Vec::new(); self.channels];
         let mut history = vec![None; self.channels];
 
@@ -677,7 +696,9 @@ impl Track {
                 blocks[ch].push(plane);
             }
         }
-        if b.flag()? || b.pos + 1 != end {
+        // Padding is not necessarily zero. The final bit links frames.
+        b.skip(2)?;
+        if b.pos < end || (!saturated && b.pos != end) {
             return None;
         }
         Some(ProFrame {
@@ -742,12 +763,12 @@ impl Track {
                     values: [0; 28],
                 });
                 if env.shift != shift {
-                    // Map from the last transmitted grid. An exact midpoint
-                    // tie belongs to the lower band.
+                    // Average the first and last included bins. Using the
+                    // exclusive end shifts some short bands one bin too high.
                     let old = env;
                     let mut start = 0;
                     for (band, end) in edges.iter().copied().chain([n]).enumerate() {
-                        let middle = (start + end) * (self.n >> old.shift);
+                        let middle = (start + end - 1) * (self.n >> old.shift);
                         let source =
                             self.edges[old.shift].partition_point(|&edge| 2 * edge * n < middle);
                         env.values[band] = old.values[source];
@@ -948,10 +969,16 @@ impl Track {
                 r.read_exact(&mut extra).ok()?;
                 let mut tail = Bits::new(&extra);
                 tail.skip(6)?;
-                let mut left = tail.get(width)?;
+                let declared = tail.get(width)?;
+                let final_fill = !self.lossless && declared == self.stride * 8;
+                let mut left = if final_fill {
+                    tail.end - tail.pos
+                } else {
+                    declared
+                };
                 if left == 0
                     || left > tail.end - tail.pos
-                    || end - pos + left > length.unwrap_or((1 << width) - 1)
+                    || (!final_fill && end - pos + left > length.unwrap_or((1 << width) - 1))
                 {
                     return None;
                 }
@@ -1110,12 +1137,12 @@ mod tests {
                 let mut bits = Bits::new(&bytes);
                 prefix.append(bits.clone(), cut).unwrap();
                 if cut < 23 {
-                    assert!(Track::trim(&mut prefix.bits(), 1, 512).is_none());
+                    assert!(Track::trim(&mut prefix.bits(), 1, 512, false).is_none());
                 }
                 bits.skip(cut).unwrap();
                 prefix.append(bits, 23 - cut).unwrap();
                 assert_eq!(
-                    Track::trim(&mut prefix.bits(), 1, 512),
+                    Track::trim(&mut prefix.bits(), 1, 512, false),
                     (tail <= 501).then_some(11..512 - tail as usize)
                 );
             }
@@ -1350,7 +1377,12 @@ mod tests {
                 .flatten()
                 .all(|x| *x == 0.)
         );
-        for bit in [4, 6, 17, 27, 28, 29, 30, 31, 32, 33] {
+        for bit in [4, 32] {
+            let mut marked = data.clone();
+            marked[bit / 8] ^= 128 >> (bit % 8);
+            assert!(check(&marked).is_some(), "{bit}");
+        }
+        for bit in [6, 17, 27, 28, 29, 30, 31, 33] {
             let mut bad = data.clone();
             bad[bit / 8] ^= 128 >> (bit % 8);
             assert!(check(&bad).is_none(), "{bit}");

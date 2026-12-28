@@ -576,7 +576,23 @@ single-band signals to check mask selection. A second test embeds all
 silent center and compares both output channels across changing masks.
 The same stereo frames are repacked across two or three packets each.
 WAV and ASF playback and seeking must match the aligned stream exactly.
-Commercial streams have not been verified.
+Windows encoder validation uses the [WaxFlow test signals](https://github.com/ColeSpringer/WaxFlow/tree/689f5a78b526cf996a783dae16ff93848e9cf969/codec/wmapro/testdata/corpus)
+and [published packet measurements](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-pro-bitstream.md).
+Build the release examples pcm and seek, then run
+`python tests/wma_corpus.py /path/to/codec/wmapro/testdata/corpus`.
+Seven original ASF files cover stereo, 5.1 and 7.1 at 44.1–96 kHz.
+The test checks sample counts, peak error after stereo mixing and seeks.
+FFmpeg reports a frame-size warning on the long 5.1 case, so comparisons
+there cover only the 16,384 frames it returns. The 32 kHz low-rate file,
+custom stereo rotations and frames spanning three or more packets remain
+unverified against Windows output.
+
+Packet sync and splice indicators are accepted. Option 0x80 adds a
+per-frame dynamic range byte which is consumed without adjusting gain.
+The final continuation can declare the entire packet size, including
+unused fill. A saturated length can extend into the assembled continuation.
+When scaling between subframes, the midpoint uses the first and last
+included frequency bins.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
 The decoder accepts shared and independent channel layouts, including unequal
