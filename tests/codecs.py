@@ -1993,7 +1993,10 @@ with tempfile.TemporaryDirectory() as temp:
         width=3 if full==2048 else 2
         fmt=pack("<HHIIHHHHH",0x160,1,rate,32000,stride,16,4,0,13)
         pattern=list(range(len(deltas)))+[1,0]
-        sequence=pattern*(24 if rate in (16000,44100,48000) else 4)
+        # Forty silent frames also put the first active frame past the
+        # initial probe when reservoir packets hold two frames each.
+        lead=40 if rate==44100 else 0
+        sequence=[0]*lead+pattern*(24 if rate in (16000,44100,48000) else 4)
         packets=[]
         data=bytearray()
         for i,k in enumerate(sequence):
@@ -2001,6 +2004,9 @@ with tempfile.TemporaryDirectory() as temp:
             packet=size*2 if i==0 else ""
             for j in range(1<<k):
                 nxt=k if j+1<(1<<k) else sequence[(i+1)%len(sequence)]
+                if i<lead:
+                    packet+=f"{nxt:0{width}b}"+"0"
+                    continue
                 packet+=f"{nxt:0{width}b}"+"1"+f"{46+i%7:07b}"
                 if k==0:
                     packet+="0"*noise
@@ -2040,8 +2046,10 @@ with tempfile.TemporaryDirectory() as temp:
             stem=f"compact-noise-{rate}-{shift}"
             size=f"{shift:0{width}b}"
             silent=(size+"0")*(1<<shift)
-            packets=[size*2+silent,silent]
-            sizes=[shift,shift]
+            # Delay the first useful layout evidence past packet 16.
+            lead=40 if rate==16000 and shift==1 else 2
+            packets=[size*2+silent]+[silent]*(lead-1)
+            sizes=[shift]*lead
             for i in range(65 if shift==1 else 7):
                 lsp="".join(format((i*(2*j+1)+j*j)%(1<<w),f"0{w}b")
                             for j,w in enumerate([3]+[4]*7+[3]*2))

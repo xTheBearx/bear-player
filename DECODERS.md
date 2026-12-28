@@ -310,9 +310,13 @@ inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Shor
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
 frequency grid.
 
-For WMA1 variable LSP or VLC streams, the player probes
+For WMA1 variable LSP or VLC streams, the player initially checks
 up to 16 packets for a second layout observed with synthetic reference
-decodes. Short blocks omit the high-band flags. Dither stops after the
+decodes. If a consistent prefix contains fewer than two active packets,
+the decoder doubles the prefix until it finds enough evidence, reaches
+the end of the stream or hits 256 packets or 1 MiB, whichever comes first.
+Both layouts reuse the buffered bytes. Tests cover 40 silent frames
+before LSP and VLC audio, including split reservoir packets. Short blocks omit the high-band flags. Dither stops after the
 low bands and a short noise tail. Higher positions retain the last
 spectral values written there, including across full-to-short transitions.
 The seek cache tracks these values and the dither phase. The compact

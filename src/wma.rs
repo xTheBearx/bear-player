@@ -542,18 +542,35 @@ impl Track {
             // Some variable WMA1 packets have no high-band flags. Probe
             // whole packets, never change interpretation midstream or on
             // a seek. Prefer the ordinary grid when both parses succeed.
-            let probe_len = stride * packets.min(16);
-            let mut probe = vec![0; probe_len];
+            let limit = packets.min(256).min((1024 * 1024) / stride);
+            let mut probe = Vec::new();
             r.seek(SeekFrom::Start(base)).ok()?;
-            r.read_exact(&mut probe).ok()?;
-            if !track.matches_layout(&probe) {
+            // Both interpretations use the same buffered prefix. Only
+            // read past 16 packets when silence leaves too little evidence.
+            let mut matches = |candidate: &Self| -> Option<bool> {
+                let mut count = limit.min(16);
+                loop {
+                    let old = probe.len();
+                    if count * stride > old {
+                        probe.resize(count * stride, 0);
+                        r.read_exact(&mut probe[old..]).ok()?;
+                    }
+                    match candidate.probe_activity(&probe) {
+                        None => return Some(false),
+                        Some(active) if active >= 2 => return Some(true),
+                        _ if probe.len() == limit * stride => return Some(false),
+                        _ => count = (2 * probe.len() / stride).min(limit),
+                    }
+                }
+            };
+            if !matches(&track)? {
                 track.compact_noise = noise.is_some();
                 if !track.lsp {
                     track.alternate = (0..=max_shift)
                         .map(|shift| alternate_grid(rate, n, shift, max_shift))
                         .collect();
                 }
-                if !track.matches_layout(&probe) {
+                if !matches(&track)? {
                     track.compact_noise = false;
                     track.alternate.clear();
                 }
@@ -601,7 +618,7 @@ impl Track {
         ))
     }
 
-    fn matches_layout(&self, data: &[u8]) -> bool {
+    fn probe_activity(&self, data: &[u8]) -> Option<usize> {
         let mut history = History::default();
         let mut active = 0;
         let mut reader = Cursor::new(data);
@@ -612,11 +629,8 @@ impl Track {
         // continuation bits. Its own final frame is still incomplete.
         let limit = (data.len() / self.stride).saturating_sub(usize::from(!self.starts.is_empty()));
         for packet in 0..limit {
-            let Some((mut bits, next)) =
-                self.read_packet(&mut reader, packet, &mut bytes, &mut continuation)
-            else {
-                return false;
-            };
+            let (mut bits, next) =
+                self.read_packet(&mut reader, packet, &mut bytes, &mut continuation)?;
             if !self.starts.is_empty() {
                 // The new packet repeats the preceding block size and
                 // the size announced for its successor. A wrong layout
@@ -627,15 +641,13 @@ impl Track {
                     if header.get(self.size_bits) != Some(prev)
                         || header.get(self.size_bits) != Some(current)
                     {
-                        return false;
+                        return None;
                     }
                 }
             }
             let before = history.active_blocks;
             while frame < next {
-                if self.frame(&mut bits, &mut history, false).is_none() {
-                    return false;
-                }
+                self.frame(&mut bits, &mut history, false)?;
                 frame += 1;
             }
             if before != history.active_blocks {
@@ -643,11 +655,11 @@ impl Track {
             }
             while bits.pos < bits.end {
                 if bits.get((bits.end - bits.pos).min(24)) != Some(0) {
-                    return false;
+                    return None;
                 }
             }
         }
-        active >= 2
+        Some(active)
     }
     pub(crate) fn count(&self) -> usize {
         (self.frames - 1) * self.n
@@ -1147,6 +1159,24 @@ fn legacy_noise_layout_requires_consistent_packets() {
     assert!(!probe(&[&ordinary, &ordinary]));
     assert!(probe(&[&compact, silent, &compact]));
     assert!(!probe(&[&compact, &compact, "111"]));
+    let mut delayed = vec![silent; 40];
+    delayed.extend([compact.as_str(), compact.as_str()]);
+    assert!(probe(&delayed));
+    let mut beyond_limit = vec![silent; 256];
+    beyond_limit.extend([compact.as_str(), compact.as_str()]);
+    assert!(!probe(&beyond_limit));
+
+    // A long silent stream must not cause an unbounded read. Supply
+    // only the prefix at a nonzero stream offset, with no trailing data.
+    for (stride, count) in [(16u16, 256usize), (32768, 32)] {
+        fmt[12..14].copy_from_slice(&stride.to_le_bytes());
+        let end = 17 + usize::from(stride) * count;
+        let mut input = Cursor::new(vec![0u8; end]);
+        let bytes = u64::from(stride) * 1000;
+        let track = Track::new(&fmt, bytes, &mut input, 17).unwrap();
+        assert!(!track.compact_noise);
+        assert_eq!(input.position(), end as u64);
+    }
 }
 
 #[test]
