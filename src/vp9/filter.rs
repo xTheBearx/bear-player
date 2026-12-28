@@ -6,34 +6,37 @@ fn edge(p: &mut Plane, base: usize, step: usize, size: usize, level: i32, sharp:
         (level >> if sharp > 4 { 2 } else { 1 }).min(9 - sharp)
     }
     .max(1);
+    let scale = (p.max + 1) / 256;
+    let inner = inner * scale;
     let pos = |offset: i32| {
         base.checked_add_signed(offset as isize * step as isize)
             .unwrap()
     };
     let get = |k| p.data[pos(k)] as i32;
     let diff = |a: i32, b: i32| (get(a) - get(b)).abs();
-    if diff(-1, 0) * 2 + diff(-2, 1) / 2 > 2 * (level + 2) + inner
+    if diff(-1, 0) * 2 + diff(-2, 1) / 2 > 2 * (level + 2) * scale + inner
         || (1..4).any(|i| diff(i - 1, i) > inner || diff(-i - 1, -i) > inner)
     {
         return;
     }
-    let flat = |n: i32| (1..n).all(|i| diff(i, 0) <= 1 && diff(-i - 1, -1) <= 1);
+    let flat = |n: i32| (1..n).all(|i| diff(i, 0) <= scale && diff(-i - 1, -1) <= scale);
     if size > 4 && flat(4) {
         let n = if size >= 16 && flat(8) { 7 } else { 3 };
         let mut values = [0; 14];
         for i in -n..n {
             let sum = get(i) + (-n..=n).map(|k| get((k + i).clamp(-n - 1, n))).sum::<i32>();
-            values[(i + n) as usize] = ((sum + n + 1) / (2 * n + 2)) as u8
+            values[(i + n) as usize] = ((sum + n + 1) / (2 * n + 2)) as u16
         }
         for i in -n..n {
             p.data[pos(i)] = values[(i + n) as usize]
         }
     } else {
-        let high = diff(-1, -2) > level / 16 || diff(0, 1) > level / 16;
-        let clip = |n: i32| n.clamp(-128, 127);
+        let high = diff(-1, -2) > level / 16 * scale || diff(0, 1) > level / 16 * scale;
+        let clip = |n: i32| n.clamp(-128 * scale, 128 * scale - 1);
         let d = clip(3 * (get(0) - get(-1)) + if high { clip(get(-2) - get(1)) } else { 0 });
         let f = clip(d + 4) >> 3;
-        let mut add = |k, v: i32| p.data[pos(k)] = (p.data[pos(k)] as i32 + v).clamp(0, 255) as u8;
+        let mut add =
+            |k, v: i32| p.data[pos(k)] = (p.data[pos(k)] as i32 + v).clamp(0, p.max) as u16;
         add(-1, clip(d + 3) >> 3);
         add(0, -f);
         if !high {
@@ -48,13 +51,13 @@ pub fn apply(pic: &mut Picture, h: &Header) {
         return;
     }
     for (i, p) in pic.planes.iter_mut().enumerate() {
-        let d = if i == 0 { 1 } else { 2 };
-        for sy in (0..p.height).step_by(64 / d) {
-            for sx in (0..p.width).step_by(64 / d) {
+        let (dx, dy) = pic.chroma.factors(i);
+        for sy in (0..p.height).step_by(64 / dy) {
+            for sx in (0..p.width).step_by(64 / dx) {
                 for horizontal in [false, true] {
-                    for y in (sy..p.height.min(sy + 64 / d)).step_by(4) {
-                        for x in (sx..p.width.min(sx + 64 / d)).step_by(4) {
-                            let cell = pic.cells[(y / 8 * d) * pic.cols + x / 8 * d];
+                    for y in (sy..p.height.min(sy + 64 / dy)).step_by(4) {
+                        for x in (sx..p.width.min(sx + 64 / dx)).step_by(4) {
+                            let cell = pic.cells[(y / 8 * dy) * pic.cols + x / 8 * dx];
                             let level = (h.levels[cell.seg]
                                 + (h.adjust[cell.reference]
                                     + if cell.reference > 0 {
@@ -64,7 +67,10 @@ pub fn apply(pic: &mut Picture, h: &Header) {
                                     })
                                     * (1 + h.level / 32))
                                 .clamp(0, 63);
-                            let tx = (4 << cell.tx).min(cell.w.min(cell.h).max(8) / d);
+                            let d = if horizontal { dy } else { dx };
+                            let tx = (4 << cell.tx)
+                                .min(cell.w.max(8) / dx)
+                                .min(cell.h.max(8) / dy);
                             let (coord, limit, step, along) = if horizontal {
                                 (y, p.height, p.stride, 1)
                             } else {

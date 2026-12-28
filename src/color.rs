@@ -210,10 +210,20 @@ impl Signal {
         self.full || matches!(self.matrix, 1 | 9) || matches!(self.transfer, 16 | 18)
     }
     pub(crate) fn rgb(self, data: &[u8], w: usize, h: usize, shift: usize) -> Option<Vec<u8>> {
+        self.rgb_sampled(data, w, h, shift, (2, 2))
+    }
+    pub(crate) fn rgb_sampled(
+        self,
+        data: &[u8],
+        w: usize,
+        h: usize,
+        shift: usize,
+        (dx, dy): (usize, usize),
+    ) -> Option<Vec<u8>> {
         let bytes = if shift == 0 { 1 } else { 2 };
-        let step = w.div_ceil(2);
+        let step = w.div_ceil(dx);
         let size = w * h;
-        let chroma = step * h.div_ceil(2);
+        let chroma = step * h.div_ceil(dy);
         if data.len() != (size + 2 * chroma) * bytes || shift > 4 {
             return None;
         }
@@ -239,7 +249,7 @@ impl Signal {
         };
         let mut out = Vec::with_capacity(size * 3);
         for i in 0..size {
-            let j = size + (i / w / 2) * step + (i % w) / 2;
+            let j = size + (i / w / dy) * step + (i % w) / dx;
             let y = (read(i) - black) / yr;
             let u = (read(j) - 128.) / cr;
             let v = (read(j + chroma) - 128.) / cr;

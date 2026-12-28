@@ -1236,7 +1236,10 @@ impl Movie {
             index::active()?;
             let h = read(file, (pos, 13))?;
             let n = le(&h, 0)?;
-            if !(3..=64 << 20).contains(&n) || movie.video.len() + movie.hidden.len() >= 4000000 {
+            if n < (if nine { 1 } else { 3 })
+                || n > 64 << 20
+                || movie.video.len() + movie.hidden.len() >= 4000000
+            {
                 return None;
             }
             let packet = (pos + 12, n);
@@ -1267,6 +1270,7 @@ fn frame_tag<R: Read + Seek>(file: &mut R, (pos, n): Packet, v: u8, nine: bool) 
     if !nine {
         return Some(v);
     }
+    let v = vp9::flags(v);
     if v & 8 != 0 {
         return Some(17);
     }
@@ -1277,7 +1281,7 @@ fn frame_tag<R: Read + Seek>(file: &mut R, (pos, n): Packet, v: u8, nine: bool) 
         let sizes = vp9::sizes(&tail, n)?;
         if sizes.len() > 1 {
             let offset = sizes[..sizes.len() - 1].iter().sum::<usize>();
-            show = read(file, (pos + offset as u64, 1))?[0] & 10 != 0;
+            show = vp9::flags(read(file, (pos + offset as u64, 1))?[0]) & 10 != 0;
         }
     }
     Some(16 * show as u8 + ((v & 4) >> 2))

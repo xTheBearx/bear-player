@@ -283,6 +283,43 @@ with tempfile.TemporaryDirectory() as temp:
            "-passlogfile","compound-pass",*(["-f","null","-"] if step=="1" else ["compound.ivf"]))
     compare_video("compound.ivf",60)
     example("seek","compound.ivf")
+    # Keep the oracle in the encoded sampling grid and bit depth. Convert
+    # to display bytes only after decoding, without resampling the chroma.
+    for grid in ("420","422","444"):
+        for depth in (8,10,12):
+            if grid=="420" and depth==8:
+                continue
+            name=f"vp9-{grid}-{depth}.ivf"
+            fmt=f"yuv{grid}p"+(f"{depth}le" if depth>8 else "")
+            ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","20",
+               "-pix_fmt",fmt,"-c:v","libvpx-vp9","-threads","1","-b:v","250k","-g","10",name)
+            samples=ff("-i",name,"-pix_fmt",fmt,"-f","rawvideo","-")
+            if depth>8:
+                samples=bytes(v>>(depth-8) for v in array.array("H",samples))
+            size=19200+2*{"420":4800,"422":9600,"444":19200}[grid]
+            assert len(samples)==20*size
+            raw=name+".y4m"
+            (root/raw).write_bytes(f"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C{grid}\n".encode()+
+                b"".join(b"FRAME\n"+samples[i:i+size] for i in range(0,len(samples),size)))
+            assert example("rgb",name)==example("rgb",raw),name
+            example("seek",name)
+            print(name,"20 matching RGB frames and indexed seeks")
+    for depth in (8,10,12):
+        fmt="gbrp"+(f"{depth}le" if depth>8 else "")
+        name=fmt+".webm"
+        ff("-f","lavfi","-i","testsrc=s=160x120:r=25","-frames:v","12",
+           "-pix_fmt",fmt,"-c:v","libvpx-vp9","-threads","1","-lossless","1",name)
+        planes=ff("-i",name,"-pix_fmt",fmt,"-f","rawvideo","-")
+        if depth>8:
+            planes=bytes(v>>(depth-8) for v in array.array("H",planes))
+        expected=bytearray(12*57600)
+        for frame in range(12):
+            start=frame*57600
+            for channel,offset in enumerate((38400,0,19200)):
+                expected[start+channel:start+57600:3]=planes[start+offset:start+offset+19200]
+        assert example("rgb",name)==expected,name
+        example("seek",name)
+        print(name,"12 matching lossless frames and indexed seeks")
     for flag in ("-frame-parallel","-error-resilient"):
         name=flag[1:]+".ivf"
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","30",

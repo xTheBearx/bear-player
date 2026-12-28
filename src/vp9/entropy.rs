@@ -44,7 +44,7 @@ const EXTRA: [&[u8]; 6] = [
         254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129,
     ],
 ];
-fn value(r: &mut Bool, p: u8) -> Option<i32> {
+fn value(r: &mut Bool, p: u8, depth: usize) -> Option<i32> {
     let mut q = [0; 8];
     for (i, v) in q.iter_mut().enumerate() {
         let k = (p as usize - 1) / 2 * 8 + i;
@@ -62,6 +62,11 @@ fn value(r: &mut Bool, p: u8) -> Option<i32> {
         return Some(token as i32);
     }
     let mut v = 0;
+    if token == 10 {
+        for _ in 8..depth {
+            v = 2 * v + r.bit(255)? as i32
+        }
+    }
     for &prob in EXTRA[token - 5] {
         v = v * 2 + r.bit(prob)? as i32
     }
@@ -128,7 +133,7 @@ pub fn coeff(
         let v = if !p[2].read(r)? {
             1
         } else {
-            value(r, p[2].value)?
+            value(r, p[2].value, h.depth)?
         };
         energy[pos] = match v {
             1 => 1,
@@ -139,7 +144,7 @@ pub fn coeff(
         };
         nonzero = true;
         let scale = h.q[seg][usize::from(plane > 0)][usize::from(i > 0)];
-        let x = v * scale / if n == 32 { 2 } else { 1 };
+        let x = i32::try_from(v as i64 * scale as i64 / if n == 32 { 2 } else { 1 }).ok()?;
         data[pos] = if r.flag()? { -x } else { x };
     }
     Some(nonzero)

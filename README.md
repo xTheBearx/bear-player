@@ -51,7 +51,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
-| VP9 | Profile 0 in IVF and WebM, including indexed keyframe seeking and superframes |
+| VP9 | Profiles 0–3 in IVF and WebM, including indexed keyframe seeking and superframes |
 | HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Mono or stereo at 48 kHz output |
 | Vorbis | Ogg, WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |

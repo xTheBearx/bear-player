@@ -9,7 +9,7 @@ impl Media {
         self.fps = fps;
         Some(())
     }
-    fn room(&self) -> Option<()> {
+    pub(super) fn room(&self) -> Option<()> {
         ((self.frames.len() + 1) * self.w * self.h * 3 <= LIMIT).then_some(())
     }
     pub(super) fn planar(&mut self, b: &[u8], signal: color::Signal, shift: usize) -> Option<()> {

@@ -67,7 +67,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VP9 segmentation and adaptive quantization
 - [x] VP9 compound prediction with hidden alternate reference frames
 - [x] VP9 backward probability adaptation and error-resilient context reset
-- [ ] VP9 profiles 1–3
+- [x] VP9 profiles 1–3 with 4:2:2, 4:4:4, RGB, 10-bit and 12-bit playback
 - [x] Optimize and measure 4K playback
 
 The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.

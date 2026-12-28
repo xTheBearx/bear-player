@@ -350,21 +350,28 @@ pub fn render(
     cell: Cell,
     x: usize,
     y: usize,
-    d: usize,
+    (dx, dy): (usize, usize),
     n: usize,
     average: bool,
 ) {
     for j in (0..n).step_by(4) {
         for i in (0..n).step_by(4) {
-            let mv = if d == 1 {
+            let mv = if dx == 1 {
                 cell.mv[((y + j) % 8 / 4) * 2 + (x + i) % 8 / 4]
+            } else if dy == 1 {
+                // VP9 8.5.2.1 uses indices (1, 2) for the lower 4:2:2 block.
+                let row = (y + j) % 8 / 4;
+                std::array::from_fn(|k| {
+                    let sum = cell.mv[row][k] + cell.mv[row + 1][k];
+                    (sum + sum.signum()) / 2
+                })
             } else {
                 std::array::from_fn(|k| {
                     let sum = cell.mv.iter().map(|m| m[k]).sum::<i32>();
                     (sum + sum.signum() * 2) / 4
                 })
             };
-            let [my, mx] = mv.map(|n| n * (2 / d as i32));
+            let [my, mx] = [mv[0] * (2 / dy as i32), mv[1] * (2 / dx as i32)];
             let (sx, sy) = ((x + i) as i32 + (mx >> 4), (y + j) as i32 + (my >> 4));
             let tap = |n: i32| TAPS[cell.filter * 16 + (n & 15) as usize];
             let read = |col: i32, row: i32| {
@@ -384,7 +391,7 @@ pub fn render(
                             .map(|(k, &v)| v * read(sx + a + k as i32 - 3, yy))
                             .sum::<i32>())
                             >> 7)
-                            .clamp(0, 255)
+                            .clamp(0, p.max)
                     };
                 }
                 for b in 0..4 {
@@ -399,11 +406,11 @@ pub fn render(
                             >> 7
                     };
                     let dst = &mut p.data[(y + j + b) * p.stride + x + i + a as usize];
-                    let value = v.clamp(0, 255);
+                    let value = v.clamp(0, p.max);
                     *dst = if average {
-                        ((*dst as i32 + value + 1) >> 1) as u8
+                        ((*dst as i32 + value + 1) >> 1) as u16
                     } else {
-                        value as u8
+                        value as u16
                     }
                 }
             }

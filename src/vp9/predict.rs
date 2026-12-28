@@ -1,12 +1,13 @@
 use super::*;
 pub fn intra(p: &mut Plane, x: usize, y: usize, n: usize, mode: usize, right: bool, left: bool) {
+    let mid = (p.max + 1) / 2;
     let stride = p.stride;
-    let mut a = [127; 66];
-    let mut l = [129; 66];
+    let mut a = [(mid - 1); 66];
+    let mut l = [(mid + 1); 66];
     let corner = if y == 0 {
-        127
+        mid - 1
     } else if !left {
-        129
+        mid + 1
     } else {
         p.data[(y - 1) * stride + x - 1] as i32
     };
@@ -30,7 +31,7 @@ pub fn intra(p: &mut Plane, x: usize, y: usize, n: usize, mode: usize, right: bo
         }
     }
     let dc = if count == 0 {
-        128
+        mid
     } else {
         (sum + count / 2) / count
     };
@@ -74,7 +75,7 @@ pub fn intra(p: &mut Plane, x: usize, y: usize, n: usize, mode: usize, right: bo
                 8 => blur(u + v / 2 + 2),
                 _ => a[i] + l[j] - corner,
             };
-            p.data[(y + j) * stride + x + i] = val.clamp(0, 255) as u8
+            p.data[(y + j) * stride + x + i] = val.clamp(0, p.max) as u16
         }
     }
 }

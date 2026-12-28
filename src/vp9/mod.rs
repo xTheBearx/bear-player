@@ -111,6 +111,8 @@ impl Prob {
 }
 #[derive(Default)]
 struct Header {
+    chroma: Chroma,
+    depth: usize,
     intra_only: bool,
     ref_mode: usize,
     seg: Segments,
@@ -148,9 +150,12 @@ fn compressed(b: &[u8]) -> Option<Bool<'_>> {
 impl Header {
     fn parse(&mut self, m: &mut Media, b: &[u8], dec: &mut Decoder) -> Option<usize> {
         let mut r = Bits::new(b);
-        if r.get(4)? != 8 || r.flag()? {
+        let tag = r.get(4)?;
+        if !(8..=11).contains(&tag) || (tag == 11 && r.flag()?) || r.flag()? {
             return None;
         }
+        self.depth = dec.depth;
+        self.chroma = dec.chroma;
         self.key = !r.flag()?;
         self.show = r.flag()?;
         let error = r.flag()?;
@@ -165,12 +170,37 @@ impl Header {
             if r.get(24)? != 0x498342 {
                 return None;
             }
-            if self.key {
-                if r.get(3)? == 7 {
-                    return None;
+            if self.key || tag != 8 {
+                self.depth = if tag & 1 != 0 { 10 + 2 * r.get(1)? } else { 8 };
+                let space = r.get(3)?;
+                if space == 7 {
+                    if tag < 10 || r.flag()? {
+                        return None;
+                    }
+                    self.chroma = Chroma::Gbr;
+                    m.signal.full = true
+                } else {
+                    m.signal.full = r.flag()?;
+                    match space {
+                        2 => m.signal.matrix = 1,
+                        5 => m.signal.matrix = 9,
+                        1 | 3 => m.signal.matrix = 6,
+                        _ => {}
+                    }
+                    self.chroma = if tag >= 10 {
+                        match r.get(3)? {
+                            0 => Chroma::C444,
+                            4 => Chroma::C422,
+                            _ => return None,
+                        }
+                    } else {
+                        Chroma::C420
+                    }
                 }
-                m.signal.full = r.flag()?
             } else {
+                self.depth = 8
+            }
+            if !self.key {
                 self.refresh = r.get(8)?;
                 self.key = true
             }
@@ -179,6 +209,9 @@ impl Header {
                 r.skip(32)?
             }
         } else {
+            if (tag & 1 != 0) != (self.depth > 8) || (tag >= 10) != (self.chroma != Chroma::C420) {
+                return None;
+            }
             self.refresh = r.get(8)?;
             for i in 0..3 {
                 self.refs[i] = Some(dec.slots[r.get(3)?].clone()?);
@@ -246,13 +279,19 @@ impl Header {
         if self.seg.enabled && !self.key {
             self.old_map = std::mem::take(&mut dec.map);
         }
+        let (dc, ac) = match self.depth {
+            8 => (&DC, &AC),
+            10 => (&DC10, &AC10),
+            12 => (&DC12, &AC12),
+            _ => return None,
+        };
         for k in 0..8 {
             let base = self.seg.value(k, 0, q).clamp(0, 255);
             self.levels[k] = self.seg.value(k, 1, self.level).clamp(0, 63);
             let ix = |n: i32| (base + n).clamp(0, 255) as usize;
             self.q[k] = [
-                [DC[ix(delta[0])], AC[ix(0)]],
-                [DC[ix(delta[1])], AC[ix(delta[2])]],
+                [dc[ix(delta[0])], ac[ix(0)]],
+                [dc[ix(delta[1])], ac[ix(delta[2])]],
             ];
         }
         let sb = w.div_ceil(64);
@@ -316,21 +355,45 @@ struct Cell {
     w: usize,
     h: usize,
 }
+#[derive(Default, Copy, Clone, PartialEq)]
+enum Chroma {
+    #[default]
+    C420,
+    C422,
+    C444,
+    Gbr,
+}
+impl Chroma {
+    fn factors(self, i: usize) -> (usize, usize) {
+        match (i, self) {
+            (0, _) => (1, 1),
+            (_, Self::C420) => (2, 2),
+            (_, Self::C422) => (2, 1),
+            _ => (1, 1),
+        }
+    }
+}
+// Profile 3 inserts a reserved bit immediately before show_existing_frame.
+pub(crate) fn flags(v: u8) -> u8 {
+    if v >> 4 == 11 { v << 1 } else { v }
+}
 struct Plane {
     stride: usize,
     width: usize,
     height: usize,
-    data: Vec<u8>,
+    max: i32,
+    data: Vec<u16>,
     above: Vec<usize>,
     left: Vec<usize>,
 }
 impl Plane {
-    fn new(width: usize, height: usize) -> Self {
+    fn new(width: usize, height: usize, depth: usize) -> Self {
         let stride = width.next_multiple_of(64);
         Self {
             stride,
             width,
             height,
+            max: (1 << depth) - 1,
             data: vec![0; stride * height.next_multiple_of(64)],
             above: vec![0; stride / 4],
             left: vec![0; height.next_multiple_of(64) / 4],
@@ -338,6 +401,7 @@ impl Plane {
     }
 }
 struct Picture {
+    chroma: Chroma,
     end: usize,
     start: usize,
     planes: [Plane; 3],
@@ -349,30 +413,64 @@ const MODES: [i8; 18] = [
     0, 2, -9, 4, -1, 6, 8, 12, -2, 10, -4, -5, -3, 14, -8, 16, -6, -7,
 ];
 impl Picture {
-    fn new(m: &Media) -> Self {
+    fn new(m: &Media, depth: usize, chroma: Chroma) -> Self {
         let cols = m.w.div_ceil(8);
         let rows = m.h.div_ceil(8);
         Self {
+            chroma,
             cols,
             rows,
             end: cols,
             start: 0,
             cells: vec![Cell::default(); cols * rows],
             planes: std::array::from_fn(|i| {
-                let d = if i == 0 { 1 } else { 2 };
-                Plane::new(cols * 8 / d, rows * 8 / d)
+                let (dx, dy) = chroma.factors(i);
+                Plane::new(cols * 8 / dx, rows * 8 / dy, depth)
             }),
         }
     }
     fn output(&self, m: &mut Media) -> Option<()> {
         let mut bytes = vec![];
+        let wide = m.signal.custom() && self.chroma != Chroma::Gbr;
+        let shift = self.planes[0].max.count_ones() as usize - 8;
         for (i, p) in self.planes.iter().enumerate() {
-            let d = if i == 0 { 1 } else { 2 };
-            for row in p.data.chunks_exact(p.stride).take(m.h.div_ceil(d)) {
-                bytes.extend_from_slice(&row[..m.w.div_ceil(d)])
+            let (dx, dy) = self.chroma.factors(i);
+            for row in p.data.chunks_exact(p.stride).take(m.h.div_ceil(dy)) {
+                let row = row.get(..m.w.div_ceil(dx))?;
+                if wide && shift > 0 {
+                    bytes.extend(row.iter().flat_map(|v| v.to_le_bytes()))
+                } else {
+                    bytes.extend(row.iter().map(|v| (v >> shift) as u8))
+                }
             }
         }
-        m.planar(&bytes, m.signal, 0)
+        m.room()?;
+        if self.chroma == Chroma::Gbr {
+            let n = m.w * m.h;
+            if bytes.len() != 3 * n {
+                return None;
+            }
+            m.frames.push(
+                (0..n)
+                    .flat_map(|i| [bytes[2 * n + i], bytes[i], bytes[n + i]])
+                    .collect(),
+            )
+        } else if wide {
+            m.frames.push(
+                m.signal
+                    .rgb_sampled(&bytes, m.w, m.h, shift, self.chroma.factors(1))?,
+            )
+        } else {
+            m.yuv(
+                &bytes,
+                match self.chroma {
+                    Chroma::C420 => b"420",
+                    Chroma::C422 => b"422",
+                    _ => b"444",
+                },
+            )?;
+        }
+        Some(())
     }
     fn block(
         &mut self,
@@ -504,8 +602,8 @@ impl Picture {
         }
         let mut any = false;
         for (i, p) in self.planes.iter_mut().enumerate() {
-            let d = if i == 0 { 1 } else { 2 };
-            let (x0, y0, bw, bh) = (x * 8 / d, y * 8 / d, w.max(8) / d, height.max(8) / d);
+            let (dx, dy) = self.chroma.factors(i);
+            let (x0, y0, bw, bh) = (x * 8 / dx, y * 8 / dy, w.max(8) / dx, height.max(8) / dy);
             let tx = cell.tx.min((bw.min(bh) / 4).ilog2() as usize);
             let n = 4 << tx;
             for yy in (0..bh).step_by(n) {
@@ -533,7 +631,7 @@ impl Picture {
                             cell,
                             px,
                             py,
-                            d,
+                            (dx, dy),
                             n,
                             false,
                         );
@@ -547,13 +645,13 @@ impl Picture {
                                 },
                                 px,
                                 py,
-                                d,
+                                (dx, dy),
                                 n,
                                 true,
                             )
                         }
                     } else {
-                        predict::intra(p, px, py, n, mode, xx + n < bw, px != self.start * 8 / d)
+                        predict::intra(p, px, py, n, mode, xx + n < bw, px != self.start * 8 / dx)
                     }
                     let top = &mut p.above[px / 4..(px + n) / 4];
                     let side = &mut p.left[py / 4..(py + n) / 4];
@@ -568,7 +666,8 @@ impl Picture {
                         transform::inverse(&mut data, n, ty, h.lossless);
                         for k in 0..n * n {
                             let pos = (py + k / n) * p.stride + px + k % n;
-                            p.data[pos] = (p.data[pos] as i32 + data[k]).clamp(0, 255) as u8
+                            p.data[pos] =
+                                (p.data[pos] as i32).saturating_add(data[k]).clamp(0, p.max) as u16
                         }
                     }
                 }
@@ -653,19 +752,27 @@ pub(crate) struct Decoder {
     map: Vec<u8>,
     slots: [Option<Arc<Picture>>; 8],
     contexts: [Box<Prob>; 4],
+    chroma: Chroma,
+    depth: usize,
     last_key: bool,
     adjust: [i32; 6],
     previous: Option<Arc<Picture>>,
 }
 impl Decoder {
     pub(crate) fn frame(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
-        if *b.first()? & 0xf8 == 0x88 {
-            return self.slots[(b[0] & 7) as usize].as_ref()?.output(m);
+        let first = *b.first()?;
+        if flags(first) & 8 != 0 {
+            let slot = if first >> 4 == 11 {
+                (first << 1 | b.get(1)? >> 7) & 7
+            } else {
+                first & 7
+            };
+            return self.slots[slot as usize].as_ref()?.output(m);
         }
         let mut header = Header::default();
         let offset = header.parse(m, b, self)?;
         let mut data = b.get(offset..)?;
-        let mut pic = Picture::new(m);
+        let mut pic = Picture::new(m, header.depth, header.chroma);
         let (cols, rows) = (1 << header.tile_x, 1 << header.tile_y);
         for j in 0..rows {
             for i in 0..cols {
@@ -695,9 +802,9 @@ impl Decoder {
         }
         filter::apply(&mut pic, &header);
         for (i, p) in pic.planes.iter_mut().enumerate() {
-            let d = if i == 0 { 1 } else { 2 };
-            p.width = m.w.div_ceil(d);
-            p.height = m.h.div_ceil(d);
+            let (dx, dy) = header.chroma.factors(i);
+            p.width = m.w.div_ceil(dx);
+            p.height = m.h.div_ceil(dy);
         }
         if header.seg.enabled {
             if header.seg.update {
@@ -717,6 +824,8 @@ impl Decoder {
             );
             self.contexts[header.context] = header.prob
         }
+        self.depth = header.depth;
+        self.chroma = header.chroma;
         self.last_key = header.key && !header.intra_only;
         let pic = Arc::new(pic);
         for i in 0..8 {
@@ -753,7 +862,7 @@ impl Decoder {
             if shown {
                 return None;
             }
-            shown = b[0] & 10 != 0;
+            shown = flags(*b.first()?) & 10 != 0;
             self.frame(m, b.get(..n)?)?;
             b = &b[n..];
         }
