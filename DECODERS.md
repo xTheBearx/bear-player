@@ -181,15 +181,16 @@ chroma interpolation, clamped at the visible field boundaries. Interlaced P fram
 support intensity compensation. Fully skipped interlaced B frames accept
 forward, backward, interpolated or direct prediction with zero motion.
 Interlaced frame P and B pictures also support one motion vector per
-direction without coded residuals, with or without field deblocking. Tests exercise all four
+direction with optional field deblocking. Frame or field transform blocks
+accept all eight coded block pattern tables. The tests include 8×8 residuals,
+8×4, 4×8 and 4×4 split transforms, and direct B residuals. Tests exercise all four
 IMVTAB and 2MVBP tables, signed fractional motion, direct scaling,
 and parity-preserving vertical edge extension. ST 421 section 10.7.3.7
 requires ignoring FASTUVMC on interlaced frames. The reference decoder
 changes some chroma samples for interpolated B blocks with that flag set.
 The regression compares against the reference with FASTUVMC clear and
 requires both flag values to produce identical output in Bear Player.
-Coded interlaced residuals, mixed field motion and multiple vectors per
-direction remain unsupported.
+Mixed field motion and multiple vectors per direction remain unsupported.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,

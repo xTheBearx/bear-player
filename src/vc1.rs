@@ -418,7 +418,7 @@ impl Sequence {
         b.skip(8 * adv.counter as usize + 2 * adv.pulldown as usize)?;
         let rounding = b.flag()?;
         b.skip(1)?;
-        let (q, _, _, _) = self.quant(&mut b)?;
+        let (q, index, half, uniform) = self.quant(&mut b)?;
         if adv.post {
             b.skip(2)?;
         }
@@ -461,15 +461,26 @@ impl Sequence {
         let skip = bitplane(&mut b, mw, mh)?;
         let modebook = b.get(2)?;
         let mvbook = b.get(2)?;
-        b.skip(3)?;
+        let cbpbook = b.get(3)?;
         let pair_book = b.get(2)?;
         b.skip(2 * four as usize)?;
-        QuantMap::read(&mut b, self.dquant, q)?;
-        if self.variable_transform && b.flag()? {
-            b.skip(2)?;
-        }
-        table(&mut b)?;
+        let quant_map = QuantMap::read(&mut b, self.dquant, q)?;
+        let fixed = if self.variable_transform {
+            if b.flag()? { Some(b.get(2)?) } else { None }
+        } else {
+            Some(0)
+        };
+        let selector = table(&mut b)?;
+        let book = if index <= 8 && selector == 0 {
+            114
+        } else {
+            97 + 2 * selector
+        };
         b.skip(1)?;
+        let mut escape = Escape::new(q, quant_map);
+        escape.interlaced = true;
+        let mut fields = vec![false; mw * mh];
+        let mut splits = vec![[0u8; 6]; if self.filter { mw * mh } else { 0 }];
         let area = mw * mh * 256;
         if !bidir {
             if let Some((scale, shift)) = intensity {
@@ -502,17 +513,12 @@ impl Sequence {
                 Some(v) => v[k],
                 None => b.flag()?,
             };
-            if !skipped {
-                // Tables 160-167, 1-MV with differential and no residual.
-                let (code, n) = if four {
-                    [(0, 2), (0, 3), (28, 5), (1, 1)]
-                } else {
-                    [(0, 2), (5, 6), (10, 4), (1, 1)]
-                }[modebook];
-                if b.get(n)? != code {
-                    return None;
-                }
-            }
+            let kind = if skipped {
+                2
+            } else {
+                inter_symbol(&mut b, &INTER_ONE[modebook + 4 * (four && !bidir) as usize])?
+            };
+            fields[k] = matches!(kind, 1 | 4);
             let both = bidir
                 && match &direct {
                     Some(v) => v[k],
@@ -529,7 +535,12 @@ impl Sequence {
             } else {
                 2
             };
-            let mask = if skipped || both {
+            let cbp = if kind == 2 {
+                0
+            } else {
+                inter_symbol(&mut b, &INTER_CBP[cbpbook])?
+            };
+            let mask = if skipped || both || kind >= 3 {
                 0
             } else if mode == 2 {
                 // ST 421 tables 120-123. Forward precedes backward.
@@ -564,7 +575,12 @@ impl Sequence {
                 vectors[dir] = mv;
                 history[dir][k] = mv;
             }
-            if !self.filter && mode != 2 && (!bidir || mode == 1) && vectors[mode] == [0, 0] {
+            if cbp == 0
+                && !self.filter
+                && mode != 2
+                && (!bidir || mode == 1)
+                && vectors[mode] == [0, 0]
+            {
                 continue;
             }
 
@@ -603,15 +619,77 @@ impl Sequence {
                     }
                 }
             }
+            if cbp != 0 {
+                let mq = quant_map.block(&mut b, q, k % mw, k / mw, mw, mh)?;
+                let mut fixed = fixed;
+                let mut initial = None;
+                if fixed.is_none() {
+                    let code = transform_code(&mut b, q, true)?;
+                    initial = Some(code % 8);
+                    if code >= 8 {
+                        fixed = Some(SHAPE[code % 8].0);
+                    }
+                }
+                for j in 0..6 {
+                    if cbp & (32 >> j) == 0 {
+                        continue;
+                    }
+                    let (residual, _, split) = coefficients(
+                        &mut b,
+                        &mut escape,
+                        book,
+                        mq,
+                        half && q == mq && !matches!(quant_map, QuantMap::Explicit),
+                        uniform,
+                        true,
+                        &mut initial,
+                        fixed,
+                    )?;
+                    if self.filter {
+                        splits[k][j] = split as u8;
+                    }
+                    let (base, size) = if j < 4 {
+                        (0, 16)
+                    } else {
+                        (area + (j - 4) * area / 4, 8)
+                    };
+                    let stride = mw * size;
+                    let origin = base + k / mw * size * stride + k % mw * size;
+                    for (i, value) in residual.into_iter().enumerate() {
+                        let y = if j >= 4 {
+                            i / 8
+                        } else if fields[k] {
+                            2 * (i / 8) + j / 2
+                        } else {
+                            8 * (j / 2) + i / 8
+                        };
+                        let x = if j >= 4 { i % 8 } else { 8 * (j % 2) + i % 8 };
+                        let px = &mut out[origin + y * stride + x];
+                        *px = (i32::from(*px) + value).clamp(0, 255) as u8;
+                    }
+                }
+            }
         }
         if self.filter {
-            let flags = vec![false; mw * mh];
             for (start, len, stride) in [
                 (0, area, mw * 16),
                 (area, area / 4, mw * 8),
                 (area + area / 4, area / 4, mw * 8),
             ] {
-                field_deblock(&mut out[start..start + len], stride, q, &flags, start == 0);
+                field_deblock(
+                    &mut out[start..start + len],
+                    stride,
+                    q,
+                    &fields,
+                    &splits,
+                    if start == 0 {
+                        0
+                    } else if start == area {
+                        4
+                    } else {
+                        5
+                    },
+                );
             }
         }
         if !bidir {
@@ -2072,7 +2150,14 @@ impl Sequence {
         if self.filter {
             for (i, plane) in planes.iter_mut().enumerate() {
                 if interlaced {
-                    field_deblock(&mut plane.bytes, plane.w, q, &fields, i == 0);
+                    field_deblock(
+                        &mut plane.bytes,
+                        plane.w,
+                        q,
+                        &fields,
+                        &[],
+                        if i == 0 { 0 } else { i + 3 },
+                    );
                 } else {
                     deblock(&mut plane.bytes, plane.w, q, &[]);
                 }
@@ -2151,6 +2236,7 @@ impl QuantMap {
 // independently of the quantizer used to reconstruct a particular block.
 struct Escape {
     reader: super::Escape,
+    interlaced: bool,
     picture: usize,
     short: bool,
 }
@@ -2158,6 +2244,7 @@ impl Escape {
     fn new(picture: usize, map: QuantMap) -> Self {
         Self {
             reader: Default::default(),
+            interlaced: false,
             picture,
             short: picture < 8 || !matches!(map, QuantMap::Fixed | QuantMap::Implicit(_)),
         }
@@ -2189,7 +2276,23 @@ fn coefficients(
         SHAPE[transform_code(b, escape.picture, false)?]
     };
 
-    let order = scan(kind, advanced);
+    let order: &[usize] = if escape.interlaced {
+        // Interlaced transform scans, tables 242–245.
+        match kind {
+            0 => INTER_SCAN,
+            1 => &[
+                0, 8, 16, 24, 1, 9, 2, 17, 25, 10, 3, 18, 26, 4, 11, 19, 12, 5, 13, 20, 27, 6, 21,
+                28, 14, 22, 29, 7, 30, 15, 23, 31,
+            ],
+            2 => &[
+                0, 1, 2, 4, 8, 5, 12, 9, 6, 3, 16, 20, 24, 28, 13, 10, 17, 14, 21, 18, 25, 29, 7,
+                22, 11, 26, 15, 30, 19, 23, 27, 31,
+            ],
+            _ => &[0, 4, 8, 12, 1, 5, 9, 2, 13, 6, 10, 3, 14, 7, 11, 15],
+        }
+    } else {
+        scan(kind, advanced)
+    };
     let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
     let parts = 64 / (tw * th);
     let pat = if embedded == 0 {
@@ -2380,13 +2483,7 @@ impl Intra {
             let scan = if in_p_picture {
                 &super::INTER
             } else if interlaced && !ac {
-                // ST 421 table 242, interlaced frame intra scan.
-                &[
-                    0, 8, 1, 16, 24, 9, 2, 32, 40, 48, 56, 17, 10, 3, 25, 18, 11, 4, 33, 41, 49,
-                    57, 26, 34, 42, 50, 58, 19, 12, 5, 27, 20, 13, 6, 35, 28, 21, 14, 7, 15, 22,
-                    29, 36, 43, 51, 59, 60, 52, 44, 37, 30, 23, 31, 38, 45, 53, 61, 62, 54, 46, 39,
-                    47, 55, 63,
-                ]
+                INTER_SCAN
             } else if !ac {
                 &SCAN
             } else if above {
@@ -2427,6 +2524,85 @@ impl Intra {
 }
 // ST 421 progressive MVDATA and coded block patterns, books 115..122.
 const WIDTHS: [[usize; 2]; 4] = [[9, 8], [10, 9], [12, 10], [13, 11]];
+// ST 421 tables 124–131. CBPCY is never zero when present.
+const INTER_CBP: [[u32; 64]; 8] = [
+    [
+        0, 44826, 44827, 22412, 656, 2728, 2729, 11207, 657, 2730, 2731, 5600, 330, 662, 663, 701,
+        658, 2732, 2733, 5601, 664, 1330, 1331, 1401, 1332, 2666, 2667, 2812, 334, 320, 321, 171,
+        659, 2734, 2735, 5602, 1334, 2670, 2671, 2813, 670, 1342, 1343, 1407, 336, 322, 323, 172,
+        337, 676, 677, 702, 339, 324, 325, 173, 340, 326, 327, 174, 11, 8, 9, 3,
+    ],
+    [
+        0, 193, 194, 768, 195, 392, 393, 769, 197, 396, 397, 770, 80, 162, 163, 164, 199, 144, 145,
+        771, 165, 344, 345, 346, 347, 602, 603, 604, 76, 176, 177, 89, 73, 148, 149, 300, 348, 605,
+        606, 607, 166, 349, 350, 351, 77, 180, 181, 91, 84, 167, 170, 171, 78, 184, 185, 93, 79,
+        188, 189, 95, 13, 25, 8, 7,
+    ],
+    [
+        0, 114, 115, 58, 102, 484, 485, 998, 103, 486, 487, 999, 46, 227, 236, 247, 104, 488, 489,
+        1000, 251, 474, 475, 492, 501, 952, 953, 986, 97, 203, 212, 107, 105, 490, 491, 1001, 202,
+        954, 955, 987, 96, 478, 479, 498, 98, 213, 216, 109, 47, 240, 241, 248, 99, 217, 220, 111,
+        100, 221, 226, 112, 10, 63, 22, 4,
+    ],
+    [
+        0, 104, 105, 413, 16, 1002, 1003, 1004, 17, 1005, 1006, 1007, 21, 496, 497, 187, 18, 1008,
+        1009, 1010, 127, 860, 861, 409, 80, 2000, 2001, 816, 47, 414, 415, 507, 19, 1011, 1012,
+        1013, 81, 2002, 2003, 817, 41, 862, 863, 412, 48, 424, 425, 184, 22, 498, 499, 205, 49,
+        426, 427, 185, 50, 428, 429, 186, 14, 54, 55, 30,
+    ],
+    [
+        0, 124, 125, 63, 42, 225, 226, 130, 43, 227, 228, 131, 39, 67, 68, 75, 44, 229, 230, 132,
+        82, 138, 139, 148, 155, 280, 281, 308, 108, 231, 232, 117, 45, 233, 236, 133, 224, 282,
+        283, 309, 83, 142, 143, 149, 109, 237, 238, 120, 40, 72, 73, 76, 110, 239, 242, 122, 111,
+        243, 64, 123, 23, 52, 53, 12,
+    ],
+    [
+        0, 120, 121, 413, 26, 401, 402, 403, 27, 404, 405, 406, 19, 494, 495, 182, 28, 407, 408,
+        409, 40, 996, 997, 362, 88, 1996, 1997, 726, 46, 414, 415, 501, 29, 410, 411, 412, 89,
+        1998, 1999, 727, 41, 1000, 1001, 400, 47, 488, 489, 502, 21, 496, 497, 183, 48, 490, 491,
+        503, 49, 492, 493, 180, 8, 126, 127, 18,
+    ],
+    [
+        0, 124, 125, 975, 8, 447, 480, 1020, 9, 481, 482, 1021, 25, 1009, 1010, 1011, 10, 483, 484,
+        1022, 49, 2030, 2031, 2032, 97, 4066, 4067, 4068, 56, 2039, 2046, 2047, 11, 485, 486, 384,
+        110, 4069, 4070, 4071, 54, 2036, 2037, 2038, 57, 770, 771, 772, 26, 1012, 1013, 1014, 58,
+        773, 774, 775, 59, 888, 889, 974, 61, 445, 446, 1008,
+    ],
+    [
+        0, 67, 68, 1462, 12, 174, 175, 142, 13, 176, 177, 143, 19, 266, 267, 276, 14, 178, 179,
+        144, 37, 560, 561, 562, 73, 1126, 1127, 1128, 93, 1463, 1464, 1465, 15, 180, 181, 145, 86,
+        1129, 1130, 1131, 42, 566, 567, 728, 94, 1466, 1467, 1468, 20, 277, 278, 279, 95, 1469,
+        1470, 1471, 32, 528, 529, 530, 92, 729, 730, 531,
+    ],
+];
+// Tables 160–167, one-vector entries in order of appearance.
+const INTER_ONE: [[u32; 5]; 8] = [
+    [25, 54, 4, 49, 48],
+    [15, 16, 69, 6, 9],
+    [5, 4, 26, 55, 108],
+    [23, 353, 3, 10, 177],
+    [54, 49, 4, 111, 96],
+    [11, 109, 8, 15, 55],
+    [31, 14, 60, 41, 169],
+    [23, 710, 3, 10, 705],
+];
+fn inter_symbol(b: &mut Bits, codes: &[u32]) -> Option<usize> {
+    let mut prefix = 1;
+    for _ in 0..24 {
+        prefix = prefix * 2 + b.get(1)? as u32;
+        if let Some(idx) = codes.iter().position(|&v| v == prefix) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+// ST 421 table 242
+const INTER_SCAN: &[usize; 64] = &[
+    0, 8, 1, 16, 24, 9, 2, 32, 40, 48, 56, 17, 10, 3, 25, 18, 11, 4, 33, 41, 49, 57, 26, 34, 42,
+    50, 58, 19, 12, 5, 27, 20, 13, 6, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 51, 59, 60, 52, 44,
+    37, 30, 23, 31, 38, 45, 53, 61, 62, 54, 46, 39, 47, 55, 63,
+];
 // ST 421 tables 140-143. A leading sentinel preserves zero prefixes.
 const IMV: [[u32; 72]; 4] = [
     [
@@ -2629,7 +2805,15 @@ struct Prediction {
 }
 // ST 421 figures 153 and 154. Horizontal edges span samples two
 // lines apart. No internal horizontal edge exists for a field transform.
-fn field_deblock(p: &mut [u8], w: usize, q: usize, fields: &[bool], luma: bool) {
+fn field_deblock(
+    p: &mut [u8],
+    w: usize,
+    q: usize,
+    fields: &[bool],
+    splits: &[[u8; 6]],
+    plane: usize,
+) {
+    let luma = plane == 0;
     let h = p.len() / w;
     let mut group = |base: usize, across: usize, along: usize| {
         if smooth(p, base + 2 * along, across, q as i32) {
@@ -2638,20 +2822,36 @@ fn field_deblock(p: &mut [u8], w: usize, q: usize, fields: &[bool], luma: bool) 
             }
         }
     };
-    for y in (8..h).step_by(8) {
+    // Figures 155–156. Work in field order. The four-tap gradient
+    // on each side needs eight frame rows for horizontal edges.
+    let mb = if luma { 16 } else { 8 };
+    let meta = |x: usize, y: usize, parity: usize| {
+        let k = (y / mb) * (w / mb) + x / mb;
+        let field = luma && fields[k];
+        let block = if luma {
+            (x / 8) % 2 + 2 * if field { parity } else { (y / 8) % 2 }
+        } else {
+            plane
+        };
+        (field, splits.get(k).map_or(0, |v| v[block]))
+    };
+    for y in (8..=h.saturating_sub(8)).step_by(4) {
         for x in (0..w).step_by(4) {
-            if luma && y % 16 == 8 && fields[(y / 16) * (w / 16) + x / 16] {
-                continue;
-            }
             for parity in 0..2 {
-                group((y + parity) * w + x, 2 * w, 1);
+                let (field, shape) = meta(x, y, parity);
+                let step = if field { 16 } else { 8 };
+                if y % step == 0 || (y % step == step / 2 && shape & 1 != 0) {
+                    group((y + parity) * w + x, 2 * w, 1);
+                }
             }
         }
     }
-    for x in (8..w).step_by(8) {
+    for x in (4..w).step_by(4) {
         for y in (0..h).step_by(8) {
             for parity in 0..2 {
-                group((y + parity) * w + x, 1, 2 * w);
+                if x % 8 == 0 || meta(x, y, parity).1 & 2 != 0 {
+                    group((y + parity) * w + x, 1, 2 * w);
+                }
             }
         }
     }
@@ -2983,6 +3183,25 @@ mod plane_tests {
 #[cfg(test)]
 mod syntax_tests {
     use super::*;
+    #[test]
+    fn interlaced_block_patterns_and_modes_are_prefix_free() {
+        for codes in INTER_CBP
+            .iter()
+            .map(|t| &t[1..])
+            .chain(INTER_ONE.iter().map(|t| &t[..]))
+        {
+            for (idx, &code) in codes.iter().enumerate() {
+                let width = code.ilog2() as usize;
+                let bytes = (code << (32 - width)).to_be_bytes();
+                let mut b = Bits::new(&bytes);
+                assert_eq!(inter_symbol(&mut b, codes), Some(idx));
+                assert_eq!(b.pos, width);
+                b.pos = 0;
+                b.end = width - 1;
+                assert!(inter_symbol(&mut b, codes).is_none());
+            }
+        }
+    }
     #[test]
     fn motion_prefixes_and_truncated_differentials() {
         for (book, codes) in IMV.iter().enumerate() {

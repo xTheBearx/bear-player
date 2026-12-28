@@ -2409,6 +2409,56 @@ with tempfile.TemporaryDirectory() as temp:
             ff("-r","25","-f","vc1","-i","fast-pair.vc1","-c","copy","-packet_size","512","fast-pair.wmv")
             assert example("rgb","fast-pair.wmv")==example("rgb",name+".wmv")
             example("seek","fast-pair.wmv")
+    # All eight interlaced CBPCY tables, frame and field residuals.
+    for case,code in enumerate(["010010011","001001","101001","0011","01101","1101","011","111"]):
+        stream=inter_sequence+entry
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            bits="10010"+"10011"+"00"+"00000"+"0000"+f"{case:03b}"+"00"+"110"
+            for mb in range(80):
+                bits+="0"+("10001" if i%2==0 else "10000")+code
+                bits+="0000011001"+("000111" if mb==0 else "")
+                bits+=f"{(mb+i)%64:06b}{(mb+i)%2}00101"
+            stream+=unit(13,bits)
+        name=f"ires{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",16)
+        example("seek",name+".wmv")
+    # Split transforms and direct B prediction with frame and field corrections.
+    for filtered in (False,True):
+        for kind in (1,2,3):
+            stream=inter_sequence+unit(14,"0100110001011000" if filtered else "0100010001011000")
+            for i,packet in enumerate(inter_anchors):
+                stream+=unit(13,packet)
+                bits="10010"+"10011"+"00"+"00000"+"0"*9+"1"+f"{kind:02b}"+"110"
+                for mb in range(80):
+                    bits+="0"+("10001" if i%2==0 else "10000")+"010010011"
+                    bits+="1111" if kind==3 else "0"
+                    for sub in range(4 if kind==3 else 2):
+                        bits+="0000011001"+("000111" if mb==sub==0 else "")
+                        bits+=f"{(mb+i+sub)%(16 if kind==3 else 32):06b}{(mb+i+sub)%2}00101"
+                stream+=unit(13,bits)
+            name=f"isplit{kind}-{filtered}"
+            (root/(name+".vc1")).write_bytes(stream)
+            ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+            compare_video(name+".wmv",16)
+            example("seek",name+".wmv")
+    stream=inter_sequence+entry
+    for i,packet in enumerate(inter_anchors):
+        stream+=unit(13,packet)
+        if not i:
+            continue
+        bits="101010"+"10011"+"000"+"0"+"1010"+"0"*8+"00000"+"0"*11+"110"
+        for mb in range(80):
+            bits+="0"+("10001" if i%2==0 else "10000")+"010010011"
+            bits+="0000011001"+("000111" if mb==0 else "")
+            bits+=f"{(mb+i)%64:06b}{(mb+i)%2}00101"
+        stream+=unit(13,bits)
+    (root/"ibres.vc1").write_bytes(stream)
+    ff("-r","25","-f","vc1","-i","ibres.vc1","-c","copy","-packet_size","512","ibres.wmv")
+    compare_video("ibres.wmv",15)
+    example("seek","ibres.wmv")
     # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
     # BI pairs are coded after their following reference.
     for name in ("fpair","fbottom","fref","fbi"):
