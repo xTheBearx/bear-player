@@ -218,12 +218,12 @@ fn predict(
     channel.accumulator = accumulator;
     // Undo the encoder's cascade from the last filter to the first.
     for stage in channel.stages.iter_mut().rev() {
-        reconstruct(stage, reset, pcm)?;
+        reconstruct(stage, reset, pcm, depth)?;
     }
     Some(())
 }
 
-fn reconstruct(filter: &mut Filter, reset: bool, pcm: &mut [i32]) -> Option<()> {
+fn reconstruct(filter: &mut Filter, reset: bool, pcm: &mut [i32], depth: usize) -> Option<()> {
     let order = filter.weights.len();
     let shift = filter.shift;
     let mut history = std::mem::take(&mut filter.history);
@@ -231,6 +231,10 @@ fn reconstruct(filter: &mut Filter, reset: bool, pcm: &mut [i32]) -> Option<()> 
     // A plane silent at reset starts with empty history. Its first
     // continuation carries residuals for every sample, including index zero.
     history.extend_from_slice(pcm);
+    let half = 1i32 << (depth - 1);
+    if reset {
+        history[offset] = pcm[0].clamp(-half, half - 1);
+    }
     let weights = &mut filter.weights;
     let rounding = (1i32 << shift) / 2;
     for i in offset + usize::from(reset)..history.len() {
@@ -259,9 +263,13 @@ fn reconstruct(filter: &mut Filter, reset: bool, pcm: &mut [i32]) -> Option<()> 
         }
         // Intermediate differences can exceed the output bit depth.
         // Check the PCM range only in restore, after all inverse filters.
-        history[i] = error.checked_add(sum >> shift)?;
+        let value = error.checked_add(sum >> shift)?;
+        pcm[i - offset] = value;
+        // Only the feedback path saturates. The next filter receives
+        // the full intermediate difference.
+        history[i] = value.clamp(-half, half - 1);
     }
-    pcm.copy_from_slice(&history[offset..]);
+
     // The reset rate persists for the unwritten part of a partially
     // filled circular delay line until those samples age out.
     filter.fast_prefix = if reset && pcm.len() >= order {
@@ -304,7 +312,7 @@ struct Layout {
     kept: usize,
 }
 
-fn layout(b: &mut Bits, n: usize, shift: usize, channels: usize) -> Option<Layout> {
+fn layout(b: &mut Bits, n: usize, shift: usize, channels: usize, windows: bool) -> Option<Layout> {
     if shift > 4 || channels == 0 || channels > 8 {
         return None;
     }
@@ -338,6 +346,9 @@ fn layout(b: &mut Bits, n: usize, shift: usize, channels: usize) -> Option<Layou
     }
     // The optional first position does not remove output samples in
     // reference streams. Only the second count trims the reconstructed tail.
+    if windows {
+        b.skip(8)?;
+    } // DRC metadata
     let mut trim = 0;
     if b.flag()? {
         let width = n.checked_ilog2()? as usize + 1;
@@ -359,7 +370,7 @@ pub(crate) fn header(
     shift: usize,
     channels: usize,
 ) -> Option<(bool, usize)> {
-    let plan = layout(b, n, shift, channels)?;
+    let plan = layout(b, n, shift, channels, false)?;
     Some((plan.reset, plan.kept))
 }
 
@@ -384,7 +395,26 @@ pub(crate) fn decode_frame(
     }
     b.end = end;
 
-    let plan = layout(b, samples.len(), shift, mix.len())?;
+    let (_, kept) = payload(state, b, shift, mix, depth, samples, false)?;
+    if b.pos + 2 != end || b.flag()? {
+        return None;
+    }
+    b.skip(1)?;
+    Some(kept)
+}
+
+// Windows profile 0x01a1 has no length field. The caller consumes the
+// trailer immediately after the last tile and indexes the next bit.
+pub(crate) fn payload(
+    state: &mut State,
+    b: &mut Bits,
+    shift: usize,
+    mix: &[[f64; 2]],
+    depth: usize,
+    samples: &mut [[f32; 2]],
+    windows: bool,
+) -> Option<(bool, usize)> {
+    let plan = layout(b, samples.len(), shift, mix.len(), windows)?;
     let unit = samples.len() >> shift;
     let mut first = true;
     for start in 0..1usize << shift {
@@ -408,23 +438,21 @@ pub(crate) fn decode_frame(
                 state,
                 b,
                 reset,
+                windows,
                 &routing[..mix.len()],
                 depth,
                 &mut samples[start * unit..(start + size as usize) * unit],
             )?;
         }
     }
-    if b.pos + 2 != end || b.flag()? {
-        return None;
-    }
-    b.skip(1)?;
-    Some(plan.kept)
+    Some((plan.reset, plan.kept))
 }
 
 fn decode_block(
     state: &mut State,
     b: &mut Bits,
     reset: bool,
+    windows: bool,
     mix: &[[f64; 2]],
     depth: usize,
     samples: &mut [[f32; 2]],
@@ -515,7 +543,7 @@ fn decode_block(
         crate::wma_trace::record("lossless-literal");
         // Literal planes bypass the predictor and leave history intact.
         let width = depth.checked_sub(omitted)?;
-        if width == 0 || b.end - b.pos < samples.len() * width * mix.len() + 2 {
+        if width == 0 || b.end - b.pos < samples.len() * width * mix.len() + 1 {
             return None;
         }
         for &weights in mix {
@@ -529,6 +557,9 @@ fn decode_block(
             return None;
         }
         let active = b.get(mix.len())?;
+        if windows && b.flag()? {
+            return None; // LPC
+        }
         let omitted = if b.flag()? { b.get(5)? } else { 0 };
         if omitted >= depth {
             return None;
@@ -545,6 +576,12 @@ fn decode_block(
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
                 #[cfg(feature = "wma-trace")]
                 crate::wma_trace::record("lossless-prediction");
+                // Profile bit 8 rescales the entire active delay line.
+                if windows {
+                    for stage in &mut channel.stages {
+                        stage.fast_prefix = 0;
+                    }
+                }
                 predict(
                     b,
                     depth,
@@ -587,14 +624,14 @@ mod tests {
     #[test]
     fn independent_layout_bounds() {
         // Empty masks cannot advance any channel.
-        assert!(layout(&mut Bits::new(&[0; 8]), 512, 2, 2).is_none());
+        assert!(layout(&mut Bits::new(&[0; 8]), 512, 2, 2, false).is_none());
         // Left uses a full frame. Right selects two halves. The last
         // ready channel and the last unit both have implicit fields.
         let data = [0b01010010];
         for end in 0..=7 {
             let mut bits = Bits::new(&data);
             bits.end = end;
-            let parsed = layout(&mut bits, 512, 1, 2);
+            let parsed = layout(&mut bits, 512, 1, 2, false);
             assert_eq!(parsed.is_some(), end == 7);
             if let Some(plan) = parsed {
                 assert_eq!(plan.sizes[0][..2], [2, 0]);
@@ -656,7 +693,7 @@ mod tests {
             history: vec![1],
             ..Filter::default()
         };
-        assert!(reconstruct(&mut stage, false, &mut [i32::MAX]).is_none());
+        assert!(reconstruct(&mut stage, false, &mut [i32::MAX], 16).is_none());
         let mut cross = CrossFilter {
             shift: 0,
             weights: vec![vec![1, 0]],

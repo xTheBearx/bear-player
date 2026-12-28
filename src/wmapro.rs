@@ -317,6 +317,8 @@ struct ProFrame {
 
 pub(crate) struct Track {
     lossless: bool,
+    unprefixed: bool,
+    packets: u32,
     drc: bool,
     resets: Vec<usize>,
     trims: Vec<(usize, usize)>,
@@ -328,7 +330,7 @@ pub(crate) struct Track {
     edges: Vec<Vec<usize>>,
     depth: i32,
     stride: usize,
-    // Packet number and bit offset of each length prefix.
+    // Packet number and bit offset of each frame.
     starts: Vec<(u32, u32)>,
     window: Vec<Vec<f64>>,
 }
@@ -361,12 +363,67 @@ impl Envelope {
     }
 }
 
+// Collect the frames beginning in one packet, including the last
+// frame's continuation. Leave the following group's bits for its own read.
+fn packet_group<'a>(
+    r: &mut (impl Read + Seek),
+    base: u64,
+    first: u32,
+    packets: u32,
+    stride: usize,
+    data: &'a mut Vec<u8>,
+) -> Option<(u32, Bits<'a>)> {
+    let width = (stride * 8).ilog2() as usize + 1;
+    r.seek(SeekFrom::Start(
+        base.checked_add(first as u64 * stride as u64)?,
+    ))
+    .ok()?;
+    data.resize(stride, 0);
+    r.read_exact(data).ok()?;
+    let mut header = Bits::new(data);
+    header.skip(6)?;
+    let carry = header.get(width)?;
+    let pos = header.pos + carry;
+    let mut end = header.end;
+    if pos >= end || (first == 0 && carry != 0) {
+        return None;
+    }
+    let mut next = first + 1;
+    let mut extra = vec![0; stride];
+    while next < packets {
+        crate::index::active()?;
+        r.read_exact(&mut extra).ok()?;
+        let mut tail = Bits::new(&extra);
+        tail.skip(6)?;
+        let declared = tail.get(width)?;
+        let payload = tail.end - tail.pos;
+        let mut left = declared.min(payload);
+        if declared > stride * 8 || end + left > 8 * 1024 * 1024 {
+            return None;
+        }
+        data.resize((end + left).div_ceil(8), 0);
+        while left > 0 {
+            let room = 8 - end % 8;
+            let take = left.min(room);
+            data[end / 8] |= (tail.get(take)? << (room - take)) as u8;
+            end += take;
+            left -= take;
+        }
+        if declared < payload {
+            break;
+        }
+        next += 1;
+    }
+    Some((next, Bits { data, pos, end }))
+}
+
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let drc = short(fmt, 32)? & 0x80 != 0;
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
-        let n = frame_samples(rate, short(fmt, 32)?)?;
+        let unprefixed = short(fmt, 0)? == 0x163 && short(fmt, 32)? == 0x1a1;
+        let n = frame_samples(rate, if unprefixed { 0x40 } else { short(fmt, 32)? })?;
         let max_shift = (short(fmt, 32)? >> 3) & 7;
         if n >> max_shift < 128 {
             return None;
@@ -375,7 +432,7 @@ impl Track {
         let depth = short(fmt, 18)? as i32;
         let lossless = short(fmt, 0)? == 0x163;
         if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && (drc || !matches!(depth, 16 | 24)))
+            || (lossless && ((drc && !unprefixed) || !matches!(depth, 16 | 24)))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -421,105 +478,138 @@ impl Track {
             }
             Some(())
         };
-        for packet in 0..packets {
-            crate::index::active()?;
-            r.read_exact(&mut data).ok()?;
-            let mut bits = Bits::new(&data);
-            // Packet sequence, sync and splice indicators. The sync flag
-            // is set on ordinary packets from the Windows encoder.
-            bits.skip(6)?;
-            let declared = bits.get(width)?;
-            // The encoder uses the whole packet size as a sentinel
-            // for the last continuation, including unused tail space.
-            let final_fill = !lossless && declared == stride * 8 && packet + 1 == packets;
-            let carry = if final_fill {
-                bits.end - bits.pos
-            } else {
-                declared
-            };
-            if carry > bits.end - bits.pos {
-                return None;
-            }
-            match pending.take() {
-                None if carry != 0 => return None,
-                Some((_, _, true)) if carry == 0 => {
-                    // The trailing zeros were padding, not a split prefix.
-                    // No frame header or trim was recorded for this entry.
-                    starts.pop()?;
-                }
-                Some((available, prefix, _)) => {
-                    // The packet boundary may even bisect the length prefix.
-                    let missing = width.saturating_sub(available);
-                    let capacity = bits.end - bits.pos;
-                    if carry == 0 || carry < missing {
+        let mix = speakers(channels, le(fmt, 20)?)?;
+        if unprefixed {
+            let mut packet = 0;
+            let mut state = Default::default();
+            let mut pcm = vec![[0.; 2]; n];
+            while packet < packets {
+                let (next, mut bits) = packet_group(r, base, packet, packets, stride, &mut data)?;
+                loop {
+                    crate::index::active()?;
+                    if starts.len() >= 4_000_000 || bits.pos >= stride * 8 {
                         return None;
                     }
-                    let length = prefix << missing | bits.get(missing)?;
-                    let total = available + carry;
-                    if length < width + 6 || (total > length && !final_fill) {
-                        return None;
+                    let offset = bits.pos as u32;
+                    pcm.fill([0.; 2]);
+                    let info = crate::wmalossless::payload(
+                        &mut state,
+                        &mut bits,
+                        max_shift,
+                        &mix,
+                        depth as usize,
+                        &mut pcm,
+                        true,
+                    )?;
+                    record(starts.len(), info)?;
+                    starts.push((packet, offset));
+                    if !bits.flag()? {
+                        break;
                     }
-                    prefix_bits.append(bits.clone(), carry - missing)?;
-                    if total >= length {
-                        record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
-                    }
-                    if total < length {
-                        // An intermediate packet must be all continuation.
-                        // Keep the original frame start as the only index entry.
-                        if carry != capacity {
-                            return None;
-                        }
-                        #[cfg(feature = "wma-trace")]
-                        if !lossless {
-                            crate::wma_trace::record("pro-long-span");
-                        }
-                        pending = Some((total, length, false));
-                        continue;
-                    }
-                    bits.skip(carry - missing)?;
                 }
-                _ => {}
+                packet = next;
             }
-            let mut after_carry = carry != 0;
-            while bits.pos < bits.end {
-                let pos = bits.pos;
-                let available = bits.end - pos;
-                let length = bits.get(width.min(available))?;
-                // A completed continuation can be followed by zero fill
-                // in any packet. Fewer than width zero bits could also
-                // start the next prefix. Let the next carry decide.
-                let possible_padding = after_carry && length == 0;
-                after_carry = false;
-                if possible_padding && (available >= width || packet + 1 == packets) {
-                    while bits.pos < bits.end {
-                        if bits.get((bits.end - bits.pos).min(32))? != 0 {
-                            return None;
-                        }
-                    }
-                    break;
-                }
-                if starts.len() >= 4_000_000 {
-                    return None;
-                }
-                if available < width || length > available {
-                    prefix_bits = Default::default();
-                    prefix_bits.append(bits.clone(), available.saturating_sub(width))?;
+        } else {
+            for packet in 0..packets {
+                crate::index::active()?;
+                r.read_exact(&mut data).ok()?;
+                let mut bits = Bits::new(&data);
+                // Packet sequence, sync and splice indicators. The sync flag
+                // is set on ordinary packets from the Windows encoder.
+                bits.skip(6)?;
+                let declared = bits.get(width)?;
+                // The encoder uses the whole packet size as a sentinel
+                // for the last continuation, including unused tail space.
+                let final_fill = !lossless && declared == stride * 8 && packet + 1 == packets;
+                let carry = if final_fill {
+                    bits.end - bits.pos
                 } else {
-                    let mut head = bits.clone();
-                    head.end = pos + length;
-                    record(starts.len(), read_header(head)?)?;
-                }
-                starts.push((packet, pos as u32));
-                if available < width || length > available {
-                    pending = Some((available, length, possible_padding));
-                    break;
-                }
-                if length < width + 6 {
+                    declared
+                };
+                if carry > bits.end - bits.pos {
                     return None;
                 }
-                bits.pos = pos + length - 1;
-                if !bits.flag()? {
-                    break;
+                match pending.take() {
+                    None if carry != 0 => return None,
+                    Some((_, _, true)) if carry == 0 => {
+                        // The trailing zeros were padding, not a split prefix.
+                        // No frame header or trim was recorded for this entry.
+                        starts.pop()?;
+                    }
+                    Some((available, prefix, _)) => {
+                        // The packet boundary may even bisect the length prefix.
+                        let missing = width.saturating_sub(available);
+                        let capacity = bits.end - bits.pos;
+                        if carry == 0 || carry < missing {
+                            return None;
+                        }
+                        let length = prefix << missing | bits.get(missing)?;
+                        let total = available + carry;
+                        if length < width + 6 || (total > length && !final_fill) {
+                            return None;
+                        }
+                        prefix_bits.append(bits.clone(), carry - missing)?;
+                        if total >= length {
+                            record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
+                        }
+                        if total < length {
+                            // An intermediate packet must be all continuation.
+                            // Keep the original frame start as the only index entry.
+                            if carry != capacity {
+                                return None;
+                            }
+                            #[cfg(feature = "wma-trace")]
+                            if !lossless {
+                                crate::wma_trace::record("pro-long-span");
+                            }
+                            pending = Some((total, length, false));
+                            continue;
+                        }
+                        bits.skip(carry - missing)?;
+                    }
+                    _ => {}
+                }
+                let mut after_carry = carry != 0;
+                while bits.pos < bits.end {
+                    let pos = bits.pos;
+                    let available = bits.end - pos;
+                    let length = bits.get(width.min(available))?;
+                    // A completed continuation can be followed by zero fill
+                    // in any packet. Fewer than width zero bits could also
+                    // start the next prefix. Let the next carry decide.
+                    let possible_padding = after_carry && length == 0;
+                    after_carry = false;
+                    if possible_padding && (available >= width || packet + 1 == packets) {
+                        while bits.pos < bits.end {
+                            if bits.get((bits.end - bits.pos).min(32))? != 0 {
+                                return None;
+                            }
+                        }
+                        break;
+                    }
+                    if starts.len() >= 4_000_000 {
+                        return None;
+                    }
+                    if available < width || length > available {
+                        prefix_bits = Default::default();
+                        prefix_bits.append(bits.clone(), available.saturating_sub(width))?;
+                    } else {
+                        let mut head = bits.clone();
+                        head.end = pos + length;
+                        record(starts.len(), read_header(head)?)?;
+                    }
+                    starts.push((packet, pos as u32));
+                    if available < width || length > available {
+                        pending = Some((available, length, possible_padding));
+                        break;
+                    }
+                    if length < width + 6 {
+                        return None;
+                    }
+                    bits.pos = pos + length - 1;
+                    if !bits.flag()? {
+                        break;
+                    }
                 }
             }
         }
@@ -531,10 +621,12 @@ impl Track {
         }
         Some(Self {
             lossless,
+            unprefixed,
+            packets,
             drc,
             rate,
             channels,
-            mix: speakers(channels, le(fmt, 20)?)?,
+            mix,
             n,
             edges: (0..=max_shift).map(|k| boundaries(rate, n >> k)).collect(),
             depth,
@@ -923,6 +1015,7 @@ impl Track {
         let mut data = vec![0; self.stride];
         let mut extra = vec![0; self.stride];
         let mut cached = None;
+        let mut group_end = 0;
         let mut previous = vec![vec![0.; self.n]; self.channels];
         let mut out = vec![[0.; 2]; 2 * self.n];
         let mut primed = false;
@@ -944,51 +1037,61 @@ impl Track {
             }
             let (packet, offset) = self.starts[index];
             crate::index::active()?;
-            if cached != Some(packet) {
-                r.seek(SeekFrom::Start(
-                    base.checked_add(packet as u64 * self.stride as u64)?,
-                ))
-                .ok()?;
-                data.truncate(self.stride);
-                r.read_exact(&mut data).ok()?;
-                cached = Some(packet);
-            }
             let pos = offset as usize;
-            // Reassemble payload bits without inserting byte-alignment
-            // gaps between continuation packets. The prefix bounds storage
-            // even when the first packet ends inside the prefix itself.
-            let mut end = self.stride * 8;
-            loop {
-                let mut b = Bits::new(&data);
-                b.pos = pos;
-                b.end = end;
-                let length = b.get(width);
-                if length.is_some_and(|n| n <= end - pos) {
-                    break;
+            if self.unprefixed {
+                if cached != Some(packet) {
+                    group_end =
+                        packet_group(r, base, packet, self.packets, self.stride, &mut data)?
+                            .1
+                            .end;
+                    cached = Some(packet);
                 }
-                r.read_exact(&mut extra).ok()?;
-                let mut tail = Bits::new(&extra);
-                tail.skip(6)?;
-                let declared = tail.get(width)?;
-                let final_fill = !self.lossless && declared == self.stride * 8;
-                let mut left = if final_fill {
-                    tail.end - tail.pos
-                } else {
-                    declared
-                };
-                if left == 0
-                    || left > tail.end - tail.pos
-                    || (!final_fill && end - pos + left > length.unwrap_or((1 << width) - 1))
-                {
-                    return None;
+            } else {
+                if cached != Some(packet) {
+                    r.seek(SeekFrom::Start(
+                        base.checked_add(packet as u64 * self.stride as u64)?,
+                    ))
+                    .ok()?;
+                    data.truncate(self.stride);
+                    r.read_exact(&mut data).ok()?;
+                    cached = Some(packet);
                 }
-                data.resize((end + left).div_ceil(8), 0);
-                while left > 0 {
-                    let room = 8 - end % 8;
-                    let take = left.min(room);
-                    data[end / 8] |= (tail.get(take)? << (room - take)) as u8;
-                    end += take;
-                    left -= take;
+                // Reassemble payload bits without inserting byte-alignment
+                // gaps between continuation packets. The prefix bounds storage
+                // even when the first packet ends inside the prefix itself.
+                let mut end = self.stride * 8;
+                loop {
+                    let mut b = Bits::new(&data);
+                    b.pos = pos;
+                    b.end = end;
+                    let length = b.get(width);
+                    if length.is_some_and(|n| n <= end - pos) {
+                        break;
+                    }
+                    r.read_exact(&mut extra).ok()?;
+                    let mut tail = Bits::new(&extra);
+                    tail.skip(6)?;
+                    let declared = tail.get(width)?;
+                    let final_fill = !self.lossless && declared == self.stride * 8;
+                    let mut left = if final_fill {
+                        tail.end - tail.pos
+                    } else {
+                        declared
+                    };
+                    if left == 0
+                        || left > tail.end - tail.pos
+                        || (!final_fill && end - pos + left > length.unwrap_or((1 << width) - 1))
+                    {
+                        return None;
+                    }
+                    data.resize((end + left).div_ceil(8), 0);
+                    while left > 0 {
+                        let room = 8 - end % 8;
+                        let take = left.min(room);
+                        data[end / 8] |= (tail.get(take)? << (room - take)) as u8;
+                        end += take;
+                        left -= take;
+                    }
                 }
             }
             if self.lossless {
@@ -996,15 +1099,29 @@ impl Track {
                 frame.pos = pos;
                 let begin = m.samples.len();
                 m.samples.resize(begin + self.n, [0.; 2]);
-                let kept = crate::wmalossless::decode_frame(
-                    &mut state,
-                    &mut frame,
-                    width,
-                    self.window.len() - 1,
-                    &self.mix,
-                    self.depth as usize,
-                    &mut m.samples[begin..],
-                )?;
+                let kept = if self.unprefixed {
+                    frame.end = group_end;
+                    crate::wmalossless::payload(
+                        &mut state,
+                        &mut frame,
+                        self.window.len() - 1,
+                        &self.mix,
+                        self.depth as usize,
+                        &mut m.samples[begin..],
+                        true,
+                    )?
+                    .1
+                } else {
+                    crate::wmalossless::decode_frame(
+                        &mut state,
+                        &mut frame,
+                        width,
+                        self.window.len() - 1,
+                        &self.mix,
+                        self.depth as usize,
+                        &mut m.samples[begin..],
+                    )?
+                };
                 if kept != self.origin(index + 1) - self.origin(index) {
                     return None;
                 }

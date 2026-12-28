@@ -1,6 +1,6 @@
 """Replay original Windows encoder test signals from a local WaxFlow checkout.
 
-Use codec/wmapro/testdata/corpus at 689f5a78b526cf996a783dae16ff93848e9cf969.
+Use codec/{wmapro,wmalossless}/testdata/corpus at 689f5a78b526cf996a783dae16ff93848e9cf969.
 The test never downloads media. FFmpeg supplies decoded channels, independently
 mixed here to match Bear Player's stereo speaker routing.
 """
@@ -20,6 +20,16 @@ PRO = {
     "pro-48000-6ch-24-384k": (6, 65536),
     "pro-48000-8ch-16-128k": (8, 65536),
     "pro-96000-2ch-24-384k": (2, 131072),
+}
+
+
+LOSSLESS = {
+    "ll-44100-2ch-16": (2, 16384),
+    "ll-44100-2ch-16-dup": (2, 16384),
+    "ll-44100-2ch-16-skip": (2, 15000),
+    "ll-44100-2ch-24": (2, 16384),
+    "ll-44100-2ch-24-pad": (2, 16384),
+    "ll-48000-6ch-24": (6, 8192),
 }
 
 
@@ -51,7 +61,8 @@ def check(path, examples, channels, frames):
     if not all(map(math.isfinite, out)) or not all(map(math.isfinite, ref)) or not any(ref):
         raise ValueError(f"{path.name} invalid PCM")
     error = max(abs(a-b) for a, b in zip(out, stereo(ref, channels), strict=True))
-    if error > 0.000002:
+    exact = path.stem in LOSSLESS and channels == 2
+    if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
     subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
     print(f"{path.name} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
@@ -61,6 +72,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--examples", type=Path, default=Path(__file__).resolve().parents[1]/"target/release/examples")
+    parser.add_argument("--lossless", action="store_true")
     args = parser.parse_args()
-    for stem, (channels, frames) in PRO.items():
+    for stem, (channels, frames) in (LOSSLESS if args.lossless else PRO).items():
         check(args.directory/(stem+".wma"), args.examples, channels, frames)

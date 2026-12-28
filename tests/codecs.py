@@ -3357,6 +3357,38 @@ with tempfile.TemporaryDirectory() as temp:
             assert example("pcm",stem+ext)==expected.tobytes(),(stem,ext)
         example("seek",stem+".wav",stem+".wma")
     print("WMA Lossless literal blocks, omitted low bits and indexed seeks OK")
+    # Windows 0x1a1 carries a DRC byte, then the trim flags and tiles
+    # without any frame length. Pack the same signal at three strides
+    # to exercise full continuations, multiple starts and a final trim.
+    for stride in (1100, 5000, 10000):
+        n=2048
+        width=(8*stride).bit_length()
+        capacity=8*stride-6-width
+        fmt=pack("<HHIIHHHHIIII",0x163,1,44100,88200,stride,16,18,16,4,0,0,0x1a1)
+        expected=array.array("f")
+        stream=""
+        starts=[]
+        for i in range(21):
+            trim=917 if i==20 else 0
+            values=[(j*719+i*103)%65536-32768 for j in range(n)]
+            for value in values[:n-trim]:
+                expected.extend((value/32768,)*2)
+            starts.append(len(stream))
+            body="11111"+f"{i:08b}"+("101"+f"{trim:012b}" if trim else "0")+"010"
+            body+="".join(f"{x%65536:016b}" for x in values)
+            more=i<20 and (len(stream)+len(body)+1)//capacity==len(stream)//capacity
+            stream+=body+str(int(more))
+        data=bytearray()
+        for i,pos in enumerate(range(0,len(stream),capacity)):
+            carry=next((x-pos for x in starts if pos<=x<pos+capacity),capacity)
+            packet=f"{i%16:04b}10"+f"{carry:0{width}b}"+stream[pos:pos+capacity]
+            data+=int(packet.ljust(stride*8,"1"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        name=f"lossless-unprefixed-{stride}.wav"
+        (root/name).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        assert example("pcm",name)==expected.tobytes(),stride
+        example("seek",name)
+    print("WMA Lossless unprefixed packet groups and trimmed seeks OK")
     # Split consecutive literal blocks. A packet can also
     # carry the following frame. Check the first and last PCM samples.
     for ch,mask in [(3,7),(4,51),(5,55),(6,63),(7,319),(8,1599)]:

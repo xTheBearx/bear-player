@@ -130,7 +130,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless seed field widths for all 16 shifts in adaptive stages and cross-channel filters
 - [x] WMA Lossless wide first differences through adaptive cascades, fixed integration, WAV and ASF seeks
 - [ ] Decode WMA Lossless arithmetic-coded residuals
-- [ ] Verify WMA Lossless prediction and seeking against original encoder output
+- [x] Verify WMA Lossless prediction and seeking against six original Windows encoder outputs including 0x01a1 unprefixed frames, duplicate channels, 24-bit padding, final trims and 5.1 downmix
 - [x] Experimental ten- and sixteen-pole WMA Voice comfort noise with spectral and level comparisons, trimmed durations and WAV/ASF seeks
 - [x] WMA Voice type 0 comfort noise using all 840 excitation positions with long-lag correlation and frame energy checks
 - [x] WMA Voice type 1 fixed-codebook speech and transitions to and from comfort noise in WAV and ASF

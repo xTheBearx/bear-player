@@ -392,8 +392,15 @@ mid-frame joins and unequal groups for three to eight channels.
 Reset, continuation and literal blocks can occur in the same frame.
 Literal channel planes contain 16- or 24-bit signed samples,
 optionally with a common number of trailing zero bits omitted.
-The reader shares the WMA Professional packet index and continuation
-handling. The first frame has no priming delay. Optional frame positions
+Length-prefixed streams share the WMA Professional packet index and
+continuation handling. Windows profile 0x01a1 instead supplies a DRC
+byte and no frame lengths. The reader joins the continuation bits from
+successive packets until it has all frames beginning in the first
+packet, with a 1 MiB bound per group. It decodes the group to locate
+each trailer, retaining frame positions and reset and trim information.
+Opening a large file of this profile therefore costs a full decode pass.
+Playback reloads groups on demand. DRC metadata is consumed without
+gain adjustment. LPC remains unsupported. The first frame has no priming delay. Optional frame positions
 can span packet boundaries. The second position is a tail count. A sparse
 index accumulates the removed samples so duration and random seeks follow
 the playable timeline. A partially trimmed frame still updates all predictor
@@ -417,8 +424,10 @@ of the folded residual. Previous sample and residual signs control the
 filter updates. After prediction the decoder restores the common factor
 (1 through 256) and any omitted low bits. Continuation frames retain
 the residual estimate, filter weights and unscaled sample history. New history
-adapts at half the reset rate. Older entries in a partially filled delay
-line retain the reset rate until replaced. Seeking replays from the nearest
+adapts at half the reset rate. Windows profile 0x01a1 rescales the whole active delay
+line. In the prefixed profiles older entries in a partially filled delay
+line retain the reset rate until replaced. Filter history saturates to the
+source precision. Each following stage receives the full difference. Seeking replays from the nearest
 indexed reset or cached predictor state. Up to 256 checkpoints spaced
 128 frames apart supplement the most recent playback position. A first
 seek into a long chain can require decoding from its beginning.
@@ -480,7 +489,16 @@ against independent PCM, including both bit depths, silent channels,
 escaped residuals and indexed seeks. Three to eight channels use the
 WMA Professional stereo downmix. The predictive fixtures end on a packet
 boundary because the reference decoder interpreted trailing padding as
-another frame. Real encoder interoperability remains unverified.
+another frame.
+
+For Windows profile validation, see the [bitstream measurements](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-lossless-bitstream.md)
+and [original encoder test signals](https://github.com/ColeSpringer/WaxFlow/tree/689f5a78b526cf996a783dae16ff93848e9cf969/codec/wmalossless/testdata/corpus).
+Build release examples pcm and seek, then run
+`python tests/wma_corpus.py --lossless /path/to/codec/wmalossless/testdata/corpus`.
+The test requires exact stereo output for five 16/24-bit files and
+checks the 5.1 downmix within 0.000002. It also checks sample counts
+and indexed seeks. A generated literal regression varies packet size
+to cover full continuation packets and multiple starts per packet.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
 8- to 32-bit audio with one to eight channels, 18 bytes of codec data and base options 0x40, 0x42, 0x44 or 0x46.
