@@ -377,6 +377,7 @@ impl Sequence {
                 } else {
                     match (byte >> 3) & 7 {
                         0 | 1 => Some(12),
+                        2 | 3 => Some(0),
                         4..=6 => Some(8),
                         7 => Some(14),
                         _ => None,
@@ -884,6 +885,15 @@ impl Sequence {
                 }
                 return self.interlaced_prediction(bits, w, h, decoder, bidir);
             }
+        }
+        if self.advanced.is_some_and(|a| a.interlace)
+            && self.advanced_type(data) == Some(0)
+            && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
+        {
+            let frame = self.field_pair(data, pos, w, h, Some(decoder))?;
+            decoder.past = decoder.reference.take();
+            decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
+            return decoder.present(frame, w, h);
         }
         if self.b_picture(data) {
             let payload;
@@ -1814,9 +1824,6 @@ impl Sequence {
             return None;
         }
         let pair = b.get(3)?;
-        if !matches!(pair, 0 | 1 | 4..=7) {
-            return None;
-        }
         if adv.counter {
             b.skip(8)?;
         }
@@ -1843,7 +1850,17 @@ impl Sequence {
             }
         }
         let fh = h.div_ceil(2);
-        let first = if matches!(pair, 4 | 5) {
+        let first = if matches!(pair, 2 | 3) {
+            self.predict_field(
+                b,
+                w,
+                fh,
+                !top_first,
+                rounding,
+                None,
+                decoder.and_then(|d| d.reference.as_deref()),
+            )?
+        } else if matches!(pair, 4 | 5) {
             self.b_field(b, w, h, !top_first, rounding, None, decoder?)?
         } else {
             self.intra_plane_set(b, w, fh, false)?
@@ -1858,8 +1875,16 @@ impl Sequence {
                 Some(&first),
                 decoder?,
             )?
-        } else if pair == 1 {
-            self.predict_second_field(Bits::new(&second), w, fh, top_first, rounding, &first)?
+        } else if matches!(pair, 1 | 3) {
+            self.predict_field(
+                Bits::new(&second),
+                w,
+                fh,
+                top_first,
+                rounding,
+                Some(&first),
+                decoder.and_then(|d| d.reference.as_deref()),
+            )?
         } else {
             self.intra_plane_set(Bits::new(&second), w, fh, false)?
         };
@@ -2024,25 +2049,46 @@ impl Sequence {
         codes.filter(&mut field, mw * 16, true);
         Some(field)
     }
-    // ST 421 Table 88. A one-reference P field can use the preceding
-    // I field in the same picture. Predict motion in coded units before
-    // converting to quarter samples and applying the half-line parity shift.
-    fn predict_second_field(
+    // ST 421 Table 88. REFFIELD selects the latest field (opposite
+    // polarity) or the preceding same-polarity reference. The first
+    // field of this picture becomes available before decoding the second.
+    fn predict_field(
         &self,
         mut b: Bits,
         w: usize,
         h: usize,
-        top_first: bool,
+        bottom: bool,
         rounding: bool,
-        first: &[u8],
+        paired: Option<&[u8]>,
+        previous: Option<&[u8]>,
     ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
             b.skip(2)?;
         }
-        if b.get(2)? != 0 {
+        if b.flag()? {
             return None;
-        } // NUMREF=0, REFFIELD=0
+        } // Two-reference prediction
+        let same = b.flag()?;
+        let mut separated = Vec::new();
+        let first = if let Some(first) = paired.filter(|_| !same) {
+            first
+        } else {
+            let frame = previous?;
+            let width = w.next_multiple_of(16);
+            let height = (2 * h).next_multiple_of(16);
+            let mut base = 0;
+            for factor in [1, 2, 2] {
+                let stride = width / factor;
+                for row in 0..h.next_multiple_of(16) / factor {
+                    let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom == same);
+                    let start = base + y * stride;
+                    separated.extend_from_slice(frame.get(start..start + stride)?);
+                }
+                base += stride * (height / factor);
+            }
+            &separated
+        };
         let mut ranges = [0; 2];
         for (level, enabled) in ranges.iter_mut().zip([self.extended, self.extended_dmv]) {
             if enabled {
@@ -2086,7 +2132,7 @@ impl Sequence {
             }
             for axis in 0..2 {
                 let limit = 1 << (WIDTHS[ranges[0]][axis] - 1);
-                let bias = i32::from(top_first && axis == 1);
+                let bias = i32::from(!same && bottom && axis == 1);
                 v[axis] =
                     (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
             }
@@ -2099,7 +2145,9 @@ impl Sequence {
                 let stride = mw * side;
                 let nominal = if factor == 1 { luma } else { chroma };
                 let mut mv = nominal;
-                mv[1] += if top_first { 2 } else { -2 };
+                if !same {
+                    mv[1] += if bottom { 2 } else { -2 };
+                }
                 // FASTUVMC rounds the displaced sample, after the parity shift.
                 if factor == 2 && self.fast_uv {
                     mv = mv.map(|t| t / 2 * 2);

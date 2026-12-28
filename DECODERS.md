@@ -177,7 +177,9 @@ Combining direct and explicit prediction in a field, nonzero B-field motion
 differences and two-reference P fields remain unsupported.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
-luma and chroma in field order. I/P pairs support a second field referencing
+luma and chroma in field order. P/I and P/P pairs can predict from the
+previous picture or from the first field in the current picture. Both field
+orders support single-reference selection. I/P pairs support a second field referencing
 the first with one motion vector per macroblock. All four single-reference
 motion tables support signed differences, half- and quarter-pixel prediction
 and FASTUVMC rounding after the field parity offset. P fields accept

@@ -2711,6 +2711,25 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","ip.vc1","-c","copy","-packet_size","512","ip.wmv")
     compare_video("ip.wmv",16)
     example("seek","ip.wmv")
+    # A P first field reads the previous woven anchor. A P second
+    # field can refer to that anchor or the newly decoded first field.
+    for case in range(4):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+        order=str(case%2)+"010"
+        for i in range(8):
+            kind=[0,2,3,3][i%4]
+            for j in range(2):
+                prefix="11"+f"{kind:03b}"+order if not j else ""
+                if kind & (2>>j):
+                    body="100110"+str(case//2)+"1"+"0"*8+"110"+"001101"+str(i%2)+"1"*39
+                else:
+                    body=field_body(2*i+j)
+                stream+=unit(13-j,prefix+body)
+        name=f"ppair-{case}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
     # MBMODE 4 in the second field. Cycle all eight mode and CBP
     # tables and mix uncoded predictions with coded luma blocks.
     def field_residual(i,kind=0,direction=""):

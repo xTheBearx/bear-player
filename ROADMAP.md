@@ -104,6 +104,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Forward, backward and interpolated prediction within stationary VC-1 B fields
 - [x] Direct VC-1 B/B, B/BI and BI/B field pairs with stationary references and raw or compressed prediction maps
 - [x] Separate VC-1 P and B field loop filtering with split transforms and visible-line edge extension
+- [x] VC-1 P/I and P/P field pairs with same- and opposite-parity reference selection and reverse seeking
 - [x] VC-1 single-reference P-field motion differences with signed vectors, parity offsets, chroma rounding and filtering
 - [x] Separate VC-1 B-field residuals for stationary direct, forward, backward and interpolated macroblocks
 - [x] Separate VC-1 P-field residuals with stationary prediction, including split transforms
