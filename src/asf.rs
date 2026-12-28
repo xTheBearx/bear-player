@@ -156,7 +156,10 @@ impl Parser {
                 if correction.first().is_some_and(|v| *v > 1) {
                     continue;
                 }
-                if matches!(short(fmt, 0)?, 1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000) {
+                if matches!(
+                    short(fmt, 0)?,
+                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 0x160 | 0x161
+                ) {
                     sel = Some((id & 127, fmt.to_vec()))
                 }
             }
@@ -192,6 +195,7 @@ impl Parser {
 enum Audio {
     Coded(Box<stream::Compressed>),
     Pcm(Vec<u8>, usize),
+    Wma(wma::Track),
 }
 pub(crate) struct Reader {
     input: BufReader<Elementary>,
@@ -203,6 +207,11 @@ impl Reader {
         let end = p.track.length;
         let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
         let (audio, count) = match short(&p.fmt, 0)? {
+            0x160 | 0x161 => {
+                let t = wma::Track::new(&p.fmt, end)?;
+                let count = t.count();
+                (Audio::Wma(t), count as u64)
+            }
             1 | 3 | 6 | 7 => {
                 let stride = short(&p.fmt, 12)?;
                 if stride == 0
@@ -224,6 +233,7 @@ impl Reader {
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
         match &mut self.audio {
+            Audio::Wma(t) => t.load(&mut self.input, 0, m, n),
             Audio::Coded(d) => d.load(&mut self.input, m, n),
             Audio::Pcm(fmt, stride) => {
                 m.origin = n / 32768 * 32768;

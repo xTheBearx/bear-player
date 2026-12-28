@@ -12,6 +12,7 @@ enum Layout {
     Flac(Flac),
     Audio(Box<Compressed>),
     Wave(Vec<u8>),
+    Wma(wma::Track),
     Au(Vec<u8>),
     Y4(Vec<u8>),
 }
@@ -119,6 +120,19 @@ impl Stream {
                         b"fmt " if n <= 4096 => fmt = Some(read(&mut file, p, n)?),
                         b"data" => {
                             let fmt = fmt?;
+                            if matches!(short(&fmt, 0)?, 0x160 | 0x161) {
+                                let bytes = if n == u32::MAX as usize {
+                                    data64?
+                                } else {
+                                    n as u64
+                                };
+                                if p.checked_add(bytes)? > end {
+                                    return None;
+                                }
+                                let track = wma::Track::new(&fmt, bytes)?;
+                                let count = track.count();
+                                break (Layout::Wma(track), p, 1, count as u64);
+                            }
                             let stride = short(&fmt, 12)?;
                             if stride != short(&fmt, 2)? * short(&fmt, 14)? / 8 {
                                 return None;
@@ -192,8 +206,10 @@ impl Stream {
         };
         if stride == 0
             || len == 0
-            || (!matches!(layout, Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_))
-                && base.checked_add(len)? > end)
+            || (!matches!(
+                layout,
+                Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_) | Layout::Wma(_)
+            ) && base.checked_add(len)? > end)
             || len % stride as u64 != 0
         {
             return None;
@@ -208,6 +224,9 @@ impl Stream {
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let n = n.min(self.count - 1);
+        if let Layout::Wma(t) = &self.layout {
+            return t.load(&mut self.file, self.base, m, n);
+        }
         if let Layout::Asf(a) = &mut self.layout {
             return a.load(m, n);
         }
@@ -237,7 +256,11 @@ impl Stream {
         m.frames.clear();
         m.origin = start;
         match &self.layout {
-            Layout::Mpeg(_) | Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_) => unreachable!(),
+            Layout::Mpeg(_)
+            | Layout::Audio(_)
+            | Layout::Flac(_)
+            | Layout::Asf(_)
+            | Layout::Wma(_) => unreachable!(),
             Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
             Layout::Au(h) => {
                 let mut data = h.clone();

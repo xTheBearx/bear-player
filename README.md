@@ -41,7 +41,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
-| ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3 and AC-3. WMA and WMV are still unsupported. |
+| ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and fixed-block WMA Standard v1 and v2. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
 | M1V, M2V, MPG, MPEG, VOB | MPEG-1/2 4:2:0 frame pictures with frame prediction. Indexed playback. Standard program stream audio IDs for Layer II/III |
 | TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |

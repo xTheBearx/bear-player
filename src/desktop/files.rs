@@ -107,6 +107,7 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                     "ac3"
                         | "eac3"
                         | "asf"
+                        | "wma"
                         | "ec3"
                         | "mp2"
                         | "mp3"

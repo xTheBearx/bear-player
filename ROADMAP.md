@@ -56,7 +56,9 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Opus hybrid mode and mode transitions
 - [x] Opus multistream mapping family 1 and stereo downmix through 7.1
 - [x] ASF fixed-packet audio reader with packed and fragmented payloads and indexed seeking
-- [ ] WMA and WMV
+- [x] WMA Standard v1 and v2 fixed-block playback and indexed seeking in ASF and WAV
+- [ ] WMA reservoir, variable blocks, noise substitution and other WMA profiles
+- [ ] WMV
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

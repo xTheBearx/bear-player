@@ -34,6 +34,7 @@ pub mod text;
 mod timing;
 mod transport;
 mod vorbis;
+mod wma;
 pub use timing::Timeline;
 #[derive(Clone, Debug)]
 pub struct BlockInfo {
@@ -262,6 +263,9 @@ impl Media {
     }
     fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
         let mut tag = short(f, 0)?;
+        if matches!(tag, 0x160 | 0x161) {
+            return wma::decode(self, f, d);
+        }
         if tag == 65534 {
             if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
                 return None;

@@ -442,6 +442,22 @@ with tempfile.TemporaryDirectory() as temp:
         assert rms<0.0001,(name,rms)
         example("seek",name)
     print("ASF fragmented and packed audio, PCM comparison and seek OK")
+    # Fixed-size WMA Standard frames. Cross multiple indexed read windows
+    # with two distinct channels, fragmented payloads and mono noise.
+    for version,rate,ch in [(1,8000,1),(1,22050,2),(1,44100,2),(2,22050,1),
+                            (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]:
+        name=f"audio-v{version}-{rate}-{ch}"
+        source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
+                f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1")
+        ff("-f","lavfi","-i",source,"-c:a",f"wmav{version}","-b:a","128k",name+".wav")
+        ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+        actual=array.array("f",example("pcm",name+".wma"))
+        ref=array.array("f",ff("-i",name+".wma","-f","f32le","-"))
+        assert len(actual)==2*len(ref)//ch and len(ref)>rate//2
+        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(actual))<0.00002,name
+        assert actual.tobytes()==example("pcm",name+".wav")
+        example("seek",name+".wav",name+".wma")
+    print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
     # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
     # interval. The custom map starts after chanmape at bit 52 of stream 1.
     raw=base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())

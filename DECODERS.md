@@ -95,7 +95,21 @@ The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bit
 
 ## ASF audio
 
-The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets, discontinuous timelines, ASF video, WMA and WMV remain unsupported.
+The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets, discontinuous timelines, ASF video and WMV remain unsupported.
+
+WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
+Both accept 8, 22.05 and 44.1 kHz. Version 2 also accepts 32 and 48 kHz.
+This subset requires VLC exponents, no reservoir, no noise substitution and
+at least two coded bits per sample across the stream (minimum 32 kb/s).
+WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
+The reader reconstructs overlap from one preceding packet, discards two
+startup blocks and drains the final window at EOF.
+
+The two run/level tables in books 89 and 90 were measured with synthetic
+packets. Each candidate prefix was tested with opposite signs and an end
+marker. The position and magnitude of the isolated transform coefficient
+identify the symbol. Regression tests compare complete waveforms and random
+seeks using generated tones and noise.
 
 ## VP8
 
