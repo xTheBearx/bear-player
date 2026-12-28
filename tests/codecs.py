@@ -1479,24 +1479,32 @@ with tempfile.TemporaryDirectory() as temp:
             assert len(actual)==2*len(expected) and max(expected)>0.00001
             assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.000002,stem
             example("seek",stem+".wav",stem+".wma")
+            # Flags 12 and 20 both reach the 128-sample minimum at
+            # this bitrate. Check the whole hierarchy against FFmpeg.
+            wave[40 if version==1 else 42]=12
+            name=stem+"-12.wav"
+            (root/name).write_bytes(wave)
+            assert ff("-i",name,"-f","f32le","-")==expected.tobytes()
+            assert example("pcm",name)==actual.tobytes()
+            example("seek",name)
     print("WMA1 and WMA2 line spectral pairs and indexed seeks OK")
     # WMA1 uses single-bin band boundaries. Check the first boundary
     # directly using the cosine sum, independent of the FFT implementation.
-    for shift in (1,2,3):
+    for shift in (1,2,3,4):
         n=2048>>shift
         stem=f"v1-vlc-{n}"
         wave=bytearray((root/"lsp-1-44100-base.wav").read_bytes())
         start=wave.index(b"data")+8
         stride=int.from_bytes(wave[32:34],"little")
-        wave[40]=5
+        wave[40]=13 if shift==4 else 5
         frames=bytearray()
-        size=f"{shift:02b}"
+        size=format(shift,"03b" if shift==4 else "02b")
         for i in range(8):
             packet=size*2 if i==0 else ""
             for block in range(1<<shift):
                 packet+=size+"1"+"0111011"
-                # Absolute exponent 20, then +1 and 23 zero differences.
-                packet+=("1"+"01010"+"1010"+"0"*23) if block==0 else "0"
+                # At 128 samples three adjacent band boundaries coincide.
+                packet+=("1"+"01010"+"1010"+"0"*(20 if n==128 else 23)) if block==0 else "0"
                 packet+="000"*6+"011110"
             frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
         wave[start:]=frames
@@ -1506,7 +1514,7 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         pcm=array.array("f",example("pcm",stem+".wav"))
         assert len(pcm)==7*2048*2 and pcm.tobytes()==example("pcm",stem+".wma")
-        edge={1024:5,512:2,256:1}[n]
+        edge={1024:5,512:2,256:1,128:1}[n]
         def sample(t):
             phase=math.pi*(t+0.5)/n
             value=sum((10**(-1/16) if j<edge else 1)*math.cos((phase+math.pi/2)*(j+3.5))

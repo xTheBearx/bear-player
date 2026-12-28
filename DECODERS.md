@@ -188,14 +188,14 @@ frame in the first packet and at least one frame start in every packet, with
 a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
 WMA2 also accepts variable transforms from 128 to 2048 samples at
 all nine rates with
-flags 4–7, 20–23 and 28–31. Adjacent window sizes control the overlap ramps.
+flags 4–7, 12–15, 20–23 and 28–31. Adjacent window sizes control the overlap ramps.
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
 checkpoints). A first seek can scan earlier packets without running their
 inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Short-window noise substitution uses the current
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
 frequency grid. Experimental WMA1 variable VLC uses the WMA1 single-bin grid
-for each block size. Synthetic 256, 512 and 1024 sample blocks match a direct
+for each block size. Synthetic 128, 256, 512 and 1024 sample blocks match a direct
 cosine sum. Full-size mono VLC payloads repacked with variable-window headers
 match the original fixed-window PCM at eight rates from 11.025 to 48 kHz.
 FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
