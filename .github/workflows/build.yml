@@ -25,10 +25,21 @@ jobs:
       - if: runner.os == 'Linux'
         run: python3 tests/codecs.py
       - run: cargo build --release --locked
+      - if: runner.os == 'Linux'
+        run: python3 packaging/linux.py
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+          .\packaging\windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: bear-player-${{ runner.os }}
           path: |
             target/release/bear-player.exe
+            target/release/bear-player-setup.exe
+            target/release/*.deb
             target/release/bear-player
           if-no-files-found: error

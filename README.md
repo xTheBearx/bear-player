@@ -19,6 +19,10 @@ Use `--portable` to store history and seek indexes in a writable bear-player dir
 
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
 
+## Packages
+
+The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6). The Windows packaging script runs an unattended install and uninstall in a fresh temporary directory.
+
 ## Build and run
 
 Use 64-bit Rust 1.93 or newer with Cargo.
@@ -133,6 +137,12 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Picture in picture, pin or unpin window | Y, U |
 | Toggle captions, earlier, later | C, G, H |
 | Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
+
+## Custom controls
+
+Copy [bindings.txt](packaging/bindings.txt) into the same directory as history.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
+
+Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
 ## Verification
 

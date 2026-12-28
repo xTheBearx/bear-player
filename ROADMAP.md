@@ -70,7 +70,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Album art, video thumbnails and folder monitoring
 - [x] Recent and continue-watching sections, named bookmarks
 - [x] Episode identification and ordering
-- [ ] Custom keyboard and mouse-wheel bindings
+- [x] Custom keyboard and mouse-wheel bindings
 - [ ] Tray, Windows media keys and Linux MPRIS
 - [x] Portable storage and privacy mode
 - [ ] HTTP, HTTPS, internet radio and network buffer controls

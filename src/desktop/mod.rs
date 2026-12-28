@@ -1,4 +1,5 @@
 use super::*;
+mod bindings;
 mod captions;
 mod capture;
 mod deinterlace;
@@ -84,6 +85,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
@@ -687,6 +689,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.ui.history = History::read(portable);
         if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
             let _ = bear_player::set_index_directory(dir.join("indexes"));
+            if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
+                match bindings::Bindings::parse(&text) {
+                    Ok(keys) => p.ui.bindings = keys,
+                    Err(e) => p.msg = e,
+                }
+            }
         }
     }
     let args = std::env::args_os()
@@ -795,37 +803,52 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 } => {
                     let ctrl = keymod
                         .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
-                    match k {
-                        K::Escape if p.ui.pip.is_some() => Action::Key(K::Y),
-                        K::Escape if p.ui.menu.is_some() => Action::Hide,
-                        K::Escape if c.window().fullscreen_state() != FullscreenType::Off => {
-                            Action::Key(K::F)
+                    if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
+                        binding
+                    } else {
+                        match k {
+                            K::AudioPlay => Action::Key(K::Space),
+                            K::AudioPrev => Action::Key(K::P),
+                            K::AudioNext => Action::Key(K::N),
+                            K::AudioStop => Action::Key(K::S),
+                            K::Escape if p.ui.pip.is_some() => Action::Key(K::Y),
+                            K::Escape if p.ui.menu.is_some() => Action::Hide,
+                            K::Escape if c.window().fullscreen_state() != FullscreenType::Off => {
+                                Action::Key(K::F)
+                            }
+                            K::Escape => {
+                                p.remember();
+                                return Ok(());
+                            }
+                            K::L if ctrl => Action::Menu(Menu::Library),
+                            K::F if ctrl => Action::Menu(Menu::Search),
+                            K::B if ctrl => Action::Menu(Menu::Bookmark),
+                            K::T if ctrl => Action::Tab(None),
+                            K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => {
+                                Action::Tab(Some(0))
+                            }
+                            K::O if ctrl => Action::Dialog(Dialog::Open),
+                            K::S if ctrl => Action::Dialog(Dialog::Save),
+                            K::D if ctrl => Action::Dialog(Dialog::Folder),
+                            K::A if ctrl => Action::Dialog(Dialog::Add),
+                            K::Num1 => Action::View(Layout::Split),
+                            K::Num2 => Action::View(Layout::Cinema),
+                            K::Num3 => Action::View(Layout::Compact),
+                            K::Q => Action::ToggleQueue,
+                            K::Delete => Action::Remove,
+                            K::F4 => Action::Menu(Menu::Find),
+                            K::V => Action::Menu(Menu::Video),
+                            K::J => Action::Menu(Menu::Chapters),
+                            K::T => Action::Menu(Menu::Subtitles),
+                            K::A => Action::Menu(Menu::Audio),
+                            _ => Action::Key(k),
                         }
-                        K::Escape => {
-                            p.remember();
-                            return Ok(());
-                        }
-                        K::L if ctrl => Action::Menu(Menu::Library),
-                        K::F if ctrl => Action::Menu(Menu::Search),
-                        K::B if ctrl => Action::Menu(Menu::Bookmark),
-                        K::T if ctrl => Action::Tab(None),
-                        K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => Action::Tab(Some(0)),
-                        K::O if ctrl => Action::Dialog(Dialog::Open),
-                        K::S if ctrl => Action::Dialog(Dialog::Save),
-                        K::D if ctrl => Action::Dialog(Dialog::Folder),
-                        K::A if ctrl => Action::Dialog(Dialog::Add),
-                        K::Num1 => Action::View(Layout::Split),
-                        K::Num2 => Action::View(Layout::Cinema),
-                        K::Num3 => Action::View(Layout::Compact),
-                        K::Q => Action::ToggleQueue,
-                        K::Delete => Action::Remove,
-                        K::F4 => Action::Menu(Menu::Find),
-                        K::V => Action::Menu(Menu::Video),
-                        K::J => Action::Menu(Menu::Chapters),
-                        K::T => Action::Menu(Menu::Subtitles),
-                        K::A => Action::Menu(Menu::Audio),
-                        _ => Action::Key(k),
                     }
+                }
+                Event::MouseWheel { y, .. }
+                    if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() =>
+                {
+                    p.ui.bindings.wheel(y).unwrap()
                 }
                 Event::MouseWheel { y, .. } => {
                     if p.ui.menu.is_some() {
