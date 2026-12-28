@@ -91,6 +91,8 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
             "--proto-redir",
             "=https",
             "-fsSL",
+            "--write-out",
+            "%{http_code}",
             "--max-redirs",
             "5",
             "--connect-timeout",
@@ -109,11 +111,20 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
         .stdout
         .take()
         .unwrap()
-        .take(limit + 1)
+        .take(limit + 4)
         .read_to_end(&mut bytes);
-    if !child.wait().is_ok_and(|s| s.success()) || read.is_err() || bytes.len() as u64 > limit {
+    let status = child.wait().map_err(|_| "GitHub request failed")?;
+    if status.code() == Some(22) && bytes == b"404" && url.ends_with("/releases/latest") {
+        return Err("No stable release published");
+    }
+    if !status.success()
+        || read.is_err()
+        || bytes.len() as u64 > limit + 3
+        || !bytes.ends_with(b"200")
+    {
         return Err("GitHub request failed");
     }
+    bytes.truncate(bytes.len() - 3);
     Ok(bytes)
 }
 impl Release {
