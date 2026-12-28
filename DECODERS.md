@@ -103,7 +103,10 @@ the rendered pictures against reference YUV using the MPEG IDCT tolerance.
 
 Indexed playback reads one picture at a time (32 MiB compressed limit) and
 can read supported audio alongside it. Picture timestamps must increase.
-Each track starts at zero, so intentional offsets between tracks are lost.
+The first ASF payload timestamps set the relative start of the two tracks.
+Delayed audio starts with silence rounded to the nearest sample. Delayed
+video holds black until its first picture. Later audio discontinuities and
+codec-specific latency corrections are outside this timing model.
 The last picture uses the mean interval, or 40 ms for a single picture.
 A fully skipped WMV1 picture or a WMV2 picture using the supported zero-motion,
 zero-residual pattern reuses the preceding reference. The index validates the

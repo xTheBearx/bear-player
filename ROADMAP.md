@@ -99,6 +99,7 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Malformed and truncated inputs, deterministic image and PCM decoder fuzz tests
 - [x] Indexed A/V timing measurements across AVC, HEVC, VP8, VP9, MPEG-1/2, AAC, Vorbis, Opus (SILK, CELT, hybrid and 5.1 multistream), AC-3, E-AC-3 (including adaptive hybrid transforms) and MP2
 - [x] AV1 frame-edge cropping, odd dimensions and WebM/Opus and MP4/AAC flash and pulse sync tests
+- [x] ASF audio and video start offsets with delayed-track seek tests
 - [ ] Extend reference and synchronization coverage as remaining codecs land
 - [ ] Physical Windows and Linux tests
 

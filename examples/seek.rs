@@ -87,6 +87,13 @@ fn main() {
             }
         }
         let count = all.frames.len();
+        if path.ends_with("late-video.wmv") {
+            for media in [&all, &live] {
+                assert_eq!(media.timeline.frame(0.199, media.fps), 0);
+                assert_eq!(media.timeline.frame(0.201, media.fps), 1);
+                assert_eq!(media.timeline.frame(0.241, media.fps), 2);
+            }
+        }
         if path.file_stem().is_some_and(|s| s == "vfr") {
             for i in 0..count {
                 let t = (i + i / 2) as f64 / 25.;

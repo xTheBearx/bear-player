@@ -571,6 +571,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert example("rgb","mixed.wmv")==example("rgb","intra1.wmv")
     assert example("pcm","mixed.wmv")==example("pcm","audio-v2-44100-2.wma")
     example("seek","mixed.wmv")
+    # Delayed audio spans a full 32768-sample window. Delayed video
+    # holds one black picture until the first timestamp.
+    ff("-i","intra1.wmv","-itsoffset","0.8","-i","audio-v2-44100-2.wma",
+       "-c","copy","late-audio.wmv")
+    ff("-itsoffset","0.2","-i","intra1.wmv","-i","audio-v2-44100-2.wma",
+       "-c","copy","late-video.wmv")
+    assert example("pcm","late-audio.wmv")==bytes(35280*8)+example("pcm","mixed.wmv")
+    assert example("rgb","late-video.wmv")==bytes(160*120*3)+example("rgb","mixed.wmv")
+    example("seek","late-audio.wmv","late-video.wmv")
     # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
     # interval. The custom map starts after chanmape at bit 52 of stream 1.
     raw=base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())
