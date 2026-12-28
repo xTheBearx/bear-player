@@ -1530,6 +1530,55 @@ with tempfile.TemporaryDirectory() as temp:
             print(stem,"RMS error",rms)
             assert rms<0.00002 and max(ref)>0.01
 
+    # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
+    for rate in [8000,11025,12000,16000,22050]:
+        for case in ["steady","vary","low","high","mixed"]:
+            rng=random.Random(987)
+            stem=f"window-{rate}-{case}"
+            private=bytearray(46)
+            wide=rate>=16000
+            private[18:22]=pack("<I",4096 if wide else 0)
+            groups="".join(f"{j//3:03b}" for j in range(17))
+            private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+            fmt=pack("<HHIIHHH",10,1,rate,2400,144,16,46)+private
+            data=bytearray()
+            first=rate*25//10000
+            span=(rate*185+5000)//10000-first
+            n=(span-1).bit_length()
+            for i in range(132):
+                bits=f"{i%16:04b}0000001"+"0"*11+"10"
+                for j in range(3):
+                    k=3*i+j
+                    spectral=34 if wide else 24
+                    bits+=f"{rng.getrandbits(spectral):0{spectral}b}"
+                    pitch=100 if case=="steady" else first+k%10 if case=="low" else 60+(k*3)%80
+                    if case=="high":
+                        pitch=first+span-1-(k%15)
+                    if case=="mixed" and k%5==2:
+                        bits+="01"+f"{20:08b}{32:06b}{87:08b}{32:06b}"
+                        continue
+                    off=(k*37)%94
+                    prefix=f"{off:06b}" if off<54 else f"{54+(off-54)//4:06b}{(off-54)%4:02b}"
+                    bits+="10"+f"{pitch-first:0{n}b}"+prefix
+                    for block in range(2):
+                        width=12 if block or off<54 else 10
+                        bits+=f"{rng.getrandbits(width):0{width}b}"
+                        bits+=f"{rng.randrange(4):04b}{rng.getrandbits(1):01b}{rng.randrange(64):07b}"
+                data+=int(bits.ljust(1152,"0"),2).to_bytes(144,"big")
+            body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+            raw=example("pcm",stem+".wav")
+            ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+            assert raw==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+            actual=array.array("f",raw)[::2]
+            ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            assert len(actual)==len(ref)==132*480
+            err=[abs(a-max(-1,min(1,b))) for a,b in zip(actual,ref)]
+            rms=math.sqrt(sum(x*x for x in err)/len(err))
+            print(stem,"RMS error",rms)
+            assert rms<0.00002 and max(ref)>0.01
+
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):
         rng=random.Random(321)

@@ -122,7 +122,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Voice 48- and 60-bit residual spectral coding for supported modes, both interpolation tables, split packets and seek comparisons
 - [x] WMA Voice adaptive Hamming modes 8 through 16 with fractional pitch, gain history and five-rate mixed-mode seeks
 - [x] WMA Voice asymmetric pulse modes 3 through 7, eighth-sample pitch interpolation and transitions between adaptive modes
-- [ ] Decode WMA Voice pitch-adaptive window mode 2, remaining noise modes, postfiltering and embedded music
+- [x] WMA Voice type 2 pitch-adaptive windows with all 94 offsets, fixed speech transitions and WAV/ASF seeks
+- [ ] Decode remaining WMA Voice noise modes, postfiltering and embedded music
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

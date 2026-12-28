@@ -31,7 +31,7 @@ enum Issue {
 }
 fn block_count(mode: usize) -> usize {
     match mode {
-        3 | 4 => 2,
+        2..=4 => 2,
         5..=7 => 4,
         _ => 2 << ((mode - 8) / 3),
     }
@@ -79,6 +79,19 @@ fn parse(
         let payload = match codes[code] {
             0 => read(8)? as u64,
             1 => SPEECH | read(28)? as u64,
+            2 => {
+                let min = rate * 25 / 10000;
+                let range = (rate * 185 + 5000) / 10000 - min;
+                let idx = read((range - 1).ilog2() as usize + 1)?;
+                if idx >= range {
+                    return Err(Issue::Invalid);
+                }
+                // The two extra position bits in an extended window
+                // replace two bits of the first block's pulse field.
+                adaptive
+                    .push(((min + idx) as u64) << 54 | (read(27)? as u64) << 27 | read(27)? as u64);
+                ADAPTIVE | 2
+            }
             mode @ 3..=16 => {
                 let blocks = block_count(mode);
                 let doubles = [0, 2, 5][(mode + 1) % 3];
@@ -257,8 +270,150 @@ fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize, t: f64) ->
     std::array::from_fn(|i| (polys[0][i + 1] + polys[1][i + 1]) * 0.5)
 }
 
+fn previous_pitch(last: usize, pitch: usize) -> usize {
+    if last.abs_diff(pitch) * 20 <= last + pitch {
+        last
+    } else {
+        pitch
+    }
+}
+
+fn offset(index: usize) -> i32 {
+    let v = index as i32;
+    match index {
+        0..=13 => 2 * v - 11,
+        14 => 18,
+        15 => 17,
+        16..=30 => v + 3,
+        _ => 2 * v - 27,
+    }
+}
+
+// Rotate the search through the unmasked positions. A negative start
+// wraps within the first pitch interval before scanning later intervals.
+fn extra_position(base: i32, pitch: i32, width: usize, span: i32, index: usize) -> Option<usize> {
+    let mut start = base - (1 << (width - 1));
+    let end = if start < 0 {
+        while start < 0 {
+            start += pitch
+        }
+        pitch.min(80)
+    } else {
+        80
+    };
+    let start = start.min(end);
+    (start..end)
+        .chain(0..start)
+        .chain(end..80)
+        .filter(|&x| x < base || (x - base) % pitch >= span)
+        .nth(index)
+        .map(|x| x as usize)
+}
+
+struct Window {
+    pulses: [f64; 80],
+    gain: usize,
+}
+fn windows(packed: u64, last: usize) -> Option<[Window; 2]> {
+    let pitch = (packed >> 54) as usize;
+    let prev = previous_pitch(last, pitch);
+    let periods = [
+        ((3 * prev + pitch + 2) / 4) as i32,
+        ((prev + 3 * pitch + 2) / 4) as i32,
+    ];
+    let bytes = packed.to_be_bytes();
+    let mut bits = Bits::new(&bytes);
+    bits.pos = 10;
+    let mut idx = bits.get(6)?;
+    let extended = idx >= 54;
+    if extended {
+        idx = 54 + (idx - 54) * 4 + bits.get(2)?;
+    }
+    let mut center = offset(idx);
+    if center < 0 && center + periods[0] >= 80 {
+        center += periods[0]
+    }
+    let first = center < 80;
+    let (tracks, field, half) = if periods.iter().all(|&p| p > 32) {
+        (3, 4, 12)
+    } else {
+        (4, 3, 8)
+    };
+    let mut out = std::array::from_fn(|_| Window {
+        pulses: [0.; 80],
+        gain: 0,
+    });
+    let mut extra = 0;
+    for (j, w) in out.iter_mut().enumerate() {
+        let period = periods[j];
+        let mut base = center - half;
+        let mut data = bits.get(if extended && j == 0 { 10 } else { 12 })?;
+        if center < 80 {
+            let sign = 1 << (field - 1);
+            for track in (0..tracks).rev() {
+                let mut pos = base + (track + tracks * (data & (sign - 1))) as i32;
+                while pos < 80 {
+                    if pos >= 0 {
+                        w.pulses[pos as usize] += if data & sign == 0 { 1. } else { -1. }
+                    }
+                    pos += period;
+                }
+                data >>= field;
+            }
+        } else {
+            let pair = (data >> 1) & 255;
+            let d = (1..=4).find(|&d| pair < d * (80 - d))?;
+            let pos = pair - (d - 1) * (81 - d);
+            let value = if data & 512 == 0 { 1. } else { -1. };
+            w.pulses[pos] += value;
+            w.pulses[pos + 2 * d - 1] += if data & 1 == 0 { value } else { -value };
+        }
+        let width = if first { 5 - 2 * j } else { 4 };
+        let index = bits.get(width)?;
+        let value = if bits.get(1)? == 0 { 1. } else { -1. };
+        w.gain = bits.get(7)?;
+        extra = if center >= 80 {
+            index
+        } else {
+            if j == 1 && first {
+                base = extra as i32 - 80;
+                while base < 0 {
+                    base += periods[0]
+                }
+            }
+            extra_position(base, period, width, half * 2, index)?
+        };
+        for pos in (extra..80).step_by(period as usize) {
+            w.pulses[pos] += value;
+        }
+        if j == 0 {
+            center -= 80;
+            if first {
+                while center < 0 {
+                    center += period
+                }
+                if center < 80 {
+                    center -= periods[1]
+                }
+            } else {
+                while center >= 2 * period - 1 {
+                    center -= period
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 impl Synth {
-    fn adaptive_block(&mut self, mode: usize, packed: u64, size: usize, block: usize) -> [f64; 80] {
+    fn adaptive_block(
+        &mut self,
+        mode: usize,
+        packed: u64,
+        size: usize,
+        block: usize,
+        window: Option<&Window>,
+    ) -> [f64; 80] {
         let pitch = (packed >> 52) as usize;
         let gain = ((packed >> 45) & 127) as usize;
         let lag = pitch / 4;
@@ -269,11 +424,7 @@ impl Synth {
         if mode < 8 {
             // Small pitch changes use an eighth-sample ramp across the frame.
             // Larger jumps start directly at the new pitch.
-            let prev = if self.last_pitch.abs_diff(pitch) * 20 <= self.last_pitch + pitch {
-                self.last_pitch
-            } else {
-                pitch
-            };
+            let prev = previous_pitch(self.last_pitch, pitch);
             let slope = (pitch as i32 - prev as i32) * 65536 / 160;
             for n in 0..size {
                 let step = (block * size + n) as i32 * slope;
@@ -319,6 +470,12 @@ impl Synth {
         let slots = size / 20;
         self.gains.rotate_right(slots);
         self.gains[..slots].fill(GAIN_HISTORY[gain]);
+        if let Some(w) = window {
+            for (x, pulse) in signal.iter_mut().zip(w.pulses) {
+                *x += level * pulse;
+            }
+            return signal;
+        }
         let doubles = [0, 2, 5][(mode + 1) % 3];
         let bits = (size / 5).ilog2();
         let mask = (1 << bits) - 1;
@@ -362,12 +519,21 @@ impl Synth {
             } else {
                 1
             };
+            let window = if use_pitch && mode == 2 {
+                let data = *adaptive.next()?;
+                Some((data >> 54, windows(data, self.last_pitch)?))
+            } else {
+                None
+            };
             let size = 160 / blocks;
             for block in 0..blocks {
                 let t = (block as f64 + 0.5) / blocks as f64;
                 let a = predictor(&self.previous, &current, self.order, t);
-                let prediction = if use_pitch {
-                    Some(self.adaptive_block(mode, *adaptive.next()?, size, block))
+                let prediction = if let Some((pitch, w)) = &window {
+                    let data = (pitch << 52) | ((w[block].gain as u64) << 45);
+                    Some(self.adaptive_block(mode, data, size, block, Some(&w[block])))
+                } else if use_pitch {
+                    Some(self.adaptive_block(mode, *adaptive.next()?, size, block, None))
                 } else {
                     self.last_pitch = 0;
                     self.gains.fill(0.);
@@ -841,14 +1007,37 @@ mod tests {
         assert!(decode(&mut m, &fmt, &packet(0)[..43]).is_none());
     }
     #[test]
+    fn window_tracks_and_boundaries() {
+        assert_eq!(
+            [offset(0), offset(14), offset(15), offset(93)],
+            [-11, 18, 17, 159]
+        );
+        // At pitch 100 and center 13, the second extra pulse is
+        // determined by the first block's choice of position zero.
+        let pair = windows((100 << 54) | (12 << 48), 0).unwrap();
+        for (block, expected) in pair.iter().zip([[0, 1, 2, 3], [16, 21, 22, 23]]) {
+            let active: Vec<_> = block
+                .pulses
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| (*v != 0.).then_some(i))
+                .collect();
+            assert_eq!(active, expected);
+        }
+        // An extra pulse cannot be placed beyond the available positions.
+        assert!(windows((20 << 54) | (12 << 48) | (31 << 31), 0).is_none());
+        // Extended offset 93 puts the first block outside the window.
+        let pair = windows((100 << 54) | (255 << 46), 0).unwrap();
+        assert_eq!(&pair[0].pulses[..2], &[2., 1.]);
+    }
+    #[test]
     fn reject_other_modes() {
         let mut m = Media::default();
-        let mut data = packet(0, 1, 0, "10");
-        for bit in [18, 44, 78, 112] {
-            data[bit / 8] ^= 128 >> (bit % 8);
-            assert!(decode(&mut m, &format(16), &data).is_none());
-            data[bit / 8] ^= 128 >> (bit % 8);
-        }
+        let data = packet(0, 1, 0, "10");
+        let music = packet(0, 1, 0, "00");
+        assert!(decode(&mut m, &format(16), &music).is_none());
+        let invalid = packet(0, 1, 0, &format!("10{}111111111111", "0".repeat(24)));
+        assert!(decode(&mut m, &format(16), &invalid).is_none());
         for (i, v) in [(36, 1), (37, 128), (40, 32)] {
             let mut f = format(16);
             f[i] = v;

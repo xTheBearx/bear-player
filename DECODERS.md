@@ -624,9 +624,8 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 
 The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
 comfort noise, fixed and adaptive pulse frames in WAV and ASF with either spectral
-offset. It checks the entire stream before playback. Pitch-adaptive windows (type 2),
-embedded music and postfiltering remain
-unsupported. Real encoder interoperability is unverified.
+offset. It checks the entire stream before playback. Embedded music and
+postfiltering remain unsupported. Real encoder interoperability is unverified.
 
 Packets can select independent or shared spectral parameters. Shared
 coding uses 48 or 60 bits for the three frames. The first two interpolate
@@ -643,6 +642,16 @@ change spectral settings on every frame and include transitions between
 noise and speech. Comparisons clip reference samples to the player's
 output range. The mixed test checks the end of each speech run after
 the independently generated noise has decayed.
+
+Type 2 selects one of 94 window offsets. Extended offsets take two
+bits from the first pulse field. Pitches above 32 samples in both
+blocks select three pulse tracks, otherwise the decoder uses four.
+A block outside the window uses a pulse pair. When both blocks have
+windows, the first extra pulse determines the search origin for the
+second. Synthetic tests cycle through every offset with steady,
+varying, low and high pitch and transitions to type 1. They compare
+PCM with an independent decoder and check WAV and ASF seeking at
+five sample rates.
 
 Types 3–7 specify one pitch per frame. Two or four blocks combine
 signed pulses with a delayed signal using an asymmetric 17-tap filter.
