@@ -275,6 +275,14 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx-vp9","-threads","1","-b:v","250k",*opts,name)
         compare_video(name,30)
         example("seek",name)
+    # Two passes let libvpx insert hidden alternate reference frames.
+    for step in ("1","2"):
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","60",
+           "-c:v","libvpx-vp9","-threads","1","-b:v","250k","-g","60",
+           "-auto-alt-ref","1","-lag-in-frames","25","-pass",step,
+           "-passlogfile","compound-pass",*(["-f","null","-"] if step=="1" else ["compound.ivf"]))
+    compare_video("compound.ivf",60)
+    example("seek","compound.ivf")
     for mode in (1,2,3,4):
         name=f"segmented-{mode}.ivf"
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","20","-c:v","libvpx-vp9",

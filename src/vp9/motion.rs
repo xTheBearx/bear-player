@@ -7,6 +7,8 @@ pub(super) struct Motion {
     mode: [u8; 21],
     filter: [u8; 8],
     single: [u8; 10],
+    comp: [u8; 5],
+    comp_ref: [u8; 5],
     mv: [u8; 69],
 }
 impl Default for Motion {
@@ -18,6 +20,8 @@ impl Default for Motion {
                 2, 173, 34, 7, 145, 85, 7, 166, 63, 7, 94, 66, 8, 64, 46, 17, 81, 31, 25, 29, 30,
             ],
             filter: [235, 162, 36, 255, 34, 3, 149, 144],
+            comp: [239, 183, 119, 96, 41],
+            comp_ref: [50, 126, 123, 221, 226],
             single: [33, 16, 77, 74, 142, 142, 172, 170, 238, 247],
             mv: [
                 32, 64, 96, 128, 224, 144, 192, 168, 192, 176, 192, 198, 198, 245, 216, 136, 140,
@@ -42,14 +46,24 @@ pub fn header(h: &mut Header, r: &mut Bool) -> Option<()> {
         entropy::update(r, v)?
     }
     if (h.bias[1] != h.bias[2] || h.bias[1] != h.bias[3]) && r.flag()? {
-        return None;
+        h.ref_mode = 1 + r.flag()? as usize;
     }
-    for v in p
-        .single
-        .iter_mut()
-        .chain(&mut p.y)
-        .chain(&mut h.prob.partition)
-    {
+    if h.ref_mode == 2 {
+        for value in &mut p.comp {
+            entropy::update(r, value)?
+        }
+    }
+    if h.ref_mode != 1 {
+        for value in &mut p.single {
+            entropy::update(r, value)?
+        }
+    }
+    if h.ref_mode != 0 {
+        for value in &mut p.comp_ref {
+            entropy::update(r, value)?
+        }
+    }
+    for v in p.y.iter_mut().chain(&mut h.prob.partition) {
         entropy::update(r, v)?
     }
     for v in &mut p.mv[..if h.hp { 69 } else { 65 }] {
@@ -143,9 +157,6 @@ fn refs(
                     [0, 0, 3, 1][v.motion]
                 }
             }
-            if v.reference == 0 || (v.reference == c.reference) != same {
-                continue;
-            }
             let k = if same && i < 2 {
                 if let Some(b) = sub {
                     if offset[1] == 0 {
@@ -159,20 +170,37 @@ fn refs(
             } else {
                 3
             };
-            let mv = v.mv[k];
-            push(if h.bias[c.reference] != h.bias[v.reference] {
-                mv.map(|n| -n)
-            } else {
-                mv
-            })
+            for (id, mv) in [(v.reference, v.mv[k]), (v.second, v.mv2[k])] {
+                if id == 0
+                    || (id == c.reference) != same
+                    || !same && id == v.second && mv == v.mv[k]
+                {
+                    continue;
+                }
+                push(if h.bias[c.reference] != h.bias[id] {
+                    mv.map(|n| -n)
+                } else {
+                    mv
+                })
+            }
         }
         if let Some(prev) = &h.previous {
-            let v = prev.cells[y * pic.cols + x];
-            if v.reference != 0 && (v.reference == c.reference) == same {
-                push(if h.bias[c.reference] != h.bias[v.reference] {
-                    v.mv[3].map(|n| -n)
+            let v = prev
+                .cells
+                .get(y * pic.cols + x)
+                .copied()
+                .unwrap_or_default();
+            for (id, mv) in [(v.reference, v.mv[3]), (v.second, v.mv2[3])] {
+                if id == 0
+                    || (id == c.reference) != same
+                    || !same && id == v.second && mv == v.mv[3]
+                {
+                    continue;
+                }
+                push(if h.bias[c.reference] != h.bias[id] {
+                    mv.map(|n| -n)
                 } else {
-                    v.mv[3]
+                    mv
                 })
             }
         }
@@ -231,35 +259,27 @@ pub fn modes(
     l: Cell,
 ) -> Option<()> {
     let prob = &h.prob.motion;
-    let mut factors = vec![];
-    if y > 0 {
-        factors.push(a.reference)
-    }
-    if x > pic.start {
-        factors.push(l.reference)
-    }
-    let ctx1 = match factors.as_slice() {
-        [u, v] if *u != 0 && *v != 0 => 2 * ((*u == 1) as usize + (*v == 1) as usize),
-        _ => factors
-            .iter()
-            .find(|&&r| r != 0)
-            .map_or(2, |&r| 4 * (r == 1) as usize),
-    };
-    c.reference = if let Some(id) = h.seg.feature(c.seg, 2) {
-        id as usize
-    } else if !r.bit(prob.single[ctx1 * 2])? {
-        1
+    if let Some(id) = h.seg.feature(c.seg, 2) {
+        c.reference = id as usize
     } else {
-        let ctx = match factors.as_slice() {
-            [0, 0] => 2,
-            [0, 1] | [1, 0] | [1, 1] => 3,
-            [u, v] if *u > 1 && *v > 1 => 2 * ((*u == 2) as usize + (*v == 2) as usize),
-            _ => factors
-                .iter()
-                .find(|&&r| r > 1)
-                .map_or(2, |&r| 4 * (r == 2) as usize),
-        };
-        2 + r.bit(prob.single[ctx * 2 + 1])? as usize
+        let mut neighbors = vec![];
+        if y > 0 {
+            neighbors.push(a)
+        }
+        if x > pic.start {
+            neighbors.push(l)
+        }
+        (c.reference, c.second) = references(r, h, neighbors)?;
+    }
+    let alt = |c: &Cell| Cell {
+        reference: c.second,
+        mv: c.mv2,
+        ..*c
+    };
+    let base2 = if c.second > 0 {
+        refs(pic, h, &alt(c), x, y, None).1
+    } else {
+        [[0; 2]; 2]
     };
     let (ctx, base) = refs(pic, h, c, x, y, None);
     let decode = |r: &mut Bool| r.tree(&[-2, 2, 0, 4, -1, -3], &prob.mode[ctx * 3..]);
@@ -298,14 +318,34 @@ pub fn modes(
                 k if small => refs(pic, h, c, x, y, Some(2 * j + i)).1[k],
                 k => base[k],
             };
+            let mv2 = if c.second == 0 {
+                [0; 2]
+            } else {
+                match c.motion {
+                    2 => [0; 2],
+                    3 => delta(r, h, base2[0])?,
+                    k if small => refs(pic, h, &alt(c), x, y, Some(2 * j + i)).1[k],
+                    k => base2[k],
+                }
+            };
             for row in j..j + bh {
+                c.mv2[row * 2 + i..row * 2 + i + w].fill(mv2);
                 c.mv[row * 2 + i..row * 2 + i + w].fill(mv)
             }
         }
     }
     Some(())
 }
-pub fn render(p: &mut Plane, source: &Plane, cell: Cell, x: usize, y: usize, d: usize, n: usize) {
+pub fn render(
+    p: &mut Plane,
+    source: &Plane,
+    cell: Cell,
+    x: usize,
+    y: usize,
+    d: usize,
+    n: usize,
+    average: bool,
+) {
     for j in (0..n).step_by(4) {
         for i in (0..n).step_by(4) {
             let mv = if d == 1 {
@@ -350,9 +390,158 @@ pub fn render(p: &mut Plane, source: &Plane, cell: Cell, x: usize, y: usize, d: 
                             .sum::<i32>())
                             >> 7
                     };
-                    p.data[(y + j + b) * p.stride + x + i + a as usize] = v.clamp(0, 255) as u8
+                    let dst = &mut p.data[(y + j + b) * p.stride + x + i + a as usize];
+                    let value = v.clamp(0, 255);
+                    *dst = if average {
+                        ((*dst as i32 + value + 1) >> 1) as u8
+                    } else {
+                        value as u8
+                    }
                 }
             }
         }
     }
+}
+// VP9 8.3.2 reference selection. Sort neighbors by number of active
+// references to share the symmetric above/left cases.
+fn references(r: &mut Bool, h: &Header, mut neighbors: Vec<Cell>) -> Option<(usize, usize)> {
+    let p = &h.prob.motion;
+    let (fixed, u, v) = if h.bias[1] == h.bias[2] {
+        (3, 1, 2)
+    } else if h.bias[1] == h.bias[3] {
+        (2, 1, 3)
+    } else {
+        (1, 2, 3)
+    };
+    let flip = h.bias[fixed];
+    let variable = |c: Cell| {
+        if c.second > 0 && !flip {
+            c.second
+        } else {
+            c.reference
+        }
+    };
+    let dual = |c: Cell| c.second != 0;
+    let has = |c: Cell, id| usize::from(c.reference == id || c.second == id);
+    let n = neighbors.len();
+    neighbors.sort_by_key(|c| (c.second > 0, c.reference != 0));
+    let ctx = match neighbors.as_slice() {
+        [] => 1,
+        &[a] => {
+            if dual(a) {
+                3
+            } else {
+                has(a, fixed)
+            }
+        }
+        &[a, b] => {
+            if dual(a) {
+                4
+            } else if dual(b) {
+                2 + usize::from(a.reference == 0 || a.reference == fixed)
+            } else {
+                has(a, fixed) ^ has(b, fixed)
+            }
+        }
+        _ => return None,
+    };
+    let compound = h.ref_mode == 1 || h.ref_mode == 2 && r.bit(p.comp[ctx])?;
+    neighbors.retain(|c| c.reference != 0);
+    if compound {
+        let ctx = match neighbors.as_slice() {
+            [] => 2,
+            &[a] => {
+                let other = usize::from(variable(a) != v);
+                if n == 2 {
+                    1 + 2 * other
+                } else {
+                    (3 + dual(a) as usize) * other
+                }
+            }
+            &[a, b] => {
+                let (z, t) = (variable(a), variable(b));
+                if z == v && t == v {
+                    0
+                } else if !dual(b) {
+                    if (z == fixed && t == u) || (z == u && t == fixed) {
+                        4
+                    } else if z == t {
+                        3
+                    } else {
+                        1
+                    }
+                } else if !dual(a) {
+                    if t == v {
+                        1
+                    } else if z == v {
+                        2
+                    } else {
+                        4
+                    }
+                } else if z == t {
+                    4
+                } else {
+                    2
+                }
+            }
+            _ => return None,
+        };
+        let var = if r.bit(p.comp_ref[ctx])? { v } else { u };
+        return Some(if flip { (var, fixed) } else { (fixed, var) });
+    }
+    let (one, two) = match neighbors.as_slice() {
+        [] => (2, 2),
+        &[a] if dual(a) => (
+            1 + has(a, 1),
+            if n == 2 {
+                1 + 2 * has(a, 2)
+            } else {
+                3 * has(a, 2)
+            },
+        ),
+        &[a] => (
+            4 * has(a, 1),
+            if a.reference == 1 {
+                1 + n
+            } else {
+                4 * has(a, 2)
+            },
+        ),
+        &[a, b] if dual(a) => (
+            1 + (has(a, 1) | has(b, 1)),
+            if (a.reference, a.second) == (b.reference, b.second) {
+                3 * has(a, 2)
+            } else {
+                2
+            },
+        ),
+        &[a, b] if dual(b) => (
+            3 * has(a, 1) + has(b, 1),
+            match a.reference {
+                1 => 1 + 2 * has(b, 2),
+                2 => 3 + has(b, 2),
+                _ => has(b, 2),
+            },
+        ),
+        &[a, b] => {
+            let lasts = has(a, 1) + has(b, 1);
+            (
+                2 * lasts,
+                match lasts {
+                    2 => 3,
+                    1 => 4 * (has(a, 2) + has(b, 2)),
+                    _ => 2 * (has(a, 2) + has(b, 2)),
+                },
+            )
+        }
+        _ => return None,
+    };
+    Some((
+        if r.bit(p.single[2 * one])? {
+            2 + r.bit(p.single[2 * two + 1])? as usize
+        } else {
+            1
+        },
+        0,
+    ))
 }

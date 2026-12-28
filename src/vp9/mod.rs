@@ -29,6 +29,7 @@ impl Default for Prob {
 }
 #[derive(Default)]
 struct Header {
+    ref_mode: usize,
     seg: Segments,
     levels: [i32; 8],
     old_map: Vec<u8>,
@@ -212,6 +213,8 @@ impl Header {
 }
 #[derive(Clone, Copy, Default)]
 struct Cell {
+    second: usize,
+    mv2: [motion::Mv; 4],
     seg: usize,
     predicted: bool,
     reference: usize,
@@ -444,7 +447,23 @@ impl Picture {
                             py,
                             d,
                             n,
-                        )
+                            false,
+                        );
+                        if cell.second != 0 {
+                            motion::render(
+                                p,
+                                &h.refs[cell.second - 1].as_ref()?.planes[i],
+                                Cell {
+                                    mv: cell.mv2,
+                                    ..cell
+                                },
+                                px,
+                                py,
+                                d,
+                                n,
+                                true,
+                            )
+                        }
                     } else {
                         predict::intra(p, px, py, n, mode, xx + n < bw, px != self.start * 8 / d)
                     }
