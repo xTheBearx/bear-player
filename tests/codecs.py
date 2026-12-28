@@ -3176,11 +3176,12 @@ with tempfile.TemporaryDirectory() as temp:
     print("WMA Professional leading and trailing trims and seeks OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
-    for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
+    for rate,n,bands in [(8000,512,18),(22050,1024,23),(32000,2048,25),(44100,2048,26),
                          (48000,2048,26),(96000,4096,28),(192000,8192,28)]:
         stem=f"pro-stereo-{rate}"
         fmt=pack("<HHIIHHHHIIII",0x162,2,rate,32000,256,16,18,16,3,0,0,64)
         data=bytearray()
+        extended=bytearray()
         for i in range(37):
             mask="".join(str((i+j)%2) for j in range(bands))
             transform=("10","01","00"+mask)[i%3]
@@ -3201,6 +3202,15 @@ with tempfile.TemporaryDirectory() as temp:
             body+="00"
             packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
             data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+            if rate==32000:
+                # Add opaque side data before the same coded spectrum.
+                # Direct and escaped lengths include a zero-width escape.
+                size=(1,2,3,1,87,394,512)[i%7]
+                width=(size-1).bit_length()
+                code=f"{size:02b}" if i%7<3 else "00"+f"{width:04b}"+(f"{size-1:0{width}b}" if width else "")
+                extra=body[:2]+"1"+code+"1"*size+body[3:]
+                bits=packet[:18]+f"{len(extra)+12:012b}"+extra
+                extended+=int(bits.ljust(2048,"0"),2).to_bytes(256,"big")
         wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
         (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
@@ -3211,6 +3221,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert error<0.000002,(stem,error)
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
+        if rate==32000:
+            fmt=fmt[:-2]+pack("<H",0x20c6)
+            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(extended))+extended
+            (root/"pro-base.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+            ff("-i","pro-base.wav","-c","copy","-packet_size","512","pro-base.wma")
+            for ext in (".wav",".wma"):
+                assert example("pcm","pro-base"+ext)==actual.tobytes()
+            check_modes("pro-base.wav","pro-base-only")
+            example("seek","pro-base.wav","pro-base.wma")
     print("WMA Professional stereo, channel gains, band masks and seeks OK")
     # Every ordinary run/level code with both signs. Read only the code
     # bits from the project table. The oracle supplies positions and levels.

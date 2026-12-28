@@ -13,6 +13,8 @@ import subprocess
 import sys
 
 PRO = {
+    # Reference and player both decode the low-rate base layer only.
+    "pro-32000-2ch-16-32k": (2, 49152),
     "pro-44100-2ch-16-128k": (2, 65536),
     "pro-44100-2ch-16-128k-tonal": (2, 99488),
     "pro-44100-6ch-16-128k": (6, 65536),
@@ -65,7 +67,8 @@ def check(path, examples, channels, frames):
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
     subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
-    print(f"{path.name} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
+    scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
+    print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 
 
 if __name__ == "__main__":

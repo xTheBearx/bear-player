@@ -123,7 +123,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation
 - [x] Distinguish WMA Pro packet padding from split length prefixes and check stereo rotations across padded continuations
 - [x] Check Windows WMA Pro sync flags, DRC metadata, saturated lengths, multichannel scale reuse and seeks on seven original ASF files
-- [ ] Decode the 32 kHz low-rate Windows WMA Pro sample including high-frequency reconstruction
+- [x] Read 32 kHz Windows WMA Pro 0x20c6 payload lengths and decode the base spectrum with indexed seeking
+- [ ] Reconstruct the 0x20c6 extension and validate the complete audio against Windows output
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
 - [x] WMA Lossless 32-bit adaptive filter accumulation and signed 16-bit weight updates at both limits

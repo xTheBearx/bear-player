@@ -602,8 +602,22 @@ Seven original ASF files cover stereo, 5.1 and 7.1 at 44.1–96 kHz.
 The test checks sample counts, peak error after stereo mixing and seeks.
 FFmpeg reports a frame-size warning on the long 5.1 case. Both decoders
 return all 16,384 frames listed in the [signal inventory](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/docs/notes/wma-pro-oracle-corpus.md).
-The 32 kHz low-rate file,
-custom stereo rotations and frames spanning three or more packets remain
+The eighth file uses 32 kHz stereo at 32 kb/s. Bear Player accepts its
+0x20c6 extension word and reads the variable payload lengths before
+decoding the base spectrum. The test checks 49,152 stereo sample frames
+and seeks against FFmpeg. Both paths omit the extension, so this check
+only verifies the base audio. High-frequency and channel reconstruction
+are missing. The file may sound noticeably different from Windows
+playback even at lower frequencies. Tracing reports `pro-base-only`.
+The generated stereo test inserts side data of seven different length
+encodings and requires identical base PCM in WAV and ASF.
+
+[US8255229B2, section IV](https://patents.google.com/patent/US8255229B2/en)
+describes a base layer and optional reconstruction tools. The example
+syntax has multiple versions. The mapping of all reconstruction parameters
+and codebooks to this profile needs independent validation.
+
+Custom stereo rotations and frames spanning three or more packets remain
 unverified against Windows output.
 
 Packet sync and splice indicators are accepted. Option 0x80 adds a

@@ -315,8 +315,20 @@ struct ProFrame {
     keep: std::ops::Range<usize>,
 }
 
+// The low-rate payload precedes the base coefficients. Its size is
+// counted in bits, with a zero two-bit length introducing a biased escape.
+fn extension(bits: &mut Bits) -> Option<()> {
+    let mut length = bits.get(2)?;
+    if length == 0 {
+        let width = bits.get(4)?;
+        length = bits.get(width)? + 1;
+    }
+    bits.skip(length)
+}
+
 pub(crate) struct Track {
     lossless: bool,
+    low_rate: bool,
     unprefixed: bool,
     packets: u32,
     drc: bool,
@@ -621,6 +633,11 @@ impl Track {
         }
         Some(Self {
             lossless,
+            low_rate: !lossless
+                && short(fmt, 34)? == 0x20c6
+                && rate == 32000
+                && channels == 2
+                && depth == 16,
             unprefixed,
             packets,
             drc,
@@ -811,7 +828,17 @@ impl Track {
         let n = self.n >> shift;
         let edges = &self.edges[shift];
         let channels = members.len();
-        if b.get(if self.channels > 1 { 3 } else { 2 })? != 0 {
+        if b.flag()? {
+            if !self.low_rate {
+                return None;
+            }
+            // Decode the independently coded base band only. The optional
+            // high-frequency and channel reconstruction data remain unused.
+            extension(b)?;
+            #[cfg(feature = "wma-trace")]
+            crate::wma_trace::record("pro-base-only");
+        }
+        if b.get(if self.channels > 1 { 2 } else { 1 })? != 0 {
             return None;
         }
         let bands = edges.len() + 1;
@@ -1478,6 +1505,34 @@ mod tests {
         data[130] = 0;
         assert!(track(&header(), &data).is_none());
     }
+    #[test]
+    fn low_rate_payload_bounds() {
+        // Direct lengths 1..3, zero-width escape, then a nine-bit field
+        // specifying 394 payload bits. Keep the following marker untouched.
+        for (prefix, count) in [
+            ("01", 1),
+            ("10", 2),
+            ("11", 3),
+            ("000000", 1),
+            ("001001110001001", 394),
+        ] {
+            let encoded = format!("{prefix}{}1", "0".repeat(count));
+            let mut bytes = vec![0u8; encoded.len().div_ceil(8)];
+            for (i, v) in encoded.bytes().enumerate() {
+                bytes[i / 8] |= (v - b'0') << (7 - i % 8);
+            }
+            for end in 0..encoded.len() - 1 {
+                let mut bits = Bits::new(&bytes);
+                bits.end = end;
+                assert!(extension(&mut bits).is_none());
+            }
+            let mut bits = Bits::new(&bytes);
+            extension(&mut bits).unwrap();
+            assert_eq!(bits.pos, encoded.len() - 1);
+            assert_eq!(bits.flag(), Some(true));
+        }
+    }
+
     #[test]
     fn frame_bounds_and_unsupported_tools() {
         let data = silence();
