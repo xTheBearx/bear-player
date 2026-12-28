@@ -721,8 +721,9 @@ impl Decoder {
     }
 }
 
+/// One logical stream. Files may chain several with different layouts.
 #[derive(Default)]
-pub(super) struct Track {
+struct Link {
     mix: Vec<Mix>,
     gain: f64,
     skip: usize,
@@ -732,8 +733,8 @@ pub(super) struct Track {
     cursor: usize,
     decoders: Vec<Decoder>,
 }
-impl Track {
-    pub(super) fn new(b: &[u8]) -> Option<Self> {
+impl Link {
+    fn new(b: &[u8]) -> Option<Self> {
         if !b.starts_with(b"OpusHead") || *b.get(8)? > 15 {
             return None;
         }
@@ -748,12 +749,7 @@ impl Track {
             ..Default::default()
         })
     }
-    pub(super) fn add(
-        &mut self,
-        packet: &[u8],
-        ranges: &[(u64, usize)],
-        padding: u64,
-    ) -> Option<()> {
+    fn add(&mut self, packet: &[u8], ranges: &[(u64, usize)], padding: u64) -> Option<()> {
         if self.pad != 0 || self.packets.len() >= 4000000 {
             return None;
         }
@@ -767,52 +763,28 @@ impl Track {
         self.pad = (padding.checked_mul(48000)?.checked_add(500000000)? / 1000000000) as usize;
         (self.pad <= duration).then_some(())
     }
-    pub(super) fn samples(&self) -> Option<usize> {
+    fn samples(&self) -> Option<usize> {
         self.packets
             .last()?
             .0
             .checked_sub(self.skip + self.pad)
             .filter(|&v| v > 0)
     }
-    pub(super) fn ogg<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let mut track: Option<Self> = None;
-        let mut granule = None;
-        crate::vorbis::scan_ogg(r, |event| {
-            match event {
-                Ogg::Packet(0, b, _) => {
-                    // A chained stream follows. Only the first one is played.
-                    if track.is_some() {
-                        return None;
-                    }
-                    track = Some(Self::new(b)?)
-                }
-                Ogg::Packet(1, b, _) => {
-                    b.strip_prefix(b"OpusTags")?;
-                }
-                Ogg::Packet(_, b, ranges) => {
-                    // Skip a damaged packet, keeping its neighbours.
-                    let _ = track.as_mut()?.add(b, ranges, 0);
-                }
-                Ogg::End(n) => granule = n,
-            }
-            Some(())
-        });
-        let mut t = track?;
-        if let Some(n) = granule.and_then(|n| usize::try_from(n).ok()) {
-            let (last, before) = match t.packets[..] {
-                [.., a, b] => (b.0, a.0),
-                [a] => (a.0, 0),
-                _ => return None,
-            };
-            // Ignore a position from a stream which was cut or joined.
-            if (before..=last).contains(&n) {
-                t.pad = last - n
-            }
+    /// Apply the final granule position of a complete stream.
+    fn finish(&mut self, granule: Option<u64>) {
+        let (last, before) = match self.packets[..] {
+            [.., a, b] => (b.0, a.0),
+            [a] => (a.0, 0),
+            _ => return,
+        };
+        // Ignore a position from a stream which was cut or joined.
+        if let Some(n) = granule.and_then(|n| usize::try_from(n).ok())
+            && (before..=last).contains(&n)
+        {
+            self.pad = last - n
         }
-        t.samples()?;
-        Some(t)
     }
-    pub(super) fn load<R: Read + Seek>(
+    fn load<R: Read + Seek>(
         &mut self,
         r: &mut R,
         m: &mut Media,
@@ -872,6 +844,74 @@ impl Track {
             }
         }
         Some(())
+    }
+}
+pub(super) struct Track {
+    links: Vec<Link>,
+}
+impl Track {
+    pub(super) fn new(b: &[u8]) -> Option<Self> {
+        Some(Self {
+            links: vec![Link::new(b)?],
+        })
+    }
+    pub(super) fn add(
+        &mut self,
+        packet: &[u8],
+        ranges: &[(u64, usize)],
+        padding: u64,
+    ) -> Option<()> {
+        self.links.last_mut()?.add(packet, ranges, padding)
+    }
+    pub(super) fn samples(&self) -> Option<usize> {
+        let n = self.links.iter().filter_map(Link::samples).sum();
+        (n > 0).then_some(n)
+    }
+    pub(super) fn ogg<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        let mut links: Vec<Link> = vec![];
+        crate::vorbis::scan_ogg(r, |event| {
+            match event {
+                Ogg::Packet(0, b, _) => links.push(Link::new(b)?),
+                Ogg::Packet(1, b, _) => {
+                    b.strip_prefix(b"OpusTags")?;
+                }
+                Ogg::Packet(_, b, ranges) => {
+                    // Skip a damaged packet, keeping its neighbours.
+                    let _ = links.last_mut()?.add(b, ranges, 0);
+                }
+                Ogg::End(n) => links.last_mut()?.finish(n),
+            }
+            Some(())
+        });
+        links.retain(|l| l.samples().is_some());
+        let t = Self { links };
+        t.samples()?;
+        Some(t)
+    }
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        start: usize,
+        end: usize,
+    ) -> Option<()> {
+        if start >= end {
+            return None;
+        }
+        let mut out = Vec::with_capacity(end - start);
+        let mut base = 0;
+        for link in &mut self.links {
+            let n = link.samples()?;
+            let (a, b) = (start.max(base), end.min(base + n));
+            if a < b {
+                link.load(r, m, a - base, b - base)?;
+                out.append(&mut m.samples);
+            }
+            base += n;
+        }
+        m.samples = out;
+        m.origin = start;
+        (m.samples.len() == end - start).then_some(())
     }
 }
 

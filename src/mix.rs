@@ -48,7 +48,7 @@ pub(crate) fn weights(speakers: &[Speaker]) -> Vec<[f32; 2]> {
         .map(|&s| gain(s).map(|v| v * scale))
         .collect()
 }
-/// Channel order of WAVE, FLAC and most PCM files without a mask.
+/// Channel order of WAVE and most PCM files without a mask.
 pub(crate) fn wave_order(channels: usize) -> &'static [Speaker] {
     match channels {
         1 => &[FC],
@@ -65,10 +65,11 @@ pub(crate) fn wave_order(channels: usize) -> &'static [Speaker] {
 /// Speakers of a WAVE channel mask, lowest bit first. Channels beyond the
 /// mask have no position and a missing mask selects the usual order.
 pub(crate) fn mask_order(mask: usize, channels: usize) -> Vec<Speaker> {
-    if mask == 0 && channels <= 8 {
-        return wave_order(channels).to_vec();
-    }
-    let mut v: Vec<_> = (0..18).filter(|b| mask >> b & 1 != 0).collect();
+    let mut v: Vec<_> = match (mask, channels) {
+        (0, ..=8) => return wave_order(channels).to_vec(),
+        (0, _) => vec![FL, FR],
+        _ => (0..18).filter(|b| mask >> b & 1 != 0).collect(),
+    };
     v.resize(channels, NONE);
     v
 }

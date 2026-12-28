@@ -229,6 +229,12 @@ CASES = [
     case("aiff16.aiff", a=["-c:a", "pcm_s16be"]), case("aiff24.aif", "-f", "aiff", a=["-c:a", "pcm_s24be"]), case("aifc-sowt.aifc", "-f", "aiff", a=["-c:a", "pcm_s16le"]),
     case("aiff-51.aiff", a=["-c:a", "pcm_s16be"], ch="5.1"), case("aiff-f32.aifc", "-f", "aiff", a=["-c:a", "pcm_f32be"]),
     case("au.au", a=["-c:a", "pcm_s16be"]), case("au-mulaw.au", a=["-c:a", "pcm_mulaw"]),
+    case("wav-71.wav", a=["-c:a", "pcm_s24le"], ch="7.1"), case("wav-u32.wav", a=["-c:a", "pcm_s32le"]), case("wav-mulaw.wav", a=["-c:a", "pcm_mulaw"]),
+    case("wav-adpcm-ms.wav", a=["-c:a", "adpcm_ms"]), case("wav-adpcm-ima.wav", a=["-c:a", "adpcm_ima_wav"]), case("wav-adpcm-mono.wav", "-ac", "1", a=["-c:a", "adpcm_ima_wav"], rate=22050),
+    case("wav-ac3.wav", a=["-c:a", "ac3"]), case("wav-mp2.wav", a=["-c:a", "mp2"]), case("wav-w64.w64", a=["-c:a", "pcm_s16le"]),
+    case("aiff-f64.aifc", "-f", "aiff", a=["-c:a", "pcm_f64be"]), case("aiff-alaw.aifc", "-f", "aiff", a=["-c:a", "pcm_alaw"]), case("aiff-mulaw.aifc", "-f", "aiff", a=["-c:a", "pcm_mulaw"]),
+    case("aiff8.aiff", a=["-c:a", "pcm_s8"]), case("aiff32.aiff", a=["-c:a", "pcm_s32be"]), case("aiff-ima4.aifc", "-f", "aiff", a=["-c:a", "adpcm_ima_qt"]),
+    case("au-51.au", a=["-c:a", "pcm_s24be"], ch="5.1"), case("au-f32.au", a=["-c:a", "pcm_f32be"]),
     case("pcm.mov", a=["-c:a", "pcm_s24le"]), case("pcm-51.mka", a=["-c:a", "pcm_s24le"], ch="5.1"),
     # Raw and still
     case("raw420.y4m", v=["-c:v", "wrapped_avframe", "-pix_fmt", "yuv420p"]), case("raw422.y4m", v=["-pix_fmt", "yuv422p"]), case("raw444.y4m", v=["-pix_fmt", "yuv444p"]),
@@ -289,7 +295,9 @@ def compare(c, folder):
     error = None if c.get("path") else generate(c, path)
     if error:
         return dict(result, skipped="encoder: " + error)
-    rgb, pcm, ref = (folder / (c["name"] + ext) for ext in (".rgb", ".f32", ".ref"))
+    # Files from different folders may share a name.
+    stem = f"{abs(hash(str(path)))}-{path.name}"
+    rgb, pcm, ref = (folder / (stem + ext) for ext in (".rgb", ".f32", ".ref"))
     try:
         p = run([str(EXE), str(path), str(rgb), str(pcm)], timeout=400)
     except sp.TimeoutExpired:
@@ -354,8 +362,10 @@ def kinds(path):
 
 def align(a, b):
     """Best correlation of the two signals within 4096 samples, and its lag."""
-    if len(a) < 4096 or len(b) < 4096:
+    if not len(a) or not len(b):
         return 0.0, 0, 0.0
+    if min(len(a), len(b)) < 8192:
+        a, b = (np.pad(v, ((0, max(0, 8192 - len(v))), (0, 0))) for v in (a, b))
     n = min(len(a), len(b), 1 << 17)
     x, y = a[:n], b[:n]
     size = 2 * n

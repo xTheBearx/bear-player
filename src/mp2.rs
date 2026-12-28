@@ -1,14 +1,29 @@
 // Layer II. ISO 11172-3 tables B.2a-d and B.4, ISO 13818-3 LSF.
-use crate::{LIMIT, Media, bits::Bits, mp3::Bank};
+use crate::{Media, bits::Bits, mp3::Bank};
 pub(super) fn header(b: &[u8]) -> Option<(usize, usize, usize)> {
     let [255, h, r, m] = *b.first_chunk::<4>()? else {
         return None;
     };
-    if h & 0xfe != 0xfc && h & 0xfe != 0xf4 {
+    // Layer I shares everything but the frame layout.
+    let first = h & 6 == 6;
+    if !matches!(h & 0xfe, 0xfc | 0xf4 | 0xfe | 0xf6) {
         return None;
     }
     let low = h & 8 == 0;
     let rate = [44100, 48000, 32000].get((r as usize >> 2) & 3)? >> usize::from(low);
+    if first {
+        let i = r as usize >> 4;
+        let kbps = if low {
+            *[
+                0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+            ]
+            .get(i)?
+        } else {
+            32 * (i % 15)
+        };
+        let slots = 12000 * kbps / rate + ((r as usize >> 1) & 1);
+        return (slots >= 8).then_some((rate, 4 * slots, 5));
+    }
     let kbps = *(if low {
         &[0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
     } else {
@@ -79,7 +94,67 @@ fn triplet(b: &mut Bits, n: usize) -> Option<[f64; 3]> {
     }
     Some(result)
 }
+fn layer1(data: &[u8], banks: &mut [Bank; 2], m: &mut Media) -> Option<()> {
+    let mut b = Bits::new(data);
+    b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
+    let mode = data[3] >> 6;
+    let channels = if mode == 3 { 1 } else { 2 };
+    let bound = if mode == 1 {
+        4 + 4 * ((data[3] as usize >> 4) & 3)
+    } else {
+        32
+    };
+    let mut bits = [[0; 2]; 32];
+    let mut scale = [[0.; 2]; 32];
+    for (i, row) in bits.iter_mut().enumerate() {
+        for c in 0..channels {
+            row[c] = if c == 1 && i >= bound {
+                row[0]
+            } else {
+                match b.get(4)? {
+                    0 => 0,
+                    15 => return None,
+                    n => n + 1,
+                }
+            }
+        }
+    }
+    for (row, bits) in scale.iter_mut().zip(&bits) {
+        for c in 0..channels {
+            if bits[c] != 0 {
+                row[c] = 2f64.powf(1. - b.get(6)? as f64 / 3.)
+            }
+        }
+    }
+    for _ in 0..12 {
+        let mut bands = [[0.; 32]; 2];
+        for i in 0..32 {
+            let mut v = 0.;
+            for c in 0..channels {
+                if bits[i][c] == 0 {
+                    continue;
+                }
+                if c == 0 || i < bound {
+                    let top = (1 << bits[i][c]) - 1;
+                    v = (2 * b.get(bits[i][c])? as i32 + 1 - top) as f64 / top as f64;
+                }
+                bands[c][i] = v * scale[i][c];
+            }
+        }
+        let l = banks[0].synthesize(bands[0]);
+        let r = if channels == 2 {
+            banks[1].synthesize(bands[1])
+        } else {
+            l
+        };
+        m.samples.extend((0..32).map(|i| [l[i], r[i]]));
+    }
+    Some(())
+}
 pub(super) fn frame(data: &[u8], table: usize, banks: &mut [Bank; 2], m: &mut Media) -> Option<()> {
+    if table == 5 {
+        return layer1(data, banks, m);
+    }
     let mut b = Bits::new(data);
     b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
     let count = [27, 30, 8, 12, 30][table];
@@ -157,19 +232,6 @@ pub(super) fn frame(data: &[u8], table: usize, banks: &mut [Bank; 2], m: &mut Me
             };
             m.samples.extend((0..32).map(|i| [l[i], r[i]]));
         }
-    }
-    Some(())
-}
-pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
-    let mut banks = Default::default();
-    while !data.is_empty() && !data.starts_with(b"TAG") {
-        let (rate, size, table) = header(data)?;
-        if (!m.samples.is_empty() && m.rate != rate as u32) || m.samples.len() + 1152 > LIMIT / 8 {
-            return None;
-        }
-        m.rate = rate as u32;
-        frame(data.get(..size)?, table, &mut banks, m)?;
-        data = &data[size..];
     }
     Some(())
 }

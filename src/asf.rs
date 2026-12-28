@@ -430,7 +430,7 @@ fn sound(m: &mut Media, p: Parser, b: &[u8]) -> Option<()> {
         audio.extend_from_slice(b.get(physical as usize..(physical + (end - start)) as usize)?);
     }
     match short(&p.fmt, 0)? {
-        0x50 => mp2::decode(m, &audio),
+        0x50 => mp3::decode(m, &audio),
         0x55 => mp3::decode(m, &audio),
         0x2000 => ac3::decode(m, &audio),
         _ => m.wave(&p.fmt, &audio),

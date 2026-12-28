@@ -19,6 +19,10 @@ pub fn header(b: &[u8]) -> Option<(usize, usize, usize, usize)> {
     let start = if h[1] & 1 == 0 { 9 } else { 7 };
     (idx < 13 && (1..=2).contains(&nc) && len > start).then_some((idx, nc, start, len))
 }
+/// Raw data blocks in an ADTS frame.
+pub(super) fn blocks(b: &[u8]) -> usize {
+    (b[6] & 3) as usize + 1
+}
 #[derive(Clone)]
 struct Windows {
     seq: usize,
@@ -450,6 +454,11 @@ impl Decoder {
         self.last[c].copy_from_slice(&y[1024..]);
         samples
     }
+    /// One ADTS frame including its header.
+    pub fn adts(&mut self, b: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let (idx, nc, start, _) = header(b)?;
+        self.packet(b.get(start..)?, idx, nc, out)
+    }
     pub fn packet(
         &mut self,
         data: &[u8],
@@ -555,19 +564,8 @@ impl Decoder {
         }
     }
 }
-pub fn decode(m: &mut Media, mut b: &[u8]) -> Option<()> {
-    let mut d = Decoder::default();
-    while !b.is_empty() {
-        let (idx, nc, start, len) = header(b)?;
-        if !m.samples.is_empty() && m.rate != (RATES[idx] << d.enhanced as usize) as u32 {
-            return None;
-        }
-        m.rate = RATES[idx] as u32;
-        d.packet(b.get(start..len)?, idx, nc, &mut m.samples)?;
-        m.rate <<= d.enhanced as usize;
-        b = &b[len..]
-    }
-    Some(())
+pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
+    super::packets::decode(m, b)
 }
 pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     let mut r = Bits::new(b);
