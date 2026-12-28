@@ -1,4 +1,4 @@
-//! AV1 7.12. Quantized DC-only key frames with square and rectangular transforms.
+//! AV1 7.12. Quantized DCT key frames with square and rectangular transforms.
 use super::{
     Symbols,
     partition::{Context, Tree},
@@ -136,54 +136,6 @@ const END: [[[usize; 12]; 2]; 4] = [
         ],
     ],
 ];
-const LAST: [[[usize; 4]; 4]; 4] = [
-    [
-        [1725, 3449, 32768, 0],
-        [13751, 22235, 32768, 0],
-        [1787, 2532, 32768, 0],
-        [18857, 23865, 32768, 0],
-    ],
-    [
-        [478, 1834, 32768, 0],
-        [21317, 26207, 32768, 0],
-        [1044, 2257, 32768, 0],
-        [17187, 27668, 32768, 0],
-    ],
-    [
-        [935, 3382, 32768, 0],
-        [22737, 29105, 32768, 0],
-        [2809, 19301, 32768, 0],
-        [25476, 30366, 32768, 0],
-    ],
-    [
-        [12358, 24977, 32768, 0],
-        [28482, 31505, 32768, 0],
-        [24647, 30463, 32768, 0],
-        [26473, 30507, 32768, 0],
-    ],
-];
-const RANGE: [[[usize; 5]; 3]; 4] = [
-    [
-        [2331, 3662, 5244, 32768, 0],
-        [5842, 9229, 10838, 32768, 0],
-        [10870, 16684, 20949, 32768, 0],
-    ],
-    [
-        [5705, 10930, 15725, 32768, 0],
-        [8278, 13242, 15922, 32768, 0],
-        [13960, 19617, 22829, 32768, 0],
-    ],
-    [
-        [9040, 14786, 18360, 32768, 0],
-        [12339, 17329, 20140, 32768, 0],
-        [13569, 19800, 23206, 32768, 0],
-    ],
-    [
-        [12162, 18785, 22648, 32768, 0],
-        [13981, 20067, 23226, 32768, 0],
-        [15820, 22738, 26488, 32768, 0],
-    ],
-];
 const SPLIT: [[[[usize; 3]; 6]; 2]; 4] = [
     [
         [
@@ -292,29 +244,52 @@ const RECT: [[[usize; 11]; 2]; 4] = [
         ],
     ],
 ];
-struct Dc {
+struct Coeff {
     rect: [[usize; 11]; 2],
     split: [[[usize; 3]; 6]; 2],
     skip: [[usize; 3]; 8],
-    short: [usize; 10],
+    short: [[usize; 10]; 2],
+    kind: [[usize; 6]; 4],
     end: [[usize; 12]; 2],
-    last: [[usize; 4]; 4],
-    range: [[usize; 5]; 3],
+    last: [[usize; 4]; 24],
+    base: Vec<[usize; 5]>,
+    extra: [[usize; 3]; 54],
+    ac: i32,
+    range: [[usize; 5]; 126],
     sign: [[usize; 3]; 6],
     step: i32,
     depth: usize,
 }
-impl Dc {
+impl Coeff {
     fn new(q: usize, depth: usize) -> Self {
         let i = usize::from(q > 20) + usize::from(q > 60) + usize::from(q > 120);
         Self {
             skip: SKIP[i],
             rect: RECT[i],
             split: SPLIT[i],
-            short: SHORT[i][0],
+            short: [
+                [
+                    [310, 584, 1887, 3589, 6168, 8611, 11352, 15652, 32768, 0],
+                    [1448, 2109, 4151, 6263, 9329, 13260, 17944, 23300, 32768, 0],
+                    [3089, 3920, 6038, 9460, 14266, 19881, 25766, 29176, 32768, 0],
+                    [
+                        5348, 7113, 11820, 15924, 22106, 26777, 30334, 31757, 32768, 0,
+                    ],
+                ][i],
+                SHORT[i][0],
+            ],
+            kind: [
+                [1127, 12814, 22772, 27483, 32768, 0],
+                [145, 6761, 11980, 26667, 32768, 0],
+                [362, 5887, 11678, 16725, 32768, 0],
+                [37, 3332, 14511, 21448, 32768, 0],
+            ],
             end: END[i],
-            last: LAST[i],
-            range: RANGE[i],
+            last: super::ac_tables::LAST[i],
+            base: super::ac_tables::BASE[i].to_vec(),
+            extra: super::ac_tables::EXTRA[i],
+            ac: super::ac_tables::AC[256 * ((depth - 8) / 2) + q],
+            range: super::ac_tables::RANGE[i],
             sign: [125, 102, 147, 119, 101, 135].map(|v| [v * 128, 32768, 0]),
             step: DC[256 * ((depth - 8) / 2) + q],
             depth,
@@ -328,75 +303,209 @@ impl Dc {
         small: usize,
         nonzero: usize,
         split: Option<usize>,
-        rect: bool,
-    ) -> Option<(i32, i32)> {
+        w: usize,
+        h: usize,
+        filt: Option<usize>,
+        color: usize,
+    ) -> Option<(Block, i32, i32)> {
+        let rect = w != h;
         if s.read(if let Some(index) = split {
             &mut self.split[2 - small][index]
         } else {
             &mut self.skip[4 * small + p * (1 + nonzero)]
         })? != 0
         {
-            return Some((0, 0));
+            return Some((Block::Constant(0), 0, 0));
         }
-        if small > 1 {
-            return None;
-        }
-        if s.read(if rect && small + p == 1 {
+        let kind = if small == 2 {
+            match s.read(&mut self.kind[filt.map_or(0, |v| [0, 1, 2, 3, 0][v])])? {
+                1 => 0,
+                2 => 3,
+                3 => 1,
+                4 => 2,
+                _ => return None,
+            }
+        } else if p == 1 && small == 1 && color <= 2 {
+            color
+        } else {
+            0
+        };
+        let tag = s.read(if rect && small + p == 1 {
             &mut self.rect[p][..]
         } else if small + p == 2 {
-            &mut self.short[..]
+            &mut self.short[p][..]
         } else {
             &mut self.end[p][..]
-        })? != 0
-        {
+        })?;
+        let context = (2 - small - p) * 2 + p;
+        let bit = |s: &mut Symbols| s.read(&mut [16384, 32768, 0]);
+        let n = if tag < 2 {
+            tag + 1
+        } else {
+            let mut v = 2 + s.read(&mut self.extra[context * 9 + tag - 2])?;
+            for _ in 2..tag {
+                v = 2 * v + bit(s)?
+            }
+            v + 1
+        };
+        let (cw, ch) = (w.min(32), h.min(32));
+        if n > cw * ch {
             return None;
         }
-        let mut level = 1 + s.read(&mut self.last[small * 2 + p])?;
-        if level == 3 {
-            for _ in 0..4 {
-                let v = s.read(&mut self.range[p + p * small])?;
-                level += v;
-                if v < 3 {
+        let mut scan = Vec::with_capacity(n);
+        for d in 0..cw + ch - 1 {
+            let low = d.saturating_sub(ch - 1);
+            let high = d.min(cw - 1);
+            for i in low..=high {
+                let x = if cw < ch || cw == ch && d % 2 == 1 {
+                    high + low - i
+                } else {
+                    i
+                };
+                scan.push((d - x) * w + x);
+                if scan.len() == n {
                     break;
                 }
             }
+            if scan.len() == n {
+                break;
+            }
         }
-        let index = match ctx {
-            0 => 0,
-            1.. => 2,
-            _ => 1,
-        };
-        let sign = if s.read(&mut self.sign[p * 3 + index])? == 1 {
-            -1
-        } else {
-            1
-        };
-        if level == 15 {
-            let mut bit = || s.read(&mut [16384, 32768, 0]);
-            let mut n = 0;
-            while bit()? == 0 {
-                n += 1;
-                if n > 19 {
-                    return None;
+        let mut data = vec![0i32; w * h];
+        for c in (0..n).rev() {
+            let pos = scan[c];
+            let (x, y) = (pos % w, pos / w);
+            let at = |a: usize, b: usize| {
+                if x + a < cw && y + b < ch {
+                    data[pos + b * w + a] as usize
+                } else {
+                    0
+                }
+            };
+            let near = [at(1, 0), at(0, 1), at(1, 1)];
+            let mut value = if c + 1 == n {
+                let cat = if c == 0 {
+                    0
+                } else if c <= cw * ch / 8 {
+                    1
+                } else if c <= cw * ch / 4 {
+                    2
+                } else {
+                    3
+                };
+                1 + s.read(&mut self.last[4 * context + cat])?
+            } else {
+                let sum = near
+                    .into_iter()
+                    .chain([at(2, 0), at(0, 2)])
+                    .map(|v| v.min(3))
+                    .sum::<usize>();
+                let offset = if w < h && y < 2 {
+                    11
+                } else if w > h && x < 2 {
+                    16
+                } else if x + y == 1 {
+                    1
+                } else if x + y <= 3 {
+                    6
+                } else {
+                    21
+                };
+                let index = if pos == 0 {
+                    0
+                } else {
+                    offset + sum.div_ceil(2).min(4)
+                };
+                s.read(&mut self.base[context * 42 + index])?
+            };
+            if value == 3 {
+                let offset = if pos == 0 {
+                    0
+                } else if x < 2 && y < 2 {
+                    7
+                } else {
+                    14
+                };
+                let index = offset + near.iter().sum::<usize>().div_ceil(2).min(6);
+                for _ in 0..4 {
+                    let more = s.read(&mut self.range[21 * (context.min(2 + p)) + index])?;
+                    value += more;
+                    if more != 3 {
+                        break;
+                    }
                 }
             }
-            let mut v = 1;
-            for _ in 0..n {
-                v = 2 * v + bit()?
-            }
-            level = 14 + v;
+            data[pos] = value as i32;
         }
+        let mut total = 0;
+        let mut dc_sign = 0;
         let limit = 1 << (self.depth + 7);
-        let value = ((level as i64 * self.step as i64) & 0xffffff) as i32;
-        let value = ((value >> (2 - p - small)) * sign).clamp(-limit, limit - 1);
-        let value = if rect {
-            (value * 2896 + 2048) >> 12
-        } else {
-            value
-        };
-        let idct = |x: i32| (x * 2896 + 2048) >> 12;
-        let dc = (idct((idct(value) + 2) >> 2) + 8) >> 4;
-        Some((dc, sign * level.min(63) as i32))
+        for pos in scan {
+            let mut value = data[pos];
+            if value == 0 {
+                continue;
+            }
+            let negative = if pos == 0 {
+                let k = match ctx {
+                    0 => 0,
+                    1.. => 2,
+                    _ => 1,
+                };
+                s.read(&mut self.sign[p * 3 + k])?
+            } else {
+                bit(s)?
+            };
+            let sign = 1 - 2 * negative as i32;
+            if pos == 0 {
+                dc_sign = sign
+            }
+            if value == 15 {
+                let mut len = 0;
+                while bit(s)? == 0 {
+                    len += 1;
+                    if len > 19 {
+                        return None;
+                    }
+                }
+                let mut v = 1;
+                for _ in 0..len {
+                    v = v * 2 + bit(s)? as i32
+                }
+                value = 14 + v;
+            }
+            total = (total + value).min(63);
+            let step = if pos == 0 { self.step } else { self.ac };
+            let magnitude = ((value as i64 * step as i64) & 0xffffff) as i32;
+            data[pos] = ((magnitude >> (2 - p - small)) * sign).clamp(-limit, limit - 1);
+        }
+        if n == 1 && kind == 0 {
+            let v = if rect {
+                (data[0] * 2896 + 2048) >> 12
+            } else {
+                data[0]
+            };
+            let norm = |v: i32| (v * 2896 + 2048) >> 12;
+            let row = if rect {
+                (norm(v) + 1) >> 1
+            } else {
+                (norm(v) + 2) >> 2
+            };
+            return Some((Block::Constant((norm(row) + 8) >> 4), total, dc_sign));
+        }
+        super::dct::transform(&mut data, w, h, self.depth, kind);
+        Some((Block::Samples(data), total, dc_sign))
+    }
+}
+enum Block {
+    Constant(i32),
+    Samples(Vec<i32>),
+}
+impl Block {
+    fn at(&self, i: usize) -> i32 {
+        match self {
+            Self::Constant(v) => *v,
+            Self::Samples(a) => a[i],
+        }
     }
 }
 pub(super) fn tile(
@@ -418,6 +527,9 @@ pub(super) fn tile(
     let mut skip_cdf = [31671, 16515, 4576].map(|v| [v, 32768, 0]);
     let mut ymode = tables::YMODE[0];
     let mut uv = tables::UV[0];
+    let mut signs = [1418, 2123, 13340, 18405, 26972, 28343, 32294, 32768, 0];
+    let mut scales = tables::ALPHA;
+    let mut angles = tables::ANGLE;
     let mut cfl = tables::CFL[0];
     let mut tx = [5782, 5782, 16803].map(|v| [v, if v == 5782 { 11475 } else { 22759 }, 32768, 0]);
     let mut palette = [
@@ -433,8 +545,8 @@ pub(super) fn tile(
         [24302, 25602, 32768, 0],
     ];
     let mut uv_pal = [32461, 32768, 0];
-    let mut dc = Dc::new(q, depth);
-    let mut top = vec![[0i32; 3]; width.div_ceil(16) + 4];
+    let mut coeff = Coeff::new(q, depth);
+    let mut top = vec![[(0i32, 0i32); 3]; width.div_ceil(16) + 4];
     let mut tx_top = vec![0; width.div_ceil(32) + 2];
     let mut blocks = Vec::new();
     let mut coded = vec![false; width.div_ceil(32) * height.div_ceil(32)];
@@ -442,7 +554,7 @@ pub(super) fn tile(
     let mut out = vec![0; pixels * 3 / 2];
     for sy in (0..height).step_by(sb) {
         let mut side = vec![Context::default(); sb / 4];
-        let mut left = [[0i32; 3]; 8];
+        let mut left = [[(0i32, 0i32); 3]; 8];
         let mut tx_left = [0; 4];
         for sx in (0..width).step_by(sb) {
             tree.root(sx, sy, sb);
@@ -456,18 +568,35 @@ pub(super) fn tile(
                 let col = b.x / 32;
                 let ctx = above[b.x / 4].skip as usize + side[row * 8].skip as usize;
                 let skip = s.read(&mut skip_cdf[ctx])? != 0;
-                if s.read(&mut ymode)? != 0
-                    || s.read(if small == 1 {
-                        &mut cfl[..]
-                    } else {
-                        &mut uv[..]
-                    })? != 0
-                {
+                if s.read(&mut ymode)? != 0 {
                     return None;
+                }
+                let color = s.read(if small == 1 {
+                    &mut cfl[..]
+                } else {
+                    &mut uv[..]
+                })?;
+                let mut alpha = [0; 3];
+                match color {
+                    0 => {}
+                    1 | 2 if s.read(&mut angles[color - 1])? == 3 => {}
+                    13 => {
+                        let pair = s.read(&mut signs)? + 1;
+                        let codes = [pair / 3, pair % 3];
+                        for i in 0..2 {
+                            if codes[i] != 0 {
+                                let a = 1 + s
+                                    .read(&mut scales[3 * (codes[i] - 1) + codes[1 - i]])?
+                                    as i32;
+                                alpha[i + 1] = if codes[i] == 1 { -a } else { a };
+                            }
+                        }
+                    }
+                    _ => return None,
                 }
                 if screen
                     && (s.read(&mut palette[if rect { 2 } else { small }])? != 0
-                        || s.read(&mut uv_pal)? != 0)
+                        || color == 0 && s.read(&mut uv_pal)? != 0)
                 {
                     return None;
                 }
@@ -519,7 +648,7 @@ pub(super) fn tile(
                             let above = &mut top[a..a + sx / 16];
                             let side = &mut left[l..l + sy / 16];
                             let mag =
-                                |v: &[[i32; 3]]| v.iter().map(|u| u[plane].abs()).max().unwrap();
+                                |v: &[[(i32, i32); 3]]| v.iter().map(|u| u[plane].0).max().unwrap();
                             let (lo, hi) = (mag(above).min(mag(side)), mag(above).max(mag(side)));
                             let split = if sx == b.w && sy == b.h {
                                 None
@@ -536,23 +665,26 @@ pub(super) fn tile(
                             let ctx = above
                                 .iter()
                                 .chain(side.iter())
-                                .map(|v| v[plane].signum())
+                                .map(|v| v[plane].1)
                                 .sum::<i32>();
-                            let (residual, level) = if skip {
-                                (0, 0)
+                            let (residual, level, sign) = if skip {
+                                (Block::Constant(0), 0, 0)
                             } else {
-                                dc.read(
+                                coeff.read(
                                     &mut s,
                                     p,
                                     ctx,
                                     small + if p == 0 { levels } else { 0 },
                                     (lo != 0) as usize + (hi != 0) as usize,
                                     split,
-                                    nw != nh,
+                                    nw,
+                                    nh,
+                                    filt,
+                                    color,
                                 )?
                             };
                             for v in above.iter_mut().chain(side.iter_mut()) {
-                                v[plane] = level
+                                v[plane] = (level, sign)
                             }
                             let base = [0, pixels, pixels + pixels / 4][plane] + y * stride + x;
                             if let (0, Some(mode)) = (plane, filt) {
@@ -566,6 +698,7 @@ pub(super) fn tile(
                                     depth,
                                     mode,
                                     residual,
+                                    nw,
                                 );
                                 continue;
                             }
@@ -589,10 +722,46 @@ pub(super) fn tile(
                             } else {
                                 (sum + count / 2) / count
                             };
-                            let v = (pred + residual).clamp(0, (1 << depth) - 1) as u16;
+
+                            let mut luma = [0i32; 256];
+                            if alpha[plane] != 0 {
+                                // Chroma-from-luma is signaled only for 32x32
+                                // blocks here. Average 2x2 cells with Q3 precision.
+                                for j in 0..nh {
+                                    for k in 0..nw {
+                                        let r = (y + j).min(height / 2 - 1);
+                                        let c = (x + k).min(width / 2 - 1);
+                                        let i = 2 * (r * width + c);
+                                        luma[j * nw + k] = 2 * [i, i + 1, i + width, i + width + 1]
+                                            .into_iter()
+                                            .map(|i| out[i] as i32)
+                                            .sum::<i32>();
+                                    }
+                                }
+                                let mean = (luma.iter().sum::<i32>() + 128) >> 8;
+                                for v in &mut luma {
+                                    let diff = (*v - mean) * alpha[plane];
+                                    *v = diff.signum() * ((diff.abs() + 32) >> 6);
+                                }
+                            }
                             for j in 0..nh.min((height >> p) - y) {
                                 let start = base + j * stride;
-                                out[start..start + nw.min(stride - x)].fill(v)
+                                for k in 0..nw.min(stride - x) {
+                                    let mid = 1 << (depth - 1);
+                                    let value = match (p, color) {
+                                        (1, 1) if y != 0 => out[base - stride + k] as i32,
+                                        (1, 1) if x != 0 => out[base - 1] as i32,
+                                        (1, 1) => mid - 1,
+                                        (1, 2) if x != 0 => out[start - 1] as i32,
+                                        (1, 2) if y != 0 => out[base - stride] as i32,
+                                        (1, 2) => mid + 1,
+                                        (1, 13) => (pred + luma[j * nw + k]).clamp(0, 2 * mid - 1),
+                                        _ => pred,
+                                    };
+                                    out[start + k] = (value + residual.at(j * nw + k))
+                                        .clamp(0, (1 << depth) - 1)
+                                        as u16
+                                }
                             }
                         }
                     }
@@ -624,7 +793,8 @@ fn filtered_dc(
     h: usize,
     depth: usize,
     mode: usize,
-    residual: i32,
+    residual: Block,
+    txw: usize,
 ) {
     let mut buf = [0u16; 33 * 33];
     let base = y * stride + x;
@@ -662,7 +832,8 @@ fn filtered_dc(
                 let r = j + k / 4;
                 let c = i + k % 4;
                 buf[(r + 1) * 33 + c + 1] = v as u16;
-                out[base + r * stride + c] = (v + residual).clamp(0, (1 << depth) - 1) as u16;
+                out[base + r * stride + c] =
+                    (v + residual.at(r * txw + c)).clamp(0, (1 << depth) - 1) as u16;
             }
         }
     }

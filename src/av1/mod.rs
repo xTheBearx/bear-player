@@ -1,5 +1,7 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
+mod ac_tables;
 mod blend;
+mod dct;
 mod directional;
 mod gaussian;
 mod grain;
@@ -79,6 +81,66 @@ impl<'a> Obu<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Native-plane checksums from FFmpeg decoding libaom key frames with
+    // horizontal, vertical and two-dimensional gradients, including chroma.
+    #[test]
+    fn quantized_ac_samples() {
+        for (packet, expected) in [
+            (
+                &[
+                    18, 0, 10, 10, 0, 0, 0, 2, 175, 255, 155, 95, 32, 8, 50, 15, 20, 0, 44, 128, 0,
+                    0, 144, 0, 0, 19, 42, 157, 71, 215, 239,
+                ][..],
+                18115708821640548608u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 10, 0, 0, 0, 3, 55, 255, 230, 215, 202, 2, 50, 32, 20, 0, 35, 32, 2,
+                    8, 0, 2, 75, 0, 0, 15, 38, 246, 2, 80, 130, 211, 87, 254, 218, 124, 38, 139,
+                    92, 244, 79, 148, 13, 240, 124, 24,
+                ][..],
+                6405817099208377213u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 10, 64, 0, 0, 2, 175, 255, 155, 95, 44, 97, 50, 15, 16, 0, 208, 0,
+                    0, 2, 128, 0, 0, 19, 176, 107, 142, 19, 64,
+                ][..],
+                11937064026927843520u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 10, 0, 0, 0, 2, 39, 254, 109, 124, 128, 32, 50, 17, 20, 0, 44, 128,
+                    0, 0, 144, 0, 0, 2, 142, 241, 28, 115, 110, 87, 32,
+                ][..],
+                15449820364831793952u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 10, 0, 0, 0, 2, 175, 255, 155, 95, 40, 8, 50, 22, 20, 0, 44, 128, 0,
+                    0, 146, 192, 0, 15, 38, 246, 2, 80, 130, 104, 17, 4, 186, 117, 18, 236,
+                ][..],
+                15665679691958882812u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 10, 64, 0, 0, 2, 175, 255, 155, 95, 44, 97, 50, 22, 16, 0, 178, 0,
+                    0, 2, 64, 0, 0, 10, 208, 126, 228, 18, 18, 3, 9, 190, 158, 222, 130, 32,
+                ][..],
+                18211942408957340864u64,
+            ),
+        ] {
+            let mut d = Decoder::default();
+            d.packet(&mut Media::default(), packet).unwrap();
+            let samples = d.frames[0].as_ref().unwrap();
+            assert_eq!(
+                samples
+                    .iter()
+                    .fold(0u64, |n, &v| n.wrapping_mul(31).wrapping_add(v as u64)),
+                expected
+            );
+        }
+    }
     // libaom 12-bit 128x128 CRF 12, 25 and 50. Compare the native
     // reference samples against FFmpeg before conversion to 8-bit RGB.
     #[test]

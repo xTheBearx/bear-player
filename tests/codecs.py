@@ -379,6 +379,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Fixed libaom 3.12.1 CRF 32 (0x67bb9d) and filtered intra CRF 43 (0xe03298). Keep the
     # encoder's transform and filter decisions stable across CI versions.
+    # Last three fixtures use CRF 25 AC gradients and chroma prediction.
     for depth,w,h,encoded in [
         (8,32,32,
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
@@ -391,8 +392,14 @@ with tempfile.TemporaryDirectory() as temp:
         (12,32,32,
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKQAAAAif+bXyxhDIQEADAAAAC"
          "gAAAAuWGF2eu9A=="),
+        (12,96,96,
+         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA+AAAAAAAAAAAAAAASAAoLQAAAAzX75tfLGEAyLRQAIyAAgghCS64ADyb2AlCCVsj6KcUrZN56gte9/pDkJIvjgxfmC8+e1GlSgA=="),
+        (8,96,96,
+         "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA2AAAAAAAAAAAAAAASAAoKAAAAAzX75tfIAjImFAAjIAAAJAAgFVyV/7B8cedv2GVi3Vg2O0b7zpxUz9HmOhrbJ5g="),
+        (8,64,64,
+         "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAAq//m18gCDIWEACyAAACSwAACtB+5BP1Gwm/YU9oQA=="),
     ]:
-        name=f"dc-{depth}-{w}.ivf"
+        name=f"quant-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))
         raw=ff("-i",name,"-f","rawvideo","-")
         if depth>8:
