@@ -1,196 +1,235 @@
-// Original approximation to the optional speech enhancement stage.
-// Estimate a causal Wiener filter from each block's synthesis envelope.
-// Pitch enhancement precedes LPC synthesis. The Wiener filter operates
-// on the output only. Neither modifies the adaptive excitation history.
-const TAPS: usize = 24;
-
+// WMA Voice enhancement operates on 80-sample halves after LPC synthesis.
+// Transform conventions and experimental reference measurements are in DECODERS.md.
+use std::{f64::consts::PI, sync::LazyLock};
+const TAPS: usize = 47;
 #[derive(Clone)]
 pub(super) struct Post {
-    strength: f64,
+    min_pitch: usize,
+    max_pitch: usize,
+    strength: usize,
     tilt: bool,
     high_pass: bool,
-    history: [f64; TAPS],
-    previous: f64,
     hp: [f64; 2],
     gain: f64,
+    tail: [f64; TAPS],
+    past: [f64; 16],
+    synth: [f64; 16],
+    white: [f64; super::HISTORY + 80],
 }
-
+struct Grid {
+    trig: [(f64, f64); 128],
+    cos: [f64; 126],
+    sin: [f64; 130],
+    power: [[f64; 64]; 12],
+}
+static GRID: LazyLock<Grid> = LazyLock::new(|| Grid {
+    trig: std::array::from_fn(|n| (PI * n as f64 / 64.).sin_cos()),
+    cos: std::array::from_fn(|n| (PI * n as f64 / 63.).cos()),
+    sin: std::array::from_fn(|n| (PI * n as f64 / 65.).sin()),
+    power: std::array::from_fn(|i| {
+        std::array::from_fn(|j| ((j as f64 + 6.9) / 64.).powf(0.025 * (i + 1) as f64))
+    }),
+});
+fn tilt(a: &[f64]) -> f64 {
+    (a[0] + a.windows(2).map(|v| v[0] * v[1]).sum::<f64>())
+        / (1. + a.iter().map(|v| v * v).sum::<f64>())
+}
+fn adjust(a: &mut [f64], t: f64) {
+    for i in (1..a.len()).rev() {
+        a[i] -= t * a[i - 1]
+    }
+}
 impl Post {
-    pub(super) fn new(flags: usize) -> Option<Self> {
+    pub(super) fn new(flags: usize, rate: usize) -> Option<Self> {
         (flags & 1 != 0).then_some(Self {
-            strength: ((flags >> 2) & 15) as f64,
+            min_pitch: rate / 400,
+            max_pitch: (rate * 185 + 5000) / 10000,
+            strength: (flags >> 2) & 15,
             tilt: flags & 64 != 0,
-            high_pass: (flags >> 7) & 15 >= 9,
-            history: [0.; TAPS],
-            previous: 0.,
+            high_pass: (flags >> 7) & 15 > 8,
             hp: [0.; 2],
             gain: 0.,
+            tail: [0.; TAPS],
+            past: [0.; 16],
+            synth: [0.; 16],
+            white: [0.; super::HISTORY + 80],
         })
     }
-
     fn kernel(&self, a: &[f64], fixed: bool) -> [f64; TAPS] {
-        // Expand the bandwidth to keep narrow resonances from dominating
-        // the covariance. A finite impulse response also bounds the work.
-        let mut damped = [0.; 16];
-        let damping = if fixed {
-            0.86 + 0.007 * self.strength
-        } else {
-            0.9
-        };
-        let mut weight = damping;
-        for (d, &c) in damped.iter_mut().zip(a) {
-            *d = c * weight;
-            weight *= damping;
+        let grid = &*GRID;
+        let mut v = [0.; 18];
+        v[0] = 1.;
+        v[1..=a.len()].copy_from_slice(a);
+        adjust(&mut v, 0.7 * tilt(a));
+        // Sample the log power of the tilted LPC polynomial. The measured
+        // packed-spectrum convention uses the real part of bin 32 for
+        // entry 64 in both directions.
+        let mut spec = [0.; 65];
+        for (k, bin) in spec.iter_mut().enumerate() {
+            let mut re = 0.;
+            let mut im = 0.;
+            for (i, &x) in v.iter().enumerate() {
+                let (s, c) = grid.trig[(if k == 64 { 32 } else { k }) * i % 128];
+                re += c * x;
+                im += s * x;
+            }
+            *bin = (re * re + if k == 64 { 0. } else { im * im })
+                .max(1e-30)
+                .log10();
         }
-        let mut impulse = [0.; 80];
-        impulse[0] = 1.;
-        for n in 1..impulse.len() {
-            impulse[n] = -damped[..n.min(a.len())]
-                .iter()
-                .zip(impulse[..n].iter().rev())
-                .map(|(c, x)| c * x)
-                .sum::<f64>();
+        let max = spec.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let range = (max - spec.iter().copied().fold(f64::INFINITY, f64::min)).max(1e-12);
+        let scale = range * 5. / if fixed { 13. } else { 14.7 };
+        let mut mag = [0.; 65];
+        for (i, x) in spec.iter_mut().enumerate() {
+            let row = (((max - *x) * 64. / range - 1.).round_ties_even() as usize).min(63);
+            let p = scale * grid.power[self.strength][row];
+            *x = p * (8. * std::f64::consts::LN_10 / PI);
+            mag[i] = 1.071575641632
+                * 1.0331663f64.powi(((p - 0.0295) * 70.570526123).clamp(0., 2000.) as i32 - 127);
         }
-        let mut r: [f64; TAPS] =
-            std::array::from_fn(|lag| impulse[lag..].iter().zip(impulse).map(|(x, y)| x * y).sum());
-        // Relative noise power curve fitted to synthetic fixed speech.
-        let noise = r[0]
-            * if fixed {
-                0.01 + self.strength * (0.03 + 0.0018 * self.strength)
-            } else {
-                0.015 + self.strength * (0.024 + 0.0027 * self.strength)
-            };
-        r[0] += noise;
-        // Solve (R + noise I) b = R e0 via the first inverse column.
-        // Levinson recursion gives that column as predictor / error.
-        let mut b = [0.; TAPS];
-        b[0] = 1.;
-        let mut error = r[0];
-        for i in 1..TAPS {
-            let k = -b[..i]
-                .iter()
-                .zip(r[1..=i].iter().rev())
-                .map(|(p, q)| p * q)
+        // DCT-I followed by DST-I gives the phase at bins 1 through 63.
+        let c: [f64; 64] = std::array::from_fn(|k| {
+            (spec[0]
+                + if k % 2 == 0 { spec[63] } else { -spec[63] }
+                + 2. * (1..63)
+                    .map(|i| spec[i] * grid.cos[i * k % 126])
+                    .sum::<f64>())
+                / 64.
+        });
+        let phase = |k: usize| {
+            c.iter()
+                .enumerate()
+                .map(|(i, x)| x * grid.sin[(i + 1) * k % 130])
                 .sum::<f64>()
-                / error;
-            let prev = b;
-            for j in 1..=i {
-                b[j] += k * prev[i - j];
+                / 32.
+        };
+        // Reference phase offset from the odd extension of the cosine
+        // coefficients. Compute the auxiliary Fourier component explicitly
+        // rather than relying on scratch values outside the DST output.
+        let ext = |j: usize| match j {
+            0 | 65 => 0.,
+            1..=64 => -c[j - 1],
+            _ => c[129 - j],
+        };
+        let base = (0..65)
+            .map(|n| {
+                let (s, b) = (2. * PI * n as f64 / 65.).sin_cos();
+                ext(2 * n) * s + ext(2 * n + 1) * b
+            })
+            .sum::<f64>();
+        let mut bins = [(0., 0.); 64];
+        for k in 0..65 {
+            let code = ((if k % 2 == 0 { base } else { -base }) - 2. * phase(k))
+                .trunc()
+                .clamp(-255., 255.);
+            let theta = (code + if code < 0. { -0.5 } else { 0.5 }) * PI / 512.;
+            let (s, b) = theta.sin_cos();
+            if k == 64 {
+                bins[32].0 = mag[k] * b;
+            } else {
+                bins[k] = (mag[k] * b, mag[k] * s);
             }
-            error *= 1. - k * k;
         }
-        for v in &mut b {
-            *v *= -noise / error;
+        let mut impulse: [f64; TAPS] = std::array::from_fn(|t| {
+            bins[0].0
+                + 2. * bins
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(k, (x, y))| {
+                        let (s, c) = grid.trig[k * t % 128];
+                        x * c - y * s
+                    })
+                    .sum::<f64>()
+        });
+        if self.tilt {
+            impulse[TAPS - 1] = 0.;
+            let t = -1.8 * tilt(&impulse[..TAPS - 1]);
+            adjust(&mut impulse, t);
         }
-        b[0] += 1.;
-        b
+        // Direct convolution absorbs the transform pair's factor of 128.
+        let norm = 2. / impulse.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-15);
+        impulse.map(|x| x * norm)
     }
-
-    pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64], fixed: bool) {
-        // Comfort noise bypasses speech denoising. Advance the delay line
-        // so returning to speech never reuses stale history.
-        let comfort = samples.len() == 160;
-        let b = if comfort {
-            let mut identity = [0.; TAPS];
-            identity[0] = 1.;
-            identity
-        } else {
-            self.kernel(a, fixed)
-        };
-        let tilt = if comfort || !self.tilt {
-            0.
-        } else if fixed {
-            // Adapt the tilt to the first two filter taps. A fixed tilt
-            // overemphasizes low frequencies on flatter envelopes.
-            (0.11 + 0.013 * self.strength + 0.15 * b[1] / b[0].max(1e-12)).clamp(0., 0.5)
-        } else {
-            // Pitch reinforcement already boosts the low harmonics. Limit
-            // additional low-pass smoothing at high enhancement strengths.
-            0.1 + 0.012 * self.strength
-        };
-        let mut before = 0.;
-        let mut after = 0.;
-        for x in &mut *samples {
-            before += *x * *x;
-            self.history.rotate_right(1);
-            self.history[0] = *x;
-            let y = b.iter().zip(&self.history).map(|(c, z)| c * z).sum::<f64>();
-            *x = y + tilt * (self.previous - y);
-            self.previous = y;
-            after += *x * *x;
+    pub(super) fn apply(
+        &mut self,
+        a: &[f64],
+        samples: &mut [f64],
+        fixed: bool,
+        noise: bool,
+        pitch: usize,
+    ) {
+        let orig = samples.iter().map(|x| x.abs()).sum::<f64>();
+        // Whiten with the half-frame predictor. Keep unenhanced samples
+        // for pitch matching and re-synthesise with a separate delay line.
+        debug_assert_eq!(samples.len(), 80);
+        let start = super::HISTORY;
+        self.white.copy_within(80.., 0);
+        for (i, &x) in samples.iter().enumerate() {
+            self.white[start + i] = x + a.iter().zip(self.past).map(|(k, h)| k * h).sum::<f64>();
+            self.past.rotate_right(1);
+            self.past[0] = x;
         }
-        let target = ((before + 1e-20) / (after + 1e-20)).sqrt().clamp(0.5, 3.);
-        // Fixed speech benefits from gain smoothing over nearly one
-        // frame. Keep faster tracking for short adaptive pulse blocks.
-        let speed = if comfort {
-            0.01
-        } else if fixed {
-            1. / 150.
+        let mut blend = 0.;
+        let mut lag = 0;
+        if pitch != 0 {
+            let mut best = 0.;
+            for d in pitch.saturating_sub(3).max(self.min_pitch)..=(pitch + 3).min(self.max_pitch) {
+                let dot = self.white[start..]
+                    .iter()
+                    .zip(&self.white[start - d..])
+                    .map(|(x, y)| x * y)
+                    .sum::<f64>();
+                if dot > best {
+                    best = dot;
+                    lag = d;
+                }
+            }
+            if lag != 0 {
+                let e = self.white[start - lag..start - lag + 80]
+                    .iter()
+                    .map(|x| x * x)
+                    .sum::<f64>();
+                if e > 0. {
+                    let ratio = 0.6 * (best / e).min(1.);
+                    blend = ratio / (1. + ratio);
+                }
+            }
+        }
+        for (i, x) in samples.iter_mut().enumerate() {
+            let value = self.white[start + i];
+            *x = value + blend * (self.white[start + i - lag] - value)
+                - a.iter().zip(self.synth).map(|(k, h)| k * h).sum::<f64>();
+            self.synth.rotate_right(1);
+            self.synth[0] = *x;
+        }
+        // Mix in the tail from the previous half even on entry to silence.
+        let block = samples;
+        let mut signal = [0.; 128];
+        if noise {
+            signal[..block.len()].copy_from_slice(block);
         } else {
-            0.05
-        };
-        for x in samples {
-            self.gain += speed * (target - self.gain);
-            *x *= self.gain;
+            let h = self.kernel(a, fixed);
+            for (i, s) in block.iter().enumerate() {
+                for (k, x) in h.iter().enumerate() {
+                    signal[i + k] += x * s;
+                }
+            }
+        }
+        for i in 0..TAPS {
+            signal[i] += self.tail[i];
+            self.tail[i] = signal[block.len() + i];
+        }
+        let energy = signal[..block.len()].iter().map(|x| x.abs()).sum::<f64>();
+        let target = if energy > 0. { orig / energy } else { 0. };
+        for (x, y) in block.iter_mut().zip(signal) {
+            self.gain += 0.01 * (target - self.gain);
+            *x = self.gain * y;
             if self.high_pass {
-                // Two-pole response estimated from paired mode 0/9 probes.
-                let y = 0.939806 * *x + self.hp[0];
-                self.hp[0] = self.hp[1] - 1.879579 * *x + 1.933069 * y;
-                self.hp[1] = 0.939801 * *x - 0.935888 * y;
-                *x = y;
-            }
-        }
-    }
-}
-
-// Estimate the delay around the first pitch in the frame, independently
-// for each 80-sample half. A negative correlation cannot win. Limit the
-// delayed contribution and normalize so a constant input stays constant.
-pub(super) fn enhance_pitch(
-    source: &[f64; super::HISTORY + 160],
-    pitch: usize,
-    radius: usize,
-    mix: f64,
-    output: &mut [f64; 160],
-) {
-    for (half, block) in output.chunks_exact_mut(80).enumerate() {
-        let start = super::HISTORY + half * 80;
-        let first = pitch.saturating_sub(radius).max(1);
-        let last = (pitch + radius).min(super::HISTORY);
-        let mut best = 0.;
-        let mut delay = 0;
-        for lag in first..=last {
-            let dot = block
-                .iter()
-                .zip(&source[start - lag..])
-                .map(|(x, y)| x * y)
-                .sum::<f64>();
-            if dot > best {
-                best = dot;
-                delay = lag;
-            }
-        }
-        if delay == 0 {
-            continue;
-        }
-        let past = &source[start - delay..start - delay + 80];
-        let energy = past.iter().map(|x| x * x).sum::<f64>();
-        let gain = 0.6 * (best / energy.max(1e-24)).min(1.);
-        let blend = mix * gain / (1. + gain);
-        // Restore half the change in RMS level. Full normalization
-        // overcompensates on some pulse trains. The positive correlation
-        // and bounded blend keep the output away from cancellation.
-        let mut before = 0.;
-        let mut after = 0.;
-        for (x, y) in block.iter_mut().zip(past) {
-            before += *x * *x;
-            *x += blend * (y - *x);
-            after += *x * *x;
-        }
-        if after > 1e-20 {
-            let scale = 0.5 * (1. + (before / after).sqrt());
-            for x in block {
-                *x *= scale;
+                let z = 0.93980580475 * *x + 1.9330735188 * self.hp[0] - 0.93589198496 * self.hp[1];
+                *x = z - 1.99997 * self.hp[0] + self.hp[1];
+                self.hp = [z, self.hp[0]];
             }
         }
     }
@@ -198,42 +237,35 @@ pub(super) fn enhance_pitch(
 
 #[cfg(test)]
 mod tests {
-    use super::enhance_pitch;
+    use super::Post;
     use crate::wmavoice::HISTORY;
 
     #[test]
     fn pitch_blend_uses_unmodified_history_and_independent_half_frames() {
-        let mut source = [0.; HISTORY + 160];
-        source[HISTORY - 80..HISTORY].fill(1.);
-        source[HISTORY..HISTORY + 80].fill(2.);
-        source[HISTORY + 80..].fill(1.);
-        let mut out = [0.; 160];
-        out.copy_from_slice(&source[HISTORY..]);
-        let dry = out;
-        enhance_pitch(&source, 80, 0, 0., &mut out);
-        assert_eq!(out, dry);
-        enhance_pitch(&source, 80, 0, 1., &mut out);
-        // The two unnormalized levels are 1.625 and 1.6/1.3. The
-        // correction moves each halfway toward its original level.
-        assert!(out[..80].iter().all(|x| (x - 1.8125).abs() < 1e-12));
-        assert!(
-            out[80..]
-                .iter()
-                .all(|x| (x - (1. + 1.6 / 1.3) * 0.5).abs() < 1e-12)
-        );
+        let mut state = Post::new(1, 8000).unwrap();
+        // A single candidate delay isolates the blend from the search.
+        state.min_pitch = 80;
+        state.max_pitch = 80;
+        state.white[HISTORY..].fill(1.);
+        state.apply(&[0.; 10], &mut [2.; 80], false, false, 80);
+        assert_eq!(state.synth[0], 1.625);
+        assert_eq!(state.white[HISTORY], 2.);
+        state.apply(&[0.; 10], &mut [1.; 80], false, false, 80);
+        assert!((state.synth[0] - 1.6 / 1.3).abs() < 1e-12);
+        assert_eq!(state.white[HISTORY], 1.);
     }
 
     #[test]
     fn pitch_search_handles_silence_opposite_polarity_and_extreme_lags() {
         for pitch in [1, HISTORY] {
-            let mut out = [0.; 160];
-            enhance_pitch(&[0.; HISTORY + 160], pitch, 9, 1., &mut out);
-            assert_eq!(out, [0.; 160]);
+            let mut state = Post::new(1, 16000).unwrap();
+            let mut samples = [0.; 80];
+            state.apply(&[0.; 16], &mut samples, false, false, pitch);
+            assert_eq!(samples, [0.; 80]);
         }
-        let mut source = [-1.; HISTORY + 160];
-        source[HISTORY..].fill(1.);
-        let mut out = [1.; 160];
-        enhance_pitch(&source, 170, 9, 1., &mut out);
-        assert_eq!(out, [1.; 160]);
+        let mut state = Post::new(1, 16000).unwrap();
+        state.white.fill(-1.);
+        state.apply(&[0.; 16], &mut [1.; 80], false, false, 170);
+        assert_eq!(state.synth, [1.; 16]);
     }
 }

@@ -144,7 +144,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Adaptive WMA Voice pitch enhancement for types 3–16, with spectral change detection and sustained speech seek checks
 - [x] Type 2 pitch enhancement with 60 sustained and changing WMA Voice comparisons and mixed-window seeks
 - [x] Validate WMA Voice frame counts, comfort noise phase, plain speech and enhanced output against seven Windows profiles, including repacked WAV and original ASF seeks
-- [ ] Improve WMA Voice speech postfilter fidelity and decode embedded music
+- [x] WMA Voice half-frame LPC analysis, pitch smoothing, spectral denoising, overlap, gain and high-pass filtering checked on seven Windows encoder profiles
+- [ ] Decode embedded music in WMA Voice
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

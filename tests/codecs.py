@@ -1565,10 +1565,10 @@ with tempfile.TemporaryDirectory() as temp:
                     ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
                     print(key,"relative RMS",ratio)
                     if sustained:
-                        assert ratio<0.14,key
+                        assert ratio<0.001,key
                         sustained_errors.append(ratio)
                     else:
-                        assert ratio<(0.47 if wide and mode==18 else 0.30),key
+                        assert ratio<0.002,key
                         transient_errors.append(ratio)
                     if preset==11 and mode==19:
                         check_modes(key+".wav","voice-adaptive","voice-fixed","voice-postfilter")
@@ -1576,8 +1576,8 @@ with tempfile.TemporaryDirectory() as temp:
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
 
-    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.106
-    assert len(transient_errors)==24 and sum(transient_errors)/24<0.258
+    assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.0002
+    assert len(transient_errors)==24 and sum(transient_errors)/24<0.0006
 
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
     window_errors={False:[],True:[]}
@@ -1646,16 +1646,14 @@ with tempfile.TemporaryDirectory() as temp:
                     ref=[max(-1,min(1,b)) for b in ref]
                     ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
                     print(key,"relative RMS",ratio)
-                    assert ratio<(0.16 if sustained else 0.37),key
-                    if sustained and flags==109 and rate==8000:
-                        assert ratio<0.128,key
+                    assert ratio<0.002,key
                     window_errors[sustained].append(ratio)
                     if flags==109 and case=="mixed":
                         ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
                         assert example("pcm",key+".wav")==example("pcm",key+".wma")
                         example("seek",key+".wav",key+".wma")
     for sustained,errors in window_errors.items():
-        assert len(errors)==30 and sum(errors)/len(errors)<(0.127 if sustained else 0.235)
+        assert len(errors)==30 and sum(errors)/len(errors)<0.0006
 
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):
@@ -1769,9 +1767,9 @@ with tempfile.TemporaryDirectory() as temp:
             err=relative_error(actual)
             baseline=relative_error(dry)
             print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
-            assert err<0.19 and err<baseline and max(ref)>0.01
+            assert err<0.002 and err<baseline and max(ref)>0.01
             post_errors.append(err)
-    assert len(post_errors)==24 and sum(post_errors)/len(post_errors)<0.11
+    assert len(post_errors)==24 and sum(post_errors)/len(post_errors)<0.0006
 
     check_modes("post-1.wma", "voice-fixed", "voice-postfilter")
     check_modes("dry.wav", "voice-fixed")

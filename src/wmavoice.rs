@@ -546,7 +546,6 @@ impl Synth {
             // The adaptive codebook must retain the original excitation.
             // Gather the entire frame before enhancing either half, since
             // a candidate pitch can be shorter than the analysis window.
-            let mut source = [0.; HISTORY + 160];
             let mut pitch = 0;
             if use_pitch && self.post.is_some() {
                 // Type 2 packs both pulse windows with the lag, so its
@@ -557,7 +556,11 @@ impl Synth {
                     let first = (*adaptive.as_slice().first()? >> 52) as usize;
                     if mode >= 8 { first / 4 } else { first }
                 };
-                source[..HISTORY].copy_from_slice(&self.excitation);
+                if mode < 8 {
+                    // The first block uses the interpolated lag at its centre.
+                    let prev = previous_pitch(self.last_pitch, pitch);
+                    pitch = (pitch + (2 * blocks - 1) * prev + blocks) / (2 * blocks);
+                }
             }
             for block in 0..blocks {
                 let prediction = if let Some((pitch, w)) = &window {
@@ -587,24 +590,10 @@ impl Synth {
             }
             let mut voiced = [0.; 160];
             voiced.copy_from_slice(&self.excitation[HISTORY - 160..]);
-            if pitch > 0 {
-                let change = self.previous[..self.order]
-                    .iter()
-                    .zip(current)
-                    .map(|(p, c)| (p - c) * (p - c))
-                    .sum::<f64>()
-                    / self.order as f64;
-                // Keep some pitch reinforcement across rapid spectral
-                // transitions. The lag search still requires a positive match.
-                let mix = (1. - 5. * change.sqrt()).max(0.4);
-                source[HISTORY..].copy_from_slice(&voiced);
-                let radius = if (3..=7).contains(&mode) { 9 } else { 3 };
-                post::enhance_pitch(&source, pitch, radius, mix, &mut voiced);
-            }
             for block in 0..blocks {
                 let t = (block as f64 + 0.5) / blocks as f64;
                 let a = predictor(&self.previous, &current, self.order, t);
-                let mut samples = [0.; 160];
+
                 for n in 0..size {
                     let mut x = voiced[block * size + n];
                     for (&c, &y) in a[..self.order].iter().zip(&self.history) {
@@ -615,22 +604,36 @@ impl Synth {
                     }
                     self.history.rotate_right(1);
                     self.history[0] = x;
-                    samples[n] = x;
+                    voiced[block * size + n] = x;
                 }
-                if let Some(post) = &mut self.post {
-                    #[cfg(feature = "wma-trace")]
-                    crate::wma_trace::record("voice-postfilter");
-                    post.apply(&a[..self.order], &mut samples[..size], frame & SPEECH != 0);
+            }
+            if let Some(post) = &mut self.post {
+                #[cfg(feature = "wma-trace")]
+                crate::wma_trace::record("voice-postfilter");
+                for (half, samples) in voiced.chunks_exact_mut(80).enumerate() {
+                    let a = predictor(
+                        &self.previous,
+                        &current,
+                        self.order,
+                        (half + 1) as f64 * 0.5,
+                    );
+                    post.apply(
+                        &a[..self.order],
+                        samples,
+                        frame & SPEECH != 0,
+                        blocks == 1,
+                        pitch,
+                    );
                 }
-                for (n, &x) in samples[..size].iter().enumerate() {
-                    if !x.is_finite() {
-                        return None;
-                    }
-                    if j * 160 + block * size + n < g.keep
-                        && let Some(dst) = out.as_mut()
-                    {
-                        dst.push([x.clamp(-1., 1.) as f32; 2])
-                    }
+            }
+            for (n, &x) in voiced.iter().enumerate() {
+                if !x.is_finite() {
+                    return None;
+                }
+                if j * 160 + n < g.keep
+                    && let Some(dst) = out.as_mut()
+                {
+                    dst.push([x.clamp(-1., 1.) as f32; 2]);
                 }
             }
             self.previous = current;
@@ -789,7 +792,7 @@ impl Track {
             return None;
         }
         let initial = Synth {
-            post: post::Post::new(flags),
+            post: post::Post::new(flags, rate as usize),
             previous: std::array::from_fn(|i| PI * (i + 1) as f64 / (order + 1) as f64),
             order,
             second: flags & 8192 != 0,

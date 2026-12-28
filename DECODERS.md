@@ -735,8 +735,8 @@ affects the reference decoder. It requires identical player output from
 the original ASF and repacked WAV, verifies the original frame counts,
 and checks seeks and reference waveforms with and without enhancement.
 Across these seven files, peak absolute error without enhancement is
-below 0.000011. With enhancement, relative RMS error ranges from
-5.0% to 15.1%. These measurements cover speech and silence only.
+below 0.000011. With enhancement, relative RMS error stays below
+0.015% and peak absolute error below 0.00063. These measurements cover speech and silence only.
 
 Frame codes can occupy any of the 22 slots in the eight prefix groups.
 The seventh escape pair terminates a fourteen-bit code. Unassigned
@@ -744,55 +744,42 @@ slots and duplicate assignments beyond a group's capacity are rejected.
 With the postfilter switched off, valid preset and loop hints do not
 change synthesis.
 
-Active postfiltering is experimental. A 24-tap causal Wiener filter
-uses the covariance of the bandwidth-expanded LPC impulse response.
-The decoder applies a strength-dependent noise estimate, optional tilt
-compensation, smoothed block gain and a two-pole high-pass stage for
-projection settings 9–15. It processes each synthesis block and ignores
-the optional scheduling hints. The Wiener filter operates on the
-synthesized output. Checkpoints include filter history,
-gain and high-pass state, even when seeking past trimmed samples.
+The postfilter runs twice per 160-sample frame. The first half uses the
+midpoint spectral parameters and the second uses the end of the frame.
+The ordinary synthesis filter continues to interpolate at each block
+centre. Enhancement operates on its output, leaving the excitation
+used for future predictions unchanged.
 
-With enhancement enabled, adaptive modes 2–16 also reinforce pitch
-before LPC synthesis. The decoder searches around the first transmitted
-pitch for the strongest positive correlation in each 80-sample half.
-It searches up to nine samples either side for types 3–7 and three
-for types 2 and 8–16. The delayed excitation gain is
-proportional to the correlation divided by the delayed signal energy,
-capped at 0.6 before normalization. The blend drops linearly to 40%
-of its original strength as the RMS change in line spectral frequencies
-reaches 0.12 radians. A negative or zero correlation gives no pitch
-reinforcement. After blending, the decoder moves the RMS level of each
-80-sample half back toward the original level by half the difference.
-This limits changes in loudness. The adaptive codebook retains
-the original excitation. The LPC history follows the enhanced signal.
-Type 2 reads the lag from the same packed entry as its two pulse
-windows. It never needs the next frame to enhance the current one.
+The decoder whitens the signal with the half-frame LPC coefficients.
+For adaptive speech it searches for a positive correlation within three
+samples of the first block lag, bounded by the sample rate's pitch range.
+For asymmetric modes the lag is interpolated at the first block centre.
+After blending in up to 37.5% of the delayed signal, it reconstructs
+speech with a separate LPC history.
 
-Fixed speech uses strength-dependent bandwidth expansion and derives
-tilt from the first two coefficients of the Wiener filter. Gain follows
-the target with a 150-sample smoothing time. Adaptive blocks and noise
-use faster gain tracking. Adaptive speech limits tilt to avoid amplifying
-low frequencies twice after pitch reinforcement. Comfort noise bypasses
-speech denoising and tilt. Gain starts at zero. On noise frames it
-moves 1% of the way to unity at each sample. The optional
-high-pass filter still applies. The filter preserves history across mode
-changes. The settings were fitted with synthetic excitation and
-evaluated on separate inputs.
+The Wiener filter derives a logarithmic power envelope from the tilted
+LPC polynomial on a 128-point Fourier grid. The selected strength maps
+the envelope to magnitudes. A type-I cosine transform followed by a
+type-I sine transform supplies phase. Section 10.5 of the Voice
+measurements above describes two reference-specific details. The
+decoder uses the real part of bin 32 at the packed endpoint and computes
+the auxiliary phase from the odd extension explicitly. Both choices
+match the measured reference convention. Their precise equivalence
+to Microsoft playback remains unverified.
 
-The enhancement stage remains an approximation. In 24 synthetic
-fixed-speech comparisons at 8 and 16 kHz, error relative to reference
-RMS ranged from 2.1% to 18.0% across all twelve strengths. The mean
-fell from 11.8% to 10.6%. Each case was closer to the reference than
-unfiltered speech. For types 3–16, partial level correction, reduced tilt
-and sustained pitch reinforcement during transitions reduced mean
-error from 12.7% to 10.3% in 12 sustained cases and from 26.1% to
-25.0% in 24 cases with abrupt changes. The largest remaining
-difference, 45.4%, occurred with 16 kHz
-asymmetric pulses and maximum strength. These statistics describe
-synthetic signals only. Tests also verify sample-exact seeks against
-continuous playback across changes between fixed and adaptive speech,
-and between speech and comfort noise.
+The inverse transform supplies 47 taps. Direct convolution includes the
+transform normalization and carries the tail into the next half-frame.
+Comfort noise absorbs the previous tail without adding a new one.
+Gain starts at zero and moves 1% per sample toward the ratio of input
+and filtered absolute sample sums. DC settings 9–15 enable the final
+two-pole high-pass filter. Seeking restores both synthesis histories,
+the whitening and pitch histories, gain, overlap and high-pass state.
+
+Synthetic regressions compare 24 fixed speech settings, 36 mixed
+adaptive speech cases and 60 windowed speech cases. The tests cover
+sustained pitch, abrupt changes, both spectral orders and sample-exact
+seeks across transitions. Numerical differences remain possible at
+quantization and pitch-selection boundaries.
 
 Packets can select independent or shared spectral parameters. Shared
 coding uses 48 or 60 bits for the three frames. The first two interpolate
@@ -819,17 +806,8 @@ second. Synthetic tests cycle through every offset with steady,
 varying, low and high pitch and transitions to type 1. They compare
 PCM with an independent decoder and check WAV and ASF seeking at
 five sample rates. Additional tests enable enhancement at 8, 16 and
-22.05 kHz. In 30 type 2 cases with slowly changing spectral parameters,
-the revised pitch blend, partial level correction and reduced tilt
-lowered mean relative RMS error from 14.9% to 12.4%. All 30 improved,
-including four sustained 8 kHz cases that had regressed before tilt
-was reduced. Compared with the preceding filter revision,
-11 abrupt cases across types 2–16 worsened by at most 0.16 percentage
-points.
-Against the original baseline, all 30 type 2 cases with abrupt
-changes improved, lowering mean error from
-24.5% to 22.3%. These measurements use synthetic inputs and compare
-the output with FFmpeg.
+22.05 kHz. The tests compare enhanced PCM against FFmpeg after
+clipping to the player's output range.
 
 Types 3–7 specify one pitch per frame. Two or four blocks combine
 signed pulses with a delayed signal using an asymmetric 17-tap filter.

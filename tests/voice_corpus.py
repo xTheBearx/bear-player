@@ -139,7 +139,7 @@ def check(path, frames, examples, tmp):
         if sample == plain:
             assert relative < 0.00001 and peak < 0.00002
         else:
-            assert relative < 0.16 and peak < 0.32
+            assert relative < 0.0003 and peak < 0.001
 
 
 if __name__ == "__main__":
