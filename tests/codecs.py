@@ -1426,6 +1426,84 @@ with tempfile.TemporaryDirectory() as temp:
         mismatch=sp.run([exe,root/encoded,root/reference],capture_output=True)
         assert mismatch.returncode and b"frame 12345, channel 1" in mismatch.stderr
     print("PCM reference comparison and mismatch location OK")
+    # WMA1 below the test encoder's 24 kb/s floor. Use explicit LSP
+    # indices, one active noise band and five run/level coefficients.
+    for rate,kbps,ch,bands in [
+        (8000,8,1,0),(8000,10,2,4),(8000,11,2,3),(8000,12,2,3),(8000,13,2,0),
+        (11025,8,1,2),(12000,8,1,4),(12000,10,1,2),(16000,8,1,7),
+        (16000,9,1,4),(16000,16,2,7),(16000,17,2,4),(22050,12,1,3),
+        (22050,16,1,2),(24000,14,1,4),(24000,15,1,3),(24000,20,1,2),
+        (32000,8,1,3),(32000,20,1,2),(44100,8,1,4),(48000,8,1,2),
+        (48000,28,1,2),(48000,29,1,2)]:
+        name=f"speech-rate-{rate}-{kbps}-{ch}"
+        wave=bytearray((root/f"audio-v1-{rate}-1-24.wav").read_bytes())
+        start=wave.index(b"data")+8
+        n=512 if rate<=16000 else 1024 if rate<=32000 else 2048
+        stride=kbps*125*n//rate
+        wave[22]=ch
+        wave[28:32]=(kbps*125).to_bytes(4,"little")
+        wave[32:34]=stride.to_bytes(2,"little")
+        wave[40]=0
+        frames=bytearray()
+        for j in range(10):
+            packet=("1" if ch==1 else "010")+"0111100"
+            if bands:
+                packet+="1"+"0"*(bands-1)+"0101111"
+            packet+="".join(format((j*(2*k+1)+k*k)%(1<<width),f"0{width}b")
+                            for k,width in enumerate([3]+[4]*7+[3]*2))
+            packet+="000"*5+("011110" if rate<32000 else "111101")
+            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave[start:]=frames
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        wave[start-4:start]=len(frames).to_bytes(4,"little")
+        (root/(name+".wav")).write_bytes(wave)
+        ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+        ref=array.array("f",ff("-i",name+".wav","-f","f32le","-"))
+        samples=array.array("f",example("pcm",name+".wma"))
+        assert len(samples)==18*n and len(ref)==9*n*ch and max(ref)>0.001
+        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.00002,name
+        example("seek",name+".wav",name+".wma")
+    print("WMA1 low-rate noise boundaries and indexed seek OK")
+    # Cross the seek checkpoint with three window sizes at 8 kHz.
+    for kb,ch in [(8,1),(12,1),(16,1),(20,1),(13,2),(23,2)]:
+        name=f"speech-variable-{kb}"
+        wave=bytearray((root/"audio-v1-8000-1-24.wav").read_bytes())
+        start=wave.index(b"data")+8
+        wave[22]=ch
+        stride=kb*8
+        wave[28:32]=(kb*125).to_bytes(4,"little")
+        wave[32:34]=stride.to_bytes(2,"little")
+        wave[40]=12
+        sequence=[0,1,2,1,0]*27
+        sizes=[s for s in sequence for _ in range(1<<s)]+[0]
+        frames=bytearray()
+        pos=0
+        for shift in sequence:
+            packet="0000" if pos==0 else ""
+            for sub in range(1<<shift):
+                packet+=f"{sizes[pos+1]:02b}"+("1" if ch==1 else "011")+"0110000"
+                if shift:
+                    packet+="1" if sub==0 else "0"
+                if sub==0:
+                    packet+=ch*"".join(format(pos%8,f"0{width}b") for width in [3]+[4]*7+[3]*2)
+                for channel in range(ch):
+                    packet+=("000" if channel==0 else "001")*12+"011110"
+                    if ch==2:
+                        packet+="0"*(-len(packet)%8)
+                pos+=1
+            frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave[start:]=frames
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        wave[start-4:start]=len(frames).to_bytes(4,"little")
+        (root/(name+".wav")).write_bytes(wave)
+        ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+        ref=array.array("f",ff("-i",name+".wav","-f","f32le","-"))
+        samples=array.array("f",example("pcm",name+".wma"))
+        assert len(samples)==2*len(ref)//ch==2*134*512 and max(ref)>0.001
+        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.000002,name
+        assert samples.tobytes()==example("pcm",name+".wav")
+        example("seek",name+".wav",name+".wma")
+    print("WMA1 low-rate mixed windows and indexed seek OK")
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8

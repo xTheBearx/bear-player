@@ -74,6 +74,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 mixed 512- and 1024-sample VLC windows with reused exponents across packet boundaries
 - [x] Experimental WMA Pro long mono run/level frames at 44.1 and 48 kHz in WAV and ASF
 - [x] Split initial WMA1 and WMA2 frames, including WMA1 variable-window packet continuations across seek checkpoints
+- [x] WMA1 down to 8 kb/s with synthetic mono and stereo noise tests and mixed-window seeking at 8 kHz
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
