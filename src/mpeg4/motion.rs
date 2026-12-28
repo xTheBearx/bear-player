@@ -6,6 +6,7 @@ use crate::simd::vectorized;
 pub type Vector = [i32; 2];
 
 /// The prediction of one macroblock.
+#[derive(Clone)]
 pub struct Block {
     pub y: [u8; 256],
     pub c: [[u8; 64]; 2],

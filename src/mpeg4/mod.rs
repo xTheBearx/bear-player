@@ -7,7 +7,7 @@ mod layer;
 mod motion;
 mod ms;
 mod scan;
-mod tables;
+pub(crate) mod tables;
 mod texture;
 mod transform;
 mod x8;
@@ -78,6 +78,7 @@ const FIELDS: u8 = 8;
 /// Without content, though its prediction may move.
 const EMPTY: u8 = 16;
 
+#[derive(Clone)]
 struct Frame {
     planes: [Vec<u8>; 3],
     stride: usize,
@@ -147,6 +148,7 @@ impl Default for Macroblock {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Decoder {
     flavour: Flavour,
     stream: Stream,
@@ -394,13 +396,18 @@ impl Decoder {
         self.at = [0; 2];
         let _ = content(self, b);
         self.conceal(m);
-        self.show(m)?;
+        self.show(m, &self.now)?;
         if kind != Kind::B && !self.modes.disposable {
             let [mw, mh] = self.count;
             let fresh = self.spare.pop().unwrap_or_else(|| Frame::new(mw, mh));
             self.next = Some(Arc::new(std::mem::replace(&mut self.now, fresh)));
         }
         Some(true)
+    }
+    /// Show the last reference once more.
+    pub fn show_last(&mut self, m: &mut Media) -> Option<()> {
+        let f = self.next.clone()?;
+        self.show(m, &f)
     }
     fn recycle(&mut self, old: Option<Arc<Frame>>) {
         if let Some(f) = old.and_then(|f| Arc::try_unwrap(f).ok())
@@ -929,13 +936,13 @@ impl Decoder {
             }
         }
     }
-    fn show(&self, m: &mut Media) -> Option<()> {
+    fn show(&self, m: &mut Media, f: &Frame) -> Option<()> {
         let [w, h] = self.size;
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let mut out = Vec::with_capacity(w * h + 2 * cw * ch);
-        for (k, p) in self.now.planes.iter().enumerate() {
+        for (k, p) in f.planes.iter().enumerate() {
             let (w, h) = if k == 0 { (w, h) } else { (cw, ch) };
-            for row in p.chunks_exact(self.now.stride(k)).take(h) {
+            for row in p.chunks_exact(f.stride(k)).take(h) {
                 out.extend_from_slice(&row[..w])
             }
         }

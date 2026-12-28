@@ -150,6 +150,7 @@ pub fn dc(b: &mut Bits, chroma: bool) -> Option<i32> {
 }
 
 /// Values that later blocks may be predicted from, for one plane.
+#[derive(Clone)]
 pub struct Memory {
     pub stride: usize,
     pub dc: Vec<i16>,
