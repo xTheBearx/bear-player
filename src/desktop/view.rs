@@ -2,7 +2,24 @@ use super::*;
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)
 }
+pub(super) struct Surface<'a> {
+    creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
+    cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
+    uploaded: Option<(u64, usize)>,
+}
+impl<'a> Surface<'a> {
+    pub(super) fn new(
+        creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
+    ) -> Self {
+        Self {
+            creator,
+            cached: None,
+            uploaded: None,
+        }
+    }
+}
 fn stage(
+    surface: &mut Surface,
     c: &mut WindowCanvas,
     f: &Font,
     p: &Player,
@@ -118,16 +135,57 @@ fn stage(
             let (data, width, height, ratio) =
                 p.ui.picture
                     .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
-            let creator = c.texture_creator();
-            let mut tex = creator
-                .create_texture_streaming(PixelFormatEnum::RGB24, width as u32, height as u32)
-                .map_err(|e| e.to_string())?;
-            tex.update(None, data, width * 3)
-                .map_err(|e| e.to_string())?;
             let a = w.min((h as f64 * ratio).round() as i32).max(1);
             let b = h.min((w as f64 / ratio).round() as i32).max(1);
+            // Software renderers otherwise convert the entire source texture
+            // before shrinking it to the viewport. Sample only visible pixels.
+            let (source_w, source_h) = (width, height);
+            let shrink =
+                width > 2 * a as usize && height > 2 * b as usize && c.info().name == "software";
+            let (width, height) = if shrink {
+                (a as usize, b as usize)
+            } else {
+                (width, height)
+            };
+            if surface
+                .cached
+                .as_ref()
+                .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
+            {
+                let tex = surface
+                    .creator
+                    .create_texture_streaming(PixelFormatEnum::RGB24, width as u32, height as u32)
+                    .map_err(|e| e.to_string())?;
+                surface.cached = Some((width, height, tex));
+                surface.uploaded = None;
+            }
+            let tex = &mut surface.cached.as_mut().unwrap().2;
+            let key = (p.ui.generation, m.shown.unwrap_or_default());
+            if surface.uploaded != Some(key) {
+                if shrink {
+                    tex.with_lock(None, |bytes, pitch| {
+                        let columns: Vec<_> = (0..width)
+                            .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
+                            .collect();
+                        for y in 0..height {
+                            let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
+                            let row = &data[base..base + 3 * source_w];
+                            for (pixel, &offset) in bytes[y * pitch..][..width * 3]
+                                .chunks_exact_mut(3)
+                                .zip(&columns)
+                            {
+                                pixel.copy_from_slice(&row[offset..offset + 3]);
+                            }
+                        }
+                    })?;
+                } else {
+                    tex.update(None, data, width * 3)
+                        .map_err(|e| e.to_string())?;
+                }
+                surface.uploaded = Some(key);
+            }
             c.copy(
-                &tex,
+                &*tex,
                 None,
                 Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32),
             )?
@@ -182,7 +240,17 @@ impl Bar<'_> {
         self.buttons.push((r, a))
     }
 }
+#[cfg(test)]
 pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(), String> {
+    let creator = c.texture_creator();
+    present(&mut Surface::new(&creator), c, f, p)
+}
+pub(super) fn present(
+    surface: &mut Surface,
+    c: &mut WindowCanvas,
+    f: &Font,
+    p: &mut Player,
+) -> Result<(), String> {
     let (w, h) = c.output_size()?;
     let (w, h) = (w as i32, h as i32);
     if w < 100 || h < 100 {
@@ -208,7 +276,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
         bottom - top
     };
     c.set_viewport(rect(0, top, w - side, vh));
-    stage(c, f, p, w - side, vh, accent)?;
+    stage(surface, c, f, p, w - side, vh, accent)?;
     c.set_viewport(None);
     if hidden {
         p.ui.buttons.clear();

@@ -80,6 +80,7 @@ impl Player {
         self.stretch = Default::default();
         self.ui.adaptive.reset();
         self.ui.picture.reset_frame();
+        self.ui.generation = self.ui.generation.wrapping_add(1);
         self.ui.behind = false;
         self.audio.clear();
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
@@ -361,6 +362,7 @@ impl Player {
             K::D => {
                 self.ui.adaptive.cycle();
                 self.ui.picture.reset_frame();
+                self.ui.generation = self.ui.generation.wrapping_add(1);
                 self.msg = format!("Deinterlace · {}", self.ui.adaptive.name());
             }
             K::C => self.cc = !self.cc,

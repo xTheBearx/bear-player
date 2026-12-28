@@ -230,9 +230,15 @@ impl Stream {
                 if !bytes.starts_with(b"FRAME\n") {
                     return None;
                 }
-                let mut b = header.clone();
-                b.extend(bytes);
-                m.y4m(&b)?
+                m.y4m(header)?;
+                let format = std::str::from_utf8(header)
+                    .ok()?
+                    .split_ascii_whitespace()
+                    .find_map(|f| f.strip_prefix('C'))
+                    .unwrap_or("420");
+                if m.yuv(&bytes[6..], format.as_bytes())? != bytes.len() - 6 {
+                    return None;
+                }
             }
         }
         Some(())
@@ -251,6 +257,11 @@ impl Media {
         }
         index::active().ok_or("Open cancelled")?;
         Self::open(path)
+    }
+    pub fn fixed_video(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|s| matches!(s.layout, Layout::Y4(_)))
     }
     pub fn is_streaming(&self) -> bool {
         self.stream.is_some() || self.movie.is_some()

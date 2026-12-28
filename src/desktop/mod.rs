@@ -85,6 +85,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    pub(super) generation: u64,
     bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
@@ -504,6 +505,7 @@ impl Player {
             }
             Action::Adjust(a) => {
                 self.ui.picture.adjust(a);
+                self.ui.generation = self.ui.generation.wrapping_add(1);
                 self.ui.page = page;
                 self.ui.menu = Some(Menu::Video);
             }
@@ -705,6 +707,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     if !args.is_empty() {
         p.ingest(args, true)
     }
+    let creator = c.texture_creator();
+    let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     let video = ctx.video()?;
     let input = video.text_input();
@@ -725,7 +729,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         } else if !typing && input.is_active() {
             input.stop()
         }
-        view::draw(&mut c, &f, &mut p)?;
+        view::present(&mut surface, &mut c, &f, &mut p)?;
         for e in events.poll_iter() {
             if matches!(
                 e,
@@ -787,6 +791,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     } else {
                         continue;
                     }
+                }
+                Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => {
+                    surface = view::Surface::new(&creator);
+                    continue;
                 }
                 Event::Quit { .. } => {
                     p.remember();
@@ -1379,6 +1387,8 @@ fn movie_soak() -> Result<(), String> {
         hash.finish()
     }
     let (mut p, mut canvas, _ctx, font) = initialize()?;
+    let creator = canvas.texture_creator();
+    let mut surface = view::Surface::new(&creator);
     let file = PathBuf::from(std::env::var_os("BEAR_SOAK").expect("set BEAR_SOAK"));
     let info = fs::metadata(&file).unwrap();
     assert!(info.len() > 1 << 32);
@@ -1419,7 +1429,7 @@ fn movie_soak() -> Result<(), String> {
         if seen.last().is_none_or(|&(n, _)| n != i) {
             seen.push((i, checksum(&m.frames[0])));
         }
-        view::draw(&mut canvas, &font, &mut p)?;
+        view::present(&mut surface, &mut canvas, &font, &mut p)?;
         if !paused && p.pos >= 135. {
             paused = true;
             p.key(K::Space);
@@ -1456,7 +1466,7 @@ fn movie_soak() -> Result<(), String> {
         let m = p.media.as_mut().unwrap();
 
         assert_eq!(checksum(&m.frames[0]), expected);
-        view::draw(&mut canvas, &font, &mut p)?;
+        view::present(&mut surface, &mut canvas, &font, &mut p)?;
         eprintln!("paused seek to {target} s in {:?}", now.elapsed());
         p.key(K::Space);
         for _ in 0..5 {
@@ -1473,6 +1483,8 @@ fn movie_soak() -> Result<(), String> {
 #[ignore = "two-hour continuous desktop playback, set BEAR_SOAK to the dense fixture"]
 fn endurance() -> Result<(), String> {
     let (mut p, mut canvas, _ctx, font) = initialize()?;
+    let creator = canvas.texture_creator();
+    let mut surface = view::Surface::new(&creator);
     p.ingest(
         vec![PathBuf::from(std::env::var_os("BEAR_SOAK").unwrap())],
         true,
@@ -1524,11 +1536,186 @@ fn endurance() -> Result<(), String> {
             );
             report += 60;
         }
-        view::draw(&mut canvas, &font, &mut p)?;
+        view::present(&mut surface, &mut canvas, &font, &mut p)?;
         if !p.ui.behind {
             pace(now)
         }
     }
     assert!(changes >= seconds * 18);
+    Ok(())
+}
+#[test]
+#[ignore = "writes a temporary 150 MB Y4M file and requires dummy SDL drivers"]
+fn display_matrix() -> Result<(), String> {
+    use std::io::Write;
+    let (mut p, mut c, _ctx, font) = initialize()?;
+    let creator = c.texture_creator();
+    let mut surface = view::Surface::new(&creator);
+    let dir = std::env::temp_dir().join(format!("bear-display-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.y4m");
+    let mut total = 0;
+    for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+        for fps in [24, 25, 30, 50, 60, 120] {
+            {
+                let mut f = fs::File::create(&path).unwrap();
+                writeln!(f, "YUV4MPEG2 W{w} H{h} F{fps}:1 C420").unwrap();
+                let mut buf = vec![128; w * h * 3 / 2];
+                for i in 0..12 {
+                    buf[..w * h].fill(16 + i * 16);
+                    f.write_all(b"FRAME\n").unwrap();
+                    f.write_all(&buf).unwrap();
+                }
+            }
+            p.ingest(vec![path.clone()], true);
+            p.wait_ready();
+            assert_eq!(p.media.as_ref().unwrap().fps, fps as f64);
+            let start = Instant::now();
+            let mut before = start;
+            let mut n = 0;
+            while p.playing {
+                let t = Instant::now();
+                p.tick((t - before).as_secs_f64())?;
+                before = t;
+                if !p.playing {
+                    break;
+                }
+                p.prepare_video()?;
+                let m = p.media.as_ref().unwrap();
+                assert_eq!(m.dropped, 0);
+                if m.shown == Some(n) {
+                    assert_eq!(m.frames[0][0], ((n * 16 * 298 + 128) >> 8) as u8);
+                    view::present(&mut surface, &mut c, &font, &mut p)?;
+                    n += 1;
+                }
+                assert!(start.elapsed().as_secs() < 30);
+                if !p.ui.behind {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert_eq!(n, 12);
+            total += n;
+            eprintln!(
+                "{w}x{h} {fps} fps source, {:.1} fps presented",
+                n as f64 / start.elapsed().as_secs_f64()
+            );
+            p.clear();
+        }
+    }
+    assert_eq!(total, 216);
+    fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "writes a complete 10 or 25 GB moving Y4M movie. Use an empty temporary directory"]
+fn dense_movie() -> Result<(), String> {
+    use std::io::Write;
+    let gb = std::env::var("BEAR_DENSE_GB")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(10);
+    assert!(matches!(gb, 0 | 1 | 10 | 25));
+    let (w, h) = (1920usize, 1080usize);
+    let size = w * h * 3 / 2;
+    let target = (gb * 1_000_000_000).max(128_000_000);
+    let count = target.div_ceil(size);
+    let path = std::env::temp_dir().join(format!("bear-dense-{}-{gb}.y4m", std::process::id()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let mut file = fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let _guard = Cleanup(path.clone());
+    writeln!(file, "YUV4MPEG2 W{w} H{h} F50:1 C420").map_err(|e| e.to_string())?;
+    let mut frame = vec![128; size];
+    // Move a luminance ramp diagonally. Each frame also carries its index
+    // in the first four pixels for seek and sequential presentation checks.
+    for (i, pixel) in frame[..w * h].iter_mut().enumerate() {
+        *pixel = 16 + ((i % w + i / w) % 220) as u8;
+    }
+    for i in 0..count {
+        frame[..w * h].rotate_left(w + 1);
+        for k in 0..4 {
+            frame[k] = 16 + ((i >> (4 * k)) & 15) as u8 * 12;
+        }
+        file.write_all(b"FRAME\n")
+            .and_then(|_| file.write_all(&frame))
+            .map_err(|e| e.to_string())?;
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    let meta = file.metadata().unwrap();
+    drop(file);
+    assert!(meta.len() >= target as u64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert!(meta.blocks() * 512 >= meta.len());
+    }
+    eprintln!("Dense movie {} bytes, {count} frames", meta.len());
+    let (mut p, mut canvas, _ctx, font) = initialize()?;
+    let creator = canvas.texture_creator();
+    let mut surface = view::Surface::new(&creator);
+    p.ingest(vec![path], true);
+    p.wait_ready();
+    let check = |p: &Player, n: usize| {
+        let m = p.media.as_ref().unwrap();
+        assert_eq!(m.shown, Some(n));
+        assert_eq!(m.dropped, 0);
+        for k in 0..4 {
+            assert_eq!(
+                m.frames[0][k * 3],
+                ((((n >> (4 * k)) & 15) * 12 * 298 + 128) >> 8) as u8
+            );
+        }
+    };
+    let start = Instant::now();
+    let mut previous = start;
+    let mut expected = 0;
+    while p.playing {
+        let now = Instant::now();
+        p.tick((now - previous).as_secs_f64())?;
+        previous = now;
+        if !p.playing {
+            break;
+        }
+        p.prepare_video()?;
+        if p.media.as_ref().unwrap().shown == Some(expected) {
+            check(&p, expected);
+            view::present(&mut surface, &mut canvas, &font, &mut p)?;
+            expected += 1;
+            if expected == count / 2 {
+                p.key(K::Space);
+                let t = p.pos;
+                std::thread::sleep(Duration::from_millis(200));
+                p.tick(0.2)?;
+                assert_eq!(t, p.pos);
+                p.key(K::Space);
+                previous = Instant::now();
+            }
+        }
+        if !p.ui.behind {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(start.elapsed().as_secs() < 1200);
+    }
+    assert_eq!(expected, count);
+    for n in [count - 1, 0, count / 2, count - 4, 1] {
+        p.seek(n as f64 / 50.);
+        p.wait_ready();
+        check(&p, n);
+        let t = p.pos;
+        p.tick(0.2)?;
+        assert_eq!(t, p.pos);
+    }
+    p.key(K::Space);
+    p.tick(0.005)?;
+    assert!(p.pos > 0.02);
+    eprintln!(
+        "Presented {expected} frames in {:?}, pause, seek and resume passed",
+        start.elapsed()
+    );
     Ok(())
 }

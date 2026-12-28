@@ -1,0 +1,31 @@
+name: Large media
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/large.yml'
+permissions:
+  contents: read
+jobs:
+  dense:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SDL_AUDIODRIVER: dummy
+      SDL_VIDEODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev fonts-dejavu-core
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup override set 1.93.0
+      - run: cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture
+      - name: Check free space
+        run: df -h "$RUNNER_TEMP" /mnt
+      - name: Dense 10 GB
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          BEAR_DENSE_GB=10 cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture
+      - name: Dense 25 GB
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          BEAR_DENSE_GB=25 cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture

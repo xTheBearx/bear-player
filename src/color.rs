@@ -17,7 +17,7 @@ mod x86 {
     use super::*;
     use std::arch::x86_64::*;
     macro_rules! kernel {
-        ($name:ident,$feature:literal,$n:literal,$wide:ident,$splat:ident,$mul:ident,$add:ident,$sub:ident,$shift:ident,$min:ident,$max:ident) => {
+        ($name:ident,$feature:literal,$n:literal,$wide:ident,$splat:ident,$mul:ident,$add:ident,$sub:ident,$shift:ident,$min:ident,$max:ident,$left:ident) => {
             #[target_feature(enable=$feature)]
             pub(super) unsafe fn $name(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
                 let mut i = 0;
@@ -28,7 +28,10 @@ mod x86 {
                         $wide(_mm_cvtsi64_si128(i64::from_le_bytes(packed)))
                     };
                     let uv = |a: &[u8]| {
-                        $sub(expand(std::array::from_fn(|k| a[(i + k) / 2])), $splat(128))
+                        let mut bytes = [0u8; 4];
+                        bytes[..$n / 2].copy_from_slice(&a[i / 2..i / 2 + $n / 2]);
+                        let pairs = _mm_cvtsi32_si128(i32::from_le_bytes(bytes));
+                        $sub($wide(_mm_unpacklo_epi8(pairs, pairs)), $splat(128))
                     };
                     let a = $add(
                         $mul(expand(y[i..i + $n].try_into().unwrap()), $splat(298)),
@@ -41,13 +44,18 @@ mod x86 {
                         $sub($sub(a, $mul(b, $splat(100))), $mul(c, $splat(208))),
                         $add(a, $mul(b, $splat(516))),
                     ];
-                    for (j, q) in channels.into_iter().enumerate() {
-                        let clamped = $min($max($shift::<8>(q), $splat(0)), $splat(255));
-                        // The register contains exactly N 32-bit integer lanes.
-                        let lanes: [i32; $n] = unsafe { std::mem::transmute(clamped) };
-                        for k in 0..$n {
-                            out[(i + k) * 3 + j] = lanes[k] as u8;
-                        }
+                    let [r, g, b] =
+                        channels.map(|q| $min($max($shift::<8>(q), $splat(0)), $splat(255)));
+                    // Pack four RGBX pixels per register half and discard X.
+                    let rgba = $add(r, $add($left::<8>(g), $left::<16>(b)));
+                    let halves: [__m128i; $n / 4] = unsafe { std::mem::transmute(rgba) };
+                    let mask =
+                        _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+                    for (j, half) in halves.into_iter().enumerate() {
+                        let rgb: [u8; 16] =
+                            unsafe { std::mem::transmute(_mm_shuffle_epi8(half, mask)) };
+                        let base = i * 3 + j * 12;
+                        out[base..base + 12].copy_from_slice(&rgb[..12]);
                     }
                     i += $n;
                 }
@@ -66,7 +74,8 @@ mod x86 {
         _mm_sub_epi32,
         _mm_srai_epi32,
         _mm_min_epi32,
-        _mm_max_epi32
+        _mm_max_epi32,
+        _mm_slli_epi32
     );
     kernel!(
         avx,
@@ -79,7 +88,8 @@ mod x86 {
         _mm256_sub_epi32,
         _mm256_srai_epi32,
         _mm256_min_epi32,
-        _mm256_max_epi32
+        _mm256_max_epi32,
+        _mm256_slli_epi32
     );
 }
 #[cfg(target_arch = "aarch64")]

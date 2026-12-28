@@ -184,3 +184,9 @@ See [ROADMAP.md](ROADMAP.md) for feature coverage and outstanding tests.
 ### Continuous playback
 
 Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the sustained test. Run `cargo test --release --locked --bin bear-player endurance -- --ignored --nocapture`. The two-hour test loops the movie, checks displayed frame order at each wrap and reports stalls and Linux resident memory every minute. Set BEAR_ENDURANCE_SECONDS to run a shorter smoke test.
+
+### Resolution and file-size checks
+
+Use dummy SDL drivers and run `cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture` to exercise 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps. Each short raw Y4M source has 12 different frames. The test verifies presentation order and pixel values while reporting actual speed. A successful order check does not imply real-time performance.
+
+The Large media workflow can also be launched manually. It tests one fully allocated 1080p50 Y4M file at a time. To run locally, set BEAR_DENSE_GB to 10 or 25 and run `cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture`. Provide free space in your temporary directory for the requested file plus overhead. Set the variable to 0 for a 128 MB smoke test. The test checks every frame number, a mid-playback pause, five paused seeks and final resume. The separate 4 GiB MP4 test covers AVC with audio.

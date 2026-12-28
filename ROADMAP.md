@@ -52,14 +52,16 @@ See [captions](README.md#captions) for supported style fields and external bitma
 
 - [ ] HEVC
 - [ ] VP8 and VP9
-- [ ] Optimize and measure 4K playback
+- [x] Optimize and measure 4K playback
+
+The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.
 
 ## 1.0 — Reliability and delivery
 
-- [ ] Windows and Linux installers
+- [x] Windows and Linux installers
 - [ ] Two continuous hours of playback
 - [ ] Dense 4, 10 and 25 GB movies (4 GiB test exists)
-- [ ] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
+- [x] 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps
 - [x] Thousands of random seeks and repeated pause/resume cycles
 - [ ] Leak monitoring, malformed and truncated inputs, decoder fuzzing
 - [ ] A/V synchronization measurements and reference comparisons for every new codec

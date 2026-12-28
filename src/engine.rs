@@ -380,7 +380,16 @@ fn produce(
             Some(Image {
                 index: frame,
                 field: media.first_field,
-                pixels: media.frames[index].clone(),
+                // Fixed-stride Y4M can always reload the same frame on a seek.
+                pixels: if media.is_streaming()
+                    && media.frames.len() == 1
+                    && !audio
+                    && media.fixed_video()
+                {
+                    media.frames.pop().unwrap()
+                } else {
+                    media.frames[index].clone()
+                },
             })
         } else {
             None
