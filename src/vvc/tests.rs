@@ -60,6 +60,7 @@ fn checksums() {
         let time = std::time::Instant::now();
         let mut bad = 0;
         for u in units(&data) {
+            m.frames.clear();
             let run = std::panic::AssertUnwindSafe(|| d.nal(&mut m, u));
             match std::panic::catch_unwind(run) {
                 Ok(v) => bad += v.is_none() as usize,

@@ -383,7 +383,7 @@ impl Sequence {
         s.has_subpictures = r.flag()?;
         s.subpictures(r)?;
         s.depth = r.ue()?.checked_add(8)?;
-        if s.depth > 16 {
+        if s.depth > 12 {
             return None;
         }
         s.sync = r.flag()?;

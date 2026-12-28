@@ -74,7 +74,11 @@ impl Worker<'_> {
                     self.start(new)
                 }
             }
-            self.tree_unit(cx, cy)?;
+            if self.tree_unit(cx, cy).is_none() {
+                // What there is of this block is of no use.
+                self.pic.slice[sh.blocks[i] as usize] = Canvas::NONE;
+                return None;
+            }
             if self.s.sync && left {
                 self.saved = Some(Box::new((self.c.contexts, self.palette.clone())))
             }

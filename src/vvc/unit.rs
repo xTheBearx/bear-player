@@ -1,5 +1,8 @@
 // Coding units, H.266 7.3.11.5, and intra prediction modes, 8.4.2 to 8.4.4.
-use super::{cabac::*, context::*, intra::*, motion::*, palette::*, texture::*, tree::*, *};
+use super::{
+    cabac::*, context::*, inter::*, intra::*, motion::*, palette::*, samples::*, texture::*,
+    tree::*, *,
+};
 /// Contexts and palette after the first tree block of a row.
 pub type Saved = Option<Box<(Contexts, Predictor)>>;
 /// State of decoding one slice.
@@ -14,6 +17,13 @@ pub struct Worker<'a> {
     pub side: &'a mut Side,
     pub curve: Option<&'a Curve>,
     pub scaling: Option<&'a Scaling>,
+    pub refs: Targets,
+    pub reader: Reader,
+    pub room: Room,
+    pub plan: Plan,
+    /// Limits of the picture or of a subpicture on its own: left, top, right
+    /// and bottom.
+    pub area: [usize; 4],
     /// Number of this slice.
     pub index: u16,
     /// Shifts from luma to chroma positions.
@@ -313,7 +323,10 @@ impl Worker<'_> {
         if u.delta[1].is_some() {
             u.unit.flags |= Unit::DELTA_CHROMA
         }
-        self.side.units[u.id as usize] = u.unit
+        self.side.units[u.id as usize] = u.unit;
+        if u.has_luma() && matches!(u.unit.mode, INTRA | PALETTE) {
+            self.store(u.area(), Motion::INTRA)
+        }
     }
     /// The unit covers its cells from now on.
     pub fn cover(&mut self, u: &Cu) {

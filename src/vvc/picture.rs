@@ -94,6 +94,14 @@ impl Canvas {
     pub fn cell(&self, x: usize, y: usize) -> usize {
         y / 4 * self.cols + x / 4
     }
+    /// Whether another picture has the same size and format.
+    pub fn fits(&self, o: &Self) -> bool {
+        let size = |c: &Self| (c.planes.len(), c.planes[0].w, c.planes[0].h);
+        size(self) == size(o)
+            && self.planes[self.planes.len() - 1].data.len()
+                == o.planes[o.planes.len() - 1].data.len()
+            && self.ctb == o.ctb
+    }
 }
 /// Prediction modes of coding units.
 pub const INTRA: u8 = 0;
@@ -174,6 +182,8 @@ pub struct Side {
     pub edges: Vec<u8>,
     /// Control points of affine units, by the 8x8 block of their first cell.
     pub control: Vec<[[Vector; 3]; 2]>,
+    /// Vectors that decoding refined, which later pictures may take over.
+    pub refined: Vec<([usize; 4], [Vector; 2])>,
     pub sao: Vec<[Sao; 3]>,
     pub filters: Vec<Choice>,
     pub tile: Vec<u16>,
@@ -195,6 +205,7 @@ impl Side {
         self.edges.resize(self.cells, 0);
         self.control
             .resize(w.div_ceil(8) * h.div_ceil(8), Default::default());
+        self.refined.clear();
         self.sao.clear();
         self.sao.resize(blocks, Default::default());
         self.filters.clear();
@@ -205,6 +216,10 @@ impl Side {
     #[inline(always)]
     pub fn cell(&self, x: usize, y: usize) -> usize {
         y / 4 * self.cols + x / 4
+    }
+    #[inline(always)]
+    pub fn block(&self, x: usize, y: usize) -> usize {
+        y / 8 * self.cols.div_ceil(2) + x / 8
     }
     #[inline(always)]
     pub fn unit(&self, tree: usize, cell: usize) -> &Unit {
