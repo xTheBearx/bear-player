@@ -42,7 +42,7 @@ fn parse(
     start: usize,
     wide: bool,
     residual: bool,
-    codes: &[usize; 17],
+    codes: &[Option<usize>; 22],
     rate: usize,
 ) -> Result<Group, Issue> {
     let mut read = |n| bits.get(n).ok_or(Issue::Short);
@@ -65,18 +65,17 @@ fn parse(
             let high = if wide { read(10)? as u64 } else { 0 };
             *f = ((high << 24) | read(24)? as u64) << 29;
         }
+        // Seven escape pairs terminate the code themselves. The next
+        // bit belongs to the payload even when that last pair was 11.
         let mut code = 0;
-        loop {
+        for _ in 0..7 {
             let pair = read(2)?;
             code += pair;
             if pair != 3 {
                 break;
             }
-            if code >= 17 {
-                return Err(Issue::Invalid);
-            }
         }
-        let payload = match codes[code] {
+        let payload = match codes[code].ok_or(Issue::Invalid)? {
             0 => read(8)? as u64,
             1 => SPEECH | read(28)? as u64,
             2 => {
@@ -611,21 +610,23 @@ impl Track {
             || !(8000..=22050).contains(&rate)
             || stride < 4
             || bytes % stride as u64 != 0
-            || flags & !0x7000 != 0
+            // With filtering disabled the preset and loop hints are inert.
+            || flags & !0xe077fe != 0
+            || (flags >> 2) & 15 > 11
         {
             return None;
         }
         let mut types = Bits::new(&fmt[40..]);
         // Frame types are assigned consecutive slots within each VLC group.
-        let mut codes = [0; 17];
-        let mut next = [0usize; 6];
+        let mut codes = [None; 22];
+        let mut next = [0usize; 8];
         for i in 0..17 {
             let group = types.get(3)?;
             let slot = next.get_mut(group)?;
-            if *slot >= 3 || group * 3 + *slot >= 17 {
+            if *slot >= 3 || group * 3 + *slot >= codes.len() {
                 return None;
             }
-            codes[group * 3 + *slot] = i;
+            codes[group * 3 + *slot] = Some(i);
             *slot += 1;
         }
         r.seek(SeekFrom::Start(base)).ok()?;
@@ -876,14 +877,13 @@ mod tests {
     fn longest_noise_code_split_inside_gain() {
         let mut fmt = format(24);
         fmt[37] = 16;
-        // Swap the first and last type groups for frame types 0 and 15.
+        // Assign the terminal fourteen-bit code to comfort noise.
         let table = (0..17)
             .map(|i| {
                 format!(
                     "{:03b}",
                     match i {
-                        0 => 5,
-                        15 => 0,
+                        0 => 7,
                         _ => i / 3,
                     }
                 )
@@ -893,13 +893,13 @@ mod tests {
         let g = format!(
             "11{:012b}{}",
             480,
-            format!("{:034b}111111111100{:08b}", 1, 87).repeat(3)
+            format!("{:034b}11111111111111{:08b}", 1, 87).repeat(3)
         );
-        assert_eq!(g.len(), 176);
+        assert_eq!(g.len(), 182);
         let mut m = Media::default();
         // 19 bits for the packet header and 173 available payload bits.
         let mut data = bytes(&format!("0000000000100000000{}", &g[..173]));
-        data.extend(bytes(&format!("0001000000000000011{:0<173}", &g[173..])));
+        data.extend(bytes(&format!("0001000000000001001{:0<173}", &g[173..])));
         decode(&mut m, &fmt, &data).unwrap();
         assert_eq!(m.samples.len(), 480);
         data[8] ^= 16; // Corrupt the first escape pair.
@@ -1038,7 +1038,11 @@ mod tests {
         assert!(decode(&mut m, &format(16), &music).is_none());
         let invalid = packet(0, 1, 0, &format!("10{}111111111111", "0".repeat(24)));
         assert!(decode(&mut m, &format(16), &invalid).is_none());
-        for (i, v) in [(36, 1), (37, 128), (40, 32)] {
+        // Five escapes followed by 10 select slot 17, unassigned in
+        // the default table. It must not be indexed as frame type 17.
+        let hole = packet(0, 1, 0, &format!("10{}111111111110", "0".repeat(24)));
+        assert!(decode(&mut m, &format(16), &hole).is_none());
+        for (i, v) in [(36, 1), (36, 48), (37, 128), (40, 32), (40, 252)] {
             let mut f = format(16);
             f[i] = v;
             assert!(decode(&mut m, &f, &data).is_none());

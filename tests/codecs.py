@@ -1613,19 +1613,19 @@ with tempfile.TemporaryDirectory() as temp:
 
     # WMA Voice fixed excitation. Vary both position and level within
     # a frame and change spectral indices at every frame boundary.
-    for flags in (0,4096,16384,20480):
-        stem="fixed-voice-"+str(flags)
+    for flags,group in [(0,0),(4096,0),(16384,5),(20480,5),(0,6),(0,7),(0xe007ee,7)]:
+        stem=f"fixed-voice-{flags}-{group}"
         private=bytearray(46)
         private[18:22]=pack("<I",flags)
         mapping=[j//3 for j in range(17)]
-        if flags&16384:
-            mapping[1],mapping[15]=5,0
+        if group:
+            mapping[1]=group
         groups="".join(f"{v:03b}" for v in mapping)
         private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
         rate=16000 if flags&4096 else 8000
         fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
         width=34 if flags&4096 else 24
-        code="111111111100" if flags&16384 else "01"
+        code=("11"*group+"00")[:14] if group else "01"
         data=bytearray()
         for i in range(135):
             bits=f"{i%16:04b}0000001"+"0"*9+"10"

@@ -627,6 +627,12 @@ comfort noise, fixed and adaptive pulse frames in WAV and ASF with either spectr
 offset. It checks the entire stream before playback. Embedded music and
 postfiltering remain unsupported. Real encoder interoperability is unverified.
 
+Frame codes can occupy any of the 22 slots in the eight prefix groups.
+The seventh escape pair terminates a fourteen-bit code. Unassigned
+slots and duplicate assignments beyond a group's capacity are rejected.
+With the postfilter switched off, valid preset and loop hints do not
+change synthesis. Streams requesting active filtering are rejected.
+
 Packets can select independent or shared spectral parameters. Shared
 coding uses 48 or 60 bits for the three frames. The first two interpolate
 between the preceding filter and the raw third-frame anchor, then add
