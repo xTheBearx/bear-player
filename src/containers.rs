@@ -6,6 +6,10 @@ static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 pub fn native_pictures(on: bool) {
     NATIVE.store(on, std::sync::atomic::Ordering::Relaxed)
 }
+/// Whether pictures are delivered as decoded, whatever their size.
+pub(crate) fn native() -> bool {
+    NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
 impl Media {
     pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
         if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
@@ -28,7 +32,7 @@ impl Media {
         signal: color::Signal,
     ) -> Option<()> {
         self.room()?;
-        if NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        if native() {
             self.frames.push(data.to_vec());
             return Some(());
         }

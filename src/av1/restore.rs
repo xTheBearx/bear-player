@@ -1,0 +1,327 @@
+//! Super resolution and loop restoration (sections 7.16 and 7.17).
+use super::block::{Restore, restore_units};
+use super::header::{Header, NONE, SELF_GUIDED, Sequence, WIENER};
+use super::plane::Plane;
+use super::tables::*;
+use crate::simd::vectorized;
+
+/// Stretch the lines of a picture to its full width.
+pub fn upscale(s: &Sequence, h: &Header, planes: &mut [Plane; 3], spare: &mut Plane) {
+    for (plane, p) in planes.iter_mut().enumerate().take(s.planes()) {
+        let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
+        let from = (h.width + sx) >> sx;
+        let to = (h.upscaled + sx) >> sx;
+        let rows = (h.height + sy) >> sy;
+        spare.resize(to, rows);
+        let step = ((from << 14) + to / 2) / to;
+        let error = (to * step) as i32 - ((from << 14) as i32);
+        let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
+        let first = (first & 0x3fff) - (1 << 14);
+        let last = (h.mi_cols * 4 >> sx) as i32 - 1;
+        let max = (1 << s.depth) - 1;
+        // The filter reads 4 samples before and after the line.
+        let mut line = vec![0; last as usize + 1 + 16];
+        for y in 0..rows {
+            line[8..][..last as usize + 1].copy_from_slice(&p.row(y)[..last as usize + 1]);
+            let (a, b) = (line[8], line[8 + last as usize]);
+            line[..8].fill(a);
+            line[9 + last as usize..].fill(b);
+            for (x, o) in spare.row_mut(y)[..to].iter_mut().enumerate() {
+                let at = first + (x * step) as i32;
+                let f = &UPSCALE_FILTER[(at & 0x3fff) as usize >> 8];
+                // The integer part starts one sample early: 3 + 1 before.
+                let near = &line[(((at >> 14) + 8 - 3).clamp(0, last + 9)) as usize..][..8];
+                let sum: i32 = f.iter().zip(near).map(|(&f, &v)| f as i32 * v as i32).sum();
+                *o = ((sum + 64) >> 7).clamp(0, max) as u16;
+            }
+        }
+        std::mem::swap(p, spare);
+    }
+}
+
+/// Rows of a stripe with the samples around them.
+const WIDE: usize = 400;
+const HIGH: usize = 70;
+pub struct Buffers {
+    source: [u16; WIDE * HIGH],
+    middle: [i32; WIDE * HIGH],
+    filtered: [[i32; WIDE * HIGH]; 2],
+    a: [i32; WIDE * HIGH],
+    b: [i32; WIDE * HIGH],
+}
+impl Default for Buffers {
+    fn default() -> Self {
+        Self {
+            source: [0; WIDE * HIGH],
+            middle: [0; WIDE * HIGH],
+            filtered: [[0; WIDE * HIGH]; 2],
+            a: [0; WIDE * HIGH],
+            b: [0; WIDE * HIGH],
+        }
+    }
+}
+/// Restore a plane. `before` holds the samples without directional
+/// enhancement, which are used across stripes; `out` starts as `src`.
+#[allow(clippy::too_many_arguments)]
+pub fn filter(
+    s: &Sequence,
+    h: &Header,
+    plane: usize,
+    before: &Plane,
+    src: &Plane,
+    out: &mut Plane,
+    units: &[Restore],
+    t: &mut Buffers,
+) {
+    if h.lr_type[plane] == NONE {
+        return;
+    }
+    let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
+    let (cols, rows) = restore_units(s, h, plane);
+    let width = (h.upscaled + sx) >> sx;
+    let height = (h.height + sy) >> sy;
+    let size = 1 << h.lr_shift[plane];
+    let offset = 8 >> sy;
+    let mut y = 0;
+    while y < height {
+        let stripe = (y + offset) / (64 >> sy);
+        let start = (stripe * (64 >> sy)) as isize - offset as isize;
+        let end = start + (64 >> sy) as isize;
+        let lines = (end as usize).min(height) - y;
+        let unit_row = ((y + offset) / size).min(rows - 1);
+        for col in 0..cols {
+            let unit = &units[unit_row * cols + col];
+            if unit.kind == NONE {
+                continue;
+            }
+            let x0 = col * size;
+            let x1 = if col + 1 == cols { width } else { x0 + size };
+            // Gather the stripe with three samples on every side.
+            let w = x1 - x0;
+            for (i, line) in t.source.chunks_exact_mut(WIDE).take(lines + 6).enumerate() {
+                let at = (y as isize + i as isize - 3).clamp(0, height as isize - 1);
+                let row = if at < start {
+                    before.row(at.max(start - 2) as usize)
+                } else if at >= end {
+                    before.row(at.min(end + 1) as usize)
+                } else {
+                    src.row(at as usize)
+                };
+                let left = x0.min(3);
+                let right = (width - x1).min(3);
+                line[3 - left..3 + w + right].copy_from_slice(&row[x0 - left..x1 + right]);
+                let (a, b) = (line[3 - left], line[2 + w + right]);
+                line[..3 - left].fill(a);
+                line[3 + w + right..6 + w].fill(b);
+            }
+            let stride = out.stride;
+            let o = out.from(x0, y);
+            match unit.kind {
+                WIENER => {
+                    let first = if s.depth == 12 { 5 } else { 3 };
+                    wiener(
+                        &t.source,
+                        &mut t.middle,
+                        o,
+                        stride,
+                        w,
+                        lines,
+                        unit.wiener,
+                        first,
+                        s.depth as u32,
+                    );
+                }
+                SELF_GUIDED => {
+                    let p = SGR_PARAMS[unit.set as usize & 15];
+                    let up = s.depth as u32 - 8;
+                    if p[0] > 0 {
+                        box_filter::<2>(
+                            &t.source,
+                            w,
+                            lines,
+                            p[1] as u32,
+                            up,
+                            &mut t.a,
+                            &mut t.b,
+                            &mut t.filtered[0],
+                        );
+                    }
+                    if p[2] > 0 {
+                        box_filter::<1>(
+                            &t.source,
+                            w,
+                            lines,
+                            p[3] as u32,
+                            up,
+                            &mut t.a,
+                            &mut t.b,
+                            &mut t.filtered[1],
+                        );
+                    }
+                    let weights = unit.weights.map(|v| v as i32);
+                    combine(
+                        &t.source,
+                        &t.filtered,
+                        [p[0] > 0, p[2] > 0],
+                        weights,
+                        o,
+                        stride,
+                        w,
+                        lines,
+                        s.depth as u32,
+                    );
+                }
+                _ => {}
+            }
+        }
+        y += lines;
+    }
+}
+vectorized! {
+    fn wiener(
+        src: &[u16; WIDE * HIGH], middle: &mut [i32; WIDE * HIGH], out: &mut [u16], stride: usize,
+        w: usize, h: usize, coeffs: [[i8; 3]; 2], first: u32, depth: u32,
+    ) {
+        let taps = coeffs.map(|c| {
+            let c = c.map(|v| v as i32);
+            [c[0], c[1], c[2], 128 - 2 * (c[0] + c[1] + c[2])]
+        });
+        let offset = 1 << (depth + 6 - first);
+        let limit = (1 << (depth + 8 - first)) - 1 - offset;
+        let half = 1 << first >> 1;
+        let f = taps[1];
+        for (o, s) in middle.chunks_exact_mut(WIDE).zip(src.chunks_exact(WIDE)).take(h + 6) {
+            let s = &s[..w + 6];
+            for (x, o) in o[..w].iter_mut().enumerate() {
+                let s: &[u16; 7] = s[x..x + 7].try_into().unwrap();
+                let pair = |i: usize| (s[i] as i32 + s[6 - i] as i32) * f[i];
+                let sum = pair(0) + pair(1) + pair(2) + s[3] as i32 * f[3];
+                *o = ((sum + half) >> first).clamp(-offset, limit);
+            }
+        }
+        let second = 14 - first;
+        let half = 1 << second >> 1;
+        let f = taps[0];
+        let max = (1 << depth) - 1;
+        for (y, o) in out.chunks_mut(stride).take(h).enumerate() {
+            let r: [&[i32]; 7] = std::array::from_fn(|i| &middle[(y + i) * WIDE..][..w]);
+            for (x, o) in o[..w].iter_mut().enumerate() {
+                let pair = |i: usize| (r[i][x] + r[6 - i][x]) * f[i];
+                let sum = pair(0) + pair(1) + pair(2) + r[3][x] * f[3];
+                *o = ((sum + half) >> second).clamp(0, max) as u16;
+            }
+        }
+    }
+    /// Self guided filter with boxes reaching R samples; those of two use
+    /// only every other row.
+    fn box_filter<const R: usize>(
+        src: &[u16; WIDE * HIGH], w: usize, h: usize, eps: u32, up: u32,
+        a: &mut [i32; WIDE * HIGH], b: &mut [i32; WIDE * HIGH], out: &mut [i32; WIDE * HIGH],
+    ) {
+        let n = ((2 * R + 1) * (2 * R + 1)) as u32;
+        let n2e = n * n * eps;
+        let scale = ((1 << 20) + n2e / 2) / n2e;
+        let part = (4096 + n / 2) / n;
+        let every = if R == 2 { 2 } else { 1 };
+        let table = &RATIOS;
+        // Row and column 0 of the statistics lie just outside the block.
+        let mut squares = [0u32; WIDE];
+        let mut sums = [0u32; WIDE];
+        for i in (0..h + 2).step_by(every) {
+            // Source row 3 is row 0 of the block.
+            let top = i + 2 - R;
+            let n_wide = w + 6;
+            squares[..n_wide].fill(0);
+            sums[..n_wide].fill(0);
+            for line in src[top * WIDE..].chunks_exact(WIDE).take(2 * R + 1) {
+                for ((q, s), &v) in squares[..n_wide].iter_mut().zip(&mut sums[..n_wide]).zip(&line[..n_wide]) {
+                    *q += v as u32 * v as u32;
+                    *s += v as u32;
+                }
+            }
+            let (a, b) = (&mut a[i * WIDE..][..w + 2], &mut b[i * WIDE..][..w + 2]);
+            let at = 2 - R;
+            let mut p = [0u32; WIDE];
+            for j in 0..w + 2 {
+                let mut q = 0;
+                let mut s = 0;
+                for d in 0..2 * R + 1 {
+                    q += squares[at + j + d];
+                    s += sums[at + j + d];
+                }
+                let round = 1 << up >> 1;
+                let q = (q + (1 << (2 * up) >> 1)) >> (2 * up);
+                let d = (s + round) >> up;
+                let v = (q * n).saturating_sub(d * d);
+                p[j] = v.wrapping_mul(scale).wrapping_add(1 << 19) >> 20;
+                b[j] = s as i32;
+            }
+            for j in 0..w + 2 {
+                let ratio = table[p[j].min(255) as usize] as u32;
+                a[j] = ratio as i32;
+                b[j] = (((256 - ratio) * b[j] as u32 * part + 2048) >> 12) as i32;
+            }
+        }
+        for i in 0..h {
+            let o = &mut out[i * WIDE..][..w];
+            let s = &src[(i + 3) * WIDE + 3..][..w];
+            fn rows(t: &[i32; WIDE * HIGH], i: usize, w: usize) -> [&[i32]; 3] {
+                std::array::from_fn(|k| &t[(i + k) * WIDE..][..w + 2])
+            }
+            let (ra, rb) = (rows(a, i, w), rows(b, i, w));
+            if R == 1 {
+                let sum = |r: &[&[i32]; 3], j: usize| {
+                    (r[0][j + 1] + r[1][j] + r[1][j + 1] + r[1][j + 2] + r[2][j + 1]) * 4
+                        + (r[0][j] + r[0][j + 2] + r[2][j] + r[2][j + 2]) * 3
+                };
+                for j in 0..w {
+                    o[j] = (sum(&ra, j) * s[j] as i32 + sum(&rb, j) + 256) >> 9;
+                }
+            } else if i & 1 == 0 {
+                let sum = |r: &[&[i32]; 3], j: usize| {
+                    (r[0][j + 1] + r[2][j + 1]) * 6
+                        + (r[0][j] + r[0][j + 2] + r[2][j] + r[2][j + 2]) * 5
+                };
+                for j in 0..w {
+                    o[j] = (sum(&ra, j) * s[j] as i32 + sum(&rb, j) + 256) >> 9;
+                }
+            } else {
+                let sum = |r: &[&[i32]; 3], j: usize| r[1][j + 1] * 6 + (r[1][j] + r[1][j + 2]) * 5;
+                for j in 0..w {
+                    o[j] = (sum(&ra, j) * s[j] as i32 + sum(&rb, j) + 128) >> 8;
+                }
+            }
+        }
+    }
+    fn combine(
+        src: &[u16; WIDE * HIGH], filtered: &[[i32; WIDE * HIGH]; 2], used: [bool; 2], weights: [i32; 2],
+        out: &mut [u16], stride: usize, w: usize, h: usize, depth: u32,
+    ) {
+        let max = (1 << depth) - 1;
+        let [w0, w1] = weights;
+        let w2 = 128 - w0 - w1;
+        for (y, o) in out.chunks_mut(stride).take(h).enumerate() {
+            let s = &src[(y + 3) * WIDE + 3..][..w];
+            let f = [0, 1].map(|i| &filtered[i][y * WIDE..][..w]);
+            for (x, o) in o[..w].iter_mut().enumerate() {
+                let u = (s[x] as i32) << 4;
+                let a = if used[0] { f[0][x] } else { u };
+                let b = if used[1] { f[1][x] } else { u };
+                let v = w1 * u + w0 * a + w2 * b;
+                *o = ((v + 1024) >> 11).clamp(0, max) as u16;
+            }
+        }
+    }
+}
+/// 256 * z / (z + 1), rounded and never zero.
+static RATIOS: [u16; 256] = {
+    let mut t = [0; 256];
+    let mut z = 1;
+    while z < 255 {
+        t[z] = (((z << 8) + z / 2) / (z + 1)) as u16;
+        z += 1;
+    }
+    t[0] = 1;
+    t[255] = 256;
+    t
+};
