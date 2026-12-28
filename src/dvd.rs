@@ -306,9 +306,53 @@ impl Seek for Disc {
     }
 }
 
-/// Translate unconditional, direct DVD navigation commands to native controls.
-/// Never execute register programs or treat an unknown instruction as a jump.
+// DVD VM class 1 jump conditions compare two registers in bytes 6-7.
+// An unavailable operand must never make even a "not equal" test succeed.
+#[derive(Default)]
+struct Registers {
+    angle: usize,
+    title: usize,
+    volume_title: Option<usize>,
+    chapter: usize,
+}
+impl Registers {
+    fn read(&self, code: u8, button: usize) -> Option<usize> {
+        match code {
+            0x83 => Some(self.angle),
+            0x84 => self.volume_title,
+            0x85 => Some(self.title),
+            0x87 => Some(self.chapter),
+            0x88 => Some(button << 10),
+            _ => None,
+        }
+    }
+    fn allows(&self, cmd: &[u8], button: usize) -> bool {
+        let op = cmd[1] >> 4;
+        if op == 0 {
+            return true;
+        }
+        let (Some(a), Some(b)) = (self.read(cmd[6], button), self.read(cmd[7], button)) else {
+            return false;
+        };
+        match op {
+            1 => a & b != 0,
+            2 => a == b,
+            3 => a != b,
+            4 => a >= b,
+            5 => a > b,
+            6 => a <= b,
+            7 => a < b,
+            _ => false,
+        }
+    }
+}
+
 pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
+    menu_at(path, 0.)
+}
+
+/// Resolve direct menu jumps against the playback state at menu open.
+pub fn menu_at(path: &Path, seconds: f64) -> Vec<(String, PathBuf, f64)> {
     let mut rows = Vec::new();
     let Some(ifo) = path
         .parent()
@@ -316,23 +360,46 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
     else {
         return rows;
     };
-    if let Some((n, _)) = selection(path) {
-        if let Some(title) = read(ifo).and_then(|b| parse(&b, n, 1)) {
-            for angle in 1..=title.angles {
-                let name = if angle == 1 {
-                    format!("Title {n:02}.dvd")
-                } else {
-                    format!("Title {n:02} Angle {angle}.dvd")
-                };
-                rows.push((format!("Title {n} · Angle {angle}"), ifo.join(name), 0.));
-            }
-        }
+    let Some((n, current)) = selection(path) else {
+        return rows;
+    };
+    let Some(title) = read(ifo).and_then(|b| parse(&b, n, current)) else {
+        return rows;
+    };
+    let mut registers = Registers {
+        angle: current,
+        title: n,
+        volume_title: None,
+        chapter: title
+            .chapters
+            .partition_point(|(t, _)| *t <= seconds.max(0.)),
+    };
+    for angle in 1..=title.angles {
+        let name = if angle == 1 {
+            format!("Title {n:02}.dvd")
+        } else {
+            format!("Title {n:02} Angle {angle}.dvd")
+        };
+        rows.push((format!("Title {n} · Angle {angle}"), ifo.join(name), 0.));
     }
     let manager = sibling(ifo, "VIDEO_TS.IFO".into());
     for (global, source) in [(true, manager.as_path()), (false, ifo)] {
         let Some(titles) = titles(source) else {
             continue;
         };
+        if global {
+            // Do not renumber titles when a referenced title set is absent.
+            registers.volume_title = read(source).and_then(|vmg| {
+                let table = table(&vmg, 0xc4)?;
+                if u16at(table, 0)? != titles.len() {
+                    return None;
+                }
+                titles
+                    .iter()
+                    .position(|p| p.parent() == Some(ifo) && selection(p).map(|v| v.0) == Some(n))
+                    .map(|i| i + 1)
+            });
+        }
         let Some(stem) = source.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -352,7 +419,10 @@ pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
                 .enumerate()
             {
                 let cmd = &b[10..];
-                let chapter = match (global, cmd[0], cmd[1]) {
+                if !registers.allows(cmd, i + 1) {
+                    continue;
+                }
+                let chapter = match (global, cmd[0], cmd[1] & 15) {
                     (true, 0x30, 2) | (false, 0x30, 3) => 1,
                     (false, 0x30, 5) => u16::from_be_bytes([cmd[2] & 3, cmd[3]]) as usize,
                     _ => continue,
@@ -420,4 +490,27 @@ fn interleaved_nav_bounds() {
     }
     bytes[1031 + 8..1031 + 12].fill(255);
     assert!(scan(&bytes, 3).is_none())
+}
+
+#[test]
+fn jump_conditions() {
+    let r = Registers {
+        title: 1,
+        chapter: 2,
+        angle: 1,
+        volume_title: Some(3),
+    };
+    for (op, expected) in [true, false, false, true, false, false, true, true]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            r.allows(&[0x30, (op as u8) << 4 | 5, 0, 2, 0, 1, 0x85, 0x87], 1),
+            expected
+        );
+    }
+    assert!(r.allows(&[0x30, 0x12, 0, 0, 0, 1, 0x83, 0x84], 1));
+    assert!(r.allows(&[0x30, 0x52, 0, 0, 0, 1, 0x88, 0x87], 1));
+    assert!(!r.allows(&[0x30, 0x32, 0, 0, 0, 1, 0x83, 0x00], 1));
+    assert!(!r.allows(&[0x30, 0xa2, 0, 0, 0, 1, 0x83, 0x85], 1));
 }

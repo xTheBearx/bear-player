@@ -24,6 +24,12 @@ fn main() {
             let title = bear_player::dvd::titles(path).unwrap().remove(0);
             let buttons = bear_player::dvd::menu(&title);
             assert_eq!(buttons[0].1, title);
+            assert_eq!(bear_player::dvd::menu_at(&title, 0.199), buttons);
+            let later = bear_player::dvd::menu_at(&title, 0.2);
+            assert_eq!(later.len(), buttons.len() + 1);
+            assert_eq!(later.last().unwrap().1, title);
+            assert_eq!(later.last().unwrap().2, 0.);
+            assert!(later.last().unwrap().0.starts_with("Root 2 "));
             if path.parent().unwrap().ends_with("angles") {
                 assert_eq!(buttons.len(), 3);
                 assert_eq!(buttons[1].1, title.with_file_name("Title 01 Angle 2.dvd"));

@@ -549,7 +549,7 @@ impl Player {
                     self.ui.disc = self
                         .list
                         .get(self.idx)
-                        .map(|p| bear_player::dvd::menu(p))
+                        .map(|p| bear_player::dvd::menu_at(p, self.pos))
                         .unwrap_or_default();
                 }
                 if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {

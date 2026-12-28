@@ -29,8 +29,13 @@ def make_disc(root):
     (root / "VTS_01_0.IFO").write_bytes(vts)
     nav = bytearray(2048)
     nav[38:45] = bytes([0, 0, 1, 0xbf, 3, 0xd4, 0])
-    nav[0x8e] = nav[0x9e] = 1
+    nav[0x8e] = 1
+    nav[0x9e] = 3
     nav[0xbb+10:0xbb+18] = bytes([0x30, 5, 0, 2, 0, 1, 0, 0])
+    # Chapter > title-in-set enables a return button in chapter two.
+    # An unknown GPRM must not make a != comparison succeed.
+    nav[0xbb+28:0xbb+36] = bytes([0x30, 0x55, 0, 1, 0, 1, 0x87, 0x85])
+    nav[0xbb+46:0xbb+54] = bytes([0x30, 0x35, 0, 1, 0, 1, 0x87, 0])
     (root / "VTS_01_0.VOB").write_bytes(nav)
 
 
