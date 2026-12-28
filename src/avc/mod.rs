@@ -378,7 +378,8 @@ impl Decoder {
         let work = self.prepare(&sps, pps, h)?;
         let mut bench = self.shop.tools.take::<Bench>();
         let c = self.current.as_mut()?;
-        let (done, good) = work.decode(&sps, readers, lost, &mut c.canvas, &mut bench.scratch, None);
+        let (done, good) =
+            work.decode(&sps, readers, lost, &mut c.canvas, &mut bench.scratch, None);
         self.shop.tools.give(bench);
         c.frame.damaged |= !good;
         c.done += done;
@@ -870,8 +871,8 @@ impl Current {
         for (k, pass) in passes.into_iter().enumerate() {
             let trail = &mut bench.trail;
             trail.start(&self.sps, &pass.first()?.work.h, k + 1 == count);
-            fine = fine
-                && pass.into_iter().all(|t| {
+            fine =
+                fine && pass.into_iter().all(|t| {
                     let follow = Follow {
                         trail,
                         pic: &pic,
@@ -883,8 +884,7 @@ impl Current {
                     let follow = Some(follow);
                     let (r, lost) = ([r; 3], [false; 2]);
                     t.work.decode(&self.sps, r, lost, canvas, scratch, follow).1
-                })
-                && trail.complete()
+                }) && trail.complete()
         }
         if !fine {
             shop.tools.give(bench);

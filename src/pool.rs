@@ -9,6 +9,7 @@ use std::{
     cell::UnsafeCell,
     collections::VecDeque,
     ops::{Index, IndexMut, Range, RangeFrom},
+    slice::SliceIndex,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::*},
@@ -376,10 +377,10 @@ impl<T> Drop for Writer<T> {
 }
 
 // A writer reads everything and changes what is unfinished.
-impl<T> Index<usize> for Writer<T> {
-    type Output = T;
+impl<T, I: SliceIndex<[T]>> Index<I> for Writer<T> {
+    type Output = I::Output;
     #[inline(always)]
-    fn index(&self, i: usize) -> &T {
+    fn index(&self, i: I) -> &I::Output {
         &self.all()[i]
     }
 }
@@ -389,21 +390,66 @@ impl<T> IndexMut<usize> for Writer<T> {
         &mut self.from(i)[0]
     }
 }
-impl<T> Index<RangeFrom<usize>> for Writer<T> {
-    type Output = [T];
-    #[inline(always)]
-    fn index(&self, r: RangeFrom<usize>) -> &[T] {
-        &self.all()[r]
-    }
-}
 impl<T> IndexMut<RangeFrom<usize>> for Writer<T> {
     #[inline(always)]
     fn index_mut(&mut self, r: RangeFrom<usize>) -> &mut [T] {
         self.from(r.start)
     }
 }
+impl<T> AsRef<[T]> for Writer<T> {
+    fn as_ref(&self) -> &[T] {
+        self.all()
+    }
+}
+/// Values in rows, each of which can be waited for.
+pub(crate) struct Field<T> {
+    cells: Arc<Rows<T>>,
+    rows: Arc<Progress>,
+}
+impl<T> Clone for Field<T> {
+    fn clone(&self) -> Self {
+        Self {
+            cells: self.cells.clone(),
+            rows: self.rows.clone(),
+        }
+    }
+}
+impl<T> Field<T> {
+    /// Everything that is finished once there are at least `rows` rows.
+    pub fn get(&self, rows: usize) -> &[T] {
+        self.rows.wait(rows);
+        self.cells.ready()
+    }
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+}
+/// Writes such rows.
+pub(crate) struct FieldWriter<T> {
+    pub cells: Writer<T>,
+    end: Finish,
+}
+impl<T> FieldWriter<T> {
+    pub fn new(cells: Writer<T>) -> Self {
+        Self {
+            cells,
+            end: Finish(Default::default()),
+        }
+    }
+    pub fn field(&self) -> Field<T> {
+        Field {
+            cells: self.cells.rows().clone(),
+            rows: self.end.0.clone(),
+        }
+    }
+    /// Publish all rows before one, which have `width` values each.
+    pub fn finish(&mut self, rows: usize, width: usize) {
+        self.cells.open(rows * width);
+        self.end.0.set(rows)
+    }
+}
 
-/// Buffers that wait for reuse. New ones cost much time to clear.
+/// Buffers that wait for reuse./// Buffers that wait for reuse. New ones cost much time to clear.
 pub(crate) struct Shelf<T>(Mutex<Vec<Arc<Rows<T>>>>);
 impl<T> Default for Shelf<T> {
     fn default() -> Self {

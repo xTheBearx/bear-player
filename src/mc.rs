@@ -28,11 +28,12 @@ pub struct Place {
     pub max: i32,
 }
 /// Predict a block displaced by whole samples and interpolated by `filters`
-/// (across the width and height). The reference has a size of `limits`.
-pub fn put(
-    source: &Plane,
+/// (across the width and height). The reference has a size of `limits`, and
+/// `out` starts at the block.
+pub fn put<D: AsRef<[u16]>>(
+    source: &Plane<D>,
     limits: [usize; 2],
-    out: &mut Plane,
+    (out, stride_out): (&mut [u16], usize),
     p: Place,
     mv: [i32; 2],
     filters: [Option<&[i16; 8]>; 2],
@@ -45,15 +46,13 @@ pub fn put(
         x >= 0 && y >= 0 && x as usize + w + 7 <= limits[0] && y as usize + h + 7 <= limits[1];
     let (src, stride) = if inside {
         (
-            &source.data[y as usize * source.stride + x as usize..],
+            &source.data.as_ref()[y as usize * source.stride + x as usize..],
             source.stride,
         )
     } else {
         copy_window(source, limits, [x, y], [w + 7, h + 7], &mut b.edge);
         (&b.edge[..], EDGE)
     };
-    let stride_out = out.stride;
-    let out = out.from(p.at[0], p.at[1]);
     let middle = &mut b.middle;
     let go = match (p.max == 255, p.second) {
         (false, false) => filter_block::<0>,
@@ -64,8 +63,8 @@ pub fn put(
     go(src, stride, out, stride_out, w, h, filters, middle, p.max);
 }
 /// Copy samples, repeating the outermost ones around the picture.
-fn copy_window(
-    p: &Plane,
+fn copy_window<D: AsRef<[u16]>>(
+    p: &Plane<D>,
     limits: [usize; 2],
     [x, y]: [isize; 2],
     [w, h]: [usize; 2],

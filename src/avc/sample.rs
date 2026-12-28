@@ -72,9 +72,7 @@ impl Sample for u8 {
         ((self as u16 + other as u16 + 1) >> 1) as u8
     }
     fn planes(s: &Planes) -> &[Arc<Rows<u8>>; 3] {
-        let Planes::Narrow(p) = s else {
-            unreachable!()
-        };
+        let Planes::Narrow(p) = s else { unreachable!() };
         p
     }
 }

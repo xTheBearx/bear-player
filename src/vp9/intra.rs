@@ -1,5 +1,6 @@
 //! Intra prediction (section 8.5.1).
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
 
 /// A square to predict and what surrounds it.
@@ -15,14 +16,14 @@ pub struct Place {
     pub limits: [usize; 2],
 }
 /// Predict one transform block.
-pub fn predict(p: &mut Plane, at: Place, mode: u8, depth: usize) {
+pub fn predict(p: &mut Plane<Writer<u16>>, at: Place, mode: u8, depth: usize) {
     let Place { x, y, n, .. } = at;
     let mid = 1u16 << (depth - 1);
     // The left column from the bottom up, the corner and the row above.
     let mut edge = [mid - 1; 32 + 1 + 64 + 1];
     let stride = p.stride;
     if y > 0 {
-        let above = &p.data[(y - 1) * stride..][..stride];
+        let above = p.row(y - 1);
         let wide = if n == 4 && at.right { 8 } else { n };
         let have = wide.min(at.limits[0] - x);
         edge[33..][..have].copy_from_slice(&above[x..][..have]);
@@ -31,8 +32,9 @@ pub fn predict(p: &mut Plane, at: Place, mode: u8, depth: usize) {
         edge[32] = if at.left { above[x - 1] } else { mid + 1 };
     }
     if at.left {
+        let data = p.data.all();
         for i in 0..n {
-            edge[31 - i] = p.data[(y + i).min(at.limits[1] - 1) * stride + x - 1];
+            edge[31 - i] = data[(y + i).min(at.limits[1] - 1) * stride + x - 1];
         }
     } else {
         edge[..32].fill(mid + 1);

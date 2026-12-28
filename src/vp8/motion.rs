@@ -257,6 +257,8 @@ pub(super) fn inter(
             max: 255,
         };
         let filter = |v: i16| (v & 7 != 0).then(|| &taps[v as usize & 7]);
+        let stride = out[plane].stride;
+        let to = out[plane].from(at[0], at[1]);
         mc::put(
             &from[plane],
             if plane == 0 {
@@ -264,7 +266,7 @@ pub(super) fn inter(
             } else {
                 size.map(|v| v / 2)
             },
-            &mut out[plane],
+            (to, stride),
             place,
             [dx as i32 >> 3, dy as i32 >> 3],
             [filter(dx), filter(dy)],

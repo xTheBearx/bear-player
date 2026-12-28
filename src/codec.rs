@@ -169,6 +169,7 @@ impl Picture {
         match self {
             Self::Avc(d, size) => Some(Self::Avc(Box::new(d.save()?), *size)),
             Self::Hevc(d, size) => Some(Self::Hevc(Box::new(d.save()), *size)),
+            Self::Vp9(d) => Some(Self::Vp9(Box::new(d.save()))),
             _ => None,
         }
     }
@@ -186,6 +187,7 @@ impl Picture {
         match self {
             Self::Avc(d, size) => d.start(m, data, *size, crew, wanted),
             Self::Hevc(d, size) => d.start(m, data, *size, crew, wanted),
+            Self::Vp9(d) => d.start(m, data, crew, wanted),
             _ => None,
         }
     }
