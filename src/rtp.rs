@@ -1,5 +1,7 @@
 // RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams.
 use crate::{Media, index};
+#[path = "rtp_avc.rs"]
+mod video;
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
@@ -62,7 +64,7 @@ impl Control {
             String::from_utf8(body).map_err(|_| "Invalid session description")?,
         ))
     }
-    fn connect(url: &str) -> Result<(Self, Format)> {
+    fn connect(url: &str) -> Result<(Self, Format, String)> {
         let name = url
             .strip_prefix("rtsp://")
             .ok_or("Expected RTSP")?
@@ -103,7 +105,8 @@ impl Control {
         for part in sdp.split("\nm=").skip(1) {
             let mut lines = part.lines();
             let mut items = lines.next().unwrap_or_default().split_whitespace();
-            if items.next() != Some("audio") {
+            let kind = items.next();
+            if !matches!(kind, Some("audio" | "video")) {
                 continue;
             }
             items.next();
@@ -120,8 +123,14 @@ impl Control {
                 let map = part
                     .lines()
                     .find_map(|s| s.strip_prefix(&format!("a=rtpmap:{pt} ")));
-                if let Some(format) = Format::new(pt, map) {
-                    chosen = Some((format, control));
+                if let Some(format) = Format::new(pt, map)
+                    && (format.tag == 264) == (kind == Some("video"))
+                {
+                    let params = part
+                        .lines()
+                        .find_map(|s| s.strip_prefix(&format!("a=fmtp:{pt} ")))
+                        .unwrap_or_default();
+                    chosen = Some((format, control, params.to_owned()));
                     break;
                 }
             }
@@ -129,7 +138,7 @@ impl Control {
                 break;
             }
         }
-        let (format, track) = chosen.ok_or("Expected a PCMA, PCMU or L16 RTSP audio track")?;
+        let (format, track, params) = chosen.ok_or("Expected H.264, PCMA, PCMU or L16")?;
         let base = field(&h, "Content-Base").unwrap_or(url);
         let path = if track == "*" {
             url.to_owned()
@@ -164,7 +173,7 @@ impl Control {
         }
         c.session = format!("Session: {id}\r\n");
         c.request("PLAY", url, "Range: npt=0.000-\r\n")?;
-        Ok((c, format))
+        Ok((c, format, params))
     }
     fn receive(&mut self) -> Result<Option<Vec<u8>>> {
         let mut h = [0; 4];
@@ -224,11 +233,15 @@ impl Format {
             "PCMU" => (7, 8),
             "PCMA" => (6, 8),
             "L16" => (1, 16),
+            "H264" => (264, 0),
             _ => return None,
         };
         let rate = fields.next()?.parse().ok()?;
         let channels = fields.next().unwrap_or("1").parse().ok()?;
-        if !(1..=2).contains(&channels) || !(8000..=192000).contains(&rate) {
+        if tag == 264 && rate != 90000
+            || !(1..=2).contains(&channels)
+            || !(8000..=192000).contains(&rate)
+        {
             return None;
         }
         Some(Self {
@@ -246,6 +259,7 @@ enum Source {
 }
 pub(crate) struct Stream {
     source: Source,
+    video: Option<Box<video::Video>>,
     format: Option<Format>,
     ssrc: Option<u32>,
     last: Option<u16>,
@@ -253,7 +267,17 @@ pub(crate) struct Stream {
 }
 impl Stream {
     pub(crate) fn open(url: &str) -> Result<Media> {
-        let (source, format) = if let Some(bind) = url.strip_prefix("rtp://") {
+        let (source, format, params) = if let Some(bind) = url.strip_prefix("rtp://") {
+            let (bind, fmt) = if let Some((ip, pt)) = bind.split_once("?h264=") {
+                let pt = pt
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|p| (96..=127).contains(p))
+                    .ok_or("Expected H.264 RTP payload number 96–127")?;
+                (ip, Format::new(pt, Some("H264/90000")))
+            } else {
+                (bind, None)
+            };
             let addr = bind
                 .parse::<SocketAddr>()
                 .map_err(|_| "Use rtp://IP:port")?;
@@ -272,30 +296,72 @@ impl Stream {
             socket
                 .set_read_timeout(Some(Duration::from_millis(200)))
                 .map_err(|e| e.to_string())?;
-            (Source::Socket(socket), None)
+            (Source::Socket(socket), fmt, String::new())
         } else {
-            let (control, format) = Control::connect(url)?;
-            (Source::Control(control), Some(format))
+            let (control, format, params) = Control::connect(url)?;
+            (Source::Control(control), Some(format), params)
         };
         let mut stream = Self {
             source,
+            video: None,
             format,
             ssrc: None,
             last: None,
             next: None,
         };
         let mut m = Media::default();
-        m.samples = stream.read()?.ok_or("No RTP packets")?;
-        m.rate = stream.format.unwrap().rate as u32;
+        if format.is_some_and(|f| f.tag == 264) {
+            let mut v = Box::<video::Video>::default();
+            v.setup(&params).ok_or("Invalid RTP H.264 parameters")?;
+            stream.video = Some(v);
+            if !stream.picture(&mut m)? {
+                return Err("No RTP keyframe".into());
+            }
+        } else {
+            m.samples = stream.read()?.ok_or("No RTP packets")?;
+            m.rate = stream.format.unwrap().rate as u32;
+        }
         m.rtp = Some(Box::new(stream));
         Ok(m)
     }
     pub(crate) fn read(&mut self) -> Result<Option<Vec<[f32; 2]>>> {
         let start = Instant::now();
+        while let Some(data) = self.receive(start)? {
+            if let Some(v) = self.packet(&data) {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+    fn picture(&mut self, m: &mut Media) -> Result<bool> {
+        let start = Instant::now();
+        while let Some(data) = self.receive(start)? {
+            let last = self.last;
+            let Some((p, ts, seq, ssrc, f)) = self.payload(&data) else {
+                continue;
+            };
+            self.last = Some(seq);
+            self.ssrc = Some(ssrc);
+            if f.tag != 264 {
+                return Err("Expected AVC".into());
+            }
+            if self.video.as_mut().ok_or("Video closed")?.packet(
+                m,
+                p,
+                ts,
+                last.is_some_and(|v| v.wrapping_add(1) != seq),
+                data[1] & 128 != 0,
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn receive(&mut self, start: Instant) -> Result<Option<Vec<u8>>> {
         loop {
             index::active().ok_or("Open cancelled")?;
             if start.elapsed() > Duration::from_secs(12) {
-                return Err("Timed out waiting for RTP audio".into());
+                return Err("Timed out waiting for RTP media".into());
             }
             let data = match &mut self.source {
                 Source::Control(c) => match c.receive()? {
@@ -319,12 +385,10 @@ impl Stream {
                     buf
                 }
             };
-            if let Some(v) = self.packet(&data) {
-                return Ok(Some(v));
-            }
+            return Ok(Some(data));
         }
     }
-    fn packet(&mut self, b: &[u8]) -> Option<Vec<[f32; 2]>> {
+    fn payload<'a>(&self, b: &'a [u8]) -> Option<(&'a [u8], u32, u16, u32, Format)> {
         if b.len() < 12 || b[0] >> 6 != 2 {
             return None;
         }
@@ -357,6 +421,13 @@ impl Stream {
         if payload.is_empty() {
             return None;
         }
+        Some((payload, ts, seq, ssrc, f))
+    }
+    fn packet(&mut self, b: &[u8]) -> Option<Vec<[f32; 2]>> {
+        let (payload, ts, seq, ssrc, f) = self.payload(b)?;
+        if f.tag == 264 {
+            return None;
+        }
         let mut m = Media::default();
         let gap = ts.wrapping_sub(self.next.unwrap_or(ts)) as usize;
         if gap <= f.rate / 2 {
@@ -369,5 +440,20 @@ impl Stream {
         self.next = Some(ts.wrapping_add((m.samples.len() - before) as u32));
         self.format = Some(f);
         Some(m.samples)
+    }
+}
+
+impl Media {
+    pub fn next_rtp_frame(&mut self) -> Result<Option<Vec<u8>>> {
+        if let Some(frame) = self.frames.pop() {
+            return Ok(Some(frame));
+        }
+        let mut stream = self.rtp.take().ok_or("RTP closed")?;
+        let got = stream.picture(self);
+        self.rtp = Some(stream);
+        if !got? {
+            return Ok(None);
+        }
+        Ok(self.frames.pop())
     }
 }

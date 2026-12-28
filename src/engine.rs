@@ -402,6 +402,32 @@ fn produce(
     duration: f64,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    if media.is_radio() && video {
+        for index in 0.. {
+            let start = Instant::now();
+            let image = media.next_rtp_frame()?.map(|pixels| Image {
+                index,
+                info: media.info.clone(),
+                field: media.first_field,
+                pixels,
+            });
+            let last = image.is_none();
+            if job
+                .output
+                .send(Ok(Chunk {
+                    image,
+                    pcm: vec![],
+                    recovered: 0,
+                    elapsed: start.elapsed(),
+                    last,
+                }))
+                .is_err()
+                || last
+            {
+                return Ok(());
+            }
+        }
+    }
     if media.is_radio() {
         loop {
             let start = Instant::now();
@@ -677,4 +703,25 @@ fn cancel_hls() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(flag.load(Ordering::Relaxed));
+}
+
+#[test]
+#[ignore = "loopback RTP sender from tests/network.py"]
+fn video_rtp() {
+    let addr = std::env::var_os("BEAR_RTP").unwrap();
+    let file = std::env::var_os("BEAR_EXPECT").unwrap();
+    let expected = Media::open(std::path::Path::new(&file)).unwrap();
+    let m = Media::playback_track(std::path::Path::new(&addr), 0).unwrap();
+    let mut p = Playback::new(m).unwrap();
+    assert!(p.video && p.live && !p.audio);
+    let now = Instant::now();
+    for (i, frame) in expected.frames.iter().enumerate() {
+        while !p.poll(i as f64 / 25.).unwrap() {
+            assert!(now.elapsed().as_secs() < 10);
+            std::thread::sleep(Duration::from_millis(2))
+        }
+        assert_eq!(p.shown, Some(i));
+        assert!(p.frames[0] == *frame, "RTP picture {i}")
+    }
+    assert_eq!(p.dropped, 0);
 }

@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 else:
                     assert hits.count("/refresh.m3u8")==2
                 assert not list(root.glob("bear-net-*"))
+            import rtp_video
+            rtp_video.check(root,run,env)
             env["BEAR_HLS"]=f"https://127.0.0.1:{http.server_port}/low.m3u8"
             subprocess.run(["cargo","test","--locked","--bin","bear-player","cancel_hls","--","--ignored"],check=True,env=env,timeout=30)
             assert not list(root.glob("bear-net-*"))

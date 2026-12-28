@@ -116,3 +116,5 @@ The live audio transport follows the [RTP audio/video profile, RFC 3551](https:/
 UPnP browsing follows [ContentDirectory v4](https://openconnectivity.org/wp-content/uploads/2015/11/UPnP-av-ContentDirectory-v4-Service-20101231.pdf), using the version 1 Browse action and DIDL-Lite results.
 
 DVD-Video navigation uses the public [IFO tables](https://dvd.sourceforge.net/dvdinfo/ifo.html), [program chains](https://dvd.sourceforge.net/dvdinfo/pgc.html), [presentation control information](https://dvd.sourceforge.net/dvdinfo/pci_pkt.html) and [VM instruction descriptions](https://dvd.sourceforge.net/dvdinfo/vmi.html). These are secondary references. The full DVD-Video specification remains needed for conformance.
+
+H.264 over RTP follows [RFC 6184](https://www.rfc-editor.org/rfc/rfc6184.html), single NAL and non-interleaved modes.

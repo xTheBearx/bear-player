@@ -84,7 +84,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Static MPEG-DASH with fragmented MP4
 - [x] RTP and RTSP audio for G.711 and linear PCM
 - [x] Live HLS with adaptive switching between aligned same-resolution variants
-- [ ] Network video via RTP and RTSP
+- [x] Single-track H.264 network video via RTP and RTSP
+- [ ] Simultaneous RTSP audio and video, jitter buffering and RTCP
 - [x] Local discovery, UPnP AV and DLNA server browsing via HTTP
 - [x] AVC frame, motion vector, macroblock and compression inspector
 - [x] Synchronized side-by-side video comparison
