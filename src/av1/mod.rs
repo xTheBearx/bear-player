@@ -455,6 +455,8 @@ impl Decoder {
             segments,
             cdf,
         });
+        // Replaced references can be used again once nothing else holds them.
+        drop((refs, primary));
         for (i, slot) in self.refs.iter_mut().enumerate() {
             if refresh >> i & 1 == 1
                 && let Some(old) = slot.replace(f.clone())
@@ -594,6 +596,10 @@ impl Work {
         rows.flat_map(|row| row[..h.mi_cols].iter().map(|m| m.segment))
             .collect()
     }
+}
+#[cfg(test)]
+pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
+    tables::SUBPEL.iter().flatten()
 }
 #[cfg(test)]
 mod tests {

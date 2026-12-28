@@ -216,7 +216,7 @@ impl Context {
     }
 }
 /// Filters by eighths of a sample, starting 3 samples before.
-static SIX: [[i16; 8]; 8] = [
+pub(super) static SIX: [[i16; 8]; 8] = [
     [0, 0, 0, 128, 0, 0, 0, 0],
     [0, 0, -6, 123, 12, -1, 0, 0],
     [0, 2, -11, 108, 36, -8, 1, 0],
@@ -226,7 +226,7 @@ static SIX: [[i16; 8]; 8] = [
     [0, 1, -8, 36, 108, -11, 2, 0],
     [0, 0, -1, 12, 123, -6, 0, 0],
 ];
-static LINEAR: [[i16; 8]; 8] = {
+pub(super) static LINEAR: [[i16; 8]; 8] = {
     let mut t = [[0; 8]; 8];
     let mut i = 0;
     while i < 8 {

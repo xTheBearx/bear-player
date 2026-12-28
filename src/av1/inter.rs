@@ -5,6 +5,7 @@ use super::header::{Header, Sequence};
 use super::intra::Place;
 use super::tables::*;
 use super::warp;
+use crate::mc::term8;
 use crate::planar::Plane;
 use crate::simd::vectorized;
 use std::sync::LazyLock;
@@ -473,6 +474,11 @@ impl Tile<'_> {
             };
             window(&frame.planes[a.plane], at, need, &mut t.edge)
         };
+        let (put, prepare) = if self.s.depth == 8 {
+            (put::<1> as Put, prepare::<1> as Prepare)
+        } else {
+            (put::<0> as Put, prepare::<0> as Prepare)
+        };
         match to {
             To::List(i) => prepare(
                 src,
@@ -612,11 +618,26 @@ fn copy_window(p: &Plane, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDG
         line[left + have..w].fill(src[p.w - 1]);
     }
 }
+type Filters<'a> = [Option<&'a [i16; 8]>; 2];
+type Middle = [i16; EDGE * ROW];
+type Put = fn(&[u16], usize, &mut [u16], usize, usize, usize, Filters, &mut Middle, u32, i32);
+type Prepare = fn(&[u16], usize, &mut [i16; ROW * ROW], usize, usize, Filters, &mut Middle, u32);
 #[inline(always)]
-fn filter_row(src: &[u16], f: &[i16; 8], out: &mut [i16], shift: u32) {
+fn filter_row<const EIGHT: usize>(src: &[u16], f: &[i16; 8], out: &mut [i16], shift: u32) {
     let half = 1 << shift >> 1;
     let n = out.len();
     let src = &src[..n + 7];
+    if EIGHT == 1 {
+        for (x, o) in out.iter_mut().enumerate() {
+            let s = &src[x..x + 8];
+            let mut sum = half as i16;
+            for i in 0..8 {
+                sum = sum.wrapping_add(term8(s[i], f[i]));
+            }
+            *o = (sum >> shift) + (128 * 128 >> shift) as i16;
+        }
+        return;
+    }
     for (x, o) in out.iter_mut().enumerate() {
         let s = &src[x..x + 8];
         let mut sum = half;
@@ -644,9 +665,28 @@ fn filter_column<T: Copy + Into<i32>>(
         out(x, sum);
     }
 }
+/// Weighted sum of 8 rows of 8 bit samples, rounded by a shift.
+#[inline(always)]
+fn filter_column8(
+    src: &[u16],
+    stride: usize,
+    f: &[i16; 8],
+    w: usize,
+    shift: u32,
+    mut out: impl FnMut(usize, i16),
+) {
+    let r: [&[u16]; 8] = std::array::from_fn(|i| &src[i * stride..][..w]);
+    for x in 0..w {
+        let mut sum = 1i16 << shift >> 1;
+        for i in 0..8 {
+            sum = sum.wrapping_add(term8(r[i][x], f[i]));
+        }
+        out(x, (sum >> shift) + (128 * 128 >> shift) as i16);
+    }
+}
 vectorized! {
-    /// Interpolate to samples. `src` starts 3 samples before the block.
-    fn put(
+    /// Interpolate to samples. `EIGHT` is 1 for a depth of 8 bits. `src` starts 3 samples before the block.
+    fn put<const EIGHT: usize>(
         src: &[u16], stride: usize, out: &mut [u16], out_stride: usize, w: usize, h: usize,
         filters: [Option<&[i16; 8]>; 2], middle: &mut [i16; EDGE * ROW], first: u32, max: i32,
     ) {
@@ -662,7 +702,7 @@ vectorized! {
                 let half = 1 << second >> 1;
                 let mut line = [0i16; ROW];
                 for (o, s) in out.chunks_mut(out_stride).zip(src[3 * stride..].chunks(stride)).take(h) {
-                    filter_row(s, f, &mut line[..w], first);
+                    filter_row::<EIGHT>(s, f, &mut line[..w], first);
                     for (o, v) in o[..w].iter_mut().zip(&line[..w]) {
                         *o = ((*v as i32 + half) >> second).clamp(0, max) as u16;
                     }
@@ -671,6 +711,12 @@ vectorized! {
             [None, Some(f)] => {
                 for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
                     let o = &mut o[..w];
+                    if EIGHT == 1 {
+                        filter_column8(&src[y * stride + 3..], stride, f, w, 7, |x, s| {
+                            o[x] = s.clamp(0, 255) as u16;
+                        });
+                        continue;
+                    }
                     filter_column(&src[y * stride + 3..], stride, f, w, |x, s| {
                         o[x] = ((s + 64) >> 7).clamp(0, max) as u16;
                     });
@@ -678,7 +724,7 @@ vectorized! {
             }
             [Some(fx), Some(fy)] => {
                 for (o, s) in middle.chunks_mut(ROW).zip(src.chunks(stride)).take(h + 7) {
-                    filter_row(s, fx, &mut o[..w], first);
+                    filter_row::<EIGHT>(s, fx, &mut o[..w], first);
                 }
                 let second = 14 - first;
                 let half = 1 << second >> 1;
@@ -692,7 +738,7 @@ vectorized! {
         }
     }
     /// Interpolate for a compound prediction, keeping fractional bits.
-    fn prepare(
+    fn prepare<const EIGHT: usize>(
         src: &[u16], stride: usize, out: &mut [i16; ROW * ROW], w: usize, h: usize,
         filters: [Option<&[i16; 8]>; 2], middle: &mut [i16; EDGE * ROW], first: u32,
     ) {
@@ -708,13 +754,19 @@ vectorized! {
             }
             [Some(f), None] => {
                 for (o, s) in out.chunks_mut(ROW).zip(src[3 * stride..].chunks(stride)).take(h) {
-                    filter_row(s, f, &mut o[..w], first);
+                    filter_row::<EIGHT>(s, f, &mut o[..w], first);
                 }
             }
             [None, Some(f)] => {
                 let half = 1 << first >> 1;
                 for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
                     let o = &mut o[..w];
+                    if EIGHT == 1 {
+                        filter_column8(&src[y * stride + 3..], stride, f, w, first, |x, s| {
+                            o[x] = s;
+                        });
+                        continue;
+                    }
                     filter_column(&src[y * stride + 3..], stride, f, w, |x, s| {
                         o[x] = ((s + half) >> first) as i16;
                     });
@@ -722,7 +774,7 @@ vectorized! {
             }
             [Some(fx), Some(fy)] => {
                 for (o, s) in middle.chunks_mut(ROW).zip(src.chunks(stride)).take(h + 7) {
-                    filter_row(s, fx, &mut o[..w], first);
+                    filter_row::<EIGHT>(s, fx, &mut o[..w], first);
                 }
                 for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
                     let o = &mut o[..w];

@@ -3,7 +3,7 @@ use super::block::{Mi, ZERO};
 use super::header::Header;
 use super::tables::*;
 use crate::planar::Plane;
-use crate::simd::vectorized;
+use crate::simd::{load, store, transpose, vectorized};
 
 /// Limits for each filter level.
 #[derive(Clone, Copy, Default)]
@@ -45,16 +45,18 @@ pub fn filter(h: &Header, planes: &mut [Plane; 3], mi: &[Mi]) {
         }
     }
 }
+vectorized! {
 /// Filter the vertical (pass 0) or horizontal edges of 64x64 luma samples.
 fn superblock(
     h: &Header,
     p: &mut Plane,
     mi: &[Mi],
-    [row, col]: [usize; 2],
+    at: [usize; 2],
     plane: usize,
     pass: usize,
     limits: &[Limits; 64],
 ) {
+    let [row, col] = at;
     let (sx, sy) = h.format.sub(plane);
     let stride = p.stride;
     let sub = [sx, sy][pass];
@@ -126,6 +128,7 @@ fn superblock(
             }
         }
     }
+}
 }
 /// Samples of 8 lines at one distance from an edge.
 type L = [i16; 8];
@@ -258,42 +261,51 @@ fn wide<const N: usize>(s: &mut [L; 16], old: &[L; 16], mask: L) {
         }
     }
 }
-vectorized! {
-    fn horizontal(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
-        let reach = if size > 1 { 8 } else { 4 };
-        let mut s = [[0; 8]; 16];
-        for i in 8 - reach..8 + reach {
-            let line = &data[at + i * stride - 8 * stride..][..8];
-            for (o, v) in s[i].iter_mut().zip(line) {
-                *o = *v as i16;
-            }
-        }
-        let n = smooth(&mut s, size, l, depth);
-        for i in 8 - n..8 + n {
-            let line = &mut data[at + i * stride - 8 * stride..][..8];
-            for (o, v) in line.iter_mut().zip(s[i]) {
-                *o = v as u16;
-            }
+#[inline(always)]
+fn horizontal(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
+    let reach = if size > 1 { 8 } else { 4 };
+    let mut s = [[0; 8]; 16];
+    for i in 8 - reach..8 + reach {
+        let line = &data[at + i * stride - 8 * stride..][..8];
+        for (o, v) in s[i].iter_mut().zip(line) {
+            *o = *v as i16;
         }
     }
-    fn vertical(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
-        let reach = if size > 1 { 8 } else { 4 };
-        let mut s = [[0; 8]; 16];
-        for j in 0..8 {
-            let line = &data[at + j * stride - reach..][..2 * reach];
-            for (i, v) in line.iter().enumerate() {
-                s[8 - reach + i][j] = *v as i16;
-            }
+    let n = smooth(&mut s, size, l, depth);
+    for i in 8 - n..8 + n {
+        let line = &mut data[at + i * stride - 8 * stride..][..8];
+        for (o, v) in line.iter_mut().zip(s[i]) {
+            *o = v as u16;
         }
-        let n = smooth(&mut s, size, l, depth);
-        if n == 0 {
-            return;
+    }
+}
+#[inline(always)]
+fn vertical(data: &mut [u16], at: usize, stride: usize, size: usize, l: Limits, depth: usize) {
+    let mut s = [[0; 8]; 16];
+    if size < 2 {
+        let data = &mut data[at - 4..];
+        s[4..12].copy_from_slice(&transpose(load(data, stride)));
+        if smooth(&mut s, size, l, depth) > 0 {
+            store(data, stride, transpose(s[4..12].try_into().unwrap()));
         }
-        for j in 0..8 {
-            let line = &mut data[at + j * stride - n..][..2 * n];
-            for (i, o) in line.iter_mut().enumerate() {
-                *o = s[8 - n + i][j] as u16;
-            }
-        }
+        return;
+    }
+    let data = &mut data[at - 8..];
+    s[..8].copy_from_slice(&transpose(load(data, stride)));
+    s[8..].copy_from_slice(&transpose(load(&data[8..], stride)));
+    let n = smooth(&mut s, size, l, depth);
+    if n > 3 {
+        store(data, stride, transpose(s[..8].try_into().unwrap()));
+        store(
+            &mut data[8..],
+            stride,
+            transpose(s[8..].try_into().unwrap()),
+        );
+    } else if n > 0 {
+        store(
+            &mut data[4..],
+            stride,
+            transpose(s[4..12].try_into().unwrap()),
+        );
     }
 }

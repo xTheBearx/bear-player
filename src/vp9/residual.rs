@@ -215,7 +215,10 @@ fn tokens(
     let bands = &BANDS[(tx > 0) as usize];
     let depth = t.h.format.depth;
     let Coeffs { values, energy } = &mut t.w.coeffs;
-    let r = &mut t.r;
+    // A copy can stay in registers.
+    let mut reader = t.r.clone();
+    let r = &mut reader;
+    let mut end = scan.len();
     let mut check = true;
     let mut step = steps[0];
     for (i, &[pos, a, b]) in scan.iter().enumerate() {
@@ -226,7 +229,8 @@ fn tokens(
         }
         let at = ((bands[i.min(21)] as usize * 6 + ctx) * 3).min(105);
         if check && !bit(r, probs[at], &mut counts[at]) {
-            return i;
+            end = i;
+            break;
         }
         check = bit(r, probs[at + 1], &mut counts[at + 1]);
         if !check {
@@ -244,7 +248,8 @@ fn tokens(
         values[pos] = if r.flag() { v.wrapping_neg() } else { v };
         step = steps[1];
     }
-    scan.len()
+    t.r = reader;
+    end
 }
 /// Read a value above one, returning it and its class.
 fn large(r: &mut crate::range::Reader, p: &[u8; 8], depth: usize) -> (i32, u8) {

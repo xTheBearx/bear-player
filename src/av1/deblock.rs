@@ -240,12 +240,18 @@ vectorized! {
         // Lines in order from the far left to the far right.
         let line = |i: i32| if i < 0 { p[(-1 - i) as usize] } else { q[i as usize] };
         let mut wide = |n: i32, twice: i32, shift: u32, mask: L| {
+            let line = |i: i32| line(i.clamp(-n - 1, n));
+            // Sum of the 2 * n + 1 nearest lines, starting left of the first.
+            let mut near = [1 << shift >> 1; 4];
+            for j in -2 * n - 1..0 {
+                near = map2(near, line(j), |s, v| s + v);
+            }
             for i in -n..n {
-                let mut sum = [1 << shift >> 1; 4];
-                for j in -n..=n {
-                    let v = line((i + j).clamp(-n - 1, n));
-                    let k = (j.abs() <= twice) as i32;
-                    sum = map2(sum, v, |s, v| s + (v << k));
+                near = map2(near, line(i + n), |s, v| s + v);
+                near = map2(near, line(i - n - 1), |s, v| s - v);
+                let mut sum = near;
+                for j in -twice..=twice {
+                    sum = map2(sum, line(i + j), |s, v| s + v);
                 }
                 let v = sum.map(|v| v >> shift);
                 let o = if i < 0 { &mut np[(-1 - i) as usize] } else { &mut nq[i as usize] };

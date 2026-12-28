@@ -148,6 +148,15 @@ damaged! {
     damaged_av1_superres "av1-superres"
 }
 #[test]
+fn taps_keep_sums_small() {
+    // Needed by `mc::term8`.
+    let all = vp8::taps().chain(vp9::taps()).chain(av1::taps());
+    for f in all {
+        assert_eq!(f.iter().sum::<i16>(), 128);
+        assert!(f.iter().map(|v| v.abs()).sum::<i16>() < 255, "{f:?}");
+    }
+}
+#[test]
 fn starts_again_after_a_gap() {
     for text in [
         include_str!("../tests/fixtures/vp8.ivf.b64"),

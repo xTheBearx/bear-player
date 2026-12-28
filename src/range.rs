@@ -2,6 +2,7 @@
 
 /// Reads over a window of 64 bits. Data past the end reads as zero, and
 /// `intact` tells afterwards whether any was used.
+#[derive(Clone)]
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,

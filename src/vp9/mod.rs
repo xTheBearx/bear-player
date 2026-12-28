@@ -191,6 +191,8 @@ impl Decoder {
         }
         self.after_key = h.key;
         self.last = Some(([h.width, h.height], h.show));
+        // Replaced references can be used again once nothing else holds them.
+        drop(refs);
         let next = self.free.pop().unwrap_or_default();
         let f = Arc::new(Frame {
             format: h.format,
@@ -291,4 +293,8 @@ fn output(m: &mut Media, f: &Frame) -> Option<()> {
         _ => Chroma::C444,
     };
     planar::show(m, &f.planes, f.format.depth, chroma, signal)
+}
+#[cfg(test)]
+pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
+    tables::TAPS.iter()
 }
