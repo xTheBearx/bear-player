@@ -16,13 +16,13 @@ SKIP = {".md5", ".txt", ".pcm", ".wav", ".yuv", ".s16", ".sw", ".sh", ".f32"}
 
 
 def reference(path):
-    key = hashlib.sha256(b"unaligned" + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
+    key = hashlib.sha256(b"unrotated" + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
-         "-flags", "unaligned", "-i", path, "-map", "0:v:0",
+         "-flags", "unaligned", "-noautorotate", "-i", path, "-map", "0:v:0",
          "-fps_mode", "passthrough", "-autoscale", "0", "-f", "framehash", "-hash", "sha256", "-"],
         capture_output=True, text=True)
     rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]

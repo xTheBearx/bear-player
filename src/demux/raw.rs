@@ -85,6 +85,24 @@ pub fn elementary(input: &mut Input, head: &[u8]) -> Option<Layout> {
     layout.tracks.push(t);
     Some(layout)
 }
+/// AV1 without a container has neither times nor an index.
+pub fn obu(input: &mut Input) -> Option<Layout> {
+    let n = input.len.min(256 << 20) as usize;
+    let data = input.get(0, n)?;
+    let units = crate::av1::units(data)?;
+    let mut layout = Layout::new("AV1 stream");
+    let mut t = Track::new(Codec::Av1, "");
+    let end = units.last()?.end;
+    for (i, r) in units.into_iter().enumerate() {
+        let mut p = Packet::new(r.start as u64, r.len(), i as f64 / 25.);
+        p.key = crate::av1::key(&data[r]).unwrap_or(false);
+        t.packets.push(p)
+    }
+    layout.damaged = end < n;
+    t.fps = 25.;
+    layout.tracks.push(t);
+    Some(layout)
+}
 pub fn ivf(input: &mut Input) -> Option<Layout> {
     let head = input.get(0, 32)?.to_vec();
     let mut layout = Layout::new("IVF");

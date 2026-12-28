@@ -36,6 +36,35 @@ fn header(input: &mut Input, pos: u64) -> Option<(usize, u64, Option<u64>)> {
     let unknown = len == (1u64 << (7 * width)) - 1;
     Some((id, start, (!unknown).then(|| start.saturating_add(len))))
 }
+/// Elements inside a cluster.
+fn child(id: usize) -> bool {
+    matches!(
+        id,
+        0xe7 | 0xa3 | 0xa0 | 0xab | 0xa7 | 0xec | 0xbf | 0x5854 | 0xaf
+    )
+}
+/// The next block after damage inside a cluster.
+fn resume(input: &mut Input, mut from: u64, limit: u64) -> Option<u64> {
+    loop {
+        index::active()?;
+        let p = input.find(from, limit, 16, |b| {
+            // A block, or a group which begins with one.
+            b[0] == 0xa3 && b.len() > 12
+                || b[0] == 0xa0 && b[1..].iter().take(9).any(|&v| v == 0xa1)
+                || b.starts_with(&[0x1f, 0x43, 0xb6, 0x75])
+        })?;
+        if input.peek(p, 1) == [0x1f] {
+            return Some(p);
+        }
+        if let Some((_, _, Some(e))) = header(input, p)
+            && e <= limit
+            && (e == limit || header(input, e).is_some_and(|h| child(h.0)))
+        {
+            return Some(p);
+        }
+        from = p + 1
+    }
+}
 /// Sizes of the frames which share a block. The last fills what is left.
 pub fn lace(b: &[u8], mode: u8) -> Option<(usize, Vec<usize>)> {
     let total = b.len();
@@ -392,8 +421,15 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 pos = at;
                 break;
             }
+            let known = child(id);
             let e = match e {
-                Some(e) if e <= limit => e,
+                Some(e) if e <= limit && (known || e == limit || header(input, e).is_some_and(|h| child(h.0))) => e,
+                _ if whole && let Some(p) = resume(input, at + 1, limit) => {
+                    layout.damaged = true;
+                    gaps += 1;
+                    at = p;
+                    continue;
+                }
                 _ => {
                     if at < end && limit < end || !whole {
                         layout.damaged = true
@@ -404,15 +440,11 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     break;
                 }
             };
-            if !matches!(id, 0xe7 | 0xa3 | 0xa0 | 0xab | 0xa7 | 0xec | 0xbf | 0x5854 | 0xaf) {
-                pos = at + 1;
-                gaps += 1;
-                layout.damaged = true;
-                break;
-            }
             at = e;
             if id == 0xe7 {
-                clock = input.get(s, (e - s) as usize).and_then(uint)? as f64;
+                if let Some(v) = input.get(s, (e - s).min(9) as usize).and_then(uint) {
+                    clock = v as f64
+                }
                 continue;
             }
             let mut padding = 0.;

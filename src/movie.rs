@@ -85,7 +85,8 @@ fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
     let Some(last) = last else {
         return (0..t.packets.len()).map(absent).collect();
     };
-    let mut waiting = true;
+    // H.264 and H.265 may also begin with gradually refreshed pictures.
+    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc);
     // Pictures shown before a key picture but stored after it may need
     // pictures of the missing part.
     let mut lead = None;
@@ -705,7 +706,9 @@ impl Movie {
             return Ok(None);
         };
         for t in &mut layout.tracks {
-            demux::frames::unshown(&mut input, t).ok_or("Open cancelled")?
+            demux::frames::unshown(&mut input, t)
+                .and_then(|_| demux::frames::lead(&mut input, t))
+                .ok_or("Open cancelled")?
         }
         Self::new(m, input, layout, selected).map(Some)
     }

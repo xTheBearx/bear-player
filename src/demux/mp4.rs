@@ -248,7 +248,20 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             layout.damaged = true
         }
         if let Some(edits) = atom(track, b"edts").and_then(|e| atom(e, b"elst")) {
-            limits(&mut t, &s, edits, scale)
+            limits(&mut t, &s, edits, scale);
+            if fragmented {
+                // The edit list was written before the fragments.
+                t.end = f64::INFINITY
+            }
+        }
+        // Fragments without a time of their own follow the samples here.
+        if let Some(times) = table.and_then(|t| atom(t, b"stts")) {
+            let count = be(times, 4).unwrap_or(0);
+            let runs = times.get(8..).unwrap_or_default().chunks_exact(8);
+            s.clock = runs
+                .take(count)
+                .map(|r| number(&r[..4]).saturating_mul(number(&r[4..])))
+                .fold(0, u64::saturating_add)
         }
         let priming = priming(b).filter(|_| t.codec == Codec::Aac && s.shift == 0.);
         if let Some((skip, padding)) = priming {

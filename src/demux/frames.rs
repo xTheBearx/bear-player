@@ -321,15 +321,16 @@ impl Framer {
         let mut i = 0;
         // A start code may lie across two pieces.
         while i < data.len() {
-            if let Some((_, _, head)) = &mut self.unit
+            // Bytes beyond the next start code, found below, are cut again.
+            let mut k = i;
+            while let Some((_, _, head)) = &mut self.unit
                 && head.len() < self.want
+                && k < data.len()
             {
-                let n = (self.want - head.len()).min(data.len() - i);
-                // Stop collecting at the next start code, found below.
-                head.extend_from_slice(&data[i..i + n]);
-                if head.len() <= 2 + n {
-                    self.want = self.budget()
-                }
+                let n = (self.want - head.len()).min(data.len() - k);
+                head.extend_from_slice(&data[k..k + n]);
+                k += n;
+                self.want = self.budget()
             }
             let mut found = None;
             let mut j = i;
@@ -365,7 +366,7 @@ impl Framer {
             self.pos += (j - i) as u64;
             self.close(self.pos - 3)?;
             self.unit = Some((self.pos - 3, self.pos, Vec::with_capacity(64)));
-            self.want = 64;
+            self.want = 1;
             self.tail = !0;
             i = j
         }
@@ -395,14 +396,22 @@ impl Framer {
             return Some(());
         }
         let (mut set, mut header, mut picture) = (false, false, None);
+        // Any slice, also one that continues the picture before it.
+        let mut slice = false;
         match &mut self.scanner {
             Scanner::Avc(d) => match head[0] & 31 {
                 7 | 8 | 13 | 15 => {
                     d.scan(&head);
                     set = true
                 }
-                6 | 9 | 14 => header = true,
+                6 => {
+                    // May announce a recovery point.
+                    d.scan(&head);
+                    header = true
+                }
+                9 | 14 => header = true,
                 1 | 5 | 2 => {
+                    slice = true;
                     picture = d
                         .scan(&head)
                         .filter(|p| p.start)
@@ -433,6 +442,7 @@ impl Framer {
                         d.scan(&head);
                     }
                     0..=9 | 16..=21 => {
+                        slice = true;
                         picture = d
                             .scan(&head)
                             .filter(|p| p.start)
@@ -466,6 +476,10 @@ impl Framer {
             let start = self.open.take().unwrap_or(from);
             self.add(start, end, key, hidden, order)?
         } else {
+            if slice {
+                // Headers between two fields belong to the picture.
+                self.open = None
+            }
             self.extend(end)
         }
         Some(())
@@ -670,6 +684,40 @@ fn settle(units: &mut [Unit], fps: f64) {
         }
         time += step
     }
+    // Equal times would leave the order to chance.
+    let mut last = f64::MIN;
+    for &i in &order {
+        if units[i].packet.hidden {
+            continue;
+        }
+        let t = &mut units[i].packet.time;
+        if *t <= last && last - *t < step / 2. {
+            *t = last + 1e-5
+        }
+        last = *t
+    }
+}
+/// Pictures in front of the first key picture may be complete or not. The
+/// decoder's own rules tell which of them are shown.
+pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
+    let n = t.packets.iter().take_while(|p| !p.key).count();
+    if n == 0
+        || t.joined.is_some()
+        || !t.prefix.is_empty()
+        || !matches!(t.codec, Codec::Avc | Codec::Hevc)
+    {
+        return Some(());
+    }
+    let mut part = Track::new(t.codec.clone(), "");
+    part.private = t.private.clone();
+    part.nal = t.nal;
+    part.packets = t.packets[..n].to_vec();
+    let first = part.packets.clone();
+    order(input, &mut part)?;
+    for ((p, q), old) in t.packets.iter_mut().zip(&part.packets).zip(&first) {
+        p.hidden = old.hidden || q.hidden
+    }
+    Some(())
 }
 /// Display order and key pictures of packets that have decoding times only.
 pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {

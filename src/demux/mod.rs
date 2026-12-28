@@ -536,6 +536,8 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
         || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
     {
         ts::program(input)
+    } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
+        raw::obu(input)
     } else {
         raw::elementary(input, &head)
     };
