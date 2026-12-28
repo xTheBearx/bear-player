@@ -319,7 +319,7 @@ impl Decoder {
                         shown = Some((f, grain));
                         continue;
                     }
-                    self.replace_missing(&s, &h);
+                    self.replace_missing(&s, &h)?;
                     let mut p = Pending {
                         header: h,
                         tiles: vec![],
@@ -391,13 +391,19 @@ impl Decoder {
         planar::show(m, &planes[..s.planes()], s.depth, chroma, signal)
     }
     /// References announced with another order hint were lost.
-    fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) {
-        let Some(expected) = h.expected else { return };
+    fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) -> Option<()> {
+        let Some(expected) = h.expected else {
+            return Some(());
+        };
         for (slot, order) in self.refs.iter_mut().zip(expected) {
             if slot.as_ref().is_none_or(|f| f.header.order != order) {
+                if s.width.max(s.height) > header::MAX_SIZE {
+                    return None;
+                }
                 *slot = Some(Arc::new(Frame::grey(s, order)));
             }
         }
+        Some(())
     }
     /// Decode all tiles of a frame, filter it and update the references.
     fn finish(&mut self, p: Pending) -> Option<Arc<Frame>> {

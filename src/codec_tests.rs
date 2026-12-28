@@ -157,6 +157,40 @@ fn taps_keep_sums_small() {
     }
 }
 #[test]
+fn refuses_enormous_pictures() {
+    // VP8 with 16383x16383 and VP9 with 65536x65536 samples.
+    let mut m = Media::default();
+    let eight = [0x10, 2, 0, 157, 1, 42, 255, 63, 255, 63, 0, 0, 0, 0, 0, 0];
+    let mut d = Any::new(b"VP80");
+    assert_eq!(d.key(&eight), Some(true));
+    assert!(d.packet(&mut m, &eight).is_none());
+    // Marker, sync code, colour space 1, then both sizes.
+    let nine = [
+        0x82, 0x49, 0x83, 0x42, 0x2f, 0xff, 0xff, 0xff, 0xf0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut d = Any::new(b"VP90");
+    assert_eq!(d.key(&nine), Some(true));
+    assert!(d.packet(&mut m, &nine).is_none());
+    // A reduced still picture header with sizes of 65536, then a frame.
+    let bits = format!("000 1 1 00000 1111 1111 {:1<32} {:0<30}", "", "");
+    let bits: Vec<bool> = bits
+        .chars()
+        .filter(|&c| c != ' ')
+        .map(|c| c == '1')
+        .collect();
+    let mut one = vec![0x0a, bits.len().div_ceil(8) as u8];
+    one.extend(bits.chunks(8).map(|v| {
+        let byte = v.iter().fold(0, |n, &b| n << 1 | b as u8);
+        byte << (8 - v.len())
+    }));
+    // Uniform tiles of zeroes, enough to get to the planes.
+    one.extend([0x32, 0xb0, 9, 0x10]);
+    one.resize(one.len() + 1199, 0);
+    let mut d = Any::new(b"AV01");
+    assert_eq!(d.key(&one), Some(true));
+    assert!(d.packet(&mut m, &one).is_none());
+}
+#[test]
 fn starts_again_after_a_gap() {
     for text in [
         include_str!("../tests/fixtures/vp8.ivf.b64"),
