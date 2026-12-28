@@ -94,7 +94,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Conditional DVD button jumps using playback and button registers
 - [x] DVD LinkPGCN menu branches through conditional pre-commands and local registers
 - [x] Authored DVD menu stills with scaled clickable button regions and text fallback
-- [ ] Animated DVD menus, subpicture highlights, persistent register programs and title branching
+- [x] Animated DVD menu backgrounds with indexed MPEG playback, looping and clickable regions
+- [ ] DVD subpicture highlights, persistent register programs and title branching
 
 ## 0.9 — HD and 4K
 

@@ -456,6 +456,77 @@ pub struct MenuPicture {
     pub rgb: Vec<u8>,
     // Destination index and source rectangle with exclusive upper limits.
     pub buttons: Vec<(usize, [usize; 4])>,
+    animation: Option<Box<MenuAnimation>>,
+}
+
+struct MenuAnimation {
+    video: io::Cursor<Vec<u8>>,
+    index: crate::mpeg::Indexed,
+    media: crate::Media,
+    current: usize,
+    fps: f64,
+    opened: std::time::Instant,
+}
+impl MenuAnimation {
+    fn new(data: Vec<u8>, fps: f64) -> Option<Box<Self>> {
+        let mut video = io::Cursor::new(data);
+        let index = crate::mpeg::Indexed::scan(&mut video)?;
+        if index.count() < 2 || !(1.0..=120.0).contains(&fps) {
+            return None;
+        }
+        Some(Box::new(Self {
+            video,
+            index,
+            media: Default::default(),
+            current: 0,
+            fps,
+            opened: std::time::Instant::now(),
+        }))
+    }
+}
+impl MenuPicture {
+    pub fn still(
+        width: usize,
+        height: usize,
+        rgb: Vec<u8>,
+        buttons: Vec<(usize, [usize; 4])>,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            rgb,
+            buttons,
+            animation: None,
+        }
+    }
+    pub fn tick(&mut self) -> bool {
+        let Some(a) = &self.animation else {
+            return false;
+        };
+        self.advance(a.opened.elapsed())
+    }
+    /// Only the current RGB picture and MPEG reference pictures are resident.
+    /// A damaged continuation freezes the last good picture and keeps buttons live.
+    pub fn advance(&mut self, elapsed: std::time::Duration) -> bool {
+        let Some(a) = &mut self.animation else {
+            return false;
+        };
+        let target = (elapsed.as_secs_f64() * a.fps) as usize % a.index.count();
+        if target == a.current {
+            return false;
+        }
+        if a.index.load(&mut a.video, &mut a.media, target).is_none()
+            || a.media.w != self.width
+            || a.media.h != self.height
+            || a.media.frames.len() != 1
+        {
+            self.animation = None;
+            return false;
+        }
+        self.rgb = a.media.frames.remove(0);
+        a.current = target;
+        true
+    }
 }
 
 pub fn presentation(path: &Path, seconds: f64) -> (Vec<Destination>, Option<MenuPicture>) {
@@ -615,16 +686,21 @@ fn collect_menu(
                 let end = remaining
                     .chunks_exact(2048)
                     .skip(1)
-                    .position(|s| s[38..45] == [0, 0, 1, 0xbf, 3, 0xd4, 0])
+                    .position(|s| {
+                        s[38..45] == [0, 0, 1, 0xbf, 3, 0xd4, 0]
+                            && (s[1031 + 24..1031 + 28] != sector[1031 + 24..1031 + 28]
+                                || s[0x8e] & 3 == 1)
+                    })
                     .map_or(remaining.len() / 2048, |n| n + 1)
                     * 2048;
-                if let Some(mut m) = crate::transport::menu_picture(&remaining[..end]) {
+                if let Some((mut m, video)) = crate::transport::menu_picture(&remaining[..end]) {
                     buttons.retain(|(_, r)| r[2] <= m.w && r[3] <= m.h);
                     if !buttons.is_empty() {
                         *slot = Some(MenuPicture {
                             width: m.w,
                             height: m.h,
                             rgb: m.frames.remove(0),
+                            animation: MenuAnimation::new(video, m.fps),
                             buttons,
                         });
                     }

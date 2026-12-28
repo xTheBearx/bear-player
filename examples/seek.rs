@@ -45,9 +45,16 @@ fn main() {
                 assert_eq!(actions, buttons);
                 let menu = path.with_file_name("VTS_01_0.VOB");
                 if menu.metadata().unwrap().len() > 2048 {
-                    let pic = picture.unwrap();
+                    let mut pic = picture.unwrap();
                     assert_eq!((pic.width, pic.height), (160, 120));
-                    assert_eq!(pic.rgb, all.frames[0]);
+                    assert!(pic.rgb == all.frames[0], "DVD menu first frame");
+                    for i in [1, 3, 4, 0, 2, 15, 47, 59] {
+                        assert!(pic.advance(std::time::Duration::from_millis(i * 40)));
+                        assert!(pic.rgb == all.frames[i as usize], "menu frame {i}");
+                        assert!(!pic.advance(std::time::Duration::from_millis(i * 40 + 1)));
+                    }
+                    assert!(pic.advance(std::time::Duration::from_millis(2400)));
+                    assert!(pic.rgb == all.frames[0], "DVD menu first frame");
                     assert_eq!(
                         pic.buttons,
                         vec![(3, [16, 8, 144, 28]), (4, [16, 86, 144, 106])]

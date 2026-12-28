@@ -1340,12 +1340,12 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         view::draw(&mut c, &font, p).unwrap();
     }
     p.action(Action::Menu(Menu::Disc), &mut c).unwrap();
-    p.ui.disc_picture = Some(bear_player::dvd::MenuPicture {
-        width: 160,
-        height: 120,
-        rgb: vec![80; 160 * 120 * 3],
-        buttons: vec![(2, [40, 30, 120, 90])],
-    });
+    p.ui.disc_picture = Some(bear_player::dvd::MenuPicture::still(
+        160,
+        120,
+        vec![80; 160 * 120 * 3],
+        vec![(2, [40, 30, 120, 90])],
+    ));
     view::draw(&mut c, &font, p).unwrap();
     assert!(matches!(p.hit(330, 317), Some(Action::DiscButton(2))));
     assert!(matches!(p.hit(30, 90), Some(Action::Hide)));

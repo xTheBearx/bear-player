@@ -317,6 +317,17 @@ pub(super) fn present(
     }
     c.set_draw_color(BG);
     c.clear();
+    if p.ui.menu == Some(super::Menu::Disc)
+        && let Some(pic) = &mut p.ui.disc_picture
+        && pic.tick()
+    {
+        if let Some((revision, tex)) = &mut surface.disc
+            && *revision == p.ui.disc_revision
+            && tex.update(None, &pic.rgb, pic.width * 3).is_err()
+        {
+            surface.disc = None;
+        }
+    }
     let ui = &p.ui;
     let accent = COLORS[ui.history.accent];
     let hidden = ui.hidden;
