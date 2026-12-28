@@ -2,6 +2,15 @@
   #define Version "0.5.0"
 #endif
 [Setup]
+#if VER >= 0x07000000
+SetupArchitecture=x64
+#endif
+AppPublisher=xTheBearx
+AppUpdatesURL=https://github.com/xTheBearx/bear-player/releases
+VersionInfoVersion={#Version}
+CloseApplications=yes
+RestartApplications=no
+UsePreviousAppDir=yes
 AppId=BearPlayer.xTheBearx
 AppName=Bear Player
 AppVersion={#Version}
@@ -24,3 +33,33 @@ Source: "..\ROADMAP.md"; DestDir: "{app}"
 Source: "bindings.txt"; DestDir: "{app}\examples"
 [Icons]
 Name: "{userprograms}\Bear Player"; Filename: "{app}\bear-player.exe"
+Name: "{userdesktop}\Bear Player"; Filename: "{app}\bear-player.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[Run]
+Filename: "{app}\bear-player.exe"; Description: "Launch Bear Player"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Icon, ProgID, OpenCommand, Key: String;
+  Extensions: TArrayOfString;
+  I: Integer;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  Key := 'Software\BearPlayer\Capabilities';
+  if not RegQueryStringValue(HKCU, Key, 'ApplicationIcon', Icon) then Exit;
+  if CompareText(Icon, ExpandConstant('"{app}\bear-player.exe",0')) <> 0 then Exit;
+  if RegGetValueNames(HKCU, Key + '\FileAssociations', Extensions) then
+    for I := 0 to GetArrayLength(Extensions) - 1 do begin
+      ProgID := 'Software\Classes\BearPlayer' + Extensions[I];
+      if (Pos('.', Extensions[I]) = 1) and (Pos('\', Extensions[I]) = 0) and
+         RegQueryStringValue(HKCU, ProgID + '\shell\open\command', '', OpenCommand) and
+         (CompareText(OpenCommand, ExpandConstant('"{app}\bear-player.exe" "%1"')) = 0) then
+        RegDeleteKeyIncludingSubkeys(HKCU, ProgID);
+    end;
+  RegDeleteValue(HKCU, 'Software\RegisteredApplications', 'Bear Player');
+  RegDeleteKeyIncludingSubkeys(HKCU, Key);
+end;

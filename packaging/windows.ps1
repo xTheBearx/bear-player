@@ -1,5 +1,7 @@
 $ErrorActionPreference = "Stop"
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+$newCompiler = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
+if (Test-Path $newCompiler) { $compiler = $newCompiler }
 if (!(Test-Path $compiler)) { $compiler = (Get-Command iscc.exe).Source }
 $version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value
 & $compiler "/DVersion=$version" packaging\windows.iss
