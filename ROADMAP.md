@@ -46,7 +46,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] AC-3 and independent E-AC-3 playback within the [documented subset](DECODERS.md)
 - [x] E-AC-3 dependent streams, speaker maps, indexed seeking and radio playback
 - [x] E-AC-3 spectral extension with attenuation, coordinate reuse and noise blending
-- [ ] Enhanced coupling and adaptive hybrid transforms
+- [x] Enhanced coupling, amplitude reconstruction and coordinate reuse
+- [ ] E-AC-3 adaptive hybrid transforms
 - [x] Vorbis in Ogg and audio-only WebM
 - [x] Opus SILK speech in Ogg and WebM, mono and stereo with seeking
 - [x] Opus CELT audio in Ogg and WebM with mono and stereo playback and seeking

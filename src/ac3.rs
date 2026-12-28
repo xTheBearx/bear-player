@@ -115,7 +115,7 @@ impl Allocation {
         let mut initial = first == 0;
         for i in first..stop {
             let p = power[i];
-            if i < 20 && !(stop == 7 && i == 6) {
+            if first == 0 && i < 20 && !(stop == 7 && i == 6) {
                 if power[i + 1] == p + 256 {
                     low = if i < 7 { 384 } else { 320 }
                 } else if p > power[i + 1] {
@@ -274,6 +274,8 @@ struct Enhanced {
     coupled: [bool; 6],
     exponents: [[usize; 7]; 6],
     coordinates: [bool; 5],
+    enhanced_coupling: bool,
+    ecpl_joined: [bool; 22],
     leak: bool,
     short: bool,
     dither: bool,
@@ -295,7 +297,7 @@ struct Frame {
     join: [bool; 5],
     phase: bool,
     bands: Vec<usize>,
-    coords: [[f64; 18]; 5],
+    coords: [[f64; 22]; 5],
     remat: [bool; 4],
 }
 impl Frame {
@@ -318,7 +320,7 @@ impl Frame {
             e: Default::default(),
             phase: false,
             bands: vec![],
-            coords: [[0.; 18]; 5],
+            coords: [[0.; 22]; 5],
             remat: [false; 4],
         }
     }
@@ -380,36 +382,102 @@ impl Frame {
             } else {
                 b.flag()?
             } {
-                if e.active && b.flag()? {
-                    return None;
-                }
+                e.enhanced_coupling = e.active && b.flag()?;
                 for j in 0..n {
                     self.join[j] = e.active && self.mode == 2 || b.flag()?
                 }
-                self.phase = self.mode == 2 && b.flag()?;
-                let lo = b.get(4)?;
-                let end = if e.spectral.start != 0 {
-                    (e.spectral.start - 37) / 12
-                } else {
-                    b.get(4)? + 3
-                };
-                if end <= lo {
-                    return None;
-                }
-                self.ch[0].lo = 37 + lo * 12;
-                self.ch[0].end = 37 + end * 12;
-                self.bands.push(37 + lo * 12);
-                let custom = !e.active || b.flag()?;
-                for i in lo + 1..end {
-                    if if custom {
-                        !b.flag()?
+                if e.enhanced_coupling {
+                    self.phase = false;
+                    // ETSI E.2.5. The first four sub-bands have six bins.
+                    let bin = |k: usize| if k < 4 { 13 + 6 * k } else { 37 + 12 * (k - 4) };
+                    let code = b.get(4)?;
+                    let lo = match code {
+                        0..=2 => 2 * code,
+                        3..=12 => code + 2,
+                        _ => code * 2 - 10,
+                    };
+                    let end = if e.spectral.start > 0 {
+                        4 + (e.spectral.start - 37) / 12
                     } else {
-                        matches!(i, 1..=7 | 9 | 12)
-                    } {
-                        self.bands.push(37 + i * 12)
+                        7 + b.get(4)?
+                    };
+                    if lo >= end {
+                        return None;
+                    }
+                    let explicit = b.flag()?;
+                    self.ch[0].lo = bin(lo);
+                    self.ch[0].end = bin(end);
+                    self.bands.push(bin(lo));
+                    for k in lo + 1..end {
+                        if k >= 9 && explicit {
+                            e.ecpl_joined[k] = b.flag()?
+                        }
+                        if !e.ecpl_joined[k] {
+                            self.bands.push(bin(k))
+                        }
+                    }
+                } else {
+                    self.phase = self.mode == 2 && b.flag()?;
+                    let lo = b.get(4)?;
+                    let end = if e.spectral.start != 0 {
+                        (e.spectral.start - 37) / 12
+                    } else {
+                        b.get(4)? + 3
+                    };
+                    if end <= lo {
+                        return None;
+                    }
+                    self.ch[0].lo = 37 + lo * 12;
+                    self.ch[0].end = 37 + end * 12;
+                    self.bands.push(37 + lo * 12);
+                    let custom = !e.active || b.flag()?;
+                    for i in lo + 1..end {
+                        if if custom {
+                            !b.flag()?
+                        } else {
+                            matches!(i, 1..=7 | 9 | 12)
+                        } {
+                            self.bands.push(37 + i * 12)
+                        }
                     }
                 }
+            } else {
+                e.coordinates.fill(false);
+                e.enhanced_coupling = false;
+                e.leak = false;
+                self.phase = false;
             }
+        }
+        if e.enhanced_coupling {
+            b.skip(1)?;
+            let first = self.join.iter().position(|&v| v)?;
+            for j in 0..n {
+                if !self.join[j] {
+                    e.coordinates[j] = false;
+                    continue;
+                }
+                let update = !e.coordinates[j] || b.flag()?;
+                let reserved = j != first && (!e.coordinates[j] || b.flag()?);
+                e.coordinates[j] = true;
+                if update {
+                    for gain in &mut self.coords[j][..self.bands.len()] {
+                        // Table E.2.10 represents four mantissas per octave.
+                        let v = b.get(5)?;
+                        *gain = if v == 31 {
+                            0.
+                        } else {
+                            [32., 27., 23., 19.][v % 4] * 2f64.powi(-5 - (v / 4) as i32)
+                        };
+                    }
+                }
+                if reserved {
+                    b.skip(9 * (self.bands.len() - 1))?
+                }
+                if j != first {
+                    b.skip(1)?
+                }
+            }
+            return Some(());
         }
         if !self.bands.is_empty() {
             let mut changed = false;
@@ -926,6 +994,9 @@ impl Decoder {
         }
         let e = &mut f.e;
         e.active = true;
+        for k in [9, 11, 13, 15, 16, 17, 19, 20, 21] {
+            e.ecpl_joined[k] = true
+        }
         e.snr = b.get(2)?;
         if b.flag()? || e.snr == 3 {
             return None;
