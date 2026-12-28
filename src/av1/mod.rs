@@ -4,6 +4,7 @@ mod directional;
 mod gaussian;
 mod grain;
 use grain::Grain;
+mod filters;
 mod inter;
 mod intra;
 mod intrabc;
@@ -78,6 +79,45 @@ impl<'a> Obu<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // libaom 12-bit 128x128 CRF 12, 25 and 50. Compare the native
+    // reference samples against FFmpeg before conversion to 8-bit RGB.
+    #[test]
+    fn filtered_key_pictures() {
+        for (packet, expected) in [
+            (
+                &[
+                    18, 0, 10, 11, 64, 0, 0, 3, 55, 255, 230, 215, 203, 24, 64, 50, 21, 16, 0, 134,
+                    0, 0, 0, 128, 11, 128, 0, 226, 56, 129, 214, 66, 123, 227, 106, 119, 155, 202,
+                ][..],
+                10332282709355786209u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 11, 64, 0, 0, 3, 55, 255, 230, 215, 203, 24, 64, 50, 22, 16, 0, 140,
+                    128, 2, 8, 1, 9, 0, 184, 3, 186, 29, 167, 193, 234, 185, 149, 198, 90, 3, 128,
+                ][..],
+                17790515502791556164u64,
+            ),
+            (
+                &[
+                    18, 0, 10, 11, 64, 0, 0, 3, 55, 255, 230, 215, 203, 24, 64, 50, 20, 16, 0, 153,
+                    0, 2, 8, 0, 139, 46, 184, 10, 1, 178, 169, 28, 180, 30, 66, 10, 64,
+                ][..],
+                7522998322765708859u64,
+            ),
+        ] {
+            let mut d = Decoder::default();
+            d.packet(&mut Media::default(), packet).unwrap();
+            let samples = d.frames[0].as_ref().unwrap();
+            assert_eq!(samples.len(), 128 * 128 * 3 / 2);
+            assert_eq!(
+                samples
+                    .iter()
+                    .fold(0u64, |n, &v| n.wrapping_mul(31).wrapping_add(v as u64)),
+                expected
+            );
+        }
+    }
     #[test]
     fn packet_bounds_and_layer_ids() {
         let (first, rest) = Obu::parse(&[0x12, 0, 0x36, 0x68, 0x81, 0, 5]).unwrap();
@@ -301,20 +341,12 @@ impl Sequence {
             return None;
         }
         let mut select = false;
+        let mut filters = filters::Filters::default();
         if q > 0 {
-            if intrabc || b.flag()? || b.get(12)? != 0 {
+            if intrabc || b.flag()? {
                 return None;
             }
-            b.skip(3)?;
-            if b.flag()? && b.flag()? {
-                return None;
-            }
-            if self.cdef {
-                b.skip(2)?;
-                if b.get(14)? != 0 {
-                    return None;
-                }
-            }
+            filters = filters::Filters::read(&mut b, self.cdef)?;
             if self.restoration && b.get(6)? != 0 {
                 return None;
             }
@@ -326,7 +358,9 @@ impl Sequence {
             if !b.flag()? || b.get(b.end - b.pos)? != 0 {
                 return None;
             }
-            return tiles.decode(self, groups, update, screen, intrabc, model, q, select);
+            return tiles.decode(
+                self, groups, update, screen, intrabc, model, q, select, filters,
+            );
         }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
             return None;
@@ -340,6 +374,7 @@ impl Sequence {
             model,
             q,
             select,
+            filters,
         )
     }
 }

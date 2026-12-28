@@ -1,0 +1,260 @@
+//! AV1 sections 7.14 and 7.15 for intra frames without segmentation.
+use crate::bits::Bits;
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Filters {
+    level: [i32; 4],
+    sharp: i32,
+    strength: [i32; 2],
+    damping: usize,
+}
+
+impl Filters {
+    pub fn read(b: &mut Bits<'_>, cdef: bool) -> Option<Self> {
+        let mut f = Self::default();
+        for level in &mut f.level[..2] {
+            *level = b.get(6)? as i32;
+        }
+        if f.level[..2] != [0, 0] {
+            for level in &mut f.level[2..] {
+                *level = b.get(6)? as i32;
+            }
+        }
+        f.sharp = b.get(3)? as i32;
+        if b.flag()? {
+            if b.flag()? {
+                return None;
+            }
+            // Default INTRA_FRAME reference delta is +1.
+            for l in &mut f.level {
+                if *l > 0 {
+                    *l = (*l + (1 << (*l >> 5))).min(63);
+                }
+            }
+        }
+        if cdef {
+            f.damping = 3 + b.get(2)?;
+            if b.get(2)? != 0 {
+                return None;
+            }
+            f.strength = [b.get(6)? as i32, b.get(6)? as i32];
+        }
+        Some(f)
+    }
+    pub fn active(self) -> bool {
+        self.level != [0; 4] || self.strength != [0; 2]
+    }
+
+    pub fn apply(
+        self,
+        img: &mut [u16],
+        w: usize,
+        h: usize,
+        depth: usize,
+        blocks: &[(usize, usize, usize, usize, usize)],
+        coded: &[bool],
+    ) {
+        let shift = depth - 8;
+        for pass in 0..2 {
+            for &(p, x, y, bw, bh) in blocks {
+                let l = self.level[if p == 0 { pass } else { p + 1 }];
+                if l == 0 || [x, y][pass] == 0 {
+                    continue;
+                }
+                let lim = if self.sharp == 0 {
+                    l
+                } else {
+                    (l >> (1 + i32::from(self.sharp > 4))).clamp(1, 9 - self.sharp)
+                };
+                let sub = usize::from(p != 0);
+                let stride = w >> sub;
+                let base = [0, w * h, w * h * 5 / 4][p] + y * stride + x;
+                let n = if pass == 0 {
+                    bh.min((h >> sub) - y)
+                } else {
+                    bw.min(stride - x)
+                };
+                let step = [1, stride];
+                for i in 0..n {
+                    edge(
+                        img,
+                        base + i * step[1 - pass],
+                        step[pass],
+                        p == 0,
+                        shift,
+                        [lim, 2 * (l + 2) + lim, l >> 4],
+                    );
+                }
+            }
+        }
+        if self.strength == [0; 2] {
+            return;
+        }
+        let src = img.to_vec();
+        for y in (0..h).step_by(8) {
+            for x in (0..w).step_by(8) {
+                if !coded[y / 32 * w.div_ceil(32) + x / 32] {
+                    continue;
+                }
+                let (dir, var) = direction(&src[y * w + x..], w, shift);
+                for p in 0..3 {
+                    let sub = usize::from(p != 0);
+                    let s = self.strength[sub];
+                    if s == 0 {
+                        continue;
+                    }
+                    let mut pri = (s >> 2) << shift;
+                    let sec = [0, 1, 2, 4][(s & 3) as usize] << shift;
+                    let d = if pri == 0 { 0 } else { dir };
+                    if p == 0 {
+                        let factor = (var >> 6).max(1).ilog2().min(12) as i32;
+                        pri = if var == 0 {
+                            0
+                        } else {
+                            (pri * (4 + factor) + 8) >> 4
+                        };
+                    }
+                    let damping = self.damping + shift - sub;
+                    let base = [0, w * h, w * h * 5 / 4][p];
+                    let stride = w >> sub;
+                    let tap = if (pri >> shift) & 1 == 0 {
+                        [4, 2]
+                    } else {
+                        [3, 3]
+                    };
+                    for r in (y >> sub)..((y + 8) >> sub) {
+                        for c in (x >> sub)..((x + 8) >> sub) {
+                            let i = base + r * stride + c;
+                            let v = src[i] as i32;
+                            let (mut lo, mut hi, mut sum) = (v, v, 0);
+                            for (a, limit, taps) in [
+                                (d, pri, tap),
+                                ((d + 2) % 8, sec, [2, 1]),
+                                ((d + 6) % 8, sec, [2, 1]),
+                            ] {
+                                for (k, (dy, dx)) in DIR[a].iter().copied().enumerate() {
+                                    for sign in [-1, 1] {
+                                        let u = c.wrapping_add_signed(dx * sign);
+                                        let t = r.wrapping_add_signed(dy * sign);
+                                        if u >= stride || t >= h >> sub {
+                                            continue;
+                                        }
+                                        let near = src[base + t * stride + u] as i32;
+                                        lo = lo.min(near);
+                                        hi = hi.max(near);
+                                        if limit > 0 {
+                                            let diff = near - v;
+                                            let adj =
+                                                damping.saturating_sub(limit.ilog2() as usize);
+                                            sum += taps[k]
+                                                * diff.signum()
+                                                * (limit - (diff.abs() >> adj))
+                                                    .clamp(0, diff.abs());
+                                        }
+                                    }
+                                }
+                            }
+                            img[i] =
+                                (v + ((8 + sum - i32::from(sum < 0)) >> 4)).clamp(lo, hi) as u16;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+const DIR: [[(isize, isize); 2]; 8] = [
+    [(-1, 1), (-2, 2)],
+    [(0, 1), (-1, 2)],
+    [(0, 1), (0, 2)],
+    [(0, 1), (1, 2)],
+    [(1, 1), (2, 2)],
+    [(1, 0), (2, 1)],
+    [(1, 0), (2, 0)],
+    [(1, 0), (2, -1)],
+];
+
+fn direction(src: &[u16], stride: usize, shift: usize) -> (usize, i32) {
+    let mut lines = [[(0i32, 0i32); 15]; 8];
+    for i in 0..8 {
+        for j in 0..8 {
+            let v = (src[i * stride + j] as i32 >> shift) - 128;
+            for (d, k) in [
+                i + j,
+                i + j / 2,
+                i,
+                3 + i - j / 2,
+                7 + i - j,
+                3 + j - i / 2,
+                j,
+                j + i / 2,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                lines[d][k].0 += v;
+                lines[d][k].1 += 1;
+            }
+        }
+    }
+    let cost = lines.map(|line| {
+        line.into_iter()
+            .map(|(s, n)| s * s * (840 / n.max(1)))
+            .sum::<i32>()
+    });
+    let d = (0..8).min_by_key(|&i| -cost[i]).unwrap();
+    (d, (cost[d] - cost[(d + 4) % 8]) >> 10)
+}
+
+// Quantized DC transforms are at least 16 samples wide and high. Frame
+// dimensions are rounded up to 8 luma samples (4 chroma), so even a clipped
+// boundary has all seven luma or three chroma samples needed on either side.
+fn edge(img: &mut [u16], i: usize, step: usize, y: bool, shift: usize, params: [i32; 3]) {
+    let [limit, blimit, thresh] = params.map(|v| v << shift);
+    let idx = |j: isize| i.wrapping_add_signed(j * step as isize);
+    let get = |j| img[idx(j)] as i32;
+    if 2 * (get(-1) - get(0)).abs() + (get(-2) - get(1)).abs() / 2 > blimit {
+        return;
+    }
+    let len = if y { 3 } else { 2 };
+    let delta = |a, b| {
+        (get(a) - get(b))
+            .abs()
+            .max((get(-1 - a) - get(-1 - b)).abs())
+    };
+    if (1..=len).any(|k| delta(k, k - 1) > limit) {
+        return;
+    }
+    if (1..=len).all(|k| delta(k, 0) <= 1 << shift) {
+        let n = if y && (4..=6).all(|k| delta(k, 0) <= 1 << shift) {
+            6
+        } else {
+            len
+        };
+        let bits = if n == 6 { 4 } else { 3 };
+        let mut result = [0u16; 12];
+        for k in -n..n {
+            let mut sum = 1 << (bits - 1);
+            for j in -n..=n {
+                let weight = 1 + i32::from(j.abs() <= isize::from(n != 3));
+                sum += weight * get((k + j).clamp(-n - 1, n));
+            }
+            result[(k + n) as usize] = (sum >> bits) as u16;
+        }
+        for k in -n..n {
+            img[idx(k)] = result[(k + n) as usize]
+        }
+    } else {
+        let hev = delta(1, 0) > thresh;
+        let mid = 128 << shift;
+        let clip = |v: i32| v.clamp(-mid, mid - 1);
+        let f = clip(3 * (get(0) - get(-1)) + if hev { clip(get(-2) - get(1)) } else { 0 });
+        let a = clip(f + 4) >> 3;
+        let b = clip(f + 3) >> 3;
+        let c = if hev { 0 } else { (a + 1) >> 1 };
+        for (k, v) in [c, b, -a, -c].into_iter().enumerate() {
+            let pos = idx(k as isize - 2);
+            img[pos] = (img[pos] as i32 + v).clamp(0, 2 * mid - 1) as u16;
+        }
+    }
+}

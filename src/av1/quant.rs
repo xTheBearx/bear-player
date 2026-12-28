@@ -410,6 +410,7 @@ pub(super) fn tile(
     select: bool,
     screen: bool,
     filter: bool,
+    filters: super::filters::Filters,
 ) -> Option<Vec<u16>> {
     let mut s = Symbols::new(data, update)?;
     let mut tree = Tree::default();
@@ -434,6 +435,8 @@ pub(super) fn tile(
     let mut dc = Dc::new(q, depth);
     let mut top = vec![[0i32; 3]; width.div_ceil(16) + 4];
     let mut tx_top = vec![0; width.div_ceil(32) + 2];
+    let mut blocks = Vec::new();
+    let mut coded = vec![false; width.div_ceil(32) * height.div_ceil(32)];
     let pixels = width * height;
     let mut out = vec![0; pixels * 3 / 2];
     for sy in (0..height).step_by(sb) {
@@ -498,6 +501,16 @@ pub(super) fn tile(
                         for dx in (0..b.w.min(width - b.x)).step_by(sx) {
                             let x = (b.x + dx) >> p;
                             let y = (b.y + dy) >> p;
+                            if filters.active() {
+                                blocks.push((plane, x, y, nw, nh));
+                                if plane == 0 && !skip {
+                                    for r in (y..(y + nh).min(height)).step_by(16) {
+                                        for c in (x..(x + nw).min(width)).step_by(16) {
+                                            coded[r / 32 * width.div_ceil(32) + c / 32] = true;
+                                        }
+                                    }
+                                }
+                            }
                             let a = (b.x + dx) / 16;
                             let l = ((b.y + dy) % sb) / 16;
                             let above = &mut top[a..a + sx / 16];
@@ -579,5 +592,6 @@ pub(super) fn tile(
         }
     }
     s.finish()?;
+    filters.apply(&mut out, width, height, depth, &blocks, &coded);
     Some(out)
 }
