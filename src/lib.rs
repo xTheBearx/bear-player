@@ -39,6 +39,7 @@ mod movie;
 mod mp2;
 mod mp3;
 mod mpeg;
+mod mpeg4;
 pub mod network;
 mod opus;
 mod packets;

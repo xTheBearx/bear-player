@@ -1,6 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
+use crate::mpeg4::{Scan, Shot};
 use crate::{aac, ac3, avc, hevc, mp2, mp3, opus, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
@@ -318,6 +319,7 @@ enum Scanner {
     Avc(Box<avc::Decoder>),
     Hevc(Box<hevc::Decoder>),
     Mpeg,
+    Part2(Box<Scan>),
 }
 /// Splits a byte stream into pictures while it passes by. Positions refer to
 /// the joined stream. Only the beginning of each unit is kept.
@@ -362,6 +364,9 @@ impl Framer {
                 Codec::Avc => Scanner::Avc(Box::default()),
                 Codec::Hevc => Scanner::Hevc(Box::default()),
                 Codec::Mpeg => Scanner::Mpeg,
+                Codec::Mpeg4(f @ Flavour::Mpeg4(_)) => {
+                    Scanner::Part2(Box::new(Scan::new(*f, &[])))
+                }
                 _ => return None,
             },
             pos: 0,
@@ -442,6 +447,8 @@ impl Framer {
         let set = match (&self.scanner, b.first()) {
             (Scanner::Avc(_), Some(v)) => matches!(v & 31, 7 | 8 | 13 | 15),
             (Scanner::Hevc(_), Some(v)) => matches!(v >> 1 & 63, 32..=34),
+            // Descriptions may contain matrices.
+            (Scanner::Part2(_), Some(v)) => matches!(v, 0x20..=0x2f),
             _ => false,
         };
         if set { 1 << 16 } else { 128 }
@@ -512,12 +519,13 @@ impl Framer {
                 }
             }
             Scanner::Mpeg => return self.mpeg(from, end, &head),
+            Scanner::Part2(_) => return self.part_2(from, end, &head),
         }
         if self.size[0] == 0 {
             let shape = match &self.scanner {
                 Scanner::Avc(d) => d.shape(),
                 Scanner::Hevc(d) => d.shape(),
-                Scanner::Mpeg => None,
+                Scanner::Mpeg | Scanner::Part2(_) => None,
             };
             if let Some((size, fps)) = shape {
                 self.size = size;
@@ -585,6 +593,44 @@ impl Framer {
                 self.marks.pop_front();
             }
         }
+    }
+    fn part_2(&mut self, from: u64, end: u64, b: &[u8]) -> Option<()> {
+        let Scanner::Part2(scan) = &mut self.scanner else {
+            return None;
+        };
+        let shot = scan.read(&[&[0, 0, 1], b].concat());
+        if b[0] != 0xb6 {
+            if matches!(b[0], 0..=0x2f | 0xb0 | 0xb2 | 0xb3 | 0xb5) {
+                self.open.get_or_insert(from);
+                self.size = scan.stream.size;
+                self.fps = scan.fps();
+                self.interlaced |= scan.stream.interlaced;
+            }
+            return Some(());
+        }
+        let index = self.units.len();
+        let start = self.open.take().unwrap_or(from);
+        let s = shot.unwrap_or(Shot {
+            key: false,
+            reference: false,
+            empty: true,
+        });
+        let m = &mut self.mpeg;
+        if self.broken || self.marks.iter().any(|m| m.2) {
+            m.refs = 0
+        }
+        let hidden = s.empty || !s.reference && m.refs < 2;
+        if s.reference {
+            m.refs += 1;
+            if let Some(p) = m.pending.replace(index) {
+                self.units[p].order = 2 * index as i64 - 1
+            }
+        }
+        self.add(start, end, s.key, hidden, 2 * index as i64)?;
+        if s.reference {
+            self.units[index].order = i64::MAX
+        }
+        Some(())
     }
     fn mpeg(&mut self, from: u64, end: u64, b: &[u8]) -> Option<()> {
         match b[0] {
@@ -824,8 +870,82 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     }
     Some(())
 }
+/// The same for MPEG-4 Part 2 and its relatives. A B picture may share the
+/// packet of the reference before it, and then an empty picture follows.
+fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()> {
+    let mut scan = Scan::new(flavour, &t.private);
+    let read = |input: &mut Input, p: &Packet, n: usize| match &t.joined {
+        Some(j) => j.read(input, p.pos, n).unwrap_or_default(),
+        None => [&t.prefix, input.peek(p.pos, n)].concat(),
+    };
+    let total: u64 = t.packets.iter().map(|p| p.size as u64).sum();
+    let mut shots: Vec<Shot> = vec![];
+    // A picture was in the packet of another one.
+    let mut owed = false;
+    for (i, p) in t.packets.iter().enumerate() {
+        if i % 256 == 0 {
+            index::active()?
+        }
+        let size = p.size as usize;
+        let head = read(input, p, size.min(1024));
+        let mut shot = scan.read(&head);
+        if shot.is_none() && size > 1024 {
+            shot = scan.read(&read(input, p, size.min(1 << 16)))
+        }
+        let mut shot = shot.unwrap_or(Shot {
+            key: false,
+            reference: size > 0,
+            empty: size == 0,
+        });
+        // Looking for a second picture takes long in a large file.
+        if shot.reference && scan.stream.encoder.packed {
+            owed = total > 64 << 20 || Scan::pair(&read(input, p, size))
+        }
+        if shot.empty && std::mem::take(&mut owed) {
+            shot.empty = false
+        }
+        shots.push(shot)
+    }
+    if let Some(s) = scan.stream.ready.then_some(&scan.stream) {
+        t.interlaced |= s.interlaced
+    }
+    let times: Vec<f64> = t.packets.iter().map(|p| p.time).collect();
+    let mut order = vec![];
+    let mut waiting = None;
+    let mut refs = 0;
+    let last = shots.len().saturating_sub(1);
+    t.ordered = true;
+    for (i, (p, s)) in t.packets.iter_mut().zip(&shots).enumerate() {
+        p.key = s.key;
+        if p.broken {
+            refs = 0
+        }
+        p.hidden = s.empty && i < last || !s.empty && !s.reference && refs < 2;
+        if s.reference {
+            refs += 1;
+            order.extend(waiting.replace(i))
+        } else {
+            order.push(i)
+        }
+    }
+    order.extend(waiting);
+    if shots.iter().any(|s| !s.reference && !s.empty) {
+        for (&i, time) in order.iter().zip(times) {
+            t.packets[i].time = time
+        }
+    }
+    if !t.packets.iter().any(|p| p.key)
+        && let Some(p) = t.packets.first_mut()
+    {
+        p.key = true
+    }
+    Some(())
+}
 /// Display order and key pictures of packets that have decoding times only.
 pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
+    if let Codec::Mpeg4(f) = t.codec {
+        return order_mpeg4(input, t, f);
+    }
     let nal = nal_size(t);
     let Some(mut framer) = Framer::new(&t.codec) else {
         for i in 0..t.packets.len() {
@@ -903,8 +1023,29 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
     t.packets = units.into_iter().map(|u| u.packet).collect();
     Some(())
 }
-/// Mark VP8 and VP9 packets which only prepare references.
+/// Mark VP8 and VP9 packets which only prepare references, and MPEG-4 ones
+/// without a picture.
 pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
+    if let (Codec::Mpeg4(f), None, false) = (&t.codec, &t.joined, t.ordered) {
+        if t.packets.windows(2).all(|p| p[0].time <= p[1].time) {
+            // Decoding times, or no B pictures.
+            return order_mpeg4(input, t, *f);
+        }
+        let mut scan = Scan::new(*f, &t.private);
+        let read = |input: &mut Input, p: &Packet, n: usize| {
+            [&t.prefix, input.peek(p.pos, n.min(p.size as usize))].concat()
+        };
+        let first = t.packets[0];
+        scan.read(&read(input, &first, 1 << 12));
+        let last = t.packets.len() - 1;
+        for i in 0..last {
+            let p = t.packets[i];
+            if p.size < 20 && scan.empty(&read(input, &p, 20)) {
+                t.packets[i].hidden = true
+            }
+        }
+        return Some(());
+    }
     let vp8 = t.codec == Codec::Vp8;
     if !vp8 && t.codec != Codec::Vp9 || t.joined.is_some() || !t.prefix.is_empty() {
         return Some(());

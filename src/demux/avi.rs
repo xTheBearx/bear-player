@@ -23,9 +23,16 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         | b"P010" | b"P210" | b"Y8  " => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         [3, 0, 0, 0] => Codec::Raw([0; 4]),
-        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2" => {
-            name("MPEG-4 Part 2")
+        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2"
+        | b"XVIX" | b"UMP4" | b"SIPP" | b"ZMP4" | b"SMP4" | b"SEDG" | b"DM4V" | b"DIGI" | b"INMC"
+        | b"BLZ0" | b"DXGM" | b"EPHV" | b"EM4A" | b"M4CC" | b"MVXM" | b"PM4V" | b"NDIG" | b"FFDS"
+        | b"FVFW" | b"WAWV" | b"DYM4" | b"FMVD" | b"HDX4" | b"LMP4" | b"VSPX" | b"WV1F" | [4, 0, 0, 0] => {
+            Codec::Mpeg4(Flavour::Mpeg4(upper))
         }
+        b"H263" | b"S263" | b"U263" | b"M263" | b"L263" | b"LSVX" | b"T263" | b"VX1K" | b"ZYGO"
+        | b"ILVR" | b"X263" => Codec::Mpeg4(Flavour::H263(upper)),
+        b"I263" => Codec::Mpeg4(Flavour::Intel),
+        b"FLV1" => Codec::Mpeg4(Flavour::Flash),
         b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
             name("MS MPEG-4")
         }
@@ -36,7 +43,6 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
         b"WMV1" | b"WMV2" => name("Windows Media Video"),
-        b"FLV1" | b"H263" | b"S263" => name("H.263"),
         b"AVDN" => name("Avid DNxHD"),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
         b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),
@@ -453,6 +459,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 | Codec::Vp9
                 | Codec::Av1
                 | Codec::Vc1
+                | Codec::Mpeg4(_)
         ) {
             frames::order(input, t)?
         }
@@ -519,6 +526,12 @@ fn guess(b: &[u8]) -> Option<Track> {
     }
     if b.starts_with(&[0, 0, 1, 0xb3]) {
         return Some(Track::new(Codec::Mpeg, "recovered"));
+    }
+    if b.starts_with(&[0, 0, 1]) && raw::is_part_2(b) {
+        return Some(Track::new(
+            Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
+            "recovered",
+        ));
     }
     if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) {
         let codec = if raw::is_hevc(b) {

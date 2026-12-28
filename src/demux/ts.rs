@@ -213,7 +213,7 @@ struct Stream {
 impl Stream {
     fn new(track: Track) -> Self {
         let sink = match &track.codec {
-            Codec::Avc | Codec::Hevc | Codec::Mpeg => {
+            Codec::Avc | Codec::Hevc | Codec::Mpeg | Codec::Mpeg4(Flavour::Mpeg4(_)) => {
                 frames::Framer::new(&track.codec).map_or(Sink::None, |f| Sink::Video(Box::new(f)))
             }
             Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Opus => {
@@ -327,7 +327,7 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         0x80 => Codec::Mpeg,
         0x82 | 0x85 | 0x86 | 0xa2 => name("DTS"),
         0x83 => name("Dolby TrueHD"),
-        0x10 => name("MPEG-4 Part 2"),
+        0x10 => Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
         0x33 => name("H.266 / VVC"),
         0x90 | 0x91 => name("Blu-ray subtitles"),
         _ => name("Data"),
@@ -450,6 +450,7 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
             let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
             codes.map(|w| (w[3], w[4])).find_map(|c| {
                 Some(match c {
+                    (0xb0 | 0xb6 | 0x20..=0x26, _) => Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
                     (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
                     (0x0f | 0x0d, _) => Codec::Vc1,
                     (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,

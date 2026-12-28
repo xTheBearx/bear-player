@@ -8,7 +8,7 @@ pub(crate) mod mkv;
 pub(crate) mod mp4;
 pub(crate) mod raw;
 pub(crate) mod ts;
-use crate::{color::Signal, index, pcm, text::Cue};
+use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 
@@ -217,6 +217,8 @@ pub(crate) enum Codec {
     Av1,
     /// MPEG-1 and MPEG-2 video.
     Mpeg,
+    /// MPEG-4 Part 2, H.263 and their relatives.
+    Mpeg4(Flavour),
     Jpeg,
     Vc1,
     /// Raw pictures and their FourCC, zero for RGB from an AVI file.
@@ -246,6 +248,7 @@ impl Codec {
                 | Self::Vp9
                 | Self::Av1
                 | Self::Mpeg
+                | Self::Mpeg4(_)
                 | Self::Jpeg
                 | Self::Vc1
                 | Self::Raw(_)
@@ -278,6 +281,7 @@ impl Codec {
             Self::Vp9 => "VP9",
             Self::Av1 => "AV1",
             Self::Mpeg => "MPEG-1/2 video",
+            Self::Mpeg4(f) => f.name(),
             Self::Jpeg => "Motion JPEG",
             Self::Vc1 => "VC-1",
             Self::Raw(_) => "Uncompressed video",
@@ -385,6 +389,8 @@ pub(crate) struct Track {
     pub changes: Vec<(usize, Vec<u8>)>,
     /// Bytes removed from the front of every packet by the container.
     pub prefix: Vec<u8>,
+    /// Times are known to be those of display.
+    pub ordered: bool,
     /// Length of the size before each unit when no configuration tells.
     pub nal: usize,
     pub packets: Vec<Packet>,
@@ -414,6 +420,7 @@ impl Track {
             private: vec![],
             changes: vec![],
             prefix: vec![],
+            ordered: false,
             nal: 0,
             packets: vec![],
             joined: None,

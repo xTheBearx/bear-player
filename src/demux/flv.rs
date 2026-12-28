@@ -112,7 +112,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 let codec = match first & 15 {
                     7 => Codec::Avc,
                     12 => Codec::Hevc,
-                    2 => Codec::Other("H.263 (Sorenson Spark)".into()),
+                    2 => Codec::Mpeg4(Flavour::Flash),
                     4 | 5 => Codec::Other("On2 VP6".into()),
                     3 | 6 => Codec::Other("Screen video".into()),
                     _ => Codec::Other("Unknown video".into()),
