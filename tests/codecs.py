@@ -2548,25 +2548,32 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
-    for n,flags,base,peak in [(512,64,1,180),(128,70,23,4000)]:
+    for n,flags,base,peak,depth,joint in [(512,64,1,180,24,False),(128,70,23,4000,24,False),
+                                          (512,64,1,180,16,True),(128,70,23,4000,24,True)]:
+        stem=f"cascade-{n}-{joint}"
         rng=random.Random(515)
         frames=[]
         for i in range(32):
             reset=i%4==0
             body="000"
             if reset:
-                body="00100000"
+                body="00100100" if joint else "00100000"
                 for count in (1+i//4,8-i//4):
                     body+=f"{count-1:03b}"
                     body+="".join(f"{j+base:07b}" for j in range(count))
                     body+="".join(f"{15-j%2:04b}" for j in range(count))
-                body+="00000000000"
+                body+="00000000010" if joint and i<16 else "00000000000"
                 means=[0,0]
-            body+="0110"
+            active="01" if joint and i==5 else "10" if joint and i==10 else "11"
+            body+="0"+active+"0"
             for c in range(2):
+                if active[c]=="0":
+                    continue
                 body+="0"
                 if reset:
-                    body+="0"*48
+                    initial=-(2**(depth-1)+71) if joint and c and i==24 else 0
+                    bits=depth+int(joint)
+                    body+="0"*depth+format(initial%(1<<bits),f"0{bits}b")
                 for j in range(n-int(reset)):
                     error=rng.randint(-100,100) if i!=31 else (rng.randint(-peak,peak) if j<n-12 else 0)
                     k=max(0,means[c]-1).bit_length()
@@ -2586,20 +2593,20 @@ with tempfile.TemporaryDirectory() as temp:
         spare=stride*8-6-2*width-len(frames[-1])
         assert 0<=spare<=10
         frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
-        fmt=pack("<HHIIHHHHIIII",0x163,2,8000,stride*8000//n,stride,24,18,24,3,0,0,flags)
+        fmt=pack("<HHIIHHHHIIII",0x163,2,8000,stride*8000//n,stride,depth,18,depth,3,0,0,flags)
         data=bytearray()
         for i,body in enumerate(frames):
             packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
             assert len(packet)<=stride*8
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
         wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
-        (root/f"cascade-{n}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
-        ff("-i",f"cascade-{n}.wav","-c","copy","-packet_size","1024",f"cascade-{n}.wma")
-        ref=ff("-i",f"cascade-{n}.wav","-f","f32le","-")
+        (root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",f"{stem}.wav","-c","copy","-packet_size","1024",f"{stem}.wma")
+        ref=ff("-i",f"{stem}.wav","-f","f32le","-")
         assert len(ref)==len(frames)*n*2*4
-        assert ref==example("pcm",f"cascade-{n}.wav")==example("pcm",f"cascade-{n}.wma")
-        example("seek",f"cascade-{n}.wav",f"cascade-{n}.wma")
-        print("WMA Lossless stereo cascades with one to eight stages OK")
+        assert ref==example("pcm",f"{stem}.wav")==example("pcm",f"{stem}.wma")
+        example("seek",f"{stem}.wav",f"{stem}.wma")
+        print(f"WMA Lossless {depth}-bit stereo cascades, {n} samples, joint={joint} OK")
 
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split

@@ -320,7 +320,7 @@ The reader shares the WMA Professional packet index and continuation
 handling. Every frame contributes samples, including the first.
 
 Predictive sequences begin with a reset and use one to eight adaptive filters per
-channel (16 to 256 taps in multiples of eight), independent channels,
+channel (16 to 256 taps in multiples of eight), independent channels or joint stereo,
 and no prefilter. The channel header lists all filter lengths followed
 by their individual shifts. The decoder reverses the filter cascade,
 maintaining independent weights and history for each stage. It reads an initial magnitude and signed
@@ -336,7 +336,11 @@ indexed reset or cached predictor state. Up to 256 checkpoints spaced
 128 frames apart supplement the most recent playback position. A first
 seek into a long chain can require decoding from its beginning.
 Inactive and literal planes leave existing predictor state intact.
-Interchannel prediction remains unsupported.
+Joint stereo adds a bit to the signed initial sample and predictor range
+for each plane. The decoder subtracts half the right-minus-left difference
+(rounded down) from the midpoint to recover the left sample, then adds
+the difference to recover the right. Scaling follows stereo reconstruction.
+Arithmetic coding, optional prefilters and multichannel coupling are unsupported.
 The decoder rejects reconstructed samples outside the signed output range.
 
 Tests check literal samples against known inputs and predictive frames

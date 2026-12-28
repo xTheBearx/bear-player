@@ -47,6 +47,7 @@ struct Channel {
 #[derive(Clone, Default)]
 pub(crate) struct State {
     channels: Vec<Channel>,
+    joint: bool,
     decay: usize,
     factor: i64,
 }
@@ -88,6 +89,7 @@ impl Cache {
 fn predict(
     b: &mut Bits,
     depth: usize,
+    joint: bool,
     channel: &mut Channel,
     decay: usize,
     reset: bool,
@@ -96,9 +98,10 @@ fn predict(
     if b.flag()? {
         return None;
     }
+    let precision = depth + usize::from(joint);
     if reset {
         channel.accumulator = (b.get(depth)? as u64) << (decay + 1);
-        pcm[0] = signed(b, depth)?;
+        pcm[0] = signed(b, precision)?;
     }
     let mut accumulator = channel.accumulator;
     for sample in &mut pcm[usize::from(reset)..] {
@@ -113,7 +116,7 @@ fn predict(
     channel.accumulator = accumulator;
     // Undo the encoder's cascade from the last filter to the first.
     for stage in channel.stages.iter_mut().rev() {
-        reconstruct(stage, reset, depth, pcm)?;
+        reconstruct(stage, reset, precision, pcm)?;
     }
     Some(())
 }
@@ -141,7 +144,7 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
             .zip(&mut weights[..order])
             .enumerate()
         {
-            sum += i64::from(x) * i64::from(*w);
+            sum = sum.checked_add(i64::from(x) * i64::from(*w))?;
             let step = if tap < order / 16 {
                 16
             } else if tap < order / 8 {
@@ -154,7 +157,7 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
             let delta = (if fast { step } else { step / 2 }) * error.signum() * x.signum();
             *w = w.checked_add(delta)?;
         }
-        let value = (sum >> shift) + i64::from(error);
+        let value = (sum >> shift).checked_add(i64::from(error))?;
         if !(-half..half).contains(&value) {
             return None;
         }
@@ -169,6 +172,17 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
         0
     };
     filter.history = history[history.len().saturating_sub(order)..].to_vec();
+    Some(())
+}
+
+fn restore(plane: &mut [i32], scale: i64, half: i64) -> Option<()> {
+    for sample in plane {
+        let value = i64::from(*sample) * scale;
+        if !(-half..half).contains(&value) {
+            return None;
+        }
+        *sample = value as i32;
+    }
     Some(())
 }
 
@@ -209,9 +223,11 @@ pub(crate) fn decode_frame(
 
     if reset {
         // Filter orders precede the shifts within each channel.
-        if b.get(5)? != 0 {
-            return None;
-        }
+        state.joint = match b.get(5)? {
+            0 => false,
+            4 if mix.len() == 2 => true,
+            _ => return None,
+        };
         state.channels.clear();
         for _ in mix {
             let count = 1 + b.get(3)?;
@@ -262,26 +278,39 @@ pub(crate) fn decode_frame(
         }
         let scale = state.factor << omitted;
         let half = 1i64 << (depth - 1);
+        let mut mid = Vec::new();
         for (ch, &weights) in mix.iter().enumerate() {
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
                 predict(
                     b,
                     depth,
+                    state.joint,
                     &mut state.channels[ch],
                     state.decay,
                     reset,
                     &mut plane,
                 )?;
-                // Restore the common divisor only after prediction.
-                for sample in &mut plane {
-                    let value = i64::from(*sample) * scale;
-                    if !(-half..half).contains(&value) {
-                        return None;
-                    }
-                    *sample = value as i32;
-                }
-                mix_plane(samples, &plane, depth, weights);
+            } else if state.joint {
+                plane.fill(0);
+            } else {
+                continue;
             }
+            if state.joint {
+                if ch == 0 {
+                    mid = std::mem::replace(&mut plane, vec![0; samples.len()]);
+                    continue;
+                }
+                // The side signal is right minus left. Round the half
+                // difference down even for negative odd differences.
+                for (left, right) in mid.iter_mut().zip(&mut plane) {
+                    *left -= *right >> 1;
+                    *right += *left;
+                }
+                restore(&mut mid, scale, half)?;
+                mix_plane(samples, &mid, depth, mix[0]);
+            }
+            restore(&mut plane, scale, half)?;
+            mix_plane(samples, &plane, depth, weights);
         }
     }
     if b.pos + 2 != end || b.flag()? {
