@@ -29,6 +29,14 @@ enum Issue {
     Short,
     Invalid,
 }
+fn block_count(mode: usize) -> usize {
+    match mode {
+        3 | 4 => 2,
+        5..=7 => 4,
+        _ => 2 << ((mode - 8) / 3),
+    }
+}
+
 fn parse(
     bits: &mut Bits,
     start: usize,
@@ -71,9 +79,9 @@ fn parse(
         let payload = match codes[code] {
             0 => read(8)? as u64,
             1 => SPEECH | read(28)? as u64,
-            mode @ 8..=16 => {
-                let blocks: usize = 2 << ((mode - 8) / 3);
-                let doubles = [0, 2, 5][(mode - 8) % 3];
+            mode @ 3..=16 => {
+                let blocks = block_count(mode);
+                let doubles = [0, 2, 5][(mode + 1) % 3];
                 let positions = 5 - blocks.ilog2() as usize;
                 let min = rate * 25 / 10000;
                 let max = (rate * 185 + 5000) / 10000;
@@ -82,22 +90,35 @@ fn parse(
                 let high = range * 44 / 64;
                 let limit = max + high + low * 2 - 4 * min;
                 let delta = (range >> 7) << 5;
+                let frame_lag = if mode < 8 {
+                    let value = read((range - 1).ilog2() as usize + 1)?;
+                    if value >= range {
+                        return Err(Issue::Invalid);
+                    }
+                    Some(min + value)
+                } else {
+                    None
+                };
                 let mut last = 0;
                 for block in 0..blocks {
-                    let pitch = if block == 0 {
-                        read((limit - 1).ilog2() as usize + 1)?
+                    let lag = if let Some(lag) = frame_lag {
+                        lag
                     } else {
-                        last + read((delta - 1).ilog2() as usize + 1)? - delta / 2
-                    };
-                    last = pitch.clamp(delta / 2, limit - delta / 2);
-                    let t1 = (low - min) * 4;
-                    let t2 = t1 + (high - low) * 2;
-                    let lag = if pitch < t1 {
-                        4 * min + pitch
-                    } else if pitch < t2 {
-                        4 * low + 2 * (pitch - t1)
-                    } else {
-                        4 * (high + pitch - t2).min(max - 1)
+                        let pitch = if block == 0 {
+                            read((limit - 1).ilog2() as usize + 1)?
+                        } else {
+                            last + read((delta - 1).ilog2() as usize + 1)? - delta / 2
+                        };
+                        last = pitch.clamp(delta / 2, limit - delta / 2);
+                        let t1 = (low - min) * 4;
+                        let t2 = t1 + (high - low) * 2;
+                        if pitch < t1 {
+                            4 * min + pitch
+                        } else if pitch < t2 {
+                            4 * low + 2 * (pitch - t1)
+                        } else {
+                            4 * (high + pitch - t2).min(max - 1)
+                        }
                     };
                     // Pack up to 45 pulse bits, 7 gain bits and a quarter-sample lag.
                     let mut packed = 0u64;
@@ -131,6 +152,7 @@ struct Synth {
     noise: [f64; 64],
     gains: [f64; 6],
     excitation: [f64; HISTORY],
+    last_pitch: usize,
 }
 
 fn angles(code: u64, alternate: bool, order: usize) -> [f64; 16] {
@@ -236,7 +258,7 @@ fn predictor(previous: &[f64; 16], current: &[f64; 16], order: usize, t: f64) ->
 }
 
 impl Synth {
-    fn adaptive_block(&mut self, mode: usize, packed: u64, size: usize) -> [f64; 80] {
+    fn adaptive_block(&mut self, mode: usize, packed: u64, size: usize, block: usize) -> [f64; 80] {
         let pitch = (packed >> 52) as usize;
         let gain = ((packed >> 45) & 127) as usize;
         let lag = pitch / 4;
@@ -244,17 +266,43 @@ impl Synth {
         // Within a block a short lag repeats the unscaled prediction.
         let mut work = [0.; HISTORY + 80];
         work[..HISTORY].copy_from_slice(&self.excitation);
-        for i in HISTORY..HISTORY + size {
-            let src = i - lag;
-            work[i] = if phase == 0 {
-                work[src]
+        if mode < 8 {
+            // Small pitch changes use an eighth-sample ramp across the frame.
+            // Larger jumps start directly at the new pitch.
+            let prev = if self.last_pitch.abs_diff(pitch) * 20 <= self.last_pitch + pitch {
+                self.last_pitch
             } else {
-                PHASE[(phase - 1) * 16..phase * 16]
-                    .iter()
-                    .zip(&work[src - 8..src + 8])
-                    .map(|(a, b)| a * b)
-                    .sum()
+                pitch
             };
+            let slope = (pitch as i32 - prev as i32) * 65536 / 160;
+            for n in 0..size {
+                let step = (block * size + n) as i32 * slope;
+                let ticks = (prev as i32 * 8 + ((step + 4095) >> 13)) as usize;
+                let phase = ticks % 8;
+                let src = HISTORY + n - ticks / 8 - usize::from(phase > 4);
+                work[HISTORY + n] = ASYMMETRIC[phase]
+                    .iter()
+                    .zip(&work[src - 8..=src + 8])
+                    .map(|(a, b)| a * b)
+                    .sum();
+            }
+            if (block + 1) * size == 160 {
+                self.last_pitch = pitch;
+            }
+        } else {
+            self.last_pitch = lag;
+            for i in HISTORY..HISTORY + size {
+                let src = i - lag;
+                work[i] = if phase == 0 {
+                    work[src]
+                } else {
+                    PHASE[(phase - 1) * 16..phase * 16]
+                        .iter()
+                        .zip(&work[src - 8..src + 8])
+                        .map(|(a, b)| a * b)
+                        .sum()
+                };
+            }
         }
         let mut signal = [0.; 80];
         for i in 0..size {
@@ -271,7 +319,7 @@ impl Synth {
         let slots = size / 20;
         self.gains.rotate_right(slots);
         self.gains[..slots].fill(GAIN_HISTORY[gain]);
-        let doubles = [0, 2, 5][(mode - 8) % 3];
+        let doubles = [0, 2, 5][(mode + 1) % 3];
         let bits = (size / 5).ilog2();
         let mask = (1 << bits) - 1;
         let mut data = packed;
@@ -308,7 +356,7 @@ impl Synth {
             let mode = (frame & 255) as usize;
             let use_pitch = frame & SPEECH == 0 && frame & ADAPTIVE != 0;
             let blocks = if use_pitch {
-                2 << ((mode - 8) / 3)
+                block_count(mode)
             } else if frame & SPEECH != 0 {
                 2
             } else {
@@ -319,8 +367,9 @@ impl Synth {
                 let t = (block as f64 + 0.5) / blocks as f64;
                 let a = predictor(&self.previous, &current, self.order, t);
                 let prediction = if use_pitch {
-                    Some(self.adaptive_block(mode, *adaptive.next()?, size))
+                    Some(self.adaptive_block(mode, *adaptive.next()?, size, block))
                 } else {
+                    self.last_pitch = 0;
                     self.gains.fill(0.);
                     None
                 };
@@ -527,6 +576,7 @@ impl Track {
             noise: [0.; 64],
             gains: [0.; 6],
             excitation: [0.; HISTORY],
+            last_pitch: 0,
         };
         Some(Self {
             groups,
@@ -765,6 +815,30 @@ mod tests {
         assert_eq!(full.samples.len(), 480);
         assert_eq!(split.samples, full.samples);
         assert!(split.samples.iter().any(|x| x[0].abs() > 0.001));
+    }
+    #[test]
+    fn asymmetric_pitch_limits_and_truncation() {
+        // 11.025 kHz has 177 usable codes in an eight-bit pitch field.
+        let mut fmt = format(64);
+        fmt[4..8].copy_from_slice(&11025u32.to_le_bytes());
+        let frame = |pitch: u8| format!("{:024b}1100{pitch:08b}{}", 0x555555, "0".repeat(80));
+        let packet = |pitch: u8| {
+            bytes(&format!(
+                "0000000000100000000010{:0<490}",
+                frame(pitch).repeat(3)
+            ))
+        };
+        let mut m = Media::default();
+        for pitch in [0, 176] {
+            decode(&mut m, &fmt, &packet(pitch)).unwrap();
+            assert_eq!(m.samples.len(), 480);
+            assert!(m.samples.iter().all(|s| s[0].is_finite()));
+        }
+        for pitch in [177, 255] {
+            assert!(decode(&mut m, &fmt, &packet(pitch)).is_none())
+        }
+        fmt[12] = 43;
+        assert!(decode(&mut m, &fmt, &packet(0)[..43]).is_none());
     }
     #[test]
     fn reject_other_modes() {

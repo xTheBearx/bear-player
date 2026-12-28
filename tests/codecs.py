@@ -1470,11 +1470,11 @@ with tempfile.TemporaryDirectory() as temp:
     # The sample rate controls the grid, even when the noise cutoff
     # comes from a neighboring rate.
     from struct import pack
-    # Adaptive speech. The last case mixes frame types, including fixed
+    # Adaptive speech. Cases 17–19 mix frame types, including fixed
     # speech, and seeks across both checkpoint boundaries.
     import random
     for rate in [8000,11025,12000,16000,22050]:
-        for mode in (range(8,18) if rate in (8000,16000) else [17]):
+        for mode in (range(3,20) if rate in (8000,16000) else [17,18,19]):
             rng=random.Random(123)
             stem=f"pitch-{rate}-{mode}"
             private=bytearray(46)
@@ -1483,23 +1483,33 @@ with tempfile.TemporaryDirectory() as temp:
             groups="".join(f"{j//3:03b}" for j in range(17))
             private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
             fmt=pack("<HHIIHHH",10,1,rate,2400,144,16,46)+private
+            span=(rate*185+5000)//10000-rate*25//10000
+            pitch=span//2
             data=bytearray()
-            for i in range(132 if mode==17 else 9):
+            for i in range(132 if mode>=17 else 9):
                 bits=f"{i%16:04b}0000001"+"0"*11+"10"
                 for j in range(3):
-                    m=mode if mode<17 else rng.randrange(8,17)
-                    blocks=2<<((m-8)//3)
+                    if mode<17:
+                        m=mode
+                    else:
+                        m=rng.randrange(*{17:(8,17),18:(3,8),19:(3,17)}[mode])
+                    blocks=(2 if m<5 else 4) if m<8 else 2<<((m-8)//3)
                     double=[0,2,5][(m-8)%3]
                     width=5-(blocks.bit_length()-1)
                     spectral=34 if wide else 24
                     bits+=f"{rng.getrandbits(spectral):0{spectral}b}"
-                    if mode==17 and (i*3+j)%23==6:
+                    if mode>=17 and (i*3+j)%23==6:
                         bits+="01"+f"{20:08b}{32:06b}{87:08b}{32:06b}"
                         continue
                     bits+="11"*(m//3)+f"{m%3:02b}"
+                    if m<8:
+                        pitch=(pitch+rng.randrange(-8,9))%span if i%7 else rng.randrange(span)
+                        n=(span-1).bit_length()
+                        bits+=f"{pitch:0{n}b}"
                     for k in range(blocks):
-                        n=(5+(rate>=16000)) if k else (8+(rate>8000)+(rate>16000))
-                        bits+=f"{rng.getrandbits(n):0{n}b}"
+                        if m>=8:
+                            n=(5+(rate>=16000)) if k else (8+(rate>8000)+(rate>16000))
+                            bits+=f"{rng.getrandbits(n):0{n}b}"
                         for track in range(5):
                             n=1+width*(1+(track<double))
                             bits+=f"{rng.getrandbits(n):0{n}b}"
@@ -1508,13 +1518,13 @@ with tempfile.TemporaryDirectory() as temp:
             body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
             (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
             raw=example("pcm",stem+".wav")
-            if mode==17:
+            if mode>=17:
                 ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
                 assert raw==example("pcm",stem+".wma")
                 example("seek",stem+".wav",stem+".wma")
             actual=array.array("f",raw)[::2]
             ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
-            assert len(actual)==len(ref)==(132 if mode==17 else 9)*480
+            assert len(actual)==len(ref)==(132 if mode>=17 else 9)*480
             err=[abs(a-max(-1,min(1,b))) for a,b in zip(actual,ref)]
             rms=math.sqrt(sum(x*x for x in err)/len(err))
             print(stem,"RMS error",rms)

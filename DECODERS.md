@@ -623,8 +623,8 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 ### WMA Voice speech and comfort noise
 
 The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
-comfort noise, fixed and Hamming adaptive frames in WAV and ASF with either spectral
-offset. It checks the entire stream before playback. Asymmetric speech (types 2–7),
+comfort noise, fixed and adaptive pulse frames in WAV and ASF with either spectral
+offset. It checks the entire stream before playback. Pitch-adaptive windows (type 2),
 embedded music and postfiltering remain
 unsupported. Real encoder interoperability is unverified.
 
@@ -644,13 +644,19 @@ noise and speech. Comparisons clip reference samples to the player's
 output range. The mixed test checks the end of each speech run after
 the independently generated noise has decayed.
 
+Types 3–7 specify one pitch per frame. Two or four blocks combine
+signed pulses with a delayed signal using an asymmetric 17-tap filter.
+Small changes interpolate pitch in eighth-sample increments. Larger
+changes start at the new pitch. When switching from a Hamming frame,
+the preceding block's integer lag supplies the starting pitch.
+
 Types 8–16 support two, four and eight blocks per frame with zero,
 two or five double pulses. Each block combines signed pulses with
 delayed excitation. Quarter-sample interpolation uses a 16-tap filter.
 The decoder retains six 20-sample gain intervals and 424 excitation
 samples at seek checkpoints. The optional tests/voice_adaptive_calibration.py
 reconstructs the gain and phase tables from synthetic pulse measurements.
-Randomized tests exercise every Hamming mode at 8 and 16 kHz, plus
+Randomized tests exercise all fourteen adaptive pulse modes at 8 and 16 kHz, plus
 transitions between adaptive and fixed speech at 8, 11.025, 12, 16 and
 22.05 kHz. These comparisons use synthetic inputs only.
 

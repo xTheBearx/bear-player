@@ -112,7 +112,46 @@ def emit(a,amp,hist,w,taps):
         print("];")
 
 
+def asymmetric(gain, amp, history, weights):
+    # A transition from 100 to 110 samples advances by one eighth of
+    # a sample every two output samples. Fit each phase separately.
+    rng = np.random.default_rng(54)
+    frames = []
+    for _ in range(160):
+        frames.append("01" + "".join(f"{rng.integers(256):08b}{32:06b}" for _ in range(2)))
+        for pitch in (100, 110):
+            pulses = "100000000"*2 + "10000"*3
+            frames.append("1100" + f"{pitch-20:07b}" + (pulses+f"{40:07b}")*2)
+    e = excitation(frames, 140).reshape(-1, 480)
+    signal = e[:, 320:400].copy()
+    level = amp[40]*np.exp(history[40]*sum(weights))
+    signal[:, :5] -= level
+    signal[:, :2] -= level
+    signal /= gain[40]
+    taps = []
+    for phase in range(8):
+        windows, outputs = [], []
+        for i in range(2*phase+1, 80, 16):
+            start = 320+i-100-i//16-(phase > 4)-8
+            windows.append(e[:, start:start+17])
+            outputs.append(signal[:, i])
+        mat, target = np.vstack(windows), np.concatenate(outputs)
+        c = np.linalg.lstsq(mat, target, rcond=None)[0]
+        assert np.std(mat@c-target) < 1e-7
+        taps.append(c)
+    return taps
+
+
+def emit_asymmetric(taps):
+    print("#[rustfmt::skip]\nconst ASYMMETRIC: [[f64; 17]; 8] = [")
+    for row in taps:
+        print("    [" + ", ".join(f"{v:.10e}" for v in row) + "],")
+    print("];")
+
+
 if __name__ == "__main__":
     gain = adaptive_gain()
     first, phase = phases(gain)
-    emit(gain, *factors(gain, first), phase)
+    model = factors(gain, first)
+    emit(gain, *model, phase)
+    emit_asymmetric(asymmetric(gain, *model))
