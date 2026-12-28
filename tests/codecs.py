@@ -2974,6 +2974,38 @@ with tempfile.TemporaryDirectory() as temp:
             ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
             compare_video(name+".wmv",17)
             example("seek",name+".wmv")
+    # Mixed-MV field headers select a separate set of MBMODE tables and
+    # carry a four-vector pattern selector even for one-vector blocks.
+    for bidir in (False,True):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100000000011000")
+        for i in range(8+int(bidir)):
+            order=str(i%2)+"010"
+            stream+=unit(13,("11000" if bidir else "11001")+order+field_body(i))
+            if bidir:
+                stream+=unit(12,field_body(i+1))
+                if not i:
+                    continue
+            for j in range(1+int(bidir)):
+                idx=(i+j)%8
+                prefix="11100"+order+"000" if bidir and not j else ""
+                mode=["0100101","10011000" if bidir else "100110000"][idx%2]
+                head=mode[:5]+("" if bidir else "00")+mode[5:]+("00000" if bidir else "")+f"{idx:03b}"+("0" if bidir else "")+f"00000{idx%4:02b}110"
+                mv=["011","110","011","100","1110","101","111","101"][idx]
+                zero=["11","011","0101","1111","11011","11101","110","0"][idx]
+                body=""
+                for mb in range(40):
+                    moving=mb%3!=0
+                    body+=mv if moving else zero
+                    if bidir:
+                        body+="1" if j else "00"
+                    if moving:
+                        body+=("1100" if bidir else "101")+str((mb//5+i)%2)
+                stream+=unit(13-j if bidir else 12,prefix+head+body)
+        name="mixfield-"+("b" if bidir else "p")
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",17 if bidir else 8)
+        example("seek",name+".wmv")
     # Test separately signaled forward/backward differences and half-
     # versus quarter-pixel prediction with a non-default REFDIST.
     for case,direction in enumerate(("1","00","0110","0111")*2):
