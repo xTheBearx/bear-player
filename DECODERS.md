@@ -134,9 +134,10 @@ interpolation, weighted prediction, wavefront rows, deblocking and sample adapti
 Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use independent
 slices and flat, default or custom scaling lists. Tile layouts support uniform
 spacing and explicit dimensions. The tiled regression uses two independent
-slices, one per column. Use closed GOPs for reliable random access. Some streams
-with rectangular inter partitions fail decoding, including an x265
-rect=1:rd=5 test at 160×120. Dependent slice segments, long-term references, PCM and
+slices, one per column. Use closed GOPs for reliable random access. The B-slice significance contexts follow
+[ITU-T H.265 (01/2026)](https://www.itu.int/rec/T-REC-H.265-202601-I/en),
+Table 9-29. Regression coverage includes rectangular and asymmetric
+partitions with 4×4 residuals in B pictures. Dependent slice segments, long-term references, PCM and
 range extensions remain unsupported. The RGB display reduces decoded
 samples to eight bits per channel. The tests compare reconstructed pixels
 against independent 8-bit and 10-bit decodes and seek through each container.

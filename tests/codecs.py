@@ -349,6 +349,13 @@ with tempfile.TemporaryDirectory() as temp:
             ff("-i","inter.mp4","-c","copy",name)
         compare_video(name,30)
         example("seek",name)
+    # Exercise the B-slice 4x4 significance context that differed in the
+    # early H.265 table. Check both display order and random access.
+    for name,opts in [("rect.mp4","amp=1:rect=1:rd=5"),("rect.hevc","rect=1:qp=40")]:
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","40","-c:v","libx265",
+           "-x265-params","log-level=error:pools=none:wpp=0:"+opts,name)
+        compare_video(name,40)
+        example("seek",name)
     ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","8","-c:v","libx265",
        "-x265-params","log-level=error:pools=none:wpp=0:scaling-list=default","scaled.hevc")
     compare_video("scaled.hevc",8)

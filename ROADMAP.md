@@ -63,7 +63,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] HEVC default, custom and predicted scaling lists
 - [x] Multiple independent HEVC slices with wavefront rows
 - [x] HEVC tile scan and independent tile boundaries
-- [ ] HEVC rectangular B-picture partition compatibility
+- [x] HEVC rectangular and asymmetric B-picture partitions with 4×4 residuals
 - [x] VP8 in IVF, WebM and Matroska
 - [x] VP9 profile 0, single-reference streams with frame-parallel entropy state
 - [x] VP9 segmentation and adaptive quantization
