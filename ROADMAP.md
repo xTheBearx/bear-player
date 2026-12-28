@@ -87,4 +87,4 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 ## 1.2 — Advanced video
 
 - [ ] AV1
-- [ ] HDR tone mapping and automatic color space selection
+- [x] HDR tone mapping and automatic color space selection

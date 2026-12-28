@@ -169,6 +169,18 @@ impl Movie {
                         be(f, 24)? & 65535,
                         scale as f64 / be(times, 12)? as f64,
                     )?;
+                    if let Some(c) = atom(f.get(78..)?, b"colr")
+                        && c.len() >= 10
+                        && matches!(&c[..4], b"nclx" | b"nclc")
+                    {
+                        let word = |i: usize| u16::from_be_bytes([c[i], c[i + 1]]) as usize;
+                        m.signal = color::Signal {
+                            primaries: word(4),
+                            transfer: word(6),
+                            matrix: word(8),
+                            full: c.get(10).is_some_and(|v| v & 128 != 0),
+                        };
+                    }
                     a.config = atom(f.get(78..)?, b"avcC")?.to_vec();
                     a.size = a.video_decoder.config(m, &a.config)?;
                     a.video = packets(t)?;
@@ -657,6 +669,16 @@ impl Movie {
                     let private = element(track, 0x63a2);
                     match element(track, 0x86)? {
                         b"V_MPEG4/ISO/AVC" if video.is_none() => {
+                            if let Some(c) = element(track, 0xe0).and_then(|v| element(v, 0x55b0)) {
+                                let value =
+                                    |id| element(c, id).and_then(uint).unwrap_or(0) as usize;
+                                m.signal = color::Signal {
+                                    primaries: value(0x55bb),
+                                    transfer: value(0x55ba),
+                                    matrix: value(0x55b1),
+                                    full: value(0x55b9) == 2,
+                                };
+                            }
                             movie.config = private?.to_vec();
                             movie.size = movie.video_decoder.config(m, &movie.config)?;
                             m.fps = 1e9 / num(0x23e383)? as f64;

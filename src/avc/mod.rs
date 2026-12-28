@@ -86,6 +86,7 @@ pub struct Decoder {
     capacity: usize,
     active: usize,
     fps: Option<f64>,
+    signal: Option<crate::color::Signal>,
 }
 const INTRA: [usize; 48] = [
     47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46, 16, 3, 5, 10, 12, 19, 21, 26, 28,
@@ -152,6 +153,7 @@ impl Decoder {
         } else {
             (0, 0, 0, 0)
         };
+        self.signal = None;
         self.crop_x = l;
         self.crop_y = t;
         self.width = self.w.checked_sub(l + right)?;
@@ -164,10 +166,17 @@ impl Decoder {
                 r.skip(1)?
             }
             if r.flag()? {
-                r.skip(4)?;
+                r.skip(3)?;
+                let mut signal = crate::color::Signal {
+                    full: r.flag()?,
+                    ..Default::default()
+                };
                 if r.flag()? {
-                    r.skip(24)?
+                    signal.primaries = r.get(8)?;
+                    signal.transfer = r.get(8)?;
+                    signal.matrix = r.get(8)?;
                 }
+                self.signal = Some(signal);
             }
             if r.flag()? {
                 r.ue()?;
@@ -1342,6 +1351,9 @@ impl Decoder {
             );
         }
         let divisor = if self.parity.is_some() { 2 } else { 1 };
+        let signal = self.signal.unwrap_or(m.signal);
+        let shift = if signal.custom() { self.depth } else { 0 };
+        let wide = shift > 0;
         let mut raw = vec![];
         for (i, pl) in planes.iter().enumerate() {
             let sub = if i == 0 { 1 } else { 2 };
@@ -1352,6 +1364,10 @@ impl Decoder {
                 .skip(self.crop_y / sub / divisor)
                 .take(m.h / sub / divisor)
             {
+                if wide {
+                    raw.extend(row[x..x + m.w / sub].iter().flat_map(|v| v.to_le_bytes()));
+                    continue;
+                }
                 raw.extend(
                     row[x..x + m.w / sub]
                         .iter()
@@ -1368,7 +1384,7 @@ impl Decoder {
                 let mut woven = Vec::with_capacity(raw.len() * 2);
                 let mut offset = 0;
                 for sub in [1, 2, 2] {
-                    let width = m.w / sub;
+                    let width = m.w / sub * if wide { 2 } else { 1 };
                     for _ in 0..m.h / sub / 2 {
                         for plane in if side == 0 {
                             [&raw, &old]
@@ -1381,7 +1397,7 @@ impl Decoder {
                     }
                 }
                 m.first_field = Some(if order <= self.poc { prev } else { side });
-                m.yuv(&woven, b"420")?;
+                m.planar(&woven, signal, shift)?;
                 display = display.min(order);
                 true
             } else {
@@ -1392,7 +1408,7 @@ impl Decoder {
             m.first_field = self
                 .interlaced
                 .then_some(usize::from(self.field_order[1] < self.field_order[0]));
-            m.yuv(&raw, b"420")?;
+            m.planar(&raw, signal, shift)?;
             true
         };
         if complete && self.poc_bits != 0 {

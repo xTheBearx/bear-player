@@ -195,3 +195,9 @@ Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the 
 Use dummy SDL drivers and run `cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture` to exercise 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps. Each short raw Y4M source has 12 different frames. The test verifies presentation order and pixel values while reporting actual speed. A successful order check does not imply real-time performance.
 
 The Large media workflow can also be launched manually. It tests one fully allocated 1080p50 Y4M file at a time. To run locally, set BEAR_DENSE_GB to 10 or 25 and run `cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture`. Provide free space in your temporary directory for the requested file plus overhead. Set the variable to 0 for a 128 MB smoke test. The test checks every frame number, a mid-playback pause, five paused seeks and final resume. The separate 4 GiB MP4 test covers AVC with audio.
+
+### Automatic color and HDR
+
+The renderer uses AVC video usability information, MP4 nclx/nclc or Matroska Colour metadata for 4:2:0 video. It supports full and limited range, BT.601, BT.709 and BT.2020 non-constant luminance. Untagged content keeps the limited-range BT.601 fallback. AVC metadata takes precedence. MPEG-2 sequence display information and full-range Y4M tags are also recognized.
+
+PQ and HLG are mapped to 8-bit SDR for the desktop, thumbnails and captures. Conversion keeps the original AVC sample depth through the matrix and applies a highlight knee in linear light. The HLG reference display is 1,000 cd/m². This is a fixed rendering policy. Dynamic metadata, display profiling and native HDR output are unsupported.

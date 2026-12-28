@@ -12,6 +12,19 @@ impl Media {
     fn room(&self) -> Option<()> {
         ((self.frames.len() + 1) * self.w * self.h * 3 <= LIMIT).then_some(())
     }
+    pub(super) fn planar(&mut self, b: &[u8], signal: color::Signal, shift: usize) -> Option<()> {
+        self.room()?;
+        if signal.custom() {
+            self.frames.push(signal.rgb(b, self.w, self.h, shift)?)
+        } else {
+            let stride = self.w.div_ceil(2);
+            if b.len() != self.w * self.h + 2 * stride * self.h.div_ceil(2) {
+                return None;
+            }
+            self.frames.push(color::rgb420(b, self.w, self.h))
+        }
+        Some(())
+    }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
         self.room()?;
         let (w, h) = (self.w, self.h);
@@ -27,7 +40,7 @@ impl Media {
         let len = w * h + 2 * plane;
         let b = b.get(..len)?;
         if sy == 2 {
-            self.frames.push(color::rgb420(b, w, h));
+            self.planar(b, self.signal, 0)?;
             return Some(len);
         }
         let mut rgb = Vec::with_capacity(w * h * 3);
@@ -68,6 +81,7 @@ impl Media {
             Some("b") => Some(1),
             _ => None,
         };
+        self.signal.full = fields.clone().any(|s| s == "XCOLORRANGE=FULL");
         let color = field('C').unwrap_or("420");
         while !rest.is_empty() {
             let (tag, data) = line(rest)?;

@@ -442,7 +442,15 @@ impl Decoder {
                     p.table = b.flag()?;
                     p.alternate = b.flag()?;
                 }
-                2 | 7 => (),
+                2 => {
+                    b.skip(3)?;
+                    if b.flag()? {
+                        m.signal.primaries = b.get(8)?;
+                        m.signal.transfer = b.get(8)?;
+                        m.signal.matrix = b.get(8)?
+                    }
+                }
+                7 => (),
                 _ => return None,
             },
             1..=175 => {

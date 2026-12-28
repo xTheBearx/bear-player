@@ -263,6 +263,18 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    # Same YCbCr samples, different transfer characteristics.
+    (root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))
+    for transfer,level in [("smpte2084",213),("arib-std-b67",189),("bt709",130)]:
+        primaries="bt709" if transfer=="bt709" else "bt2020"
+        matrix="bt709" if transfer=="bt709" else "bt2020nc"
+        name=transfer+".264"
+        ff("-f","rawvideo","-pix_fmt","yuv420p10le","-s","16x16","-i","gray.yuv",
+           "-c:v","libx264","-qp","12","-x264-params",
+           f"transfer={transfer}:colorprim={primaries}:colormatrix={matrix}","-f","h264",name)
+        pixels=example("rgb",name)
+        assert len(pixels)==768 and max(abs(p-level) for p in pixels)<=2, (transfer,pixels[:3])
+        example("seek",name)
     for codec in ("ac3","eac3"):
         for hz in (32000,44100,48000):
             name=f"pair-{hz}.{codec}"

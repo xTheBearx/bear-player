@@ -195,3 +195,135 @@ fn compare_rows() {
         }
     }
 }
+
+// Colour description indices use H.273. Unspecified streams keep the
+// historical limited-range BT.601 path, including SIMD rounding.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Signal {
+    pub full: bool,
+    pub primaries: usize,
+    pub transfer: usize,
+    pub matrix: usize,
+}
+impl Signal {
+    pub(crate) fn custom(self) -> bool {
+        self.full || matches!(self.matrix, 1 | 9) || matches!(self.transfer, 16 | 18)
+    }
+    pub(crate) fn rgb(self, data: &[u8], w: usize, h: usize, shift: usize) -> Option<Vec<u8>> {
+        let bytes = if shift == 0 { 1 } else { 2 };
+        let step = w.div_ceil(2);
+        let size = w * h;
+        let chroma = step * h.div_ceil(2);
+        if data.len() != (size + 2 * chroma) * bytes || shift > 4 {
+            return None;
+        }
+        let scale = (1 << shift) as f64;
+        let read = |i: usize| {
+            if bytes == 1 {
+                data[i] as f64
+            } else {
+                u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as f64 / scale
+            }
+        };
+        let (kr, kb) = match self.matrix {
+            1 => (0.2126, 0.0722),
+            9 => (0.2627, 0.0593),
+            _ => (0.299, 0.114),
+        };
+        let kg = 1. - kr - kb;
+        let hdr = matches!(self.transfer, 16 | 18);
+        let (black, yr, cr) = if self.full {
+            (0., 256. - 1. / scale, 256. - 1. / scale)
+        } else {
+            (16., 219., 224.)
+        };
+        let mut out = Vec::with_capacity(size * 3);
+        for i in 0..size {
+            let j = size + (i / w / 2) * step + (i % w) / 2;
+            let y = (read(i) - black) / yr;
+            let u = (read(j) - 128.) / cr;
+            let v = (read(j + chroma) - 128.) / cr;
+            let r = y + 2. * (1. - kr) * v;
+            let b = y + 2. * (1. - kb) * u;
+            let g = (y - kr * r - kb * b) / kg;
+            let mut rgb = [r, g, b];
+            if hdr {
+                let lut = if self.transfer == 16 { &*PQ } else { &*HLG };
+                let mut linear = rgb.map(|x| lut[(x.clamp(0., 1.) * 4095.).round() as usize]);
+                if self.transfer == 18 {
+                    let y = linear[0] * kr + linear[1] * kg + linear[2] * kb;
+                    let gain = 1000. * y.powf(0.2);
+                    linear = linear.map(|x| x * gain);
+                }
+                let [r, g, b] = linear;
+                if self.primaries == 9 || self.matrix == 9 {
+                    linear = [
+                        1.66049 * r - 0.58764 * g - 0.07285 * b,
+                        -0.12455 * r + 1.13290 * g - 0.00835 * b,
+                        -0.01815 * r - 0.10058 * g + 1.11873 * b,
+                    ]
+                }
+                // A shared highlight knee keeps channel ratios intact.
+                // 203 cd/m² diffuse white maps to 80% linear SDR white.
+                let peak = linear.into_iter().fold(0f64, f64::max);
+                rgb = linear
+                    .map(|v| SRGB[((v / (peak + 50.75)).clamp(0., 1.) * 4095.).round() as usize]);
+            }
+            out.extend(rgb.map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
+        }
+        Some(out)
+    }
+}
+use std::sync::LazyLock;
+fn transfer(f: impl Fn(f64) -> f64) -> Vec<f64> {
+    (0..4096).map(|v| f(v as f64 / 4095.)).collect()
+}
+static PQ: LazyLock<Vec<f64>> = LazyLock::new(|| {
+    transfer(|x| {
+        let v = x.powf(32. / 2523.);
+        10000.
+            * ((v - 3424. / 4096.).max(0.) / (2413. / 128. - 2392. / 128. * v)).powf(16384. / 2610.)
+    })
+});
+static HLG: LazyLock<Vec<f64>> = LazyLock::new(|| {
+    transfer(|v| {
+        if v <= 0.5 {
+            v * v / 3.
+        } else {
+            (((v - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.
+        }
+    })
+});
+static SRGB: LazyLock<Vec<f64>> = LazyLock::new(|| {
+    transfer(|v| {
+        if v <= 0.0031308 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        }
+    })
+});
+#[test]
+fn transfer_vectors() {
+    assert!((PQ[(0.5080784f64 * 4095.).round() as usize] - 100.).abs() < 0.2);
+    assert!((HLG[4095] - 1.).abs() < 0.00001);
+    let p = Signal {
+        matrix: 9,
+        primaries: 9,
+        transfer: 16,
+        full: false,
+    };
+    let y = [64u16, 509, 723, 940, 512, 512];
+    let rgb = p
+        .rgb(
+            &y.into_iter().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+            2,
+            2,
+            2,
+        )
+        .unwrap();
+    assert_eq!(rgb[0], 0);
+    assert!((210..=214).contains(&rgb[3]));
+    assert!(rgb[3] < rgb[6] && rgb[6] < rgb[9]);
+    assert!(rgb.chunks(3).all(|v| v[0] == v[1] && v[1] == v[2]));
+}
