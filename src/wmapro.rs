@@ -1,4 +1,4 @@
-// WMA Professional, long multichannel transforms with vector and run/level coding.
+// WMA Professional, multichannel transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
@@ -13,7 +13,10 @@ pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
         176400 | 192000 => 8192,
         _ => return None,
     };
-    match flags {
+    if flags & !0x7e != 0 || flags & 0x38 > 0x20 {
+        return None;
+    }
+    match flags & !0x38 {
         0x40 => Some(base),
         0x42 if base < 8192 => Some(base * 2),
         0x44 => Some(base / 2),
@@ -266,23 +269,27 @@ pub(crate) struct Track {
     channels: usize,
     mix: Vec<[f64; 2]>,
     n: usize,
-    edges: Vec<usize>,
+    edges: Vec<Vec<usize>>,
     depth: i32,
     stride: usize,
     // Packet number and bit offset of each length prefix.
     starts: Vec<(u32, u32)>,
-    window: Vec<f64>,
+    window: Vec<Vec<f64>>,
 }
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
         let n = frame_samples(rate, short(fmt, 32)?)?;
+        let max_shift = (short(fmt, 32)? >> 3) & 7;
+        if n >> max_shift < 128 {
+            return None;
+        }
         let channels = short(fmt, 2)?;
         let depth = short(fmt, 18)? as i32;
         let lossless = short(fmt, 0)? == 0x163;
         if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && !matches!(depth, 16 | 24))
+            || (lossless && (max_shift != 0 || !matches!(depth, 16 | 24)))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -375,18 +382,20 @@ impl Track {
             channels,
             mix: speakers(channels, le(fmt, 20)?)?,
             n,
-            edges: boundaries(rate, n),
+            edges: (0..=max_shift).map(|k| boundaries(rate, n >> k)).collect(),
             depth,
             stride,
             starts,
-            window: aac::window(n, false),
+            window: (0..=max_shift)
+                .map(|k| aac::window(n >> k, false))
+                .collect(),
         })
     }
     pub(crate) fn count(&self) -> usize {
         (self.starts.len() - usize::from(!self.lossless)) * self.n
     }
 
-    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<[f64; 2]>> {
+    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<Vec<[f64; 2]>>> {
         let mut b = Bits::new(data);
         b.pos = pos;
         let width = (self.stride * 8).ilog2() as usize + 1;
@@ -396,30 +405,85 @@ impl Track {
             return None;
         }
         b.end = end;
-        let channels = self.channels;
-        if b.get(if channels > 1 { 5 } else { 3 })? != 0 {
+        let max_shift = self.window.len() - 1;
+        let mut layout = Vec::new();
+        let mut left = self.n;
+        if max_shift != 0 {
+            // A single tiling for all channels. Mono has no grouping bits.
+            if !b.flag()? && self.channels != 1 {
+                return None;
+            }
+        }
+        while left > 0 {
+            let shift = if left == self.n >> max_shift {
+                max_shift
+            } else {
+                match max_shift {
+                    1 => b.get(1)?,
+                    2 | 4 => {
+                        if b.flag()? {
+                            1 + b.get(max_shift / 2)?
+                        } else {
+                            0
+                        }
+                    }
+                    3 => b.get(2)?,
+                    _ => return None,
+                }
+            };
+            let n = self.n >> shift;
+            left = left.checked_sub(n)?;
+            layout.push(shift);
+        }
+        let mut blocks = Vec::new();
+        let mut history = vec![None; self.channels];
+        for (i, shift) in layout.into_iter().enumerate() {
+            blocks.push(self.block(&mut b, shift, i == 0, &mut history)?);
+        }
+        if b.flag()? || b.pos + 1 != end {
             return None;
         }
-        let bands = self.edges.len() + 1;
-        let groups = Coupling::read(&mut b, channels, bands)?;
+        Some(blocks)
+    }
+
+    fn block(
+        &self,
+        b: &mut Bits,
+        shift: usize,
+        first: bool,
+        history: &mut [Option<(usize, [i32; 28])>],
+    ) -> Option<Vec<[f64; 2]>> {
+        let n = self.n >> shift;
+        let edges = &self.edges[shift];
+        let channels = self.channels;
+        if b.get(match (first, channels > 1) {
+            (true, true) => 5,
+            (true, false) | (false, true) => 3,
+            (false, false) => 2,
+        })? != 0
+        {
+            return None;
+        }
+        let bands = edges.len() + 1;
+        let groups = Coupling::read(b, channels, bands)?;
         let mut coded = vec![false; channels];
         for flag in &mut coded {
             *flag = b.flag()?
         }
-        let mut spectra = vec![vec![0.; self.n]; channels];
+        let mut spectra = vec![vec![0.; n]; channels];
         let mut gains = vec![[0.; 28]; channels];
         if coded.contains(&true) {
             let explicit = b.flag()?;
-            let mut counts = vec![self.n / 4; channels];
+            let mut counts = vec![n / 4; channels];
             if explicit {
                 for count in &mut counts[..self.channels] {
-                    *count = b.get(self.n.ilog2() as usize - 1)?;
-                    if *count > self.n / 4 {
+                    *count = b.get(n.ilog2() as usize - 1)?;
+                    if *count > n / 4 {
                         return None;
                     }
                 }
             }
-            let quant = quantizer(&mut b)?;
+            let quant = quantizer(b)?;
             let mut adjust = vec![0i32; channels];
             if channels > 1 {
                 let width = b.get(3)?;
@@ -434,16 +498,46 @@ impl Track {
             let full_scale = (1u64 << (self.depth - 1)) as f64;
             // Both scale envelopes are transmitted even for a silent channel.
             for ch in 0..self.channels {
-                let step = b.get(2)? as i32 + 1;
-                let mut level = 0;
-                let mut scales = [0i32; 28];
-                for v in &mut scales[..bands] {
-                    level += b.code(125)? as i32 - 60;
-                    *v = level;
-                }
-                let peak = *scales[..bands].iter().max()?;
+                let scales = if first || b.flag()? {
+                    if history[ch].is_some() {
+                        return None;
+                    }
+                    let step = b.get(2)? as i32 + 1;
+                    let mut level = 0;
+                    let mut values = [0i32; 28];
+                    for v in &mut values[..bands] {
+                        level += b.code(125)? as i32 - 60;
+                        *v = level * step;
+                    }
+                    let peak = *values[..bands].iter().max()?;
+                    for v in &mut values[..bands] {
+                        *v -= peak
+                    }
+                    history[ch] = Some((shift, values));
+                    values
+                } else {
+                    match history[ch] {
+                        None => [0; 28],
+                        Some((k, values)) if k == shift => values,
+                        Some((k, values)) => {
+                            // Match the midpoint of each target band against
+                            // the original envelope. A midpoint exactly on
+                            // an old boundary belongs to the lower band.
+                            let mut mapped = [0; 28];
+                            let mut start = 0;
+                            for (band, end) in edges.iter().copied().chain([n]).enumerate() {
+                                let middle = (start + end) * (self.n >> k);
+                                let source =
+                                    self.edges[k].partition_point(|&edge| 2 * edge * n < middle);
+                                mapped[band] = values[source];
+                                start = end;
+                            }
+                            mapped
+                        }
+                    }
+                };
                 for (gain, scale) in gains[ch].iter_mut().zip(&scales[..bands]) {
-                    let db = base_db + adjust[ch] + (scale - peak) * step;
+                    let db = base_db + adjust[ch] + scale;
                     *gain = 10f64.powf(db as f64 / 20.) / full_scale;
                 }
             }
@@ -458,10 +552,10 @@ impl Track {
                 let mut zeros = 0;
                 for _ in 0..groups {
                     let mut switch = false;
-                    for mag in group(&mut b)? {
+                    for mag in group(b)? {
                         if mag == 0 {
                             zeros += 1;
-                            switch |= zeros > self.n / 256;
+                            switch |= zeros > n / 256;
                         } else {
                             zeros = 0;
                             let value = mag as f64;
@@ -475,12 +569,12 @@ impl Track {
                         break;
                     }
                 }
-                while pos < self.n {
+                while pos < n {
                     let symbol = b.code(book)?;
                     if symbol == 0 {
                         break;
                     }
-                    let (run, magnitude) = coefficient(&mut b, symbol, self.n)?;
+                    let (run, magnitude) = coefficient(b, symbol, n)?;
                     pos += run;
                     let bin = spectrum.get_mut(pos)?;
                     let mag = magnitude as f64;
@@ -489,12 +583,9 @@ impl Track {
                 }
             }
         }
-        if b.flag()? || b.pos + 1 != end {
-            return None;
-        }
-        let mut mixed = [vec![0.; self.n], vec![0.; self.n]];
+        let mut mixed = [vec![0.; n], vec![0.; n]];
         let mut start = 0;
-        for (band, end) in self.edges.iter().copied().chain([self.n]).enumerate() {
+        for (band, end) in edges.iter().copied().chain([n]).enumerate() {
             let mut weights = [[0.; 2]; 8];
             for ch in 0..channels {
                 weights[ch] = self.mix[ch].map(|w| w * gains[ch][band]);
@@ -539,15 +630,31 @@ impl Track {
         Some(
             left.iter()
                 .zip(other)
-                .enumerate()
-                .map(|(i, (x, y))| {
-                    let gain = 2. * self.window[i.min(2 * self.n - 1 - i)];
-                    [x * gain, y * gain]
-                })
+                .map(|(x, y)| [2. * x, 2. * y])
                 .collect(),
         )
     }
 
+    // Join each pair of adjacent half-windows once, including the join
+    // between packets. The shorter transform determines the taper length.
+    fn overlap(&self, out: &mut [[f64; 2]], center: usize, prev: &[[f64; 2]], next: &[[f64; 2]]) {
+        let width = prev.len().min(next.len());
+        let taper = &self.window[(self.n / width).ilog2() as usize];
+        for (half, reverse) in [(prev, true), (next, false)] {
+            let pad = (half.len() - width) / 2;
+            let start = center - half.len() / 2;
+            for (i, sample) in half.iter().enumerate() {
+                let j = if reverse { half.len() - 1 - i } else { i };
+                if j < pad {
+                    continue;
+                }
+                let weight = taper.get(j - pad).copied().unwrap_or(1.);
+                for side in 0..2 {
+                    out[start + i][side] += sample[side] * weight
+                }
+            }
+        }
+    }
     pub(crate) fn load(
         &self,
         r: &mut (impl Read + Seek),
@@ -575,7 +682,9 @@ impl Track {
         let mut data = vec![0; self.stride];
         let mut extra = vec![0; self.stride];
         let mut cached = None;
-        let mut previous: Option<Vec<[f64; 2]>> = None;
+        let mut previous = vec![[0.; 2]; self.n];
+        let mut out = vec![[0.; 2]; 2 * self.n];
+        let mut primed = false;
         let limit = (first + count + usize::from(!self.lossless)).min(self.starts.len());
         for &(packet, offset) in &self.starts[first..limit] {
             crate::index::active()?;
@@ -616,16 +725,21 @@ impl Track {
                 )?;
                 continue;
             }
-            let block = self.frame(&data, pos)?;
-            if let Some(last) = previous {
-                m.samples.extend(
-                    last[self.n..]
-                        .iter()
-                        .zip(&block)
-                        .map(|(x, y)| [(x[0] + y[0]) as f32, (x[1] + y[1]) as f32]),
-                );
+            let mut center = self.n / 2;
+            for block in self.frame(&data, pos)? {
+                let (front, back) = block.split_at(block.len() / 2);
+                self.overlap(&mut out, center, &previous, front);
+                previous.clear();
+                previous.extend_from_slice(back);
+                center += front.len();
             }
-            previous = Some(block);
+            if primed {
+                m.samples
+                    .extend(out[..self.n].iter().map(|v| v.map(|x| x as f32)))
+            }
+            primed = true;
+            out.copy_within(self.n.., 0);
+            out[self.n..].fill([0.; 2]);
         }
         Some(())
     }
@@ -759,7 +873,14 @@ mod tests {
             let t = track(&header(), d)?;
             t.frame(&d[..128], 17)
         };
-        assert!(check(&data).unwrap().iter().flatten().all(|x| *x == 0.));
+        assert!(
+            check(&data)
+                .unwrap()
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|x| *x == 0.)
+        );
         for bit in [4, 6, 17, 27, 28, 29, 30, 31, 32, 33] {
             let mut bad = data.clone();
             bad[bit / 8] ^= 128 >> (bit % 8);

@@ -2076,6 +2076,107 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional multichannel matrices and stereo downmix OK")
+    # Shared subframe layouts. Alternate short and full frames across
+    # buffer refills, including scale reuse and delayed first activity.
+    for channels in (1,2):
+        for depth in (1,2,3,4):
+            stem=f"pro-short-{channels}-{depth}"
+            fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,1024,16,18,16,
+                     4 if channels==1 else 3,0,0,64+8*depth)
+            payload=bytearray()
+            for i in range(37):
+                shift=0 if i%5==4 else depth
+                n=2048>>shift
+                bands=[26,26,23,19,14][shift]
+                body="1"+("1"*([0,1,6,14,45][depth]) if shift else ("00" if depth==3 else "0"))
+                first=i%2 if shift else 0
+                for j in range(1<<shift):
+                    body+=("000" if channels==1 else "00000") if not j else ("00" if channels==1 else "000")
+                    if channels==2:
+                        body+="10" if i%2 else "01"
+                    if j<first:
+                        body+="0"*channels
+                        continue
+                    body+="1"*channels+"1"+"0"*((n.bit_length()-2)*channels)
+                    body+=f"{(i+j)%12:06b}"+("00000" if channels==2 else "")
+                    for ch in range(channels):
+                        if j:
+                            body+=str(int(j==first))
+                        if j==first:
+                            body+="00"+"".join(("001","01")[(k+ch)%2] for k in range(bands))
+                    for ch in range(channels):
+                        body+="0"+("00"+str((i+j+ch)%2))*(11+ch)+"0101011"
+                body+="00"
+                packet=f"{i%16:04b}00"+"0"*14+f"{len(body)+14:014b}"+body
+                payload+=int(packet.ljust(8192,"0"),2).to_bytes(1024,"big")
+            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+            (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+            ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            actual=array.array("f",example("pcm",stem+".wav"))
+            assert len(actual)==36*4096 and len(ref)==36*2048*channels
+            error=max(abs(a-ref[k//2*channels+k%channels]) for k,a in enumerate(actual))
+            assert error<0.000002,(stem,error)
+            assert actual.tobytes()==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional shared subframes and transitions OK")
+    # Mix unequal subframes in one frame. Each of the three possible
+    # half-window positions meets both long and short neighbors.
+    for channels in (1,2,6):
+        stem=f"pro-mixed-windows-{channels}"
+        fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
+                 {1:4,2:3,6:63}[channels],0,0,80)
+        payload=bytearray()
+        for i in range(38):
+            layout=[(1,2,2),(2,1,2),(2,2,1),(0,)][i%4]
+            body="1"+"".join(["0","10","11"][k] for k in
+                             (layout[:-1] if layout[-1]==2 else layout))
+            for j,shift in enumerate(layout):
+                body+=("000" if channels==1 else "00000") if not j else ("00" if channels==1 else "000")
+                body+={1:"",2:"10",6:"1111110"}[channels]
+                if j!=(i//4)%len(layout):
+                    body+="0"*channels
+                    continue
+                body+="1"+"0"*(channels-1)+"1"+"0"*((10-shift)*channels)
+                body+="000011"+("" if channels==1 else "000"+"0"*channels)
+                body+=(("1" if j else "")+"00"+"1"*[26,26,23][shift])*channels
+                body+="0"+("00"+str(i%2))*23+"0101011"
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+            payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==37*4096 and len(ref)==37*2048*channels
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref[::channels]))<0.000002
+        example("seek",stem+".wav")
+    print("WMA Professional mixed subframe sizes OK")
+    # Reuse a stepped envelope across both directions of a size change.
+    # Encode enough consecutive coefficients to expose boundary rounding.
+    fmt=pack("<HHIIHHHHIIII",0x162,1,44100,32000,1024,16,18,16,4,0,0,80)
+    payload=bytearray()
+    for i in range(35):
+        layout=[(1,2,2),(2,1,2),(2,2,1)][i%3]
+        body=["11011","11110","1111110"][i%3]
+        for j,shift in enumerate(layout):
+            body+=("00" if j else "000")+"11"+"0"*(10-shift)+"000000"
+            if j:
+                body+="0"
+            else:
+                body+="00"+("001" if i%2 else "01")*(26 if shift==1 else 23)
+            body+="0"+("00"+str((j+i)%2))*((2048>>shift)-1)+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*14+f"{len(body)+14:014b}"+body
+        payload+=int(packet.ljust(8192,"0"),2).to_bytes(1024,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+    (root/"pro-remap.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ref=array.array("f",ff("-i","pro-remap.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","pro-remap.wav"))
+    assert len(actual)==2*len(ref)==34*4096
+    assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002
+    example("seek","pro-remap.wav")
+    print("WMA Professional cross-size scale reuse OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

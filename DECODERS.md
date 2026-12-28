@@ -325,7 +325,7 @@ reference decodes returned the expected samples but also reported a
 drain error. Interoperability with real encoder output is unverified.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-8- to 32-bit audio with one to eight channels, 18 bytes of codec data and options 0x40, 0x42, 0x44 or 0x46.
+8- to 32-bit audio with one to eight channels, 18 bytes of codec data and base options 0x40, 0x42, 0x44 or 0x46.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
 Default transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
 22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
@@ -377,8 +377,19 @@ routes left and right directly, mixes center and back center to both
 sides at 1/√2, mixes side and rear speakers to the corresponding side
 at 1/√2 and omits LFE. Multichannel input requires a speaker mask.
 Tests compare this mix with independently decoded channels in WAV and ASF.
-Unsupported tools include custom stereo matrices, shorter subframes
-and frames extending across more than two packets.
+Custom stereo matrices and frames extending across more than two
+packets remain unsupported.
+
+Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
+The decoder accepts a shared layout across channels, including unequal
+transform lengths down to 128 samples. Adjacent transforms overlap on
+the shorter window, even across packet boundaries. Reused envelopes
+map each new band midpoint to the original scale grid. The gain and the
+run width for escaped coefficients follow the current subframe.
+Tests include 128–2048 sample transitions, mixed layouts, silent leading
+blocks, stereo coupling, six-channel input and random seeks. Independent
+channel layouts and differential updates to an existing scale envelope
+remain unsupported.
 
 The vector decoder reads groups of four coefficients. Book 126 contains
 126 groups and a prefix that switches to two pairs. Book 127 contains
