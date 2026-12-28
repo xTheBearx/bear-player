@@ -49,6 +49,14 @@ FILES = {
     "dts.wav": ["-vn", *DTS],
     "flac.flac": ["-vn", "-c:a", "flac"],
     "opus.opus": ["-vn", "-c:a", "libopus"],
+    "mpeg2.mxf": ["-c:v", "mpeg2video", "-g", "6", "-bf", "2", "-b:v", "2M", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le"],
+    "h264.mxf": X264 + ["-c:a", "pcm_s16le"],
+    "prores.mxf": ["-c:v", "prores_ks", "-profile:v", "0", "-c:a", "pcm_s24le"],
+    "prores.mkv": ["-c:v", "prores_ks", "-profile:v", "0", "-c:a", "pcm_s16le"],
+    "dnxhr.mxf": ["-c:v", "dnxhd", "-profile:v", "dnxhr_lb", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le"],
+    "dnxhr-front.mov": ["-c:v", "dnxhd", "-profile:v", "dnxhr_lb", "-pix_fmt", "yuv422p", "-c:a", "pcm_s16le", "-movflags", "faststart"],
+    "dv.dv": ["-s", "720x576", "-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+    "dv.mxf": ["-s", "720x576", "-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
     "wav.wav": ["-vn", "-c:a", "pcm_s16le"],
 }
 # Least share of the time line that must be right, for pictures and sound.
@@ -58,12 +66,14 @@ INDEX = {("xvid.avi", "start"), ("div3.avi", "start"), ("mpeg4.mp4", "start"), (
          ("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
          ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
          ("h264.mkv", "start"), ("hevc.mkv", "start"), ("dts.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start"),
-         ("theora.ogv", "start"), ("ffv1.mkv", "start"), ("huffyuv.avi", "start")}
+         ("theora.ogv", "start"), ("ffv1.mkv", "start"), ("huffyuv.avi", "start"),
+         ("dnxhr-front.mov", "start")}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 # Nothing marks the sound in media data without an index, and Vorbis needs its
 # headers.
-MUTE = {("vp8.webm", "start"), ("h264-inband.mp4", "cut"), ("h264-inband.mp4", "end")}
+MUTE = {("vp8.webm", "start"), ("h264-inband.mp4", "cut"), ("h264-inband.mp4", "end"),
+        ("prores.mkv", "start")}
 # Such files have no times, or none that say how much is missing in front, so
 # places on the time line are estimated.
 CLOCKLESS = {"h264.h264", "mp3.mp3"}

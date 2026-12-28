@@ -149,6 +149,8 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         "V_MJPEG" => Codec::Jpeg,
         "V_THEORA" => Codec::Theora,
         "V_FFV1" => Codec::Ffv1,
+        // The private data is the name of the flavour.
+        "V_PRORES" => Codec::Prores,
         "V_UNCOMPRESSED" => Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?),
         "A_OPUS" => Codec::Opus,
         "A_VORBIS" => Codec::Vorbis,
@@ -168,7 +170,16 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
             data = tail;
             c
         }
-        "V_QUICKTIME" => Codec::Other("QuickTime video".into()),
+        "V_QUICKTIME" => {
+            let entry = private.get(8..).unwrap_or_default();
+            match private.get(4..8).and_then(|n| mp4::picture(n, entry)) {
+                Some(t) => {
+                    data = t.private;
+                    t.codec
+                }
+                None => Codec::Other("QuickTime video".into()),
+            }
+        }
         "A_MS/ACM" => {
             let (c, tail, f) = avi::sound(private)?;
             data = tail;
@@ -188,7 +199,6 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         n => Codec::Other(
             match n {
-                "V_PRORES" => "Apple ProRes",
                 "A_TRUEHD" => "Dolby TrueHD",
                 "A_WAVPACK4" => "WavPack",
                 "A_TTA1" => "TTA",
@@ -279,6 +289,8 @@ fn guess(b: &[u8]) -> Option<Track> {
         Codec::Vp8
     } else if b.first()? >> 6 == 2 && b.windows(3).take(4).any(|w| w == [0x49, 0x83, 0x42]) {
         Codec::Vp9
+    } else if let Some(codec) = crate::camera::guess(b) {
+        codec
     } else if crate::ac3::header(b).is_some() {
         Codec::Dolby
     } else if crate::dts::sync(b).is_some() {

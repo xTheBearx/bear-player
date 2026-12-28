@@ -689,6 +689,7 @@ impl Decoder {
     }
     // Allocate a frame, or continue one with its other field.
     fn begin(&mut self) -> Option<Current> {
+        self.refit()?;
         let s = self.sequence.as_ref()?;
         let p = &self.p;
         let field = p.structure != FRAME;
@@ -873,15 +874,27 @@ impl Decoder {
         if m.w == 0 || !self.sized {
             m.dimensions(s.w, s.h, s.fps)?
         }
-        let size = Picture::new(s).planes.map(|p| p.len());
-        if self
-            .refs
-            .iter()
-            .flatten()
-            .any(|r| r.planes.each_ref().map(Vec::len) != size || r.strides[0] != 16 * s.columns)
-        {
+        Some(())
+    }
+    /// Drop references of another size. A sequence header alone does not tell
+    /// the colour layout yet, so only a picture can decide.
+    fn refit(&mut self) -> Option<()> {
+        let s = self.sequence.as_ref()?;
+        let chroma = [s.shifts().0, s.shifts().1];
+        let stride = 16 * s.columns;
+        let size = [stride, 16 * s.rows];
+        let fits = |p: &Picture| {
+            p.strides[0] == stride
+                && p.planes[0].len() == size[0] * size[1]
+                && p.strides[1] == stride >> chroma[0]
+                && p.planes[1].len() == (size[0] >> chroma[0]) * (size[1] >> chroma[1])
+        };
+        if self.refs.iter().flatten().any(|r| !fits(r)) {
             self.refs = Default::default();
-            self.current = None;
+            self.current = None
+        }
+        if self.current.as_ref().is_some_and(|c| !fits(&c.picture)) {
+            self.current = None
         }
         Some(())
     }

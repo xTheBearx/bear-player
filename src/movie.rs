@@ -178,7 +178,9 @@ impl View {
         }
         match t.codec {
             // These describe the size in their own headers.
-            Codec::Vp8 | Codec::Vp9 | Codec::Av1 => (m.w, m.h) = (0, 0),
+            Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Prores | Codec::Dnx | Codec::Dv => {
+                (m.w, m.h) = (0, 0)
+            }
             Codec::Jpeg => {
                 let first = order
                     .iter()
@@ -384,7 +386,9 @@ impl Ear {
                     n
                 }
                 (Codec::Pcm, Some(f)) => p.size as usize / f.stride.max(1) * f.unit,
-                (Codec::Opus | Codec::Flac | Codec::Alac, _) if length > 0 => length,
+                (Codec::Opus | Codec::Flac | Codec::Alac | Codec::DvSound, _) if length > 0 => {
+                    length
+                }
                 (Codec::Mpa | Codec::Dolby | Codec::Dts, _) if t.joined.is_some() && length > 0 => {
                     length
                 }

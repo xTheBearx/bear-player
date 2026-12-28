@@ -33,7 +33,7 @@ Some formats describe their contents in one place only. An MP4 or MOV file needs
 
 **File → Repair with a healthy file…** gives an MP4 or MOV recording a new index when its own was never written, for example after the battery of a camera ran out. Choose any intact recording from the same camera or program with the same settings. The player finds the pictures and the sound in the damaged file, writes a copy named “(repaired)” beside it and plays that. The damaged file is not changed. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound. Opus sound cannot be recovered. `python3 tests/repair.py` checks it.
 
-`python3 tests/partial.py` damages 21 kinds of files in six ways each and compares what is left with the whole file.
+`python3 tests/partial.py` damages 41 kinds of files in six ways each and compares what is left with the whole file.
 
 ## Default applications
 
@@ -107,6 +107,10 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | MPEG-4 Part 2 (Xvid, DivX) | Simple and Advanced Simple profiles with B pictures, global motion, quarter samples and interlaced coding in AVI, Matroska, MP4, MOV, 3GP, MPEG-TS and raw files. See [checks and limits](DECODERS.md) |
 | MS-MPEG4, WMV1, WMV2 | Versions 1 to 3, known as DIV3, MP42 and MP43, and Windows Media Video 7 and 8 in AVI, Matroska and ASF |
 | H.263, Sorenson Spark, VP6 | H.263 and H.263+ in AVI, 3GP and raw files, Spark and progressive VP6 in FLV and AVI |
+| ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, progressive and interlaced, in MOV, MP4, Matroska and MXF. Alpha is ignored. See [checks and limits](DECODERS.md) |
+| DNxHD, DNxHR | 8, 10 and 12 bits, 4:2:2 and 4:4:4, in MOV, Matroska, AVI, MXF and raw files |
+| DV, DVCPRO | DV25, DVCPRO50 and DVCPRO HD with their own sound, as raw files and in AVI, MOV, Matroska and MXF |
+| MXF | OP1a, OP1b and OP-Atom with the formats above, MPEG-2 (XDCAM, IMX), H.264 (AVC-Intra) and PCM. Files without index or end play as well |
 | Theora and VP3 | Every pixel format, cropping, several quantizers per picture and repeated pictures in Ogg, Matroska and AVI |
 | FFV1 | Versions 0, 1 and 3 with range and Golomb coding, 8 to 16 bits, gray, YCbCr, RGB and alpha layouts, in AVI, Matroska and MOV |
 | HuffYUV and FFVHUFF | Left, plane and median prediction, interlaced files, 8 to 16 bits, in AVI, Matroska and MOV |

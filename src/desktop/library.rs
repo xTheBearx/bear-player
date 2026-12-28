@@ -27,7 +27,7 @@ fn category(p: &Path) -> usize {
         "mp4" | "ivf" | "ts" | "mpg" | "mpeg" | "vob" | "m1v" | "m2v" | "m2ts" | "mts" | "mov"
         | "mkv" | "avi" | "y4m" | "264" | "h264" | "h265" | "265" | "hevc" | "avc" | "divx"
         | "flv" | "m4v" | "3gp" | "3g2" | "h263" | "263" | "webm" | "wmv" | "asf" | "ogv"
-        | "ogm" | "mxf" | "dv" | "dif" | "vvc" | "h266" | "266" | "obu" => 2,
+        | "ogm" | "mxf" | "dv" | "dif" | "vvc" | "h266" | "266" | "obu" | "dnxhd" | "dnxhr" => 2,
         _ => 1,
     }
 }

@@ -43,6 +43,8 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "avi divx", "video/vnd.avi"),
     (1, "flv", "video/x-flv"),
     (1, "h263 263", "video/h263"),
+    (1, "dnxhd dnxhr", "video/x-dnxhd"),
+    (1, "dv dif", "video/x-dv"),
     (1, "h264 264 avc", "video/x-h264"),
     (1, "h265 265 hevc", "video/x-h265"),
     (1, "ifo", "application/x-dvd-ifo"),
@@ -52,6 +54,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "mov", "video/quicktime"),
     (1, "ogv ogm", "video/ogg video/x-ogm+ogg"),
     (1, "mp4 m4v", "video/mp4"),
+    (1, "mxf", "application/mxf"),
     (1, "ts mts m2ts", "video/mp2t"),
     (1, "webm", "video/webm"),
     (1, "wmv", "video/x-ms-wmv"),
@@ -234,6 +237,9 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
                     | "bw64"
                     | "ivf"
                     | "y4m"
+                    | "dnxhd"
+                    | "dnxhr"
+                    | "dif"
                     | "h264"
                     | "264"
                     | "avc"
@@ -322,7 +328,7 @@ mod tests {
             assert!(f.mimes.split_whitespace().all(|mime| mimes.insert(mime)));
         }
         for group in 0..GROUPS.len() {
-            assert!(windows.iter().filter(|v| v.group == group).count() <= 32);
+            assert!(windows.iter().filter(|v| v.group == group).count() <= 40);
         }
         let selected: Vec<_> = windows
             .into_iter()

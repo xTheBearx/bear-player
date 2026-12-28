@@ -73,12 +73,17 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"HFYU" | b"FFVH" => Codec::Huff,
         b"FFV1" => Codec::Ffv1,
         b"ULRG" | b"ULRA" | b"ULY0" | b"ULY2" | b"ULY4" | b"ULH0" | b"ULH2" => name("Ut Video"),
-        b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
+        b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVH1" | b"DVC " | b"DVCS" | b"DVIS"
+        | b"CDVC" | b"CDVH" | b"CDV5" | b"PDVC" | b"SL25" | b"AVD1" | b"DVPP" => Codec::Dv,
+        b"DVSL" | b"SLDV" => name("DV with long play compression"),
+        b"AVDN" | b"AVDH" => Codec::Dnx,
+        b"APCN" | b"APCH" | b"APCS" | b"APCO" | b"AP4H" | b"AP4X" => {
+            return Some((Codec::Prores, four.to_ascii_lowercase().to_vec()));
+        }
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
         b"WMV1" => Codec::Mpeg4(Flavour::Microsoft(4)),
         b"WMV2" => Codec::Mpeg4(Flavour::Microsoft(5)),
-        b"AVDN" => name("Avid DNxHD"),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
         b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),
         b"MAGY" | b"M8RG" | b"M8Y0" => name("MagicYUV"),
@@ -371,7 +376,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             id[..2].iter().all(u8::is_ascii_digit)
                 && matches!(
                     &id[2..4],
-                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"AC"
+                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"__" | b"AC"
                 )
         };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
@@ -502,6 +507,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             frames::order(input, t)?
         }
     }
+    let tapes = layout.tracks.iter().filter(|t| t.tag == "iavs");
+    let sound: Option<Vec<_>> = tapes.map(|t| dv::voices(input, t)).collect();
+    layout.tracks.extend(sound?.into_iter().flatten());
     layout.origin = layout.damaged.then_some(0.);
     layout
         .tracks
@@ -559,6 +567,9 @@ fn spread(layout: &mut Layout, lost: &[(u64, u64)], end: u64) {
     }
 }
 fn guess(b: &[u8]) -> Option<Track> {
+    if let Some(codec) = crate::camera::guess(b) {
+        return Some(Track::new(codec, "recovered"));
+    }
     if b.starts_with(&[0xff, 0xd8]) {
         return Some(Track::new(Codec::Jpeg, "recovered"));
     }
@@ -620,6 +631,12 @@ fn describe(b: &[u8]) -> Option<(Track, State)> {
                 t.fps = 25.;
                 (s.rate, s.scale) = (25., 1.)
             }
+            t
+        }
+        // Frames of a tape with their sound.
+        b"iavs" => {
+            let mut t = Track::new(Codec::Dv, "iavs");
+            t.fps = s.rate / s.scale;
             t
         }
         b"auds" => {
