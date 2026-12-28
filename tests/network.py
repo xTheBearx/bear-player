@@ -1,4 +1,5 @@
 """Loopback HTTPS, HLS and cleanup checks. No external media or server."""
+import base64
 import functools
 import http.server
 import os
@@ -51,6 +52,10 @@ with tempfile.TemporaryDirectory() as tmp:
         job.start()
         try:
             env=dict(os.environ,CURL_CA_BUNDLE=str(root/"ca.crt"),TMPDIR=tmp,NO_PROXY="127.0.0.1")
+            radio=serve/"radio.eac3"
+            radio.write_bytes(base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())*35)
+            subprocess.run(["target/release/examples/remote",f"radio+https://127.0.0.1:{http.server_port}/radio.eac3",radio],
+                           check=True,env=env,timeout=30)
             for name in ["movie.ts","master.m3u8","main.mpd"]:
                 subprocess.run(["target/release/examples/remote",f"https://127.0.0.1:{http.server_port}/{name}",
                                 root/"fragments.mp4" if name=="main.mpd" else serve/"movie.ts"],check=True,env=env,timeout=30)

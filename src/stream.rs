@@ -345,6 +345,7 @@ impl Media {
 // One checkpoint per 256 packets. Reconstruct transform overlap and the
 // MPEG reservoir from preceding packets after a non-sequential seek.
 pub(super) struct Compressed {
+    end: u64,
     unit: usize,
     rate: usize,
     frames: usize,
@@ -367,6 +368,38 @@ fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
         let (i, _, _, len) = aac::header(h)?;
         Some((aac::RATES[i], len, 1024))
     }
+}
+fn packet_span<R: Read + Seek>(
+    f: &mut BufReader<R>,
+    pos: u64,
+    end: u64,
+    h: &[u8],
+) -> Option<(usize, usize, usize)> {
+    // The reader is immediately after the seven-byte header. Peek
+    // within the existing buffer so indexing does not seek per frame.
+    let (r, mut n, u) = packet(h)?;
+    let mut skip = n.checked_sub(7)?;
+    let mut id = 0;
+    loop {
+        if pos + n as u64 > end {
+            return None;
+        }
+        f.seek_relative(skip as i64).ok()?;
+        if ac3::header(h).is_none() || pos + n as u64 + 7 > end {
+            break;
+        }
+        let mut next = [0; 7];
+        f.read_exact(&mut next).ok()?;
+        if !ac3::dependent(&next) {
+            f.seek_relative(-7).ok()?;
+            break;
+        }
+        let bytes = ac3::extension_size(&next, id, r, u)?;
+        n += bytes;
+        skip = bytes - 7;
+        id += 1;
+    }
+    Some((r, n, u))
 }
 impl Compressed {
     pub(super) fn specs(&self) -> (usize, usize) {
@@ -406,14 +439,13 @@ impl Compressed {
             if end - pos == 128 && h.starts_with(b"TAG") {
                 break;
             }
-            let (r, n, u) = packet(&h)?;
+            let (r, n, u) = packet_span(f, pos, end, &h)?;
             if r != rate || u != unit || pos + n as u64 > end {
                 return None;
             }
             if frames % 256 == 0 {
                 anchors.push(pos)
             }
-            f.seek_relative(n as i64 - 7).ok()?;
             pos += n as u64;
             frames += 1;
         }
@@ -431,6 +463,7 @@ impl Compressed {
             unit,
             rate,
             frames,
+            end,
             anchors,
             next: 0,
             pos: base,
@@ -464,7 +497,8 @@ impl Compressed {
             self.next = warm / 256 * 256;
             self.pos = self.anchors[self.next / 256];
             while self.next < warm {
-                let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
+                let h = read(f, self.pos, 7)?;
+                let (_, len, _) = packet_span(f, self.pos, self.end, &h)?;
                 self.pos += len as u64;
                 self.next += 1
             }
@@ -473,7 +507,8 @@ impl Compressed {
         m.rate = self.rate as u32;
         m.samples.clear();
         while self.next < self.frames.min(target + 12) {
-            let (_, len, _) = packet(&read(f, self.pos, 7)?)?;
+            let h = read(f, self.pos, 7)?;
+            let (_, len, _) = packet_span(f, self.pos, self.end, &h)?;
             let b = read(f, self.pos, len)?;
             let before = m.samples.len();
             let result = if ac3::header(&b).is_some() {

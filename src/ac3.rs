@@ -266,6 +266,7 @@ const STRATEGY: [[usize; 6]; 32] = [
 #[derive(Default)]
 struct Enhanced {
     active: bool,
+    stream_type: usize,
     block: usize,
     change: [bool; 6],
     coupled: [bool; 6],
@@ -281,6 +282,7 @@ struct Enhanced {
     snr: usize,
 }
 struct Frame {
+    weights: [[f32; 2]; 6],
     seed: u32,
     e: Enhanced,
     ch: Vec<Channel>,
@@ -308,6 +310,7 @@ impl Frame {
                 rate,
                 ..Default::default()
             },
+            weights: Default::default(),
             seed: 0x6d2b79f5,
             join: [false; 5],
             e: Default::default(),
@@ -316,6 +319,49 @@ impl Frame {
             coords: [[0.; 18]; 5],
             remat: [false; 4],
         }
+    }
+    // ETSI TS 102 366 E.1.3.1.8, most significant channel first. A
+    // dependent channel replaces the same speaker in the core program.
+    fn route(&mut self, map: Option<u16>, d: &mut Decoder) -> Option<()> {
+        let mask = map.unwrap_or(
+            [
+                0xa000, 0x4000, 0xa000, 0xe000, 0xa100, 0xe100, 0xb800, 0xf800,
+            ][self.mode]
+                | u16::from(self.lfe),
+        );
+        let mut j = 0;
+        let side = std::f32::consts::FRAC_1_SQRT_2;
+        for bit in 0..16 {
+            let loc = 0x8000 >> bit;
+            if mask & loc == 0 {
+                continue;
+            }
+            let pair = matches!(bit, 5 | 6 | 9 | 10 | 11 | 13);
+            for k in 0..=usize::from(pair) {
+                let slot = self.weights.get_mut(j)?;
+                if d.suppress & loc == 0 {
+                    *slot = match bit {
+                        0 => [1., 0.],
+                        2 => [0., 1.],
+                        1 if self.n == 1 && map.is_none() => [1., 1.],
+                        3 => [side, 0.],
+                        4 => [0., side],
+                        14 | 15 => [0., 0.],
+                        _ if pair => {
+                            if k == 0 {
+                                [side, 0.]
+                            } else {
+                                [0., side]
+                            }
+                        }
+                        _ => [side, side],
+                    }
+                }
+                j += 1;
+            }
+        }
+        d.locations = mask;
+        (j == self.n + usize::from(self.lfe)).then_some(())
     }
     fn coupling(&mut self, b: &mut Bits) -> Option<()> {
         let n = self.n;
@@ -466,7 +512,7 @@ impl Frame {
                     640
                 }
             }
-            if b.flag()? {
+            if self.e.stream_type == 0 && b.flag()? {
                 b.skip(10)?
             }
         } else if b.flag()? {
@@ -552,7 +598,6 @@ impl Frame {
             }
         }
         let mut pcm = [[0f32; 2]; 256];
-        let layout = ["LR", "C", "LR", "LCR", "LRS", "LCRS", "LRab", "LCRab"][self.mode].as_bytes();
         for j in 1..=last {
             let c = &self.ch[j];
             let y = if c.short {
@@ -577,15 +622,7 @@ impl Frame {
             } else {
                 aac::inverse(&c.coeff)
             };
-            let weights = match layout.get(j - 1) {
-                Some(b'L') => [1., 0.],
-                Some(b'R') => [0., 1.],
-                Some(b'a') => [0.7071, 0.],
-                Some(b'b') => [0., 0.7071],
-                Some(b'C') if n == 1 => [1., 1.],
-                Some(_) => [0.7071, 0.7071],
-                None => [0., 0.],
-            };
+            let weights = self.weights[j - 1];
             for k in 0..256 {
                 let v = d.delay[j - 1][k] + y[k] * -512. * d.window[k];
                 d.delay[j - 1][k] = y[k + 256] * -512. * d.window[255 - k];
@@ -599,25 +636,43 @@ impl Frame {
     }
 }
 pub(super) struct Decoder {
+    extensions: Vec<Decoder>,
+    suppress: u16,
+    locations: u16,
     delay: [[f64; 256]; 6],
     window: Vec<f64>,
 }
 impl Default for Decoder {
     fn default() -> Self {
         Self {
+            extensions: vec![],
+            suppress: 0,
+            locations: 0,
             delay: [[0.; 256]; 6],
             window: aac::window(256, true),
         }
     }
 }
+pub(super) fn dependent(data: &[u8]) -> bool {
+    data.starts_with(&[11, 119])
+        && data.len() >= 6
+        && data[2] >> 6 == 1
+        && (11..=16).contains(&(data[5] >> 3))
+}
 pub(super) fn header(data: &[u8]) -> Option<(usize, usize)> {
+    if dependent(data) || (data.get(5)? >> 3 > 10 && data[2] & 0x38 != 0) {
+        return None;
+    }
+    component(data)
+}
+fn component(data: &[u8]) -> Option<(usize, usize)> {
     if !data.starts_with(&[11, 119]) {
         return None;
     }
     let id = *data.get(5)? >> 3;
     if (11..=16).contains(&id) {
         let size = 2 * ((u16::from_be_bytes([data[2], data[3]]) as usize & 2047) + 1);
-        if size < 7 || data[2] >> 6 != 0 {
+        if size < 7 || data[2] >> 6 == 3 {
             return None;
         }
         let rate = *[48000, 44100, 32000].get((data[4] >> 6) as usize)?;
@@ -637,8 +692,61 @@ pub(super) fn header(data: &[u8]) -> Option<(usize, usize)> {
         2 * (kb * 96000 / rate + if rate == 44100 { code & 1 } else { 0 }),
     ))
 }
+// Group only immediately following extension frames. The same duration
+// and sample rate apply to every substream of this presentation interval.
+pub(super) fn extension_size(data: &[u8], id: usize, rate: usize, samples: usize) -> Option<usize> {
+    if !dependent(data) || id >= 8 || ((data[2] >> 3) & 7) as usize != id {
+        return None;
+    }
+    let (r, n) = component(data)?;
+    (r == rate && samples == unit(data)?).then_some(n)
+}
+fn group_len(data: &[u8]) -> Option<usize> {
+    let (rate, mut len) = header(data)?;
+    let mut id = 0;
+    while dependent(data.get(len..)?) {
+        len += extension_size(&data[len..], id, rate, unit(data)?)?;
+        id += 1
+    }
+    Some(len)
+}
 impl Decoder {
     pub(super) fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let (rate, n) = header(data)?;
+        let samples = unit(data)?;
+        let mut rest = data.get(n..)?;
+        let mut parts = Vec::new();
+        while !rest.is_empty() {
+            let size = extension_size(rest, parts.len(), rate, samples)?;
+            parts.push(rest.get(..size)?);
+            rest = &rest[size..];
+        }
+        self.extensions.resize_with(parts.len(), Self::default);
+        self.suppress = 0;
+        let start = out.len();
+        let mut mix = Vec::new();
+        for (part, dec) in parts.iter().zip(&mut self.extensions) {
+            dec.suppress = 0;
+            let at = mix.len();
+            dec.single(part, &mut mix)?;
+            if mix.len() != at + samples || self.suppress & dec.locations != 0 {
+                return None;
+            }
+            self.suppress |= dec.locations;
+        }
+        self.single(&data[..n], out)?;
+        if out.len() != start + samples {
+            return None;
+        }
+        for ext in mix.chunks_exact(samples) {
+            for (dst, src) in out[start..].iter_mut().zip(ext) {
+                dst[0] += src[0];
+                dst[1] += src[1];
+            }
+        }
+        Some(())
+    }
+    fn single(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
         let mut b = Bits::new(data);
         if *data.get(5)? >> 3 > 10 {
             return self.enhanced(&mut b, out);
@@ -658,6 +766,7 @@ impl Decoder {
         }
         let lfe = b.flag()?;
         let mut f = Frame::new(mode, lfe, (data[4] >> 6) as usize);
+        f.route(None, self)?;
         f.seed ^= u16::from_be_bytes([data[2], data[3]]) as u32;
         for _ in 0..if mode == 0 { 2 } else { 1 } {
             b.skip(5)?;
@@ -686,7 +795,8 @@ impl Decoder {
 pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
     let mut d = Decoder::default();
     while !data.is_empty() {
-        let (rate, n) = header(data)?;
+        let (rate, _) = header(data)?;
+        let n = group_len(data)?;
         if (!m.samples.is_empty() && m.rate != rate as u32) || m.samples.len() + 1536 > LIMIT / 8 {
             return None;
         }
@@ -698,6 +808,7 @@ pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
 }
 impl Decoder {
     fn enhanced(&mut self, b: &mut Bits, out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let stream_type = (b.data[2] >> 6) as usize;
         b.skip(32)?;
         let rate = b.get(2)?;
         if rate == 3 {
@@ -716,8 +827,58 @@ impl Decoder {
                 b.skip(8)?
             }
         }
+        let map = if stream_type == 1 && b.flag()? {
+            Some(b.get(16)? as u16)
+        } else {
+            None
+        };
+        f.route(map, self)?;
+        f.e.stream_type = stream_type;
         if b.flag()? {
-            return None;
+            // E.1.2.2 mixing metadata is variable length. Consume it
+            // independently of the player's fixed stereo mix policy.
+            if mode > 2 {
+                b.skip(2)?
+            }
+            if mode > 2 && mode & 1 != 0 {
+                b.skip(6)?
+            }
+            if mode & 4 != 0 {
+                b.skip(6)?
+            }
+            if lfe && b.flag()? {
+                b.skip(5)?
+            }
+            if stream_type == 0 {
+                for _ in 0..2 + usize::from(mode == 0) {
+                    if b.flag()? {
+                        b.skip(6)?
+                    }
+                }
+                match b.get(2)? {
+                    1 => b.skip(5)?,
+                    2 => b.skip(12)?,
+                    3 => {
+                        let bytes = b.get(5)? + 2;
+                        b.skip(bytes * 8)?
+                    }
+                    _ => {}
+                }
+                if mode < 2 {
+                    for _ in 0..2 - mode {
+                        if b.flag()? {
+                            b.skip(14)?
+                        }
+                    }
+                }
+                if b.flag()? {
+                    for _ in 0..count {
+                        if count == 1 || b.flag()? {
+                            b.skip(5)?
+                        }
+                    }
+                }
+            }
         }
         if b.flag()? {
             b.skip(5)?;
@@ -734,8 +895,11 @@ impl Decoder {
             }
             b.skip(1)?
         }
-        if count != 6 {
+        if stream_type == 0 && count != 6 {
             b.skip(1)?
+        }
+        if stream_type == 2 && (count == 6 || b.flag()?) {
+            b.skip(6)?
         }
         if b.flag()? {
             let len = 1 + b.get(6)?;
@@ -787,7 +951,7 @@ impl Decoder {
                 e.exponents[i][n + 1] = b.get(1)?
             }
         }
-        if count == 6 || b.flag()? {
+        if stream_type == 0 && (count == 6 || b.flag()?) {
             b.skip(n * 5)?
         }
         if e.snr == 0 {
@@ -827,7 +991,7 @@ fn noise(seed: &mut u32, exp: i32) -> f64 {
     (*seed as i32 as f64) * 2f64.powi(-31 - exp) * std::f64::consts::FRAC_1_SQRT_2
 }
 pub(super) fn unit(data: &[u8]) -> Option<usize> {
-    header(data)?;
+    component(data)?;
     Some(if data[5] >> 3 <= 10 {
         1536
     } else {

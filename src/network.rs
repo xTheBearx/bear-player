@@ -300,11 +300,24 @@ impl Radio {
             return Ok(None);
         }
         let h = &self.bytes[self.pos..];
-        let (mut rate, len) = mp3::header(h)
+        let (mut rate, mut len) = mp3::header(h)
             .or_else(|| ac3::header(h))
             .or_else(|| mp2::header(h).map(|(r, n, _)| (r, n)))
             .or_else(|| aac::header(h).map(|(i, _, _, len)| (aac::RATES[i], len)))
             .ok_or("Expected an MP3, MP2, ADTS AAC or AC-3 radio stream")?;
+        if ac3::header(h).is_some() {
+            let samples = ac3::unit(h).ok_or("Invalid Dolby frame")?;
+            let mut id = 0;
+            while self.ensure(len + 7)? {
+                let next = &self.bytes[self.pos + len..];
+                if !ac3::dependent(next) {
+                    break;
+                }
+                len += ac3::extension_size(next, id, rate, samples)
+                    .ok_or("Invalid E-AC-3 extension")?;
+                id += 1;
+            }
+        }
         if !self.ensure(len)? {
             return Err("Truncated radio packet".into());
         }

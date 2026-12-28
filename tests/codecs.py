@@ -382,6 +382,42 @@ with tempfile.TemporaryDirectory() as temp:
         pixels=example("rgb",name)
         assert len(pixels)==768 and max(abs(p-level) for p in pixels)<=2, (transfer,pixels[:3])
         example("seek",name)
+    # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
+    # interval. The custom map starts after chanmape at bit 52 of stream 1.
+    raw=base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())
+    core,dep=raw[:768],raw[768:]
+    def mapped(mask,stream=0):
+        bits=int.from_bytes(dep,"big")
+        shift=len(dep)*8-68
+        bits=(bits&~(65535<<shift))|(mask<<shift)
+        data=bytearray(bits.to_bytes(len(dep),"big"))
+        data[2]|=stream<<3
+        crc=0
+        for byte in data[2:-2]:
+            crc^=byte<<8
+            for _ in range(8):
+                crc=((crc<<1)^(0x8005 if crc&32768 else 0))&65535
+        data[-2:]=crc.to_bytes(2,"big")
+        return bytes(data)
+    assert mapped(512)==dep
+    for mask,channels in [(512,4),(40960,2)]:
+        name=f"dependent-{mask}.eac3"
+        (root/name).write_bytes((core+mapped(mask))*8)
+        pcm=array.array("f",example("pcm",name))
+        ref=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(pcm)==8*1536*2 and len(ref)==8*1536*channels
+        expected=[ref[i*channels+c]+(ref[i*channels+2+c]/math.sqrt(2) if channels==4 else 0)
+                  for i in range(8*1536) for c in range(2)]
+        assert math.sqrt(sum((x-y)**2 for x,y in zip(expected,pcm))/len(pcm))<0.0001
+        ff("-i",name,"-c","copy",name+".mkv")
+        assert example("pcm",name+".mkv")==pcm.tobytes()
+        example("seek",name,name+".mkv")
+    (root/"anchors.eac3").write_bytes(raw*258)
+    example("seek","anchors.eac3")
+    for invalid in [dep,core+dep[:-1],core+mapped(512,1),core+mapped(32768),raw+dep]:
+        (root/"bad.eac3").write_bytes(invalid)
+        assert b"Unsupported or invalid" in example("check","bad.eac3")
+    print("E-AC-3 dependent speaker mapping, packet grouping, malformed input and seeking OK")
     for codec in ("ac3","eac3"):
         for hz in (32000,44100,48000):
             name=f"pair-{hz}.{codec}"

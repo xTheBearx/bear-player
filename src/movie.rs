@@ -403,7 +403,7 @@ impl Movie {
             m.origin = first * self.unit;
             while self.acursor < end.div_ceil(self.unit) {
                 let p = read(r, self.audio[self.acursor])?;
-                if ac3::header(&p)? != (m.rate as usize, p.len()) || ac3::unit(&p)? != self.unit {
+                if ac3::header(&p)?.0 != m.rate as usize || ac3::unit(&p)? != self.unit {
                     return None;
                 }
                 d.frame(&p, &mut m.samples)?;

@@ -5,6 +5,17 @@ fn main() {
     let url = args.next().unwrap();
     let path = args.next().unwrap();
     let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
+    if m.is_radio() {
+        let expected = Media::open(Path::new(&path)).unwrap();
+        let mut samples = Vec::new();
+        while let Some(packet) = m.radio_packet().unwrap() {
+            assert!(!packet.is_empty());
+            samples.extend(packet);
+            assert!(samples.len() <= expected.samples.len())
+        }
+        assert_eq!(samples, expected.samples);
+        return;
+    }
     let mut expected = Media::playback(Path::new(&path)).unwrap();
     assert_eq!(m.duration(), expected.duration());
     if !m.frames.is_empty() {

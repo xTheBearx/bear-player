@@ -44,7 +44,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] PNG, BMP and GIF playback and slideshows
 - [x] MPEG-1/2 video and MPEG-TS
 - [x] AC-3 and independent E-AC-3 playback within the [documented subset](DECODERS.md)
-- [ ] Enhanced coupling, dependent streams, spectral extension and adaptive hybrid transforms
+- [x] E-AC-3 dependent streams, speaker maps, indexed seeking and radio playback
+- [ ] Enhanced coupling, spectral extension and adaptive hybrid transforms
 - [x] Vorbis in Ogg and audio-only WebM
 - [x] Opus SILK speech in Ogg and WebM, mono and stereo with seeking
 - [x] Opus CELT audio in Ogg and WebM with mono and stereo playback and seeking
