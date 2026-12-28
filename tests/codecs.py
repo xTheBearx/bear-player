@@ -1398,7 +1398,8 @@ with tempfile.TemporaryDirectory() as temp:
                             (2,11025,2),(2,12000,1),(2,16000,2),(2,24000,1),
                             (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]
     low=[(1,r,c,k) for r in (8000,11025,12000,16000,22050,24000,44100,48000)
-         for c in (1,2) for k in (24,28)]+[(1,32000,2,56),(1,22050,2,32),(1,24000,2,40)]
+         for c in (1,2) for k in (24,28)]+[(1,22050,2,32),(1,24000,2,40)]
+    low.extend((1,32000,c,k) for c in (1,2) for k in (24,28,32,38,39,40,48,51,52,56))
     for version,rate,ch,k in [(v,r,c,128) for v,r,c in fixed]+low:
         name=f"audio-v{version}-{rate}-{ch}"+(f"-{k}" if k!=128 else "")
         source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
@@ -1421,6 +1422,18 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"wma1-band.wav").write_bytes(wave)
     expected=array.array("f",ff("-i","wma1-band.wav","-f","f32le","-"))
     actual=array.array("f",example("pcm","wma1-band.wav"))
+    assert len(actual)==2*len(expected)
+    assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
+    # A nonzero high-band gain distinguishes the exact 60% cutoff
+    # from other cutoffs that use the same number of flags.
+    wave=bytearray((root/"audio-v1-32000-1-24.wav").read_bytes())
+    start=wave.index(b"data")+8
+    stride=int.from_bytes(wave[32:34],"little")
+    packet="10101000"+"10"+"1011010"+"01010"+"0"*24+"011110110"
+    wave[start+2*stride:start+3*stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    (root/"wma1-band32.wav").write_bytes(wave)
+    expected=array.array("f",ff("-i","wma1-band32.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","wma1-band32.wav"))
     assert len(actual)==2*len(expected)
     assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
     # Line spectral pairs. Feed all ten indices, varying the envelope

@@ -364,13 +364,10 @@ impl Track {
         // per channel, with a stereo allowance for mid/side coding.
         let budget = bitrate * if channels == 2 { 80 } else { 100 };
         let hz = rate as u64;
-        if bitrate < 24000
-            || (!v1 && (bitrate < 32000 || (rate < 44100 && bitrate < hz * 2)))
-            || (v1 && rate == 32000 && bitrate < 56000)
-        {
+        if bitrate < 24000 || (!v1 && (bitrate < 32000 || (rate < 44100 && bitrate < hz * 2))) {
             return None;
         }
-        let book = if rate < 44100 || budget >= 116 * hz {
+        let book = if rate < 32000 || budget >= 116 * hz {
             89
         } else if budget >= 72 * hz {
             110
@@ -384,6 +381,8 @@ impl Track {
             12000 if !v1 => Some(70),
             16000 => Some(50),
             22050 if v1 && budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
+            32000 if v1 && bitrate * 5 < 3 * hz * channels as u64 => Some(50),
+            32000 if v1 && bitrate * 5 < 4 * hz * channels as u64 => Some(60),
             24000 | 48000 if v1 && bitrate * 5 < 4 * hz * channels as u64 => Some(50),
             12000 | 24000 | 32000 | 48000 if v1 => Some(75),
             44100 | 48000 if budget < 61 * hz => Some(40),

@@ -200,12 +200,12 @@ Noise substitution follows the version, rate and per-channel bit budget.
 Both versions accept VLC and line spectral pair (LSP) exponents. The ten
 LSP tables were estimated from synthetic packets using normalized spectral
 envelopes. LSP output is approximate. WMA1 accepts streams from 24 kb/s
-except at 32 kHz, where the minimum is 56 kb/s pending validation of the
-lower-rate coefficient tables. At 22.05 kHz the stereo-adjusted bit budget
+at all nine rates. At 32 kHz the per-channel bit budget selects 50%,
+60% or 75% of Nyquist at thresholds of 0.6 and 0.8 bits per sample. At 22.05 kHz the stereo-adjusted bit budget
 selects 70% of Nyquist or disables substitution. At 24 kHz the per-channel
 budget selects 50% or 75%. WMA2 requires at least 32 kb/s and, below
 44.1 kHz, at least two coded bits per sample across the stream.
-At 44.1 and 48 kHz it selects among three pairs of coefficient tables,
+At 32, 44.1 and 48 kHz the decoder selects among three pairs of coefficient tables,
 restores high-frequency bands using the transmitted differential gains
 and tracks dither phase across seeks. Books 108 through 111 were measured
 with isolated coefficients of opposite sign, and book 112 with pairs of
