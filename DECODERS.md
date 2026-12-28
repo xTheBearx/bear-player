@@ -93,7 +93,7 @@ The Rust decoder reads the frame header, segmentation map, range-coded mode and 
 
 ## VP9
 
-The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single and compound motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size and frame-parallel probability state. Segment maps support temporal prediction, per-segment quantizer and filter adjustments, forced references and skip. Backward probability adaptation, scaled references and profiles 1–3 are incomplete.
+The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single and compound motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size. It supports frame-parallel and backward-adaptive probability updates and error-resilient context reset. Segment maps support temporal prediction, per-segment quantizer and filter adjustments, forced references and skip. Scaled references and profiles 1–3 are incomplete.
 
 ### Opus
 

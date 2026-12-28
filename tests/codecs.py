@@ -283,6 +283,13 @@ with tempfile.TemporaryDirectory() as temp:
            "-passlogfile","compound-pass",*(["-f","null","-"] if step=="1" else ["compound.ivf"]))
     compare_video("compound.ivf",60)
     example("seek","compound.ivf")
+    for flag in ("-frame-parallel","-error-resilient"):
+        name=flag[1:]+".ivf"
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","30",
+           "-c:v","libvpx-vp9","-threads","1","-b:v","250k","-g","15",
+           flag,"0" if flag=="-frame-parallel" else "1",name)
+        compare_video(name,30)
+        example("seek",name)
     for mode in (1,2,3,4):
         name=f"segmented-{mode}.ivf"
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","20","-c:v","libvpx-vp9",

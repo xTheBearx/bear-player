@@ -11,24 +11,107 @@ use tables::*;
 #[derive(Clone)]
 struct Prob {
     motion: motion::Motion,
-    coeff: [u8; 1728],
-    tx: [u8; 24],
-    skip: [u8; 3],
-    partition: [u8; 48],
+    uv: [Node; 90],
+    coeff: [Node; 1728],
+    tx: [Node; 24],
+    skip: [Node; 3],
+    partition: [Node; 48],
 }
 impl Default for Prob {
     fn default() -> Self {
         Self {
             motion: Default::default(),
-            coeff: COEFF,
-            tx: TX,
-            skip: [192, 128, 64],
-            partition: PART,
+            uv: UV.map(Node::new),
+            coeff: COEFF.map(Node::new),
+            tx: TX.map(Node::new),
+            skip: [192, 128, 64].map(Node::new),
+            partition: PART.map(Node::new),
+        }
+    }
+}
+// VP9 section 8.4. The forward updates in the compressed header determine
+// the decoding probability, but backward updates start at the saved value.
+#[derive(Clone)]
+struct Node {
+    value: u8,
+    counts: std::cell::Cell<[u32; 2]>,
+}
+impl Node {
+    fn new(value: u8) -> Self {
+        Self {
+            value,
+            counts: Default::default(),
+        }
+    }
+    fn record(&self, b: bool) {
+        let mut c = self.counts.get();
+        c[b as usize] += 1;
+        self.counts.set(c)
+    }
+    fn read(&self, r: &mut Bool) -> Option<bool> {
+        let b = r.bit(self.value)?;
+        self.record(b);
+        Some(b)
+    }
+    fn merge(&mut self, prior: &Node, sat: u64, factor: u64) {
+        let [a, b] = self.counts.take().map(u64::from);
+        let n = a + b;
+        self.value = prior.value;
+        if n != 0 {
+            let p = ((a * 256 + n / 2) / n).clamp(1, 255);
+            let weight = factor * n.min(sat) / sat;
+            self.value = ((self.value as u64 * (256 - weight) + p * weight + 128) >> 8) as u8
+        }
+    }
+}
+fn tree(r: &mut Bool, t: &[i8], p: &[Node]) -> Option<usize> {
+    let mut i = 0;
+    loop {
+        let v = t[i + p[i / 2].read(r)? as usize];
+        if v <= 0 {
+            return Some((-v) as usize);
+        }
+        i = v as usize
+    }
+}
+impl Prob {
+    fn finish(&mut self, prev: &Prob, parallel: bool, intra: bool, after_key: bool) {
+        let factor = if !intra && after_key { 128 } else { 112 };
+        for (node, prior) in self.coeff.iter_mut().zip(&prev.coeff) {
+            if parallel {
+                node.counts.take();
+            } else {
+                node.merge(prior, 24, factor)
+            }
+        }
+        let pairs = [
+            (&mut self.tx[..], &prev.tx[..]),
+            (&mut self.partition[..], &prev.partition[..]),
+            (&mut self.skip[..], &prev.skip[..]),
+            (&mut self.uv[..], &prev.uv[..]),
+            (&mut self.motion.intra[..], &prev.motion.intra[..]),
+            (&mut self.motion.y[..], &prev.motion.y[..]),
+            (&mut self.motion.mode[..], &prev.motion.mode[..]),
+            (&mut self.motion.filter[..], &prev.motion.filter[..]),
+            (&mut self.motion.single[..], &prev.motion.single[..]),
+            (&mut self.motion.comp[..], &prev.motion.comp[..]),
+            (&mut self.motion.comp_ref[..], &prev.motion.comp_ref[..]),
+            (&mut self.motion.mv[..], &prev.motion.mv[..]),
+        ];
+        for (now, old) in pairs {
+            for (node, prior) in now.iter_mut().zip(old) {
+                if parallel || intra {
+                    node.counts.take();
+                } else {
+                    node.merge(prior, 20, 128)
+                }
+            }
         }
     }
 }
 #[derive(Default)]
 struct Header {
+    intra_only: bool,
     ref_mode: usize,
     seg: Segments,
     levels: [i32; 8],
@@ -45,7 +128,7 @@ struct Header {
     context: usize,
     tile_x: usize,
     tile_y: usize,
-    prob: Prob,
+    prob: Box<Prob>,
     lossless: bool,
     tx: usize,
     level: i32,
@@ -72,11 +155,11 @@ impl Header {
         self.show = r.flag()?;
         let error = r.flag()?;
         let intra = !self.key && !self.show && r.flag()?;
+        self.intra_only = intra;
+        let reset = if !self.key && !error { r.get(2)? } else { 0 };
         if self.key {
             *dec = Decoder::default();
             self.refresh = 255
-        } else if !error {
-            r.skip(2)?
         }
         if self.key || intra {
             if r.get(24)? != 0x498342 {
@@ -125,17 +208,23 @@ impl Header {
         self.keep = !error && r.flag()?;
         self.parallel = error || r.flag()?;
         self.context = r.get(2)?;
-        if !self.key && !error {
+        if self.key || error {
+            if error || reset == 3 {
+                dec.contexts = Default::default()
+            } else if reset == 2 {
+                dec.contexts[self.context] = Default::default()
+            }
+            self.context = 0;
+            dec.adjust = [1, 0, -1, -1, 0, 0];
+            dec.seg = Segments::default();
+            dec.map.clear();
+        } else {
             self.prob = dec.contexts[self.context].clone()
         }
         self.level = r.get(6)? as i32;
         self.sharp = r.get(3)? as i32;
         if r.flag()? {
-            self.adjust = if self.key {
-                [1, 0, -1, -1, 0, 0]
-            } else {
-                dec.adjust
-            };
+            self.adjust = dec.adjust;
             if r.flag()? {
                 for d in &mut self.adjust {
                     if r.flag()? {
@@ -333,7 +422,7 @@ impl Picture {
             }
         }
         cell.skip = h.seg.feature(cell.seg, 3).is_some()
-            || r.bit(h.prob.skip[a.skip as usize + l.skip as usize])?;
+            || h.prob.skip[a.skip as usize + l.skip as usize].read(r)?;
         let ctx = match (y > 0, x > self.start) {
             (false, false) => 0,
             (true, false) => 2 * (a.reference == 0) as usize,
@@ -348,7 +437,7 @@ impl Picture {
         } else if let Some(id) = h.seg.feature(cell.seg, 2) {
             id != 0
         } else {
-            r.bit(h.prob.motion.intra[ctx])?
+            h.prob.motion.intra[ctx].read(r)?
         };
         let max = ((w.min(height) / 4).ilog2() as usize).min(3);
         cell.tx = if h.tx == 4 && max != 0 && !(inter && cell.skip) {
@@ -362,7 +451,7 @@ impl Picture {
             }
             let off = max * 6 + 3 * usize::from(u + v > max);
             let mut t = 0;
-            while t < max && r.bit(h.prob.tx[off + t])? {
+            while t < max && h.prob.tx[off + t].read(r)? {
                 t += 1
             }
             t
@@ -392,23 +481,22 @@ impl Picture {
                         16 => 2,
                         _ => 3,
                     };
-                    let mode = r.tree(
-                        &MODES,
-                        if h.key {
-                            &KY[(above * 10 + left) * 9..]
-                        } else {
-                            &h.prob.motion.y[group * 9..]
-                        },
-                    )?;
+                    let mode = if h.key {
+                        r.tree(&MODES, &KY[(above * 10 + left) * 9..])?
+                    } else {
+                        tree(r, &MODES, &h.prob.motion.y[group * 9..])?
+                    };
                     for b in j..j + sy {
                         cell.modes[2 * b + i..2 * b + i + sx].fill(mode)
                     }
                 }
             }
-            r.tree(
-                &MODES,
-                &(if h.key { &KU } else { &UV })[cell.modes[3] * 9..],
-            )?
+            let uv = cell.modes[3] * 9;
+            if h.key {
+                r.tree(&MODES, &KU[uv..])?
+            } else {
+                tree(r, &MODES, &h.prob.uv[uv..])?
+            }
         };
         for j in y..(y + height.div_ceil(8)).min(self.rows) {
             self.cells[j * self.cols + x..j * self.cols + (x + w.div_ceil(8)).min(self.cols)]
@@ -511,9 +599,14 @@ impl Picture {
         let l = x > self.start
             && (y..(y + n).min(self.rows)).any(|i| self.cells[i * self.cols + x - 1].h < n * 8);
         let ctx = 4 * log + 2 * l as usize + a as usize;
-        let p = &(if h.key { &KP } else { &h.prob.partition })[3 * ctx..];
+        let nodes = &h.prob.partition[3 * ctx..];
+        let p = if h.key {
+            std::array::from_fn::<_, 3, _>(|i| KP[3 * ctx + i])
+        } else {
+            std::array::from_fn(|i| nodes[i].value)
+        };
         let part = match (x + n / 2 < self.cols, y + n / 2 < self.rows) {
-            (true, true) => r.tree(&[0, 2, -1, 4, -2, -3], p)?,
+            (true, true) => r.tree(&[0, 2, -1, 4, -2, -3], &p)?,
             (true, false) => {
                 if r.bit(p[1])? {
                     3
@@ -530,6 +623,12 @@ impl Picture {
             }
             _ => 3,
         };
+        // Edge partitions imply branches that consume no bits.
+        if !h.key {
+            for i in 0..=part.min(2) {
+                nodes[i].record(i < part)
+            }
+        }
         if log == 0 || part != 3 {
             let w = if part >= 2 { 4 * n } else { 8 * n };
             let bh = if part % 2 == 1 { 4 * n } else { 8 * n };
@@ -553,7 +652,8 @@ pub(crate) struct Decoder {
     seg: Segments,
     map: Vec<u8>,
     slots: [Option<Arc<Picture>>; 8],
-    contexts: [Prob; 4],
+    contexts: [Box<Prob>; 4],
+    last_key: bool,
     adjust: [i32; 6],
     previous: Option<Arc<Picture>>,
 }
@@ -609,8 +709,15 @@ impl Decoder {
         self.seg = header.seg;
         self.adjust = header.adjust;
         if header.keep {
+            header.prob.finish(
+                &self.contexts[header.context],
+                header.parallel,
+                header.key,
+                self.last_key,
+            );
             self.contexts[header.context] = header.prob
         }
+        self.last_key = header.key && !header.intra_only;
         let pic = Arc::new(pic);
         for i in 0..8 {
             if header.refresh & (1 << i) != 0 {

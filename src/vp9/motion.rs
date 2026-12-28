@@ -2,33 +2,35 @@ use super::*;
 pub(super) type Mv = [i32; 2];
 #[derive(Clone)]
 pub(super) struct Motion {
-    pub intra: [u8; 4],
-    pub y: [u8; 36],
-    mode: [u8; 21],
-    filter: [u8; 8],
-    single: [u8; 10],
-    comp: [u8; 5],
-    comp_ref: [u8; 5],
-    mv: [u8; 69],
+    pub intra: [Node; 4],
+    pub y: [Node; 36],
+    pub(super) mode: [Node; 21],
+    pub(super) filter: [Node; 8],
+    pub(super) single: [Node; 10],
+    pub(super) comp: [Node; 5],
+    pub(super) comp_ref: [Node; 5],
+    pub(super) mv: [Node; 69],
 }
 impl Default for Motion {
     fn default() -> Self {
         Self {
-            intra: [9, 102, 187, 225],
-            y: Y,
+            intra: [9, 102, 187, 225].map(Node::new),
+            y: Y.map(Node::new),
             mode: [
                 2, 173, 34, 7, 145, 85, 7, 166, 63, 7, 94, 66, 8, 64, 46, 17, 81, 31, 25, 29, 30,
-            ],
-            filter: [235, 162, 36, 255, 34, 3, 149, 144],
-            comp: [239, 183, 119, 96, 41],
-            comp_ref: [50, 126, 123, 221, 226],
-            single: [33, 16, 77, 74, 142, 142, 172, 170, 238, 247],
+            ]
+            .map(Node::new),
+            filter: [235, 162, 36, 255, 34, 3, 149, 144].map(Node::new),
+            comp: [239, 183, 119, 96, 41].map(Node::new),
+            comp_ref: [50, 126, 123, 221, 226].map(Node::new),
+            single: [33, 16, 77, 74, 142, 142, 172, 170, 238, 247].map(Node::new),
             mv: [
                 32, 64, 96, 128, 224, 144, 192, 168, 192, 176, 192, 198, 198, 245, 216, 136, 140,
                 148, 160, 176, 192, 224, 234, 234, 240, 128, 216, 128, 176, 160, 176, 176, 192,
                 198, 198, 208, 208, 136, 140, 148, 160, 176, 192, 224, 234, 234, 240, 128, 128, 64,
                 96, 112, 64, 64, 96, 64, 128, 128, 64, 96, 112, 64, 64, 96, 64, 160, 128, 160, 128,
-            ],
+            ]
+            .map(Node::new),
         }
     }
 }
@@ -68,7 +70,7 @@ pub fn header(h: &mut Header, r: &mut Bool) -> Option<()> {
     }
     for v in &mut p.mv[..if h.hp { 69 } else { 65 }] {
         if r.bit(252)? {
-            *v = (2 * r.take(7)? + 1) as u8
+            v.value = (2 * r.take(7)? + 1) as u8
         }
     }
     Some(())
@@ -78,32 +80,38 @@ fn hp(h: &Header, mv: Mv) -> bool {
 }
 fn delta(r: &mut Bool, h: &Header, mut base: Mv) -> Option<Mv> {
     let p = &h.prob.motion.mv;
-    let joint = r.tree(&[0, 2, -1, 4, -2, -3], p)?;
+    let joint = tree(r, &[0, 2, -1, 4, -2, -3], p)?;
     let high = hp(h, base);
     for i in 0..2 {
         if joint & (2 >> i) == 0 {
             continue;
         }
         let q = &p[3 + i * 22..];
-        let sign = r.bit(q[0])?;
-        let class = r.tree(
+        let sign = q[0].read(r)?;
+        let class = tree(
+            r,
             &[
                 0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
             ],
             &q[1..],
         )?;
         let (d, offset) = if class == 0 {
-            let bit = r.bit(q[11])? as usize;
+            let bit = q[11].read(r)? as usize;
             (bit, bit * 3)
         } else {
             let mut d = 1 << class;
             for k in 0..class {
-                d |= (r.bit(q[12 + k])? as usize) << k
+                d |= (q[12 + k].read(r)? as usize) << k
             }
             (d, 6)
         };
-        let frac = r.tree(&[0, 2, -1, 4, -2, -3], &p[47 + i * 9 + offset..])?;
-        let last = !high || r.bit(p[65 + i * 2 + usize::from(class > 0)])?;
+        let frac = tree(r, &[0, 2, -1, 4, -2, -3], &p[47 + i * 9 + offset..])?;
+        // Large predictors imply a low bit of one. The motion histogram
+        // includes that bit even though the stream omits it.
+        if !high && h.hp {
+            p[65 + i * 2 + usize::from(class > 0)].record(true)
+        }
+        let last = !high || p[65 + i * 2 + usize::from(class > 0)].read(r)?;
         base[i] += ((d * 8 + frac * 2 + last as usize + 1) as i32) * if sign { -1 } else { 1 }
     }
     Some(base)
@@ -282,7 +290,7 @@ pub fn modes(
         [[0; 2]; 2]
     };
     let (ctx, base) = refs(pic, h, c, x, y, None);
-    let decode = |r: &mut Bool| r.tree(&[-2, 2, 0, 4, -1, -3], &prob.mode[ctx * 3..]);
+    let decode = |r: &mut Bool| tree(r, &[-2, 2, 0, 4, -1, -3], &prob.mode[ctx * 3..]);
     let small = c.w < 8 || c.h < 8;
     if h.seg.feature(c.seg, 3).is_some() {
         if small {
@@ -302,7 +310,7 @@ pub fn modes(
         } else {
             3
         };
-        r.tree(&[0, 2, -1, -2], &prob.filter[ctx * 2..])?
+        tree(r, &[0, 2, -1, -2], &prob.filter[ctx * 2..])?
     } else {
         h.filter
     };
@@ -445,7 +453,7 @@ fn references(r: &mut Bool, h: &Header, mut neighbors: Vec<Cell>) -> Option<(usi
         }
         _ => return None,
     };
-    let compound = h.ref_mode == 1 || h.ref_mode == 2 && r.bit(p.comp[ctx])?;
+    let compound = h.ref_mode == 1 || h.ref_mode == 2 && p.comp[ctx].read(r)?;
     neighbors.retain(|c| c.reference != 0);
     if compound {
         let ctx = match neighbors.as_slice() {
@@ -486,7 +494,7 @@ fn references(r: &mut Bool, h: &Header, mut neighbors: Vec<Cell>) -> Option<(usi
             }
             _ => return None,
         };
-        let var = if r.bit(p.comp_ref[ctx])? { v } else { u };
+        let var = if p.comp_ref[ctx].read(r)? { v } else { u };
         return Some(if flip { (var, fixed) } else { (fixed, var) });
     }
     let (one, two) = match neighbors.as_slice() {
@@ -537,8 +545,8 @@ fn references(r: &mut Bool, h: &Header, mut neighbors: Vec<Cell>) -> Option<(usi
         _ => return None,
     };
     Some((
-        if r.bit(p.single[2 * one])? {
-            2 + r.bit(p.single[2 * two + 1])? as usize
+        if p.single[2 * one].read(r)? {
+            2 + p.single[2 * two + 1].read(r)? as usize
         } else {
             1
         },

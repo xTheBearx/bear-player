@@ -1,5 +1,5 @@
 use super::*;
-pub fn update(r: &mut Bool, p: &mut u8) -> Option<()> {
+pub fn update(r: &mut Bool, p: &mut Node) -> Option<()> {
     if !r.bit(252)? {
         return Some(());
     }
@@ -18,7 +18,7 @@ pub fn update(r: &mut Bool, p: &mut u8) -> Option<()> {
         }
     };
     let n = MAP[code];
-    let old = *p as usize - 1;
+    let old = p.value as usize - 1;
     let m = old.min(254 - old);
     let delta = if n > 2 * m {
         n
@@ -27,7 +27,7 @@ pub fn update(r: &mut Bool, p: &mut u8) -> Option<()> {
     } else {
         m - n.div_ceil(2)
     };
-    *p = if old <= 127 {
+    p.value = if old <= 127 {
         (1 + delta) as u8
     } else {
         (255 - delta) as u8
@@ -118,14 +118,18 @@ pub fn coeff(
             _ => 5,
         };
         let p = &h.prob.coeff[start + (band * 6 + ctx) * 3..];
-        if check && !r.bit(p[0])? {
+        if check && !p[0].read(r)? {
             break;
         }
-        check = r.bit(p[1])?;
+        check = p[1].read(r)?;
         if !check {
             continue;
         }
-        let v = if !r.bit(p[2])? { 1 } else { value(r, p[2])? };
+        let v = if !p[2].read(r)? {
+            1
+        } else {
+            value(r, p[2].value)?
+        };
         energy[pos] = match v {
             1 => 1,
             2 => 2,
