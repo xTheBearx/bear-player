@@ -53,7 +53,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
 | VP9 | Profile 0 in IVF and WebM, including indexed keyframe seeking and superframes |
 | HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
-| Opus | Ogg and WebM with SILK speech or CELT audio. Mono or stereo at 48 kHz output. Hybrid packets are unsupported |
+| Opus | Ogg and WebM with SILK, CELT or hybrid audio. Mono or stereo at 48 kHz output |
 | Vorbis | Ogg, WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
 | MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. Fragmented AVC and AAC are supported |

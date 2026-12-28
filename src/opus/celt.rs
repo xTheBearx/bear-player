@@ -18,7 +18,7 @@ impl Range<'_> {
         }
         v
     }
-    fn tell(&self) -> i32 {
+    pub(super) fn tell(&self) -> i32 {
         (self.pos * 8 + self.raw_bits + 9) as i32 - (32 - self.range.leading_zeros()) as i32
     }
     fn frac(&self) -> i32 {
@@ -59,7 +59,7 @@ impl Range<'_> {
         };
         self.normalize();
     }
-    fn flag(&mut self, bits: usize) -> bool {
+    pub(super) fn flag(&mut self, bits: usize) -> bool {
         let n = 1 << bits;
         let yes = self.value < self.range >> bits;
         if yes {
@@ -69,7 +69,7 @@ impl Range<'_> {
         }
         yes
     }
-    fn uint(&mut self, n: u32) -> u32 {
+    pub(super) fn uint(&mut self, n: u32) -> u32 {
         if n <= 1 {
             return 0;
         }
@@ -987,7 +987,7 @@ impl Layout {
         spectra
     }
 }
-fn window(i: usize) -> f64 {
+pub(super) fn window(i: usize) -> f64 {
     let half = std::f64::consts::FRAC_PI_2;
     (half * (half * (i as f64 + 0.5) / 120.).sin().powi(2)).sin()
 }
@@ -1040,19 +1040,33 @@ impl Pitch {
 }
 impl Celt {
     pub(super) fn frame(&mut self, toc: u8, data: &[u8]) -> Option<Vec<[f64; 2]>> {
-        let lm = (toc >> 3 & 3) as usize;
-        let end = [13, 17, 19, 21][(toc >> 5 & 3) as usize];
+        self.decode(toc, Range::new(data))
+    }
+    pub(super) fn decode(&mut self, toc: u8, mut r: Range) -> Option<Vec<[f64; 2]>> {
+        let hybrid = toc < 128;
+        let (start, end, lm) = if hybrid {
+            (
+                17,
+                if toc & 16 == 0 { 19 } else { 21 },
+                2 + ((toc >> 3) & 1) as usize,
+            )
+        } else {
+            (
+                0,
+                [13, 17, 19, 21][(toc >> 5 & 3) as usize],
+                (toc >> 3 & 3) as usize,
+            )
+        };
         let ch = 1 + usize::from(toc & 4 != 0);
-        let mut layout = Layout::new(0, end, lm, ch);
-        let mut r = Range::new(data);
-        let budget = data.len() as i32 * 8;
-        let silence = budget <= 1 || r.flag(15);
+        let mut layout = Layout::new(start, end, lm, ch);
+        let budget = r.data.len() as i32 * 8;
+        let silence = r.tell() >= budget || (!hybrid && r.flag(15));
         let mut pitch = Pitch::default();
         let spectra = if silence {
             self.energy = [[-28.; 21]; 2];
             [vec![0.; 120 << lm], vec![0.; 120 << lm]]
         } else {
-            if r.tell() + 16 <= budget && r.flag(1) {
+            if !hybrid && r.tell() + 16 <= budget && r.flag(1) {
                 let octave = r.uint(6) as usize;
                 pitch.period = (16 << octave) + r.raw(4 + octave) as usize - 1;
                 pitch.gain = 3. * (1. + r.raw(3) as f64) / 32.;

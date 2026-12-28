@@ -97,7 +97,7 @@ The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single and
 
 ### Opus
 
-The native decoder supports SILK (TOC configurations 0–11) and CELT (16–31)
+The native decoder supports SILK (TOC configurations 0–11), hybrid (12–15) and CELT (16–31)
 with channel mapping family 0. It decodes narrowband, medium-band and
 wideband speech with 10, 20, 40 or 60 ms frames. Ogg and unlaced WebM
 use indexed packets, pre-skip, header gain and end trimming. Seeking
@@ -112,7 +112,11 @@ suite checks final entropy ranges on synthetic vectors. Spectral folding
 is approximate and transient anti-collapse noise injection is pending.
 The decoder reads the anti-collapse flag to preserve bit alignment.
 
-Hybrid and seamless mixed-mode playback, multistream layouts, chained Ogg,
+Hybrid frames share a range decoder between wideband SILK and the upper
+CELT bands. Mode changes use redundant CELT audio when available. Without
+redundancy, switching modes may produce an audible discontinuity.
+
+Multistream layouts, chained Ogg,
 packet loss concealment and recovery from missing frames remain unsupported.
 References include [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716.html)
 and [RFC 7845](https://www.rfc-editor.org/rfc/rfc7845.html).

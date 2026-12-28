@@ -419,6 +419,22 @@ with tempfile.TemporaryDirectory() as temp:
         assert example("pcm",name+".webm")==a.tobytes()
         example("seek",name,name+".webm")
     print("Opus CELT waveform, container trim and seeking OK")
+    # Full-band speech and mode changes under the voice encoder.
+    for ms,br,channels in [(10,24,1),(20,18,1),(20,32,2)]:
+        source="anoisesrc=seed=10:d=0.9:r=48000:a=0.25"
+        if channels==2:
+            source="aevalsrc=0.1*sin(2*PI*329*t)|0.1*sin(2*PI*437*t):s=48000:d=0.9"
+        name=f"hybrid-{ms}-{br}.opus"
+        ff("-f","lavfi","-i",source,"-c:a","libopus","-application","voip",
+           "-b:a",f"{br}k","-frame_duration",str(ms),name)
+        a=array.array("f",example("pcm",name))
+        b=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(a)==86400 and len(b)==43200*channels
+        for c in range(2):
+            x,y=a[c::2],b[c%channels::channels]
+            assert sum((i-j)**2 for i,j in zip(x,y))<0.05*sum(j*j for j in y),name
+        example("seek",name)
+    print("Opus hybrid waveform and seeking OK")
     for hz,br in [(48000,192),(44100,224),(44100,96),(32000,96),(22050,96),(24000,128),(16000,64)]:
         name=f"{hz}-{br}.mp2"
         ff("-f","lavfi","-i",f"aevalsrc=0.45*sin(440*2*PI*t)|0.35*sin(1380*2*PI*t):s={hz}:d=0.6","-c:a","mp2","-b:a",f"{br}k",name)

@@ -356,13 +356,17 @@ fn weights(r: &mut Range) -> [f64; 2] {
     [a - b, b]
 }
 impl Decoder {
-    fn decode(&mut self, toc: u8, data: &[u8]) -> Option<Vec<[f64; 2]>> {
-        let config = (toc >> 3) as usize;
+    fn decode(&mut self, toc: u8, r: &mut Range) -> Option<Vec<[f64; 2]>> {
+        let config = if toc >= 96 {
+            8 + ((toc >> 3) & 1) as usize
+        } else {
+            (toc >> 3) as usize
+        };
         let stereo = toc & 4 != 0;
         let count = [1, 1, 2, 3][config % 4];
         let bw = config / 4;
         let short = config % 4 == 0;
-        let mut r = Range::new(data);
+
         let mut active = [[false; 3]; 2];
         let mut recovery = [0; 2];
         for c in 0..=stereo as usize {
@@ -389,26 +393,25 @@ impl Decoder {
                     continue;
                 }
                 if stereo && c == 0 {
-                    weights(&mut r);
+                    weights(r);
                     if !side {
                         r.read(&[192, 64]);
                     }
                 }
                 let independent = i == 0 || mask >> (i - 1) & 1 == 0;
-                self.fec[c].frame(&mut r, bw, true, short, independent, independent)?;
+                self.fec[c].frame(r, bw, true, short, independent, independent)?;
             }
         }
         let mut out = vec![];
         for i in 0..count {
-            let next = if stereo { weights(&mut r) } else { [0.; 2] };
+            let next = if stereo { weights(r) } else { [0.; 2] };
             let coded = stereo && (active[1][i] || r.read(&[192, 64]) == 0);
             let mid = self
                 .silk
-                .frame(&mut r, bw, active[0][i], short, i == 0, i == 0)?;
+                .frame(r, bw, active[0][i], short, i == 0, i == 0)?;
             let side = if coded {
                 let reset = i == 0 || self.side.prev.is_empty();
-                self.side
-                    .frame(&mut r, bw, active[1][i], short, reset, i == 0)?
+                self.side.frame(r, bw, active[1][i], short, reset, i == 0)?
             } else {
                 self.side = Silk::default();
                 vec![0.; mid.len()]
@@ -434,13 +437,17 @@ use std::io::{Read, Seek, SeekFrom};
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
 fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
     let (&toc, mut b) = packet.split_first()?;
-    if (96..128).contains(&toc) || packet.len() > 65536 {
+    if packet.len() > 65536 {
         return None;
     }
     let size = if toc >= 128 {
         120 << (toc >> 3 & 3)
     } else {
-        [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
+        if toc >= 96 {
+            480 << ((toc >> 3) & 1)
+        } else {
+            [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
+        }
     };
     let (count, vbr) = match toc & 3 {
         0 => (1, false),
@@ -499,6 +506,8 @@ fn frames(packet: &[u8]) -> Option<(u8, Vec<&[u8]>, usize)> {
 #[derive(Clone, Default)]
 struct Decoder {
     celt: celt::Celt,
+    hybrid: bool,
+    primed: bool,
     silk: Silk,
     side: Silk,
     fec: [Silk; 2],
@@ -511,9 +520,11 @@ impl Decoder {
     fn packet(&mut self, data: &[u8], gain: f64) -> Option<Vec<[f32; 2]>> {
         let (toc, parts, n) = frames(data)?;
         if toc >= 128 {
-            if self.band.take().is_some() {
+            if self.band.take().is_some() && !self.primed {
                 self.celt = Default::default();
             }
+            self.primed = false;
+            self.hybrid = false;
             let mut out = Vec::with_capacity(n);
             for part in parts {
                 out.extend(
@@ -525,9 +536,11 @@ impl Decoder {
             }
             return (out.len() == n).then_some(out);
         }
-        let bw = (toc >> 5) as usize;
+        let hybrid = toc >= 96;
+        let bw = ((toc >> 5) as usize).min(2);
         if self.band != Some(bw) {
             *self = Self {
+                celt: std::mem::take(&mut self.celt),
                 band: Some(bw),
                 tail: vec![[0.; 2]; 28],
                 ..Default::default()
@@ -554,18 +567,83 @@ impl Decoder {
         }
         let mut out = Vec::with_capacity(n);
         for part in parts {
-            let raw = self.decode(toc, part)?;
+            let mut r = Range::new(part);
+            let raw = self.decode(toc, &mut r)?;
+            // RFC 6716 section 4.5.1. A redundant 5 ms CELT frame occupies
+            // the packet tail, outside the shared SILK and CELT bit budget.
+            let extra = if r.tell() + if hybrid { 37 } else { 17 } <= part.len() as i32 * 8
+                && (!hybrid || r.flag(12))
+            {
+                let at_start = r.flag(1);
+                let len = if hybrid {
+                    2 + r.uint(256) as usize
+                } else {
+                    part.len().checked_sub((r.tell() as usize).div_ceil(8))?
+                };
+                let split = part.len().checked_sub(len)?;
+                if split * 8 < (r.tell() as usize) {
+                    return None;
+                }
+                r.data = &part[..split];
+                let mode = if hybrid {
+                    if toc & 16 == 0 { 2 } else { 3 }
+                } else {
+                    usize::from(bw != 0)
+                };
+                Some((
+                    at_start,
+                    136 | (mode as u8) << 5 | (toc & 4),
+                    &part[split..],
+                ))
+            } else {
+                None
+            };
+            let mut transition = None;
+            if let Some((true, mode, bytes)) = extra {
+                transition = Some((true, self.celt.frame(mode, bytes)?));
+            }
+            let upper = if hybrid {
+                if !self.hybrid {
+                    self.celt = Default::default();
+                }
+                Some(self.celt.decode(toc, r)?)
+            } else {
+                None
+            };
+            self.hybrid = hybrid;
+            self.primed = false;
+            if let Some((false, mode, bytes)) = extra {
+                self.celt = Default::default();
+                transition = Some((false, self.celt.frame(mode, bytes)?));
+                self.primed = true;
+            }
+            let first = out.len();
+            let samples = (raw.len() * factor) as usize;
             let mut x = std::mem::take(&mut self.tail);
             x.extend(raw.into_iter().map(|v| v.map(|a| a.clamp(-1., 1.))));
             for i in 28..x.len() {
                 for row in &coeff[..factor] {
+                    let j = out.len() - first;
                     out.push(std::array::from_fn(|c| {
                         let v = row
                             .iter()
                             .enumerate()
                             .map(|(k, h)| x[i - k][c] * h)
                             .sum::<f64>();
-                        (v * gain).clamp(-1., 1.) as f32
+                        let mut y = v + upper.as_ref().map_or(0., |x| x[j][c]);
+                        if let Some((front, frame)) = &transition {
+                            if *front && j < 120 {
+                                y = frame[j][c]
+                            } else if *front && j < 240 {
+                                let w = celt::window(j - 120).powi(2);
+                                y = y * w + frame[j][c] * (1. - w)
+                            } else if !*front && j + 120 >= samples {
+                                let k = j + 120 - samples;
+                                let w = celt::window(k).powi(2);
+                                y = y * (1. - w) + frame[120 + k][c] * w
+                            }
+                        }
+                        (y * gain).clamp(-1., 1.) as f32
                     }));
                 }
             }
