@@ -11,6 +11,7 @@ enum Layout {
     Wmv(Box<transport::asf::Video>),
     Asf(Box<transport::asf::Reader>),
     Mpeg(Box<mpeg::Indexed>),
+    Vc1(Box<wmv::vc1::Indexed>),
     Flac(flac::Stream),
     Audio(Box<Compressed>),
     Pcm(pcm::Format),
@@ -85,6 +86,11 @@ impl Stream {
                 let c = mpeg::Indexed::scan(&mut file)?;
                 let n = c.count();
                 (Layout::Mpeg(Box::new(c)), 0, 1, n as u64)
+            }
+            _ if wmv::vc1::probe(&h) => {
+                let c = wmv::vc1::Indexed::scan(&mut file)?;
+                let n = c.count();
+                (Layout::Vc1(Box::new(c)), 0, 1, n as u64)
             }
             b"fLaC" => {
                 let f = flac::Stream::open(&mut file)?;
@@ -185,6 +191,11 @@ impl Stream {
             return a.load(m, n);
         }
         if let Layout::Mpeg(c) = &mut self.layout {
+            c.load(&mut self.file, m, n)?;
+            m.origin = n;
+            return Some(());
+        }
+        if let Layout::Vc1(c) = &mut self.layout {
             c.load(&mut self.file, m, n)?;
             m.origin = n;
             return Some(());

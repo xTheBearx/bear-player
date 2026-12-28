@@ -246,6 +246,7 @@ impl Media {
             }
             [0, 0, 1, 186] => transport::program(&mut m, b)?,
             _ if mpeg::probe(b) => mpeg::decode(&mut m, b)?,
+            _ if wmv::vc1::probe(b) => wmv::vc1::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 if b.windows(5)
                     .take(128)

@@ -546,18 +546,11 @@ fn picture(
     (b.end - b.pos < 8).then_some(out)
 }
 
-// Top and bottom field motion in quarter-sample units, with true for
-// same-parity references. Empty fields are intra-coded.
-pub(crate) type FieldAnchors = [Vec<([i32; 2], bool)>; 2];
 // Keep the complete coded macroblock rectangle as the next reference.
 // The visible crop is independent of the motion compensation boundary.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Decoder {
-    field_anchors: FieldAnchors,
     reference: Option<Vec<u8>>,
-    past: Option<Vec<u8>>,
-    colocated: Vec<[i32; 2]>,
-    field_distance: usize,
 }
 impl Decoder {
     pub(crate) fn decode(
@@ -586,9 +579,6 @@ impl Decoder {
         let visible = Self::crop(&frame, w, h)?;
         self.reference = Some(frame);
         Some(visible)
-    }
-    pub(crate) fn anchor_pixels(&self, w: usize, h: usize) -> Option<Vec<u8>> {
-        Self::crop(self.reference.as_deref()?, w, h)
     }
     fn crop(frame: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         let width = w.next_multiple_of(16);
