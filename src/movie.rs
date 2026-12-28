@@ -918,6 +918,15 @@ impl Media {
         self.movie.as_ref().map_or(&[], |m| m.missing.as_slice())
     }
     /// Why part of the file does not play, if so.
+    /// Quarter turns to the right for display.
+    pub fn turns(&self) -> usize {
+        let video = self
+            .movie
+            .as_ref()
+            .and_then(|a| Some((a, a.video.as_ref()?)));
+        let angle = video.map_or(0, |(a, v)| a.layout.tracks[v.track].rotation);
+        (angle.rem_euclid(360) as usize + 45) / 90 % 4
+    }
     pub fn notice(&self) -> Option<&str> {
         self.movie.as_ref()?.notice.as_deref()
     }

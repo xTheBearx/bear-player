@@ -1,10 +1,11 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
+use bear_player::Details;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 type OpenResult = Result<Playback, String>;
@@ -21,6 +22,9 @@ pub struct Loader {
     cancel: Option<Arc<AtomicBool>>,
     queue: Option<Sender<Request>>,
     pending: Option<(Receiver<OpenResult>, usize, bool)>,
+    /// What the last file is, whether it plays or not.
+    details: Option<Arc<Details>>,
+    report: Arc<Mutex<Option<Arc<Details>>>>,
 }
 impl Loader {
     pub fn seconds(&self) -> f64 {
@@ -32,6 +36,9 @@ impl Loader {
         }
         self.pending = None
     }
+    pub fn details(&self) -> Option<&Details> {
+        self.details.as_deref()
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -40,6 +47,7 @@ impl Loader {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let slide = self.seconds();
+        let report = self.report.clone();
         let queue = self.queue.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Request>();
             std::thread::spawn(move || {
@@ -48,7 +56,14 @@ impl Loader {
                         job = newer
                     }
                     let result = std::panic::catch_unwind(|| {
-                        bear_player::open_interruptible(&job.path, job.track, job.cancel)
+                        let cancel = job.cancel.clone();
+                        let mut opened =
+                            bear_player::open_interruptible(&job.path, job.track, cancel);
+                        if !job.cancel.load(Ordering::Relaxed) {
+                            let facts = bear_player::details(&job.path, opened.as_mut().ok());
+                            *report.lock().unwrap() = Some(Arc::new(facts))
+                        }
+                        opened
                     })
                     .map_err(|_| "Indexer failed".to_string())
                     .and_then(|r| r)
@@ -126,6 +141,7 @@ impl Loader {
             Err(_) => Err("Indexer disconnected".into()),
         };
         let event = (result, *track, *restore);
+        self.details = self.report.lock().ok().and_then(|mut v| v.take());
         self.cancel();
         Some(event)
     }
@@ -189,6 +205,11 @@ pub struct Playback {
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     pub samples: Vec<[f32; 2]>,
+    /// Stretches of time without data in the file.
+    pub missing: Vec<(f64, f64)>,
+    pub notice: Option<String>,
+    /// Quarter turns to the right that the file asks for.
+    pub turns: usize,
     pub decode_ms: f64,
     pub stalls: u64,
     pub waiting: bool,
@@ -253,6 +274,9 @@ impl Playback {
             first_field: None,
             samples: vec![],
             frames: vec![],
+            missing: media.missing().to_vec(),
+            notice: media.notice().map(String::from),
+            turns: media.turns(),
             decode_ms: 0.,
             stalls: 0,
             waiting: true,
