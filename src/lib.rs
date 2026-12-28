@@ -57,6 +57,7 @@ mod sbr;
 mod simd;
 mod stream;
 pub mod text;
+mod theora;
 mod timing;
 mod vorbis;
 mod wma;

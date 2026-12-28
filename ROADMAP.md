@@ -328,7 +328,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Apple Lossless
 - [ ] DTS
 - [ ] ProRes and DNxHD
-- [ ] Theora, Sorenson H.263, FFV1 and HuffYUV
+- [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
+- [ ] Sorenson H.263
 - [ ] VVC
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

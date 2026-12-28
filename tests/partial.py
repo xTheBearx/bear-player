@@ -32,6 +32,9 @@ FILES = {
     "mpeg2.ts": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "ac3"],
     "h264.avi": X264 + ["-c:a", "libmp3lame"],
     "h264.flv": X264 + AAC + ["-ar", "44100"],
+    "theora.ogv": ["-c:v", "libtheora", "-g", "25", "-b:v", "1M", "-c:a", "libvorbis"],
+    "ffv1.mkv": ["-c:v", "ffv1", "-level", "3", "-g", "25", "-c:a", "flac"],
+    "huffyuv.avi": ["-c:v", "huffyuv", "-c:a", "pcm_s16le"],
     "h264.h264": X264 + ["-an"],
     "mp3.mp3": ["-vn", "-c:a", "libmp3lame"],
     "flac.flac": ["-vn", "-c:a", "flac"],
@@ -43,7 +46,8 @@ LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55
 # Without its index such a file cannot be read; only a clear message is due.
 INDEX = {("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
          ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
-         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start")}
+         ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start"),
+         ("theora.ogv", "start"), ("ffv1.mkv", "start"), ("huffyuv.avi", "start")}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 # Nothing marks the sound in media data without an index, and Vorbis needs its

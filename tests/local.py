@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Every check of the project on this computer, so that nothing has to run on GitHub.
+
+    python3 tests/local.py            everything
+    python3 tests/local.py --quick    format, unit tests, release build and a few files
+    python3 tests/local.py NAME...    only the steps whose name contains a word
+    python3 tests/local.py --list     show the steps
+
+Steps whose tools are missing are reported as skipped, not as passed. FFmpeg is
+needed for the comparisons, mingw-w64 for the Windows build and Wine to run it.
+"""
+import os, pathlib, shutil, subprocess as sp, sys, time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MSRV = "1.93.0"
+WINDOWS = "x86_64-pc-windows-gnu"
+ARM = "aarch64-unknown-linux-gnu"
+ENV = {**os.environ, "SDL_AUDIODRIVER": "dummy", "SDL_VIDEODRIVER": "dummy", "CMAKE_POLICY_VERSION_MINIMUM": "3.5"}
+PY = sys.executable
+
+
+def output(*args):
+    try:
+        return sp.run(args, capture_output=True, text=True).stdout
+    except OSError:
+        return ""
+
+
+TARGETS = output("rustup", "target", "list", "--installed").split()
+OLD = f"+{MSRV}" if MSRV in output("rustup", "toolchain", "list") else None
+FFMPEG = None if shutil.which("ffmpeg") else "FFmpeg"
+CROSS = None if WINDOWS in TARGETS and shutil.which("x86_64-w64-mingw32-gcc") else f"mingw-w64 or rustup target add {WINDOWS}"
+WINE = CROSS or (None if shutil.which("wine") else "Wine")
+wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "wine", "WINEDEBUG": "-all"}
+# Name, command, what is missing, part of the quick run, further environment.
+STEPS = [
+    ("format", ["cargo", "fmt", "--check"], None, True, {}),
+    ("tests", ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"], None, True, {}),
+    ("release build", ["cargo", "build", "--release", "--locked", "--bins", "--examples"], None, True, {}),
+    ("codec survey", [PY, "tests/compat.py"], FFMPEG, False, {}),
+    ("lossless", [PY, "tests/lossless.py"], FFMPEG, True, {}),
+    ("partial files", [PY, "tests/partial.py"], FFMPEG, False, {}),
+    ("repair", [PY, "tests/repair.py"], FFMPEG, False, {}),
+    ("matrix", [PY, "tests/matrix.py"], FFMPEG, False, {}),
+    ("synchronization", [PY, "tests/sync.py"], FFMPEG, False, {}),
+    ("network", [PY, "tests/network.py"], FFMPEG, False, {}),
+    ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
+    ("desktop bus", ["dbus-run-session", "--", "bash", "tests/mpris.sh"],
+     None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus", False, {}),
+    ("arm", ["cargo", "check", "--locked", "--lib", "--target", ARM],
+     None if ARM in TARGETS else f"rustup target add {ARM}", False, {}),
+    ("windows build", ["cargo", "build", "--release", "--locked", "--target", WINDOWS], CROSS, False, {}),
+    ("windows tests", ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
+]
+
+
+def main():
+    words = [a for a in sys.argv[1:] if not a.startswith("-")]
+    chosen = [s for s in STEPS if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)]
+    if "--list" in sys.argv:
+        for name, command, missing, _, _ in chosen:
+            print(f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else ""))
+        return 0
+    if not OLD:
+        print(f"Rust {MSRV} is not installed, so the current version is used")
+    logs = ROOT / "target/local"
+    logs.mkdir(parents=True, exist_ok=True)
+    results = []
+    for name, command, missing, _, more in chosen:
+        if missing:
+            results.append(("skipped", name, f"needs {missing}"))
+            continue
+        print(f"{name} …", flush=True)
+        log = logs / (name.replace(" ", "-") + ".txt")
+        began = time.time()
+        with log.open("w") as f:
+            code = sp.run(command, cwd=ROOT, env={**ENV, **more}, stdout=f, stderr=sp.STDOUT).returncode
+        note = f"{time.time() - began:.0f} s"
+        if code:
+            note += f", see {log}"
+            print("\n".join(log.read_text(errors="replace").splitlines()[-15:]))
+        results.append(("FAILED" if code else "passed", name, note))
+    print()
+    for state, name, note in results:
+        print(f"{state:8} {name:16} {note}")
+    return int(any(r[0] == "FAILED" for r in results))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -43,7 +43,8 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"MAGY" | b"M8RG" | b"M8Y0" => name("MagicYUV"),
         b"LAGS" => name("Lagarith"),
         b"TSCC" | b"TSC2" => name("TechSmith"),
-        b"THEO" => name("Theora"),
+        b"THEO" => Codec::Theora,
+        b"VP30" | b"VP31" => return Some((Codec::Theora, b"VP3".to_vec())),
         b"PNG1" | b"MPNG" => name("PNG"),
         _ => name("Unknown video"),
     };

@@ -46,6 +46,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "mkv", "video/x-matroska"),
     (1, "mov", "video/quicktime"),
     (1, "mp4", "video/mp4"),
+    (1, "ogv ogm", "video/ogg video/x-ogm+ogg"),
     (1, "ts mts m2ts", "video/mp2t"),
     (1, "webm", "video/webm"),
     (1, "wmv", "video/x-ms-wmv"),

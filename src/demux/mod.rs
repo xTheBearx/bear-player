@@ -6,6 +6,7 @@ pub(crate) mod flv;
 pub(crate) mod frames;
 pub(crate) mod mkv;
 pub(crate) mod mp4;
+pub(crate) mod ogg;
 pub(crate) mod raw;
 pub(crate) mod ts;
 use crate::{color::Signal, index, pcm, text::Cue};
@@ -218,6 +219,7 @@ pub(crate) enum Codec {
     /// MPEG-1 and MPEG-2 video.
     Mpeg,
     Jpeg,
+    Theora,
     Ffv1,
     /// HuffYUV and FFVHUFF.
     Huff,
@@ -252,6 +254,7 @@ impl Codec {
                 | Self::Av1
                 | Self::Mpeg
                 | Self::Jpeg
+                | Self::Theora
                 | Self::Ffv1
                 | Self::Huff
                 | Self::Vc1
@@ -287,6 +290,7 @@ impl Codec {
             Self::Av1 => "AV1",
             Self::Mpeg => "MPEG-1/2 video",
             Self::Jpeg => "Motion JPEG",
+            Self::Theora => "Theora",
             Self::Ffv1 => "FFV1",
             Self::Huff => "HuffYUV",
             Self::Vc1 => "VC-1",
@@ -548,6 +552,8 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
             flv::parse(input)
         } else if head.starts_with(b"DKIF") {
             raw::ivf(input)
+        } else if head.starts_with(b"OggS") {
+            ogg::parse(input)
         } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ")
             || blank && is(&["avi", "divx"])
         {
@@ -593,7 +599,7 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
     let tail = holes.0.last().filter(|r| r.end >= input.len);
     let tail = tail.map_or(input.len, |r| r.start);
     if (lead > 0 || tail < input.len)
-        && !layout.lead
+        && (!layout.lead || matches!(layout.format, "Ogg" | "OGM"))
         && let Some(t) = layout.tracks.iter().find(|t| !t.packets.is_empty())
     {
         let times = || t.packets.iter().map(|p| p.time).filter(|t| t.is_finite());

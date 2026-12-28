@@ -103,9 +103,13 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | VP8 | All profiles in IVF, WebM, Matroska and AVI |
 | VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM, Matroska and MP4 |
 | HEVC / H.265 | Main, Main 10, Main Still Picture and range extension profiles: 8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, with all slice, tile and wavefront layouts. Annex B, MP4, Matroska and MPEG-TS. See [checks and limits](DECODERS.md) |
+| Theora and VP3 | Every pixel format, cropping, several quantizers per picture and repeated pictures in Ogg, Matroska and AVI |
+| FFV1 | Versions 0, 1 and 3 with range and Golomb coding, 8 to 16 bits, gray, YCbCr, RGB and alpha layouts, in AVI, Matroska and MOV |
+| HuffYUV and FFVHUFF | Left, plane and median prediction, interlaced files, 8 to 16 bits, in AVI, Matroska and MOV |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
 | Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
-| AVI | OpenDML and older files, with or without an index. H.264, H.265, VP8, VP9, AV1, MPEG-1/2, VC-1, Motion JPEG and uncompressed video |
+| OGV and OGM | Theora or VP8 with Vorbis, Opus or FLAC audio, checked pages, chained files and gaps. OGM files with the codecs of the AVI row and text subtitles |
+| AVI | OpenDML and older files, with or without an index. H.264, H.265, VP8, VP9, AV1, MPEG-1/2, VC-1, Theora, FFV1, HuffYUV, Motion JPEG and uncompressed video |
 | MOV / MP4 | H.264, H.265, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
 | MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
 | FLV | H.264, H.265, AV1 or VP9 with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
@@ -208,7 +212,18 @@ Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `vo
 
 ## Verification
 
-Set SDL_AUDIODRIVER=dummy to exercise transport without speakers. Run these commands from the repository root.
+All checks run on your own computer:
+
+```sh
+python3 tests/local.py --quick
+python3 tests/local.py
+```
+
+The first command takes a few minutes and checks the format, the unit tests and the release build. The second adds the comparisons with FFmpeg, a check for 64-bit ARM, the Windows build with mingw-w64 and the unit tests of that build under Wine. Steps whose tools are missing are listed as skipped. Give a word to run single steps, as in `python3 tests/local.py windows`, and `--list` to see them all. The output of each step is kept in target/local.
+
+GitHub workflows only run when a release is published. Nothing starts on a push or a pull request.
+
+The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transport without speakers.
 
 ```sh
 cargo test --locked
@@ -216,7 +231,7 @@ python tests/matrix.py
 python tests/codecs.py
 ```
 
-Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
+Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 

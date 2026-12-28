@@ -301,3 +301,10 @@ fn lossless_formats_agree() {
         3
     )
 }
+#[test]
+fn theora_survives_damage() {
+    let list = hurt(include_str!("../tests/fixtures/theora.ogv.b64"), 200);
+    assert_eq!(list.len(), 9);
+    // The moving picture differs from one to the next.
+    assert!(list.windows(2).all(|w| w[0] != w[1]))
+}

@@ -704,7 +704,7 @@ fn id3(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<usize> {
     Some(end)
 }
 /// Vendor and fields of a Vorbis comment.
-fn comment(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<()> {
+pub(crate) fn comment(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<()> {
     let text = |at: usize| {
         let n = le(b, at)?;
         let v = b.get(at + 4..at + 4 + n)?;
@@ -913,9 +913,6 @@ fn loose(out: &mut Details, input: &mut Input, m: Option<&Media>) {
                 "Vorbis"
             } else if find(b"\x7fFLAC").is_some() {
                 "FLAC"
-            } else if find(b"\x80theora").is_some() {
-                kind = "Video";
-                "Theora (cannot be played)"
             } else {
                 "Unknown"
             };

@@ -3,8 +3,8 @@
 use crate::{
     Media, aac, ac3, alac, av1, avc,
     demux::{Codec, Track, frames, raw},
-    ffv1, flac, hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8,
-    vp9,
+    ffv1, flac, hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, theora, vorbis,
+    vp8, vp9,
     wmv::vc1,
 };
 pub(crate) enum Picture {
@@ -18,6 +18,7 @@ pub(crate) enum Picture {
     /// Set up by the first headers, which containers may not repeat.
     Vc1(Option<Box<vc1::Decoder>>),
     Jpeg,
+    Theora(Box<theora::Decoder>),
     Ffv1(Box<ffv1::Decoder>),
     Huff(Box<huffyuv::Decoder>),
     Raw([u8; 4], Vec<u8>, usize),
@@ -36,6 +37,10 @@ impl Picture {
                 return Some(Self::Vc1(d.map(Box::new)));
             }
             Codec::Jpeg => Self::Jpeg,
+            Codec::Theora => {
+                let d = theora::Decoder::new(&t.private, t.size[0], t.size[1])?;
+                return Some(Self::Theora(Box::new(d)));
+            }
             Codec::Ffv1 => return Some(Self::Ffv1(Box::new(ffv1::Decoder::new(&t.private)?))),
             Codec::Huff => {
                 let d = huffyuv::Decoder::new(&t.private, t.bits, t.size[1])?;
@@ -88,6 +93,7 @@ impl Picture {
             Self::Mpeg(d) => {
                 d.picture(m, data);
             }
+            Self::Theora(d) => d.change(data),
             _ => (),
         }
     }
@@ -102,6 +108,7 @@ impl Picture {
             Self::Vp9(d) => d.reset(),
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
+            Self::Theora(d) => d.reset(),
             Self::Ffv1(d) => d.reset(),
             Self::Jpeg | Self::Raw(..) | Self::Huff(_) => (),
         }
@@ -139,6 +146,7 @@ impl Picture {
                 d.as_mut()?.packet(m, data)?
             }
             Self::Jpeg => jpeg::frame(m, data)?,
+            Self::Theora(d) => d.picture(m, data)?,
             Self::Ffv1(d) => d.picture(m, data)?,
             Self::Huff(d) => d.picture(m, data)?,
             Self::Raw(four, header, bits) => plain(m, four, header, *bits, data)?,

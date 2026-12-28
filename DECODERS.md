@@ -591,6 +591,22 @@ marker. The position and magnitude of the isolated transform coefficient
 identify the symbol. Regression tests compare complete waveforms and random
 seeks using generated tones and noise.
 
+## Theora, FFV1 and HuffYUV
+
+Theora follows the Xiph specification, which also lists the fixed tables of
+VP3.1. Transforms, prediction and the loop filter are exact, so decoded
+pictures equal those of FFmpeg in all three pixel formats
+(`python3 tests/conform.py FILE`). An Ogg packet without data repeats the
+picture before it. Dirac, Speex and Kate streams are named but not decoded.
+OGM headers are read, checked with a generated file only.
+
+FFV1 follows RFC 9043. Slices decode in parallel. HuffYUV covers the fixed
+tables of version 1 and the stored tables of version 2 and FFVHUFF. HuffYUV
+has no formal specification; FFmpeg serves as the reference. `python3 tests/lossless.py` compares 111 combinations of layout, depth,
+prediction and size with FFmpeg, bit for bit.
+
+Apple Lossless reads 16 to 32 bits and up to eight channels, mixed to stereo.
+
 ## VP8
 
 The decoder follows RFC 6386 and covers all four profiles. Encoders can change the picture size at a key frame. Such pictures are scaled to the size of the first one for display. Requests for scaling in the frame header are ignored.

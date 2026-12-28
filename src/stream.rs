@@ -96,6 +96,9 @@ impl Stream {
             b"OggS" => {
                 let head = read(&mut file, 0, end.min(4096) as usize)?;
                 let has = |key: &[u8]| head.windows(key.len()).any(|w| w == key);
+                if demux::ogg::video(&head) {
+                    return None;
+                }
                 if has(b"OpusHead") {
                     let t = opus::Track::ogg(&mut file)?;
                     let count = t.samples()?;

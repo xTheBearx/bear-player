@@ -195,6 +195,18 @@ CASES = [
     case("mjpeg-444.mov", v=["-c:v", "mjpeg", "-pix_fmt", "yuvj444p", "-q:v", "3"], a=["-c:a", "pcm_s16le"], tol="idct"),
     case("mjpeg.mkv", v=["-c:v", "mjpeg", "-q:v", "3"], a=["-c:a", "aac"], tol="idct"),
     case("mjpeg-optimal.avi", v=["-c:v", "mjpeg", "-huffman", "optimal", "-q:v", "3"], a=["-c:a", "libmp3lame"], tol="idct"),
+    # Ogg, and lossless pictures
+    case("theora.ogv", v=["-c:v", "libtheora", "-q:v", "6"], a=["-c:a", "libvorbis"]),
+    case("theora-default.ogv", v=["-c:v", "libtheora"], a=["-c:a", "libvorbis"], s="350x246"),
+    case("theora-low.ogv", v=["-c:v", "libtheora", "-b:v", "90k", "-g", "250"], a=["-c:a", "libopus"], d=4),
+    case("theora-422.ogv", v=["-c:v", "libtheora", "-pix_fmt", "yuv422p", "-q:v", "8"], a=["-c:a", "flac"]),
+    case("theora-444.ogv", v=["-c:v", "libtheora", "-pix_fmt", "yuv444p", "-q:v", "10"]),
+    case("theora.mkv", v=["-c:v", "libtheora", "-q:v", "6"], a=["-c:a", "libvorbis"]), case("theora.avi", v=["-c:v", "libtheora", "-q:v", "6"]),
+    case("vp8.ogv", v=["-c:v", "libvpx", "-pix_fmt", "yuv420p", "-b:v", "1M", "-auto-alt-ref", "1", "-lag-in-frames", "16"], a=["-c:a", "libvorbis"]),
+    case("ffv1.mkv", v=["-c:v", "ffv1", "-level", "3"], a=["-c:a", "flac"]), case("ffv1-10.mkv", v=["-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv422p10le"]),
+    case("ffv1-1.avi", v=["-c:v", "ffv1", "-level", "1"], a=["-c:a", "pcm_s16le"]), case("ffv1-rgb.mkv", v=["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"]),
+    case("huffyuv.avi", v=["-c:v", "huffyuv"], a=["-c:a", "pcm_s16le"]), case("huffyuv-rgb.avi", v=["-c:v", "huffyuv", "-pix_fmt", "bgr24"]),
+    case("ffvhuff.avi", v=["-c:v", "ffvhuff", "-pix_fmt", "yuv420p"], a=["-c:a", "pcm_s16le"]), case("ffvhuff.mkv", v=["-c:v", "ffvhuff", "-pix_fmt", "yuv444p"]),
     # Audio only
     case("aac.m4a", a=AAC), case("aac-44.m4a", a=AAC, rate=44100), case("aac.aac", a=AAC),
     case("aac-mono.m4a", "-ac", "1", a=AAC), case("aac-51.m4a", a=AAC, ch="5.1"), case("aac-71.m4a", a=AAC, ch="7.1"),
