@@ -44,7 +44,6 @@ pub trait Sample: Copy + Default + Send + Sync + 'static {
     fn clip_mid(v: Self::Mid, max: i32) -> Self;
     fn average(self, other: Self) -> Self;
     fn planes(s: &Samples) -> &[Vec<Self>; 3];
-    fn planes_mut(s: &mut Samples) -> &mut [Vec<Self>; 3];
 }
 impl Sample for u8 {
     type Mid = i16;
@@ -74,12 +73,6 @@ impl Sample for u8 {
         };
         p
     }
-    fn planes_mut(s: &mut Samples) -> &mut [Vec<u8>; 3] {
-        let Samples::Narrow(p) = s else {
-            unreachable!()
-        };
-        p
-    }
 }
 impl Sample for u16 {
     type Mid = i32;
@@ -104,10 +97,6 @@ impl Sample for u16 {
         ((self as u32 + other as u32 + 1) >> 1) as u16
     }
     fn planes(s: &Samples) -> &[Vec<u16>; 3] {
-        let Samples::Wide(p) = s else { unreachable!() };
-        p
-    }
-    fn planes_mut(s: &mut Samples) -> &mut [Vec<u16>; 3] {
         let Samples::Wide(p) = s else { unreachable!() };
         p
     }

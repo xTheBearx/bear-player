@@ -36,7 +36,6 @@ pub type Weight = [(i16, i16); 3];
 pub struct Header {
     pub first: usize,
     pub kind: Kind,
-    pub pps: usize,
     pub plane: usize,
     pub idr: bool,
     /// Value of nal_ref_idc.
@@ -95,7 +94,8 @@ impl Header {
             4 | 9 => Kind::Si,
             _ => return None,
         };
-        let set = r.ue() as usize;
+        // The parameter set is known already.
+        r.ue();
         let plane = if sps.separate { r.get(2) as usize } else { 0 };
         let number = r.get(sps.frame_bits) as i32;
         let mut side = 3;
@@ -263,7 +263,6 @@ impl Header {
         Some(Self {
             first,
             kind,
-            pps: set,
             plane,
             idr,
             reference,

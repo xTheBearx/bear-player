@@ -381,10 +381,12 @@ impl<P: Sample> Filter<'_, P> {
             true
         }
     }
-    /// Filtered with the largest strengths.
+    /// Filtered with the largest strengths. Concealed macroblocks are too.
     fn solid(&self, mb: usize) -> bool {
         let m = self.motion;
-        m.kind[mb] & INTRA != 0 || self.grid.rules[m.slice[mb] as usize - 1].strong
+        m.slice[mb] == 0
+            || m.kind[mb] & INTRA != 0
+            || self.grid.rules[m.slice[mb] as usize - 1].strong
     }
     fn coded(&self, mb: usize, x: usize, y: usize) -> bool {
         self.grid.coded[mb] >> (y * 4 + x) & 1 != 0
@@ -678,7 +680,6 @@ impl<P: Sample> Filter<'_, P> {
         let at = y * w + x;
         let pair = (y & !1) * w + x - 1;
         let field = self.motion.kind[at] & FIELD != 0;
-        let m = self.motion;
         for i in 0..8 {
             // Lines 2i and 2i + 1 of a frame macroblock meet both fields, so
             // strengths alternate. Lines of a field macroblock meet the

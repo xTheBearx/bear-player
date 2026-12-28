@@ -473,7 +473,7 @@ impl<P: Sample> Slice<'_, '_, P> {
                 let (base, step) = self.place(luma + p, mw, mh);
                 let at = base + py * step + px;
                 let out = &mut self.planes[luma + p][at..];
-                for (o, s) in out.chunks_mut(step).zip(first.chunks_exact(16)).take(ph) {
+                for (o, s) in out.chunks_mut(step).zip(first.as_chunks::<16>().0).take(ph) {
                     // Constant sizes compile to single moves.
                     match pw {
                         16 => o[..16].copy_from_slice(&s[..16]),

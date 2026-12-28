@@ -150,7 +150,7 @@ impl Order {
         if h.idr {
             *self = Self::default()
         }
-        let mut poc = [0; 2];
+        let mut poc;
         if sps.poc_type == 0 {
             let size = 1 << sps.poc_bits;
             let mut msb = self.msb;

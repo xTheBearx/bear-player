@@ -1154,7 +1154,7 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
                 if !plain {
                     dc = super::transform::luma_dc(&dc, four[0] << shift)
                 }
-                for (k, c) in coeffs.chunks_exact_mut(16).enumerate() {
+                for (k, c) in coeffs.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                     let (x, y) = BLOCK[k];
                     c[0] = dc[y * 4 + x]
                 }
