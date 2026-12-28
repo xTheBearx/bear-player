@@ -624,14 +624,30 @@ The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ra
 
 The experimental tag 0x000a reader accepts mono ten- and sixteen-pole
 comfort noise, fixed and adaptive pulse frames in WAV and ASF with either spectral
-offset. It checks the entire stream before playback. Embedded music and
-postfiltering remain unsupported. Real encoder interoperability is unverified.
+offset. It checks the entire stream before playback. Embedded music remains unsupported. Real encoder interoperability is unverified.
 
 Frame codes can occupy any of the 22 slots in the eight prefix groups.
 The seventh escape pair terminates a fourteen-bit code. Unassigned
 slots and duplicate assignments beyond a group's capacity are rejected.
 With the postfilter switched off, valid preset and loop hints do not
-change synthesis. Streams requesting active filtering are rejected.
+change synthesis.
+
+Active postfiltering is experimental. A 24-tap causal Wiener filter
+uses the covariance of the bandwidth-expanded LPC impulse response.
+The decoder applies a strength-dependent noise estimate, optional tilt
+compensation, smoothed block gain and a two-pole high-pass stage for
+projection settings 9–15. It processes each synthesis block and ignores
+the optional scheduling hints. Filters operate on output only, leaving
+pitch and LPC feedback unchanged. Checkpoints include filter history,
+gain and high-pass state, even when seeking past trimmed samples.
+
+This is an original approximation. In 24 synthetic fixed-speech tests
+across all twelve strength settings at 8 and 16 kHz, RMS error relative
+to reference signal RMS ranged from 2.3% to 20.7%. Each was closer to
+the independent output than unfiltered speech. These measurements do
+not establish fidelity on actual recordings or adaptive speech. A
+separate test compares every returned sample after repeated seeks
+through mixed speech and comfort noise with a continuous decode.
 
 Packets can select independent or shared spectral parameters. Shared
 coding uses 48 or 60 bits for the three frames. The first two interpolate

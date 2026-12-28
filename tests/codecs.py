@@ -1649,6 +1649,49 @@ with tempfile.TemporaryDirectory() as temp:
 
         assert err<0.00002 and max(ref)>0.5
 
+    # Compare postfiltered speech with a reference decode, and with
+    # the same speech decoded without enhancement.
+    for wide in [False,True]:
+        for preset in range(12):
+            flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
+            flags|=4096 if wide else 0
+            stem=f"post-{flags}"
+            private=bytearray(46)
+            private[18:22]=pack("<I",flags)
+            groups="".join(f"{j//3:03b}" for j in range(17))
+            private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+            rate=16000 if wide else 8000
+            fmt=pack("<HHIIHHH",10,1,rate,rate//8,60,16,46)+private
+            width=34 if wide else 24
+            data=bytearray()
+            rng=random.Random(412)
+            for i in range(131):
+                bits=f"{i%16:04b}0000001"+"0"*9+"10"
+                for j in range(3):
+                    bits+=f"{rng.getrandbits(width):0{width}b}01"
+                    for k in range(2):
+                        bits+=f"{rng.getrandbits(8):08b}{rng.randrange(12,40):06b}"
+                data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
+            body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            wave=bytearray(b"RIFF"+pack("<I",len(body))+body)
+            (root/(stem+".wav")).write_bytes(wave)
+            raw=example("pcm",stem+".wav")
+            ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+            assert raw==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+            actual=array.array("f",raw)[::2]
+            ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            wave[56]&=254
+            (root/"dry.wav").write_bytes(wave)
+            dry=array.array("f",example("pcm","dry.wav"))[::2]
+            assert len(actual)==len(ref)==len(dry)==131*480
+            def relative_error(signal):
+                return math.sqrt(sum((a-b)**2 for a,b in zip(signal,ref))/sum(b*b for b in ref))
+            err=relative_error(actual)
+            baseline=relative_error(dry)
+            print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
+            assert err<0.22 and err<baseline and max(ref)>0.01
+
     # Variable lengths in a single packet, changing between speech and noise.
     # A noise frame has independent excitation. Compare the tail of each
     # speech run after that excitation has decayed.

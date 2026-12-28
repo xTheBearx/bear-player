@@ -1,0 +1,109 @@
+// Original approximation to the optional speech enhancement stage.
+// Estimate a causal Wiener filter from each block's synthesis envelope.
+// Neither the LPC history nor the pitch feedback sees the filtered signal.
+const TAPS: usize = 24;
+
+#[derive(Clone)]
+pub(super) struct Post {
+    strength: f64,
+    tilt: bool,
+    high_pass: bool,
+    history: [f64; TAPS],
+    previous: f64,
+    hp: [f64; 2],
+    gain: f64,
+}
+
+impl Post {
+    pub(super) fn new(flags: usize) -> Option<Self> {
+        (flags & 1 != 0).then_some(Self {
+            strength: ((flags >> 2) & 15) as f64,
+            tilt: flags & 64 != 0,
+            high_pass: (flags >> 7) & 15 >= 9,
+            history: [0.; TAPS],
+            previous: 0.,
+            hp: [0.; 2],
+            gain: 1.,
+        })
+    }
+
+    fn kernel(&self, a: &[f64]) -> [f64; TAPS] {
+        // Expand the bandwidth to keep narrow resonances from dominating
+        // the covariance. A finite impulse response also bounds the work.
+        let mut damped = [0.; 16];
+        let mut weight = 0.9;
+        for (d, &c) in damped.iter_mut().zip(a) {
+            *d = c * weight;
+            weight *= 0.9;
+        }
+        let mut impulse = [0.; 80];
+        impulse[0] = 1.;
+        for n in 1..impulse.len() {
+            impulse[n] = -damped[..n.min(a.len())]
+                .iter()
+                .zip(impulse[..n].iter().rev())
+                .map(|(c, x)| c * x)
+                .sum::<f64>();
+        }
+        let mut r: [f64; TAPS] =
+            std::array::from_fn(|lag| impulse[lag..].iter().zip(impulse).map(|(x, y)| x * y).sum());
+        // Relative noise power curve fitted to synthetic fixed speech.
+        let noise = r[0] * (0.015 + self.strength * (0.024 + 0.0027 * self.strength));
+        r[0] += noise;
+        // Solve (R + noise I) b = R e0 via the first inverse column.
+        // Levinson recursion gives that column as predictor / error.
+        let mut b = [0.; TAPS];
+        b[0] = 1.;
+        let mut error = r[0];
+        for i in 1..TAPS {
+            let k = -b[..i]
+                .iter()
+                .zip(r[1..=i].iter().rev())
+                .map(|(p, q)| p * q)
+                .sum::<f64>()
+                / error;
+            let prev = b;
+            for j in 1..=i {
+                b[j] += k * prev[i - j];
+            }
+            error *= 1. - k * k;
+        }
+        for v in &mut b {
+            *v *= -noise / error;
+        }
+        b[0] += 1.;
+        b
+    }
+
+    pub(super) fn apply(&mut self, a: &[f64], samples: &mut [f64]) {
+        let b = self.kernel(a);
+        let tilt = if self.tilt {
+            0.1 + 0.018 * self.strength
+        } else {
+            0.
+        };
+        let mut before = 0.;
+        let mut after = 0.;
+        for x in &mut *samples {
+            before += *x * *x;
+            self.history.rotate_right(1);
+            self.history[0] = *x;
+            let y = b.iter().zip(&self.history).map(|(c, z)| c * z).sum::<f64>();
+            *x = y + tilt * (self.previous - y);
+            self.previous = y;
+            after += *x * *x;
+        }
+        let target = ((before + 1e-20) / (after + 1e-20)).sqrt().clamp(0.5, 3.);
+        for x in samples {
+            self.gain += 0.05 * (target - self.gain);
+            *x *= self.gain;
+            if self.high_pass {
+                // Two-pole response estimated from paired mode 0/9 probes.
+                let y = 0.939806 * *x + self.hp[0];
+                self.hp[0] = self.hp[1] - 1.879579 * *x + 1.933069 * y;
+                self.hp[1] = 0.939801 * *x - 0.935888 * y;
+                *x = y;
+            }
+        }
+    }
+}

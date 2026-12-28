@@ -124,7 +124,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Voice asymmetric pulse modes 3 through 7, eighth-sample pitch interpolation and transitions between adaptive modes
 - [x] WMA Voice type 2 pitch-adaptive windows with all 94 offsets, fixed speech transitions and WAV/ASF seeks
 - [x] WMA Voice sparse frame tables through the fourteen-bit terminal code and split comfort-noise gains
-- [ ] Validate WMA Voice comfort noise against encoder output and implement remaining noise modes, postfiltering and embedded music
+- [x] Experimental WMA Voice postfilter with twelve strengths, tilt, gain control, high-pass filtering and seek state
+- [ ] Validate noise and postfilter fidelity against encoder output, resolve remaining WMA Voice noise modes and decode embedded music
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

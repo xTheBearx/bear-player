@@ -10,6 +10,9 @@ include!("wmavoice_residual.rs");
 
 include!("wmavoice_adaptive.rs");
 
+#[path = "wmavoice_post.rs"]
+mod post;
+
 const ADAPTIVE: u64 = 1 << 27;
 const HISTORY: usize = 424;
 
@@ -156,6 +159,7 @@ fn parse(
 
 #[derive(Clone)]
 struct Synth {
+    post: Option<post::Post>,
     previous: [f64; 16],
     history: [f64; 16],
     seed: u64,
@@ -542,6 +546,7 @@ impl Synth {
                 let pair = (frame >> (14 * (1 - block.min(1)))) as usize;
                 let offset = (pair >> 6) & 255;
 
+                let mut samples = [0.; 160];
                 for n in 0..size {
                     let mut x = if let Some(signal) = &prediction {
                         signal[n]
@@ -572,6 +577,15 @@ impl Synth {
                     }
                     self.history.rotate_right(1);
                     self.history[0] = x;
+                    samples[n] = x;
+                }
+                if let Some(post) = &mut self.post {
+                    post.apply(&a[..self.order], &mut samples[..size]);
+                }
+                for (n, &x) in samples[..size].iter().enumerate() {
+                    if !x.is_finite() {
+                        return None;
+                    }
                     if j * 160 + block * size + n < g.keep
                         && let Some(dst) = out.as_mut()
                     {
@@ -610,8 +624,7 @@ impl Track {
             || !(8000..=22050).contains(&rate)
             || stride < 4
             || bytes % stride as u64 != 0
-            // With filtering disabled the preset and loop hints are inert.
-            || flags & !0xe077fe != 0
+            || flags & !0xe077ff != 0
             || (flags >> 2) & 15 > 11
         {
             return None;
@@ -735,6 +748,7 @@ impl Track {
             return None;
         }
         let initial = Synth {
+            post: post::Post::new(flags),
             previous: std::array::from_fn(|i| PI * (i + 1) as f64 / (order + 1) as f64),
             order,
             second: flags & 8192 != 0,
@@ -906,6 +920,41 @@ mod tests {
         assert!(decode(&mut m, &fmt, &data).is_none());
     }
     #[test]
+    fn postfilter_seek_restores_noise_and_speech_history() {
+        let mut fmt = format(23);
+        fmt[36..40].copy_from_slice(&0x4edu32.to_le_bytes());
+        let mut data = Vec::new();
+        for i in 0..132 {
+            let noise = format!("{:024b}00{:08b}", 0x123456, 92);
+            let speech = format!(
+                "{:024b}01{:08b}{:06b}{:08b}{:06b}",
+                0x555555,
+                i,
+                31,
+                255 - i,
+                35
+            );
+            let g = format!("10{speech}{noise}{speech}");
+            data.extend(bytes(&format!("{:04b}000000100000000{g:0<165}", i % 16)));
+        }
+        let mut full = Media::default();
+        decode(&mut full, &fmt, &data).unwrap();
+        let mut track = Track::new(&fmt, data.len() as u64, &mut Cursor::new(&data), 0).unwrap();
+        let mut m = Media::default();
+        for pos in [129, 64, 0, 16, 63, 128, 65] {
+            track.load(&mut m, pos * 480).unwrap();
+            assert_eq!(m.origin, pos * 480);
+            assert_eq!(
+                m.samples,
+                full.samples[m.origin..m.origin + m.samples.len()]
+            );
+        }
+        fmt[36] &= !1;
+        decode(&mut m, &fmt, &data).unwrap();
+        assert_ne!(m.samples, full.samples);
+    }
+
+    #[test]
     fn fixed_speech_split_and_gain_extremes() {
         let mut g = String::from("10");
         for gain in [0, 1, 63] {
@@ -1042,7 +1091,7 @@ mod tests {
         // the default table. It must not be indexed as frame type 17.
         let hole = packet(0, 1, 0, &format!("10{}111111111110", "0".repeat(24)));
         assert!(decode(&mut m, &format(16), &hole).is_none());
-        for (i, v) in [(36, 1), (36, 48), (37, 128), (40, 32), (40, 252)] {
+        for (i, v) in [(37, 8), (36, 48), (37, 128), (40, 32), (40, 252)] {
             let mut f = format(16);
             f[i] = v;
             assert!(decode(&mut m, &f, &data).is_none());
