@@ -1613,11 +1613,17 @@ with tempfile.TemporaryDirectory() as temp:
     # Compare short windows with independently decoded fixed transforms
     # of the same length. Each source packet follows silent transforms,
     # so its padding can stay at the end of the destination packet.
-    for rate,n,shift,bands in [(22050,1024,1,23),(8000,512,2,18)]:
-        stem=f"encoded-short-{n}"
+    for rate,n,shift,bands,target,kbps,stereo in [(22050,1024,1,23,44100,128,False),
+            (8000,512,2,18,44100,128,False),(8000,512,1,18,22050,28,False),
+            (8000,512,1,18,22050,28,True)]:
+        # Below 32 kb/s flag 5 uses a one-bit window index. At 22.05 kHz
+        # the full transform spans 1024 samples and has 23 exponent bands.
+        full=1024 if target==22050 else 2048
+        target_bands=23 if target==22050 else 25
+        stem=f"encoded-short-{n}-{kbps}-{1+stereo}"
         source=stem+"-source.wav"
         ff("-f","lavfi","-i",f"anoisesrc=seed=97:r={rate}:d=1.2:a=0.2",
-           "-c:a","wmav1","-b:a","128k",source)
+           "-c:a","wmav1","-b:a",f"{kbps}k",source)
         wave=bytearray((root/source).read_bytes())
         start=wave.index(b"data")+8
         length=int.from_bytes(wave[start-4:start],"little")
@@ -1625,21 +1631,28 @@ with tempfile.TemporaryDirectory() as temp:
         assert length%stride==0
         fixed=bytearray()
         variable=bytearray()
-        size=f"{shift:02b}"
+        size=format(shift,"01b" if kbps<32 else "02b")
         silent=(1<<shift)-1
         for i in range(start,start+length,stride):
             raw=wave[i:i+stride]
             fixed+=bytes(stride*silent)+raw
             body=format(int.from_bytes(raw,"big"),f"0{stride*8}b")
             # Verify the encoder's flat VLC envelope before extending
-            # it to the 25 bands at 44.1 kHz. Leave run/level data intact.
+            # it to the destination grid. Leave run/level data intact.
             end=13+bands-1
             assert body[0]=="1" and body[1:8]!="1111111" and body[13:end]=="0"*(bands-1)
-            packet=(size*2 if i==start else "")+(size+"0")*silent+size
-            packet+=body[:8]+"1"+body[8:end]+"0"*(25-bands)+body[end:]
+            packet=(size*2 if i==start else "")+(size+("000" if stereo else "0"))*silent+size
+            packet+=("001" if stereo else "1")+body[1:8]+"1"+body[8:end]+"0"*(target_bands-bands)
+            if stereo:
+                # Silent left channel still ends at the next byte boundary.
+                packet+="0"*(-len(packet)%8)
+            packet+=body[end:]
             variable+=int(packet.ljust(8*(stride+4),"0"),2).to_bytes(stride+4,"big")
         for name,frames,hz,width,flags in [(stem+"-control.wav",fixed,rate,stride,1),
-                                           (stem+".wav",variable,44100,stride+4,5)]:
+                                           (stem+".wav",variable,target,stride+4,5)]:
+            if stereo and flags==5:
+                wave[22:24]=(2).to_bytes(2,"little")
+                wave[28:32]=(kbps*250).to_bytes(4,"little")
             wave[24:28]=hz.to_bytes(4,"little")
             wave[32:34]=width.to_bytes(2,"little")
             wave[40]=flags
@@ -1652,10 +1665,12 @@ with tempfile.TemporaryDirectory() as temp:
         actual=array.array("f",example("pcm",stem+".wma"))
         assert actual.tobytes()==example("pcm",stem+".wav")
         # Account for two discarded frames and the centered short window.
-        pad=(2048-n)//2
-        expected=reference[2*(2048-n)-pad:]+array.array("f",[0])*pad
+        pad=(full-n)//2
+        expected=reference[2*(full-n)-pad:]+array.array("f",[0])*pad
         assert len(expected)*2==len(actual) and max(expected)>0.01
-        assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
+        assert max(abs(x-y) for x,y in zip(actual[int(stereo)::2],expected))<0.00002
+        if stereo:
+            assert not any(actual[::2])
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-window encoder payload comparisons OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo

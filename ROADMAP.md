@@ -70,6 +70,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Standard flags 12–15 and 128-sample WMA1 short-window VLC transform checks
 - [x] WMA1 short-window playback with repacked 512- and 1024-point encoder coefficient payloads
 - [x] Low-bitrate WMA1 mono and stereo at 24 and 28 kb/s at all nine sample rates, including 32 kHz noise bands
+- [x] WMA1 short VLC blocks with one-bit window indices and stereo channel alignment at 28 kb/s per channel
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks

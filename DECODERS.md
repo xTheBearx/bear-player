@@ -232,7 +232,9 @@ cosine sum. Full-size mono VLC payloads repacked with variable-window headers
 match the original fixed-window PCM at eight rates from 11.025 to 48 kHz.
 With flat exponents, 512- and 1024-point encoder coefficient payloads
 repacked as short windows match independently decoded fixed transforms.
-These tests cover WAV and ASF playback and seeking.
+One-bit window indices at 28 kb/s per channel are checked at 22.05 kHz
+with mono and right-channel-only stereo, including byte alignment after
+an uncoded channel. These tests cover WAV and ASF playback and seeking.
 FFmpeg disagrees on the synthetic short-window packet boundaries, so legacy
 encoder interoperability, including short-window noise, remains unverified.
 WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
