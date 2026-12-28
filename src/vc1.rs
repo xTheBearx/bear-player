@@ -1,4 +1,4 @@
-// Progressive VC-1, SMPTE ST 421 sections 6, 7.1, 8.1 and Annex A.
+// VC-1, SMPTE ST 421 sections 6, 7.1, 8.1 and Annex A.
 // The legacy WMV decoder shares prefix codes, but the integer transform,
 // quantizers, boundary predictors and sequence syntax differ.
 use super::{Bits, FROM_LEFT, FROM_TOP, SCAN, table};
@@ -87,7 +87,7 @@ impl Advanced {
         if b.flag()? {
             return None;
         } // pan-scan
-        b.skip(1)?;
+        let refdist = b.flag()?;
         let filter = b.flag()?;
         let fast_uv = b.flag()?;
         let extended = b.flag()?;
@@ -111,6 +111,7 @@ impl Advanced {
         }
         Some(Sequence {
             advanced: Some(self),
+            refdist,
             filter,
             overlap,
             quantizer,
@@ -248,6 +249,7 @@ fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sequence {
     advanced: Option<Advanced>,
+    refdist: bool,
     dquant: usize,
     variable_transform: bool,
     quantizer: usize,
@@ -295,6 +297,7 @@ impl Sequence {
         }
         Some(Self {
             advanced: None,
+            refdist: false,
             dquant,
             variable_transform,
             quantizer,
@@ -349,7 +352,16 @@ impl Sequence {
     pub(crate) fn picture_type(self, byte: u8) -> Option<u8> {
         if self.advanced?.interlace {
             if byte & 0x80 != 0 {
-                return None;
+                // FCM=10 precedes PTYPE. FCM=11 uses a field pair type.
+                return if byte & 0x40 == 0 {
+                    Some((byte >> 2) & 15)
+                } else {
+                    match (byte >> 3) & 7 {
+                        0 => Some(12),
+                        7 => Some(14),
+                        _ => None,
+                    }
+                };
             }
             Some((byte >> 3) & 15)
         } else {
@@ -1180,7 +1192,7 @@ impl Sequence {
                     (area + area / 4, area / 4, width / 2),
                 ] {
                     let map = &intra_map[start / 64..(start + len) / 64];
-                    overlap_edges(&mut wide[start..start + len], stride, 8, map);
+                    overlap_edges(&mut wide[start..start + len], stride, 8, map, false);
                     for (i, v) in wide[start..start + len].iter().enumerate() {
                         if map[i / stride / 8 * (stride / 8) + (i % stride) / 8] {
                             output[start + i] = (v + 128).clamp(0, 255) as u8;
@@ -1256,12 +1268,18 @@ impl Sequence {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
         }
+        if self.advanced.is_some_and(|adv| adv.interlace) {
+            if let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12]) {
+                return self.intra_pair(data, pos, w, h);
+            }
+        }
+        let mut interlaced = false;
         let payload;
-        let mut b = if let Some(adv) = self.advanced {
+        let b = if let Some(adv) = self.advanced {
             payload = self.payload(data, w, h)?;
             let mut b = Bits::new(&payload);
-            // FCM=0 selects a progressive picture in an interlaced sequence.
-            if adv.interlace && b.flag()? {
+            interlaced = adv.interlace && b.flag()?;
+            if interlaced && b.flag()? {
                 return None;
             }
             if b.get(2)? != 3 || (b.flag()? && b.flag()?) {
@@ -1287,6 +1305,80 @@ impl Sequence {
             b.skip(7)?;
             b
         };
+        self.intra_plane_set(b, w, h, interlaced)
+    }
+    // ST 421 tables 86 and 87. The field start code resets quantization,
+    // predictor rows and coefficient escape lengths for the second field.
+    fn intra_pair(&self, data: &[u8], pos: usize, w: usize, h: usize) -> Option<Vec<u8>> {
+        let adv = self.advanced?;
+        let first = self.payload(&data[..pos], w, h)?;
+        let mut rest = &data[pos..];
+        let (12, second) = unit(&mut rest)? else {
+            return None;
+        };
+        if !rest.is_empty() && rest != [0, 0, 1, 10] {
+            return None;
+        }
+        let mut b = Bits::new(&first);
+        if b.get(2)? != 3 {
+            return None;
+        }
+        let pair = b.get(3)?;
+        if !matches!(pair, 0 | 7) {
+            return None;
+        }
+        if adv.counter {
+            b.skip(8)?;
+        }
+        let top_first = if adv.pulldown {
+            let t = b.flag()?;
+            b.skip(1)?;
+            t
+        } else {
+            true
+        };
+        b.skip(2)?;
+        if pair == 7 {
+            if b.get(3)? == 7 && b.get(4)? >= 14 {
+                return None;
+            }
+        } else if self.refdist && b.get(2)? == 3 {
+            let mut extra = 0;
+            while b.flag()? {
+                extra += 1;
+                if extra > 13 {
+                    return None;
+                }
+            }
+        }
+        let fh = h.div_ceil(2);
+        let fields = [
+            self.intra_plane_set(b, w, fh, false)?,
+            self.intra_plane_set(Bits::new(&second), w, fh, false)?,
+        ];
+        let width = w.next_multiple_of(16);
+        let height = h.next_multiple_of(16);
+        let mut output = Vec::with_capacity(width * height * 3 / 2);
+        let mut start = 0;
+        for factor in [1, 2, 2] {
+            let stride = width / factor;
+            for row in 0..height / factor {
+                let idx = start + (row / 2) * stride;
+                output.extend_from_slice(
+                    fields[(row % 2) ^ usize::from(!top_first)].get(idx..idx + stride)?,
+                );
+            }
+            start += stride * (fh.next_multiple_of(16) / factor);
+        }
+        Some(output)
+    }
+    fn intra_plane_set(
+        &self,
+        mut b: Bits,
+        w: usize,
+        h: usize,
+        interlaced: bool,
+    ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         let mut overlap = self.overlap && q >= 9;
         let mut map = Vec::new();
@@ -1301,9 +1393,14 @@ impl Sequence {
         if self.multires && b.get(2)? != 0 {
             return None;
         }
+        let mut field_map = None;
+        let mut fields = Vec::new();
         let flags = if let Some(adv) = self.advanced {
             if adv.post {
                 b.skip(2)?
+            }
+            if interlaced {
+                field_map = bitplane(&mut b, w.div_ceil(16), h.div_ceil(16))?;
             }
             let flags = bitplane(&mut b, w.div_ceil(16), h.div_ceil(16))?;
             if self.overlap && q <= 8 && b.flag()? {
@@ -1353,6 +1450,14 @@ impl Sequence {
         let mut escape = Escape::new(q, quant_map);
         for my in 0..h.div_ceil(16) {
             for mx in 0..w.div_ceil(16) {
+                let field = interlaced
+                    && match &field_map {
+                        Some(map) => map[my * (w / 16) + mx],
+                        None => b.flag()?,
+                    };
+                if interlaced && self.filter {
+                    fields.push(field);
+                }
                 let cbp = b.code(91)?;
                 let ac = if let Some(flags) = &flags {
                     flags[my * w.div_ceil(16) + mx]
@@ -1402,6 +1507,7 @@ impl Sequence {
                         uniform,
                         dc,
                         in_p_picture: false,
+                        interlaced,
                     }
                     .read(
                         &mut b,
@@ -1417,6 +1523,7 @@ impl Sequence {
                     plane.write(
                         x,
                         y,
+                        field && !color,
                         inverse(a).map(|v| {
                             v + if self.advanced.is_some() || overlap {
                                 128
@@ -1441,15 +1548,25 @@ impl Sequence {
         }
         if overlap {
             for (i, p) in planes.iter_mut().enumerate() {
-                overlap_edges(&mut p.wide, p.w, if i == 0 { 16 } else { 8 }, &map);
+                overlap_edges(
+                    &mut p.wide,
+                    p.w,
+                    if i == 0 { 16 } else { 8 },
+                    &map,
+                    interlaced,
+                );
                 for (out, value) in p.bytes.iter_mut().zip(p.wide.drain(..)) {
                     *out = value.clamp(0, 255) as u8;
                 }
             }
         }
         if self.filter {
-            for plane in &mut planes {
-                deblock(&mut plane.bytes, plane.w, q, &[]);
+            for (i, plane) in planes.iter_mut().enumerate() {
+                if interlaced {
+                    field_deblock(&mut plane.bytes, plane.w, q, &fields, i == 0);
+                } else {
+                    deblock(&mut plane.bytes, plane.w, q, &[]);
+                }
             }
         }
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
@@ -1676,6 +1793,7 @@ fn intra_coefficients(
         uniform,
         dc,
         in_p_picture: true,
+        interlaced: false,
     }
     .read(
         b,
@@ -1703,6 +1821,7 @@ struct Intra {
     uniform: bool,
     dc: usize,
     in_p_picture: bool,
+    interlaced: bool,
 }
 impl Intra {
     fn read(
@@ -1722,6 +1841,7 @@ impl Intra {
             uniform,
             dc,
             in_p_picture,
+            interlaced,
         } = *self;
         let step = dc_step(q);
         let mut delta = b.code(dc + color as usize)?;
@@ -1750,6 +1870,14 @@ impl Intra {
         if coded {
             let scan = if in_p_picture {
                 &super::INTER
+            } else if interlaced && !ac {
+                // ST 421 table 242, interlaced frame intra scan.
+                &[
+                    0, 8, 1, 16, 24, 9, 2, 32, 40, 48, 56, 17, 10, 3, 25, 18, 11, 4, 33, 41, 49,
+                    57, 26, 34, 42, 50, 58, 19, 12, 5, 27, 20, 13, 6, 35, 28, 21, 14, 7, 15, 22,
+                    29, 36, 43, 51, 59, 60, 52, 44, 37, 30, 23, 31, 38, 45, 53, 61, 62, 54, 46, 39,
+                    47, 55, 63,
+                ]
             } else if !ac {
                 &SCAN
             } else if above {
@@ -1893,6 +2021,35 @@ struct Prediction {
     coded: u8,
     split: usize,
 }
+// ST 421 figures 153 and 154. Horizontal edges span samples two
+// lines apart. No internal horizontal edge exists for a field transform.
+fn field_deblock(p: &mut [u8], w: usize, q: usize, fields: &[bool], luma: bool) {
+    let h = p.len() / w;
+    let mut group = |base: usize, across: usize, along: usize| {
+        if smooth(p, base + 2 * along, across, q as i32) {
+            for i in [0, 1, 3] {
+                smooth(p, base + i * along, across, q as i32);
+            }
+        }
+    };
+    for y in (8..h).step_by(8) {
+        for x in (0..w).step_by(4) {
+            if luma && y % 16 == 8 && fields[(y / 16) * (w / 16) + x / 16] {
+                continue;
+            }
+            for parity in 0..2 {
+                group((y + parity) * w + x, 2 * w, 1);
+            }
+        }
+    }
+    for x in (8..w).step_by(8) {
+        for y in (0..h).step_by(8) {
+            for parity in 0..2 {
+                group((y + parity) * w + x, 1, 2 * w);
+            }
+        }
+    }
+}
 fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
     let cols = stride / 8;
     let rows = p.len() / stride / 8;
@@ -1942,9 +2099,13 @@ fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
     }
 }
 // ST 421 section 8.5. Do not clamp corner pixels between passes.
-fn overlap_edges(p: &mut [i16], w: usize, mb: usize, map: &[bool]) {
+fn overlap_edges(p: &mut [i16], w: usize, mb: usize, map: &[bool], interlaced: bool) {
     let enabled = |x: usize, y: usize| map.is_empty() || map[(y / mb) * (w / mb) + x / mb];
     for vertical in [true, false] {
+        // Interlace frame smoothing acts on vertical edges only.
+        if interlaced && !vertical {
+            break;
+        }
         let (dx, dy, d, step) = if vertical { (8, 0, 1, w) } else { (0, 8, w, 1) };
         for y in (dy..p.len() / w).step_by(8) {
             for x in (dx..w).step_by(8) {
@@ -1988,10 +2149,17 @@ impl Plane {
             blocks: vec![empty; 3 * stride],
         }
     }
-    fn write(&mut self, x: usize, y: usize, a: [i32; 64]) {
+    fn write(&mut self, x: usize, y: usize, field: bool, a: [i32; 64]) {
         for r in 0..8.min(self.h.saturating_sub(y * 8)) {
             for c in 0..8.min(self.w.saturating_sub(x * 8)) {
-                let index = (8 * y + r) * self.w + 8 * x + c;
+                // Field transforms place the two luma block rows on opposite
+                // line parities. Chroma remains in frame order (10.5.1).
+                let row = if field {
+                    16 * (y / 2) + 2 * r + y % 2
+                } else {
+                    8 * y + r
+                };
+                let index = row * self.w + 8 * x + c;
                 if self.wide.is_empty() {
                     self.bytes[index] = a[8 * r + c].clamp(0, 255) as u8;
                 } else {

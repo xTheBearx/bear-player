@@ -98,7 +98,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VC-1 Advanced progressive pictures in sequences flagged for interlaced coding (FCM=0)
 - [x] Progressive VC-1 Advanced B and BI pictures, B intra macroblocks, split transforms, in-loop filtering and reverse seeks
 - [x] Progressive VC-1 edge, bilevel and explicit macroblock quantizers with DC and AC predictor scaling
-- [ ] Remaining VC-1 B modes and interlaced decoding
+- [x] Interlaced VC-1 intra frames, mixed field transforms, field-aware filtering and I/I or BI/BI field pairs in either order
+- [ ] Remaining VC-1 B modes and interlaced motion compensation
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

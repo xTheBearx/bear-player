@@ -163,8 +163,12 @@ Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
 only inter predictors and switches to intra when fewer than two remain.
 Transform sizes can also be selected per macroblock or per coded inter block.
 Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
-including UVSAMP and skipped-picture syntax. Interlaced frame and field
-coding remain unsupported.
+including UVSAMP and skipped-picture syntax. Interlaced intra frames
+(FCM=10) support raw or compressed field transform maps, interlaced scans,
+field-aware deblocking and vertical overlap smoothing. Separate I/I and BI/BI fields
+(FCM=11) decode with independent predictors and quantizers before weaving
+luma and chroma in field order. Motion-compensated interlaced pictures
+remain unsupported.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,
@@ -180,7 +184,7 @@ Combined variable quantization and deblocking still need validation.
 Range reduction and scaled pictures
 are unsupported. WVC1 requires a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
-NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,
+NORM6 and differential AC prediction. Slices, HRD, range mapping,
 and changing headers remain unsupported.
 
 ## ASF audio

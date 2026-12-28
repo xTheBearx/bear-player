@@ -2230,6 +2230,53 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # FCM=10. Alternate raw transform flags with compressed all-frame
+    # and all-field planes. Mix prediction and both kinds of filtering.
+    inter_sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")
+    for name,entry_bits in [("fieldtx","0100010000011000"),("field-filter","0100110000011000"),
+                            ("field-overlap","0100010000111000"),("field-both","0100110000111000")]:
+        stream=inter_sequence+unit(14,entry_bits)
+        for i in range(8):
+            raw=i%2==0
+            field_bits="00000" if raw else ("1010" if i%4==1 else "0010")+"0"*8
+            packet="1011010"+"10011"+field_bits+"00000"+"11110"
+            for mb in range(80):
+                packet+=(str((mb+i//2)%2) if raw else "")
+                packet+=("011100" if mb==0 else "00101")+str(int(mb%3!=0))
+                for j in range(6):
+                    packet+=("01"+str(mb%2) if j%2==0 else ("1" if j<4 else "00"))+"0000011001"
+                    if mb==j==0:
+                        packet+="000111"
+                    packet+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
+            stream+=unit(13,packet)
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
+    # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
+    # BI pairs are coded after their following reference.
+    for name in ("fpair","fbottom","fref","fbi"):
+        seq_flags="11001000" if name=="fbottom" else "01001000"
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+seq_flags)
+        stream+=unit(14,"0101110000011000" if name=="fref" else "0100010000011000")
+        for i in range(8):
+            prefix={"fbottom":"110000010","fref":"110001001"}.get(name,"1100010")
+            if name=="fbi" and i and i%2==0:
+                prefix="1111110000"
+            for field in range(2):
+                bits=(prefix if field==0 else "")+"10011"+"00000"+"11110"
+                for mb in range(40):
+                    bits+=("011100" if mb==0 else "00101")+"0"
+                    for j in range(6):
+                        bits+=("1" if j<4 else "00")+"0000011001"
+                        if mb==j==0:
+                            bits+="000111"
+                        bits+=f"{(mb+5*j+i+field*19)%63:06b}{(mb+i+j+field)%2}00101"
+                stream+=unit(13-field,bits)
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
     # Signal quantizers after TRANSDCTAB for Advanced intra pictures.
     stream=sequence+unit(14,"0100010010011000")
     for i,dq in enumerate(("100010","10110011","11011001","1111010","1110")):
