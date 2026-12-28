@@ -1,66 +1,7 @@
-pub(crate) struct Bool<'a> {
-    data: &'a [u8],
-    pos: usize,
-    range: u32,
-    value: u32,
-}
-impl<'a> Bool<'a> {
-    pub fn new(data: &'a [u8]) -> Option<Self> {
-        Some(Self {
-            data,
-            pos: 8,
-            range: 255,
-            value: *data.first()? as u32,
-        })
-    }
-    pub fn bit(&mut self, p: u8) -> Option<bool> {
-        let cut = 1 + ((self.range - 1) * p as u32 >> 8);
-        let yes = self.value >= cut;
-        if yes {
-            self.value -= cut;
-            self.range -= cut
-        } else {
-            self.range = cut
-        }
-        while self.range < 128 {
-            self.range *= 2;
-            if self.pos >= self.data.len() * 8 + 8 {
-                return None;
-            }
-            self.value = self.value * 2
-                + ((self.data.get(self.pos / 8).copied().unwrap_or(0) >> (7 - self.pos % 8)) & 1)
-                    as u32;
-            self.pos += 1
-        }
-        Some(yes)
-    }
-    pub fn flag(&mut self) -> Option<bool> {
-        self.bit(128)
-    }
-    pub fn take(&mut self, n: usize) -> Option<usize> {
-        let mut x = 0;
-        for _ in 0..n {
-            x = x * 2 + self.flag()? as usize
-        }
-        Some(x)
-    }
-    pub fn signed(&mut self, n: usize) -> Option<i32> {
-        let x = self.take(n)? as i32;
-        Some(if self.flag()? { -x } else { x })
-    }
-    pub fn tree(&mut self, t: &[i8], p: &[u8]) -> Option<usize> {
-        let mut i = 0;
-        loop {
-            let v = t[i + self.bit(p[i / 2])? as usize];
-            if v <= 0 {
-                return Some((-v) as usize);
-            }
-            i = v as usize
-        }
-    }
-}
-/// The same decoder over a window of 64 bits. Data past the end reads as zero,
-/// and `intact` tells afterwards whether any was used.
+//! Boolean decoder of VP8 (RFC 6386 section 7) and VP9 (section 9.2).
+
+/// Reads over a window of 64 bits. Data past the end reads as zero, and
+/// `intact` tells afterwards whether any was used.
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -128,6 +69,11 @@ impl<'a> Reader<'a> {
     pub fn take(&mut self, n: usize) -> usize {
         (0..n).fold(0, |v, _| v * 2 + self.flag() as usize)
     }
+    /// Read a magnitude of n bits and a sign.
+    pub fn signed(&mut self, n: usize) -> i32 {
+        let v = self.take(n) as i32;
+        if self.flag() { -v } else { v }
+    }
     /// Walk a tree whose leaves are negated values or zero.
     #[inline]
     pub fn tree(&mut self, t: &[i8], p: &[u8]) -> usize {
@@ -142,27 +88,71 @@ impl<'a> Reader<'a> {
     }
     /// Whether all bits read were part of the data.
     pub fn intact(&self) -> bool {
-        self.pos as i64 * 8 - self.bits as i64 <= self.data.len() as i64 * 8
+        // The last byte compared may lie behind the data.
+        self.pos as i64 * 8 - self.bits as i64 <= self.data.len() as i64 * 8 + 8
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The encoder of RFC 6386 section 7.3, with a number as its output.
+    fn encode(bits: &[(bool, u8)]) -> Vec<u8> {
+        let (mut out, mut range, mut bottom, mut left) = (vec![], 255u32, 0u32, 24);
+        let carry = |out: &mut Vec<u8>| {
+            for v in out.iter_mut().rev() {
+                *v = v.wrapping_add(1);
+                if *v != 0 {
+                    break;
+                }
+            }
+        };
+        let end = [(false, 128); 32];
+        for &(bit, p) in bits.iter().chain(&end) {
+            let cut = 1 + ((range - 1) * p as u32 >> 8);
+            if bit {
+                let (sum, over) = bottom.overflowing_add(cut);
+                bottom = sum;
+                range -= cut;
+                if over {
+                    carry(&mut out);
+                }
+            } else {
+                range = cut;
+            }
+            while range < 128 {
+                range *= 2;
+                if bottom >> 31 == 1 {
+                    carry(&mut out);
+                }
+                bottom <<= 1;
+                left -= 1;
+                if left == 0 {
+                    out.push((bottom >> 24) as u8);
+                    bottom &= 0xffffff;
+                    left = 8;
+                }
+            }
+        }
+        out
+    }
     #[test]
-    fn readers_agree() {
-        let data: Vec<u8> = (0..200u32).map(|i| (i * i * 37 + i * 11) as u8).collect();
-        let mut a = Bool::new(&data).unwrap();
-        let mut b = Reader::new(&data);
-        for i in 0.. {
-            let p = (i * 71 % 255 + 1) as u8;
-            let Some(v) = a.bit(p) else { break };
-            assert_eq!(v, b.bit(p));
+    fn reads_what_was_written() {
+        let bits: Vec<_> = (0..5000u32)
+            .map(|i| {
+                let n = i.wrapping_mul(2654435761) >> 7;
+                (n & 255 > n >> 8 & 255, ((n >> 8 & 255) as u8).max(1))
+            })
+            .collect();
+        let data = encode(&bits);
+        let mut r = Reader::new(&data);
+        for (i, &(bit, p)) in bits.iter().enumerate() {
+            assert_eq!(r.bit(p), bit, "bit {i}");
         }
-        assert!(b.intact() || !b.bit(255));
-        while b.intact() {
-            b.flag();
+        assert!(r.intact());
+        let mut r = Reader::new(&data[..data.len() / 2]);
+        for &(_, p) in &bits {
+            r.bit(p);
         }
-        // Nothing but zeroes follows.
-        b.take(100);
+        assert!(!r.intact());
     }
 }
