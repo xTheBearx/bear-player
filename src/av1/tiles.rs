@@ -6,6 +6,7 @@ pub(super) struct Tiles {
     y: Vec<usize>,
     bits: usize,
     length: usize,
+    context: usize,
 }
 fn log(n: usize) -> usize {
     n.next_power_of_two().ilog2() as usize
@@ -60,21 +61,24 @@ impl Tiles {
         if count > 512 {
             return None;
         }
-        let length = if bits == 0 {
-            0
-        } else {
-            if b.get(bits)? >= count {
-                return None;
-            }
-            b.get(2)? + 1
-        };
+        let context = b.get(bits)?;
+        if context >= count {
+            return None;
+        }
+        let length = if bits == 0 { 0 } else { b.get(2)? + 1 };
         for i in &mut x {
             *i = (*i * sb).min(seq.width)
         }
         for i in &mut y {
             *i = (*i * sb).min(seq.height)
         }
-        Some(Self { x, y, bits, length })
+        Some(Self {
+            x,
+            y,
+            bits,
+            length,
+            context,
+        })
     }
     pub fn decode(
         &self,
@@ -83,18 +87,33 @@ impl Tiles {
         update: bool,
         screen: bool,
         intrabc: bool,
+        mut model: Option<&mut super::inter::Model>,
     ) -> Option<Vec<u16>> {
         let count = (self.x.len() - 1) * (self.y.len() - 1);
-        let decode = |d: &[u8], w, h| {
+        let mut decode = |d: &[u8], w, h, id| {
             intra::tile(
-                d, update, w, h, screen, intrabc, seq.filter, seq.edge, seq.sb, seq.depth,
+                d,
+                update,
+                w,
+                h,
+                screen,
+                intrabc,
+                seq.filter,
+                seq.edge,
+                seq.sb,
+                seq.depth,
+                if id == self.context {
+                    model.take()
+                } else {
+                    None
+                },
             )
         };
         if groups.is_empty() || groups.len() > count {
             return None;
         }
         if count == 1 {
-            return decode(groups[0], seq.width, seq.height);
+            return decode(groups[0], seq.width, seq.height, 0);
         }
         let pixels = seq.width * seq.height;
         let mut out = vec![0; pixels * 3 / 2];
@@ -132,7 +151,7 @@ impl Tiles {
                 let (payload, tail) = data.split_at_checked(n)?;
                 data = tail;
                 let (w, h) = (col[1] - col[0], row[1] - row[0]);
-                let tile = decode(payload, w, h)?;
+                let tile = decode(payload, w, h, index - 1)?;
                 let mut src = 0;
                 for (start, p) in [(0, 0), (pixels, 1), (pixels + pixels / 4, 1)] {
                     for y in row[0] >> p..row[1] >> p {

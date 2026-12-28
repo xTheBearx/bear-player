@@ -1,5 +1,8 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
 mod directional;
+mod gaussian;
+mod grain;
+use grain::Grain;
 mod inter;
 mod intra;
 mod intrabc;
@@ -97,6 +100,7 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    grain: bool,
     warped: bool,
     ref_mvs: bool,
     integer: bool,
@@ -215,10 +219,12 @@ impl Sequence {
         }
         b.skip(2)?;
         let separate = b.flag()?;
-        if b.flag()? || !b.flag()? || b.get(b.end - b.pos)? != 0 {
+        let grain = b.flag()?;
+        if !b.flag()? || b.get(b.end - b.pos)? != 0 {
             return None;
         }
         Some(Self {
+            grain,
             warped,
             ref_mvs,
             integer,
@@ -237,7 +243,14 @@ impl Sequence {
             separate,
         })
     }
-    fn frame(&self, data: &[u8], groups: &[&[u8]], order: &mut usize) -> Option<Vec<u16>> {
+    fn frame(
+        &self,
+        data: &[u8],
+        groups: &[&[u8]],
+        order: &mut usize,
+        grain: &mut Grain,
+        model: &mut inter::Model,
+    ) -> Option<Vec<u16>> {
         let mut b = Bits::new(data);
         // Visible key frame, no override dimensions, no inter references.
         if !self.reduced && b.get(4)? != 1 {
@@ -256,31 +269,39 @@ impl Sequence {
             return None;
         }
         let intrabc = screen && b.flag()?;
-        if !self.reduced && update {
-            b.skip(1)?
-        }
+        let keep = !self.reduced && update && !b.flag()?;
+        let model = keep.then_some(model);
         let tiles = tiles::Tiles::parse(&mut b, self)?;
         // All quantizer deltas zero, no segmentation or quantization matrices.
         if b.get(9)? != 0 || self.separate && b.flag()? || b.get(4)? != 0 {
             return None;
         }
         b.skip(1)?;
+        *grain = Grain::read(&mut b, self.grain, None)?;
         if !groups.is_empty() {
             if !b.flag()? || b.get(b.end - b.pos)? != 0 {
                 return None;
             }
-            return tiles.decode(self, groups, update, screen, intrabc);
+            return tiles.decode(self, groups, update, screen, intrabc, model);
         }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
             return None;
         }
-        tiles.decode(self, &[data.get(b.pos / 8..)?], update, screen, intrabc)
+        tiles.decode(
+            self,
+            &[data.get(b.pos / 8..)?],
+            update,
+            screen,
+            intrabc,
+            model,
+        )
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Decoder {
     seq: Option<Sequence>,
+    grains: [Grain; 8],
     frames: [Option<std::sync::Arc<Vec<u16>>>; 8],
     models: [Option<Box<inter::Model>>; 8],
     inter: [bool; 8],
@@ -288,7 +309,12 @@ pub(crate) struct Decoder {
     saved_alt: [usize; 8],
 }
 impl Decoder {
-    fn inter_frame(&mut self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u16>> {
+    fn inter_frame(
+        &mut self,
+        data: &[u8],
+        groups: &[&[u8]],
+        grain: &mut Grain,
+    ) -> Option<Vec<u16>> {
         let seq = self.seq.as_ref()?;
         let mut b = Bits::new(data);
         if b.get(4)? != 3 || b.flag()? {
@@ -341,6 +367,7 @@ impl Decoder {
         if b.get(7)? != 0 {
             return None;
         }
+        *grain = Grain::read(&mut b, seq.grain, Some((&self.grains, &refs)))?;
         let tile = if groups.is_empty() {
             if b.get((8 - b.pos % 8) % 8)? != 0 {
                 return None;
@@ -365,6 +392,7 @@ impl Decoder {
         let alt = self.order[refs[6]];
         for i in 0..8 {
             if refresh & (1 << i) != 0 {
+                self.grains[i] = grain.clone();
                 self.frames[i] = Some(frame.clone());
                 self.inter[i] = true;
                 self.order[i] = order;
@@ -408,22 +436,25 @@ impl Decoder {
         (m.w, m.h) = seq.display;
         m.room()?;
         let header = header?;
+        let mut grain = Grain::default();
         let mut planes = if !seq.reduced && *header.first()? >> 4 == 3 {
             if fresh {
                 return None;
             }
-            self.inter_frame(header, &groups)?
+            self.inter_frame(header, &groups, &mut grain)?
         } else {
             if !fresh {
                 return None;
             }
             let mut order = 0;
-            let frame = seq.frame(header, &groups, &mut order)?;
+            let mut model = Box::default();
+            let frame = seq.frame(header, &groups, &mut order, &mut grain, &mut model)?;
+            self.grains.fill(grain.clone());
             self.order.fill(order);
             self.saved_alt.fill(order);
             self.frames.fill(Some(std::sync::Arc::new(frame.clone())));
             self.inter.fill(false);
-            self.models.fill(None);
+            self.models.fill(Some(model));
             frame
         };
         let seq = self.seq.as_ref()?;
@@ -444,6 +475,7 @@ impl Decoder {
             }
             planes.truncate(dst);
         }
+        grain.apply(&mut planes, m.w, m.h, seq.depth);
         let shift = seq.depth - 8;
         if shift > 0 && m.signal.custom() {
             let bytes = planes

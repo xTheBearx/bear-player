@@ -358,6 +358,25 @@ with tempfile.TemporaryDirectory() as temp:
         compare_video(name,2)
         example("seek",name)
 
+    # libaom film-grain-test=1 on five identical blue frames. Every
+    # seed differs, and frame two inherits the key frame's CDFs.
+    (root/"grain.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4AAoAAAABAAAABQAAAAAAAACbAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkAzKKARAAgABs"
+        "K/hAAGYghkCmgMKg4iEOAUpBhmHGQgLCPqJ6wsrhAgACiAOLB40LUQ00ENUVGhIgADjAcKCEwKDQ2MD04RLhU2HQ"
+        "EAjQEBAGnIqwCbpQEAnwEBALksxQC1D08BAKMBAQDDPs8AwRo5HvgBLlwBsgAEsXxJsjtTIWwBkPL7h5zM8Z1omf"
+        "gIIAAAABAAAAAAAAABIAMn4wA4CAAABGgABAN7yeEAAZiCGQKaAwqDiIQ4BSkGGYcZCAsI+onrCyuECAAKIA4sHj"
+        "QtRDTQQ1RUaEiAAOMBwoITAoNDYwPThEuFTYdAQCNAQEAacirAJulAQCfAQEAuSzFALUPTwEAowEBAMM+zwDBGjk"
+        "e+AEuXAGyKZh5mGCAAAAAgAAAAAAAAASADJ+MATBAAIARoAAQDljPhAAGYghkCmgMKg4iEOAUpBhmHGQgLCPqJ6w"
+        "srhAgACiAOLB40LUQ00ENUVGhIgADjAcKCEwKDQ2MD04RLhU2HQEAjQEBAGnIqwCbpQEAnwEBALksxQC1D08BAKM"
+        "BAQDDPs8AwRo5HvgBLlwBsin8wRAgQAAAAMAAAAAAAAAEgAyfTAGwgQEAEaAAEA7Cd4QABmIIZApoDCoOIhDgFKQ"
+        "YZhxkICwj6iesLK4QIAAogDiweNC1ENNBDVFRoSIAA4wHCghMCg0NjA9OES4VNh0BAI0BAQBpyKsAm6UBAJ8BAQC"
+        "5LMUAtQ9PAQCjAQEAwz7PAMEaOR74AS5cAbIqQa0gQAAAAQAAAAAAAAAEgAyfTAIxAiGAEaAAEA8sH4QABmIIZAp"
+        "oDCoOIhDgFKQYZhxkICwj6iesLK4QIAAogDiweNC1ENNBDVFRoSIAA4wHCghMCg0NjA9OES4VNh0BAI0BAQBpyKs"
+        "Am6UBAJ8BAQC5LMUAtQ9PAQCjAQEAwz7PAMEaOR74AS5cAbIqSzg"
+    ))
+    compare_video("grain.ivf",5)
+    example("seek","grain.ivf")
+
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.
     (root/"reuse.ivf").write_bytes(base64.b64decode(

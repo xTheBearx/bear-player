@@ -86,6 +86,14 @@ impl Default for Model {
     }
 }
 impl Model {
+    pub(super) fn inherit_key(&mut self, mut tree: Tree, mut skip: [[usize; 3]; 3]) {
+        tree.reset_counts();
+        for c in &mut skip {
+            c[2] = 0
+        }
+        self.tree = tree;
+        self.skip = skip;
+    }
     pub fn validate(
         &mut self,
         data: &[u8],

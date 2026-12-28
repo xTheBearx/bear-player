@@ -14,6 +14,7 @@ pub(super) fn tile(
     edge: bool,
     sb: usize,
     depth: usize,
+    model: Option<&mut super::inter::Model>,
 ) -> Option<Vec<u16>> {
     let mut s = Symbols::new(data, update)?;
     use super::partition::*;
@@ -290,6 +291,9 @@ pub(super) fn tile(
         }
     }
     s.finish()?;
+    if let Some(model) = model {
+        model.inherit_key(tree, skip_cdf)
+    }
     Some(out)
 }
 
