@@ -483,6 +483,19 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
+    # Cross multiple ASF packets per intra picture, including a partial
+    # bottom macroblock row. Exercise independent sound and image seeks.
+    for version in (1,2):
+        name=f"intra{version}.wmv"
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=0.32",
+           "-c:v",f"wmv{version}","-q:v","3","-g","1","-packet_size","512",name)
+        compare_video(name,8,True)
+        example("seek",name)
+    ff("-i","intra1.wmv","-i","audio-v2-44100-2.wma","-c","copy",
+       "-packet_size","512","mixed.wmv")
+    assert example("rgb","mixed.wmv")==example("rgb","intra1.wmv")
+    assert example("pcm","mixed.wmv")==example("pcm","audio-v2-44100-2.wma")
+    example("seek","mixed.wmv")
     # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
     # interval. The custom map starts after chanmape at bit 52 of stream 1.
     raw=base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())

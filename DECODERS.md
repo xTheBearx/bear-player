@@ -93,9 +93,24 @@ Adaptive hybrid transform decoding reads six-block vectors, applies gain-adaptiv
 
 The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bitrate test checks energy and correlation because the reference decoder and player use independent random sequences. The six-channel test checks seeking through the stereo downmix, not speaker routing.
 
+## ASF video
+
+The WMV1 and WMV2 decoder handles single-slice intra pictures with frame-level
+run/level tables, predicted DC and coded-block patterns, all three coefficient
+escape forms, and 8×8 inverse transforms. The prefix assignments shared with
+SMPTE ST 421 are listed by table number in src/wmv.rs. Synthetic tests compare
+the rendered pictures against reference YUV using the MPEG IDCT tolerance.
+
+Indexed playback reads one picture at a time (32 MiB compressed limit) and
+can read supported audio alongside it. Picture timestamps must increase.
+Each track starts at zero, so intentional offsets between tracks are lost.
+The last picture uses the mean interval, or 40 ms for a single picture.
+Inter pictures, AC prediction, macroblock table switching and WMV3/VC-1
+remain unsupported. Files with non-key pictures can still play as audio.
+
 ## ASF audio
 
-The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets, discontinuous timelines, ASF video and WMV remain unsupported.
+The first supported unencrypted audio stream in a finite, fixed-packet ASF file is indexed using 64-bit physical and logical offsets. A seekable reader reconstructs individual payloads on demand. The player accepts up to four million payload ranges and skips unrelated streams. It supports PCM, floating-point PCM, A-law, μ-law, MP2, MP3 and AC-3 with the same limits as the elementary decoders. Fragment offsets must be contiguous. Audio spreading across multiple packets and discontinuous timelines remain unsupported.
 
 WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
 Both accept 8, 22.05 and 44.1 kHz. Version 2 also accepts 32 and 48 kHz.

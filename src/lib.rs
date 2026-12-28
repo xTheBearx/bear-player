@@ -35,6 +35,7 @@ mod timing;
 mod transport;
 mod vorbis;
 mod wma;
+mod wmv;
 pub use timing::Timeline;
 #[derive(Clone, Debug)]
 pub struct BlockInfo {

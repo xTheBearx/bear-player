@@ -58,7 +58,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] ASF fixed-packet audio reader with packed and fragmented payloads and indexed seeking
 - [x] WMA Standard v1 and v2 fixed-block playback and indexed seeking in ASF and WAV
 - [ ] WMA reservoir, variable blocks, noise substitution and other WMA profiles
-- [ ] WMV
+- [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
+- [ ] WMV inter pictures, additional prediction modes and WMV3/VC-1
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

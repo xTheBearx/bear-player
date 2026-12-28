@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 enum Layout {
+    Wmv(Box<transport::asf::Video>),
     Asf(Box<transport::asf::Reader>),
     Mpeg(Box<mpeg::Indexed>),
     Flac(Flac),
@@ -48,8 +49,13 @@ impl Stream {
             }
             [0x30, 0x26, 0xb2, 0x75] => {
                 file.rewind().ok()?;
-                let (a, n) = transport::asf::Reader::open(path, &mut file)?;
-                (Layout::Asf(Box::new(a)), 0, 1, n)
+                if let Some((v, n)) = transport::asf::Video::open(path, &mut file) {
+                    (Layout::Wmv(Box::new(v)), 0, 1, n)
+                } else {
+                    file.rewind().ok()?;
+                    let (a, n) = transport::asf::Reader::open(path, &mut file)?;
+                    (Layout::Asf(Box::new(a)), 0, 1, n)
+                }
             }
             [0, 0, 1, 179] => {
                 let c = mpeg::Indexed::scan(&mut file)?;
@@ -208,7 +214,11 @@ impl Stream {
             || len == 0
             || (!matches!(
                 layout,
-                Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_) | Layout::Wma(_)
+                Layout::Audio(_)
+                    | Layout::Flac(_)
+                    | Layout::Asf(_)
+                    | Layout::Wmv(_)
+                    | Layout::Wma(_)
             ) && base.checked_add(len)? > end)
             || len % stride as u64 != 0
         {
@@ -226,6 +236,9 @@ impl Stream {
         let n = n.min(self.count - 1);
         if let Layout::Wma(t) = &self.layout {
             return t.load(&mut self.file, self.base, m, n);
+        }
+        if let Layout::Wmv(v) = &mut self.layout {
+            return v.load(m, n);
         }
         if let Layout::Asf(a) = &mut self.layout {
             return a.load(m, n);
@@ -260,6 +273,7 @@ impl Stream {
             | Layout::Audio(_)
             | Layout::Flac(_)
             | Layout::Asf(_)
+            | Layout::Wmv(_)
             | Layout::Wma(_) => unreachable!(),
             Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
             Layout::Au(h) => {
@@ -330,7 +344,13 @@ impl Media {
             return Ok(());
         }
         let loaded = self.samples.len().max(self.frames.len());
-        if index >= self.origin && index - self.origin < loaded {
+        if !self
+            .stream
+            .as_ref()
+            .is_some_and(|s| matches!(s.layout, Layout::Wmv(_)))
+            && index >= self.origin
+            && index - self.origin < loaded
+        {
             return Ok(());
         }
         if let Some(mut stream) = self.stream.take() {
@@ -352,6 +372,21 @@ impl Media {
             if index < self.origin || index - self.origin >= self.samples.len() {
                 self.movie_update(index, false)?
             }
+        } else if self
+            .stream
+            .as_ref()
+            .is_some_and(|s| matches!(s.layout, Layout::Wmv(_)))
+        {
+            if index < self.origin || index - self.origin >= self.samples.len() {
+                if let Some(mut stream) = self.stream.take() {
+                    let ok = match &mut stream.layout {
+                        Layout::Wmv(v) => v.sample(self, index),
+                        _ => None,
+                    };
+                    self.stream = Some(stream);
+                    ok.ok_or("Invalid ASF audio")?;
+                }
+            }
         } else {
             self.prepare(index)?;
         }
@@ -363,6 +398,9 @@ impl Media {
     }
     pub(super) fn stream_duration(&self) -> Option<f64> {
         let s = self.stream.as_ref()?;
+        if let Layout::Wmv(v) = &s.layout {
+            return Some(v.duration(self));
+        }
         Some(
             s.count as f64
                 / if self.frames.is_empty() {
