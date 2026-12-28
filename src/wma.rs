@@ -31,7 +31,7 @@ impl Track {
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if !(flags == 1 || (!v1 && flags == 3))
+        if !matches!(flags, 1 | 3)
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -197,6 +197,8 @@ impl Track {
                     out[j][c] = x * 2. * self.window[j.min(2 * n - 1 - j)];
                 }
             }
+            // In v1 stereo, each channel ends at the next byte boundary
+            // in the original packet, including its superframe header.
             if self.v1 && stereo {
                 b.skip((8 - b.pos % 8) % 8)?
             }

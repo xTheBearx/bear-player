@@ -514,20 +514,21 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
-    # Repack 44.1 kHz WMA2 into superframes. Split every coded frame
-    # after 121 bits, with a silent frame before the first split.
-    for channels,width in [(1,14),(2,13)]:
-        stem=f"reservoir{channels}"
+    # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
+    # channel byte boundaries. Start each stream with one silent frame.
+    for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:
+        stem=f"reservoir{version}-{channels}"
         ff("-f","lavfi","-i","sine=sample_rate=44100:duration=1.1",
-           "-ac",str(channels),"-c:a","wmav2","-b:a","128k",stem+"-source.wav")
+           "-ac",str(channels),"-c:a",f"wmav{version}","-b:a","128k",stem+"-source.wav")
         wave=bytearray((root/(stem+"-source.wav")).read_bytes())
         start=wave.index(b"data")+8
         size=int.from_bytes(wave[32:34],"little")
-        assert size==743 and wave[42]==1
-        wave[42]=3
+        flag=40 if version==1 else 42
+        assert size==743 and wave[flag]==1
+        wave[flag]=3
         wave[32:34]=(size+3).to_bytes(2,"little")
         frames=[int.from_bytes(wave[i:i+size],"big") for i in range(start,len(wave),size)]
-        split=121
+        split=120 if version==1 and channels==2 else 121
         tail=8*size-split
         padding=16-width
         output=bytearray()
@@ -550,7 +551,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(x-ref[i//2*channels+i%channels]) for i,x in enumerate(actual))<0.00002
         assert actual.tobytes()==example("pcm",stem+".wav")
         example("seek",stem+".wav",stem+".wma")
-    print("WMA2 mono and stereo reservoir, PCM and seeks OK")
+    print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
