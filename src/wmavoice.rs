@@ -50,6 +50,8 @@ fn parse(
 ) -> Result<Group, Issue> {
     let mut read = |n| bits.get(n).ok_or(Issue::Short);
     if read(1)? != 1 {
+        #[cfg(feature = "wma-trace")]
+        crate::wma_trace::record("voice-music");
         return Err(Issue::Invalid);
     }
     let keep = if read(1)? == 1 { read(12)? } else { 480 };
@@ -522,6 +524,14 @@ impl Synth {
             } else {
                 1
             };
+            #[cfg(feature = "wma-trace")]
+            crate::wma_trace::record(if use_pitch {
+                "voice-adaptive"
+            } else if frame & SPEECH != 0 {
+                "voice-fixed"
+            } else {
+                "voice-noise"
+            });
             let window = if use_pitch && mode == 2 {
                 let data = *adaptive.next()?;
                 Some((data >> 54, windows(data, self.last_pitch)?))
@@ -580,6 +590,8 @@ impl Synth {
                     samples[n] = x;
                 }
                 if let Some(post) = &mut self.post {
+                    #[cfg(feature = "wma-trace")]
+                    crate::wma_trace::record("voice-postfilter");
                     post.apply(&a[..self.order], &mut samples[..size]);
                 }
                 for (n, &x) in samples[..size].iter().enumerate() {

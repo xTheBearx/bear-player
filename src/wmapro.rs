@@ -260,6 +260,10 @@ impl Coupling {
                     *item = b.flag()?
                 }
             }
+            #[cfg(feature = "wma-trace")]
+            if stereo && size == 2 && mode == 3 && active[..bands].contains(&true) {
+                crate::wma_trace::record("pro-custom-stereo");
+            }
             groups.push(Self {
                 members,
                 matrix,
@@ -449,6 +453,10 @@ impl Track {
                         // Keep the original frame start as the only index entry.
                         if carry != capacity {
                             return None;
+                        }
+                        #[cfg(feature = "wma-trace")]
+                        if !lossless {
+                            crate::wma_trace::record("pro-long-span");
                         }
                         pending = Some((total, length));
                         continue;

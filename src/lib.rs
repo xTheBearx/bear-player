@@ -35,6 +35,26 @@ mod timing;
 mod transport;
 mod vorbis;
 mod wma;
+#[cfg(feature = "wma-trace")]
+#[doc(hidden)]
+pub mod wma_trace {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        static MODES: RefCell<BTreeSet<&'static str>> = const { RefCell::new(BTreeSet::new()) };
+    }
+
+    pub(crate) fn record(mode: &'static str) {
+        MODES.with_borrow_mut(|set| {
+            set.insert(mode);
+        });
+    }
+
+    pub fn take() -> BTreeSet<&'static str> {
+        MODES.take()
+    }
+}
 mod wmalossless;
 mod wmapro;
 mod wmavoice;

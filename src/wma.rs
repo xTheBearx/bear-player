@@ -737,6 +737,20 @@ impl Track {
         // The upper coded bin is rounded once at full resolution.
         let stop = (self.n - self.n * 9 / 100) / (self.n / n);
         let compact = self.compact_noise && n < self.n;
+        #[cfg(feature = "wma-trace")]
+        if render && self.v1 && n < self.n {
+            crate::wma_trace::record(if self.lsp {
+                "wma1-short-lsp"
+            } else {
+                "wma1-short-vlc"
+            });
+            if compact {
+                crate::wma_trace::record("wma1-compact-noise");
+            }
+            if !self.alternate.is_empty() {
+                crate::wma_trace::record("wma1-alternate-vlc");
+            }
+        }
         let coded = if compact {
             (n * self.noise? + 50) / 100
         } else {

@@ -75,8 +75,15 @@ def compare(raw, ref, channels, lossless):
                 relative_rms=rms, peak_s16_error=peak, matches=good)
 
 
-def invoke(cmd, directory):
+def invoke(cmd, directory, trace=None):
     result = subprocess.run(cmd, cwd=directory, capture_output=True, timeout=120)
+    if trace is not None:
+        for line in result.stderr.splitlines():
+            if line.startswith(b"WMA_MODES "):
+                modes = json.loads(line[10:])
+                if not isinstance(modes, list) or not all(isinstance(x, str) for x in modes):
+                    raise ValueError("invalid WMA mode report")
+                trace["observed_modes"] = modes
     if result.returncode:
         detail = (result.stdout[-800:] + result.stderr[-1200:]).decode(errors="replace")
         raise RuntimeError(f"{Path(cmd[0]).name} exited {result.returncode} {detail}")
@@ -124,10 +131,12 @@ def replay(directory, examples, case):
         reference = original
     for tool in ["pcm", "seek"]:
         try:
-            out = invoke([examples/(tool+suffix), media], directory)
+            cmd = [examples/(tool+suffix), media]
             if tool == "pcm":
+                out = invoke(cmd+["--wma-modes"], directory, result)
                 result.update(compare(out, reference, channels, tag == 0x163))
             else:
+                invoke(cmd, directory)
                 result["seek"] = True
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             result[tool+"_error"] = str(error)
@@ -136,7 +145,19 @@ def replay(directory, examples, case):
     return result
 
 
-def self_test(examples):
+def coverage(report, required):
+    # A parser can recognize a mode before rejecting its payload. Only
+    # credit modes from complete comparisons that also passed seeking.
+    verified = {}
+    for name, case in report.items():
+        if case["passed"]:
+            for mode in case.get("observed_modes", []):
+                verified.setdefault(mode, []).append(name)
+    return dict(verified_by=verified, missing=sorted(set(required)-verified.keys()),
+                untraced=[name for name, case in report.items() if "observed_modes" not in case])
+
+
+def self_test(examples, required=()):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         pcm = source(44100, 2)
@@ -189,8 +210,32 @@ def self_test(examples):
         if not lossless["passed"]:
             raise ValueError("literal lossless comparison failed")
         (directory/"reference.s16").write_bytes(audio[:-2])
-        if replay(directory, examples, CASES["lossless"])["passed"]:
+        short = replay(directory, examples, CASES["lossless"])
+        if short["passed"]:
             raise ValueError("short reference unexpectedly accepted")
+        summary = coverage({"valid": valid, "lossless": lossless, "short": short}, required)
+        if "observed_modes" in lossless and summary["verified_by"] != {"lossless-literal": ["lossless"]}:
+            raise ValueError(f"incorrect mode coverage {summary}")
+        if summary["missing"]:
+            raise ValueError(f"required modes missing {summary}")
+        # Turn on reset and arithmetic coding in the first frame. The
+        # truncated predictor description must never count as coverage.
+        if "observed_modes" in lossless:
+            offset = 6 + 2*width + 2
+            for bit in (offset, offset+1):
+                data[bit//8] |= 128 >> (bit%8)
+            wave = bytearray((directory/"literal.wav").read_bytes())
+            wave[-len(data):] = data
+            (directory/"invalid.wav").write_bytes(wave)
+            observed = {}
+            try:
+                tool = "pcm.exe" if os.name == "nt" else "pcm"
+                invoke([examples/tool, "invalid.wav", "--wma-modes"], directory, observed)
+            except RuntimeError:
+                if observed.get("observed_modes") != ["lossless-arithmetic"]:
+                    raise ValueError(f"missing arithmetic diagnostic {observed}")
+            else:
+                raise ValueError("invalid predictor unexpectedly accepted")
 
 
 def main():
@@ -199,10 +244,12 @@ def main():
     parser.add_argument("directory", nargs="?", type=Path)
     parser.add_argument("--examples", type=Path, default=ROOT/"target/release/examples")
     parser.add_argument("--case", choices=list(CASES), action="append")
+    parser.add_argument("--require-mode", action="append", default=[], metavar="MODE",
+                        help="require a passing fixture with this decoder mode (repeatable)")
     args = parser.parse_args()
     examples = args.examples.resolve()
     if args.mode == "self-test":
-        self_test(examples)
+        self_test(examples, args.require_mode)
         return 0
     if not args.directory:
         parser.error("specify a fixture directory")
@@ -230,7 +277,10 @@ def main():
             report[name] = dict(passed=False, error=str(error))
         print(name, report[name], flush=True)
     (folder/"results.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
-    return int(not all(x["passed"] for x in report.values()))
+    summary = coverage(report, args.require_mode)
+    (folder/"coverage.json").write_text(json.dumps(summary, indent=2)+"\n", encoding="utf-8")
+    print("Coverage", summary)
+    return int(bool(summary["missing"]) or not all(x["passed"] for x in report.values()))
 
 
 if __name__ == "__main__":

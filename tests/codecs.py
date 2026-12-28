@@ -20,6 +20,13 @@ def example(name, *files):
     return sp.check_output([exe, *(root / path for path in files)])
 
 
+def check_modes(name, *expected):
+    exe = Path("target/release/examples") / ("pcm.exe" if os.name == "nt" else "pcm")
+    run = sp.run([exe, root/name, "--wma-modes"], check=True, capture_output=True)
+    assert run.stderr.startswith(b"WMA_MODES "), name
+    assert json.loads(run.stderr[10:]) == sorted(expected), (name, run.stderr)
+
+
 def compare_audio(name, delay=0):
     actual = array.array("f", example("pcm", name))[delay * 2:]
     expected = array.array("f", ff("-i", name, "-f", "f32le", "-"))
@@ -262,8 +269,8 @@ def high12():
     return data
 
 
-sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
-check_wma_comparator(Path("target/release/examples").resolve())
+sp.run(["cargo", "build", "--release", "--locked", "--features", "wma-trace", "--examples"], check=True)
+check_wma_comparator(Path("target/release/examples").resolve(), ["lossless-literal"])
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     # Fixed libaom keyframes so changes in the host encoder's partition
@@ -1694,6 +1701,8 @@ with tempfile.TemporaryDirectory() as temp:
             print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
             assert err<0.22 and err<baseline and max(ref)>0.01
 
+    check_modes("post-1.wma", "voice-fixed", "voice-postfilter")
+    check_modes("dry.wav", "voice-fixed")
     # Variable lengths in a single packet, changing between speech and noise.
     # A noise frame has independent excitation. Compare the tail of each
     # speech run after that excitation has decayed.
@@ -1764,6 +1773,7 @@ with tempfile.TemporaryDirectory() as temp:
         print(stem,"level ratio",level/expected,"correlation error",error)
         assert abs(level/expected-1)<0.12 and error<0.08
 
+    check_modes("comfort0.wma", "voice-noise")
     for rate,kbps,ch,bands in [
             (8000,8,1,0),(8000,10,2,4),(8000,11,2,3),(8000,13,2,0),
             (11025,8,1,2),(12000,8,1,3),(16000,8,1,7),(16000,9,1,4),
@@ -1916,6 +1926,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert error<0.000001 and max(ref)>0.01
         for group in (1,2):
             check_wma1_split(stem,fmt,full,packets,sequence,width,raw,group)
+    check_modes(stem+"-split-2.wma", "wma1-short-vlc", "wma1-alternate-vlc", "wma1-compact-noise")
     # WMA1 LSP short blocks can omit the high-band flags and stop the
     # dither sequence early. Full-size blocks still use the normal grid.
     for rate,full,flags in [(11025,512,2),(12000,512,2),(16000,512,4),
@@ -1955,6 +1966,7 @@ with tempfile.TemporaryDirectory() as temp:
             print(stem,"peak error",error,"signal",max(ref))
             assert max(ref)>0.00001 and error<0.000002
             check_wma1_split(stem,fmt,full,packets,sizes,width,raw,1)
+    check_modes(stem+"-split-1.wma", "wma1-short-lsp", "wma1-compact-noise")
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8
@@ -2495,6 +2507,8 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","span-32.wav","-c","copy","-packet_size","512","span-32.wma")
     assert actual.tobytes()==example("pcm","span-32.wma")==example("pcm","span-128.wav")
     example("seek","span-32.wav","span-32.wma")
+    check_modes("span-32.wma", "pro-long-span")
+    check_modes("span-128.wav")
     print("WMA Professional frames across three and four packets OK")
     # Repack the same coded frames without changing any samples. Full
     # packets split a frame, including splits inside its length prefix.
@@ -2910,6 +2924,8 @@ with tempfile.TemporaryDirectory() as temp:
                 l,r=a*x*l-b*y*r,a*y*l+b*x*r
             assert max(abs(actual[k]-l),abs(actual[k+1]-r))<0.000002,stem
         example("seek",stem+".wav")
+    check_modes("pro-rotation-16.wav", "pro-custom-stereo")
+    check_modes("pro-basis.wav")
     print("WMA Professional signed stereo rotations and masks OK")
     # Embed each custom pair in a three-channel rotation. Two zero-angle
     # rotations leave the silent center channel untouched, so the reference
@@ -3273,6 +3289,7 @@ with tempfile.TemporaryDirectory() as temp:
                 assert abs(actual[k+1]-r-(center+br)/math.sqrt(2))<1e-7
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
+    check_modes(stem+".wma", "lossless-prediction")
     print("WMA Lossless adaptive prediction, inactive channels and indexed seeks OK")
     # Variable-length lossless blocks can span any integral number of
     # minimum units. The last single unit has no explicit size.

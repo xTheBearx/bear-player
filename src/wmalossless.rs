@@ -439,6 +439,8 @@ fn decode_block(
 ) -> Option<()> {
     if reset {
         if b.flag()? {
+            #[cfg(feature = "wma-trace")]
+            crate::wma_trace::record("lossless-arithmetic");
             return None;
         } // arithmetic coding
         let fixed = b.flag()?;
@@ -517,6 +519,8 @@ fn decode_block(
     let mut plane = vec![0; samples.len()];
     if b.flag()? {
         let omitted = if b.flag()? { b.get(5)? } else { 0 };
+        #[cfg(feature = "wma-trace")]
+        crate::wma_trace::record("lossless-literal");
         // Literal planes bypass the predictor and leave history intact.
         let width = depth.checked_sub(omitted)?;
         if width == 0 || b.end - b.pos < samples.len() * width * mix.len() + 2 {
@@ -547,6 +551,8 @@ fn decode_block(
                 vec![0; samples.len()]
             };
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
+                #[cfg(feature = "wma-trace")]
+                crate::wma_trace::record("lossless-prediction");
                 predict(
                     b,
                     depth,

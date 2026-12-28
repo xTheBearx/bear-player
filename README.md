@@ -216,8 +216,8 @@ The tool compares every stereo sample pair, duplicating mono channels. It report
 Build the two Rust test tools on the machine running the comparison.
 
 ```sh
-cargo build --release --locked --example pcm --example seek
-python tests/windows_wma.py self-test
+cargo build --release --locked --features wma-trace --example pcm --example seek
+python tests/windows_wma.py self-test --require-mode lossless-literal
 ```
 
 The portable self-test uses FFmpeg for an independent WMA1 comparison
@@ -247,8 +247,28 @@ in each case folder. The checker validates the ASF profile, compares full
 lengths without shifting samples, and tests indexed seeking. Lossless
 requires an exact match to the input and Windows reference. For lossy
 audio the regression threshold is 1% relative RMS error. Noise and
-postfilter differences can exceed this threshold. Passing a profile
-does not establish which coding modes the encoder used.
+postfilter differences can exceed this threshold. With the optional `wma-trace`
+feature, each result lists the modes the Rust decoder encountered. A
+rejected file can still identify an unsupported mode such as
+`lossless-arithmetic` or `voice-music`. Only files passing every check
+contribute to `verified_by` in `coverage.json`. A build without tracing
+can still compare PCM and seek, but files appear under `untraced`.
+
+To require specific coverage across the selected profiles, repeat
+`--require-mode`. For example, this command fails if the encoder never
+used a custom stereo matrix or a frame spanning at least three packets,
+even when every sample comparison passed.
+
+```sh
+python tests/windows_wma.py replay target/wma-check --case pro --case pro-vbr --require-mode pro-custom-stereo --require-mode pro-long-span
+```
+
+Use `lossless-prediction` for active predicted channels, or
+`wma1-short-vlc` and `wma1-short-lsp` for active short windows.
+`wma1-compact-noise` and `wma1-alternate-vlc` describe the player's
+selected interpretation. Voice reports `voice-fixed`, `voice-adaptive`,
+`voice-noise` and `voice-postfilter` when used. The normal player
+build omits tracing.
 
 ### Physical desktop check
 
