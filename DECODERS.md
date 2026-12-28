@@ -402,7 +402,17 @@ first differences. Both filters preserve history across reads and seeks.
 Tests compare three through eight channels with a separate downmix of
 reference PCM. This includes inactive planes, resets, both sample depths
 and LFE contributions to prediction before the stereo downmix.
-Arithmetic coding and other prefilter configurations remain unsupported.
+Both adaptive filters wrap the dot product, including the rounding bias,
+at 32 bits. Each prediction uses the previous signed 16-bit weights.
+Weight updates wrap at 16 bits, including when a unit residual pushes
+an extreme seed past either endpoint. Tests use 24-bit impulses with
+16-bit cross-channel seeds and 17-bit stage seeds.
+
+Arithmetic-coded residuals remain unsupported. The arithmetic flag is
+checked before reading any Rice data. [US7328150B2](https://patents.google.com/patent/US7328150B2/en)
+describes a quotient probability table and uniform remainders. The
+exact table, interval initialization and bitstream termination still
+need independent verification. FFmpeg 7.1.6 rejects arithmetic mode.
 The decoder rejects reconstructed samples outside the signed output range.
 
 Tests check literal samples against known inputs and predictive frames

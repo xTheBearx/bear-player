@@ -30,11 +30,13 @@ fn residual(b: &mut Bits, previous: u32) -> Option<i32> {
     Some(((v >> 1) as i32) ^ -((v & 1) as i32))
 }
 
+// Both adaptive predictors use signed 16-bit weights and a wrapping
+// 32-bit dot product. The reconstructed sample is range checked separately.
 #[derive(Clone, Default)]
 struct Filter {
     shift: usize,
     fast_prefix: usize,
-    weights: Vec<i32>,
+    weights: Vec<i16>,
     history: Vec<i32>,
 }
 
@@ -48,7 +50,7 @@ impl Filter {
             // point before interpreting the low word as signed.
             let raw = b.get(width)? as u64;
             let aligned = (raw << (self.shift + 2)) >> width;
-            *weight = i32::from(aligned as i16);
+            *weight = aligned as i16;
         }
         Some(())
     }
@@ -115,7 +117,7 @@ impl FixedFilter {
 #[derive(Clone, Default)]
 struct CrossFilter {
     shift: usize,
-    weights: Vec<Vec<i32>>,
+    weights: Vec<Vec<i16>>,
     history: std::collections::VecDeque<i32>,
 }
 impl CrossFilter {
@@ -127,12 +129,12 @@ impl CrossFilter {
             for (ch, (plane, weights)) in planes.iter_mut().zip(&mut self.weights).enumerate() {
                 if active & (1 << (channels - 1 - ch)) != 0 {
                     let error = plane[i];
-                    let mut sum = (1i64 << self.shift) / 2;
+                    let mut sum = (1i32 << self.shift) / 2;
                     for (&x, w) in self.history.iter().rev().zip(weights) {
-                        sum = sum.checked_add(i64::from(x) * i64::from(*w))?;
-                        *w = w.checked_add(error.signum() * x.signum())?;
+                        sum = sum.wrapping_add(x.wrapping_mul(i32::from(*w)));
+                        *w = w.wrapping_add((error.signum() * x.signum()) as i16);
                     }
-                    let sample = (sum >> self.shift).checked_add(i64::from(error))?;
+                    let sample = i64::from(sum >> self.shift) + i64::from(error);
                     if !(-half..half).contains(&sample) {
                         return None;
                     }
@@ -229,7 +231,7 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
     history.extend_from_slice(pcm);
     let weights = &mut filter.weights;
     let half = 1i64 << (depth - 1);
-    let rounding = (1i64 << shift) / 2;
+    let rounding = (1i32 << shift) / 2;
     for i in offset + usize::from(reset)..history.len() {
         let error = history[i];
         let mut sum = rounding;
@@ -241,7 +243,7 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
             .zip(&mut weights[..order])
             .enumerate()
         {
-            sum = sum.checked_add(i64::from(x) * i64::from(*w))?;
+            sum = sum.wrapping_add(x.wrapping_mul(i32::from(*w)));
             let step = if tap < order / 16 {
                 16
             } else if tap < order / 8 {
@@ -252,9 +254,9 @@ fn reconstruct(filter: &mut Filter, reset: bool, depth: usize, pcm: &mut [i32]) 
             // The reset frame adapts at twice the normal rate.
             let fast = reset || i - 1 - tap < filter.fast_prefix;
             let delta = (if fast { step } else { step / 2 }) * error.signum() * x.signum();
-            *w = w.checked_add(delta)?;
+            *w = w.wrapping_add(delta as i16);
         }
-        let value = (sum >> shift).checked_add(i64::from(error))?;
+        let value = i64::from(sum >> shift) + i64::from(error);
         if !(-half..half).contains(&value) {
             return None;
         }
@@ -455,7 +457,7 @@ fn decode_block(
                     // each time the channels are written left to right.
                     for group in row[ch..].chunks_exact_mut(mix.len()) {
                         for weight in group.iter_mut().rev() {
-                            *weight = i32::from(b.get(width)? as i16);
+                            *weight = b.get(width)? as i16;
                         }
                     }
                 }
@@ -463,7 +465,7 @@ fn decode_block(
                 // history matrix, in lower triangular channel order.
                 for (ch, row) in weights.iter_mut().enumerate() {
                     for weight in row[..ch].iter_mut().rev() {
-                        *weight = i32::from(b.get(width)? as i16);
+                        *weight = b.get(width)? as i16;
                     }
                 }
             }

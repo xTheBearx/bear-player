@@ -3259,16 +3259,31 @@ with tempfile.TemporaryDirectory() as temp:
     print("WMA Lossless cross-channel prediction for three through eight speakers OK")
     # High-amplitude 24-bit impulses exercise the prefilter accumulator before
     # the shift. The final reset ends exactly at a packet boundary.
-    for mode in ("fixed","fixed-pair"):
+    for mode in ("fixed","fixed-pair","cross","stage"):
         stem=f"wide-{mode}"
         frames=[]
         for i,weight in enumerate((8192,16384,32767,32768)*2):
             first=7000000 if i<4 else -7000000
-            coefficients=[weight] if mode=="fixed" else [weight,16384]
-            body="0010100"+f"{len(coefficients)-1:04b}1111"
-            body+="".join(f"{k-1:015b}" for k in coefficients)+"0"
-            body+="00000000011111"+"0"*11+"0100"+"0"*24
-            body+=format(first%2**24,"024b")+"0"*511
+            stage="00000000011111"
+            if mode=="cross":
+                # Two previous samples, signed 16-bit seeds, no stage seeds.
+                body="0010001"+"00001111"+"11110"+f"{weight:016b}"+"0"*16+"0"
+            elif mode=="stage":
+                # One explicit 17-bit seed for the 16-tap adaptive stage.
+                body="00100001"
+                stage+="00001111"+f"{weight:017b}"
+            else:
+                coefficients=[weight] if mode=="fixed" else [weight,16384]
+                body="0010100"+f"{len(coefficients)-1:04b}1111"
+                body+="".join(f"{k-1:015b}" for k in coefficients)+"0"
+            body+=stage+"0"*11+"0100"+"0"*24
+            body+=format(first%2**24,"024b")
+            # A signed unit residual moves each extreme seed across the
+            # 16-bit boundary before the third sample is reconstructed.
+            if mode in ("cross","stage") and i in (2,3):
+                body+=("110" if i==2 else "10")+"0"*510
+            else:
+                body+="0"*511
             frames.extend([body+"00","0000100"+"0"*512+"00"])
         # End on a reset so all frames fit the same packet size.
         frames.pop()
