@@ -1661,7 +1661,9 @@ impl Sequence {
                         book,
                         color,
                         coded,
-                        ac,
+                        // The plane origin has no predictor, so ACPRED cannot
+                        // select a directional scan in an interlaced frame.
+                        ac && !(interlaced && x == 0 && y == 0),
                         above,
                         pred,
                     )?;

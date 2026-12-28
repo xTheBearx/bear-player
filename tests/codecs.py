@@ -2183,6 +2183,7 @@ with tempfile.TemporaryDirectory() as temp:
     sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
     entry=unit(14,"0100010000011000")
     progressive=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")+entry
+    interlaced=bytearray(progressive)
     movie=sequence+entry
     advanced_anchors=[]
     overlap=sequence+unit(14,"0100110000111000")
@@ -2194,6 +2195,8 @@ with tempfile.TemporaryDirectory() as temp:
         header_bits="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane
         # Disabled, unconditional, RAW and row-coded selective overlap.
         cond={3:"0",6:"10",8:"1100000",5:"110010"+"0"*8}.get(q,"")
+        fieldtx=["00000","0010"+"0"*8,"1010"+"0"*8][i%3]
+        frame="101101"+str(i%2)+header_bits[4:-len(plane)]+fieldtx+plane+"11110"
         picture=header_bits+"11110"
         both=header_bits+cond+"11110"
         for mb in range(80):
@@ -2204,8 +2207,13 @@ with tempfile.TemporaryDirectory() as temp:
                 if mb==j==0:
                     coefficients+=("101" if q<8 else "0001")+"11"
                 coefficients+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+            frame+=(str((mb+mb//10)%2) if i%3==0 else "")+flags+coefficients
             picture+=flags+coefficients
             both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
+        interlaced+=unit(13,frame)
+        if i:
+            interlaced+=unit(13,"101110"+previous_frame[5:])
+        previous_frame=frame
         advanced_anchors.append(picture)
         overlap+=unit(13,both)
         # FCM=0, UVSAMP after rounding control except on skipped frames.
@@ -2386,6 +2394,10 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","fcm.vc1","-c","copy","-packet_size","512","fcm.wmv")
     compare_video("fcm.wmv",40)
     example("seek","fcm.wmv")
+    (root/"interlace.vc1").write_bytes(interlaced)
+    ff("-r","25","-f","vc1","-i","interlace.vc1","-c","copy","-packet_size","512","interlace.wmv")
+    compare_video("interlace.wmv",15)
+    example("seek","interlace.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):
