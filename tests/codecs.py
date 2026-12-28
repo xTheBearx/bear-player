@@ -316,6 +316,12 @@ with tempfile.TemporaryDirectory() as temp:
     sp.run(["cargo", "test", "--locked", "--bin", "bear-player", "transport"],
            env=dict(os.environ, SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER="dummy",
                     BEAR_TEST_MOVIE=str(root / "large-tracks.mp4")), check=True)
+    ff("-i","movie.mp4","-c","copy","-f","mpegts","movie.ts")
+    compare_video("movie.ts")
+    ff("-i","movie.ts","-map","0:a","-c","copy","-f","adts","transport.aac")
+    audio=example("pcm","transport.aac")
+    samples=example("pcm","movie.ts")
+    assert len(samples)>8000 and samples==audio[-len(samples):]
     compare_audio("movie.mp4")
     for path in ["intra.h264", "multi.h264", "movie.mp4", "movie.mkv"]:
         compare_video(path)

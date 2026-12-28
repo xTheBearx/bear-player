@@ -20,6 +20,7 @@ mod sbr;
 mod stream;
 pub mod text;
 mod timing;
+mod transport;
 pub use timing::Timeline;
 pub struct Media {
     movie: Option<Box<movie::Movie>>,
@@ -106,6 +107,11 @@ impl Media {
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
             b"\x89PNG" => png::decode(&mut m, b)?,
+            _ if (b[0] == 71 && b.get(188) == Some(&71) && b.len() % 188 == 0)
+                || (b.get(4) == Some(&71) && b.get(196) == Some(&71) && b.len() % 192 == 0) =>
+            {
+                transport::decode(&mut m, b)?
+            }
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 avc::annex(&mut m, b)?
             }

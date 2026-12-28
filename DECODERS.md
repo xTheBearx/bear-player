@@ -62,3 +62,7 @@ For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for
 
 - ps.aac and ps.m4a use `0.3*sin(2*PI*440*t)|0.3*cos(2*PI*2200*t):s=44100:d=0.8`.
 - wide.aac uses `0.3*sin(2*PI*440*t)+0.2*sin(2*PI*460*t)|0.3*cos(2*PI*440*t)+0.2*cos(2*PI*460*t):s=44100:d=0.8`.
+
+### Transport streams
+
+Open .ts, .mts and .m2ts files with 188-byte TS or 192-byte timestamped packets. The first PAT program and first supported video and audio tracks are used. AVC, ADTS AAC and Layer III are supported. The reader checks PSI CRCs, continuity counters and PES bounds, aligns audio onset and uses presentation timestamps when one is present per frame. This path currently uses the 512 MiB in-memory reader. Scrambled streams, discontinuities and program changes are unsupported.
