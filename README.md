@@ -63,7 +63,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. No disc menus, network playback, transcoding, capture or hardware decode.
+Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. Disc menus, transcoding and hardware decode are unavailable.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -223,3 +223,5 @@ For a live audio receiver, use **Ctrl+N** with an address such as `rtp://127.0.0
 On Linux, the player registers `org.mpris.MediaPlayer2.bearplayer` on the session bus. Playback, volume, rate, previous/next, shuffle, repeat, seeking, metadata and opening URIs work with MPRIS clients. Private mode replaces the track title with Bear Player. The StatusNotifierItem icon requires a desktop with a tray host. Click to minimize or restore, middle-click to play or pause, and scroll to adjust volume. A missing session bus does not prevent playback.
 
 The Windows notification icon supports minimize/restore, middle-click playback and a right-click menu for transport and quit. Both systems use SDL multimedia key events. The Linux session test runs under a private D-Bus session. Physical tray presentation and global key routing still need desktop testing.
+
+Under **Files → Local media servers**, Bear Player sends an IPv4 SSDP MediaServer search on demand. Select a server by address and navigate its UPnP AV ContentDirectory folders. Select a track to open its HTTP resource with the normal network player. Discovery, control and advertised resource addresses require the responding private, link-local or loopback IP. Use trusted networks and servers. DLNA servers must offer ordinary HTTP resources the player can decode. This client does not advertise itself as a renderer or transcode media.

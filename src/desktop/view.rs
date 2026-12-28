@@ -778,7 +778,21 @@ pub(super) fn present(
                 item("Cancel    Esc", Hide);
                 94
             }
+            super::Menu::Servers => {
+                item("Refresh media servers", Browse(None));
+                if ui.servers.back() {
+                    item("‹ Back", Back)
+                }
+                if !ui.servers.status().is_empty() {
+                    item(ui.servers.status(), Hide)
+                }
+                for (i, title) in ui.servers.titles().enumerate() {
+                    item(title, Browse(Some(i)))
+                }
+                94
+            }
             super::Menu::Files => {
+                item("Local media servers…", Browse(None));
                 item("Open network…    Ctrl+N", Menu(super::Menu::Network));
                 item(
                     "Playlists and bookmarks    Ctrl+L",

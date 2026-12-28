@@ -8,6 +8,7 @@ pub mod files;
 mod integration;
 mod library;
 pub(super) mod picture;
+mod upnp;
 mod view;
 use files::{Dialog, History};
 const COLORS: [Color; 6] = [
@@ -27,6 +28,7 @@ pub enum Layout {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
+    Servers,
     Network,
     Files,
     Library,
@@ -52,6 +54,8 @@ enum Menu {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    Browse(Option<usize>),
+    Back,
     Connect(bool),
     Buffer,
     Adjust(picture::Adjustment),
@@ -90,6 +94,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    servers: upnp::Browser,
     url: String,
     buffer: usize,
     pub(super) generation: u64,
@@ -486,6 +491,17 @@ impl Player {
                     self.ui.lib.pending = Some(t);
                 }
             }
+            Action::Browse(i) => {
+                if let Some(url) = self.ui.servers.open(i) {
+                    self.ingest(vec![url.into()], true)
+                } else {
+                    self.ui.menu = Some(Menu::Servers)
+                }
+            }
+            Action::Back => {
+                self.ui.servers.up();
+                self.ui.menu = Some(Menu::Servers)
+            }
             Action::Connect(radio) => {
                 let url = std::mem::take(&mut self.ui.url);
                 let url = url.trim();
@@ -789,6 +805,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         let (w, h) = c.output_size()?;
         p.refresh_folder();
+        p.ui.servers.poll();
         p.update_capture(w as i32, h as i32);
         let typing = matches!(
             p.ui.menu,
@@ -1238,6 +1255,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         assert_eq!(p.pos, 6.);
     }
     for m in [
+        Menu::Servers,
         Menu::Files,
         Menu::Recent,
         Menu::Library,
