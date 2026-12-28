@@ -2233,6 +2233,7 @@ with tempfile.TemporaryDirectory() as temp:
     # FCM=10. Alternate raw transform flags with compressed all-frame
     # and all-field planes. Mix prediction and both kinds of filtering.
     inter_sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")
+    inter_anchors=[]
     for name,entry_bits in [("fieldtx","0100010000011000"),("field-filter","0100110000011000"),
                             ("field-overlap","0100010000111000"),("field-both","0100110000111000")]:
         stream=inter_sequence+unit(14,entry_bits)
@@ -2248,10 +2249,32 @@ with tempfile.TemporaryDirectory() as temp:
                     if mb==j==0:
                         packet+="000111"
                     packet+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
+            if name=="fieldtx":
+                inter_anchors.append(packet)
             stream+=unit(13,packet)
         (root/(name+".vc1")).write_bytes(stream)
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
+    # A B picture still carries motion direction flags when all blocks
+    # skip the residual. Check raw and compressed skip planes.
+    for mode in ("P","L","D","F","B","M"):
+        stream=inter_sequence+entry
+        for i,packet in enumerate(inter_anchors):
+            stream+=unit(13,packet)
+            raw=i%2==0
+            skip="00000" if raw else "1010"+"0"*8
+            if mode in ("P","L"):
+                light="1"+f"{i*8:06b}{(i*15)%64:06b}" if mode=="L" else "0"
+                stream+=unit(13,"10010"+"10011"+"0"+light+skip+"0"*9+"110"+("1"*80 if raw else ""))
+            elif i:
+                direct=("1010" if mode=="D" else "0010")+"0"*8
+                mv={"D":"","F":"0","B":"10","M":"11"}[mode]
+                stream+=unit(13,"101010"+"10011"+"000"+"0"+direct+skip+"0"*11+"110"+(("1" if raw else "")+mv)*80)
+        name="iskip"+mode
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",16 if mode in ("P","L") else 15)
         example("seek",name+".wmv")
     # FCM=11. Distinct top and bottom AC patterns reveal parity swaps.
     # BI pairs are coded after their following reference.

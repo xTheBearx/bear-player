@@ -167,8 +167,10 @@ including UVSAMP and skipped-picture syntax. Interlaced intra frames
 (FCM=10) support raw or compressed field transform maps, interlaced scans,
 field-aware deblocking and vertical overlap smoothing. Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
-luma and chroma in field order. Motion-compensated interlaced pictures
-remain unsupported.
+luma and chroma in field order. Interlaced P frames with every macroblock skipped
+support intensity compensation. Fully skipped interlaced B frames accept
+forward, backward, interpolated or direct prediction with zero motion.
+Interlaced motion differences and coded residuals remain unsupported.
 WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
 ASF playback reorders coded anchors and keeps both available for direct,
 forward, backward and interpolated prediction. Tests cover scaled motion,

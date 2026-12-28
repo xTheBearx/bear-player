@@ -103,15 +103,14 @@ impl Advanced {
         } else {
             (self.width, self.height)
         };
-        if extended {
-            b.skip(1)?;
-        } // EXTENDED_DMV only affects interlaced motion
+        let extended_dmv = extended && b.flag()?;
         if size != (w, h) || w > self.width || h > self.height || b.flag()? || b.flag()? {
             return None;
         }
         Some(Sequence {
             advanced: Some(self),
             refdist,
+            extended_dmv,
             filter,
             overlap,
             quantizer,
@@ -250,6 +249,7 @@ fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
 pub(crate) struct Sequence {
     advanced: Option<Advanced>,
     refdist: bool,
+    extended_dmv: bool,
     dquant: usize,
     variable_transform: bool,
     quantizer: usize,
@@ -262,6 +262,24 @@ pub(crate) struct Sequence {
     filter: bool,
     overlap: bool,
 }
+fn compensate_intensity(frame: &mut [u8], area: usize, scale: i32, shift: i32) {
+    let (gain, bias) = if scale == 0 {
+        (-64, 255 - 2 * shift)
+    } else {
+        (scale + 32, shift)
+    };
+    let convert = |v: i32| (v + 32) >> 6;
+    let (luma, chroma) = frame.split_at_mut(area);
+    for v in luma {
+        *v = (convert(gain * i32::from(*v)) + bias).clamp(0, 255) as u8;
+    }
+    for v in chroma {
+        *v = (convert(gain * (i32::from(*v) - 128)) + 128).clamp(0, 255) as u8;
+    }
+}
+const B_SCALE: [i32; 21] = [
+    128, 85, 170, 64, 192, 51, 102, 153, 204, 43, 215, 37, 74, 111, 148, 185, 222, 32, 96, 160, 224,
+];
 impl Sequence {
     pub(crate) fn wmv3(header: &[u8]) -> Option<Self> {
         let mut b = Bits::new(header);
@@ -298,6 +316,7 @@ impl Sequence {
         Some(Self {
             advanced: None,
             refdist: false,
+            extended_dmv: false,
             dquant,
             variable_transform,
             quantizer,
@@ -384,6 +403,133 @@ impl Sequence {
         data.first()
             .is_some_and(|v| v & (32 >> (self.range as usize + self.interp as usize)) != 0)
     }
+    // ST 421 tables 91 and 92. Even with every SKIPMB set, the B
+    // picture still selects a prediction direction per macroblock.
+    fn skipped_interlaced(
+        &self,
+        mut b: Bits,
+        w: usize,
+        h: usize,
+        decoder: &mut super::Decoder,
+        bidir: bool,
+    ) -> Option<Vec<u8>> {
+        let adv = self.advanced?;
+        b.skip(8 * adv.counter as usize + 2 * adv.pulldown as usize + 2)?;
+        let (q, _, _, _) = self.quant(&mut b)?;
+        if adv.post {
+            b.skip(2)?;
+        }
+        let fraction = if bidir {
+            let code = b.get(3)?;
+            let code = if code == 7 { 7 + b.get(4)? } else { code };
+            *B_SCALE.get(code)?
+        } else {
+            0
+        };
+        for enabled in [self.extended, self.extended_dmv] {
+            if enabled {
+                for _ in 0..3 {
+                    if !b.flag()? {
+                        break;
+                    }
+                }
+            }
+        }
+        let four = bidir || b.flag()?;
+        let intensity = if b.flag()? {
+            if bidir {
+                return None;
+            }
+            let scale = b.get(6)? as i32;
+            let shift = b.get(6)? as i32;
+            Some((scale, if shift >= 32 { shift - 64 } else { shift }))
+        } else {
+            None
+        };
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        let direct = if bidir {
+            bitplane(&mut b, mw, mh)?
+        } else {
+            None
+        };
+        let skip = bitplane(&mut b, mw, mh)?;
+        b.skip(9 + 2 * four as usize)?;
+        QuantMap::read(&mut b, self.dquant, q)?;
+        if self.variable_transform && b.flag()? {
+            b.skip(2)?;
+        }
+        table(&mut b)?;
+        b.skip(1)?;
+        let area = mw * mh * 256;
+        let future = decoder.reference.as_deref()?;
+        if future.len() != area * 3 / 2 {
+            return None;
+        }
+        let mut out = future.to_vec();
+        for k in 0..mw * mh {
+            if !match &skip {
+                Some(v) => v[k],
+                None => b.flag()?,
+            } {
+                return None;
+            }
+            if !bidir {
+                continue;
+            }
+            let past = decoder.past.as_deref()?;
+            if past.len() != out.len() {
+                return None;
+            }
+            let both = match &direct {
+                Some(v) => v[k],
+                None => b.flag()?,
+            };
+            let mode = if both {
+                if decoder.colocated.get(k)? != &[0, 0] {
+                    return None;
+                }
+                2
+            } else {
+                let backward_first = fraction >= 128;
+                if !b.flag()? {
+                    usize::from(backward_first)
+                } else if !b.flag()? {
+                    usize::from(!backward_first)
+                } else {
+                    2
+                }
+            };
+            if mode == 1 {
+                continue;
+            }
+            for (base, size) in [(0, 16), (area, 8), (area + area / 4, 8)] {
+                let stride = mw * size;
+                for row in 0..size {
+                    let offset = base + (k / mw * size + row) * stride + k % mw * size;
+                    for i in offset..offset + size {
+                        out[i] = if mode == 0 {
+                            past[i]
+                        } else {
+                            ((u16::from(past[i]) + u16::from(future[i]) + 1) >> 1) as u8
+                        };
+                    }
+                }
+            }
+        }
+        self.finish(&mut b)?;
+        if bidir {
+            super::Decoder::crop(&out, w, h)
+        } else {
+            if let Some((scale, shift)) = intensity {
+                compensate_intensity(&mut out, area, scale, shift);
+                decoder.past = Some(out.clone());
+            } else {
+                decoder.past = decoder.reference.take();
+            }
+            decoder.colocated = vec![[0; 2]; mw * mh];
+            decoder.present(out, w, h)
+        }
+    }
     pub(crate) fn render(
         self,
         data: &[u8],
@@ -394,6 +540,22 @@ impl Sequence {
     ) -> Option<Vec<u8>> {
         if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
             return None;
+        }
+        if self.advanced.is_some_and(|a| a.interlace)
+            && data
+                .windows(5)
+                .find(|v| v[..4] == [0, 0, 1, 13])
+                .is_some_and(|v| v[4] & 0xc0 == 0x80 && v[4] & 0x30 != 0x30)
+        {
+            let payload = self.payload(data, w, h)?;
+            let mut bits = Bits::new(&payload);
+            if bits.get(2)? == 2 {
+                let bidir = bits.flag()?;
+                if bidir && bits.flag()? {
+                    return None;
+                }
+                return self.skipped_interlaced(bits, w, h, decoder, bidir);
+            }
         }
         if self.b_picture(data) {
             let payload;
@@ -461,11 +623,7 @@ impl Sequence {
         decoder: &super::Decoder,
         rounding: bool,
     ) -> Option<Vec<u8>> {
-        let scale = *[
-            128, 85, 170, 64, 192, 51, 102, 153, 204, 43, 215, 37, 74, 111, 148, 185, 222, 32, 96,
-            160, 224,
-        ]
-        .get(code)?;
+        let scale = *B_SCALE.get(code)?;
         let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
         let area = mw * mh * 256;
@@ -872,19 +1030,7 @@ impl Sequence {
             // Remap before interpolation. The decoder owns this reference
             // exclusively until the reconstructed P picture replaces it.
             if let Some((scale, shift)) = intensity {
-                let (gain, bias) = if scale == 0 {
-                    (-64, 255 - 2 * shift)
-                } else {
-                    (scale + 32, shift)
-                };
-                let convert = |v: i32| (v + 32) >> 6;
-                let (luma, chroma) = frame.split_at_mut(area);
-                for v in luma {
-                    *v = (convert(gain * i32::from(*v)) + bias).clamp(0, 255) as u8;
-                }
-                for v in chroma {
-                    *v = (convert(gain * (i32::from(*v) - 128)) + 128).clamp(0, 255) as u8;
-                }
+                compensate_intensity(frame, area, scale, shift);
             }
             let mut output = vec![0; frame.len()];
             let mut predictions =
