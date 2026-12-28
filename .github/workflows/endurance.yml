@@ -1,10 +1,7 @@
 name: Two hour playback
 on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/endurance.yml'
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:

@@ -1,10 +1,7 @@
 name: Large media
 on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/large.yml'
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
