@@ -36,6 +36,32 @@ impl Media {
             .push(signal.convert(data, self.w, self.h, depth, chroma)?);
         Some(())
     }
+    /// Queue a picture whose size may differ from the size of the video, for
+    /// streams that change their resolution.
+    pub(super) fn sized_picture(
+        &mut self,
+        data: &[u8],
+        (w, h): (usize, usize),
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        let (width, height) = (self.w, self.h);
+        if (w, h) == (width, height) || NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.picture(data, depth, chroma, signal);
+        }
+        self.room()?;
+        let rgb = signal.convert(data, w, h, depth, chroma)?;
+        let mut out = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            let line = &rgb[y * h / height * w * 3..][..w * 3];
+            for x in 0..width {
+                out.extend_from_slice(&line[x * w / width * 3..][..3])
+            }
+        }
+        self.frames.push(out);
+        Some(())
+    }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
         use color::Chroma::*;
         let (chroma, depth) = match format {
@@ -353,6 +379,7 @@ impl Media {
                 }
             }
         }
+        avc.arrange(self);
         if !pts.is_empty() {
             self.timeline = Timeline::ordered(pts, 1. / self.fps)?.0;
         }

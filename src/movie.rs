@@ -524,12 +524,17 @@ impl Movie {
             let key = if self.keys.is_empty() {
                 index
             } else {
-                self.keys[self.keys.partition_point(|&x| x <= index) - 1]
+                // Pictures before a key may come after it in the stream.
+                let shown = |k: usize| self.display.get(k).is_none_or(|&d| d <= index);
+                let n = self.keys.partition_point(|&x| x <= index);
+                let key = self.keys[..n].iter().rfind(|&&k| shown(k));
+                key.or(self.keys.first()).copied()?
             };
             if self.shown.is_some_and(|shown| index < shown) || key > self.vcursor {
                 self.vcursor = key;
                 self.group_start = key;
                 self.pending.clear();
+                self.video_decoder.reset();
             }
             self.pending.retain(|&k, _| k >= index);
         }
@@ -563,21 +568,22 @@ impl Movie {
                     decode(m, &read(r, packet)?)?;
                 }
                 decode(m, &data)?;
-            } else if self.size == 0 {
-                let before = m.frames.len();
-                let mut start = 0;
-                for (i, bytes) in data.windows(3).enumerate() {
-                    if bytes == [0, 0, 1] {
-                        self.video_decoder.nal(m, &data[start..i])?;
-                        start = i + 3
-                    }
-                }
-                self.video_decoder.nal(m, &data[start..])?;
-                if m.frames.len() != before + 1 {
-                    return None;
-                }
             } else {
-                self.video_decoder.packet(m, &data, self.size)?
+                // Hidden pictures come before the packet with their index.
+                let start = self.hidden.partition_point(|(n, _)| *n < self.vcursor);
+                for &(n, packet) in &self.hidden[start..] {
+                    if n != self.vcursor {
+                        break;
+                    }
+                    let before = m.frames.len();
+                    self.video_decoder.packet(m, &read(r, packet)?, self.size)?;
+                    m.frames.truncate(before)
+                }
+                self.video_decoder.packet(m, &data, self.size)?;
+                if self.video_decoder.hidden {
+                    self.vcursor += 1;
+                    continue;
+                }
             }
             if let Some(info) = m.info.as_mut() {
                 std::sync::Arc::make_mut(info).bytes = data.len()
@@ -685,7 +691,7 @@ impl Movie {
         for i in 0..a.video.len() {
             a.video(&mut r, m, i, true)?
         }
-        if a.hevc.is_some() && !a.display.is_empty() {
+        if !a.display.is_empty() && a.display.len() == m.frames.len() {
             let mut sorted = a
                 .display
                 .into_iter()
@@ -796,7 +802,7 @@ impl Movie {
         }
         starts.push((pos, pos));
         let mut params: [Option<Vec<u8>>; 2] = [None, None];
-        let mut field = None;
+        let (mut orders, mut group, mut lead, mut veiled) = (vec![], 0u32, None, false);
         for pair in starts.windows(2) {
             crate::index::active()?;
             let start = pair[0].1;
@@ -839,50 +845,53 @@ impl Movie {
                 continue;
             }
             let id = header & 31;
-            match id {
-                7 | 8 => {
-                    let data = read(file, (start, size))?;
-                    let old = &mut params[(id - 7) as usize];
-                    if old.as_ref().is_some_and(|b| *b != data) {
-                        return None;
+            if !matches!(id, 1..=9) {
+                continue;
+            }
+            let begin = pair[0].1 - 3;
+            let head = read(file, (start, size.min(if id < 6 { 1024 } else { 1 << 16 })))?;
+            let place = movie.video_decoder.scan(&head);
+            if place.is_some_and(|p| p.start) {
+                veiled = place.is_some_and(|p| p.hidden)
+            }
+            if veiled && id < 6 {
+                let from = lead.take().unwrap_or(begin);
+                let n = usize::try_from(pair[1].0 - from).ok()?;
+                match movie.hidden.last_mut() {
+                    Some((_, packet)) if place.is_none_or(|p| !p.start) => {
+                        packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?
                     }
-                    movie.video_decoder.nal(m, &data)?;
-                    *old = Some(data);
+                    _ => movie.hidden.push((movie.video.len(), (from, n))),
                 }
-                1 | 5 => {
-                    if size < 2 {
-                        return None;
-                    }
-                    // first_mb_in_slice is Exp-Golomb coded. Only zero starts with a one.
-                    let prefix = read(file, (start + 1, (size - 1).min(12)))?;
-                    let continuation = if prefix[0] & 128 == 0 {
-                        true
-                    } else {
-                        let side = movie.video_decoder.field_header(&prefix)?;
-                        if let Some(first) = field.take() {
-                            if side != Some(1 - first) {
-                                return None;
-                            }
-                            true
-                        } else {
-                            field = side;
-                            false
-                        }
-                    };
-                    if continuation {
-                        let packet = movie.video.last_mut()?;
-                        packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
-                        continue;
-                    }
-                    if id == 5 {
-                        movie.keys.push(movie.video.len())
-                    }
-                    movie.video.push((start, size))
+                continue;
+            }
+            if let Some(p) = place
+                && p.start
+            {
+                if p.key || movie.video.is_empty() {
+                    movie.keys.push(movie.video.len())
                 }
-                _ => (),
+                group += p.fresh as u32;
+                orders.push((group, p.poc));
+                movie.video.push((lead.take().unwrap_or(begin), 0));
+            }
+            if id < 6 {
+                let packet = movie.video.last_mut()?;
+                packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
+                lead = None
+            } else {
+                lead.get_or_insert(begin);
             }
         }
-        (field.is_none() && movie.keys.first() == Some(&0)).then_some(movie)
+        if movie.hevc.is_none() {
+            let mut order: Vec<usize> = (0..orders.len()).collect();
+            order.sort_by_key(|&i| orders[i]);
+            movie.display = vec![0; orders.len()];
+            for (rank, i) in order.into_iter().enumerate() {
+                movie.display[i] = rank
+            }
+        }
+        (movie.keys.first() == Some(&0)).then_some(movie)
     }
 }
 
