@@ -2475,6 +2475,27 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","ip.vc1","-c","copy","-packet_size","512","ip.wmv")
     compare_video("ip.wmv",16)
     example("seek","ip.wmv")
+    # Direct B/B, B/BI and BI/B fields. Independently code each
+    # FORWARDMB map and alternate the field order on every anchor.
+    pairs=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
+    for i in range(8):
+        order=str(i%2)+"010"
+        pairs+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+        if i:
+            kind=4+(i-1)%3
+            head="11"+f"{kind:03b}"+order+"000"
+            for j in range(2):
+                raw=(i+j)%2
+                mode=["1","1","11","11","10","011","001","1001"][i]
+                mask="00000" if raw else "0010"+"0"*4
+                body="100111"+mask+f"{i:03b}"+"0"*6+"110"+(mode+("0" if raw else "")+"10")*40
+                if (kind,j) in ((5,1),(6,0)):
+                    body=field_body(i+5)
+                pairs+=unit(13-j,(head if j==0 else "")+body)
+    (root/"bfields.vc1").write_bytes(pairs)
+    ff("-r","25","-f","vc1","-i","bfields.vc1","-c","copy","-packet_size","512","bfields.wmv")
+    compare_video("bfields.wmv",15)
+    example("seek","bfields.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

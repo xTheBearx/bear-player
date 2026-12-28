@@ -165,7 +165,9 @@ Transform sizes can also be selected per macroblock or per coded inter block.
 Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
 including UVSAMP and skipped-picture syntax. Interlaced intra frames
 (FCM=10) support raw or compressed field transform maps, interlaced scans,
-field-aware deblocking and vertical overlap smoothing. Separate I/I and BI/BI fields
+field-aware deblocking and vertical overlap smoothing. B/B, BI/B and B/BI pairs
+support direct B fields with stationary anchors and no residuals, including
+raw and compressed FORWARDMB maps. Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. I/P pairs support a second field referencing
 the first with stationary one-vector macroblocks and no coded residual.

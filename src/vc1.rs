@@ -377,6 +377,7 @@ impl Sequence {
                 } else {
                     match (byte >> 3) & 7 {
                         0 | 1 => Some(12),
+                        4..=6 => Some(8),
                         7 => Some(14),
                         _ => None,
                     }
@@ -561,6 +562,15 @@ impl Sequence {
             let payload;
             let mut rounding = distance % 2 == 0;
             let mut b = if let Some(adv) = self.advanced {
+                if adv.interlace
+                    && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
+                {
+                    return super::Decoder::crop(
+                        &self.field_pair(data, pos, w, h, Some(decoder))?,
+                        w,
+                        h,
+                    );
+                }
                 if self.advanced_type(data) == Some(14) {
                     return super::Decoder::crop(&self.decode(data, w, h)?, w, h);
                 }
@@ -1416,7 +1426,7 @@ impl Sequence {
         }
         if self.advanced.is_some_and(|adv| adv.interlace) {
             if let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12]) {
-                return self.intra_pair(data, pos, w, h);
+                return self.field_pair(data, pos, w, h, None);
             }
         }
         let mut interlaced = false;
@@ -1455,7 +1465,14 @@ impl Sequence {
     }
     // ST 421 tables 86 and 87. The field start code resets quantization,
     // predictor rows and coefficient escape lengths for the second field.
-    fn intra_pair(&self, data: &[u8], pos: usize, w: usize, h: usize) -> Option<Vec<u8>> {
+    fn field_pair(
+        &self,
+        data: &[u8],
+        pos: usize,
+        w: usize,
+        h: usize,
+        decoder: Option<&super::Decoder>,
+    ) -> Option<Vec<u8>> {
         let adv = self.advanced?;
         let first = self.payload(&data[..pos], w, h)?;
         let mut rest = &data[pos..];
@@ -1470,7 +1487,7 @@ impl Sequence {
             return None;
         }
         let pair = b.get(3)?;
-        if !matches!(pair, 0 | 1 | 7) {
+        if !matches!(pair, 0 | 1 | 4..=7) {
             return None;
         }
         if adv.counter {
@@ -1485,7 +1502,7 @@ impl Sequence {
         };
         let rounding = b.flag()?;
         b.skip(1)?;
-        if pair == 7 {
+        if pair >= 4 {
             if b.get(3)? == 7 && b.get(4)? >= 14 {
                 return None;
             }
@@ -1499,8 +1516,14 @@ impl Sequence {
             }
         }
         let fh = h.div_ceil(2);
-        let first = self.intra_plane_set(b, w, fh, false)?;
-        let second = if pair == 1 {
+        let first = if matches!(pair, 4 | 5) {
+            self.direct_field(b, w, h, !top_first, decoder?)?
+        } else {
+            self.intra_plane_set(b, w, fh, false)?
+        };
+        let second = if matches!(pair, 4 | 6) {
+            self.direct_field(Bits::new(&second), w, h, top_first, decoder?)?
+        } else if pair == 1 {
             self.predict_second_field(Bits::new(&second), w, fh, top_first, rounding, &first)?
         } else {
             self.intra_plane_set(Bits::new(&second), w, fh, false)?
@@ -1521,6 +1544,96 @@ impl Sequence {
             start += stride * (fh.next_multiple_of(16) / factor);
         }
         Some(output)
+    }
+    fn stationary_code(book: usize) -> (usize, usize) {
+        // MBMODE 2, no residual and no differential vector (Tables 152–159).
+        [
+            (1, 1),
+            (1, 1),
+            (3, 2),
+            (3, 2),
+            (2, 2),
+            (3, 3),
+            (1, 3),
+            (9, 4),
+        ][book]
+    }
+    // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
+    // can average same-parity anchors when the future motion is zero.
+    fn direct_field(
+        &self,
+        mut b: Bits,
+        w: usize,
+        h: usize,
+        bottom: bool,
+        decoder: &super::Decoder,
+    ) -> Option<Vec<u8>> {
+        let (q, _, _, _) = self.quant(&mut b)?;
+        if self.advanced?.post {
+            b.skip(2)?;
+        }
+        for enabled in [self.extended, self.extended_dmv] {
+            if enabled {
+                for _ in 0..3 {
+                    if !b.flag()? {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut mode = 0;
+        while mode < 3 && !b.flag()? {
+            mode += 1;
+        }
+        if mode == if q <= 12 { 1 } else { 3 } {
+            return None;
+        }
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(32));
+        let forward = bitplane(&mut b, mw, mh)?;
+        let (code, len) = Self::stationary_code(b.get(3)?);
+        b.skip(6)?;
+        QuantMap::read(&mut b, self.dquant, q)?;
+        if self.variable_transform && b.flag()? {
+            b.skip(2)?;
+        }
+        table(&mut b)?;
+        b.skip(1)?;
+        for k in 0..mw * mh {
+            if b.get(len)? != code {
+                return None;
+            }
+            let f = match &forward {
+                Some(flags) => flags[k],
+                None => b.flag()?,
+            };
+            if f || b.get(2)? != 2 {
+                return None;
+            }
+        }
+        self.finish(&mut b)?;
+        let (past, future) = (decoder.past.as_deref()?, decoder.reference.as_deref()?);
+        let height = h.next_multiple_of(16);
+        let size = mw * 16 * height * 3 / 2;
+        if past.len() != size
+            || future.len() != size
+            || decoder.colocated.iter().any(|v| *v != [0, 0])
+        {
+            return None;
+        }
+        let mut field = Vec::new();
+        let mut offset = 0;
+        for factor in [1, 2, 2] {
+            let stride = mw * 16 / factor;
+            for row in 0..mh * 16 / factor {
+                let y = 2 * row.min(height / (2 * factor) - 1) + usize::from(bottom);
+                let start = offset + y * stride;
+                for i in start..start + stride {
+                    field.push(((past[i] as u16 + future[i] as u16 + 1) >> 1) as u8);
+                }
+            }
+            offset += stride * (height / factor);
+        }
+        Some(field)
     }
     // ST 421 Table 88. A one-reference P field can use the preceding
     // I field in the same picture. Even a stationary vector needs a
@@ -1566,17 +1679,7 @@ impl Sequence {
         }
         table(&mut b)?;
         b.skip(1)?;
-        // MBMODE 2, no residual and no differential vector (Tables 152–159).
-        let (code, len) = [
-            (1, 1),
-            (1, 1),
-            (3, 2),
-            (3, 2),
-            (2, 2),
-            (3, 3),
-            (1, 3),
-            (9, 4),
-        ][book];
+        let (code, len) = Self::stationary_code(book);
         for _ in 0..w.div_ceil(16) * h.div_ceil(16) {
             if b.get(len)? != code {
                 return None;
