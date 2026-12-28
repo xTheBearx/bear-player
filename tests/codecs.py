@@ -1719,6 +1719,23 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",36)
         example("seek",name+".wmv")
+    # A skipped macroblock still uses a remapped reference. Exercise
+    # inversion, signed offsets and clipping before fractional motion.
+    header[extra:extra+4]=bytes.fromhex("46a1800d")
+    movie=bytearray(header)
+    remapped=[]
+    for i,(scale,shift) in enumerate([(0,0),(0,40),(1,31),(63,32),(42,13),(20,56)]):
+        q=6 if i%2==0 else 19
+        primary="001100" if q==6 else "10011"
+        mode=["1","01","001","001","000","1"][i]
+        fields=primary+"0001"+mode+f"{scale:06b}{shift:06b}"+"00000"+"1000110"
+        fields+=("0"+"000"+"00"+"1"*79) if i>=2 else "1"*80
+        movie+=chunk(picture)+chunk("001"+fields)
+        remapped.append("00"+fields)
+    (root/"intensity.avi").write_bytes(movie)
+    ff("-i","intensity.avi","-c","copy","-packet_size","512","intensity.wmv")
+    compare_video("intensity.wmv",12)
+    example("seek","intensity.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -1794,6 +1811,13 @@ with tempfile.TemporaryDirectory() as temp:
             movie+=unit(13,packet)
         movie+=unit(13,"1111")
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
+    intensity=sequence+entry
+    for fields in remapped:
+        intensity+=unit(13,picture)+unit(13,fields)
+    (root/"light.vc1").write_bytes(intensity)
+    ff("-r","25","-f","vc1","-i","light.vc1","-c","copy","-packet_size","512","light.wmv")
+    compare_video("light.wmv",12)
+    example("seek","light.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)

@@ -150,8 +150,10 @@ The decoder retains the full padded reference for motion compensation.
 Advanced profile sampling extends the coded edges instead of reading
 macroblock padding. All four progressive motion ranges support signed
 literal displacements, predictor pullback and explicit hybrid selection.
+Intensity compensation remaps luma and chroma before motion interpolation.
+It also applies when all macroblocks are skipped.
 Unsupported features include mixed and intra macroblocks in P pictures,
-intensity compensation, variable block sizes, B pictures,
+variable block sizes, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including

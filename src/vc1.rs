@@ -428,7 +428,25 @@ impl Sequence {
         while mode < 4 && !b.flag()? {
             mode += 1
         }
-        if mode == 3 || mode == if q <= 12 { 1 } else { 4 } {
+        let intensity = if mode == 3 {
+            // Even a fully skipped picture can change every pixel.
+            if target.is_none() {
+                return None;
+            }
+            mode = 0;
+            while mode < 3 && !b.flag()? {
+                mode += 1
+            }
+            if mode == 3 {
+                mode = 4
+            }
+            let scale = b.get(6)? as i32;
+            let shift = b.get(6)? as i32;
+            Some((scale, if shift > 31 { shift - 64 } else { shift }))
+        } else {
+            None
+        };
+        if mode == if q <= 12 { 1 } else { 4 } {
             return None;
         }
         let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
@@ -450,6 +468,23 @@ impl Sequence {
             let area = width * height;
             if frame.len() != area * 3 / 2 {
                 return None;
+            }
+            // Remap before interpolation. The decoder owns this reference
+            // exclusively until the reconstructed P picture replaces it.
+            if let Some((scale, shift)) = intensity {
+                let (gain, bias) = if scale == 0 {
+                    (-64, 255 - 2 * shift)
+                } else {
+                    (scale + 32, shift)
+                };
+                let convert = |v: i32| (v + 32) >> 6;
+                let (luma, chroma) = frame.split_at_mut(area);
+                for v in luma {
+                    *v = (convert(gain * i32::from(*v)) + bias).clamp(0, 255) as u8;
+                }
+                for v in chroma {
+                    *v = (convert(gain * (i32::from(*v) - 128)) + 128).clamp(0, 255) as u8;
+                }
             }
             let mut output = vec![0; frame.len()];
             let mut predictions =
