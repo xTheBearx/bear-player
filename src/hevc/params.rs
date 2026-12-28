@@ -1,6 +1,7 @@
 use super::*;
 #[derive(Default, Clone)]
 pub struct Sequence {
+    pub scaling: Option<residual::Scaling>,
     pub w: usize,
     pub h: usize,
     pub width: usize,
@@ -115,9 +116,12 @@ impl Sequence {
             return None;
         }
         let max_split = [r.ue()?, r.ue()?];
-        if r.flag()? {
-            return None;
-        }
+        let scaling = if r.flag()? {
+            let explicit = r.flag()?;
+            Some(residual::Scaling::parse(r, explicit)?)
+        } else {
+            None
+        };
         let amp = r.flag()?;
         let sao = r.flag()?;
         if r.flag()? {
@@ -177,6 +181,7 @@ impl Sequence {
             min_t,
             max_t,
             max_split,
+            scaling,
             sao,
             amp,
             temporal,
@@ -188,6 +193,7 @@ impl Sequence {
 }
 #[derive(Default, Clone)]
 pub struct Parameters {
+    pub scaling: Option<residual::Scaling>,
     pub output: bool,
     pub extra: usize,
     pub hide: bool,
@@ -248,7 +254,7 @@ impl Parameters {
             }
         }
         if r.flag()? {
-            return None;
+            p.scaling = Some(residual::Scaling::parse(r, true)?)
         }
         p.lists = r.flag()?;
         p.parallel = 2 + r.ue()?;

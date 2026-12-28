@@ -199,12 +199,14 @@ pub fn inverse(
     dst: bool,
     skip: bool,
     depth: usize,
+    scaling: Option<&[u8]>,
 ) -> Vec<i32> {
     let n = 1 << l;
     let shift = depth + l - 5;
-    let scale = ([40, 45, 51, 57, 64, 72][qp % 6] as i64) << (qp / 6 + 4);
-    for v in &mut a {
-        *v = (((*v as i64 * scale + (1 << (shift - 1))) >> shift).clamp(-32768, 32767)) as i32
+    let scale = ([40, 45, 51, 57, 64, 72][qp % 6] as i64) << (qp / 6);
+    for (i, v) in a.iter_mut().enumerate() {
+        let w = scaling.map_or(16, |sc| sc[i] as i64);
+        *v = (((*v as i64 * scale * w + (1 << (shift - 1))) >> shift).clamp(-32768, 32767)) as i32
     }
     if skip {
         let s = 15 - depth - l;
@@ -252,4 +254,113 @@ pub fn inverse(
         std::mem::swap(&mut a, &mut tmp)
     }
     a
+}
+
+// H.265 §7.4.5. Keep the expanded matrices in transform raster order.
+#[derive(Clone)]
+pub struct Scaling(pub [Vec<Vec<u8>>; 4]);
+impl Scaling {
+    pub fn parse(r: &mut Bits, explicit: bool) -> Option<Self> {
+        const DEFAULT: [[u8; 64]; 2] = [
+            [
+                16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18, 17, 18, 18, 17, 18,
+                21, 19, 20, 21, 20, 19, 21, 24, 22, 22, 24, 24, 22, 22, 24, 25, 25, 27, 30, 27, 25,
+                25, 29, 31, 35, 35, 31, 29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88,
+                115,
+            ],
+            [
+                16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18,
+                20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25,
+                25, 28, 28, 28, 28, 28, 28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71,
+                91,
+            ],
+        ];
+        let mut out = Self(std::array::from_fn(|_| Vec::new()));
+        for (size, row) in out.0.iter_mut().enumerate() {
+            let n = 4usize << size;
+            let side = n.min(8);
+            let step = n / side;
+            let scan = order(side, 0);
+            for id in 0usize..if size == 3 { 2 } else { 6 } {
+                let custom = explicit && r.flag()?;
+                if explicit && !custom {
+                    let delta = r.ue()?;
+                    if delta > 0 {
+                        row.push(row[id.checked_sub(delta)?].clone());
+                        continue;
+                    }
+                }
+                let dc = if n > 8 && custom { 8 + r.se()? } else { 16 };
+                if !(1..=255).contains(&dc) {
+                    return None;
+                }
+                let mut prev = if n > 8 { dc } else { 8 };
+                let mut values = vec![0; n * n];
+                for (i, &(x, y)) in scan.iter().enumerate() {
+                    let v = if custom {
+                        let delta = r.se()?;
+                        if !(-128..128).contains(&delta) {
+                            return None;
+                        }
+                        prev = (prev + delta) & 255;
+                        if prev == 0 {
+                            return None;
+                        }
+                        prev as u8
+                    } else if size == 0 {
+                        16
+                    } else {
+                        DEFAULT[usize::from(id >= if size == 3 { 1 } else { 3 })][i]
+                    };
+                    for j in y * step..(y + 1) * step {
+                        values[j * n + x * step..j * n + (x + 1) * step].fill(v)
+                    }
+                }
+                if n > 8 {
+                    values[0] = dc as u8
+                }
+                row.push(values)
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_and_predicted_scaling() {
+        // First matrix at each size uses explicit deltas. Each remaining
+        // matrix predicts from the immediately preceding one (ue(1)).
+        let mut bits = String::new();
+        for size in 0..4 {
+            bits.push('1');
+            if size >= 2 {
+                bits.push_str("010")
+            } // DC = 9
+            bits.push_str("010011"); // +1, -1 in diagonal scan order
+            bits.push_str(&"1".repeat(if size == 0 { 14 } else { 62 }));
+            bits.push_str(&"0010".repeat(if size == 3 { 1 } else { 5 }));
+        }
+        let raw: Vec<_> = bits
+            .as_bytes()
+            .chunks(8)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0u8, |v, (k, &b)| v | ((b - 48) << (7 - k)))
+            })
+            .collect();
+        let sc = Scaling::parse(&mut Bits::new(&raw), true).unwrap();
+        for row in &sc.0 {
+            assert!(row.iter().all(|m| m == &row[0]))
+        }
+        assert_eq!(sc.0[0][0][0], 9);
+        assert_eq!(sc.0[1][0][8], 8);
+        assert_eq!(&sc.0[2][0][..3], &[9, 10, 9]);
+        assert_eq!(&sc.0[3][1][..5], &[9, 10, 10, 10, 9]);
+        assert!(Scaling::parse(&mut Bits::new(&raw[..10]), true).is_none());
+    }
 }

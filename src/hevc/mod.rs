@@ -216,6 +216,18 @@ impl Frame<'_> {
                     !self.inter && l == 2 && c == 0,
                     skip,
                     depth,
+                    self.p
+                        .scaling
+                        .as_ref()
+                        .or(self.s.scaling.as_ref())
+                        .map(|sc| {
+                            sc.0[l - 2][if l == 5 {
+                                self.inter as usize
+                            } else {
+                                3 * self.inter as usize + c
+                            }]
+                            .as_slice()
+                        }),
                 )
             }
             for (i, a) in coeff.iter().enumerate() {
