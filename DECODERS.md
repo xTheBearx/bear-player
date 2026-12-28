@@ -447,8 +447,10 @@ It uses the larger groups' six-bit angle syntax, two column signs and
 a band mask. Inactive bands pass through unchanged. This interpretation
 is experimental. The local reference decoder rejects this mode, so the
 test rotates independently decoded PCM for constant matrices and uses
-single-band signals to check mask selection. Commercial streams have
-not been verified.
+single-band signals to check mask selection. A second test embeds all
+256 combinations of angle and signs in a three-channel matrix with a
+silent center and compares both output channels across changing masks.
+Commercial streams have not been verified.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
 The decoder accepts shared and independent channel layouts, including unequal

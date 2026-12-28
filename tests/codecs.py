@@ -2374,6 +2374,42 @@ with tempfile.TemporaryDirectory() as temp:
             assert max(abs(actual[k]-l),abs(actual[k+1]-r))<0.000002,stem
         example("seek",stem+".wav")
     print("WMA Professional signed stereo rotations and masks OK")
+    # Embed each custom pair in a three-channel rotation. Two zero-angle
+    # rotations leave the silent center channel untouched, so the reference
+    # can synthesize the coupled spectrum without using its missing pair mode.
+    for channels in (2,3):
+        stem=f"pro-embed-{channels}"
+        fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
+                 3 if channels==2 else 7,0,0,64)
+        data=bytearray()
+        for i in range(258):
+            angle=(i//4)%64
+            signs=f"{i%4:02b}"
+            mask="0"+"".join(str((j+i//2)%2) for j in range(26)) if i%3 else "1"
+            if channels==3:
+                matrix="11111"+f"{angle:06b}"+"100000"*2+signs+"1"
+            else:
+                matrix="11"+f"{angle:06b}"+signs
+            body="00000"+matrix+mask+("11" if channels==2 else "110")
+            body+="1"+"0"*(10*channels)+f"{i%6:06b}"+"000"+"0"*channels
+            body+=("00"+"1"*26)*channels
+            for ch in range(2):
+                body+="0"+("00"+str((i+ch)%2))*(211+ch*59)+"0101011"
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+            data+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ref=array.array("f",ff("-i","pro-embed-3.wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm","pro-embed-2.wav"))
+    assert len(ref)==257*2048*3 and len(actual)==257*4096
+    assert max(map(abs,ref[2::3]))<1e-7
+    for side in (0,1):
+        assert max(abs(a-b) for a,b in zip(actual[side::2],ref[side::3]))<0.000002
+    ff("-i","pro-embed-2.wav","-c","copy","pro-embed.wma")
+    assert example("pcm","pro-embed.wma")==actual.tobytes()
+    example("seek","pro-embed-2.wav","pro-embed.wma")
+    print("WMA Professional all stereo rotations against three-channel PCM OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
