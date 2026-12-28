@@ -169,13 +169,17 @@ def check(path, examples, channels, frames):
     subprocess.run([examples/("seek"+suffix), path], check=True, timeout=60)
     scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
     if path.stem in PRO:
+        sizes = [SPAN_STRIDES[path.stem]]
+        if path.stem == "pro-44100-6ch-16-128k-long":
+            sizes.extend([2048, 1024, 560])
         with TemporaryDirectory() as tmp:
             split = Path(tmp)/"split.wav"
-            split.write_bytes(reframe(path, SPAN_STRIDES[path.stem]))
-            if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
-                raise ValueError(f"{path.name} three-packet PCM mismatch")
-            subprocess.run([examples/("seek"+suffix), split], check=True, timeout=60)
-        print(f"{path.name}{scope} repacked three-packet PCM and seeks OK", flush=True)
+            for size in sizes:
+                split.write_bytes(reframe(path, size))
+                if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
+                    raise ValueError(f"{path.name} split PCM mismatch at {size} bytes")
+                subprocess.run([examples/("seek"+suffix), split], check=True, timeout=60)
+                print(f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK", flush=True)
     print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 
 

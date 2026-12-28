@@ -250,6 +250,21 @@ py -3 tests/windows_wma.py generate target\pro-check --all-formats --case pro --
 python tests/windows_wma.py replay target/pro-check --require-mode pro-long-span --require-mode pro-custom-stereo
 ```
 
+The optional `pro51` and `pro71` cases use a short multitone signal
+with independent channel phases and an abrupt ending to exercise long
+final frames. They request 16-bit discrete PCM from the Windows reader
+using [Microsoft's multichannel output settings](https://learn.microsoft.com/en-us/windows/win32/wmformat/reading-multichannel-audio).
+An unavailable channel layout fails the case. Replay mixes the discrete
+channels to stereo and reports samples at either 16-bit limit under
+`reference_s16_endpoints`. Clipping before downmixing can produce a
+mismatch even when floating-point playback agrees. The comparison
+threshold stays unchanged.
+
+```bat
+py -3 tests/windows_wma.py generate target\pro-surround --case pro51 --case pro71 --all-formats
+python tests/windows_wma.py replay target/pro-surround --case pro51 --case pro71 --require-mode pro-long-span
+```
+
 To obtain a Windows reference for an existing short ASF test signal,
 use capture in a Windows SDK Developer Command Prompt. The example
 uses the 32 kHz [Windows encoder signal](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/codec/wmapro/testdata/corpus/pro-32000-2ch-16-32k.wma)

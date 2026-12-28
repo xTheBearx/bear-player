@@ -641,12 +641,17 @@ Packet sync and splice indicators are accepted. Option 0x80 adds a
 per-frame dynamic range byte which is consumed without adjusting gain.
 The final continuation can declare the entire packet size, including
 unused fill. A saturated length can extend into the assembled continuation.
-If the nominal length is reached in a full penultimate packet, the index
-checks for a final fill marker before extending the frame by one packet.
-Tests use a synthetic mono stream and a repacked 50,294-bit Windows
-5.1 frame. The latter starts inside a packet and ends in a third packet.
-The original two-packet version and the new three-packet version must
-produce identical PCM.
+If the frame reaches its nominal length inside a full continuation,
+the index can keep assembling complete packets up to a final fill
+marker. The assembly buffer is limited to 1 MiB. A missing marker, a
+gap in the continuations or a whole unused packet causes rejection.
+The bit reader excludes alignment bits in the last byte.
+Tests cover a mono frame spanning one to four packets in WAV and ASF.
+The long 5.1 Windows signal has a 50,294-bit final frame in two packets.
+Repacking it into 4,096-, 2,048-, 1,024- and 560-byte packets makes
+that frame span 3, 4, 7 and 12 packets respectively. Each version
+must match the original PCM and pass indexed seeks.
+
 When scaling between subframes, the midpoint uses the first and last
 included frequency bins.
 

@@ -22,7 +22,7 @@ static void check(HRESULT status, const char* step) {
 }
 #define CHECK(expr) check((expr), #expr)
 
-static WAVEFORMATEX wave(IWMMediaProps* props) {
+static WAVEFORMATEX wave(IWMMediaProps* props, DWORD* mask = nullptr) {
     DWORD size = 0;
     CHECK(props->GetMediaType(nullptr, &size));
     if (size < sizeof(WM_MEDIA_TYPE)) throw E_INVALIDARG;
@@ -33,13 +33,20 @@ static WAVEFORMATEX wave(IWMMediaProps* props) {
         !type->pbFormat || type->cbFormat < sizeof(WAVEFORMATEX)) throw E_INVALIDARG;
     auto fmt = *reinterpret_cast<WAVEFORMATEX*>(type->pbFormat);
     if (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE && type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE)) {
-        fmt.wFormatTag = static_cast<WORD>(
-            reinterpret_cast<WAVEFORMATEXTENSIBLE*>(type->pbFormat)->SubFormat.Data1);
+        auto ext = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(type->pbFormat);
+        fmt.wFormatTag = static_cast<WORD>(ext->SubFormat.Data1);
+        if (mask) *mask = ext->dwChannelMask;
     }
     return fmt;
 }
 
-static bool pcm(WAVEFORMATEX fmt, DWORD rate, WORD channels) {
+static bool pcm(IWMMediaProps* props, DWORD rate, WORD channels) {
+    DWORD mask = 0;
+    auto fmt = wave(props, &mask);
+    // The portable comparator expects FL, FR, FC, LFE, then paired
+    // back or side speakers. Reject wide-front and other arrangements.
+    if (channels == 6 && mask != 0x3f && mask != 0x60f) return false;
+    if (channels == 8 && mask != 0x63f) return false;
     return fmt.wFormatTag == WAVE_FORMAT_PCM && fmt.wBitsPerSample == 16 &&
         fmt.nSamplesPerSec == rate && fmt.nChannels == channels &&
         fmt.nBlockAlign == 2 * channels;
@@ -62,7 +69,7 @@ static void encode(IWMProfileManager* manager, IWMStreamConfig* config, DWORD ra
     for (DWORD i = 0; i < count; ++i) {
         ComPtr<IWMInputMediaProps> input;
         CHECK(writer->GetInputFormat(0, i, &input));
-        if (!pcm(wave(input.Get()), rate, channels)) continue;
+        if (!pcm(input.Get(), rate, channels)) continue;
         CHECK(writer->SetInputProps(0, input.Get()));
         found = true;
         break;
@@ -73,7 +80,8 @@ static void encode(IWMProfileManager* manager, IWMStreamConfig* config, DWORD ra
     CHECK(writer->SetOutputFilename(L"sample.wma"));
     CHECK(writer->BeginWriting());
     QWORD frames = 0;
-    constexpr DWORD capacity = 4096;
+    // Six channels require 12-byte alignment even on non-final writes.
+    const DWORD capacity = 4096 - 4096 % (channels * 2);
     for (;;) {
         ComPtr<INSSBuffer> sample;
         CHECK(writer->AllocateSample(capacity, &sample));
@@ -95,9 +103,29 @@ static void reference(DWORD rate, WORD channels) {
     ComPtr<IWMSyncReader> reader;
     CHECK(WMCreateSyncReader(nullptr, 0, &reader));
     CHECK(reader->Open(L"sample.wma"));
+    if (channels > 2) {
+        BOOL discrete = TRUE;
+        DWORD speakers = 0; // DSSPEAKER_DIRECTOUT
+        CHECK(reader->SetOutputSetting(0, g_wszEnableDiscreteOutput, WMT_TYPE_BOOL,
+            reinterpret_cast<BYTE*>(&discrete), sizeof(discrete)));
+        CHECK(reader->SetOutputSetting(0, g_wszSpeakerConfig, WMT_TYPE_DWORD,
+            reinterpret_cast<BYTE*>(&speakers), sizeof(speakers)));
+        DWORD count = 0;
+        CHECK(reader->GetOutputFormatCount(0, &count));
+        bool found = false;
+        for (DWORD i = 0; i < count; ++i) {
+            ComPtr<IWMOutputMediaProps> format;
+            CHECK(reader->GetOutputFormat(0, i, &format));
+            if (!pcm(format.Get(), rate, channels)) continue;
+            CHECK(reader->SetOutputProps(0, format.Get()));
+            found = true;
+            break;
+        }
+        if (!found) throw E_NOINTERFACE;
+    }
     ComPtr<IWMOutputMediaProps> props;
     CHECK(reader->GetOutputProps(0, &props));
-    if (!pcm(wave(props.Get()), rate, channels)) throw E_NOINTERFACE;
+    if (!pcm(props.Get(), rate, channels)) throw E_NOINTERFACE;
     std::ofstream out("reference.s16", std::ios::binary);
     for (;;) {
         ComPtr<INSSBuffer> sample;
@@ -142,7 +170,7 @@ static void voice_class(IWMStreamConfig* config, const char* mode) {
 }
 
 static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, bool list, const char* mode) {
-    if (mode && tag != 10) throw E_INVALIDARG;
+    if (!channels || channels > 8 || (mode && tag != 10)) throw E_INVALIDARG;
     ComPtr<IWMProfileManager> manager;
     CHECK(WMCreateProfileManager(&manager));
     ComPtr<IWMCodecInfo3> codecs;

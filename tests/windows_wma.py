@@ -34,6 +34,8 @@ CASES.update({
     "legacy48": (0x160, 48000, 2, 0, 0),
     "pro32": (0x162, 32000, 2, 0, 0),
     "pro48": (0x162, 48000, 2, 0, 0),
+    "pro51": (0x162, 44100, 6, 0, 0),
+    "pro71": (0x162, 48000, 8, 0, 0),
     "pro44-vbr": (0x162, 44100, 2, 1, 0),
 })
 for rate in (8, 16):
@@ -41,8 +43,31 @@ for rate in (8, 16):
         CASES[f"voice{rate}-{mode}"] = (*CASES[f"voice{rate}"], mode)
 
 
+def surround_source(rate, channels):
+    """End a short multitone test abruptly to exercise the encoder's final frame."""
+    rng = random.Random(719)
+    frequencies = (12.5, 25, 50, 75, 100, 125, 150, 175, 200, 212.5,
+                   225, 237.5, 250, 275, 300, 350, 400, 500, 700, 1000)
+    # Distinct phases keep the channels from collapsing to one signal.
+    phases = [[rng.randrange(4) for _ in frequencies] for _ in range(channels)]
+    data = array.array("h")
+    for n in range(16384):
+        values = []
+        for hz in frequencies:
+            angle = math.tau * n * hz / rate
+            c, s = math.cos(angle), math.sin(angle)
+            values.append((c, -s, -c, s))
+        for phase in phases:
+            data.append(round(1150*sum(v[i] for v, i in zip(values, phase))))
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data.tobytes()
+
+
 def source(rate, channels):
-    """Six seconds of silence, voiced pulses, transients and stereo noise."""
+    """Deterministic encoder inputs, including a short surround stress signal."""
+    if channels in (6, 8):
+        return surround_source(rate, channels)
     rng = random.Random(719)
     data = array.array("h")
     for n in range(6 * rate):
@@ -79,6 +104,21 @@ def read(data, kind, channels):
 def compare(raw, ref, channels, lossless):
     actual = read(raw, "f", 2)
     expected = read(ref, "h", channels)
+    details = {}
+    if channels in (6, 8):
+        # Quantizing separate channels to S16 before downmixing can
+        # clip them. Count endpoints without relaxing the comparison.
+        details["reference_s16_endpoints"] = sum(x in (-32768, 32767) for x in expected)
+        # Fold down the discrete reference after decoding. The center
+        # feeds both sides, LFE is omitted, and surrounds stay on side.
+        mixed = array.array("d")
+        for i in range(0, len(expected), channels):
+            l, r, center, _, rear_l, rear_r = expected[i:i+6]
+            if channels == 8:
+                rear_l += expected[i+6]
+                rear_r += expected[i+7]
+            mixed.extend((l+(center+rear_l)/math.sqrt(2), r+(center+rear_r)/math.sqrt(2)))
+        expected = mixed
     n = min(len(actual), len(expected))
     energy = sum(x*x for x in expected[:n])
     if not energy:
@@ -89,7 +129,7 @@ def compare(raw, ref, channels, lossless):
     # Never silently align away a skipped prefix or trim missing samples.
     good = len(actual) == len(expected) and (peak == 0 if lossless else rms < 0.01)
     return dict(decoded_frames=len(actual)//2, reference_frames=len(expected)//2,
-                relative_rms=rms, peak_s16_error=peak, matches=good)
+                relative_rms=rms, peak_s16_error=peak, matches=good, **details)
 
 
 def invoke(cmd, directory, trace=None):
@@ -273,6 +313,23 @@ def self_test(examples, required=()):
         check_class(record)
         if record["passed"]:
             raise ValueError("mode detection overrode a failed decoder comparison")
+    for name in ("pro51", "pro71"):
+        _, rate, channels = CASES[name][:3]
+        samples = source(rate, channels)
+        if len(samples) != 16384*channels*2 or len(set(struct.unpack_from("<"+"h"*channels, samples))) < 2:
+            raise ValueError("invalid surround source")
+        # Excite each speaker alone, including an LFE-only frame.
+        ref = b"".join(struct.pack("<h", 8192 if i == j else 0)
+                       for i in range(channels) for j in range(channels))
+        k = math.sqrt(0.5)
+        gains = [(1, 0), (0, 1), (k, k), (0, 0), (k, 0), (0, k), (k, 0), (0, k)]
+        raw = b"".join(struct.pack("<ff", l/4, r/4) for l, r in gains[:channels])
+        clipped = struct.pack("<hh", 32767, -32768)+ref[4:]
+        if (compare(raw, clipped, channels, False)["reference_s16_endpoints"] != 2
+                or not compare(raw, ref, channels, False)["matches"]
+                or compare(raw[:-8], ref, channels, False)["matches"]
+                or compare(raw[8:]+raw[:8], ref, channels, False)["matches"]):
+            raise ValueError("incorrect surround downmix or length comparison")
     # Two independent channels, one below and one above 8 kHz.
     # Remove only the high tone, then only the low tone.
     tones = [(round(8000*math.sin(math.pi*i/8)), round(8000*math.sin(7*math.pi*i/8)))

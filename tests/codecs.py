@@ -2591,9 +2591,9 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional long mono frames, PCM and seeks OK")
     # Windows encoders mark sync packets, add a DRC byte and can set
-    # the padding bit. The final frame occupies one, two or three packets.
+    # the padding bit. The final frame occupies one to four packets.
     # In the split cases both length fields saturate at the packet size.
-    for stride in (60,128,256):
+    for stride in (44,60,128,256):
         width=(8*stride).bit_length()
         capacity=8*stride-6-width
         data=bytearray()
@@ -2615,15 +2615,31 @@ with tempfile.TemporaryDirectory() as temp:
         wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
         (root/f"drc-{stride}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
     raw=example("pcm","drc-256.wav")
-    assert raw==example("pcm","drc-128.wav")==example("pcm","drc-60.wav")
     assert len(raw)==20*2048*8
-    ff("-i","drc-60.wav","-c","copy","drc-60.wma")
-    assert raw==example("pcm","drc-60.wma")
-    check_modes("drc-60.wma","pro-long-span")
-    example("seek","drc-60.wav","drc-60.wma")
-    ff("-i","drc-128.wav","-c","copy","drc.wma")
-    assert raw==example("pcm","drc.wma")
-    example("seek","drc-128.wav","drc.wma")
+    for stride in (44,60,128):
+        stem=f"drc-{stride}"
+        ff("-i",stem+".wav","-c","copy",stem+".wma")
+        assert raw==example("pcm",stem+".wav")==example("pcm",stem+".wma")
+        if stride<128:
+            check_modes(stem+".wma","pro-long-span")
+        example("seek",stem+".wav",stem+".wma")
+    # Keep a valid RIFF container while shortening the last frame or
+    # making a whole additional packet appear to be final padding.
+    wave=(root/"drc-44.wav").read_bytes()
+    cut=wave.index(b"data")+8
+    packets=wave[cut:]
+    # Replace the final carry marker by a full continuation while
+    # preserving its audio, then append a new empty final packet.
+    last=int.from_bytes(packets[-44:],"big") & ((1<<337)-1)
+    full=((int("011110",2)<<346) | (337<<337) | last).to_bytes(44,"big")
+    extra=((int("100010",2)<<346) | (352<<337)).to_bytes(44,"big")
+    for name,bad in [("missing",packets[:-44]),
+                     ("excess",packets[:-44]+full+extra)]:
+        path=root/f"drc-{name}.wav"
+        path.write_bytes(wave[:4]+pack("<I",cut+len(bad)-8)+wave[8:cut-4]+pack("<I",len(bad))+bad)
+        exe=Path("target/release/examples")/("pcm.exe" if os.name=="nt" else "pcm")
+        run=sp.run([exe,path],capture_output=True,timeout=10)
+        assert run.returncode and not run.stdout and b"Unsupported or invalid file" in run.stderr,name
     print("WMA Professional sync flags, DRC and saturated frame lengths OK")
     # A two-bit prefix fragment followed by two full continuation
     # packets and a partial one. Repacketize the same frames at a

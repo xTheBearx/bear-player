@@ -4,6 +4,9 @@
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
+// Bound packet reassembly even when a saturated length is only a lower bound.
+const MAX_GROUP_BITS: usize = 8 * 1024 * 1024;
+
 pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
     let flags = flags & !0x80; // Optional per-frame DRC byte.
     let base = match rate {
@@ -411,7 +414,7 @@ fn packet_group<'a>(
         let declared = tail.get(width)?;
         let payload = tail.end - tail.pos;
         let mut left = declared.min(payload);
-        if declared > stride * 8 || end + left > 8 * 1024 * 1024 {
+        if declared > stride * 8 || end + left > MAX_GROUP_BITS {
             return None;
         }
         data.resize((end + left).div_ceil(8), 0);
@@ -559,26 +562,31 @@ impl Track {
                         }
                         let length = prefix << missing | bits.get(missing)?;
                         let total = available + carry;
-                        // A saturated final frame may cross its nominal length
-                        // inside a full penultimate packet. Require the final
-                        // packet's fill marker before extending the frame.
-                        let extend = !lossless
-                            && length == stride * 8
-                            && total >= length
-                            && carry == capacity
-                            && packets - packet == 2
-                            && {
-                                let mut header = [0; 4];
-                                r.read_exact(&mut header).ok()?;
-                                r.seek(SeekFrom::Current(-4)).ok()?;
-                                let mut next = Bits::new(&header);
-                                next.skip(6)?;
-                                next.get(width)? == stride * 8
-                            };
-                        extended_final |= extend;
-                        if length < width + 6 || (total > length && !final_fill && !extend) {
+                        if length < width + 6 || total + starts.last()?.1 as usize > MAX_GROUP_BITS
+                        {
                             return None;
                         }
+                        // A packet-sized prefix can be a lower bound. Once we
+                        // exceed it, require full continuations all the way to
+                        // a final fill marker. At an exact boundary a zero
+                        // carry instead starts an independent packet.
+                        let extend = !lossless
+                            && length == stride * 8
+                            && carry == capacity
+                            && packet + 1 < packets
+                            && (total > length
+                                || (total == length && {
+                                    let mut header = [0; 4];
+                                    r.read_exact(&mut header).ok()?;
+                                    r.seek(SeekFrom::Current(-4)).ok()?;
+                                    let mut next = Bits::new(&header);
+                                    next.skip(6)?;
+                                    next.get(width)? != 0
+                                }));
+                        if total > length && !final_fill && !extend {
+                            return None;
+                        }
+                        extended_final |= extend;
                         prefix_bits.append(bits.clone(), carry - missing)?;
                         if total >= length && !extend {
                             record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
@@ -780,9 +788,8 @@ impl Track {
         (start <= end).then_some(start..end)
     }
 
-    fn frame(&self, data: &[u8], pos: usize) -> Option<ProFrame> {
-        let mut b = Bits::new(data);
-        b.pos = pos;
+    fn frame(&self, mut b: Bits<'_>) -> Option<ProFrame> {
+        let pos = b.pos;
         let width = (self.stride * 8).ilog2() as usize + 1;
         let length = b.get(width)?;
         let end = pos.checked_add(length)?;
@@ -826,7 +833,12 @@ impl Track {
         }
         // Padding is not necessarily zero. The final bit links frames.
         b.skip(2)?;
-        if b.pos < end || (!saturated && b.pos != end) {
+        // Fill may occupy the remainder of the last packet, never a
+        // whole extra packet. Ignore byte alignment beyond the last bit.
+        if b.pos < end
+            || (!saturated && b.pos != end)
+            || (saturated && b.end - b.pos >= self.stride * 8 - 6 - width)
+        {
             return None;
         }
         Some(ProFrame {
@@ -1084,6 +1096,7 @@ impl Track {
             let (packet, offset) = self.starts[index];
             crate::index::active()?;
             let pos = offset as usize;
+            let mut end = self.stride * 8;
             if self.unprefixed {
                 if cached != Some(packet) {
                     group_end =
@@ -1103,9 +1116,8 @@ impl Track {
                     cached = Some(packet);
                 }
                 // Reassemble payload bits without inserting byte-alignment
-                // gaps between continuation packets. The prefix bounds storage
-                // even when the first packet ends inside the prefix itself.
-                let mut end = self.stride * 8;
+                // gaps. A saturated tail can exceed the length prefix,
+                // but must end in the last indexed packet.
                 let extended = self.extended_final && index + 1 == self.starts.len();
                 let mut current = packet;
                 loop {
@@ -1122,6 +1134,7 @@ impl Track {
                     if current >= self.packets {
                         return None;
                     }
+                    crate::index::active()?;
                     r.read_exact(&mut extra).ok()?;
                     let mut tail = Bits::new(&extra);
                     tail.skip(6)?;
@@ -1134,6 +1147,7 @@ impl Track {
                     };
                     if left == 0
                         || left > tail.end - tail.pos
+                        || end + left > MAX_GROUP_BITS
                         || (!final_fill
                             && !extended
                             && end - pos + left > length.unwrap_or((1 << width) - 1))
@@ -1192,7 +1206,11 @@ impl Track {
                 }
                 continue;
             }
-            let decoded = self.frame(&data, pos)?;
+            let decoded = self.frame(Bits {
+                data: &data,
+                pos,
+                end,
+            })?;
             for (ch, blocks) in decoded.planes.into_iter().enumerate() {
                 let mut center = self.n / 2;
                 for block in blocks {
@@ -1487,7 +1505,7 @@ mod tests {
         assert!(track(&header(), &packets).is_none());
     }
     #[test]
-    fn saturated_three_packet_tail_requires_both_markers() {
+    fn saturated_tail_requires_both_markers_and_full_intermediate_packets() {
         let mut data = silence();
         data[130] = 0x40;
         data[131] = 0;
@@ -1502,11 +1520,30 @@ mod tests {
         let t = track(&header(), &data).unwrap();
         assert_eq!(t.starts, [(0, 17), (1, 17)]);
         assert!(t.extended_final);
-        for (offset, mask) in [(130, 1), (258, 0x80), (385, 1)] {
+        data.truncate(384);
+        for _ in 0..8 {
+            append(&mut data, 1007);
+        }
+        assert!(track(&header(), &data).is_none());
+        append(&mut data, 1024);
+        assert_eq!(track(&header(), &data).unwrap().starts, t.starts);
+        for (offset, mask) in [(130, 1), (258, 0x80), (642, 0x80), (1409, 1)] {
             data[offset] ^= mask;
             assert!(track(&header(), &data).is_none());
             data[offset] ^= mask;
         }
+    }
+    #[test]
+    fn saturated_tail_has_a_bounded_assembly_buffer() {
+        let mut data = silence();
+        data[130] = 0x40;
+        data[131] = 0;
+        let mut packet = [0u8; 128];
+        packet[..4].copy_from_slice(&(1007u32 << 15).to_be_bytes());
+        data.extend(packet.repeat(MAX_GROUP_BITS / 1007));
+        packet[..4].copy_from_slice(&(1024u32 << 15).to_be_bytes());
+        data.extend(packet);
+        assert!(track(&header(), &data).is_none());
     }
     #[test]
     fn distinguish_zero_fill_from_a_split_length() {
@@ -1589,7 +1626,9 @@ mod tests {
         let data = silence();
         let check = |d: &[u8]| {
             let t = track(&header(), d)?;
-            t.frame(&d[..128], 17)
+            let mut bits = Bits::new(&d[..128]);
+            bits.skip(17)?;
+            t.frame(bits)
         };
         assert!(
             check(&data)
