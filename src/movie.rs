@@ -948,6 +948,9 @@ impl Media {
         self.movie.as_ref().map_or(&[], |m| m.captions.as_slice())
     }
     pub fn playback_track(path: &Path, index: usize) -> Result<Self, String> {
+        if network::remote(path) {
+            return network::open(path, index);
+        }
         if index == 0 {
             Self::playback(path)
         } else {

@@ -26,6 +26,7 @@ pub enum Layout {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
+    Network,
     Files,
     Library,
     Continue,
@@ -50,6 +51,8 @@ enum Menu {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    Connect(bool),
+    Buffer,
     Adjust(picture::Adjustment),
     Key(K),
     Tab(Option<usize>),
@@ -86,6 +89,8 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    url: String,
+    buffer: usize,
     pub(super) generation: u64,
     pub(super) inspector: usize,
     pub(super) compare: compare::Compare,
@@ -191,7 +196,9 @@ impl Player {
             && self.media.is_some()
             && let Some(path) = self.list.get(self.idx)
         {
-            self.ui.history.record(path, self.pos)
+            if !bear_player::network::remote(path) {
+                self.ui.history.record(path, self.pos)
+            }
         }
         if let Err(e) = self.ui.history.write() {
             self.msg = format!("History error · {e}")
@@ -360,6 +367,8 @@ impl Player {
     }
     fn clear(&mut self) {
         self.ui.watch = Default::default();
+        self.ui.compare.close();
+        self.audio.clear();
         self.loader.cancel();
         self.remember();
         self.playing = false;
@@ -376,7 +385,9 @@ impl Player {
         let mut songs = vec![];
         let mut subs = vec![];
         for path in paths {
-            if path.is_dir() {
+            if bear_player::network::remote(&path) {
+                songs.push(path)
+            } else if path.is_dir() {
                 match files::folder(&path) {
                     Ok(v) => songs.extend(v),
                     Err(e) => self.msg = e,
@@ -385,7 +396,7 @@ impl Player {
                 match extension(&path).as_str() {
                     "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" => subs.push(path),
                     "pls" | "m3u" | "m3u8" => match fs::read_to_string(&path) {
-                        Ok(s) => songs.extend(playlist(&path, &s)),
+                        Ok(s) => songs.extend(parse_playlist(&path, &s, true)),
                         Err(e) => self.msg = e.to_string(),
                     },
                     _ => songs.push(path),
@@ -473,6 +484,27 @@ impl Player {
                     self.ingest(vec![path], true);
                     self.ui.lib.pending = Some(t);
                 }
+            }
+            Action::Connect(radio) => {
+                let url = std::mem::take(&mut self.ui.url);
+                let url = url.trim();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    self.ingest(
+                        vec![PathBuf::from(if radio {
+                            format!("radio+{url}")
+                        } else {
+                            url.to_owned()
+                        })],
+                        true,
+                    )
+                } else {
+                    self.msg = "Enter an HTTP or HTTPS address".into()
+                }
+            }
+            Action::Buffer => {
+                self.ui.buffer = (self.ui.buffer + 1) % 4;
+                bear_player::network::set_buffer([256, 1024, 4096, 64][self.ui.buffer]);
+                self.ui.menu = Some(Menu::Network);
             }
             Action::Menu(m) => {
                 if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
@@ -693,6 +725,18 @@ impl Player {
     }
 }
 fn filename(p: &std::path::Path) -> String {
+    if bear_player::network::remote(p) {
+        return p
+            .to_string_lossy()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("Stream")
+            .to_string();
+    }
     p.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -741,7 +785,14 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.update_capture(w as i32, h as i32);
         let typing = matches!(
             p.ui.menu,
-            Some(Menu::Find | Menu::Align | Menu::Name | Menu::Search | Menu::Bookmark)
+            Some(
+                Menu::Network
+                    | Menu::Find
+                    | Menu::Align
+                    | Menu::Name
+                    | Menu::Search
+                    | Menu::Bookmark
+            )
         );
         if typing && !input.is_active() {
             input.start()
@@ -758,6 +809,44 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 p.ui.hidden = false;
             }
             let action = match e {
+                Event::TextInput { text, .. } if p.ui.menu == Some(Menu::Network) => {
+                    if p.ui.url.len() + text.len() <= 8192 {
+                        p.ui.url.push_str(&text)
+                    }
+                    continue;
+                }
+                Event::KeyDown {
+                    keycode: Some(k),
+                    keymod,
+                    ..
+                } if p.ui.menu == Some(Menu::Network) => {
+                    let ctrl = keymod
+                        .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
+                    match k {
+                        K::Return => Action::Connect(ctrl),
+                        K::Escape => {
+                            p.ui.url.clear();
+                            Action::Hide
+                        }
+                        K::Backspace => {
+                            if ctrl {
+                                p.ui.url.clear()
+                            } else {
+                                p.ui.url.pop();
+                            }
+                            continue;
+                        }
+                        K::V if ctrl => {
+                            if let Ok(text) = ctx.video()?.clipboard().clipboard_text() {
+                                if text.len() <= 8192 {
+                                    p.ui.url = text.trim().to_owned()
+                                }
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    }
+                }
                 Event::TextInput { text, .. }
                     if matches!(p.ui.menu, Some(Menu::Name | Menu::Search | Menu::Bookmark)) =>
                 {
@@ -854,6 +943,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                             K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => {
                                 Action::Tab(Some(0))
                             }
+                            K::N if ctrl => Action::Menu(Menu::Network),
                             K::O if ctrl => Action::Dialog(Dialog::Open),
                             K::S if ctrl => Action::Dialog(Dialog::Save),
                             K::D if ctrl => Action::Dialog(Dialog::Folder),

@@ -1,0 +1,43 @@
+"""Loopback HTTPS, HLS and cleanup checks. No external media or server."""
+import functools
+import http.server
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+import threading
+
+subprocess.run(["cargo","build","--locked","--release","--example","remote"],check=True)
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    def run(*args):
+        subprocess.run(args,cwd=root,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout","key","-out","ca.crt",
+        "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1")
+    serve=root/"www"
+    serve.mkdir()
+    run("ffmpeg","-loglevel","error","-f","lavfi","-i","testsrc2=s=160x120:d=2:r=25","-f","lavfi","-i",
+        "sine=sample_rate=48000:duration=2","-c:v","libx264","-bf","0","-g","25","-c:a","aac",
+        "-f","hls","-hls_time","1","-hls_list_size","0","www/show.m3u8")
+    segments=sorted(serve.glob("show*.ts"))
+    assert len(segments)==2
+    (serve/"movie.ts").write_bytes(b"".join(p.read_bytes() for p in segments))
+    (serve/"master.m3u8").write_text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nshow.m3u8\n")
+    handler=functools.partial(http.server.SimpleHTTPRequestHandler,directory=serve)
+    with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as http:
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(root/"ca.crt",root/"key")
+        http.socket=ctx.wrap_socket(http.socket,server_side=True)
+        job=threading.Thread(target=http.serve_forever,daemon=True)
+        job.start()
+        try:
+            env=dict(os.environ,CURL_CA_BUNDLE=str(root/"ca.crt"),TMPDIR=tmp,NO_PROXY="127.0.0.1")
+            for name in ["movie.ts","master.m3u8"]:
+                subprocess.run(["target/release/examples/remote",f"https://127.0.0.1:{http.server_port}/{name}",
+                                serve/"movie.ts"],check=True,env=env,timeout=30)
+                assert not list(root.glob("bear-net-*"))
+        finally:
+            http.shutdown()
+            job.join()
+print("Local HTTPS playback, HLS segments and temporary file cleanup passed")

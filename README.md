@@ -207,3 +207,11 @@ PQ and HLG are mapped to 8-bit SDR for the desktop, thumbnails and captures. Con
 While a video is open, choose **Compare video** in the Video menu or press **F7**. Pick the reference file. Both views follow the primary timestamp on playback, pause, seek and stepping. Only the primary soundtrack plays. The reference holds its last frame if it finishes first. F7 closes the comparison. Each pane shows its source frame number.
 
 **F10** cycles through frame information, motion vectors, a quantization grid and off. For indexed AVC files, the inspector shows picture type, bit depth, compressed packet bytes and the ratio to RGB24. Hover over a macroblock for the luma quantizer, transform size and motion at the central 4×4 partition in pixels. Cyan shows list 0, gold list 1. Green-to-red grid colors indicate increasing quantization. Reset rotation, mirror, crop and zoom to see the spatial overlay. Field and MBAFF pictures currently show frame data only. Other codecs provide basic timestamp, dimensions and frame rate.
+
+### Open network media
+
+Press **Ctrl+N**, paste an HTTP or HTTPS URL with **Ctrl+V**, then press **Enter** to download and open a seekable file. Use **Ctrl+Enter** for live MP3, MP2, AC-3 or ADTS AAC radio. Pause and resume are supported on radio. Seeking is disabled. The network menu sets the receive buffer for future transfers between 64 KiB and 4 MiB.
+
+Network playback requires curl on PATH. curl handles transport only. The player decodes media in Rust. Desktop playlists can include HTTP and HTTPS entries. Prefix radio URLs with `radio+` in a playlist. The player excludes remote media from automatic history. Saving a playlist explicitly includes the URL.
+
+Finite downloads use a temporary file deleted when playback releases it. Set BEAR_NETWORK_MIB to override the 8192 MiB transfer limit. The player reads the first variant of a finite, unencrypted HLS playlist with same-origin MPEG-TS or packed audio segments. Live HLS, byte ranges, ad discontinuities and interleaved radio metadata are unsupported. The network tests use local HTTP and HTTPS servers. The HTTPS test requires OpenSSL and FFmpeg.

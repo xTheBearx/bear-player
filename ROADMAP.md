@@ -77,8 +77,9 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Custom keyboard and mouse-wheel bindings
 - [ ] Tray, Windows media keys and Linux MPRIS
 - [x] Portable storage and privacy mode
-- [ ] HTTP, HTTPS, internet radio and network buffer controls
-- [ ] HLS, MPEG-DASH, RTSP and RTP
+- [x] HTTP, HTTPS, internet radio and network buffer controls
+- [x] Finite HLS playlists with same-origin transport stream segments
+- [ ] Live HLS, MPEG-DASH, RTSP and RTP
 - [ ] Local discovery, UPnP and DLNA
 - [x] AVC frame, motion vector, macroblock and compression inspector
 - [x] Synchronized side-by-side video comparison

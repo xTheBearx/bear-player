@@ -17,6 +17,7 @@ mod movie;
 mod mp2;
 mod mp3;
 mod mpeg;
+pub mod network;
 pub mod png;
 mod qmf;
 mod sbr;
@@ -59,6 +60,8 @@ pub struct Media {
     pub timeline: Timeline,
     recovery: bool,
     pub recovered: u64,
+    radio: Option<Box<network::Radio>>,
+    temporary: Option<network::Temp>,
 }
 const LIMIT: usize = 512 * 1024 * 1024;
 fn le(b: &[u8], p: usize) -> Option<usize> {
@@ -98,6 +101,8 @@ impl Default for Media {
             timeline: Default::default(),
             recovery: false,
             recovered: 0,
+            radio: None,
+            temporary: None,
         }
     }
 }

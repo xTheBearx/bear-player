@@ -249,7 +249,7 @@ impl Player {
             all.sort_by_cached_key(|p| natural(p));
             all
         } else {
-            playlist(&path, &data)
+            parse_playlist(&path, &data, true)
         };
         if list.is_empty() {
             return Err("No matching tracks".into());

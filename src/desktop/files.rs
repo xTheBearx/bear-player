@@ -161,7 +161,11 @@ pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
         String::from("#EXTM3U\n")
     };
     for (i, p) in paths.iter().enumerate() {
-        let full = std::path::absolute(p).map_err(|e| e.to_string())?;
+        let full = if bear_player::network::remote(p) {
+            p.clone()
+        } else {
+            std::path::absolute(p).map_err(|e| e.to_string())?
+        };
         let name = full.to_str().ok_or("Playlist paths must be UTF-8")?;
         if name.contains(['\n', '\r']) || full == path {
             return Err("Invalid playlist destination or path".into());

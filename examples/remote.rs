@@ -1,0 +1,22 @@
+use bear_player::Media;
+use std::path::Path;
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let url = args.next().unwrap();
+    let path = args.next().unwrap();
+    let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
+    let mut expected = Media::playback(Path::new(&path)).unwrap();
+    assert_eq!(m.duration(), expected.duration());
+    if !m.frames.is_empty() {
+        for i in [0, 1, 26, 45, 7, 2, 0] {
+            m.prepare(i).unwrap();
+            expected.prepare(i).unwrap();
+            assert_eq!(m.frames[0], expected.frames[0])
+        }
+    }
+    if !m.samples.is_empty() {
+        for i in [0, 1011, 30729, 12000, 1444, 0] {
+            assert_eq!(m.sample(i).unwrap(), expected.sample(i).unwrap())
+        }
+    }
+}

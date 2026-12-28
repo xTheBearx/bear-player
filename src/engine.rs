@@ -165,6 +165,7 @@ pub struct Playback {
     end: bool,
     failure: Option<String>,
     pub video: bool,
+    pub live: bool,
     pub still: bool,
     pub art: Option<Art>,
     pub replay: f32,
@@ -199,7 +200,12 @@ impl Playback {
             capacity,
             origin: 0,
             queue: VecDeque::new(),
-            duration: media.duration(),
+            live: media.is_radio(),
+            duration: if media.is_radio() {
+                u32::MAX as f64
+            } else {
+                media.duration()
+            },
             tracks: media.audio_tracks(),
             captions: media.subtitle_tracks().to_vec(),
             shown: None,
@@ -255,7 +261,10 @@ impl Playback {
                 }
             })
             .map_err(|e| e.to_string())?;
+        let live = state.live;
+        state.live = false;
         state.seek(0.);
+        state.live = live;
         Ok(state)
     }
     pub fn duration(&self) -> f64 {
@@ -275,6 +284,9 @@ impl Playback {
         self.streamed
     }
     pub fn seek(&mut self, time: f64) {
+        if self.live {
+            return;
+        }
         // Discard the receiver first: this also wakes a producer blocked on
         // a full queue. No old frame can enter the replacement channel.
         let (output, rx) = mpsc::sync_channel(self.capacity);
@@ -331,6 +343,9 @@ impl Playback {
                 self.queue.push_back(image)
             }
             self.end = chunk.last;
+            if self.live && self.end {
+                self.duration = (self.origin + self.samples.len()) as f64 / self.rate as f64
+            }
         }
         while self
             .queue
@@ -365,6 +380,23 @@ fn produce(
     audio: bool,
     duration: f64,
 ) -> Result<(), String> {
+    if media.is_radio() {
+        loop {
+            let start = Instant::now();
+            let next = media.radio_packet()?;
+            let last = next.is_none();
+            let chunk = Chunk {
+                recovered: 0,
+                image: None,
+                pcm: next.unwrap_or_default(),
+                elapsed: start.elapsed(),
+                last,
+            };
+            if job.output.send(Ok(chunk)).is_err() || last {
+                return Ok(());
+            }
+        }
+    }
     let rate = media.rate as f64;
     let mut position = job.time;
     let mut sample = (position * rate) as usize;

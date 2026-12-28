@@ -23,6 +23,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: python3 tests/matrix.py
       - if: runner.os == 'Linux'
+        run: python3 tests/network.py
+      - if: runner.os == 'Linux'
         run: python3 tests/codecs.py
       - run: cargo build --release --locked
       - if: runner.os == 'Linux'

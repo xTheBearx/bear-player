@@ -585,7 +585,11 @@ pub(super) fn present(
         &format!(
             "{} / {}    {:.0}%   {:.2}×",
             clock(p.pos),
-            clock(duration),
+            if p.media.as_ref().is_some_and(|m| m.live) {
+                "LIVE".to_string()
+            } else {
+                clock(duration)
+            },
             p.volume * 100.,
             p.speed
         ),
@@ -746,7 +750,36 @@ pub(super) fn present(
                 item("Save    Enter", Store(menu == super::Menu::Bookmark));
                 w - 332
             }
+            super::Menu::Network => {
+                let tail = ui
+                    .url
+                    .chars()
+                    .rev()
+                    .take(34)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<String>();
+                item(
+                    if tail.is_empty() {
+                        "Type or paste URL    Ctrl+V"
+                    } else {
+                        "Network address"
+                    },
+                    Menu(super::Menu::Network),
+                );
+                item(&format!("{tail}_"), Connect(false));
+                item("Open media     Enter", Connect(false));
+                item("Live radio     Ctrl+Enter", Connect(true));
+                item(
+                    &format!("Receive buffer    {} KiB", [256, 1024, 4096, 64][ui.buffer]),
+                    Buffer,
+                );
+                item("Cancel    Esc", Hide);
+                94
+            }
             super::Menu::Files => {
+                item("Open network…    Ctrl+N", Menu(super::Menu::Network));
                 item(
                     "Playlists and bookmarks    Ctrl+L",
                     Menu(super::Menu::Library),

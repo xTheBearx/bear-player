@@ -75,6 +75,10 @@ impl Player {
         }
     }
     fn seek(&mut self, t: f64) {
+        if self.media.as_ref().is_some_and(|m| m.live) {
+            self.msg = "Live radio cannot seek".into();
+            return;
+        }
         self.next.cancel();
         self.sound.reset(self.audio.spec().freq as f32);
         self.stretch = Default::default();
@@ -98,6 +102,9 @@ impl Player {
         }
         self.marks = [None; 2];
         self.ui.compare.close();
+        if self.media.as_ref().is_some_and(|m| m.live) {
+            self.media = None
+        }
         self.idx = i % self.list.len();
         self.seek(0.);
         self.discard_mark();
@@ -307,6 +314,12 @@ impl Player {
             return Ok(());
         }
         if self.pos >= m.duration() {
+            if m.live {
+                self.playing = false;
+                self.audio.pause();
+                self.msg = "Radio stream ended".into();
+                return Ok(());
+            }
             if self.repeat {
                 self.seek(0.)
             } else {

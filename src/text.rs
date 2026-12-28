@@ -50,6 +50,9 @@ pub fn extension(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 pub fn playlist(path: &Path, s: &str) -> Vec<PathBuf> {
+    parse_playlist(path, s, false)
+}
+pub fn parse_playlist(path: &Path, s: &str, network: bool) -> Vec<PathBuf> {
     let mut paths = vec![];
     let pls = extension(path) == "pls";
     for (i, line) in s
@@ -76,7 +79,9 @@ pub fn playlist(path: &Path, s: &str) -> Vec<PathBuf> {
         } else {
             (i, line)
         };
-        if !name.contains("://") && !name.is_empty() {
+        if network && crate::network::remote(Path::new(name)) {
+            paths.push((index, PathBuf::from(name)))
+        } else if !name.contains("://") && !name.is_empty() {
             paths.push((index, path.parent().unwrap_or(Path::new("")).join(name)))
         }
     }

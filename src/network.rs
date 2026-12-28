@@ -1,0 +1,386 @@
+// curl provides HTTP and TLS transport only. All media parsing, indexing
+// and decoding stays within the player. No shell, config file or URL globbing.
+use crate::{Media, aac, ac3, index, mp2, mp3};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    time::Duration,
+};
+static BUFFER: AtomicUsize = AtomicUsize::new(256);
+pub fn set_buffer(kib: usize) {
+    BUFFER.store(kib.clamp(32, 8192), Ordering::Relaxed)
+}
+pub fn remote(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| {
+        s.starts_with("https://")
+            || s.starts_with("http://")
+            || s.starts_with("radio+https://")
+            || s.starts_with("radio+http://")
+    })
+}
+fn check(url: &str) -> Result<(), String> {
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .and_then(|s| s.split(['/', '?', '#']).next())
+        .ok_or("Use an HTTP or HTTPS address")?;
+    if host.is_empty()
+        || host.contains('@')
+        || url.len() > 8192
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err("Invalid media address".into());
+    }
+    Ok(())
+}
+struct Transfer {
+    child: Child,
+    rx: Receiver<Result<Vec<u8>, String>>,
+}
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Transfer {
+    fn start(url: &str) -> Result<Self, String> {
+        check(url)?;
+        let mut command = Command::new("curl");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .args([
+                "--disable",
+                "--globoff",
+                "--silent",
+                "--fail",
+                "--location",
+                "--max-redirs",
+                "5",
+                "--proto",
+                "=http,https",
+                "--proto-redir",
+                if url.starts_with("https:") {
+                    "=https"
+                } else {
+                    "=http,https"
+                },
+                "--connect-timeout",
+                "12",
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "25",
+                "--no-buffer",
+                "--url",
+                url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Cannot start curl: {e}"))?;
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(BUFFER.load(Ordering::Relaxed) / 16);
+        let transfer = Self { child, rx };
+        std::thread::Builder::new()
+            .name("bear-http".into())
+            .spawn(move || {
+                let mut buf = [0; 16384];
+                loop {
+                    match stdout.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e.to_string()));
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(transfer)
+    }
+    fn chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            index::active().ok_or("Open cancelled")?;
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(r) => return r.map(Some),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    let status = self.child.wait().map_err(|e| e.to_string())?;
+                    if !status.success() {
+                        return Err(format!("Media transfer failed ({status})"));
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    fn copy(url: &str, dest: &mut impl Write, limit: u64) -> Result<u64, String> {
+        let mut t = Self::start(url)?;
+        let mut size = 0;
+        while let Some(chunk) = t.chunk()? {
+            size += chunk.len() as u64;
+            if size > limit {
+                return Err("Media transfer exceeds the configured limit".into());
+            }
+            dest.write_all(&chunk).map_err(|e| e.to_string())?
+        }
+        if size == 0 {
+            return Err("Server returned no media".into());
+        }
+        Ok(size)
+    }
+}
+pub(crate) struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn create() -> Result<(Temp, File), String> {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..64 {
+        let path = std::env::temp_dir().join(format!(
+            "bear-net-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut opt = File::options();
+        opt.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opt.mode(0o600);
+        }
+        match opt.open(&path) {
+            Ok(file) => return Ok((Temp(path), file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Unable to reserve a temporary file".into())
+}
+fn resolve(base: &str, path: &str) -> Result<String, String> {
+    if path.starts_with("//") || path.contains("://") && !path.starts_with("http") {
+        return Err("Unsupported playlist address".into());
+    }
+    let base = base.split(['?', '#']).next().unwrap();
+    let authority = base
+        .split_once("://")
+        .ok_or("Invalid playlist")?
+        .1
+        .split('/')
+        .next()
+        .unwrap();
+    let prefix = &base[..base.find("://").unwrap() + 3 + authority.len()];
+    let url = if path.contains("://") {
+        path.to_owned()
+    } else if path.starts_with('/') {
+        format!("{prefix}{path}")
+    } else if base == prefix {
+        format!("{prefix}/{path}")
+    } else {
+        format!("{}/{path}", base.rsplit_once('/').unwrap().0)
+    };
+    check(&url)?;
+    if !url.strip_prefix(prefix).is_some_and(|s| s.starts_with('/')) {
+        return Err("Cross-origin segment URL".into());
+    }
+    Ok(url)
+}
+fn hls(url: &str, file: &mut File, limit: u64, depth: usize) -> Result<(), String> {
+    if depth > 3 {
+        return Err("Nested playlists exceed limit".into());
+    }
+    let mut manifest = vec![];
+    Transfer::copy(url, &mut manifest, 4 << 20)?;
+    let text = std::str::from_utf8(&manifest).map_err(|_| "Invalid HLS playlist")?;
+    if !text.trim_start().starts_with("#EXTM3U") {
+        return Err("Expected an HLS manifest".into());
+    }
+    let mut paths = vec![];
+    let mut variant = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-STREAM-INF:") {
+            variant = true
+        }
+        if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE")
+            || line.starts_with("#EXT-X-MAP")
+            || line.starts_with("#EXT-X-BYTERANGE")
+            || line.starts_with("#EXT-X-DISCONTINUITY")
+        {
+            return Err("Unsupported HLS encryption, map, byte range or discontinuity".into());
+        }
+        if !line.is_empty() && !line.starts_with('#') {
+            let next = resolve(url, line)?;
+            if variant {
+                return hls(&next, file, limit, depth + 1);
+            }
+            if paths.len() >= 10000 {
+                return Err("Too many HLS segments".into());
+            }
+            paths.push(next)
+        }
+    }
+    if !text.contains("#EXT-X-ENDLIST") || paths.is_empty() {
+        return Err("Expected a finite HLS playlist".into());
+    }
+    let mut left = limit;
+    for path in paths {
+        left -= Transfer::copy(&path, file, left)?
+    }
+    Ok(())
+}
+pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
+    let url = path.to_str().ok_or("Invalid network path")?;
+    if let Some(url) = url.strip_prefix("radio+") {
+        return Radio::open(url);
+    }
+    check(url)?;
+    let limit = std::env::var("BEAR_NETWORK_MIB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(8192)
+        .clamp(1, 1048576)
+        << 20;
+    let (guard, mut file) = create()?;
+    if url
+        .split(['?', '#'])
+        .next()
+        .unwrap()
+        .to_ascii_lowercase()
+        .ends_with(".m3u8")
+    {
+        hls(url, &mut file, limit, 0)?
+    } else {
+        Transfer::copy(url, &mut file, limit)?;
+    }
+    drop(file);
+    let mut m = Media::playback_track(&guard.0, track)
+        .map_err(|_| "Unsupported or invalid network media")?;
+    m.temporary = Some(guard);
+    Ok(m)
+}
+
+pub(crate) struct Radio {
+    input: Transfer,
+    bytes: Vec<u8>,
+    pos: usize,
+    mp: mp3::Decoder,
+    layer2: [mp3::Bank; 2],
+    aac: aac::Decoder,
+    ac: ac3::Decoder,
+    rate: u32,
+}
+impl Radio {
+    fn open(url: &str) -> Result<Media, String> {
+        let mut radio = Self {
+            input: Transfer::start(url)?,
+            bytes: vec![],
+            pos: 0,
+            mp: Default::default(),
+            layer2: Default::default(),
+            aac: Default::default(),
+            ac: Default::default(),
+            rate: 0,
+        };
+        radio.ensure(10)?;
+        if radio.bytes.starts_with(b"ID3") {
+            let len = mp3::offset(&radio.bytes)
+                .filter(|&v| v < 16 << 20)
+                .ok_or("Invalid radio metadata")?;
+            radio.ensure(len)?;
+            radio.pos = len;
+        }
+        let first = radio.read()?.ok_or("Empty radio stream")?;
+        let mut m = Media::default();
+        m.rate = radio.rate;
+        m.samples = first;
+        m.radio = Some(Box::new(radio));
+        Ok(m)
+    }
+    fn ensure(&mut self, n: usize) -> Result<bool, String> {
+        while self.bytes.len() - self.pos < n {
+            match self.input.chunk()? {
+                Some(chunk) => self.bytes.extend_from_slice(&chunk),
+                None => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+    fn read(&mut self) -> Result<Option<Vec<[f32; 2]>>, String> {
+        if self.pos >= 32768 {
+            self.bytes.drain(..self.pos);
+            self.pos = 0
+        }
+        if !self.ensure(7)? {
+            return Ok(None);
+        }
+        let h = &self.bytes[self.pos..];
+        let (mut rate, len) = mp3::header(h)
+            .or_else(|| ac3::header(h))
+            .or_else(|| mp2::header(h).map(|(r, n, _)| (r, n)))
+            .or_else(|| aac::header(h).map(|(i, _, _, len)| (aac::RATES[i], len)))
+            .ok_or("Expected an MP3, MP2, ADTS AAC or AC-3 radio stream")?;
+        if !self.ensure(len)? {
+            return Err("Truncated radio packet".into());
+        }
+        let data = &self.bytes[self.pos..self.pos + len];
+        self.pos += len;
+        let mut pcm = Vec::new();
+        if let Some((i, n, start, _)) = aac::header(data) {
+            self.aac
+                .packet(&data[start..], i, n, &mut pcm)
+                .ok_or("Invalid AAC radio packet")?;
+            if self.aac.enhanced {
+                rate *= 2
+            }
+        } else if let Some((_, _, table)) = mp2::header(data) {
+            let mut m = Media::default();
+            mp2::frame(data, table, &mut self.layer2, &mut m).ok_or("Invalid MP2 radio packet")?;
+            pcm = m.samples;
+        } else if ac3::header(data).is_some() {
+            self.ac
+                .frame(data, &mut pcm)
+                .ok_or("Invalid AC-3 radio packet")?;
+        } else {
+            self.mp
+                .frame(data, &mut pcm)
+                .ok_or("Invalid MP3 radio packet")?
+        }
+        if self.rate != 0 && rate as u32 != self.rate {
+            return Err("Radio sample rate changed".into());
+        }
+        self.rate = rate as u32;
+        Ok(Some(pcm))
+    }
+}
+impl Media {
+    pub fn is_radio(&self) -> bool {
+        self.radio.is_some()
+    }
+    pub fn radio_packet(&mut self) -> Result<Option<Vec<[f32; 2]>>, String> {
+        if !self.samples.is_empty() {
+            return Ok(Some(std::mem::take(&mut self.samples)));
+        }
+        self.radio.as_mut().ok_or("Radio closed")?.read()
+    }
+}
