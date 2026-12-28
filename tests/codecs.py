@@ -312,6 +312,31 @@ with tempfile.TemporaryDirectory() as temp:
         assert example("rgb",name)==expected,name
         example("seek",name)
         print(name,frames,"lossless AV1 frames matched and seek OK")
+    # Exercise frame-edge partitions, chroma-from-luma, palette caching
+    # and directional prediction. Keep the comparison independent of
+    # the encoder's decisions by using uncompressed source samples.
+    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True)]:
+        import random
+        size=w*h
+        raw=(random.Random(201 if w==320 else 205).randbytes(size*3//2)
+             if noise else ff("-f","lavfi","-i","testsrc2=size=160x120:rate=4",
+                              "-frames:v","4","-f","rawvideo","-"))
+        name=f"av1-{w}x{h}.ivf"
+        (root/"input.yuv").write_bytes(raw)
+        ff("-f","rawvideo","-pix_fmt","yuv420p","-s",f"{w}x{h}","-i","input.yuv",
+           "-c:v","libaom-av1","-crf","0","-g","1","-cpu-used","6","-tiles","1x1",name)
+        actual=example("rgb",name)
+        expected=bytearray()
+        for start in range(0,len(raw),size*3//2):
+            for i in range(size):
+                j=start+size+(i//w//2)*(w//2)+i%w//2
+                y=298*(raw[start+i]-16)+128
+                u,v=raw[j]-128,raw[j+size//4]-128
+                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+        assert actual==expected,name
+        example("seek",name)
+        print(name,"partitioned AV1 pixels and seeking OK")
+
     for name,opts in [("sample.ivf",["-slices","4"]),("sample.webm",["-deadline","realtime","-cpu-used","8"])]:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx","-g","10","-b:v","250k",*opts,name)
         compare_video(name,30)

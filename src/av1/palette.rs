@@ -1,17 +1,17 @@
 // AV1 5.11. Palette caches are reset at each 64-pixel row.
 use super::{Symbols, tables::*};
 pub(super) struct Palette {
-    y: [[usize; 3]; 3],
+    y: [[[usize; 3]; 3]; 7],
     uv: [[usize; 3]; 2],
-    size: [[usize; 8]; 2],
+    size: [[[usize; 8]; 7]; 2],
     colors: [[[usize; 9]; 5]; 14],
 }
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            y: [32450, 7946, 129].map(|v| [v, 32768, 0]),
+            y: PAL_Y,
             uv: [32461, 21488].map(|v| [v, 32768, 0]),
-            size: [Y_SIZE[6], UV_SIZE[6]],
+            size: [Y_SIZE, UV_SIZE],
             colors: COLORS,
         }
     }
@@ -50,9 +50,16 @@ fn values(s: &mut Symbols, n: usize, cache: &[u8], luma: bool) -> Option<Vec<u8>
     Some(v)
 }
 impl Palette {
-    fn map(&mut self, s: &mut Symbols, n: usize, p: usize) -> Option<Vec<usize>> {
-        let w = 64 >> p;
-        let mut map = vec![0usize; w * w];
+    fn map(
+        &mut self,
+        s: &mut Symbols,
+        n: usize,
+        p: usize,
+        w: usize,
+        h: usize,
+    ) -> Option<Vec<usize>> {
+        let (w, h) = (w >> p, h >> p);
+        let mut map = vec![0usize; w * h];
         let bits = n.ilog2() as usize;
         let cap = (2 << bits) - n;
         let first = literal(s, bits)?;
@@ -61,8 +68,8 @@ impl Palette {
         } else {
             2 * first - cap + literal(s, 1)?
         };
-        for d in 1..2 * w - 1 {
-            for x in (d.saturating_sub(w - 1)..=d.min(w - 1)).rev() {
+        for d in 1..w + h - 1 {
+            for x in (d.saturating_sub(h - 1)..=d.min(w - 1)).rev() {
                 let y = d - x;
                 let k = y * w + x;
                 let mut scores = [0; 8];
@@ -93,17 +100,22 @@ impl Palette {
     pub fn read(
         &mut self,
         s: &mut Symbols,
-        above: &mut bool,
+        w: usize,
+        h: usize,
+        ctx: usize,
         left: &mut [Vec<u8>; 2],
+        uv: bool,
+        y: bool,
     ) -> Option<[Vec<u8>; 3]> {
         let mut list: [Vec<u8>; 3] = Default::default();
-        if s.read(&mut self.y[*above as usize + usize::from(!left[0].is_empty())])? != 0 {
-            let n = 2 + s.read(&mut self.size[0])?;
+        let sz = (w * h).ilog2() as usize - 6;
+        if y && s.read(&mut self.y[sz][ctx])? != 0 {
+            let n = 2 + s.read(&mut self.size[0][sz])?;
             list[0] = values(s, n, &left[0], true)?;
         }
-        *above = !list[0].is_empty();
-        if s.read(&mut self.uv[*above as usize])? != 0 {
-            let n = 2 + s.read(&mut self.size[1])?;
+        let above = !list[0].is_empty();
+        if uv && s.read(&mut self.uv[above as usize])? != 0 {
+            let n = 2 + s.read(&mut self.size[1][sz])?;
             list[1] = values(s, n, &left[1], false)?;
             if literal(s, 1)? == 0 {
                 for _ in 0..n {
@@ -124,12 +136,22 @@ impl Palette {
                 }
             }
         }
+        Some(list)
+    }
+    pub fn tokens(
+        &mut self,
+        s: &mut Symbols,
+        w: usize,
+        h: usize,
+        left: &mut [Vec<u8>; 2],
+        list: [Vec<u8>; 3],
+    ) -> Option<[Vec<u8>; 3]> {
         let mut out: [Vec<u8>; 3] = Default::default();
         for p in 0..2 {
             left[p].clone_from(&list[p]);
             left[p].dedup();
             if !list[p].is_empty() {
-                let ids = self.map(s, list[p].len(), p)?;
+                let ids = self.map(s, list[p].len(), p, w, h)?;
                 for c in p..=2 * p {
                     out[c] = ids.iter().map(|&i| list[c][i]).collect()
                 }

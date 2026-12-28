@@ -1,6 +1,8 @@
 //! AV1 low-overhead bitstream inspection and tile entropy decoding.
+mod directional;
 mod intra;
 mod palette;
+mod partition;
 mod residual;
 mod symbol;
 mod tables;
@@ -96,6 +98,8 @@ struct Sequence {
     width: usize,
     height: usize,
     hint: usize,
+    edge: bool,
+    filter: bool,
     screen: usize,
     choose_integer: bool,
     superres: bool,
@@ -135,8 +139,8 @@ impl Sequence {
         let y = b.get(4)? + 1;
         let width = b.get(x)? + 1;
         let height = b.get(y)? + 1;
-        if width % 64 != 0
-            || height % 64 != 0
+        if width % 8 != 0
+            || height % 8 != 0
             || width > 4096
             || height > 4096
             || width * height > 4096 * 2304
@@ -146,7 +150,8 @@ impl Sequence {
         if (!reduced && b.flag()?) || b.flag()? {
             return None;
         }
-        b.skip(2)?;
+        let filter = b.flag()?;
+        let edge = b.flag()?;
         let mut hint = 0;
         let mut screen = 2;
         let mut choose_integer = true;
@@ -191,6 +196,8 @@ impl Sequence {
             width,
             height,
             hint,
+            edge,
+            filter,
             screen,
             choose_integer,
             superres,
@@ -235,6 +242,8 @@ impl Sequence {
             self.width,
             self.height,
             screen,
+            self.filter,
+            self.edge,
         )
     }
 }
