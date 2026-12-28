@@ -7,6 +7,7 @@ pub(super) struct Surface<'a> {
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
+    chrome: Option<skins::Chrome<'a>>,
     second: Option<sdl2::render::Texture<'a>>,
 }
 impl<'a> Surface<'a> {
@@ -19,6 +20,7 @@ impl<'a> Surface<'a> {
             uploaded: None,
             disc: None,
             second: None,
+            chrome: None,
         }
     }
 }
@@ -264,7 +266,9 @@ fn stage(
             GRAY,
             w - 60,
         );
-        label(c, f, &p.msg, 36, h / 2 + 64, 15., accent, w - 60)
+        if p.ui.hidden {
+            label(c, f, &p.msg, 36, h / 2 + 64, 15., accent, w - 60)
+        }
     }
     Ok(())
 }
@@ -273,29 +277,49 @@ struct Bar<'a> {
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
-    accent: Color,
+    theme: skins::Theme,
 }
 impl Bar<'_> {
     fn button(&mut self, r: Rect, s: &str, a: Action, active: bool) {
         let hover = r.contains_point(self.mouse);
-        let color = if active {
-            self.accent
-        } else if hover {
-            Color::RGB(53, 66, 83)
+        let theme = self.theme;
+        theme.keycap(self.c, r, active, hover);
+        let fg = if active { theme.on_accent } else { theme.ink };
+        let width = r.width() as i32;
+        let px = if width < 85 { 13. } else { 14. };
+        let text_width: i32 = s
+            .chars()
+            .take(100)
+            .map(|ch| self.f.metrics(ch, px).advance_width.round() as i32)
+            .sum();
+        let inset = if width > 160 {
+            12
         } else {
-            Color::RGB(34, 44, 60)
+            ((width - text_width) / 2).max(5)
         };
-        fill(self.c, r, color);
         label(
             self.c,
             self.f,
             s,
-            r.x() + 10,
-            r.y() + r.height() as i32 / 2 + 5,
-            14.,
-            if active { BG } else { WHITE },
-            r.width() as i32 - 16,
+            r.x() + inset,
+            r.center().y + 5,
+            px,
+            fg,
+            width - inset - 4,
         );
+        if let Action::SelectSkin(skin) = a {
+            let sample = skin.theme(None);
+            fill(
+                self.c,
+                rect(r.right() - 55, r.y() + 7, 42, 19),
+                sample.panel,
+            );
+            fill(
+                self.c,
+                rect(r.right() - 34, r.y() + 7, 21, 19),
+                sample.accent,
+            );
+        }
         self.buttons.push((r, a))
     }
 }
@@ -320,7 +344,8 @@ pub(super) fn present(
     let menu_changed = p.ui.menu == Some(super::Menu::Disc)
         && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
     let ui = &p.ui;
-    let accent = COLORS[ui.history.accent];
+    let theme = ui.history.skin.theme(ui.history.accent);
+    let accent = theme.accent;
     let hidden = ui.hidden;
     let top = if hidden { 0 } else { 56 };
     let bottom = if hidden { h } else { h - 112 };
@@ -337,7 +362,10 @@ pub(super) fn present(
         bottom - top
     };
     c.set_viewport(rect(0, top, w - side, vh));
-    stage(surface, c, f, p, w - side, vh, accent)?;
+    if p.media.is_none() && !hidden {
+        theme.idle(c, w - side, vh);
+    }
+    stage(surface, c, f, p, w - side, vh, theme.stage_accent())?;
     c.set_viewport(None);
     if hidden {
         p.ui.buttons.clear();
@@ -349,10 +377,11 @@ pub(super) fn present(
         f,
         buttons: vec![],
         mouse: ui.mouse,
-        accent,
+        theme,
     };
-    fill(b.c, rect(0, 0, w, top), PANEL);
-    label(b.c, f, "BEAR", 18, 35, 20., accent, 74);
+    theme.strips(b.c, surface.creator, &mut surface.chrome, w as u32, bottom);
+    theme.bear(b.c, 24, 28);
+    label(b.c, f, "BEAR", 44, 33, 15., theme.ink, 48);
     for (x, width, name, a, active) in [
         (
             94,
@@ -369,27 +398,27 @@ pub(super) fn present(
             ui.menu == Some(Menu::Recent),
         ),
         (
-            253,
-            63,
+            243,
+            55,
             "Split",
             Action::View(Layout::Split),
             ui.layout == Layout::Split,
         ),
         (
-            320,
-            77,
+            303,
+            72,
             "Cinema",
             Action::View(Layout::Cinema),
             ui.layout == Layout::Cinema,
         ),
         (
-            401,
+            380,
             85,
             "Compact",
             Action::View(Layout::Compact),
             ui.layout == Layout::Compact,
         ),
-        (498, 76, "Queue", Action::ToggleQueue, show),
+        (472, 74, "Queue", Action::ToggleQueue, show),
         (
             w - 238,
             73,
@@ -414,13 +443,21 @@ pub(super) fn present(
     ] {
         b.button(rect(x, 11, width, 34), name, a, active)
     }
+    if w >= 860 {
+        b.button(
+            rect(551, 11, 65, 34),
+            "Skins",
+            Action::Menu(Menu::Skins),
+            ui.menu == Some(Menu::Skins),
+        );
+    }
     if show {
         let (x, y, width) = if compact {
             (0, top + vh, w)
         } else {
             (w - 300, top, 300)
         };
-        fill(b.c, rect(x, y, width, bottom - y), PANEL);
+        fill(b.c, rect(x, y, width, bottom - y), theme.panel);
         b.button(
             rect(x + 9, y + 9, width - 183, 32),
             &format!("{}  {}  ▾", ui.lib.title(), p.list.len()),
@@ -469,15 +506,7 @@ pub(super) fn present(
             let r = rect(x + 10, y + 80 + 34 * row as i32, width - 20, 32);
             let active = i == p.idx;
             if active || r.contains_point(ui.mouse) {
-                fill(
-                    b.c,
-                    r,
-                    if active {
-                        Color::RGB(48, 58, 72)
-                    } else {
-                        Color::RGB(36, 45, 59)
-                    },
-                )
+                fill(b.c, r, if active { theme.hover } else { theme.key })
             }
             if ui.hover == Some(i) {
                 fill(b.c, rect(r.x(), r.y(), width - 20, 2), accent)
@@ -492,7 +521,7 @@ pub(super) fn present(
                 x + 21,
                 r.y() + 21,
                 13.,
-                GRAY,
+                theme.muted,
                 38,
             );
             label(
@@ -506,13 +535,13 @@ pub(super) fn present(
                 x + 59,
                 r.y() + 21,
                 15.,
-                if active { accent } else { WHITE },
+                if active { accent } else { theme.ink },
                 width - 78,
             );
             b.buttons.push((r, Action::Track(i)))
         }
     }
-    fill(b.c, rect(0, bottom, w, 112), PANEL);
+
     let duration = p.media.as_ref().map_or(0., Playback::duration);
     let progress = if duration > 0. {
         (p.pos / duration).clamp(0., 1.)
@@ -520,9 +549,9 @@ pub(super) fn present(
         0.
     };
     let x = ((w - 40) as f64 * progress) as i32;
-    fill(b.c, rect(20, bottom + 13, w - 40, 4), GRAY);
+    fill(b.c, rect(20, bottom + 13, w - 40, 4), theme.muted);
     fill(b.c, rect(20, bottom + 13, x, 4), accent);
-    fill(b.c, rect(17 + x, bottom + 9, 7, 12), accent);
+    theme.thumb(b.c, 20 + x, bottom + 15);
     if duration > 0. {
         if let Some(m) = &p.media {
             for (t, _) in &m.chapters {
@@ -547,7 +576,7 @@ pub(super) fn present(
                     3,
                     18,
                 ),
-                WHITE,
+                theme.ink,
             );
         }
     }
@@ -575,12 +604,18 @@ pub(super) fn present(
         ("Mute", K::M, 61, p.volume == 0.),
         ("Full", K::F, 53, false),
     ] {
-        b.button(
-            rect(x, bottom + 32, width, 34),
-            name,
-            Action::Key(key),
-            active,
-        );
+        let r = rect(x, bottom + 32, width, 34);
+        if matches!(key, K::P | K::N | K::S | K::Space) {
+            theme.transport(b.c, r, key, p.playing, r.contains_point(b.mouse));
+            let hit = if key == K::Space {
+                rect(r.x(), bottom + 27, width, 44)
+            } else {
+                r
+            };
+            b.buttons.push((hit, Action::Key(key)));
+        } else {
+            b.button(r, name, Action::Key(key), active);
+        }
         x += width + 5
     }
     label(
@@ -600,7 +635,7 @@ pub(super) fn present(
         x + 6,
         bottom + 54,
         15.,
-        WHITE,
+        theme.ink,
         w - x - 12,
     );
     let status = if p.loader.busy() {
@@ -653,7 +688,11 @@ pub(super) fn present(
         20,
         bottom + 94,
         14.,
-        if p.msg.is_empty() { GRAY } else { accent },
+        if p.msg.is_empty() {
+            theme.muted
+        } else {
+            accent
+        },
         w - 40,
     );
     if let Some(tile) = &ui.capture.tile
@@ -667,7 +706,7 @@ pub(super) fn present(
             .map_err(|e| e.to_string())?;
         tex.update(None, &tile.data, 224 * 3)
             .map_err(|e| e.to_string())?;
-        fill(b.c, rect(x - 3, bottom - 160, 230, 156), PANEL);
+        fill(b.c, rect(x - 3, bottom - 160, 230, 156), theme.panel);
         b.c.copy(&tex, None, rect(x, bottom - 157, 224, 126))?;
         label(
             b.c,
@@ -676,7 +715,7 @@ pub(super) fn present(
             x + 75,
             bottom - 11,
             15.,
-            WHITE,
+            theme.ink,
             144,
         );
     }
@@ -964,6 +1003,7 @@ pub(super) fn present(
                     item("DVD menu…", Menu(super::Menu::Disc))
                 }
                 item("Chapters    J", Menu(super::Menu::Chapters));
+                item("Skins…    Ctrl+K", Menu(super::Menu::Skins));
                 item("Interface color…", Menu(super::Menu::Color));
                 item(
                     &format!("Slideshow    {} s    I", p.loader.seconds()),
@@ -996,12 +1036,28 @@ pub(super) fn present(
                 ui.picture.menu(&mut items);
                 w - 332
             }
+            super::Menu::Skins => {
+                for &skin in Skin::ALL {
+                    items.push((
+                        skin.name().into(),
+                        SelectSkin(skin),
+                        skin == ui.history.skin,
+                    ));
+                }
+                items.push(("Interface color…".into(), Menu(super::Menu::Color), false));
+                w - 332
+            }
             super::Menu::Color => {
+                items.push((
+                    "Skin default".into(),
+                    Accent(None),
+                    ui.history.accent.is_none(),
+                ));
                 for (i, s) in ["Amber", "Mint", "Sky", "Violet", "Rose", "Lime"]
                     .iter()
                     .enumerate()
                 {
-                    items.push((s.to_string(), Accent(i), i == ui.history.accent))
+                    items.push((s.to_string(), Accent(Some(i)), Some(i) == ui.history.accent))
                 }
                 w - 332
             }
@@ -1081,7 +1137,7 @@ pub(super) fn present(
         fill(
             b.c,
             rect(x, 54, 318, (rows.min(items.len()) * 36 + 12) as i32),
-            BG,
+            theme.panel,
         );
         for (i, (name, a, active)) in items.into_iter().skip(page).take(rows).enumerate() {
             b.button(rect(x + 6, 60 + i as i32 * 36, 306, 33), &name, a, active)

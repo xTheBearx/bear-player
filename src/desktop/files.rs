@@ -206,7 +206,8 @@ pub(super) fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
 #[derive(Default)]
 pub struct History {
     pub recent: Vec<(PathBuf, f64)>,
-    pub accent: usize,
+    pub(super) accent: Option<usize>,
+    pub(super) skin: Skin,
     pub file: Option<PathBuf>,
 }
 impl History {
@@ -231,23 +232,32 @@ impl History {
             ..Self::default()
         };
         if let Some(s) = h.file.as_ref().and_then(|p| fs::read_to_string(p).ok()) {
-            let mut lines = s.lines();
-            h.accent = lines
-                .next()
-                .and_then(|x| x.parse::<usize>().ok())
-                .unwrap_or(0)
-                % COLORS.len();
-            for line in lines.take(20) {
-                if let Some((n, p)) = line.split_once('\t')
-                    && let Ok(t) = n.parse::<f64>()
-                    && t.is_finite()
-                    && t >= 0.
-                {
-                    h.recent.push((p.into(), t))
-                }
-            }
+            h.restore(&s);
         }
         h
+    }
+    fn restore(&mut self, s: &str) {
+        let mut lines = s.lines();
+        self.accent = lines
+            .next()
+            .and_then(|x| x.parse::<usize>().ok())
+            .filter(|&i| i < COLORS.len());
+        for line in lines.take(21) {
+            if let Some(name) = line.strip_prefix("skin=") {
+                self.skin = Skin::ALL
+                    .iter()
+                    .copied()
+                    .find(|v| v.name() == name)
+                    .unwrap_or_default();
+            } else if self.recent.len() < 20
+                && let Some((n, p)) = line.split_once('\t')
+                && let Ok(t) = n.parse::<f64>()
+                && t.is_finite()
+                && t >= 0.
+            {
+                self.recent.push((p.into(), t));
+            }
+        }
     }
     pub fn record(&mut self, path: &Path, t: f64) {
         let Ok(p) = std::path::absolute(path) else {
@@ -265,10 +275,42 @@ impl History {
             return Ok(());
         };
         fs::create_dir_all(path.parent().unwrap())?;
-        let mut s = format!("{}\n", self.accent);
+        let mut s = format!("{}\n", self.accent.unwrap_or(COLORS.len()));
         for (p, t) in &self.recent {
             s.push_str(&format!("{t}\t{}\n", p.display()))
         }
+        s.push_str(&format!("skin={}\n", self.skin.name()));
         atomic(path, &s)
     }
+}
+
+#[test]
+fn skin_preferences() {
+    let mut h = History::default();
+    h.restore("2\n12.5\tmovie.mkv\n");
+    assert_eq!(h.skin, Skin::Northern);
+    assert_eq!(h.accent, Some(2));
+    assert_eq!(h.recent[0].1, 12.5);
+    let mut unknown = History::default();
+    unknown.restore("bad\nskin=unknown\n");
+    assert_eq!(unknown.skin, Skin::Northern);
+    assert_eq!(unknown.accent, None);
+    let path = std::env::temp_dir().join(format!("bear-skins-{}.txt", std::process::id()));
+    for &skin in Skin::ALL {
+        let mut h = History {
+            file: Some(path.clone()),
+            skin,
+            ..Default::default()
+        };
+        for i in 0..20 {
+            h.record(Path::new(&format!("{i}.wav")), i as f64)
+        }
+        h.write().unwrap();
+        let mut read = History::default();
+        read.restore(&fs::read_to_string(&path).unwrap());
+        assert_eq!(read.skin, skin);
+        assert_eq!(read.accent, None);
+        assert_eq!(read.recent, h.recent);
+    }
+    fs::remove_file(path).unwrap();
 }

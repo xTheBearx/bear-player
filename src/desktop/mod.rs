@@ -8,6 +8,8 @@ pub mod files;
 mod integration;
 mod library;
 pub(super) mod picture;
+mod skins;
+use skins::Skin;
 mod upnp;
 mod view;
 use files::{Dialog, History};
@@ -52,6 +54,7 @@ enum Menu {
     Video,
     Chapters,
     Color,
+    Skins,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -85,7 +88,8 @@ enum Action {
     Style(captions::Setting),
     Jump(usize),
     Sync(usize),
-    Accent(usize),
+    Accent(Option<usize>),
+    SelectSkin(Skin),
     ToggleQueue,
     Hide,
     Remove,
@@ -760,6 +764,13 @@ impl Player {
                     self.cues = v.clone()
                 }
             }
+            Action::SelectSkin(skin) => {
+                if skin != self.ui.history.skin {
+                    self.ui.history.skin = skin;
+                    self.ui.history.accent = None;
+                    self.remember();
+                }
+            }
             Action::Accent(i) => {
                 self.ui.history.accent = i;
                 self.remember()
@@ -1063,6 +1074,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 p.remember();
                                 return Ok(());
                             }
+                            K::K if ctrl => Action::Menu(Menu::Skins),
                             K::L if ctrl => Action::Menu(Menu::Library),
                             K::F if ctrl => Action::Menu(Menu::Search),
                             K::B if ctrl => Action::Menu(Menu::Bookmark),
@@ -1345,18 +1357,50 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.seek(6.);
     p.key(K::Space);
     assert!(p.ui.layout == Layout::Split);
-    for v in [Layout::Cinema, Layout::Compact, Layout::Split] {
-        p.action(Action::View(v), &mut c).unwrap();
-        view::draw(&mut c, &font, p).unwrap();
-        assert!(
+    let creator = c.texture_creator();
+    let mut surface = view::Surface::new(&creator);
+    c.window_mut().set_size(860, 480).unwrap();
+    let mut appearances = std::collections::HashSet::new();
+    for &skin in Skin::ALL {
+        view::present(&mut surface, &mut c, &font, p).unwrap();
+        let picker = p.hit(580, 25).unwrap();
+        assert!(matches!(picker, Action::Menu(Menu::Skins)));
+        p.action(picker, &mut c).unwrap();
+        view::present(&mut surface, &mut c, &font, p).unwrap();
+        let entry =
             p.ui.buttons
                 .iter()
-                .any(|(_, a)| matches!(a, Action::Track(_)))
-                == (v != Layout::Cinema)
-        );
-        assert!(!p.playing);
-        assert_eq!(p.pos, 6.);
+                .find(|(_, a)| matches!(a, Action::SelectSkin(v) if *v==skin))
+                .unwrap()
+                .0;
+        let select = p.hit(entry.center().x, entry.center().y).unwrap();
+        p.action(select, &mut c).unwrap();
+        assert_eq!(p.ui.history.skin, skin);
+        assert!(p.ui.menu.is_none());
+        let t = skin.theme(None);
+        assert!(appearances.insert((t.panel.rgb(), t.accent.rgb())));
+        for v in [Layout::Cinema, Layout::Compact, Layout::Split] {
+            p.action(Action::View(v), &mut c).unwrap();
+            view::present(&mut surface, &mut c, &font, p).unwrap();
+            assert!(
+                p.ui.buttons
+                    .iter()
+                    .any(|(_, a)| matches!(a, Action::Track(_)))
+                    == (v != Layout::Cinema)
+            );
+            if v == Layout::Split {
+                let pixel = c
+                    .read_pixels(Rect::new(859, 240, 1, 1), PixelFormatEnum::RGB24)
+                    .unwrap();
+                assert_eq!(pixel, [t.panel.r, t.panel.g, t.panel.b]);
+            }
+            assert!(!p.playing);
+            assert_eq!(p.pos, 6.);
+        }
     }
+    p.action(Action::SelectSkin(Skin::Northern), &mut c)
+        .unwrap();
+    c.window_mut().set_size(1000, 580).unwrap();
     for m in [
         Menu::Disc,
         Menu::Servers,
@@ -1414,7 +1458,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.load(2);
     p.wait_ready();
     assert_eq!(p.pos, 6.);
-    p.action(Action::Accent(2), &mut c).unwrap();
+    p.action(Action::Accent(Some(2)), &mut c).unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
     assert!(persisted.starts_with("2\n6\t"));
     p.ui.lib.input = "Scene".into();
