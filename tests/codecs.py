@@ -1470,6 +1470,41 @@ with tempfile.TemporaryDirectory() as temp:
     # The sample rate controls the grid, even when the noise cutoff
     # comes from a neighboring rate.
     from struct import pack
+    # WMA Voice comfort noise. The excitation is stochastic, so compare
+    # energy and normalized autocorrelation across a range of lag times.
+    for vi,(idx,gain,flags,keep) in enumerate([
+            (0,0,0,480),(0x555555,64,0,480),(0xabcdef,100,16384,480),
+            (0x201030,180,0,480),(0x040305,230,0,480),(101,101,0,479)]):
+        stem="comfort"+str(vi)
+        private=bytearray(46)
+        private[18:22]=pack("<I",flags)
+        groups="".join(f"{j//3:03b}" for j in range(17))
+        private[22:29]=int(groups.ljust(56,"0"),2).to_bytes(7,"big")
+        fmt=pack("<HHIIHHH",10,1,8000,1000,60,16,46)+private
+        header="10" if keep==480 else f"11{keep:012b}"
+        payload=header+3*f"{idx:024b}00{gain:08b}"
+        data=b"".join(int((f"{i%16:04b}0000001"+"0"*9+payload).ljust(480,"0"),2)
+                      .to_bytes(60,"big") for i in range(135))
+        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+        ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
+        raw=example("pcm",stem+".wav")
+        assert raw==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        actual=array.array("f",raw)
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        assert len(actual)==270*keep and len(ref)==135*keep
+        assert actual[::2]==actual[1::2]
+        def spectrum(x):
+            energy=sum(a*a for a in x)
+            return math.sqrt(energy/len(x)),[sum(a*b for a,b in zip(x,x[k:]))/energy
+                                             for k in (1,2,3,5,10,20)]
+        level,corr=spectrum(actual[::2])
+        expected,shape=spectrum(ref)
+        error=max(abs(a-b) for a,b in zip(corr,shape))
+        print(stem,"level ratio",level/expected,"correlation error",error)
+        assert abs(level/expected-1)<0.12 and error<0.08
+
     for rate,kbps,ch,bands in [
             (8000,8,1,0),(8000,10,2,4),(8000,11,2,3),(8000,13,2,0),
             (11025,8,1,2),(12000,8,1,3),(16000,8,1,7),(16000,9,1,4),

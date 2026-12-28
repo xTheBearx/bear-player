@@ -294,7 +294,7 @@ impl Parser {
                 let fmt = format.as_ref();
                 if matches!(
                     short(fmt, 0)?,
-                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 0x160..=0x163
+                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 10 | 0x160..=0x163
                 ) {
                     sel = Some((id & 127, fmt.to_vec()))
                 }
@@ -337,6 +337,7 @@ enum Audio {
     Pcm(Vec<u8>, usize),
     Wma(wma::Track),
     Pro(wmapro::Track),
+    Voice(Box<wmavoice::Track>),
 }
 pub(crate) struct Reader {
     input: BufReader<Elementary>,
@@ -356,6 +357,11 @@ impl Reader {
         let end = p.track.length;
         let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
         let (audio, count) = match short(&p.fmt, 0)? {
+            10 => {
+                let t = wmavoice::Track::new(&p.fmt, end, &mut input, 0)?;
+                let n = t.count();
+                (Audio::Voice(Box::new(t)), n as u64)
+            }
             0x162 | 0x163 => {
                 let t = wmapro::Track::new(&p.fmt, end, &mut input, 0)?;
                 let n = t.count();
@@ -396,6 +402,7 @@ impl Reader {
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
         match &mut self.audio {
+            Audio::Voice(t) => t.load(m, n),
             Audio::Pro(t) => t.load(&mut self.input, 0, m, n),
             Audio::Wma(t) => t.load(&mut self.input, 0, m, n),
             Audio::Coded(d) => d.load(&mut self.input, m, n),

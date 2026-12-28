@@ -111,7 +111,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [ ] Decode WMA Lossless arithmetic-coded residuals and remaining prefilter configurations
 - [ ] Verify WMA Lossless prediction and seeking against original encoder output
-- [ ] Decode WMA Voice speech and comfort noise in WAV and ASF
+- [x] Experimental ten-pole WMA Voice comfort noise with spectral and level comparisons, trimmed durations and WAV/ASF seeks
+- [ ] Decode WMA Voice speech, remaining noise modes and mixed streams in WAV and ASF
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking

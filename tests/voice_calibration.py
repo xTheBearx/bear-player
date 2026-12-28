@@ -1,0 +1,132 @@
+"""Optional black-box calibration for the WMA Voice comfort-noise model.
+
+Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
+and redirect stdout to a temporary file to inspect the Rust tables.
+The oracle only sees synthetic WAVs. Two filters driven by the same
+excitation let us solve for both sets of LPC coefficients by eliminating
+that unknown input. Invert one filter to measure subsequent probes.
+"""
+import sys
+from struct import pack
+import subprocess as sp
+
+import numpy as np
+import scipy.sparse as ss
+import scipy.sparse.linalg as sl
+from scipy.linalg import solve_toeplitz
+
+
+def pcm(values, gains=None, flags=0):
+    groups = "".join(f"{i//3:03b}" for i in range(17))
+    ext = bytearray(46)
+    ext[18:22] = pack("<I", flags)
+    ext[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
+    fmt = pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, len(ext)) + ext
+    data = bytearray()
+    for i, index in enumerate(values):
+        bits = f"{i%16:04b}0000001" + "0"*9 + "10"
+        for j in range(3):
+            gain = gains[i*3+j] if gains is not None else 100
+            bits += f"{index:024b}00{gain:08b}"
+        data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
+    body = b"WAVEfmt " + pack("<I", len(fmt)) + fmt + b"data" + pack("<I", len(data)) + data
+    wav = b"RIFF" + pack("<I", len(body)) + body
+    output = sp.check_output("ffmpeg -v error -xerror -i - -f f32le -".split(), input=wav)
+    assert len(output) == len(values)*480*4
+    return np.frombuffer(output, "<f4").astype(float)
+
+
+def lags(samples):
+    return np.lib.stride_tricks.sliding_window_view(samples, 11)[:, ::-1]
+
+
+def excitation(n, flags=0):
+    a = pcm([0]*n, flags=flags)
+    b = pcm([0x555555]*n, flags=flags)
+    x, y = lags(a[160:]), lags(b[160:])
+    mat = np.column_stack((x[:, 1:], -y[:, 1:]))
+    coeff = np.linalg.lstsq(mat, y[:, 0]-x[:, 0], rcond=None)[0]
+    return np.r_[1, coeff[10:]], b
+
+
+def infer(values, flags=0):
+    coeff, b = excitation(len(values), flags)
+    e = np.convolve(b, coeff)[:len(b)]
+    data = pcm(values, flags=flags)
+    out = []
+    for i in range(len(values)):
+        # The first frame interpolates from the preceding filter.
+        p = i*480 + 180
+        mat = lags(data[p-10:p+290])
+        c = np.linalg.lstsq(mat[:, 1:], e[p:p+290]-mat[:, 0], rcond=None)[0]
+        a = np.r_[1., c, 0.]
+        roots = np.r_[np.roots(a+a[::-1]), np.roots(a-a[::-1])]
+        out.append(np.sort(np.angle(roots))[11:-1])
+    return np.array(out)
+
+
+def fit():
+    v = np.random.default_rng(9876).integers(0, 1 << 24, 12000)
+    obs = infer(v)
+    cols = [v >> 16, 256+((v >> 10)&63), 320+((v >> 5)&31), 352+(v&31)]
+    design = ss.csr_matrix((np.ones(len(v)*4), (np.repeat(np.arange(len(v)), 4),
+                            np.stack(cols, axis=1).flatten())), shape=(len(v), 384))
+    book = []
+    for j in range(10):
+        # Exclude enforced minimum gaps and reserve 1000 indices for validation.
+        valid = np.arange(len(v)) < len(v)-1000
+        if j > 0:
+            valid &= obs[:, j]-obs[:, j-1] > np.pi/80+1e-5
+        if j < 9:
+            valid &= obs[:, j+1]-obs[:, j] > np.pi/80+1e-5
+        for threshold in [0.002, 0.0002, 0.00005]:
+            c = sl.lsqr(design[valid], obs[valid, j], atol=1e-10, btol=1e-10)[0]
+            valid &= abs(obs[:, j]-design@c) < threshold
+        book.append(c)
+    book = np.stack(book).T
+    pred = design@book
+    shift = np.median(infer(v[:120], 16384)-pred[:120], axis=0)
+    for j in range(10):
+        lower = np.pi*.0015 if j == 0 else pred[:, j-1]+np.pi/80
+        pred[:, j] = np.clip(pred[:, j], lower, np.pi*(.9985-(9-j)/80))
+    error = abs(pred[-1000:]-obs[-1000:]).max()
+    print("Held-out maximum angle error", error, file=sys.stderr)
+    assert error < 1e-5
+
+    coeff, _ = excitation(12)
+    b = pcm([0x555555]*90)
+    g = pcm([0x555555]*90, list(range(256))+[0]*14)
+    e = np.convolve(b, coeff)[:len(b)]
+    t = np.convolve(g, coeff)[:len(g)]
+    gains = np.median((t/e).reshape(-1, 160), axis=1)[:256]*np.std(e[160:])
+
+    # Fit an autoregressive noise model from statistics only.
+    coeff, b = excitation(300)
+    e = np.convolve(b, coeff)[160:len(b)]
+    corr = np.array([e[:len(e)-k]@e[k:] for k in range(65)])
+    corr /= corr[0]
+    ar = solve_toeplitz(corr[:-1], corr[1:])
+    return book, shift, gains, np.r_[np.sqrt(1-corr[1:]@ar), ar]
+
+
+def tables(co,shift,gains,noise):
+    def row(values):
+        return "["+", ".join(f"{v:.9e}" for v in values)+"]"
+    print("// Estimated from synthetic comfort noise by tests/voice_calibration.py")
+    print("#[rustfmt::skip]\nconst BOOK: [[f64; 10]; 384] = [")
+    for r in co:
+        print("    "+row(r)+",")
+    print("];")
+    print("#[rustfmt::skip]\nconst SHIFT: [f64; 10] = "+row(shift)+";")
+    print("#[rustfmt::skip]\nconst GAIN: [f64; 256] = [")
+    for i in range(0,256,8):
+        print("    "+row(gains[i:i+8])[1:-1]+",")
+    print("];")
+    print("#[rustfmt::skip]\nconst COLOR: [f64; 65] = [")
+    for i in range(0,65,8):
+        print("    "+row(noise[i:i+8])[1:-1]+",")
+    print("];")
+
+
+if __name__ == "__main__":
+    tables(*fit())
