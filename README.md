@@ -170,6 +170,16 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
+### Compare a recording with a reference WAV
+
+Export a supported audio-only recording from a trusted decoder as 16-bit PCM WAV. Keep the source rate, channels, timing, and volume unchanged. For legacy WMA testing, use the original encoded recording and an export of that same recording.
+
+```sh
+cargo run --release --locked --example compare_pcm -- "recording.wma" "reference.wav"
+```
+
+The tool compares every stereo sample pair, duplicating mono channels. It reports peak and RMS error and the first difference above 1.25 steps of 16-bit PCM. It also reopens the input and checks reverse seeks against linear playback. A rate or length mismatch, silent reference, decode error, or failed comparison returns a nonzero exit code. Both inputs stay local.
+
 ### Physical desktop check
 
 After a release build, run the command for your desktop from the repository root.

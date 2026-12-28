@@ -1413,6 +1413,19 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
+    # Repeatable test for externally supplied reference PCM exports.
+    for version in (1,2):
+        encoded=f"audio-v{version}-44100-2.wma"
+        reference=f"reference-v{version}.wav"
+        ff("-i",encoded,"-c:a","pcm_s16le",reference)
+        example("compare_pcm",encoded,reference)
+        data=bytearray((root/reference).read_bytes())
+        data[data.index(b"data")+8+12345*4+1]^=32
+        (root/reference).write_bytes(data)
+        exe=Path("target/release/examples")/("compare_pcm.exe" if os.name=="nt" else "compare_pcm")
+        mismatch=sp.run([exe,root/encoded,root/reference],capture_output=True)
+        assert mismatch.returncode and b"frame 12345, channel 1" in mismatch.stderr
+    print("PCM reference comparison and mismatch location OK")
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8
