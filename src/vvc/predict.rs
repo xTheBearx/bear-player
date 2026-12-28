@@ -156,6 +156,7 @@ impl Worker<'_> {
                 let area = [x, y, w, h];
                 let mut fine = m;
                 let mut flow = flow;
+                let mut moved = false;
                 if refine {
                     let mut sides = [[0; SIDE * 20]; 2];
                     for (l, out) in sides.iter_mut().enumerate() {
@@ -165,7 +166,8 @@ impl Worker<'_> {
                     let (d, sum) = search(&sides[0], &sides[1], w, h);
                     fine.v = [(m.v[0] + d).clip(), (m.v[1] - d).clip()];
                     flow &= sum >= 2 * (w * h) as u32;
-                    if d != Vector::ZERO {
+                    moved = d != Vector::ZERO;
+                    if moved {
                         self.side.refined.push((area, fine.v))
                     }
                 }
@@ -175,7 +177,7 @@ impl Worker<'_> {
                     let r = Request {
                         half: m.half,
                         ring: flow,
-                        before: refine.then_some(m.v[l]),
+                        before: moved.then_some(m.v[l]),
                         ..Default::default()
                     };
                     self.reader
@@ -195,7 +197,7 @@ impl Worker<'_> {
                         for l in 0..2 {
                             let t = &self.refs.list[l][m.refs[l] as usize];
                             let r = Request {
-                                before: Some(m.v[l]),
+                                before: moved.then_some(m.v[l]),
                                 ..Default::default()
                             };
                             self.reader

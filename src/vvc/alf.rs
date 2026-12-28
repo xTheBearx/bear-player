@@ -31,12 +31,17 @@ fn reach(y: usize, bound: usize) -> (usize, u32) {
     (d, if d == 0 { 10 } else { 7 })
 }
 type Rows<const N: usize> = [[i16; 128]; N];
+/// Like `clamp`, whose check of the limits would prevent vectors.
+#[inline(always)]
+fn bound(v: i16, k: i16) -> i16 {
+    v.max(-k).min(k)
+}
 wide! {
     /// Filter a line of luma with different filters for every four samples.
     fn luma_line(out: &mut [u16], d: &[u16], at: usize, stride: usize, reach: usize,
                  value: &Rows<12>, clip: &Rows<12>, shift: u32, top: i16) {
+        const N: usize = 16;
         let n = out.len().min(128);
-        let mut sum = [0i32; 128];
         let line = |k: usize| k.min(reach) * stride;
         let [a, b, c] = [line(1), line(2), line(3)];
         let taps = [
@@ -44,19 +49,42 @@ wide! {
             3, 2, 1,
         ];
         let now = &d[at..][..n];
-        for t in 0..12 {
-            let p = &d[at.wrapping_add(taps[t])..][..n];
-            let q = &d[at.wrapping_sub(taps[t])..][..n];
-            let (f, k) = (&value[t][..n], &clip[t][..n]);
-            for i in 0..n {
-                let v = (p[i] as i16 - now[i] as i16).clamp(-k[i], k[i])
-                    + (q[i] as i16 - now[i] as i16).clamp(-k[i], k[i]);
-                sum[i] += v as i32 * f[i] as i32
+        // The margin around the lines permits reading past the last sample.
+        let near: [[&[u16]; 2]; 12] = std::array::from_fn(|t| {
+            [at.wrapping_add(taps[t]), at.wrapping_sub(taps[t])].map(|i| &d[i..])
+        });
+        let mut last = [0; N];
+        for x in (0..n).step_by(N) {
+            let m = N.min(n - x);
+            let now: &[u16; N] = match now.get(x..x + N) {
+                Some(v) => v.try_into().unwrap(),
+                None => {
+                    last[..m].copy_from_slice(&now[x..]);
+                    &last
+                }
+            };
+            let mut sum = [1i32 << (shift - 1); N];
+            for t in 0..12 {
+                let mut lines = [[0u16; N]; 2];
+                for (v, s) in lines.iter_mut().zip(near[t]) {
+                    match s.get(x..x + N) {
+                        Some(s) => v.copy_from_slice(s),
+                        None => v[..m].copy_from_slice(&s[x..x + m]),
+                    }
+                }
+                let f: &[i16; N] = value[t][x..x + N].try_into().unwrap();
+                let k: &[i16; N] = clip[t][x..x + N].try_into().unwrap();
+                for i in 0..N {
+                    let now = now[i] as i16;
+                    let v = bound(lines[0][i] as i16 - now, k[i])
+                        + bound(lines[1][i] as i16 - now, k[i]);
+                    sum[i] += v as i32 * f[i] as i32
+                }
             }
-        }
-        for i in 0..n {
-            let v = now[i] as i32 + ((sum[i] + (1 << (shift - 1))) >> shift);
-            out[i] = v.clamp(0, top as i32) as u16
+            for i in 0..m {
+                let v = now[i] as i32 + (sum[i] >> shift);
+                out[x + i] = v.clamp(0, top as i32) as u16
+            }
         }
     }
 }
@@ -74,8 +102,8 @@ wide! {
             let q = &d[at.wrapping_sub(taps[t])..][..n];
             let (f, k) = (value[t] as i32, clip[t]);
             for i in 0..n {
-                let v = (p[i] as i16 - now[i] as i16).clamp(-k, k)
-                    + (q[i] as i16 - now[i] as i16).clamp(-k, k);
+                let v = bound(p[i] as i16 - now[i] as i16, k)
+                    + bound(q[i] as i16 - now[i] as i16, k);
                 sum[i] += v as i32 * f
             }
         }

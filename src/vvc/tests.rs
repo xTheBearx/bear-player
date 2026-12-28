@@ -158,3 +158,26 @@ fn packets() {
         }
     }
 }
+/// Time to decode a file, without output.
+#[test]
+#[ignore]
+fn speed() {
+    let data = std::fs::read(std::env::var("BEAR_VVC_FILE").unwrap()).unwrap();
+    let mut d = Decoder::default();
+    let mut m = Media::default();
+    let time = std::time::Instant::now();
+    for u in units(&data) {
+        m.frames.clear();
+        d.nal(&mut m, u);
+    }
+    d.finish(&mut m);
+    let n = d.results.len();
+    let time = time.elapsed().as_secs_f64();
+    let busy = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let busy: f64 = busy.split(' ').next().unwrap().parse().unwrap_or(0.) / 1e9;
+    println!(
+        "{n} pictures, {:.1} a second, {:.1} on one core",
+        n as f64 / time,
+        n as f64 / busy
+    )
+}

@@ -8,9 +8,11 @@ pub const ROW: usize = 136;
 /// The block starts at `ONE`, after a row and a column of samples around it.
 pub type Samples = [i16; ROW * 130];
 pub const ONE: usize = ROW + 1;
+type Temp = [i16; ROW * (ROW - 1)];
 /// Buffers for the prediction of one block.
 pub struct Room {
     pad: Box<[u16; ROW * ROW]>,
+    temp: Box<Temp>,
     long: Vec<i16>,
     pub mid: Box<[Samples; 2]>,
 }
@@ -18,6 +20,7 @@ impl Default for Room {
     fn default() -> Self {
         Self {
             pad: Box::new([0; ROW * ROW]),
+            temp: Box::new([0; ROW * (ROW - 1)]),
             long: vec![],
             mid: Box::new([[0; ROW * 130]; 2]),
         }
@@ -71,15 +74,36 @@ fn rows<const T: usize, S: Sample>(
     taps: &Filter<T>,
     (shift, bias): (u32, i32),
 ) {
+    // Loops of known length are much faster for small blocks.
+    let run = (src, stride, step, taps, shift, bias);
+    match w {
+        2 => columns::<T, 2, S>(run, out, w, h),
+        4 => columns::<T, 4, S>(run, out, w, h),
+        8 => columns::<T, 8, S>(run, out, w, h),
+        _ => columns::<T, 16, S>(run, out, w, h),
+    }
+}
+type Run<'a, const T: usize, S> = (&'a [S], usize, usize, &'a Filter<T>, u32, i32);
+#[inline(always)]
+fn columns<const T: usize, const N: usize, S: Sample>(
+    (src, stride, step, taps, shift, bias): Run<T, S>,
+    out: &mut [i16],
+    w: usize,
+    h: usize,
+) {
     for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
         let from = &src[y * stride..];
         let lines: [&[S]; T] = std::array::from_fn(|t| &from[t * step..][..w]);
-        for (x, o) in o[..w].iter_mut().enumerate() {
-            let mut sum = 0;
+        for (x, o) in o[..w].chunks_exact_mut(N).enumerate() {
+            let mut sum = [0; N];
             for t in 0..T {
-                sum += taps[t] as i32 * lines[t][x].get()
+                for (s, v) in sum.iter_mut().zip(&lines[t][x * N..][..N]) {
+                    *s += taps[t] as i32 * v.get()
+                }
             }
-            *o = ((sum >> shift) - bias) as i16
+            for (o, s) in o.iter_mut().zip(sum) {
+                *o = ((s >> shift) - bias) as i16
+            }
         }
     }
 }
@@ -103,11 +127,10 @@ wide! {
 wide! {
     fn both<const T: usize>(
         src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize,
-        across: &Filter<T>, down: &Filter<T>, shift: u32,
+        across: &Filter<T>, down: &Filter<T>, shift: u32, temp: &mut Temp,
     ) {
-        let mut temp = [0i16; ROW * (ROW - 1)];
-        rows(src, stride, 1, &mut temp, (w, h + T - 1), across, (shift, BIAS));
-        rows(&temp, ROW, ROW, out, (w, h), down, (6, 0))
+        rows(src, stride, 1, &mut temp[..], (w, h + T - 1), across, (shift, BIAS));
+        rows(&temp[..], ROW, ROW, out, (w, h), down, (6, 0))
     }
 }
 /// The part of a plane that a block reads. Outside the limits it is made of
@@ -222,10 +245,10 @@ impl Reader {
                     _ => &LUMA[0][f],
                 })
             });
-            place.filter(taps, &mut room.pad, out)
+            place.filter(taps, &mut room.pad, &mut room.temp, out)
         } else {
             let taps = [fx << (1 - dx), fy << (1 - dy)].map(|f| (f != 0).then(|| &CHROMA[0][f]));
-            place.filter(taps, &mut room.pad, out)
+            place.filter(taps, &mut room.pad, &mut room.temp, out)
         }
     }
     /// Read from a picture of another size.
@@ -345,6 +368,7 @@ impl Place<'_> {
         &self,
         taps: [Option<&Filter<T>>; 2],
         pad: &mut [u16; ROW * ROW],
+        temp: &mut Temp,
         out: &mut [i16],
     ) {
         let [mut x, mut y, mut w, mut h] = self.area;
@@ -364,7 +388,7 @@ impl Place<'_> {
             [None, None] => copy(src, stride, out, w, h, 6 - s),
             [Some(a), None] => along(src, stride, 1, out, w, h, a, s),
             [None, Some(b)] => along(src, stride, stride, out, w, h, b, s),
-            [Some(a), Some(b)] => both(src, stride, out, w, h, a, b, s),
+            [Some(a), Some(b)] => both(src, stride, out, w, h, a, b, s, temp),
         }
     }
 }
