@@ -142,6 +142,10 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
             Codec::Av1
         }
         "V_MPEG1" | "V_MPEG2" => Codec::Mpeg,
+        "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => {
+            Codec::Mpeg4(Flavour::Mpeg4([0; 4]))
+        }
+        "V_MPEG4/MS/V3" => Codec::Mpeg4(Flavour::Microsoft(3)),
         "V_MJPEG" => Codec::Jpeg,
         "V_THEORA" => Codec::Theora,
         "V_FFV1" => Codec::Ffv1,
@@ -183,7 +187,6 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         n => Codec::Other(
             match n {
-                "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => "MPEG-4 Part 2",
                 "V_PRORES" => "Apple ProRes",
                 "A_DTS" | "A_DTS/EXPRESS" | "A_DTS/LOSSLESS" => "DTS",
                 "A_TRUEHD" => "Dolby TrueHD",

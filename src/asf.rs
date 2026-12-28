@@ -112,21 +112,8 @@ impl Parser {
             if !key && v.is_empty() {
                 return None;
             }
-            let second = self.fmt[30] == b'2';
-            let repeat = !key
-                && matches!(self.fmt.get(27..31)?, b"WMV1" | b"WMV2")
-                && size == payload.len()
-                && (!second || self.fmt.get(53..55)? == [0xb4, 0x80])
-                && wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?).is_some();
-            let (start, end) = if repeat {
-                let &(a, _, b, _, _) = v.last()?;
-                (a, b)
-            } else {
-                (
-                    self.track.length,
-                    self.track.length.checked_add(size as u64)?,
-                )
-            };
+            let start = self.track.length;
+            let end = start.checked_add(size as u64)?;
             v.push((start, time, end, key && !bidir, bidir));
         }
         Some(())
@@ -433,7 +420,6 @@ struct Picture {
     // Nearest independent frame and the frame supplying these pixels.
     anchor: usize,
     source: usize,
-    distance: usize,
     future: Option<usize>,
 }
 // The decoder for WMV3 and WVC1 streams.
@@ -445,14 +431,13 @@ fn vc1(fmt: &[u8]) -> Option<wmv::vc1::Decoder> {
 }
 #[derive(Clone)]
 enum Codec {
-    /// The flag selects WMV2.
-    Wmv(wmv::Decoder, bool),
+    Wmv(Box<mpeg4::Decoder>),
     Vc1(Box<wmv::vc1::Decoder>),
 }
 impl Codec {
     fn reset(&mut self) {
         match self {
-            Self::Wmv(d, _) => *d = Default::default(),
+            Self::Wmv(d) => d.reset(),
             Self::Vc1(d) => d.reset(),
         }
     }
@@ -491,7 +476,6 @@ impl Pictures {
         let mut display = Vec::with_capacity(frames.len());
         let mut anchor = 0;
         let mut prior = 0;
-        let mut distance = 0;
         let mut held = None;
         for (i, (start, _, end, key, bidir)) in frames.into_iter().enumerate() {
             if bidir {
@@ -511,9 +495,6 @@ impl Pictures {
                 prior = anchor;
                 if key {
                     anchor = i;
-                    distance = 0;
-                } else {
-                    distance += 1;
                 }
             }
             let source = offsets
@@ -525,7 +506,6 @@ impl Pictures {
                 end,
                 anchor: if bidir { prior } else { anchor },
                 source,
-                distance,
                 future: held.filter(|_| bidir),
             });
         }
@@ -541,11 +521,17 @@ impl Pictures {
             h: le(&p.fmt, 4)?,
             codec: match p.fmt.get(27..31)? {
                 b"WMV3" | b"WVC1" => Codec::Vc1(Box::new(vc1(&p.fmt)?)),
-                tag => Codec::Wmv(Default::default(), tag == b"WMV2"),
+                tag => {
+                    let version = if tag == b"WMV2" { 5 } else { 4 };
+                    let d = mpeg4::Decoder::new(mpeg4::Flavour::Microsoft(version));
+                    let mut d = d.sized([le(&p.fmt, 0)?, le(&p.fmt, 4)?]);
+                    d.configure(p.fmt.get(51..).unwrap_or_default());
+                    Codec::Wmv(Box::new(d))
+                }
             },
         })
     }
-    fn show(&self, m: &mut Media, data: &[u8], codec: &mut Codec, distance: usize) -> Option<()> {
+    fn show(&self, m: &mut Media, data: &[u8], codec: &mut Codec) -> Option<()> {
         m.dimensions(self.w, self.h, self.fps)?;
         m.room()?;
         m.timeline = self.timeline.clone();
@@ -555,9 +541,12 @@ impl Pictures {
         }
         match codec {
             Codec::Vc1(d) => d.packet(m, data),
-            Codec::Wmv(d, second) => {
-                let pixels = d.decode(data, *second, self.w, self.h, distance)?;
-                m.yuv(&pixels, b"420").map(|_| ())
+            Codec::Wmv(d) => {
+                // A damaged picture gives way to the last one.
+                if d.packet(m, data) != Some(true) {
+                    d.show_last(m)?
+                }
+                Some(())
             }
         }
     }
@@ -668,8 +657,7 @@ impl Video {
             data.resize(len, 0);
             self.input.read_exact(&mut data).ok()?;
             m.frames.clear();
-            self.pictures
-                .show(m, &data, &mut self.codec, pic.distance)?;
+            self.pictures.show(m, &data, &mut self.codec)?;
         }
         self.current = Some(target.source);
         Some(())
@@ -711,7 +699,6 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
                     m,
                     data.get(pic.start as usize..pic.end as usize)?,
                     &mut codec,
-                    pic.distance,
                 )?;
             }
             ok = true;

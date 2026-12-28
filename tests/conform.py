@@ -13,18 +13,27 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "target/release/examples/conform"
 CACHE = ROOT / "target/conform"
 SKIP = {".md5", ".txt", ".pcm", ".wav", ".yuv", ".s16", ".sw", ".sh", ".f32"}
+# Codecs for which FFmpeg has faster code that rounds in other ways.
+LOOSE = {"mpeg4", "h263", "h263p", "h263i", "flv1", "msmpeg4v1", "msmpeg4v2", "msmpeg4v3",
+         "wmv1", "wmv2", "vp6", "vp6f", "vp6a"}
 
 
 def reference(path):
-    key = hashlib.sha256(b"unrotated" + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
+    codec = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+         "-of", "default=nw=1:nk=1", path], capture_output=True, text=True).stdout.split()
+    exact = bool(LOOSE & set(codec))
+    key = hashlib.sha256((b"opaque" if "vp6a" in codec else b"exact" if exact else b"unrotated") + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
     # Without the flag FFmpeg rounds odd cropping to aligned addresses.
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
-         "-flags", "unaligned", "-noautorotate", "-i", path, "-map", "0:v:0",
-         "-fps_mode", "passthrough", "-autoscale", "0", "-f", "framehash", "-hash", "sha256", "-"],
+         "-flags", "unaligned" + "+bitexact" * exact, "-noautorotate", "-i", path, "-map", "0:v:0",
+         "-fps_mode", "passthrough", "-autoscale", "0",
+         # The player has no use for the opacity.
+         *(["-pix_fmt", "yuv420p"] if "vp6a" in codec else []), "-f", "framehash", "-hash", "sha256", "-"],
         capture_output=True, text=True)
     rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]
     CACHE.mkdir(parents=True, exist_ok=True)

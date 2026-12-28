@@ -96,11 +96,7 @@ The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bit
 
 ## ASF video
 
-The WMV1 and WMV2 decoder handles single-slice intra pictures with frame-level or macroblock
-run/level tables, predicted DC and coded-block patterns, all three coefficient
-escape forms, and 8×8 inverse transforms. The prefix assignments shared with
-SMPTE ST 421 are listed by table number in src/wmv.rs. Synthetic tests compare
-the rendered pictures against reference YUV using the MPEG IDCT tolerance.
+WMV1 and WMV2 use the decoder described under MPEG-4 and its relatives.
 
 Indexed playback reads one picture at a time (32 MiB compressed limit) and
 can read supported audio alongside it. Picture timestamps must increase.
@@ -111,27 +107,7 @@ one millisecond of the calculated time. Delayed audio starts with silence rounde
 video holds black until its first picture. Later audio discontinuities and
 other codec-specific latency corrections are outside this timing model.
 The last picture uses the mean interval, or 40 ms for a single picture.
-For P pictures the decoder predicts half-sample motion vectors, interpolates
-luma and chroma, and adds 8×8 residuals. It keeps the complete padded reference
-until the next picture. Seeking starts at the nearest key picture, retaining
-the previous reference on forward seeks. Fully skipped WMV1 pictures and
-recognized WMV2 repeats can share a reference directly.
-
-Books 102–107 were measured with synthetic test packets. Controlled changes
-to six blocks identified the macroblock prefixes. A textured reference and
-half-sample shifts identified both motion difference tables. Single-coefficient
-patterns established the inter scan. The regression suite compares moving
-crops at three quantizers with independent reference output.
-
-WMV2 P pictures support explicit skip maps grouped by macroblock, row or
-column and all three quantizer-dependent CBP choices. Extended motion
-uses a separable four-tap luma filter with intermediate clipping and
-optional horizontal quarter offsets. Chroma stays at half-sample precision.
-Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
-macroblock or coded block. Each half has its own run and level sequence.
-Intra AC prediction uses directional scans and adds the selected neighbor’s
-quantized edge before dequantization. Both scan orders were measured with
-isolated coefficients.
+Seeking starts at the nearest key picture.
 
 ### VC-1
 
@@ -606,6 +582,20 @@ has no formal specification; FFmpeg serves as the reference. `python3 tests/loss
 prediction and size with FFmpeg, bit for bit.
 
 Apple Lossless reads 16 to 32 bits and up to eight channels, mixed to stereo.
+
+## MPEG-4 and its relatives
+
+`src/mpeg4` decodes the codecs that grew out of H.263, in AVI, Matroska, MP4, MOV, 3GP, FLV, ASF and MPEG-TS files and as raw .m4v and .h263 streams:
+
+- MPEG-4 Part 2 (Xvid, DivX) in the Simple and Advanced Simple profiles: I, P, B and S pictures, global motion with up to four points, quarter samples, four vectors, custom matrices, interlaced coding, video packets, data partitioning and reversible codes, and streams with short headers. Studio profile, arbitrary shapes, static sprites and scalable layers are refused with a message.
+- MS-MPEG4 versions 1 to 3 (MPG4, MP42, DIV3 and its many names) and Windows Media Video 7 and 8, including the rare pictures of WMV2 with a transform of their own.
+- H.263 with annexes D, F, I, J, K, S and T, H.263+, Intel H.263 and Sorenson Spark. The B half of PB pictures is skipped.
+
+Old encoders had faults that decoders must repeat. They are recognized by the user data and FourCC that Xvid, DivX and FFmpeg leave. AVI files store no display times, so the order of B pictures follows from the picture headers, also for DivX files that pack two pictures into one block.
+
+On2 VP6 (`src/vp6`) covers progressive streams of AVI (VP60 to VP62), FLV and MOV files with arithmetic and Huffman coding. The opacity of VP6A is ignored.
+
+The pictures match FFmpeg bit for bit in its MPEG-4, MS-MPEG4, WMV8 and VP6 samples except those with unsupported tools, and in synthetic files of all these codecs, with three exceptions where FFmpeg is wrong: it predicts overlapped blocks (annex F) from outdated vectors, misplaces the default matrices of Xvid streams in Matroska files, and gives wrong interlaced B pictures when it uses several threads.
 
 ## VP8
 

@@ -6,6 +6,16 @@ pub fn is_hevc(b: &[u8]) -> bool {
         .take(1 << 16)
         .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66 | 68) && x[4] == 1)
 }
+/// Look for the headers of MPEG-4 Part 2.
+pub fn is_part_2(b: &[u8]) -> bool {
+    let codes = || {
+        let codes = b.windows(4).take(1 << 16).filter(|w| w[..3] == [0, 0, 1]);
+        codes.map(|w| w[3])
+    };
+    codes().next() != Some(0xb3)
+        && codes().any(|c| c == 0xb6)
+        && codes().any(|c| matches!(c, 0x20..=0x2f))
+}
 /// Parameter sets of a configuration record or byte stream.
 pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![];
@@ -42,11 +52,43 @@ pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
     run();
     out
 }
+/// H.263 has start codes of its own.
+fn h263(input: &mut Input) -> Option<Layout> {
+    let codec = Codec::Mpeg4(Flavour::H263([0; 4]));
+    let start = |b: &[u8]| b.starts_with(&[0, 0]) && b.get(2).is_some_and(|v| v & 0xfc == 0x80);
+    let first = input.find(0, input.len, 3, start)?;
+    let mut t = Track::new(codec, "");
+    let mut places = vec![first];
+    while let Some(p) = input.find(places[places.len() - 1] + 3, input.len, 3, start) {
+        if places.len() >= COUNT {
+            return None;
+        }
+        places.push(p)
+    }
+    places.push(input.len);
+    let mut scan = crate::mpeg4::Scan::new(Flavour::H263([0; 4]), &[]);
+    scan.read(input.peek(first, 1 << 12))?;
+    t.size = scan.stream.size;
+    t.fps = Some(scan.fps()).filter(|&f| f > 0.).unwrap_or(25.);
+    for (i, w) in places.windows(2).enumerate() {
+        let size = usize::try_from(w[1] - w[0]).ok()?;
+        t.packets.push(Packet::new(w[0], size, i as f64 / t.fps))
+    }
+    frames::order(input, &mut t)?;
+    let mut layout = Layout::new("Elementary stream");
+    layout.tracks.push(t);
+    Some(layout)
+}
 pub fn elementary(input: &mut Input, head: &[u8]) -> Option<Layout> {
+    if head.len() > 3 && head[..2] == [0, 0] && head[2] & 0xfc == 0x80 {
+        return h263(input);
+    }
     let start = input.find(0, 1 << 20, 4, |b| b.starts_with(&[0, 0, 1]))?;
     let b = input.peek(start, 1 << 16);
     let codec = if b.get(3) == Some(&0xb3) {
         Codec::Mpeg
+    } else if is_part_2(b) {
+        Codec::Mpeg4(Flavour::Mpeg4([0; 4]))
     } else if is_hevc(b) {
         Codec::Hevc
     } else if start < 8

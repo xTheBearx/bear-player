@@ -42,6 +42,9 @@ def x265(params="", *more, pix="yuv420p"):
 
 
 AAC = ["-c:a", "aac"]
+MP3 = ["-c:a", "libmp3lame"]
+XVID = ["-c:v", "libxvid", "-b:v", "1M"]
+PART2 = ["-c:v", "mpeg4", "-b:v", "1M"]
 CASES = [
     # H.264 as written by x264, phones, screen recorders and editors
     case("h264-default.mp4", v=x264(), a=AAC),
@@ -185,6 +188,26 @@ CASES = [
     case("mpeg2.mkv", v=["-c:v", "mpeg2video", "-b:v", "2M"], a=["-c:a", "ac3"], tol="idct"),
     case("mpeg1-default.mpg", v=["-c:v", "mpeg1video", "-b:v", "1.2M"], a=["-c:a", "mp2"], tol="idct"),
     case("mpeg1.m1v", v=["-c:v", "mpeg1video", "-b:v", "1.2M", "-bf", "2"], tol="idct"),
+    # MPEG-4 Part 2, H.263 and their relatives in the files of their time
+    case("mpeg4-xvid.avi", v=[*XVID, "-bf", "2"], a=MP3, tol="idct"),
+    case("mpeg4-packed.avi", v=[*XVID, "-bf", "2", "-flags", "+qpel", "-gmc", "1", "-trellis", "1"], a=MP3, tol="idct"),
+    case("mpeg4-xvid.mkv", v=[*XVID, "-bf", "3"], a=MP3, tol="idct"),
+    case("mpeg4-odd.avi", v=XVID, a=MP3, s="338x190", tol="idct"),
+    case("mpeg4-default.mp4", v=PART2, a=AAC, tol="idct"),
+    case("mpeg4-asp.mp4", v=[*PART2, "-bf", "2", "-flags", "+qpel+mv4+aic", "-mpeg_quant", "1"], a=AAC, tol="idct"),
+    case("mpeg4-interlaced.mkv", v=[*PART2, "-bf", "2", "-flags", "+ildct+ilme", "-top", "1"], a=AAC, tol="idct"),
+    case("mpeg4-packets.ts", v=[*PART2, "-ps", "400", "-data_partitioning", "1"], a=["-c:a", "mp2"], tol="idct"),
+    case("mpeg4.mov", v=PART2, a=AAC, tol="idct"),
+    case("mpeg4.m4v", v=[*PART2, "-bf", "1"], tol="idct"),
+    case("mpeg4-phone.3gp", v=PART2, a=AAC, s="176x144", r=15, tol="idct"),
+    case("div3.avi", v=["-c:v", "msmpeg4", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("div3.mkv", v=["-c:v", "msmpeg4", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("mp42.avi", v=["-c:v", "msmpeg4v2", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("wmv1.avi", v=["-c:v", "wmv1", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("wmv2.mkv", v=["-c:v", "wmv2", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("h263.3gp", v=["-c:v", "h263", "-b:v", "200k"], a=AAC, s="176x144", r=15, tol="idct"),
+    case("h263p.avi", v=["-c:v", "h263p", "-b:v", "1M", "-umv", "1", "-flags", "+mv4+loop"], a=MP3, tol="idct"),
+    case("spark.flv", v=["-c:v", "flv", "-b:v", "1M"], a=MP3, rate=44100, tol="idct"),
     # Windows Media video
     case("wmv1.wmv", v=["-c:v", "wmv1", "-b:v", "1M"], a=["-c:a", "wmav2"], tol="idct"),
     case("wmv2.wmv", v=["-c:v", "wmv2", "-b:v", "1M"], a=["-c:a", "wmav2"], tol="idct"),
@@ -302,11 +325,13 @@ def reference(path, info, tmp):
     out = {}
     if info.get("w"):
         q = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=pix_fmt,color_range,color_space,width,height", "-of", "json", str(path)]).stdout)
+                            "stream=codec_name,pix_fmt,color_range,color_space,width,height", "-of", "json", str(path)]).stdout)
         s = (q.get("streams") or [{}])[0]
         out["pix"] = s.get("pix_fmt", "")
         filters = "scale=flags=neighbor+accurate_rnd+full_chroma_int:in_color_matrix=auto,format=rgb24"
-        p = run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
+        # Several threads give FFmpeg wrong B pictures of interlaced MPEG-4.
+        alone = ["-threads", "1"] if s.get("codec_name") == "mpeg4" else []
+        p = run(["ffmpeg", "-nostdin", "-v", "error", *alone, "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
                  "-vf", filters, "-f", "rawvideo", str(tmp)])
         out["video_error"] = p.stderr.decode(errors="replace")[-200:]
     return out

@@ -322,14 +322,14 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] HEVC Main, Main 10 and range extensions, H.264 in every profile up to High 4:4:4 Predictive, and all of VC-1
 - [x] One light and dark interface in place of the skins, with file details and a status bar
 - [x] Recently played files off by default
-- [ ] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [x] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [x] MS-MPEG4, WMV1/2 outside ASF, H.263, Sorenson Spark and VP6
 - [x] Fullscreen picture with floating controls that hide
 - [x] Repair MP4 and MOV files without an index after the pattern of a healthy file (`tests/repair.py`)
 - [x] Apple Lossless
 - [ ] DTS
 - [ ] ProRes and DNxHD
 - [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
-- [ ] Sorenson H.263
 - [ ] VVC
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

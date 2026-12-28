@@ -550,6 +550,8 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             (Codec::Avc, atom(extra, b"avcC"))
         }
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"hvc2" => (Codec::Hevc, atom(extra, b"hvcC")),
+        b"VP6F" | b"FLV4" => (Codec::Vp6(Form::Flash), None),
+        b"VP6A" => (Codec::Vp6(Form::Alpha), None),
         b"vp08" => (Codec::Vp8, None),
         b"vp09" => (Codec::Vp9, None),
         b"av01" | b"dav1" => (Codec::Av1, atom(extra, b"av1C").and_then(|c| c.get(4..))),
@@ -558,8 +560,13 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             Some((0x60..=0x65 | 0x6a, _)) => (Codec::Mpeg, None),
             Some((0x6c, _)) => (Codec::Jpeg, None),
             Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
-            _ => (Codec::Other("MPEG-4 Part 2".into()), None),
+            _ => (Codec::Mpeg4(Flavour::Mpeg4(*b"MP4V")), None),
         },
+        b"DIVX" | b"DX50" | b"XVID" | b"3IV2" | b"FMP4" => {
+            (Codec::Mpeg4(Flavour::Mpeg4(name.try_into().unwrap())), None)
+        }
+        b"DIV3" | b"3IVD" => (Codec::Mpeg4(Flavour::Microsoft(3)), None),
+        b"s263" | b"h263" | b"H263" => (Codec::Mpeg4(Flavour::H263(*b"S263")), None),
         b"mp2v" | b"mpg2" | b"mp1v" | b"m2v1" | b"mx5n" | b"mx5p" | b"mx4n" | b"mx4p" | b"mx3n"
         | b"mx3p" => (Codec::Mpeg, None),
         _ if name.starts_with(b"xdv") || name.starts_with(b"xd5") || name.starts_with(b"hdv") => {
@@ -575,7 +582,6 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             let title = match name {
                 b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "Apple ProRes",
                 b"AVdn" | b"AVdh" => "Avid DNxHD",
-                b"s263" | b"h263" | b"H263" => "H.263",
                 b"SVQ1" | b"SVQ3" => "Sorenson Video",
                 b"cvid" => "Cinepak",
                 b"rle " => "QuickTime Animation",
@@ -591,6 +597,9 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     };
     let mut t = Track::new(codec, text(name));
     t.private = private.unwrap_or_default().to_vec();
+    if let (Codec::Mpeg4(Flavour::Mpeg4(_)), Some((_, config))) = (&t.codec, esds(extra)) {
+        t.private = config
+    }
     // Without a configuration the packets carry their own parameters.
     t.size = [word(entry, 24).unwrap_or(0), word(entry, 26).unwrap_or(0)];
     t.bits = word(entry, 74).unwrap_or(0);
