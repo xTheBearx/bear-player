@@ -413,7 +413,7 @@ impl Registers {
 }
 
 // The first menu language unit holds one-based program chain pointers.
-fn precommands(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
+fn menu_chain(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
     let offset = if global { 0xc8 } else { 0xd0 };
     if u32at(ifo, offset)? == 0 {
         return None;
@@ -427,7 +427,10 @@ fn precommands(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
     if chain == 0 || chain > u16at(unit, 0)? {
         return None;
     }
-    let pgc = unit.get(u32at(unit, 4 + chain * 8)?..)?;
+    unit.get(u32at(unit, 4 + chain * 8)?..)
+}
+fn precommands(ifo: &[u8], global: bool, chain: usize) -> Option<&[u8]> {
+    let pgc = menu_chain(ifo, global, chain)?;
     let offset = u16at(pgc, 0xe4)?;
     if offset < 236 {
         return None;
@@ -457,6 +460,38 @@ pub struct MenuPicture {
     // Destination index and source rectangle with exclusive upper limits.
     pub buttons: Vec<(usize, [usize; 4])>,
     animation: Option<Box<MenuAnimation>>,
+    overlay: Option<MenuOverlay>,
+}
+
+struct MenuOverlay {
+    mask: crate::bitmap::Bitmap,
+    colors: [[u8; 3]; 16],
+    highlights: Vec<(usize, usize)>,
+}
+impl MenuOverlay {
+    fn read(
+        chain: &[u8],
+        data: &[u8],
+        canvas: (usize, usize),
+        highlights: Vec<(usize, usize)>,
+    ) -> Option<Self> {
+        let mut colors = [[0; 3]; 16];
+        for (rgb, c) in colors
+            .iter_mut()
+            .zip(chain.get(0xa4..0xe4)?.chunks_exact(4))
+        {
+            let y = 298 * (i32::from(c[1]) - 16) + 128;
+            let cr = i32::from(c[2]) - 128;
+            let cb = i32::from(c[3]) - 128;
+            *rgb = [y + 409 * cr, y - 100 * cb - 208 * cr, y + 516 * cb]
+                .map(|v| (v >> 8).clamp(0, 255) as u8);
+        }
+        Some(Self {
+            mask: crate::bitmap::menu_spu(data, canvas, &colors)?,
+            colors,
+            highlights,
+        })
+    }
 }
 
 struct MenuAnimation {
@@ -497,7 +532,47 @@ impl MenuPicture {
             rgb,
             buttons,
             animation: None,
+            overlay: None,
         }
+    }
+    /// DVD selection changes the four palette entries only inside the active button.
+    pub fn composite(&self, hover: Option<usize>) -> std::borrow::Cow<'_, [u8]> {
+        let Some(layer) = &self.overlay else {
+            return std::borrow::Cow::Borrowed(&self.rgb);
+        };
+        let selected = hover.or_else(|| self.buttons.first().map(|b| b.0));
+        let highlight = selected.and_then(|id| {
+            let area = self.buttons.iter().find(|b| b.0 == id)?.1;
+            let code = layer.highlights.iter().find(|b| b.0 == id)?.1;
+            Some((area, code))
+        });
+        let mut out = self.rgb.clone();
+        let mask = &layer.mask;
+        let (pixels, palette) = mask.indexed();
+        for (k, &index) in pixels.iter().enumerate() {
+            let (x, y) = (mask.x + k % mask.w, mask.y + k / mask.w);
+            let shift = 4 * index as usize;
+            let [r, g, b, a] = if let Some(([left, top, right, bottom], code)) = highlight
+                && (left..right).contains(&x)
+                && (top..bottom).contains(&y)
+            {
+                let [r, g, b] = layer.colors[(code >> (16 + shift)) & 15];
+                [r, g, b, ((code >> shift) & 15) as u8 * 17]
+            } else {
+                palette[index as usize]
+            };
+            if a == 0 {
+                continue;
+            }
+            let pos = (self.width * y + x) * 3;
+            if let Some(dst) = out.get_mut(pos..pos + 3) {
+                for (v, c) in dst.iter_mut().zip([r, g, b]) {
+                    *v = ((u32::from(*v) * (255 - a as u32) + u32::from(c) * a as u32 + 127) / 255)
+                        as u8;
+                }
+            }
+        }
+        std::borrow::Cow::Owned(out)
     }
     pub fn tick(&mut self) -> bool {
         let Some(a) = &self.animation else {
@@ -611,6 +686,7 @@ fn collect_menu(
                 continue;
             }
             let mut buttons = Vec::new();
+            let mut highlights = Vec::new();
             for (i, b) in sector[0xbb..]
                 .chunks_exact(18)
                 .take((sector[0x9e] & 63).min(36) as usize)
@@ -666,6 +742,12 @@ fn collect_menu(
                     continue;
                 };
                 if let Some(area) = bounds(b) {
+                    let group = (b[0] >> 6) as usize;
+                    if group > 0
+                        && let Some(code) = u32at(sector, 0xa3 + 8 * (group - 1))
+                    {
+                        highlights.push((rows.len(), code));
+                    }
                     buttons.push((rows.len(), area))
                 }
                 rows.push((
@@ -701,6 +783,18 @@ fn collect_menu(
                             height: m.h,
                             rgb: m.frames.remove(0),
                             animation: MenuAnimation::new(video, m.fps),
+                            overlay: navigation
+                                .get_or_init(|| read(source))
+                                .as_deref()
+                                .and_then(|ifo| menu_chain(ifo, global, 1))
+                                .and_then(|chain| {
+                                    MenuOverlay::read(
+                                        chain,
+                                        &remaining[..end],
+                                        (m.w, m.h),
+                                        highlights,
+                                    )
+                                }),
                             buttons,
                         });
                     }

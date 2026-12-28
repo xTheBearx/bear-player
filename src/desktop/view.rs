@@ -6,7 +6,7 @@ pub(super) struct Surface<'a> {
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
-    disc: Option<(u64, sdl2::render::Texture<'a>)>,
+    disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
 }
 impl<'a> Surface<'a> {
@@ -317,17 +317,8 @@ pub(super) fn present(
     }
     c.set_draw_color(BG);
     c.clear();
-    if p.ui.menu == Some(super::Menu::Disc)
-        && let Some(pic) = &mut p.ui.disc_picture
-        && pic.tick()
-    {
-        if let Some((revision, tex)) = &mut surface.disc
-            && *revision == p.ui.disc_revision
-            && tex.update(None, &pic.rgb, pic.width * 3).is_err()
-        {
-            surface.disc = None;
-        }
-    }
+    let menu_changed = p.ui.menu == Some(super::Menu::Disc)
+        && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
     let ui = &p.ui;
     let accent = COLORS[ui.history.accent];
     let hidden = ui.hidden;
@@ -1030,27 +1021,48 @@ pub(super) fn present(
             let left = (x - dx) / 2;
             let top = 54 + (h - 54 - dy) / 2;
             fill(b.c, rect(0, 54, x, h - 54), BG);
+            let area_for = |[x0, y0, x1, y1]: [usize; 4]| {
+                rect(
+                    left + (x0 as f64 * scale) as i32,
+                    top + (y0 as f64 * scale) as i32,
+                    ((x1 - x0) as f64 * scale) as i32,
+                    ((y1 - y0) as f64 * scale) as i32,
+                )
+            };
+            let selected = pic
+                .buttons
+                .iter()
+                .find(|bttn| area_for(bttn.1).contains_point(b.mouse))
+                .map(|v| v.0);
             if surface.disc.as_ref().map(|p| p.0) != Some(ui.disc_revision) {
                 surface.disc = None;
                 if let Ok(mut tex) = surface.creator.create_texture_streaming(
                     PixelFormatEnum::RGB24,
                     pic.width as u32,
                     pic.height as u32,
-                ) && tex.update(None, &pic.rgb, pic.width * 3).is_ok()
+                ) && tex
+                    .update(None, &pic.composite(selected), pic.width * 3)
+                    .is_ok()
                 {
-                    surface.disc = Some((ui.disc_revision, tex));
+                    surface.disc = Some((ui.disc_revision, selected, tex));
+                }
+            } else if let Some((_, old, tex)) = &mut surface.disc
+                && (menu_changed || *old != selected)
+            {
+                if tex
+                    .update(None, &pic.composite(selected), pic.width * 3)
+                    .is_ok()
+                {
+                    *old = selected;
+                } else {
+                    surface.disc = None;
                 }
             }
-            if let Some((_, tex)) = &surface.disc
+            if let Some((_, _, tex)) = &surface.disc
                 && b.c.copy(tex, None, rect(left, top, dx, dy)).is_ok()
             {
-                for &(index, [x0, y0, x1, y1]) in &pic.buttons {
-                    let area = rect(
-                        left + (x0 as f64 * scale) as i32,
-                        top + (y0 as f64 * scale) as i32,
-                        ((x1 - x0) as f64 * scale) as i32,
-                        ((y1 - y0) as f64 * scale) as i32,
-                    );
+                for &(index, bounds) in &pic.buttons {
+                    let area = area_for(bounds);
                     let hover = area.contains_point(b.mouse);
                     b.c.set_draw_color(if hover { accent } else { WHITE });
                     b.c.draw_rect(area)?;

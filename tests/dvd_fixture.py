@@ -128,4 +128,17 @@ def interleave(root):
         backdrop[offset:offset+3] = ((16<<12)|143).to_bytes(3,"big")
         y = 8+26*i
         backdrop[offset+3:offset+6] = ((y<<12)|(y+19)).to_bytes(3,"big")
+    # Two interlaced rows of index 1 at (16, 8). Transparent normally,
+    # white when the first button is highlighted using color group 1.
+    palette = 3*2048 + 32 + 0xa4 + 4
+    vts[palette:palette+4] = bytes([0,235,128,128])
+    path.write_bytes(vts)
+    backdrop[0xbb] |= 0x40
+    backdrop[0xa3:0xa7] = bytes.fromhex("001000f0")
+    spu = bytes.fromhex("001e0006 9090 00000006 01 033210 040000 05010011008009 0600040005 ff")
+    assert len(spu) == 30
+    packet = bytes.fromhex("000001bd002280000020") + spu
+    padding = 2048 - 14 - len(packet) - 6
+    pack = backdrop[:14] + packet + bytes.fromhex("000001be") + struct.pack(">H",padding)
+    backdrop[2048:2048] = pack + bytes([255])*padding
     menu.write_bytes(backdrop)

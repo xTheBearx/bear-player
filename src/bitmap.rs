@@ -271,6 +271,18 @@ fn spu(b: &[u8], canvas: (usize, usize), colors: &[[u8; 3]; 16], base: f64) -> O
         palette: Arc::new(palette),
     })
 }
+pub(crate) fn menu_spu(
+    data: &[u8],
+    canvas: (usize, usize),
+    colors: &[[u8; 3]; 16],
+) -> Option<Bitmap> {
+    spu(&pes(data, 0x20)?, canvas, colors, 0.)
+}
+impl Bitmap {
+    pub(crate) fn indexed(&self) -> (&[u8], &[[u8; 4]]) {
+        (&self.pixels, &self.palette[..4])
+    }
+}
 fn pes(mut bytes: &[u8], stream: u8) -> Option<Vec<u8>> {
     let mut out = vec![];
     while !bytes.is_empty() {
