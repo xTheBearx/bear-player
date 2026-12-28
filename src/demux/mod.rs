@@ -7,6 +7,7 @@ pub(crate) mod flv;
 pub(crate) mod frames;
 pub(crate) mod mkv;
 pub(crate) mod mp4;
+pub(crate) mod mxf;
 pub(crate) mod raw;
 pub(crate) mod ts;
 use crate::{color::Signal, index, pcm, text::Cue};
@@ -588,6 +589,8 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
             || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
         {
             ts::program(input)
+        } else if mxf::start(input.peek(0, 1 << 16)).is_some() || is(&["mxf"]) {
+            mxf::parse(input)
         } else if dv::tape(&head).is_some() || is(&["dv", "dif"]) {
             dv::parse(input)
         } else if dv::avid(&head).is_some() || is(&["dnxhd", "dnxhr"]) {
