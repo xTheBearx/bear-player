@@ -730,6 +730,7 @@ impl Movie {
         for t in &mut layout.tracks {
             demux::frames::unshown(&mut input, t)
                 .and_then(|_| demux::frames::lead(&mut input, t))
+                .and_then(|_| demux::frames::reorder(&mut input, t))
                 .ok_or("Open cancelled")?
         }
         Self::new(m, input, layout, selected).map(Some)

@@ -692,6 +692,49 @@ fn settle(units: &mut [Unit], fps: f64) {
         last = *t
     }
 }
+/// Give VC-1 pictures their place on the time line in containers that only
+/// store them in decoding order.
+pub fn reorder(input: &mut Input, t: &mut Track) -> Option<()> {
+    if t.codec != Codec::Vc1
+        || t.joined.is_some()
+        || t.packets.windows(2).any(|p| p[1].time < p[0].time)
+    {
+        return Some(());
+    }
+    let Some(d) = crate::wmv::vc1::Decoder::new(&t.private, t.size[0], t.size[1]) else {
+        return Some(());
+    };
+    let mut kinds = vec![];
+    for (i, p) in t.packets.iter().enumerate() {
+        if i % 1024 == 0 {
+            index::active()?
+        }
+        let head = input.peek(p.pos, (p.size as usize).min(256));
+        kinds.push(d.kind(head).unwrap_or(2))
+    }
+    for (p, &kind) in t.packets.iter_mut().zip(&kinds) {
+        p.key = kind == 1
+    }
+    if !kinds.contains(&3) {
+        return Some(());
+    }
+    // A reference appears when the next one is decoded.
+    let times: Vec<f64> = t.packets.iter().map(|p| p.time).collect();
+    let mut order = vec![];
+    let mut waiting = None;
+    for (i, &kind) in kinds.iter().enumerate() {
+        if kind == 3 {
+            order.push(i)
+        } else {
+            order.extend(waiting.replace(i))
+        }
+    }
+    order.extend(waiting);
+    for (&i, time) in order.iter().zip(times) {
+        t.packets[i].time = time
+    }
+    Some(())
+}
 /// Pictures in front of the first key picture may be complete or not. The
 /// decoder's own rules tell which of them are shown.
 pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
