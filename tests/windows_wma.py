@@ -1,0 +1,237 @@
+"""Generate Windows Media fixtures on Windows. Replay them on either platform."""
+import argparse
+import array
+import json
+import math
+import os
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = {
+    # Media tag, rate, channels, VBR, ordinal within matching formats.
+    "voice8": (10, 8000, 1, 0, 0),
+    "voice16": (10, 16000, 1, 0, 0),
+    "pro": (0x162, 44100, 2, 0, 0),
+    "pro-vbr": (0x162, 48000, 2, 1, 0),
+    "lossless": (0x163, 44100, 2, 1, 0),
+    "lossless48": (0x163, 48000, 2, 1, 0),
+    "legacy": (0x160, 44100, 2, 0, 0),
+}
+
+
+def source(rate, channels):
+    """Six seconds of silence, voiced pulses, transients and stereo noise."""
+    rng = random.Random(719)
+    data = array.array("h")
+    for n in range(6 * rate):
+        t = n / rate
+        if t < 0.3 or t >= 5.7:
+            pair = (0, 0)
+        elif t < 3:
+            phase = math.tau * (95*t + 12*t*t)
+            s = int(6000*math.sin(phase) + 3000*math.sin(2*phase) + 1500*math.sin(5*phase))
+            pair = (s, s if t < 1.5 else -s)
+        elif t < 4:
+            pair = (28000 if n % 1597 == 0 else 0, -27000 if n % 1831 == 0 else 0)
+        else:
+            pair = (rng.randrange(-14000, 14000), rng.randrange(-14000, 14000))
+        data.extend(pair[:channels])
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data.tobytes()
+
+
+def read(data, kind, channels):
+    values = array.array(kind, data)
+    if sys.byteorder != "little":
+        values.byteswap()
+    if not values or len(values) % channels:
+        raise ValueError("empty or incomplete audio")
+    if kind == "f" and not all(map(math.isfinite, values)):
+        raise ValueError("non-finite samples")
+    if channels == 1:
+        values = array.array(kind, (v for x in values for v in (x, x)))
+    return values
+
+
+def compare(raw, ref, channels, lossless):
+    actual = read(raw, "f", 2)
+    expected = read(ref, "h", channels)
+    n = min(len(actual), len(expected))
+    energy = sum(x*x for x in expected[:n])
+    if not energy:
+        raise ValueError("silent reference")
+    delta = [a*32768-b for a, b in zip(actual, expected)]
+    rms = math.sqrt(sum(d*d for d in delta)/energy)
+    peak = max(map(abs, delta))
+    # Never silently align away a skipped prefix or trim missing samples.
+    good = len(actual) == len(expected) and (peak == 0 if lossless else rms < 0.01)
+    return dict(decoded_frames=len(actual)//2, reference_frames=len(expected)//2,
+                relative_rms=rms, peak_s16_error=peak, matches=good)
+
+
+def invoke(cmd, directory):
+    result = subprocess.run(cmd, cwd=directory, capture_output=True, timeout=120)
+    if result.returncode:
+        detail = (result.stdout[-800:] + result.stderr[-1200:]).decode(errors="replace")
+        raise RuntimeError(f"{Path(cmd[0]).name} exited {result.returncode} {detail}")
+    return result.stdout
+
+
+def profile(media):
+    # Inspect the ASF stream properties independently so a substituted
+    # codec or profile cannot accidentally count as a successful test.
+    with media.open("rb") as src:
+        header = src.read(30)
+        if header[:16] != bytes.fromhex("3026b2758e66cf11a6d900aa0062ce6c"):
+            return None
+        size = int.from_bytes(header[16:24], "little")
+        if not 30 <= size <= 16*1024*1024:
+            return None
+        data = src.read(size-30)
+    offset = 0
+    while offset+24 <= len(data):
+        length = int.from_bytes(data[offset+16:offset+24], "little")
+        if length < 24 or offset+length > len(data):
+            return None
+        if (data[offset:offset+16] == bytes.fromhex("9107dcb7b7a9cf118ee600c00c205365")
+                and data[offset+24:offset+40] == bytes.fromhex("409e69f84d5bcf11a8fd00805f5c442b")):
+            fmt = data[offset+78:offset+length]
+            if len(fmt) < 18:
+                return None
+            tag, channels, rate = struct.unpack_from("<HHI", fmt)
+            if tag == 0xfffe and len(fmt) >= 40:
+                tag = struct.unpack_from("<I", fmt, 24)[0]
+            return tag, rate, channels
+        offset += length
+    return None
+
+
+def replay(directory, examples, case):
+    tag, _, channels, _, _ = case
+    suffix = ".exe" if os.name == "nt" else ""
+    media = directory/"sample.wma"
+    reference = (directory/"reference.s16").read_bytes()
+    result = dict(profile=profile(media))
+    if tag == 0x163:
+        original = (directory/"source.s16").read_bytes()
+        result["reference_matches_source"] = reference == original
+        reference = original
+    for tool in ["pcm", "seek"]:
+        try:
+            out = invoke([examples/(tool+suffix), media], directory)
+            if tool == "pcm":
+                result.update(compare(out, reference, channels, tag == 0x163))
+            else:
+                result["seek"] = True
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            result[tool+"_error"] = str(error)
+    result["passed"] = bool(result["profile"] == case[:3] and result.get("matches") and result.get("seek")
+                            and result.get("reference_matches_source", True))
+    return result
+
+
+def self_test(examples):
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        pcm = source(44100, 2)
+        (directory/"source.s16").write_bytes(pcm)
+        floats = array.array("f", (x/32768 for x in read(pcm, "h", 2)))
+        if sys.byteorder != "little":
+            floats.byteswap()
+        if (not compare(floats.tobytes(), pcm, 2, True)["matches"]
+                or compare(floats.tobytes()[8:], pcm, 2, True)["matches"]
+                or compare(floats.tobytes(), pcm[::-1], 2, True)["matches"]):
+            raise ValueError("PCM comparison self-test failed")
+        ff = ["ffmpeg", "-v", "error", "-xerror", "-nostdin"]
+        invoke(ff+["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "source.s16",
+                   "-c:a", "wmav1", "-b:a", "128k", "sample.wma"], directory)
+        invoke(ff+["-i", "sample.wma", "-f", "s16le", "reference.s16"], directory)
+        valid = replay(directory, examples, CASES["legacy"])
+        print(json.dumps(valid))
+        if not valid["passed"]:
+            raise ValueError("independent WMA1 comparison failed")
+        wrong = replay(directory, examples, CASES["pro"])
+        if wrong["passed"]:
+            raise ValueError("wrong codec unexpectedly accepted")
+        (directory/"sample.wma").write_bytes(b"truncated")
+        invalid = replay(directory, examples, CASES["legacy"])
+        if invalid["passed"] or "pcm_error" not in invalid or "seek_error" not in invalid:
+            raise ValueError("truncated fixture unexpectedly accepted")
+
+        # Encode known literal blocks locally. The remuxer only wraps ASF.
+        n = 2048
+        stride = n*4+32
+        width = (stride*8).bit_length()
+        fmt = struct.pack("<HHIIHHHHIIII", 0x163, 2, 44100, stride*44100//n,
+                          stride, 16, 18, 16, 3, 0, 0, 64)
+        audio = pcm[44100*4:44100*4+4*n*4]
+        data = bytearray()
+        for i in range(4):
+            frame = struct.unpack_from("<4096H", audio, i*n*4)
+            bits = "00010"+"".join(f"{v:016b}" for v in frame[::2]+frame[1::2])+"00"
+            packet = f"{i:04b}00"+"0"*width+f"{len(bits)+width:0{width}b}"+bits
+            data.extend(int(packet.ljust(stride*8, "0"), 2).to_bytes(stride, "big"))
+        body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
+                +b"data"+struct.pack("<I", len(data))+data)
+        (directory/"literal.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
+        (directory/"source.s16").write_bytes(audio)
+        (directory/"reference.s16").write_bytes(audio)
+        invoke(ff+["-y", "-i", "literal.wav", "-c", "copy",
+                   "-bsf:a", "setts=ts=N*2048/44100/TB_OUT", "sample.wma"], directory)
+        lossless = replay(directory, examples, CASES["lossless"])
+        print(json.dumps(lossless))
+        if not lossless["passed"]:
+            raise ValueError("literal lossless comparison failed")
+        (directory/"reference.s16").write_bytes(audio[:-2])
+        if replay(directory, examples, CASES["lossless"])["passed"]:
+            raise ValueError("short reference unexpectedly accepted")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["generate", "replay", "self-test"])
+    parser.add_argument("directory", nargs="?", type=Path)
+    parser.add_argument("--examples", type=Path, default=ROOT/"target/release/examples")
+    parser.add_argument("--case", choices=list(CASES), action="append")
+    args = parser.parse_args()
+    examples = args.examples.resolve()
+    if args.mode == "self-test":
+        self_test(examples)
+        return 0
+    if not args.directory:
+        parser.error("specify a fixture directory")
+    folder = args.directory.resolve()
+    if args.mode == "generate":
+        if os.name != "nt":
+            parser.error("generation needs a Windows SDK Developer Command Prompt")
+        folder.mkdir(parents=True, exist_ok=False)
+        invoke(["cl", "/nologo", "/EHsc", "/std:c++17", "/O2",
+                Path(__file__).with_suffix(".cpp").resolve(), "wmvcore.lib", "ole32.lib"], folder)
+    elif not folder.is_dir():
+        parser.error("missing fixture directory")
+    report = {}
+    for name in args.case or list(CASES):
+        case = CASES[name]
+        directory = folder/name
+        try:
+            if args.mode == "generate":
+                directory.mkdir()
+                (directory/"source.s16").write_bytes(source(case[1], case[2]))
+                log = invoke([folder/"windows_wma.exe", *map(str, case)], directory)
+                (directory/"profile.txt").write_bytes(log)
+            report[name] = replay(directory, examples, case)
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            report[name] = dict(passed=False, error=str(error))
+        print(name, report[name], flush=True)
+    (folder/"results.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
+    return int(not all(x["passed"] for x in report.values()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

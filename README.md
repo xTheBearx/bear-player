@@ -189,6 +189,45 @@ cargo run --release --locked --example compare_pcm -- "recording.wma" "reference
 
 The tool compares every stereo sample pair, duplicating mono channels. It reports peak and RMS error and the first difference above 1.25 steps of 16-bit PCM. It also reopens the input and checks reverse seeks against linear playback. A rate or length mismatch, silent reference, decode error, or failed comparison returns a nonzero exit code. Both inputs stay local.
 
+### Windows Media encoder checks
+
+Build the two Rust test tools on the machine running the comparison.
+
+```sh
+cargo build --release --locked --example pcm --example seek
+python tests/windows_wma.py self-test
+```
+
+The portable self-test uses FFmpeg for an independent WMA1 comparison
+and remuxes synthetic literal WMA Lossless blocks. It also checks rejection
+of truncated files, incorrect profiles and missing samples.
+
+For original Windows encoder output, run the following from a Visual Studio
+Developer Command Prompt with the C++ tools, Windows SDK and Windows Media
+components installed. Choose a new directory for each generation run.
+
+```bat
+py -3 tests/windows_wma.py generate target\wma-check
+```
+
+This builds a test-only helper using the Windows Media Format SDK. It
+requests WMA Voice, Professional, Lossless and legacy WMA1 profiles, writes
+six seconds of synthetic pulses, transients, noise and silence, and saves
+the Windows decoder output. No recording or network access is required.
+An unavailable profile is reported as a failure. Use `--case lossless`
+or repeat `--case` to select specific profiles. See `--help` for the list.
+
+Copy the fixture directory to another computer and run
+`python tests/windows_wma.py replay target/wma-check` to repeat the
+comparison without Windows. Each run writes `results.json` locally.
+Keep `sample.wma`, `source.s16`, `reference.s16` and `profile.txt` together
+in each case folder. The checker validates the ASF profile, compares full
+lengths without shifting samples, and tests indexed seeking. Lossless
+requires an exact match to the input and Windows reference. For lossy
+audio the regression threshold is 1% relative RMS error. Noise and
+postfilter differences can exceed this threshold. Passing a profile
+does not establish which coding modes the encoder used.
+
 ### Physical desktop check
 
 After a release build, run the command for your desktop from the repository root.

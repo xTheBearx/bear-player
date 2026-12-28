@@ -1,6 +1,7 @@
 """Synthetic codec regression vectors. FFmpeg is an independent test oracle only."""
 import array
 from field_cabac import payload
+from windows_wma import self_test as check_wma_comparator
 import base64
 import math
 import json
@@ -262,6 +263,7 @@ def high12():
 
 
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
+check_wma_comparator(Path("target/release/examples").resolve())
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     # Fixed libaom keyframes so changes in the host encoder's partition

@@ -1,0 +1,167 @@
+// Test-only Windows Media Format SDK bridge. Never linked into Bear Player.
+// Run through windows_wma.py in a Visual Studio Developer Command Prompt.
+#define NOMINMAX
+#include <windows.h>
+#include <mmreg.h>
+#include <wmsdk.h>
+#include <nserror.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+static void check(HRESULT status, const char* step) {
+    if (FAILED(status)) {
+        std::fprintf(stderr, "%s failed (0x%08lX)\n", step, static_cast<unsigned long>(status));
+        throw status;
+    }
+}
+#define CHECK(expr) check((expr), #expr)
+
+static WAVEFORMATEX wave(IWMMediaProps* props) {
+    DWORD size = 0;
+    CHECK(props->GetMediaType(nullptr, &size));
+    if (size < sizeof(WM_MEDIA_TYPE)) throw E_INVALIDARG;
+    std::vector<BYTE> data(size);
+    auto type = reinterpret_cast<WM_MEDIA_TYPE*>(data.data());
+    CHECK(props->GetMediaType(type, &size));
+    if (type->formattype != WMFORMAT_WaveFormatEx ||
+        !type->pbFormat || type->cbFormat < sizeof(WAVEFORMATEX)) throw E_INVALIDARG;
+    auto fmt = *reinterpret_cast<WAVEFORMATEX*>(type->pbFormat);
+    if (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE && type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE)) {
+        fmt.wFormatTag = static_cast<WORD>(
+            reinterpret_cast<WAVEFORMATEXTENSIBLE*>(type->pbFormat)->SubFormat.Data1);
+    }
+    return fmt;
+}
+
+static bool pcm(WAVEFORMATEX fmt, DWORD rate, WORD channels) {
+    return fmt.wFormatTag == WAVE_FORMAT_PCM && fmt.wBitsPerSample == 16 &&
+        fmt.nSamplesPerSec == rate && fmt.nChannels == channels &&
+        fmt.nBlockAlign == 2 * channels;
+}
+
+static void encode(IWMProfileManager* manager, IWMStreamConfig* config, DWORD rate, WORD channels) {
+    ComPtr<IWMProfile> profile;
+    CHECK(manager->CreateEmptyProfile(WMT_VER_9_0, &profile));
+    CHECK(config->SetStreamNumber(1));
+    WCHAR name[] = L"Audio";
+    CHECK(config->SetStreamName(name));
+    CHECK(config->SetConnectionName(name));
+    CHECK(profile->AddStream(config));
+    ComPtr<IWMWriter> writer;
+    CHECK(WMCreateWriter(nullptr, &writer));
+    CHECK(writer->SetProfile(profile.Get()));
+    DWORD count = 0;
+    CHECK(writer->GetInputFormatCount(0, &count));
+    bool found = false;
+    for (DWORD i = 0; i < count; ++i) {
+        ComPtr<IWMInputMediaProps> input;
+        CHECK(writer->GetInputFormat(0, i, &input));
+        if (!pcm(wave(input.Get()), rate, channels)) continue;
+        CHECK(writer->SetInputProps(0, input.Get()));
+        found = true;
+        break;
+    }
+    if (!found) throw E_NOINTERFACE;
+    std::ifstream source("source.s16", std::ios::binary);
+    if (!source) throw E_FAIL;
+    CHECK(writer->SetOutputFilename(L"sample.wma"));
+    CHECK(writer->BeginWriting());
+    QWORD frames = 0;
+    constexpr DWORD capacity = 4096;
+    for (;;) {
+        ComPtr<INSSBuffer> sample;
+        CHECK(writer->AllocateSample(capacity, &sample));
+        BYTE* data = nullptr;
+        CHECK(sample->GetBuffer(&data));
+        source.read(reinterpret_cast<char*>(data), capacity);
+        auto bytes = static_cast<DWORD>(source.gcount());
+        if (source.bad() || bytes % (channels * 2)) throw E_FAIL;
+        if (!bytes) break;
+        CHECK(sample->SetLength(bytes));
+        CHECK(writer->WriteSample(0, frames * 10000000ULL / rate, 0, sample.Get()));
+        frames += bytes / (channels * 2);
+    }
+    CHECK(writer->EndWriting());
+    if (!frames) throw E_FAIL;
+}
+
+static void reference(DWORD rate, WORD channels) {
+    ComPtr<IWMSyncReader> reader;
+    CHECK(WMCreateSyncReader(nullptr, 0, &reader));
+    CHECK(reader->Open(L"sample.wma"));
+    ComPtr<IWMOutputMediaProps> props;
+    CHECK(reader->GetOutputProps(0, &props));
+    if (!pcm(wave(props.Get()), rate, channels)) throw E_NOINTERFACE;
+    std::ofstream out("reference.s16", std::ios::binary);
+    for (;;) {
+        ComPtr<INSSBuffer> sample;
+        QWORD time = 0, duration = 0;
+        DWORD flags = 0, output = 0;
+        WORD stream = 0;
+        HRESULT hr = reader->GetNextSample(1, &sample, &time, &duration, &flags, &output, &stream);
+        if (hr == NS_E_NO_MORE_SAMPLES) break;
+        CHECK(hr);
+        BYTE* data = nullptr;
+        DWORD bytes = 0;
+        CHECK(sample->GetBufferAndLength(&data, &bytes));
+        out.write(reinterpret_cast<const char*>(data), bytes);
+        if (!out) throw E_FAIL;
+    }
+    CHECK(reader->Close());
+    out.close();
+    if (!out) throw E_FAIL;
+}
+
+static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index) {
+    ComPtr<IWMProfileManager> manager;
+    CHECK(WMCreateProfileManager(&manager));
+    ComPtr<IWMCodecInfo3> codecs;
+    CHECK(manager.As(&codecs));
+    DWORD count = 0;
+    CHECK(codecs->GetCodecInfoCount(WMMEDIATYPE_Audio, &count));
+    for (DWORD i = 0; i < count; ++i) {
+        if (vbr) {
+            BOOL on = TRUE;
+            DWORD passes = 1;
+            if (FAILED(codecs->SetCodecEnumerationSetting(WMMEDIATYPE_Audio, i, g_wszVBREnabled,
+                    WMT_TYPE_BOOL, reinterpret_cast<BYTE*>(&on), sizeof(on))) ||
+                FAILED(codecs->SetCodecEnumerationSetting(WMMEDIATYPE_Audio, i, g_wszNumPasses,
+                    WMT_TYPE_DWORD, reinterpret_cast<BYTE*>(&passes), sizeof(passes)))) continue;
+        }
+        DWORD formats = 0;
+        if (FAILED(codecs->GetCodecFormatCount(WMMEDIATYPE_Audio, i, &formats))) continue;
+        for (DWORD j = 0; j < formats; ++j) {
+            ComPtr<IWMStreamConfig> config;
+            if (FAILED(codecs->GetCodecFormat(WMMEDIATYPE_Audio, i, j, &config))) continue;
+            ComPtr<IWMMediaProps> props;
+            CHECK(config.As(&props));
+            auto fmt = wave(props.Get());
+            if (fmt.wFormatTag != tag || fmt.nSamplesPerSec != rate || fmt.nChannels != channels) continue;
+            if (index) { --index; continue; }
+            std::printf("codec %lu format %lu tag %04x rate %lu channels %u bytes/sec %lu\n",
+                i, j, tag, rate, channels, fmt.nAvgBytesPerSec);
+            encode(manager.Get(), config.Get(), rate, channels);
+            reference(rate, channels);
+            return 0;
+        }
+    }
+    std::fprintf(stderr, "No matching installed codec format\n");
+    return 2;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 6 || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    int status = 1;
+    try {
+        status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
+            std::atoi(argv[4]) != 0, std::atoi(argv[5]));
+    } catch (HRESULT hr) {
+        std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n", static_cast<unsigned long>(hr));
+    }
+    CoUninitialize();
+    return status;
+}

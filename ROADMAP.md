@@ -111,6 +111,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless initial weights for individual prediction stages and the adaptive channel filter, with stereo and six-channel comparisons, bounds and short-read tests
 - [x] WMA1 short-window VLC steps and active noise substitution checked against fixed-window PCM at half rate
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
+- [x] Portable ASF fixture checker with exact lossless source comparison, independent WMA1 samples and seek tests
+- [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
 - [x] WMA Lossless 32-bit adaptive filter accumulation and signed 16-bit weight updates at both limits
