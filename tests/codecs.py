@@ -471,6 +471,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert sp.run([Path("target/release/examples/benchmark").resolve(),root/name],
                       capture_output=True).returncode!=0
     example("recovery","clean.mp4","broken-video.mp4","broken-audio.mp4")
+    ff("-i","high.mp4","-c","copy","-movflags","+empty_moov+frag_keyframe+default_base_moof","fragments.mp4")
+    compare_video("fragments.mp4")
+    example("seek","fragments.mp4")
     videos=["high-cavlc.h264","main.h264","high.h264","high.mp4","high.mkv","gops.mp4"]
     # Preserve a deliberate 40/80 ms cadence across B-picture reordering.
     ff("-i","video.y4m","-vf","setpts=N+floor(N/2)","-fps_mode","vfr",

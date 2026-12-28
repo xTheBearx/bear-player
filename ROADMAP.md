@@ -79,7 +79,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Portable storage and privacy mode
 - [x] HTTP, HTTPS, internet radio and network buffer controls
 - [x] Finite HLS playlists with same-origin transport stream segments
-- [ ] Live HLS, MPEG-DASH, RTSP and RTP
+- [x] Static MPEG-DASH with fragmented MP4
+- [ ] Live HLS, adaptive streaming, RTSP and RTP
 - [ ] Local discovery, UPnP and DLNA
 - [x] AVC frame, motion vector, macroblock and compression inspector
 - [x] Synchronized side-by-side video comparison

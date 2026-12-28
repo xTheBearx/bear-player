@@ -24,6 +24,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(segments)==2
     (serve/"movie.ts").write_bytes(b"".join(p.read_bytes() for p in segments))
     (serve/"master.m3u8").write_text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nshow.m3u8\n")
+    run("ffmpeg","-loglevel","error","-f","lavfi","-i","testsrc2=s=160x120:d=2:r=25","-f","lavfi","-i",
+        "sine=sample_rate=48000:duration=2","-c:v","libx264","-g","25","-c:a","aac","-seg_duration","1","-f","dash","www/main.mpd")
+    files=[]
+    for n in [0,1]:
+        files.extend([serve/f"init-stream{n}.m4s",*sorted(serve.glob(f"chunk-stream{n}-*.m4s"))])
+    (root/"fragments.mp4").write_bytes(b"".join(p.read_bytes() for p in files))
     handler=functools.partial(http.server.SimpleHTTPRequestHandler,directory=serve)
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as http:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -33,9 +39,9 @@ with tempfile.TemporaryDirectory() as tmp:
         job.start()
         try:
             env=dict(os.environ,CURL_CA_BUNDLE=str(root/"ca.crt"),TMPDIR=tmp,NO_PROXY="127.0.0.1")
-            for name in ["movie.ts","master.m3u8"]:
+            for name in ["movie.ts","master.m3u8","main.mpd"]:
                 subprocess.run(["target/release/examples/remote",f"https://127.0.0.1:{http.server_port}/{name}",
-                                serve/"movie.ts"],check=True,env=env,timeout=30)
+                                root/"fragments.mp4" if name=="main.mpd" else serve/"movie.ts"],check=True,env=env,timeout=30)
                 assert not list(root.glob("bear-net-*"))
         finally:
             http.shutdown()

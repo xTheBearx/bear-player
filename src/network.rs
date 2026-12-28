@@ -1,3 +1,5 @@
+#[path = "dash.rs"]
+mod dash;
 // curl provides HTTP and TLS transport only. All media parsing, indexing
 // and decoding stays within the player. No shell, config file or URL globbing.
 use crate::{Media, aac, ac3, index, mp2, mp3};
@@ -219,11 +221,17 @@ fn hls(url: &str, file: &mut File, limit: u64, depth: usize) -> Result<(), Strin
     let mut paths = vec![];
     let mut variant = false;
     for line in text.lines().map(str::trim) {
+        if let Some(map) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+            let (uri, tail) = map.split_once('"').ok_or("Invalid HLS map")?;
+            if !tail.is_empty() {
+                return Err("Unsupported HLS map range".into());
+            }
+            paths.push(resolve(url, uri)?);
+        }
         if line.starts_with("#EXT-X-STREAM-INF:") {
             variant = true
         }
         if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE")
-            || line.starts_with("#EXT-X-MAP")
             || line.starts_with("#EXT-X-BYTERANGE")
             || line.starts_with("#EXT-X-DISCONTINUITY")
         {
@@ -262,13 +270,10 @@ pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
         .clamp(1, 1048576)
         << 20;
     let (guard, mut file) = create()?;
-    if url
-        .split(['?', '#'])
-        .next()
-        .unwrap()
-        .to_ascii_lowercase()
-        .ends_with(".m3u8")
-    {
+    let name = url.split(['?', '#']).next().unwrap().to_ascii_lowercase();
+    if name.ends_with(".mpd") {
+        dash::fetch(url, &mut file, limit)?
+    } else if name.ends_with(".m3u8") {
         hls(url, &mut file, limit, 0)?
     } else {
         Transfer::copy(url, &mut file, limit)?;

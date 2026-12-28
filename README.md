@@ -52,7 +52,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | Vorbis | Ogg, audio-only WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
-| MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
+| MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. Fragmented AVC and AAC are supported |
 | MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
 | JPG / JPEG | Baseline sequential JPEG with explicit Huffman tables |
 | PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
@@ -214,4 +214,4 @@ Press **Ctrl+N**, paste an HTTP or HTTPS URL with **Ctrl+V**, then press **Enter
 
 Network playback requires curl on PATH. curl handles transport only. The player decodes media in Rust. Desktop playlists can include HTTP and HTTPS entries. Prefix radio URLs with `radio+` in a playlist. The player excludes remote media from automatic history. Saving a playlist explicitly includes the URL.
 
-Finite downloads use a temporary file deleted when playback releases it. Set BEAR_NETWORK_MIB to override the 8192 MiB transfer limit. The player reads the first variant of a finite, unencrypted HLS playlist with same-origin MPEG-TS or packed audio segments. Live HLS, byte ranges, ad discontinuities and interleaved radio metadata are unsupported. The network tests use local HTTP and HTTPS servers. The HTTPS test requires OpenSSL and FFmpeg.
+Finite downloads use a temporary file deleted when playback releases it. Set BEAR_NETWORK_MIB to override the 8192 MiB transfer limit. The player reads the first variant of a finite, unencrypted HLS playlist with same-origin MPEG-TS or packed audio segments. Static single-period DASH supports AVC and AAC via SegmentList or SegmentTemplate with explicit SegmentTimeline entries. It selects the first supported representation of each type. HLS also accepts a simple fragmented MP4 initialization map. Live HLS, adaptive bitrate switching, byte ranges, ad discontinuities and interleaved radio metadata are unsupported. The network tests use local HTTP and HTTPS servers. The HTTPS test requires OpenSSL and FFmpeg.

@@ -1,3 +1,5 @@
+#[path = "movie_frag.rs"]
+mod fragments;
 // ISO BMFF timestamped AVC + AAC. Only the metadata and sample offsets
 // remain resident. Audio and video have independent cursors and seek state.
 use super::{
@@ -152,6 +154,14 @@ fn priming(b: &[u8]) -> Option<usize> {
     None
 }
 impl Movie {
+    fn iso<R: Read + Seek>(m: &mut Media, r: &mut R, selected: usize) -> Option<Self> {
+        let data = metadata(r)?;
+        if atom(&data, b"mvex").is_some() {
+            Self::fragments(m, r, selected)
+        } else {
+            Self::parse(m, &data, selected)
+        }
+    }
     fn parse(m: &mut Media, b: &[u8], selected: usize) -> Option<Self> {
         let mut a = Self {
             priming: priming(b).unwrap_or_default(),
@@ -504,7 +514,7 @@ impl Movie {
         } else if magic == [26, 69, 223, 163] {
             Self::mkv(&mut m, &mut file, selected)?
         } else {
-            Self::parse(&mut m, &metadata(&mut file)?, selected)?
+            Self::iso(&mut m, &mut file, selected)?
         };
         if selected >= a.tracks.max(1) {
             return None;
@@ -525,7 +535,7 @@ impl Movie {
         let mut a = if b.starts_with(&[26, 69, 223, 163]) {
             Self::mkv(m, &mut r, 0)?
         } else {
-            Self::parse(m, &metadata(&mut r)?, 0)?
+            Self::iso(m, &mut r, 0)?
         };
         a.setup(m, &mut r)?;
         if a.samples > LIMIT / 8 {
