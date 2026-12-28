@@ -735,6 +735,47 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wav")
         example("seek",stem+".wav",stem+".wma")
     print("WMA v1/v2 mono and stereo reservoir, PCM and seeks OK")
+    # Long, half, quarter and eighth windows. Use both fresh and reused
+    # scale factors, crossing the 128-packet random access checkpoint.
+    for rate,counts in [(8000,[18,18]),(22050,[23,23,14]),(32000,[25,25,16,15]),
+                        (44100,[25,25,17,15]),(48000,[25,25,17,15])]:
+        stem=f"blocks{rate}"
+        ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
+           "-c:a","wmav2","-b:a","128k",stem+"-base.wav")
+        wave=bytearray((root/(stem+"-base.wav")).read_bytes())
+        start=wave.index(b"data")+8
+        size=int.from_bytes(wave[32:34],"little")
+        wave[42]=5
+        pattern=list(range(len(counts)))+[1,0]
+        sequence=pattern*(23 if rate==44100 else 4)
+        sizes=[shift for shift in sequence for _ in range(1<<shift)]
+        sizes.append(0)
+        pos=0
+        output=bytearray()
+        for shift in sequence:
+            packet="0000" if pos==0 else ""
+            for sub in range(1<<shift):
+                packet+=f"{sizes[pos+1]:02b}"+"1"+"1100100"
+                if shift:
+                    packet+="1" if sub==0 else "0"
+                if sub==0:
+                    packet+="0"+"100"*(counts[shift]-1)
+                packet+=("001" if pos%2 else "000")*32+"011110"
+                pos+=1
+            output+=int(packet.ljust(size*8,"0"),2).to_bytes(size,"big")
+        wave[start:]=output
+        wave[start-4:start]=len(output).to_bytes(4,"little")
+        wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+        (root/(stem+".wav")).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        expected=array.array("f",ff("-i",stem+".wma","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wma"))
+        assert len(actual)==len(expected)*2 and max(expected)>0.01
+        error=max(abs(x-expected[i//2]) for i,x in enumerate(actual))
+        print(stem,"peak error",error)
+        assert error<0.00002,(stem,error)
+        assert actual.tobytes()==example("pcm",stem+".wav")
+        example("seek",stem+".wav",stem+".wma")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

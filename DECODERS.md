@@ -138,6 +138,12 @@ frames and the bit offset in each packet, then joins the split frame to the
 continuation in the next packet before applying overlap. It requires a complete
 frame in the first packet and at least one frame start in every packet, with
 a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
+WMA2 also accepts variable transforms from 256 to 2048 samples with
+size flags 5 and 7. Adjacent window sizes control the overlap ramps.
+Short-block band boundaries were measured with synthetic stepped exponents.
+Playback saves size and exponent history every 128 packets (up to 4096
+checkpoints). A first seek can scan earlier packets without running their
+inverse transforms. Short blocks in WMA1 and 128-sample blocks are unsupported.
 WMA Pro, Lossless and Voice use different coding tools and remain unsupported.
 The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.

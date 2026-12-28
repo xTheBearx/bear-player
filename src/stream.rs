@@ -234,7 +234,7 @@ impl Stream {
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let n = n.min(self.count - 1);
-        if let Layout::Wma(t) = &self.layout {
+        if let Layout::Wma(t) = &mut self.layout {
             return t.load(&mut self.file, self.base, m, n);
         }
         if let Layout::Wmv(v) = &mut self.layout {

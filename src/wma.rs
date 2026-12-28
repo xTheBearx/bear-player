@@ -1,10 +1,55 @@
-// Fixed-size WMA Standard blocks. The run/level prefix maps (books 89
+// WMA Standard blocks. The run/level prefix maps (books 89
 // and 90) were measured with synthetic single-coefficient test packets.
 // Values 0 and 1 terminate and escape, respectively. The remaining
 // entries pack (run << 8 | magnitude) + 1. Book 17 is the AAC scale VLC.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
+#[derive(Default, Clone)]
+struct History {
+    sizes: Option<(usize, usize)>,
+    scales: [Vec<i32>; 2],
+}
+// Short-block exponent band ends, measured with stepped exponents
+// and a uniform spectrum. Full-size bands use the frequency grid below.
+fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
+    Some(match (rate, n) {
+        (44100, 1024) => &[
+            4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
+            356, 440, 556, 720, 1024,
+        ],
+        (44100 | 48000, 512) => &[
+            4, 12, 20, 24, 36, 48, 56, 64, 88, 104, 124, 148, 180, 220, 280, 360, 512,
+        ],
+        (44100 | 48000, 256) => &[
+            4, 12, 16, 24, 32, 36, 44, 52, 64, 76, 88, 112, 140, 180, 256,
+        ],
+        (48000, 1024) => &[
+            4, 8, 12, 16, 20, 28, 32, 40, 48, 56, 64, 72, 84, 100, 116, 136, 156, 188, 228, 272,
+            328, 404, 512, 660, 1024,
+        ],
+        (32000, 1024) => &[
+            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 280, 340, 408,
+            492, 608, 768, 992, 1024,
+        ],
+        (32000, 512) => &[
+            8, 12, 20, 28, 40, 56, 76, 100, 140, 172, 204, 248, 304, 384, 496, 512,
+        ],
+        (32000, 256) => &[
+            4, 12, 16, 20, 28, 36, 52, 72, 84, 104, 124, 152, 192, 248, 256,
+        ],
+        (22050, 512) => &[
+            4, 8, 12, 20, 24, 28, 36, 44, 52, 60, 68, 80, 92, 108, 124, 148, 172, 204, 248, 296,
+            356, 440, 512,
+        ],
+        (22050, 256) => &[4, 12, 20, 24, 36, 48, 64, 88, 104, 124, 148, 180, 220, 256],
+        (8000, 256) => &[
+            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 256,
+        ],
+
+        _ => return None,
+    })
+}
 pub(crate) struct Track {
     rate: usize,
     channels: usize,
@@ -16,7 +61,9 @@ pub(crate) struct Track {
     n: usize,
     v1: bool,
     bands: Vec<usize>,
-    window: Vec<f64>,
+    windows: Vec<Vec<f64>>,
+    size_bits: usize,
+    checkpoints: std::collections::BTreeMap<usize, History>,
 }
 impl Track {
     pub(crate) fn new(
@@ -31,7 +78,7 @@ impl Track {
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if !matches!(flags, 1 | 3)
+        if !(matches!(flags, 1 | 3) || (!v1 && matches!(flags, 5 | 7)))
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -58,7 +105,7 @@ impl Track {
         let mut starts = Vec::new();
         let mut header_bits = 0;
         let mut frames = packets;
-        if flags == 3 {
+        if flags & 2 != 0 {
             // The continuation length is in bits. Its width depends on the
             // nominal frame size, independently of the ASF packet layout.
             let units = 8 * (rate * channels) as u64;
@@ -106,6 +153,16 @@ impl Track {
                 break;
             }
         }
+        let max_shift = if flags & 4 == 0 {
+            0
+        } else {
+            (if bitrate / channels as u64 >= 32000 {
+                3
+            } else {
+                1
+            })
+            .min(n.ilog2() as usize - 7)
+        };
         Some(Self {
             n,
             channels,
@@ -116,18 +173,72 @@ impl Track {
             header_bits,
             v1,
             bands,
-            window: aac::window(n, false),
+            windows: (0..=max_shift)
+                .map(|s| aac::window(n >> s, false))
+                .collect(),
+            size_bits: if max_shift == 0 {
+                0
+            } else {
+                max_shift.ilog2() as usize + 1
+            },
+            checkpoints: Default::default(),
         })
     }
     pub(crate) fn count(&self) -> usize {
         (self.frames - 1) * self.n
     }
-    fn block(&self, b: &mut Bits) -> Option<Vec<[f64; 2]>> {
+    fn frame(&self, b: &mut Bits, h: &mut History, render: bool) -> Option<Vec<[f64; 2]>> {
+        let mut out = vec![[0.; 2]; if render { 2 * self.n } else { 0 }];
+        let mut pos = 0;
+        while pos < self.n {
+            let (prev, shift) = match h.sizes {
+                Some(pair) => pair,
+                None => (b.get(self.size_bits)?, b.get(self.size_bits)?),
+            };
+            let next = b.get(self.size_bits)?;
+            let window = self.windows.get(shift)?;
+            let n = window.len();
+            if pos + n > self.n {
+                return None;
+            }
+            let left = self.windows.get(prev.max(shift))?;
+            let right = self.windows.get(next.max(shift))?;
+            let block = self.block(b, h, n, render)?;
+            if render {
+                // Centre each taper on the overlap with the shorter neighbour.
+                let offset = pos + (self.n - n) / 2;
+                for (i, pair) in block.iter().enumerate() {
+                    let (taper, j) = if i < n {
+                        (left, i)
+                    } else {
+                        (right, 2 * n - 1 - i)
+                    };
+                    let start = (n - taper.len()) / 2;
+                    if j < start {
+                        continue;
+                    }
+                    let weight = taper.get(j - start).copied().unwrap_or(1.);
+                    for c in 0..2 {
+                        out[offset + i][c] += pair[c] * weight
+                    }
+                }
+            }
+            h.sizes = Some((shift, next));
+            pos += n;
+        }
+        Some(out)
+    }
+    fn block(
+        &self,
+        b: &mut Bits,
+        h: &mut History,
+        n: usize,
+        render: bool,
+    ) -> Option<Vec<[f64; 2]>> {
         let stereo = self.channels == 2;
         let ms = stereo && b.flag()?;
         let used = [b.flag()?, stereo && b.flag()?];
-        let n = self.n;
-        let mut out = vec![[0.; 2]; n * 2];
+        let mut out = vec![[0.; 2]; if render { n * 2 } else { 0 }];
         if !used.contains(&true) {
             return Some(out);
         }
@@ -151,13 +262,20 @@ impl Track {
         };
         let level = 10f64.powf(gain as f64 / 20.) / 32768.
             * if self.v1 { (n as f64 / 2.).sqrt() } else { 1. };
-        let mut scales = [vec![], vec![]];
+        let scales = &mut h.scales;
+        let fresh = n == self.n || b.flag()?;
+        let bands = if n == self.n {
+            &self.bands[..]
+        } else {
+            short_bands(self.rate, n)?
+        };
         for c in 0..self.channels {
-            if !used[c] {
+            if !used[c] || !fresh {
                 continue;
             }
+            scales[c].clear();
             let mut exp = 36i32;
-            for &end in &self.bands {
+            for &end in bands {
                 if self.v1 && scales[c].is_empty() {
                     exp = b.get(5)? as i32 + 10
                 } else {
@@ -172,7 +290,7 @@ impl Track {
         for c in 0..self.channels {
             if used[c] {
                 let peak = *scales[c].iter().max()?;
-                let mut spectrum = vec![0.; n];
+                let mut spectrum = vec![0.; if render { n } else { 0 }];
                 let mut k = if self.v1 { 3 } else { 0 };
                 let stop = n - n * 9 / 100;
                 while k < stop {
@@ -189,12 +307,17 @@ impl Track {
                         return None;
                     }
                     let sign = if b.flag()? { -1. } else { 1. };
-                    spectrum[k] =
-                        sign * mag as f64 * level * 10f64.powf((scales[c][k] - peak) as f64 / 16.);
+                    if render {
+                        let exponent = scales[c][k * scales[c].len() / n];
+                        spectrum[k] =
+                            sign * mag as f64 * level * 10f64.powf((exponent - peak) as f64 / 16.);
+                    }
                     k += 1;
                 }
-                for (j, x) in aac::inverse(&spectrum).into_iter().enumerate() {
-                    out[j][c] = x * 2. * self.window[j.min(2 * n - 1 - j)];
+                if render {
+                    for (j, x) in aac::inverse(&spectrum).into_iter().enumerate() {
+                        out[j][c] = x * 2.;
+                    }
                 }
             }
             // In v1 stereo, each channel ends at the next byte boundary
@@ -213,7 +336,7 @@ impl Track {
         Some(out)
     }
     pub(crate) fn load(
-        &self,
+        &mut self,
         r: &mut (impl Read + Seek),
         base: u64,
         m: &mut Media,
@@ -222,7 +345,7 @@ impl Track {
         self.range(r, base, m, sample / self.n, 16)
     }
     fn range(
-        &self,
+        &mut self,
         r: &mut (impl Read + Seek),
         base: u64,
         m: &mut Media,
@@ -237,12 +360,24 @@ impl Track {
         m.samples.clear();
         // Two startup blocks are discarded. Each retained block overlaps
         // exactly one predecessor. At EOF only its windowed tail remains.
-        let mut packet = self
-            .starts
-            .partition_point(|&(f, _)| f <= first + 1)
-            .saturating_sub(1);
-        let mut frame = if self.starts.is_empty() {
+        let target = if self.starts.is_empty() {
             first + 1
+        } else {
+            self.starts
+                .partition_point(|&(f, _)| f <= first + 1)
+                .saturating_sub(1)
+        };
+        let (mut packet, mut history) = if self.size_bits == 0 {
+            (target, History::default())
+        } else {
+            self.checkpoints
+                .range(..=target)
+                .next_back()
+                .map(|(&i, h)| (i, h.clone()))
+                .unwrap_or_default()
+        };
+        let mut frame = if self.starts.is_empty() {
+            packet
         } else {
             self.starts[packet].0
         };
@@ -250,17 +385,25 @@ impl Track {
         let mut previous: Vec<[f64; 2]> = Vec::new();
         let mut bytes = vec![0; self.stride];
         let mut continuation = vec![0; self.stride];
-        let offset = if self.starts.is_empty() {
-            frame
-        } else {
-            packet
-        };
+        let offset = packet;
         r.seek(SeekFrom::Start(
             base.checked_add((offset * self.stride) as u64)?,
         ))
         .ok()?;
         while frame <= end {
             crate::index::active()?;
+            if self.size_bits > 0
+                && packet.is_multiple_of(128)
+                && self.checkpoints.len() < 4096
+                && blocks < self.frames
+            {
+                self.checkpoints
+                    .entry(packet)
+                    .or_insert_with(|| history.clone());
+            }
+            if !self.starts.is_empty() {
+                history.sizes = None
+            }
             let mut start = 0;
             let mut limit = self.stride * 8;
             let mut next = frame + 1;
@@ -283,9 +426,9 @@ impl Track {
                             bytes.push((extra.get(take)? << (8 - take)) as u8);
                         }
                     }
-                    packet += 1;
                 }
             }
+            packet += 1;
             let mut bits = Bits {
                 data: &bytes,
                 pos: start,
@@ -295,7 +438,7 @@ impl Track {
                 let current = if frame == self.frames {
                     vec![[0.; 2]; self.n]
                 } else {
-                    self.block(&mut bits)?
+                    self.frame(&mut bits, &mut history, frame >= first + 1)?
                 };
                 frame += 1;
                 if frame <= first + 1 {
@@ -315,7 +458,7 @@ impl Track {
     }
 }
 pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
-    let track = Track::new(fmt, audio.len() as u64, &mut Cursor::new(audio), 0)?;
+    let mut track = Track::new(fmt, audio.len() as u64, &mut Cursor::new(audio), 0)?;
     if track.count() > LIMIT / 8 {
         return None;
     }
@@ -333,9 +476,12 @@ fn reject_incompatible_headers() {
     fmt[22] = 1;
     let t = Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).unwrap();
     assert_eq!(t.count(), 7 * 2048);
-    assert!(t.block(&mut Bits::new(&[255])).is_none());
+    assert!(
+        t.frame(&mut Bits::new(&[255]), &mut History::default(), true)
+            .is_none()
+    );
     assert!(Track::new(&fmt, 743 * 8 - 1, &mut Cursor::new([]), 0).is_none());
-    for flags in [0, 2, 3, 5, 7] {
+    for flags in [0, 2, 3, 4, 7] {
         fmt[22] = flags;
         assert!(Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).is_none());
     }

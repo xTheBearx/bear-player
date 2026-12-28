@@ -58,7 +58,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] ASF fixed-packet audio reader with packed and fragmented payloads and indexed seeking
 - [x] WMA Standard v1 and v2 fixed-block playback and indexed seeking in ASF and WAV
 - [x] WMA Standard v1 and v2 fixed-block bit reservoir with indexed seeking in WAV and ASF
-- [ ] WMA variable blocks, noise substitution and other WMA profiles
+- [x] WMA2 variable blocks from 256 to 2048 samples, exponent reuse and indexed seeks
+- [ ] WMA1 variable blocks, 128-sample WMA2 blocks, noise substitution and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
 - [x] WMV1/2 half-pixel motion compensation, inter residuals and indexed GOP seeking
