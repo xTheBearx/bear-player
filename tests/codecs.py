@@ -1604,8 +1604,8 @@ with tempfile.TemporaryDirectory() as temp:
         cubic=prefix+"001100"+mode+"00000"+f"{m:02b}"*2+"1100"+diagonal
         cubic+=f"{i%4:02b}{(i+1)%4:02b}"+"1"*79
         return motion,residual,cubic
-    for profile,tag in [(0x06,"simple"),(0x46,"main")]:
-        header[extra:extra+4]=bytes([profile,0xa1,0x80,0x0d])
+    for profile,tag in [(0x06,"simple"),(0x46,"main"),(0x46,"filtered")]:
+        header[extra:extra+4]=bytes([profile,0xa9 if tag=="filtered" else 0xa1,0x80,0x0d])
         movie=bytearray(header)
         for i,q in enumerate([3,6,8,9,12,19]):
             high=q<=8
@@ -1667,6 +1667,11 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
     compare_video("advanced.wmv",48)
     example("seek","advanced.wmv")
+    filtered=sequence+unit(14,"0100110000011000")+movie[len(sequence)+len(entry):]
+    (root/"filtered.vc1").write_bytes(filtered)
+    ff("-r","25","-f","vc1","-i","filtered.vc1","-c","copy","-packet_size","512","filtered.wmv")
+    compare_video("filtered.wmv",48)
+    example("seek","filtered.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.
     for version in (1,2):

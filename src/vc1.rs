@@ -88,9 +88,7 @@ impl Advanced {
             return None;
         } // pan-scan
         b.skip(1)?;
-        if b.flag()? {
-            return None;
-        } // loop filtering
+        let filter = b.flag()?;
         let fast_uv = b.flag()?;
         let extended = b.flag()?;
         let dquant = b.get(2)?;
@@ -110,6 +108,7 @@ impl Advanced {
         }
         Some(Sequence {
             advanced: Some(self),
+            filter,
             overlap,
             quantizer,
             interp: false,
@@ -255,6 +254,7 @@ pub(crate) struct Sequence {
     extended: bool,
     range: bool,
     multires: bool,
+    filter: bool,
     overlap: bool,
 }
 impl Sequence {
@@ -264,9 +264,10 @@ impl Sequence {
             return None;
         }
         b.skip(8)?;
-        if b.flag()? || b.flag()? {
+        let filter = b.flag()?;
+        if b.flag()? {
             return None;
-        } // loop filter, reserved
+        } // reserved
         let multires = b.flag()?;
         if !b.flag()? {
             return None;
@@ -300,6 +301,7 @@ impl Sequence {
             extended,
             range,
             multires,
+            filter,
             overlap,
         })
     }
@@ -447,6 +449,8 @@ impl Sequence {
                 return None;
             }
             let mut output = vec![0; frame.len()];
+            let mut predictions =
+                vec![Prediction::default(); if self.filter { frame.len() / 64 } else { 0 }];
             let mut vectors = vec![[0i32, 0]; mw + 2];
             let mut escape = Escape::default();
             for y in 0..mh {
@@ -544,6 +548,12 @@ impl Sequence {
                                 uv,
                             )
                         };
+                        if self.filter {
+                            predictions[start / 64 + by / 8 * (stride / 8) + bx / 8] = Prediction {
+                                vector: v.map(|c| c as i8),
+                                coded: mask & (32 >> j) != 0,
+                            };
+                        }
                         let src = &frame[start..start + stride * rows];
                         // Advanced profile extends the coded picture edges,
                         // not the macroblock padding used by Simple and Main.
@@ -572,6 +582,20 @@ impl Sequence {
                 }
             }
             self.finish(&mut b)?;
+            if self.filter {
+                for (start, len, stride) in [
+                    (0, area, width),
+                    (area, area / 4, width / 2),
+                    (area + area / 4, area / 4, width / 2),
+                ] {
+                    deblock(
+                        &mut output[start..start + len],
+                        stride,
+                        q,
+                        &predictions[start / 64..(start + len) / 64],
+                    );
+                }
+            }
             *frame = output;
             return Some(());
         }
@@ -811,6 +835,11 @@ impl Sequence {
         } else if b.end - b.pos >= 8 {
             return None;
         }
+        if self.filter {
+            for plane in &mut planes {
+                deblock(&mut plane.bytes, plane.w, q, &[]);
+            }
+        }
         Some(planes.into_iter().flat_map(|p| p.bytes).collect())
     }
 }
@@ -891,6 +920,62 @@ fn interpolate(
     }
     let row = |j| sample(0, j) * (4 - dx) + sample(1, j) * dx;
     (row(0) * (4 - dy) + row(1) * dy + 8 - i32::from(round)) >> 4
+}
+
+// ST 421, section 8.6. Test the third pair first. A successful
+// gradient test enables its neighbours even if the correction rounds to zero.
+fn smooth(p: &mut [u8], i: usize, d: usize, q: i32) -> bool {
+    let gradient = |k: usize| {
+        let at = |n: usize| p[k + n * d] as i32;
+        (2 * (at(0) - at(3)) - 5 * (at(1) - at(2)) + 4) >> 3
+    };
+    let center = gradient(i - 2 * d);
+    let side = gradient(i - 4 * d).abs().min(gradient(i).abs());
+    let a = p[i - d] as i32;
+    let b = p[i] as i32;
+    let limit = (a - b) / 2;
+    if center.abs() >= q || side >= center.abs() || limit == 0 {
+        return false;
+    }
+    let correction = (5 * (side * center.signum() - center) / 8).clamp(limit.min(0), limit.max(0));
+    p[i - d] = (a - correction) as u8;
+    p[i] = (b + correction) as u8;
+    true
+}
+#[derive(Default, Clone, Copy)]
+struct Prediction {
+    vector: [i8; 2],
+    coded: bool,
+}
+fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
+    let cols = stride / 8;
+    let rows = p.len() / stride / 8;
+    for vertical in [false, true] {
+        let (dx, dy, across, along) = if vertical {
+            (1, 0, 1, stride)
+        } else {
+            (0, 1, stride, 1)
+        };
+        for y in dy..rows {
+            for x in dx..cols {
+                if !blocks.is_empty() {
+                    let i = y * cols + x;
+                    let (a, b) = (blocks[i], blocks[i - dy * cols - dx]);
+                    if !a.coded && !b.coded && a.vector == b.vector {
+                        continue;
+                    }
+                }
+                for start in [0, 4] {
+                    let base = 8 * (y * stride + x) + start * along;
+                    if smooth(p, base + 2 * along, across, q as i32) {
+                        for offset in [0, 1, 3] {
+                            smooth(p, base + offset * along, across, q as i32);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct Plane {
