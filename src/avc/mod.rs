@@ -111,6 +111,10 @@ pub struct Decoder {
     ranks: Vec<(u32, i32)>,
 }
 impl Decoder {
+    /// Picture size and rate, once a sequence is known.
+    pub fn shape(&self) -> Option<([usize; 2], Option<f64>)> {
+        self.sets.shape()
+    }
     /// Forget all pictures but keep parameter sets, before a jump.
     pub fn reset(&mut self) {
         self.current = None;

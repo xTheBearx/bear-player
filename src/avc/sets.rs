@@ -53,6 +53,12 @@ impl Sets {
         }
         Some(())
     }
+    /// Picture size and rate of any sequence.
+    pub fn shape(&self) -> Option<([usize; 2], Option<f64>)> {
+        let s = &self.seqs.values().next()?.1;
+        let (w, h) = s.size();
+        Some(([w, h], s.fps))
+    }
     pub fn get(&mut self, id: usize) -> Option<Pair> {
         if let Some(p) = self.parsed.get(&id) {
             return Some(p.clone());

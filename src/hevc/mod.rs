@@ -297,6 +297,11 @@ impl Decoder {
         self.skip = false;
         self.prev = 0
     }
+    /// Picture size and rate, once a sequence is known.
+    pub fn shape(&self) -> Option<([usize; 2], Option<f64>)> {
+        let s = &self.sequences.iter().flatten().next()?.1;
+        Some(([s.window[2], s.window[3]], s.fps))
+    }
     fn sequence(&mut self, body: &[u8]) -> Option<()> {
         let (id, s) = Sequence::parse(&mut Bits::new(body))?;
         if !matches!(&self.sequences[id], Some((old, _)) if old == body) {

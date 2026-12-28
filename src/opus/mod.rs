@@ -963,7 +963,8 @@ impl Track {
         }
         m.samples = out;
         m.origin = start;
-        (m.samples.len() == end - start).then_some(())
+        // Whole packets may reach beyond the end.
+        (m.samples.len() >= end - start).then_some(())
     }
 }
 

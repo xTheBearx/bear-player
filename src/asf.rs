@@ -1,6 +1,14 @@
 // Microsoft ASF 01.20.05 sections 3, 5.2 and 9.
 // Map selected payloads to the existing seekable elementary stream.
-use super::*;
+use super::{
+    pieces::{Elementary, Track},
+    *,
+};
+use std::{
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+    path::Path,
+};
 const HEADER: [u8; 16] = [
     0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0, 0xaa, 0, 0x62, 0xce, 0x6c,
 ];
@@ -355,7 +363,7 @@ impl Reader {
             return None;
         }
         let end = p.track.length;
-        let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
+        let mut input = BufReader::new(Elementary::open(path, p.track)?);
         let (audio, count) = match short(&p.fmt, 0)? {
             10 => {
                 let t = wmavoice::Track::new(&p.fmt, end, &mut input, 0)?;
@@ -589,7 +597,7 @@ impl Video {
         }
         let pictures = Pictures::new(&mut p, audio.as_ref().map(|a| a.0.first_ms))?;
         let n = pictures.offsets.len();
-        let input = BufReader::new(Elementary::open(path, p.track, 0)?);
+        let input = BufReader::new(Elementary::open(path, p.track)?);
         Some((
             Self {
                 pictures,

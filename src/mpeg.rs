@@ -28,7 +28,7 @@ struct Params {
     frame_motion: bool,
     conceal: bool,
 }
-struct Decoder {
+pub(super) struct Decoder {
     p: Params,
     matrix: [[i32; 64]; 2],
     basis: [[f32; 8]; 8],
@@ -37,6 +37,7 @@ struct Decoder {
     refs: [Vec<u8>; 2],
     current: Vec<u8>,
     filled: Vec<bool>,
+    direct: bool,
 }
 impl Params {
     fn scale(&self, b: &mut Bits) -> Option<i32> {
@@ -333,6 +334,10 @@ impl Decoder {
         let pixels = std::mem::take(&mut self.current);
         if self.p.kind == 3 {
             self.present(m, &pixels)?
+        } else if self.direct {
+            self.present(m, &pixels)?;
+            self.refs.swap(0, 1);
+            self.refs[1] = pixels
         } else {
             if !self.refs[1].is_empty() {
                 self.present(m, &self.refs[1])?
@@ -476,6 +481,7 @@ fn new_decoder() -> Decoder {
         refs: Default::default(),
         current: vec![],
         filled: vec![],
+        direct: false,
     }
 }
 fn feed(d: &mut Decoder, m: &mut Media, mut data: &[u8]) -> Option<()> {
@@ -627,5 +633,22 @@ impl Indexed {
                 return Some(());
             }
         }
+    }
+}
+impl Decoder {
+    pub(super) fn new() -> Self {
+        new_decoder()
+    }
+    pub(super) fn reset(&mut self) {
+        self.refs = Default::default();
+        self.current.clear();
+    }
+    /// Decode the unit of one picture and queue it in decoding order.
+    pub(super) fn picture(&mut self, m: &mut Media, mut data: &[u8]) -> Option<()> {
+        let start = data.windows(3).position(|w| w == [0, 0, 1])?;
+        data = &data[start..];
+        self.direct = true;
+        let end = data.iter().rposition(|&b| b != 0)? + 1;
+        feed(self, m, &data[..end])
     }
 }

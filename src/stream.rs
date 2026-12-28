@@ -8,9 +8,10 @@ use std::{
     path::Path,
 };
 enum Layout {
-    Wmv(Box<transport::asf::Video>),
-    Asf(Box<transport::asf::Reader>),
-    Mpeg(Box<mpeg::Indexed>),
+    Wmv(Box<asf::Video>),
+    Asf(Box<asf::Reader>),
+    Opus(opus::Track),
+    Vorbis(Box<vorbis::Track>),
     Flac(flac::Stream),
     Audio(Box<Compressed>),
     Pcm(pcm::Format),
@@ -73,18 +74,29 @@ impl Stream {
             }
             [0x30, 0x26, 0xb2, 0x75] => {
                 file.rewind().ok()?;
-                if let Some((v, n)) = transport::asf::Video::open(path, &mut file) {
+                if let Some((v, n)) = asf::Video::open(path, &mut file) {
                     (Layout::Wmv(Box::new(v)), 0, 1, n)
                 } else {
                     file.rewind().ok()?;
-                    let (a, n) = transport::asf::Reader::open(path, &mut file)?;
+                    let (a, n) = asf::Reader::open(path, &mut file)?;
                     (Layout::Asf(Box::new(a)), 0, 1, n)
                 }
             }
-            [0, 0, 1, 179] => {
-                let c = mpeg::Indexed::scan(&mut file)?;
-                let n = c.count();
-                (Layout::Mpeg(Box::new(c)), 0, 1, n as u64)
+            b"OggS" => {
+                let head = read(&mut file, 0, end.min(4096) as usize)?;
+                let has = |key: &[u8]| head.windows(key.len()).any(|w| w == key);
+                if has(b"OpusHead") {
+                    let t = opus::Track::ogg(&mut file)?;
+                    let count = t.samples()?;
+                    (Layout::Opus(t), 0, 1, count as u64)
+                } else if has(b"\x01vorbis") {
+                    let mut m = Media::default();
+                    let t = vorbis::Track::ogg(&mut m, &mut file)?;
+                    let count = t.samples as u64;
+                    (Layout::Vorbis(Box::new(t)), m.rate as u64, 1, count)
+                } else {
+                    return None;
+                }
             }
             b"fLaC" => {
                 let f = flac::Stream::open(&mut file)?;
@@ -184,10 +196,14 @@ impl Stream {
         if let Layout::Asf(a) = &mut self.layout {
             return a.load(m, n);
         }
-        if let Layout::Mpeg(c) = &mut self.layout {
-            c.load(&mut self.file, m, n)?;
-            m.origin = n;
-            return Some(());
+        let end = (n + 12288).min(self.count);
+        if let Layout::Opus(t) = &mut self.layout {
+            m.rate = 48000;
+            return t.load(&mut self.file, m, n, end);
+        }
+        if let Layout::Vorbis(t) = &mut self.layout {
+            m.rate = self.base as u32;
+            return t.load(&mut self.file, m, n, end);
         }
         if let Layout::Flac(c) = &mut self.layout {
             return c.load(&mut self.file, m, n);
@@ -252,10 +268,7 @@ impl Media {
             m.stream = Some(s);
             return Ok(m);
         }
-        if let Some(m) = transport::System::open(path) {
-            return Ok(m);
-        }
-        if let Some(m) = movie::Movie::open(path, 0) {
+        if let Some(m) = movie::Movie::open(path, 0)? {
             return Ok(m);
         }
         index::active().ok_or("Open cancelled")?;
@@ -273,17 +286,12 @@ impl Media {
             .is_some_and(|s| matches!(s.layout, Layout::Y4(_)))
     }
     pub fn is_streaming(&self) -> bool {
-        self.system.is_some() || self.stream.is_some() || self.movie.is_some()
+        self.stream.is_some() || self.movie.is_some()
     }
     pub fn origin(&self) -> usize {
         self.origin
     }
     pub fn prepare(&mut self, index: usize) -> Result<(), String> {
-        if let Some(mut s) = self.system.take() {
-            let ok = s.image(self, index);
-            self.system = Some(s);
-            return ok.ok_or("Invalid systems packet".into());
-        }
         if self.movie.is_some() {
             if !self.frames.is_empty() {
                 return self.movie_update(index, true);
@@ -308,14 +316,7 @@ impl Media {
         Ok(())
     }
     pub fn sample(&mut self, index: usize) -> Result<[f32; 2], String> {
-        if let Some(mut s) = self.system.take() {
-            let need = index < self.origin || index - self.origin >= self.samples.len();
-            let ok = !need || s.sound(self, index).is_some();
-            self.system = Some(s);
-            if !ok {
-                return Err("Invalid systems audio".into());
-            }
-        } else if self.movie.is_some() {
+        if self.movie.is_some() {
             if index < self.origin || index - self.origin >= self.samples.len() {
                 self.movie_update(index, false)?
             }

@@ -66,6 +66,10 @@ impl Format {
         f.unit = unit;
         Some(f)
     }
+    /// QuickTime's variant of IMA ADPCM.
+    pub fn quicktime(rate: usize, speakers: &[Speaker]) -> Option<Self> {
+        Self::adpcm(rate, QT, 34 * speakers.len(), speakers)
+    }
     /// A WAVEFORMATEX structure with an uncompressed or ADPCM payload.
     pub fn wave(raw: &[u8]) -> Option<Self> {
         let format = wave_format(raw)?;

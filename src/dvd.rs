@@ -912,7 +912,7 @@ fn collect_menu(
                     })
                     .map_or(remaining.len() / 2048, |n| n + 1)
                     * 2048;
-                if let Some((mut m, video)) = crate::transport::menu_picture(&remaining[..end]) {
+                if let Some((mut m, video)) = crate::demux::ts::menu_picture(&remaining[..end]) {
                     buttons.retain(|(_, r)| r[2] <= m.w && r[3] <= m.h);
                     if !buttons.is_empty() {
                         *slot = Some(MenuPicture {
