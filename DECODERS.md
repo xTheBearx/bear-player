@@ -142,14 +142,16 @@ Progressive P pictures support one motion vector per macroblock, bilinear
 half-pixel prediction, bicubic half- and quarter-pixel luma prediction,
 integer displacements and fixed 8×8 inter residuals. Two-dimensional bicubic
 filtering rounds after each axis and clips after the horizontal pass.
+Intra overlap smoothing preserves signed corner values until both edges
+have been processed. Advanced profile supports conditional overlap maps.
 In-loop deblocking processes horizontal boundaries before vertical ones.
 Inter blocks sharing a motion vector and carrying no residual skip the filter.
 The decoder retains the full padded reference for motion compensation.
 Advanced profile sampling extends the coded edges instead of reading
 macroblock padding. Each vector component is limited to eight pixels.
 Unsupported features include mixed and intra macroblocks in P pictures,
-intensity compensation, variable block sizes, B pictures, overlap
-filtering, range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
+intensity compensation, variable block sizes, B pictures,
+range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
 NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,

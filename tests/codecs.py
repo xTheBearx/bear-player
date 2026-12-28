@@ -1604,8 +1604,8 @@ with tempfile.TemporaryDirectory() as temp:
         cubic=prefix+"001100"+mode+"00000"+f"{m:02b}"*2+"1100"+diagonal
         cubic+=f"{i%4:02b}{(i+1)%4:02b}"+"1"*79
         return motion,residual,cubic
-    for profile,tag in [(0x06,"simple"),(0x46,"main"),(0x46,"filtered")]:
-        header[extra:extra+4]=bytes([profile,0xa9 if tag=="filtered" else 0xa1,0x80,0x0d])
+    for profile,tag in [(0x06,"simple"),(0x46,"main"),(0x46,"filtered"),(0x46,"overlap")]:
+        header[extra:extra+4]=bytes([profile,0xa9 if tag=="filtered" else 0xa1,0x82 if tag=="overlap" else 0x80,0x0d])
         movie=bytearray(header)
         for i,q in enumerate([3,6,8,9,12,19]):
             high=q<=8
@@ -1645,24 +1645,37 @@ with tempfile.TemporaryDirectory() as temp:
     sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
     entry=unit(14,"0100010000011000")
     movie=sequence+entry
+    overlap=sequence+unit(14,"0100110000111000")
     for i,q in enumerate([3,6,8,9,12,19,5,11]):
         # 10x8 macroblocks leave a residual column after twelve 3x2 tiles.
         plane=["00000","0010"+"0"*8,"0011"+"0"*10,"010"+"0"*40,
                "011"+"1"*12+"0","00001"+"1"*12+"0",
                "0001"+"100"+"0"*39,"111"+"000111"*12+"1"+"1"*8][i]
-        picture="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane+"11110"
+        header_bits="1101"+f"{q:05b}"+("0" if q<=8 else "")+plane
+        # Disabled, unconditional, RAW and row-coded selective overlap.
+        cond={3:"0",6:"10",8:"1100000",5:"110010"+"0"*8}.get(q,"")
+        picture=header_bits+"11110"
+        both=header_bits+cond+"11110"
         for mb in range(80):
-            picture+=("011100" if mb==0 else "00101")+("0" if i==0 else "")
+            flags=("011100" if mb==0 else "00101")+("0" if i==0 else "")
+            coefficients=""
             for j in range(6):
-                picture+=("1" if j<4 else "00")+"0000011001"
+                coefficients+=("1" if j<4 else "00")+"0000011001"
                 if mb==j==0:
-                    picture+=("101" if q<8 else "0001")+"11"
-                picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+                    coefficients+=("101" if q<8 else "0001")+"11"
+                coefficients+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}{3+(mb+j)%12:05b}"
+            picture+=flags+coefficients
+            both+=flags+(str(int(mb%3!=0)) if q==8 else "")+coefficients
+        overlap+=unit(13,both)
         movie+=unit(13,picture)
         for packet in predicted("00",i):
             movie+=unit(13,packet)
         movie+=unit(13,"1111")
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
+    (root/"overlap.vc1").write_bytes(overlap)
+    ff("-r","25","-f","vc1","-i","overlap.vc1","-c","copy","-packet_size","512","overlap.wmv")
+    compare_video("overlap.wmv",8)
+    example("seek","overlap.wmv")
     (root/"advanced.vc1").write_bytes(movie)
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
     compare_video("advanced.wmv",48)

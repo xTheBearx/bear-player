@@ -670,9 +670,9 @@ impl Sequence {
             b
         };
         let (q, index, half, uniform) = self.quant(&mut b)?;
-        if self.overlap && q >= 9 {
-            return None;
-        }
+        let mut overlap = self.overlap && q >= 9;
+        let mut map = Vec::new();
+        let mut raw = false;
         if self.extended {
             for _ in 0..3 {
                 if !b.flag()? {
@@ -688,8 +688,14 @@ impl Sequence {
                 b.skip(2)?
             }
             let flags = bitplane(&mut b, w.div_ceil(16), h.div_ceil(16))?;
-            if self.overlap && b.flag()? {
-                return None;
+            if self.overlap && q <= 8 && b.flag()? {
+                overlap = true;
+                if b.flag()? {
+                    match bitplane(&mut b, w.div_ceil(16), h.div_ceil(16))? {
+                        Some(flags) => map = flags,
+                        None => raw = true,
+                    }
+                }
             }
             flags
         } else {
@@ -704,7 +710,7 @@ impl Sequence {
             _ => q / 2 + 6,
         } as i32;
         let default = Neighbor {
-            dc: if self.advanced.is_some() {
+            dc: if self.advanced.is_some() || overlap {
                 0
             } else {
                 (1024 + step / 2) / step
@@ -718,6 +724,11 @@ impl Sequence {
             Plane::new(w.div_ceil(2), h.div_ceil(2), default),
             Plane::new(w.div_ceil(2), h.div_ceil(2), default),
         ];
+        if overlap {
+            for p in &mut planes {
+                p.wide = vec![0; p.bytes.len()];
+            }
+        }
         let mut escape = Escape::default();
         for my in 0..h.div_ceil(16) {
             for mx in 0..w.div_ceil(16) {
@@ -727,6 +738,9 @@ impl Sequence {
                 } else {
                     b.flag()?
                 };
+                if raw {
+                    map.push(b.flag()?);
+                }
                 for j in 0..6 {
                     let color = j >= 4;
                     let (plane, x, y) = if color {
@@ -819,7 +833,13 @@ impl Sequence {
                     plane.write(
                         x,
                         y,
-                        inverse(a).map(|v| v + if self.advanced.is_some() { 128 } else { 0 }),
+                        inverse(a).map(|v| {
+                            v + if self.advanced.is_some() || overlap {
+                                128
+                            } else {
+                                0
+                            }
+                        }),
                     );
                 }
             }
@@ -834,6 +854,14 @@ impl Sequence {
             }
         } else if b.end - b.pos >= 8 {
             return None;
+        }
+        if overlap {
+            for (i, p) in planes.iter_mut().enumerate() {
+                overlap_edges(&mut p.wide, p.w, if i == 0 { 16 } else { 8 }, &map);
+                for (out, value) in p.bytes.iter_mut().zip(p.wide.drain(..)) {
+                    *out = value.clamp(0, 255) as u8;
+                }
+            }
         }
         if self.filter {
             for plane in &mut planes {
@@ -978,7 +1006,35 @@ fn deblock(p: &mut [u8], stride: usize, q: usize, blocks: &[Prediction]) {
     }
 }
 
+// ST 421 section 8.5. Do not clamp corner pixels between passes.
+fn overlap_edges(p: &mut [i16], w: usize, mb: usize, map: &[bool]) {
+    let enabled = |x: usize, y: usize| map.is_empty() || map[(y / mb) * (w / mb) + x / mb];
+    for vertical in [true, false] {
+        let (dx, dy, d, step) = if vertical { (8, 0, 1, w) } else { (0, 8, w, 1) };
+        for y in (dy..p.len() / w).step_by(8) {
+            for x in (dx..w).step_by(8) {
+                if !(enabled(x, y) && enabled(x - dx, y - dy)) {
+                    continue;
+                }
+                for k in 0..8 {
+                    let i = y * w + x + k * step;
+                    let outer = p[i + d] - p[i - 2 * d];
+                    let inner = outer + p[i] - p[i - d];
+                    let r = 4 - (k % 2) as i16;
+                    let a = (outer + r) >> 3;
+                    let b = (inner + 7 - r) >> 3;
+                    p[i - 2 * d] += a;
+                    p[i - d] += b;
+                    p[i] -= b;
+                    p[i + d] -= a;
+                }
+            }
+        }
+    }
+}
+
 struct Plane {
+    wide: Vec<i16>,
     bytes: Vec<u8>,
     w: usize,
     h: usize,
@@ -989,6 +1045,7 @@ impl Plane {
     fn new(w: usize, h: usize, empty: Neighbor) -> Self {
         let stride = 1 + w.next_multiple_of(16) / 8;
         Self {
+            wide: Vec::new(),
             bytes: vec![0; w * h],
             w,
             h,
@@ -999,7 +1056,12 @@ impl Plane {
     fn write(&mut self, x: usize, y: usize, a: [i32; 64]) {
         for r in 0..8.min(self.h.saturating_sub(y * 8)) {
             for c in 0..8.min(self.w.saturating_sub(x * 8)) {
-                self.bytes[(8 * y + r) * self.w + 8 * x + c] = a[8 * r + c].clamp(0, 255) as u8;
+                let index = (8 * y + r) * self.w + 8 * x + c;
+                if self.wide.is_empty() {
+                    self.bytes[index] = a[8 * r + c].clamp(0, 255) as u8;
+                } else {
+                    self.wide[index] = a[8 * r + c] as i16;
+                }
             }
         }
     }
