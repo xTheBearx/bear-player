@@ -1594,6 +1594,54 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wav")==example("pcm",source)
         example("seek",stem+".wav",stem+".wma")
     print("WMA1 encoder VLC payloads in full-size variable windows OK")
+    # Compare short windows with independently decoded fixed transforms
+    # of the same length. Each source packet follows silent transforms,
+    # so its padding can stay at the end of the destination packet.
+    for rate,n,shift,bands in [(22050,1024,1,23),(8000,512,2,18)]:
+        stem=f"encoded-short-{n}"
+        source=stem+"-source.wav"
+        ff("-f","lavfi","-i",f"anoisesrc=seed=97:r={rate}:d=1.2:a=0.2",
+           "-c:a","wmav1","-b:a","128k",source)
+        wave=bytearray((root/source).read_bytes())
+        start=wave.index(b"data")+8
+        length=int.from_bytes(wave[start-4:start],"little")
+        stride=int.from_bytes(wave[32:34],"little")
+        assert length%stride==0
+        fixed=bytearray()
+        variable=bytearray()
+        size=f"{shift:02b}"
+        silent=(1<<shift)-1
+        for i in range(start,start+length,stride):
+            raw=wave[i:i+stride]
+            fixed+=bytes(stride*silent)+raw
+            body=format(int.from_bytes(raw,"big"),f"0{stride*8}b")
+            # Verify the encoder's flat VLC envelope before extending
+            # it to the 25 bands at 44.1 kHz. Leave run/level data intact.
+            end=13+bands-1
+            assert body[0]=="1" and body[1:8]!="1111111" and body[13:end]=="0"*(bands-1)
+            packet=(size*2 if i==start else "")+(size+"0")*silent+size
+            packet+=body[:8]+"1"+body[8:end]+"0"*(25-bands)+body[end:]
+            variable+=int(packet.ljust(8*(stride+4),"0"),2).to_bytes(stride+4,"big")
+        for name,frames,hz,width,flags in [(stem+"-control.wav",fixed,rate,stride,1),
+                                           (stem+".wav",variable,44100,stride+4,5)]:
+            wave[24:28]=hz.to_bytes(4,"little")
+            wave[32:34]=width.to_bytes(2,"little")
+            wave[40]=flags
+            wave[start:]=frames+bytes(len(frames)%2)
+            wave[start-4:start]=len(frames).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            (root/name).write_bytes(wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        reference=array.array("f",ff("-i",stem+"-control.wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wma"))
+        assert actual.tobytes()==example("pcm",stem+".wav")
+        # Account for two discarded frames and the centered short window.
+        pad=(2048-n)//2
+        expected=reference[2*(2048-n)-pad:]+array.array("f",[0])*pad
+        assert len(expected)*2==len(actual) and max(expected)>0.01
+        assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA1 short-window encoder payload comparisons OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:

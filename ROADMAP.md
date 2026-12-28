@@ -68,6 +68,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Experimental WMA1 variable-block noise substitution with direct transform checks
 - [x] WMA1 VLC full-size packet compatibility under variable-window headers at eight rates
 - [x] WMA Standard flags 12–15 and 128-sample WMA1 short-window VLC transform checks
+- [x] WMA1 short-window playback with repacked 512- and 1024-point encoder coefficient payloads
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks
