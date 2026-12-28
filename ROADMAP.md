@@ -80,8 +80,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [ ] HTTP, HTTPS, internet radio and network buffer controls
 - [ ] HLS, MPEG-DASH, RTSP and RTP
 - [ ] Local discovery, UPnP and DLNA
-- [ ] Frame, motion vector, macroblock and compression inspector
-- [ ] Synchronized side-by-side video comparison
+- [x] AVC frame, motion vector, macroblock and compression inspector
+- [x] Synchronized side-by-side video comparison
 - [x] Media integrity scan
 
 ## 1.2 — Advanced video

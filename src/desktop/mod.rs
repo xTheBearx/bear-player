@@ -2,6 +2,7 @@ use super::*;
 mod bindings;
 mod captions;
 mod capture;
+mod compare;
 mod deinterlace;
 pub mod files;
 mod library;
@@ -86,6 +87,8 @@ enum Action {
 #[derive(Default)]
 pub struct Desktop {
     pub(super) generation: u64,
+    pub(super) inspector: usize,
+    pub(super) compare: compare::Compare,
     bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
@@ -527,6 +530,22 @@ impl Player {
                     self.playing = !paused;
                 }
                 self.msg = format!("Slideshow · {} s per image", self.loader.seconds());
+            }
+            Action::Key(K::F10) => {
+                self.ui.inspector = (self.ui.inspector + 1) % 4;
+            }
+            Action::Key(K::F7) => {
+                if self.ui.compare.active() {
+                    self.ui.compare.close();
+                    self.msg = "Comparison closed".into()
+                } else if self.media.as_ref().is_some_and(|m| m.video) {
+                    if let Some(path) = files::choose(Dialog::Open)?.into_iter().next() {
+                        self.ui.compare.open(path);
+                        self.msg = "Opening comparison…".into();
+                    }
+                } else {
+                    self.msg = "Play a video before comparing".into()
+                }
             }
             Action::Key(K::F8) => self.export(false),
             Action::Key(K::F9) => self.export(true),
@@ -1039,6 +1058,31 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
+    let reference = dir.join("double.y4m");
+    let mut faster = data.clone();
+    let k = faster.windows(3).position(|v| v == b"F1:").unwrap();
+    faster[k + 1] = b'2';
+    fs::write(&reference, faster).unwrap();
+    p.ui.compare.open(reference.clone());
+    for time in [0., 3.5, 1., 12., 0.] {
+        p.seek(time);
+        p.wait_ready();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !p.ui.compare.poll(time).unwrap() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1))
+        }
+        assert_eq!(
+            p.ui.compare.reference.as_ref().unwrap().shown,
+            Some(((2. * time) as usize).min(19))
+        );
+        p.action(Action::Key(K::F10), &mut c).unwrap();
+        view::draw(&mut c, &font, p).unwrap();
+    }
+    p.ui.inspector = 0;
+    p.action(Action::Key(K::F7), &mut c).unwrap();
+    assert!(!p.ui.compare.active());
+    fs::remove_file(reference).unwrap();
     assert_eq!(p.cues.len(), 1);
     p.key(K::PageDown);
     assert_eq!(p.pos, 4.);

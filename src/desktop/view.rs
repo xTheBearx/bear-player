@@ -6,6 +6,7 @@ pub(super) struct Surface<'a> {
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
     cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
     uploaded: Option<(u64, usize)>,
+    second: Option<sdl2::render::Texture<'a>>,
 }
 impl<'a> Surface<'a> {
     pub(super) fn new(
@@ -15,6 +16,7 @@ impl<'a> Surface<'a> {
             creator,
             cached: None,
             uploaded: None,
+            second: None,
         }
     }
 }
@@ -132,6 +134,9 @@ fn stage(
                 }
             }
         } else {
+            let full = w;
+            let reference = p.ui.compare.reference.as_ref();
+            let w = if reference.is_some() { w / 2 } else { w };
             let (data, width, height, ratio) =
                 p.ui.picture
                     .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
@@ -188,7 +193,59 @@ fn stage(
                 &*tex,
                 None,
                 Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32),
-            )?
+            )?;
+            inspect(c, f, p, m, rect((w - a) / 2, (h - b) / 2, a, b));
+            if let Some(r) = reference {
+                fill(c, rect(w - 1, 0, 2, h), GRAY);
+                if p.ui.compare.ready
+                    && let Some(pixels) = r.frames.first()
+                {
+                    let scale = (w as f64 / r.w as f64).min(h as f64 / r.h as f64);
+                    let rw = (r.w as f64 * scale).round().max(1.) as i32;
+                    let rh = (r.h as f64 * scale).round().max(1.) as i32;
+                    if surface.second.as_ref().is_none_or(|t| {
+                        let q = t.query();
+                        q.width != r.w as u32 || q.height != r.h as u32
+                    }) {
+                        surface.second = Some(
+                            surface
+                                .creator
+                                .create_texture_streaming(
+                                    PixelFormatEnum::RGB24,
+                                    r.w as u32,
+                                    r.h as u32,
+                                )
+                                .map_err(|e| e.to_string())?,
+                        );
+                    }
+                    let tex = surface.second.as_mut().unwrap();
+                    tex.update(None, pixels, r.w * 3)
+                        .map_err(|e| e.to_string())?;
+                    c.copy(
+                        &*tex,
+                        None,
+                        rect(w + (full - w - rw) / 2, (h - rh) / 2, rw, rh),
+                    )?;
+                }
+                for (x, title, i) in [
+                    (0, filename(&p.list[p.idx]), m.shown),
+                    (w, p.ui.compare.title.clone(), r.shown),
+                ] {
+                    fill(c, rect(x, 0, w, 25), PANEL);
+                    label(
+                        c,
+                        f,
+                        &format!("#{}  {}", i.unwrap_or(0), title),
+                        x + 8,
+                        4,
+                        14.,
+                        WHITE,
+                        w - 16,
+                    )
+                }
+            } else {
+                surface.second = None
+            }
         }
         if p.cc {
             captions::draw(p, c, f, w, h);
@@ -840,6 +897,15 @@ pub(super) fn present(
                     &format!("Slideshow    {} s    I", p.loader.seconds()),
                     Key(K::I),
                 );
+                item(
+                    if ui.compare.active() {
+                        "Close comparison    F7"
+                    } else {
+                        "Compare video…    F7"
+                    },
+                    Key(K::F7),
+                );
+                item("Frame inspector    F10", Key(K::F10));
                 item("Save frame PNG    F8", Key(K::F8));
                 item("Save contact sheet    F9", Key(K::F9));
                 item("Picture in picture    Y", Key(K::Y));
@@ -884,4 +950,102 @@ pub(super) fn present(
     p.ui.buttons = b.buttons;
     b.c.present();
     Ok(())
+}
+
+fn inspect(c: &mut WindowCanvas, f: &Font, p: &Player, m: &Playback, area: Rect) {
+    let mode = p.ui.inspector;
+    if mode == 0 {
+        return;
+    }
+    let frame = m.shown.unwrap_or_default();
+    let mut desc = format!(
+        "#{}   {:.3} s   {} × {}   {:.3} fps",
+        frame,
+        m.timeline.start(frame, m.fps),
+        m.w,
+        m.h,
+        m.fps
+    );
+    let mut detail = "No AVC block data for this picture".to_string();
+    let x = area.x();
+    let y = area.y();
+    let w = area.width() as i32;
+    let h = area.height() as i32;
+    if let Some(info) = &m.info {
+        let ratio = (m.w * m.h * 3) as f64 / info.bytes.max(1) as f64;
+        desc = format!(
+            "#{}   {}   {} bit   {} bytes   {:.1}× RGB",
+            frame, info.kind, info.depth, info.bytes, ratio
+        );
+        if !p.ui.picture.aligned() {
+            detail = "Reset picture geometry to align the overlay".into()
+        } else if !info.blocks.is_empty() {
+            let qp =
+                info.blocks.iter().map(|v| v.qp as f64).sum::<f64>() / info.blocks.len() as f64;
+            detail = format!(
+                "{} MBs   mean QP {:.1}   {}",
+                info.blocks.len(),
+                qp,
+                ["", "Frame", "Motion L0 / L1", "QP grid"][mode]
+            );
+            let scale =
+                |a: i32, size: i32, n: usize| ((a as f64 * size as f64 / n as f64).round()) as i32;
+            for (i, block) in info.blocks.iter().enumerate() {
+                let bx = (i % info.cols * 16) as i32 - info.crop[0] as i32;
+                let by = (i / info.cols * 16) as i32 - info.crop[1] as i32;
+                if bx >= m.w as i32 || by >= m.h as i32 || bx + 16 <= 0 || by + 16 <= 0 {
+                    continue;
+                }
+                let l = x + scale(bx.max(0), w, m.w);
+                let t = y + scale(by.max(0), h, m.h);
+                let r = x + scale((bx + 16).min(m.w as i32), w, m.w);
+                let b = y + scale((by + 16).min(m.h as i32), h, m.h);
+                let cell = rect(l, t, r - l, b - t);
+                if mode == 3 {
+                    let q = (block.qp.clamp(0, 51) * 5) as u8;
+                    c.set_draw_color(Color::RGB(q, 255 - q, 90));
+                    let _ = c.draw_rect(cell);
+                }
+                if mode == 2 {
+                    for (list, v) in block.motion.iter().enumerate() {
+                        if let Some([dx, dy]) = v {
+                            let a = (l + r) / 2;
+                            let z = (t + b) / 2;
+                            let u = (a + scale(*dx, w, 4 * m.w)).clamp(x, x + w - 1);
+                            let v = (z + scale(*dy, h, 4 * m.h)).clamp(y, y + h - 1);
+                            c.set_draw_color(if list == 0 {
+                                Color::RGB(58, 244, 239)
+                            } else {
+                                GOLD
+                            });
+                            let _ = c.draw_line((a, z), (u, v));
+                            let _ = c.draw_point((u, v));
+                        }
+                    }
+                }
+                if cell.contains_point(p.ui.mouse) {
+                    c.set_draw_color(WHITE);
+                    let _ = c.draw_rect(cell);
+                    let mv = |m: Option<[i32; 2]>| {
+                        m.map_or_else(
+                            || "–".to_string(),
+                            |[u, v]| format!("{:.2},{:.2}", u as f64 / 4., v as f64 / 4.),
+                        )
+                    };
+                    detail = format!(
+                        "MB {}   QP {}   {}   L0 {}   L1 {}",
+                        i,
+                        block.qp,
+                        if block.large { "8×8" } else { "4×4" },
+                        mv(block.motion[0]),
+                        mv(block.motion[1])
+                    );
+                }
+            }
+        }
+    }
+    let baseline = y + (h - 46).max(0);
+    fill(c, rect(x, baseline, w, 46), PANEL);
+    label(c, f, &desc, x + 6, baseline + 3, 14., WHITE, w - 12);
+    label(c, f, &detail, x + 6, baseline + 24, 13., GOLD, w - 12)
 }

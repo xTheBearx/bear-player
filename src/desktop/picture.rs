@@ -30,6 +30,9 @@ const RATIOS: [(&str, f64); 5] = [
     ("2.39", 2.39),
 ];
 impl Picture {
+    pub fn aligned(&self) -> bool {
+        self.turns == 0 && !self.mirror && self.crop == 0 && self.zoom == 0
+    }
     pub fn reset_frame(&mut self) {
         self.last = None;
     }

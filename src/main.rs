@@ -88,6 +88,7 @@ impl Player {
             m.delay = self.sound.delay;
             m.seek(self.pos)
         }
+        self.ui.compare.seek(self.pos);
         self.head = self.pos
     }
     fn start(&mut self, i: usize, restore: bool) {
@@ -96,6 +97,7 @@ impl Player {
             return;
         }
         self.marks = [None; 2];
+        self.ui.compare.close();
         self.idx = i % self.list.len();
         self.seek(0.);
         self.discard_mark();
@@ -176,6 +178,17 @@ impl Player {
     fn tick(&mut self, dt: f64) -> Result<(), String> {
         self.poll_open();
         self.ui.behind = false;
+        match self.ui.compare.poll(self.pos) {
+            Ok(false) => {
+                self.audio.pause();
+                return Ok(());
+            }
+            Err(e) => {
+                self.ui.compare.close();
+                self.msg = e
+            }
+            _ => (),
+        }
         if !self.playing {
             self.audio.pause();
             return Ok(());
@@ -272,6 +285,20 @@ impl Player {
         {
             self.seek(a);
             return Ok(());
+        }
+        if self.pos < m.duration() && self.ui.compare.active() {
+            match self.ui.compare.poll(self.pos) {
+                Ok(false) => {
+                    self.audio.pause();
+                    self.ui.behind = false;
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.ui.compare.close();
+                    self.msg = e
+                }
+                _ => (),
+            }
         }
         if self.pos < m.duration() && !m.poll(self.pos)? {
             self.pos = previous;

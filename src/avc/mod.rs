@@ -1299,6 +1299,46 @@ impl Decoder {
                 });
             }
         }
+        if m.capture_info {
+            // Report the motion at the central 4x4 partition of each macroblock.
+            // Separate fields and MBAFF have different spatial grids.
+            let blocks = if self.parity.is_none() && !self.mbaff {
+                qps.iter()
+                    .enumerate()
+                    .map(|(mb, q)| {
+                        let k = (mb / cols * 4 + 2) * cols * 4 + (mb % cols) * 4 + 2;
+                        let motion = if let Some(bi) = &bi {
+                            [bi.v[0][k].map(|v| v.1), bi.v[1][k].map(|v| v.1)]
+                        } else {
+                            [vectors[k].map(|v| v.1), None]
+                        };
+                        crate::BlockInfo {
+                            qp: q[0] as i16 - bias_q as i16,
+                            motion,
+                            large: large[mb],
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            m.info = Some(std::sync::Arc::new(crate::FrameInfo {
+                kind: if idr {
+                    "IDR"
+                } else if b {
+                    "B"
+                } else if p {
+                    "P"
+                } else {
+                    "I"
+                },
+                bytes: 0,
+                depth: 8 + self.depth,
+                cols,
+                crop: [self.crop_x, self.crop_y],
+                blocks,
+            }));
+        }
         let field_picture = flags.contains(&true);
         if field_picture {
             pairs::weave(&mut planes, &flags)

@@ -3,6 +3,7 @@ import array
 from field_cabac import payload
 import base64
 import math
+import json
 import os
 import subprocess as sp
 import tempfile
@@ -442,6 +443,19 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","video.y4m","-c:v","libx264","-profile:v","main","-threads:v","1",
        "-x264-params","bframes=2:ref=1:b-pyramid=none:weightp=0:weightb=0","main.h264")
     ff("-f","lavfi","-i","testsrc2=s=160x120:d=2",*high,"-g","25","gops.mp4")
+    frames=json.loads(sp.check_output(["ffprobe","-v","error","-select_streams","v:0",
+        "-show_entries","frame=pkt_size,pict_type","-of","json","gops.mp4"],cwd=root))["frames"]
+    order=[*range(len(frames)),3,30,19,0]
+    records=sp.check_output([Path("target/release/examples")/("inspect.exe" if os.name=="nt" else "inspect"),root/"gops.mp4",*map(str,order)],text=True).splitlines()
+    assert len(records)==len(order)
+    movement=0
+    for expected,record in zip(order,records):
+        i,kind,size,moving=record.split()
+        assert int(i)==expected and int(size)==int(frames[expected]["pkt_size"])
+        assert ("I" if kind=="IDR" else kind)==frames[expected]["pict_type"]
+        movement+=int(moving)
+    assert movement>0
+    print("AVC inspector frame type and size matched ffprobe after seeks")
     ff("-i","video.y4m",*high,"-x264-params","cabac=0:ref=1:bframes=0","high-cavlc.h264")
     ff("-i","gops.mp4","-f","lavfi","-i","sine=frequency=440:duration=2:sample_rate=48000",
        "-c:v","copy","-c:a","aac","-aac_pns","0","clean.mp4")

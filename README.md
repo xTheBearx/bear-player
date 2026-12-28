@@ -201,3 +201,9 @@ The Large media workflow can also be launched manually. It tests one fully alloc
 The renderer uses AVC video usability information, MP4 nclx/nclc or Matroska Colour metadata for 4:2:0 video. It supports full and limited range, BT.601, BT.709 and BT.2020 non-constant luminance. Untagged content keeps the limited-range BT.601 fallback. AVC metadata takes precedence. MPEG-2 sequence display information and full-range Y4M tags are also recognized.
 
 PQ and HLG are mapped to 8-bit SDR for the desktop, thumbnails and captures. Conversion keeps the original AVC sample depth through the matrix and applies a highlight knee in linear light. The HLG reference display is 1,000 cd/m². This is a fixed rendering policy. Dynamic metadata, display profiling and native HDR output are unsupported.
+
+### Compare and inspect
+
+While a video is open, choose **Compare video** in the Video menu or press **F7**. Pick the reference file. Both views follow the primary timestamp on playback, pause, seek and stepping. Only the primary soundtrack plays. The reference holds its last frame if it finishes first. F7 closes the comparison. Each pane shows its source frame number.
+
+**F10** cycles through frame information, motion vectors, a quantization grid and off. For indexed AVC files, the inspector shows picture type, bit depth, compressed packet bytes and the ratio to RGB24. Hover over a macroblock for the luma quantizer, transform size and motion at the central 4×4 partition in pixels. Cyan shows list 0, gold list 1. Green-to-red grid colors indicate increasing quantization. Reset rotation, mirror, crop and zoom to see the spatial overlay. Field and MBAFF pictures currently show frame data only. Other codecs provide basic timestamp, dimensions and frame rate.

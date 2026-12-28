@@ -26,7 +26,24 @@ mod timing;
 mod transport;
 mod vorbis;
 pub use timing::Timeline;
+#[derive(Clone, Debug)]
+pub struct BlockInfo {
+    pub qp: i16,
+    pub motion: [Option<[i32; 2]>; 2],
+    pub large: bool,
+}
+#[derive(Clone, Debug)]
+pub struct FrameInfo {
+    pub kind: &'static str,
+    pub bytes: usize,
+    pub depth: usize,
+    pub cols: usize,
+    pub crop: [usize; 2],
+    pub blocks: Vec<BlockInfo>,
+}
 pub struct Media {
+    pub info: Option<std::sync::Arc<FrameInfo>>,
+    capture_info: bool,
     movie: Option<Box<movie::Movie>>,
     system: Option<Box<transport::System>>,
     stream: Option<stream::Stream>,
@@ -65,6 +82,8 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             movie: None,
+            info: None,
+            capture_info: false,
             system: None,
             stream: None,
             origin: 0,

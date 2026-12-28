@@ -129,7 +129,10 @@ pub(super) struct Movie {
     vcursor: usize,
     shown: Option<usize>,
     group_start: usize,
-    pending: std::collections::BTreeMap<usize, (Vec<u8>, Option<usize>)>,
+    pending: std::collections::BTreeMap<
+        usize,
+        (Vec<u8>, Option<usize>, Option<std::sync::Arc<FrameInfo>>),
+    >,
     audio_decoder: aac::Decoder,
     video_decoder: avc::Decoder,
     config: Vec<u8>,
@@ -409,7 +412,8 @@ impl Movie {
             return Some(());
         }
         if !retain {
-            if let Some((v, order)) = self.pending.remove(&index) {
+            if let Some((v, order, info)) = self.pending.remove(&index) {
+                m.info = info;
                 m.first_field = order;
                 m.frames = vec![v];
                 self.shown = Some(index);
@@ -432,6 +436,8 @@ impl Movie {
                 m.frames.clear()
             }
             let data = read(r, self.video[self.vcursor])?;
+            m.capture_info = !retain;
+            m.info = None;
             if self.size == 0 {
                 let before = m.frames.len();
                 let mut start = 0;
@@ -447,6 +453,9 @@ impl Movie {
                 }
             } else {
                 self.video_decoder.packet(m, &data, self.size)?
+            }
+            if let Some(info) = m.info.as_mut() {
+                std::sync::Arc::make_mut(info).bytes = data.len()
             }
             if self.video_decoder.poc == 0 {
                 self.group_start = self.vcursor
@@ -469,7 +478,7 @@ impl Movie {
                     return None;
                 }
                 self.pending
-                    .insert(display, (m.frames.pop()?, m.first_field));
+                    .insert(display, (m.frames.pop()?, m.first_field, m.info.take()));
             }
         }
         None
@@ -541,6 +550,7 @@ impl Movie {
             return self.video(file, m, index, false);
         }
         if self.gap.is_some_and(|(a, b)| (a..b).contains(&index)) {
+            m.info = None;
             m.frames = vec![vec![0; m.w * m.h * 3]];
             m.first_field = None;
             return Some(());

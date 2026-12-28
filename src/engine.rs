@@ -131,6 +131,7 @@ impl Loader {
     }
 }
 struct Image {
+    info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
     field: Option<usize>,
     pixels: Vec<u8>,
@@ -158,6 +159,7 @@ pub struct Playback {
     tracks: usize,
     captions: Vec<Vec<Cue>>,
     pub shown: Option<usize>,
+    pub info: Option<Arc<bear_player::FrameInfo>>,
     pub dropped: u64,
     pub recovered: u64,
     end: bool,
@@ -201,6 +203,7 @@ impl Playback {
             tracks: media.audio_tracks(),
             captions: media.subtitle_tracks().to_vec(),
             shown: None,
+            info: None,
             dropped: 0,
             recovered: 0,
             end: false,
@@ -338,6 +341,7 @@ impl Playback {
             if let Some(last) = self.shown {
                 self.dropped += image.index.saturating_sub(last + 1) as u64;
             }
+            self.info = image.info;
             self.shown = Some(image.index);
             self.first_field = image.field;
             self.frames = vec![image.pixels];
@@ -379,6 +383,7 @@ fn produce(
             );
             Some(Image {
                 index: frame,
+                info: media.info.clone(),
                 field: media.first_field,
                 // Fixed-stride Y4M can always reload the same frame on a seek.
                 pixels: if media.is_streaming()
