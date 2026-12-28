@@ -453,13 +453,18 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 {
                     e
                 }
-                _ if whole && let Some(p) = resume(input, at + 1, limit) => {
-                    layout.damaged = true;
-                    gaps += 1;
-                    at = p;
-                    continue;
-                }
                 _ => {
+                    let next = if whole {
+                        resume(input, at + 1, limit)
+                    } else {
+                        None
+                    };
+                    if let Some(p) = next {
+                        layout.damaged = true;
+                        gaps += 1;
+                        at = p;
+                        continue;
+                    }
                     if at < end && limit < end || !whole {
                         layout.damaged = true
                     }

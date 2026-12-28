@@ -85,15 +85,15 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
-| ASF video | WMV1, WMV2 and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
+| ASF video | WMV1, WMV2 without J-frames, and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
 | ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Voice mono ten- and sixteen-pole comfort noise, fixed-codebook speech and adaptive speech types 2–16 with spectral denoising and pitch enhancement checked against seven Windows encoder profiles. Experimental WMA Lossless literal blocks, independent channel boundaries, joint stereo and one to eight prediction stages with resets and continuations, including unprefixed Windows profile 0x01a1. Experimental WMA Pro one- to eight-channel vector and run/level frames tested at 36 rates from 8 to 192 kHz in WAV and ASF. Low-rate 32 kHz profile 0x20c6 plays base audio only. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
 | M1V, M2V, MPG, MPEG, VOB | MPEG-1 and MPEG-2 in 4:2:0, 4:2:2 and 4:4:4 with frame and field pictures and every prediction mode. Layer II/III and AC-3 audio in program streams |
-| TS, MTS, M2TS | First program with H.264, H.265, MPEG-1/2 or VC-1 video and AAC, AC-3, E-AC-3 or Layer II/III audio |
+| TS, MTS, M2TS | First program with H.264, H.265, MPEG-1/2 or VC-1 video and AAC (ADTS or LATM), AC-3, E-AC-3, Opus or Layer II/III audio |
 | MP3 | MPEG-1/2/2.5 Layer III from 8 to 48 kHz, CBR, VBR and free format, tags, gapless trimming |
-| AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS or MP4. No SSR, ELD or LD |
+| AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS, LATM in transport streams, or MP4. No SSR, ELD, LD or USAC |
 | H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
-| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM |
+| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby or DTS data stored as samples is reported instead of played as noise |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
 | AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, OBU, WebM, Matroska and MP4, including fragmented MP4 |

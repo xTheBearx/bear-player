@@ -1,7 +1,7 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, avc, hevc, mp2, mp3, vp9};
+use crate::{aac, ac3, avc, hevc, mp2, mp3, opus, vp9};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -37,9 +37,56 @@ pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
         _ => None,
     }
 }
+/// Header and packet size of Opus in a transport stream, and the samples to
+/// drop at the start.
+fn opus(b: &[u8]) -> Option<(usize, usize, usize)> {
+    if b.len() < 4 || b[0] != 0x7f || b[1] & 0xe0 != 0xe0 {
+        return None;
+    }
+    let mut at = 2;
+    let mut size = 0;
+    loop {
+        let v = *b.get(at)?;
+        at += 1;
+        size += v as usize;
+        if v < 255 {
+            break;
+        }
+    }
+    let mut trim = 0;
+    if b[1] & 16 != 0 {
+        trim = number(b.get(at..at + 2)?) as usize & 0x1fff;
+        at += 2
+    }
+    if b[1] & 8 != 0 {
+        at += 2
+    }
+    if b[1] & 4 != 0 {
+        at += 1 + *b.get(at)? as usize
+    }
+    (size > 0).then_some((at, size, trim))
+}
 /// Rate, bytes and samples of a self-contained sound frame.
-fn sync(codec: &Codec, b: &[u8]) -> Option<(usize, usize, usize)> {
+fn sync(codec: &Codec, latm: &mut Option<aac::Latm>, b: &[u8]) -> Option<(usize, usize, usize)> {
     match codec {
+        Codec::Aac if aac::loas(b).is_some() => {
+            let n = aac::loas(b)?;
+            // Not every packet describes the stream.
+            if let Some((l, _)) = b.get(..n).and_then(|b| aac::Latm::read(b, *latm)) {
+                *latm = Some(l)
+            }
+            if latm.is_none() && b.len() < n {
+                // The description may follow when all of it has been read.
+                return Some((48000, n, 1024));
+            }
+            let l = (*latm)?;
+            Some((aac::RATES[l.idx], n, 1024 * l.blocks))
+        }
+        Codec::Opus => {
+            let (head, size, _) = opus(b)?;
+            let unit = opus::duration(b.get(head..)?)?;
+            Some((48000, head + size, unit))
+        }
         Codec::Aac => {
             let (i, _, _, len) = aac::header(b)?;
             Some((aac::RATES[i], len, 1024 * aac::blocks(b)))
@@ -70,6 +117,9 @@ pub struct Splitter {
     packets: Vec<Packet>,
     format: Option<(usize, usize)>,
     channels: usize,
+    latm: Option<aac::Latm>,
+    /// Samples to drop at the start.
+    trim: usize,
     broken: bool,
     /// Frames since the last gap.
     run: usize,
@@ -85,6 +135,8 @@ impl Splitter {
             packets: vec![],
             format: None,
             channels: 0,
+            latm: None,
+            trim: 0,
             broken: false,
             run: 0,
         }
@@ -112,7 +164,7 @@ impl Splitter {
         while let Some(b) = self.buffer.get(at..)
             && b.len() >= 8
         {
-            let frame = sync(&self.codec, b).filter(|f| f.1 > 0);
+            let frame = sync(&self.codec, &mut self.latm, b).filter(|f| f.1 > 0);
             if let Some((_, n, _)) = frame
                 && b.len() < n + 8
                 && !last
@@ -125,7 +177,7 @@ impl Splitter {
                 let sure = self.run > 4 && same;
                 sure || b
                     .get(f.1..)
-                    .is_none_or(|n| n.len() < 8 || sync(&self.codec, n).is_some())
+                    .is_none_or(|n| n.len() < 8 || sync(&self.codec, &mut self.latm, n).is_some())
             });
             let Some((rate, mut size, unit)) = frame else {
                 at += 1;
@@ -149,11 +201,21 @@ impl Splitter {
                 break;
             }
             if self.format.is_none() {
-                self.channels = channels(&self.codec, b)
+                self.channels = match self.latm {
+                    Some(l) => aac::speakers(l.channels),
+                    None => channels(&self.codec, b),
+                };
+                self.trim = opus(b)
+                    .filter(|_| self.codec == Codec::Opus)
+                    .map_or(0, |o| o.2)
             }
             self.format = Some((rate, unit));
             let start = self.base + at as u64;
             let mut p = Packet::new(start, size, f64::NAN);
+            if self.codec == Codec::Opus {
+                let (head, size, _) = opus(b).unwrap_or_default();
+                p = Packet::new(start + head as u64, size, f64::NAN)
+            }
             p.key = true;
             p.length = unit as f32 / rate as f32;
             p.broken = self.broken && !self.packets.is_empty();
@@ -179,7 +241,12 @@ impl Splitter {
         self.split(true);
         let (rate, _) = self.format?;
         t.rate = rate;
-        t.channels = self.channels;
+        if t.codec != Codec::Opus {
+            t.channels = self.channels
+        }
+        if self.trim > 0 {
+            t.skip = self.trim as f64 / rate as f64
+        }
         t.packets = self.packets;
         Some(())
     }

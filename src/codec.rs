@@ -290,6 +290,7 @@ fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) ->
 pub(crate) enum Sound {
     /// Rate index and channel layout, absent when packets have headers.
     Aac(Box<aac::Decoder>, Option<(usize, usize)>),
+    Latm(Box<aac::Decoder>, Option<aac::Latm>),
     Mpa(Box<mp2::Decoder>, Box<mp3::Decoder>),
     Dolby(Box<ac3::Decoder>),
     Opus(Box<opus::Stream>),
@@ -301,6 +302,17 @@ impl Sound {
     /// The decoder and its output rate. `first` holds some packets.
     pub fn new(t: &Track, first: &[Vec<u8>]) -> Option<(Self, usize)> {
         Some(match t.codec {
+            Codec::Aac if t.private.len() < 2 && first.iter().any(|b| aac::loas(b).is_some()) => {
+                let mut d = Box::<aac::Decoder>::default();
+                let mut layout = None;
+                let mut out = vec![];
+                first
+                    .iter()
+                    .find(|b| d.latm(b, &mut layout, &mut out).is_some());
+                let rate = aac::RATES[layout?.idx] << d.enhanced as usize;
+                d.restart();
+                (Self::Latm(d, layout), rate)
+            }
             Codec::Aac => {
                 let config = if t.private.len() < 2 {
                     None
@@ -363,6 +375,7 @@ impl Sound {
         match self {
             Self::Aac(d, Some((i, n))) => d.packet(data, *i, *n, out),
             Self::Aac(d, None) => d.adts(data, out),
+            Self::Latm(d, layout) => d.latm(data, layout, out),
             Self::Mpa(low, high) => {
                 // A packet of some files holds several frames.
                 let mut b = data;
@@ -405,8 +418,8 @@ impl Sound {
     pub fn preroll(&self, unit: usize) -> usize {
         match self {
             // Replicated bands build on the packets since their last header.
-            Self::Aac(d, _) if d.adaptive() => 128,
-            Self::Aac(..) | Self::Vorbis(_) => 2,
+            Self::Aac(d, _) | Self::Latm(d, _) if d.adaptive() => 128,
+            Self::Aac(..) | Self::Latm(..) | Self::Vorbis(_) => 2,
             Self::Mpa(..) => 48,
             Self::Dolby(_) => ac3::preroll(unit),
             // Predicted band energies settle within 240 ms.
@@ -416,7 +429,7 @@ impl Sound {
     }
     pub fn reset(&mut self) {
         match self {
-            Self::Aac(d, _) => d.restart(),
+            Self::Aac(d, _) | Self::Latm(d, _) => d.restart(),
             Self::Mpa(a, b) => {
                 a.reset();
                 **b = Default::default()

@@ -745,6 +745,33 @@ pub(super) fn duration(packet: &[u8]) -> Option<usize> {
     let n = count * frame_size(toc);
     (1..=5760).contains(&n).then_some(n)
 }
+/// Identification header for a channel code of a transport stream.
+pub(super) fn head(code: usize) -> Option<Vec<u8>> {
+    // Streams, pairs and order of up to eight channels, as in Ogg files.
+    const ORDER: [&[u8]; 9] = [
+        &[0, 1],
+        &[0],
+        &[0, 1],
+        &[0, 2, 1],
+        &[0, 1, 2, 3],
+        &[0, 4, 1, 2, 3],
+        &[0, 4, 1, 2, 3, 5],
+        &[0, 4, 1, 2, 3, 5, 6],
+        &[0, 6, 1, 2, 3, 4, 5, 7],
+    ];
+    let order = ORDER.get(code)?;
+    let mut b = b"OpusHead\x01".to_vec();
+    b.push(order.len() as u8);
+    b.extend([0; 8]);
+    if code < 3 && code > 0 {
+        b.push(0);
+        return Some(b);
+    }
+    let streams = [2, 1, 1, 2, 2, 3, 4, 4, 5][code];
+    b.extend([1, streams, order.len() as u8 - streams]);
+    b.extend_from_slice(order);
+    Some(b)
+}
 /// Packet decoder for one stream with any channel mapping.
 pub(super) struct Stream {
     mix: Vec<Mix>,

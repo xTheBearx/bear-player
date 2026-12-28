@@ -41,11 +41,20 @@ def compare_audio(name, delay=0):
     assert rms < 0.0001, (name, rms)
 
 
+def native(name):
+    """Decoded samples. Colours are converted at full precision, so bytes
+    computed from shortened samples do not match the display."""
+    example("conform", name, root/"samples.raw")
+    return (root/"samples.raw").read_bytes()
+
+
 def compare_video(name,frames=13,lossy_idct=False):
     if name in ("ten.h264","twelve.h264","ten.hevc","av1-10bit.ivf","av1-12bit.ivf"):
         depth = 12 if name in ("twelve.h264","av1-12bit.ivf") else 10
         full = ff("-i", name, "-vsync", "0", "-pix_fmt", f"yuv420p{depth}le", "-f", "rawvideo", "-")
-        raw = bytes(v >> (depth-8) for v in array.array("H", full))
+        assert len(full) == frames * 57600 and native(name) == full, name
+        print(name, frames, "matching pictures at", depth, "bits")
+        return
     else:
         raw = ff("-i", name, "-vsync", "0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
     assert len(raw) == frames * 28800, name
@@ -483,7 +492,9 @@ with tempfile.TemporaryDirectory() as temp:
         (root/name).write_bytes(base64.b64decode(encoded))
         raw=ff("-i",name,"-f","rawvideo","-")
         if depth>8:
-            raw=bytes(v>>(depth-8) for v in array.array("H",raw))
+            assert len(raw)==w*h*3 and native(name)==raw,name
+            example("seek",name)
+            continue
         assert len(raw)==w*h*3//2
         expected=bytearray()
         for i in range(w*h):
@@ -1304,7 +1315,10 @@ with tempfile.TemporaryDirectory() as temp:
                "-pix_fmt",fmt,"-c:v","libvpx-vp9","-threads","1","-b:v","250k","-g","10",name)
             samples=ff("-i",name,"-pix_fmt",fmt,"-f","rawvideo","-")
             if depth>8:
-                samples=bytes(v>>(depth-8) for v in array.array("H",samples))
+                assert native(name)==samples,name
+                example("seek",name)
+                print(name,"20 matching pictures and indexed seeks")
+                continue
             size=19200+2*{"420":4800,"422":9600,"444":19200}[grid]
             assert len(samples)==20*size
             raw=name+".y4m"
@@ -1320,7 +1334,10 @@ with tempfile.TemporaryDirectory() as temp:
            "-pix_fmt",fmt,"-c:v","libvpx-vp9","-threads","1","-lossless","1",name)
         planes=ff("-i",name,"-pix_fmt",fmt,"-f","rawvideo","-")
         if depth>8:
-            planes=bytes(v>>(depth-8) for v in array.array("H",planes))
+            assert len(planes)==12*115200 and native(name)==planes,name
+            example("seek",name)
+            print(name,"12 matching lossless pictures and indexed seeks")
+            continue
         expected=bytearray(12*57600)
         for frame in range(12):
             start=frame*57600

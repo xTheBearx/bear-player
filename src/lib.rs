@@ -239,7 +239,17 @@ impl Media {
         if b.len() > LIMIT {
             return Err("File exceeds 512 MiB".into());
         }
-        Self::decode(&b).ok_or_else(|| format!("Unsupported or invalid file: {}", path.display()))
+        Self::decode(&b).ok_or_else(|| {
+            let start = &b[..b.len().min(1 << 16)];
+            match pcm::disguised(start).filter(|_| b.starts_with(b"RIFF")) {
+                Some(name) => {
+                    format!(
+                        "This WAV file holds {name} for a digital output, which cannot be decoded"
+                    )
+                }
+                None => format!("Unsupported or invalid file: {}", path.display()),
+            }
+        })
     }
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut m = Self::default();

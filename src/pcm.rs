@@ -300,6 +300,26 @@ fn read<R: Read + Seek>(r: &mut R, pos: u64, n: usize) -> Option<Vec<u8>> {
 const W64: [u8; 12] = [
     0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a,
 ];
+/// Compressed surround sound stored as if it were samples, meant for a
+/// digital output. As samples it is loud noise.
+pub(super) fn disguised(b: &[u8]) -> Option<&'static str> {
+    let find = |key: &[u8]| b.windows(key.len()).position(|w| w == key);
+    let repeated = |key: &[u8]| {
+        let i = find(key)? + key.len();
+        b[i..].windows(key.len()).any(|w| w == key).then_some(i)
+    };
+    // IEC 61937 bursts begin with two sync words and the kind of data.
+    if let Some(i) = repeated(b"\x72\xf8\x1f\x4e") {
+        return Some(match b.get(i)? & 31 {
+            1 | 21 => "Dolby Digital",
+            11..=13 | 17 => "DTS",
+            22 => "Dolby TrueHD",
+            _ => "Compressed sound",
+        });
+    }
+    let dts: [&[u8]; 2] = [b"\xff\x1f\x00\xe8", b"\xfe\x7f\x01\x80"];
+    dts.iter().find_map(|k| repeated(k)).map(|_| "DTS")
+}
 impl Source {
     /// Lengths beyond the end of the file belong to interrupted recordings
     /// and downloads. Play what is there.
@@ -329,6 +349,9 @@ impl Source {
                 let all = s.len.div_ceil(stride) * f.unit as u64;
                 s.count = Some(s.count.filter(|n| *n > 0).unwrap_or(all).min(all));
             }
+        }
+        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
+            return None;
         }
         (s.len > 0).then_some(s)
     }
@@ -492,6 +515,15 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             Some(())
         }
     }
+}
+#[test]
+fn surround_in_samples() {
+    let mut b = vec![0; 64];
+    assert_eq!(disguised(&b), None);
+    b.extend(b"\x72\xf8\x1f\x4e\x01\x00\x00\x38");
+    assert_eq!(disguised(&b), None);
+    b.extend_from_within(..);
+    assert_eq!(disguised(&b), Some("Dolby Digital"));
 }
 #[test]
 fn adpcm_blocks() {

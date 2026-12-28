@@ -66,7 +66,7 @@ For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for
 
 ### Transport streams
 
-Open .ts, .mts and .m2ts files with 188-byte, 192-byte timestamped or 204-byte packets. The first program with a supported track is used. H.264, H.265, MPEG-1/2 and VC-1 video and AAC, AC-3, E-AC-3 and Layer II and III audio are supported. Streams without program tables are recognized by their contents. Clock jumps and lost packets are bridged. Scrambled streams are unsupported.
+Open .ts, .mts and .m2ts files with 188-byte, 192-byte timestamped or 204-byte packets. The first program with a supported track is used. H.264, H.265, MPEG-1/2 and VC-1 video and AAC in ADTS or LATM, AC-3, E-AC-3, Opus and Layer II and III audio are supported. Streams without program tables are recognized by their contents. Clock jumps and lost packets are bridged. Scrambled streams are unsupported.
 
 ### MPEG video, systems and Layer II
 
@@ -614,9 +614,8 @@ from other decoders. Tests compare sample counts and channel waveforms.
 CELT supports 2.5, 5, 10 and 20 ms frames. It decodes band energy,
 pulse vectors, stereo coupling and time-frequency changes, then applies
 the inverse MDCT, overlap-add, pitch filter and de-emphasis. The regression
-suite checks final entropy ranges on synthetic vectors. Spectral folding
-is approximate and transient anti-collapse noise injection is pending.
-The decoder reads the anti-collapse flag to preserve bit alignment.
+suite checks final entropy ranges on synthetic vectors. On the twelve official
+test vectors the output is as close to the reference as that of FFmpeg.
 
 Hybrid frames share a range decoder between wideband SILK and the upper
 CELT bands. Mode changes use redundant CELT audio when available. Without

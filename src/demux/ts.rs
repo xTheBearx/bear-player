@@ -216,7 +216,7 @@ impl Stream {
             Codec::Avc | Codec::Hevc | Codec::Mpeg => {
                 frames::Framer::new(&track.codec).map_or(Sink::None, |f| Sink::Video(Box::new(f)))
             }
-            Codec::Aac | Codec::Mpa | Codec::Dolby => {
+            Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Opus => {
                 Sink::Audio(Box::new(frames::Splitter::new(&track.codec, false)))
             }
             Codec::Vc1 | Codec::Pcm => Sink::Whole(vec![]),
@@ -314,10 +314,11 @@ impl Stream {
 fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
     let name = |s: &str| Codec::Other(s.into());
     let mut language = String::new();
+    let mut speakers = 2;
     let mut codec = match kind {
         1 | 2 => Codec::Mpeg,
         3 | 4 => Codec::Mpa,
-        0x0f => Codec::Aac,
+        0x0f | 0x11 => Codec::Aac,
         0x1b => Codec::Avc,
         0x24 => Codec::Hevc,
         0xea => Codec::Vc1,
@@ -327,7 +328,6 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         0x82 | 0x85 | 0x86 | 0xa2 => name("DTS"),
         0x83 => name("Dolby TrueHD"),
         0x10 => name("MPEG-4 Part 2"),
-        0x11 => name("AAC in LATM"),
         0x33 => name("H.266 / VVC"),
         0x90 | 0x91 => name("Blu-ray subtitles"),
         _ => name("Data"),
@@ -342,10 +342,11 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
                 language = String::from_utf8_lossy(&body[..3]).to_ascii_lowercase()
             }
             _ if kind != 6 => (),
+            (0x7f, _) if n >= 2 && body[0] == 0x80 => speakers = body[1] as usize,
             (0x6a | 0x7a, _) | (5, Some(b"AC-3" | b"EAC3")) => codec = Codec::Dolby,
             (5, Some(b"HEVC")) => codec = Codec::Hevc,
             (5, Some(b"VC-1")) => codec = Codec::Vc1,
-            (5, Some(b"Opus")) => codec = name("Opus in MPEG-TS"),
+            (5, Some(b"Opus")) => codec = Codec::Opus,
             (5, Some(b"AV01")) => codec = name("AV1 in MPEG-TS"),
             (5, Some(b"BSSD")) => codec = name("SMPTE 302M"),
             (0x7b, _) | (5, Some(b"DTS1" | b"DTS2" | b"DTS3")) => codec = name("DTS"),
@@ -356,6 +357,13 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         desc = &desc[2 + n..]
     }
     let mut t = Track::new(codec, format!("{kind:#04x}"));
+    if t.codec == Codec::Opus {
+        t.channels = speakers.max(2);
+        match crate::opus::head(speakers) {
+            Some(b) => t.private = b,
+            None => t.codec = name("Opus with an unusual channel layout"),
+        }
+    }
     t.language = language;
     t
 }

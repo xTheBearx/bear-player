@@ -962,6 +962,31 @@ impl Decoder {
             });
         &mut self.tracks[i]
     }
+    /// One LATM packet including its LOAS header.
+    pub fn latm(
+        &mut self,
+        b: &[u8],
+        last: &mut Option<Latm>,
+        out: &mut Vec<[f32; 2]>,
+    ) -> Option<()> {
+        let (layout, start) = Latm::read(b, *last)?;
+        *last = Some(layout);
+        let mut r = Bits::new(b);
+        r.pos = start;
+        for _ in 0..layout.blocks {
+            let mut n = layout.fixed.unwrap_or(0);
+            while layout.fixed.is_none() {
+                let v = r.get(8)?;
+                n += 8 * v;
+                if v < 255 {
+                    break;
+                }
+            }
+            let data = piece(&mut r, n)?;
+            self.packet(&data, layout.idx, layout.channels, out)?
+        }
+        Some(())
+    }
     /// One ADTS frame including its header.
     pub fn adts(&mut self, b: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
         let (idx, nc, start, _) = header(b)?;
@@ -1275,22 +1300,129 @@ fn rate_index(r: &mut Bits) -> Option<usize> {
         i => (i < 13).then_some(i),
     }
 }
+/// Size of a LATM packet with its LOAS header.
+pub fn loas(b: &[u8]) -> Option<usize> {
+    let h = b.get(..3)?;
+    let n = (h[1] as usize & 31) << 8 | h[2] as usize;
+    (h[0] == 0x56 && h[1] >> 5 == 7 && n > 1).then_some(n + 3)
+}
+/// Layout of LATM packets, ISO 14496-3 section 1.7. It is repeated now and
+/// then, and the packets in between refer to it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Latm {
+    pub idx: usize,
+    pub channels: usize,
+    /// Raw data blocks for each packet.
+    pub blocks: usize,
+    /// Size in bits if all blocks have the same.
+    fixed: Option<usize>,
+}
+impl Latm {
+    /// The layout in a packet, or `last` if the packet refers to it. Also
+    /// returns the position of the first block.
+    pub fn read(b: &[u8], last: Option<Self>) -> Option<(Self, usize)> {
+        let mut r = Bits::new(b);
+        r.skip(24)?;
+        if r.flag()? {
+            return Some((last?, r.pos));
+        }
+        let value = |r: &mut Bits| {
+            let n = r.get(2)?;
+            r.get(8 * (n + 1))
+        };
+        let version = r.flag()?;
+        if version {
+            // The second variant is reserved.
+            if r.flag()? {
+                return None;
+            }
+            value(&mut r)?;
+        }
+        // One program with one layer.
+        r.skip(1)?;
+        let blocks = r.get(6)? + 1;
+        if r.get(7)? != 0 {
+            return None;
+        }
+        let channels;
+        let idx;
+        if version {
+            let n = value(&mut r)?;
+            let data = piece(&mut r, n)?;
+            (idx, channels) = config(&data)?
+        } else {
+            let start = r.pos;
+            let n = (r.end - start).min(8 * 256);
+            let data = piece(&mut r, n)?;
+            let mut c = Bits::new(&data);
+            (idx, channels) = parse(&mut c, false)?;
+            r.pos = start + c.pos
+        }
+        let fixed = match r.get(3)? {
+            0 => {
+                r.skip(8)?;
+                None
+            }
+            1 => Some((r.get(9)? + 20) * 8),
+            _ => return None,
+        };
+        // Other data follows the blocks and is not needed.
+        if r.flag()? {
+            if version {
+                value(&mut r)?;
+            } else {
+                while r.get(9)? > 255 {}
+            }
+        }
+        if r.flag()? {
+            r.skip(8)?
+        }
+        let layout = Self {
+            idx,
+            channels,
+            blocks,
+            fixed,
+        };
+        Some((layout, r.pos))
+    }
+}
+/// Copy bits to the start of a byte.
+fn piece(r: &mut Bits, mut n: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(n / 8 + 1);
+    while n >= 8 {
+        out.push(r.get(8)? as u8);
+        n -= 8
+    }
+    if n > 0 {
+        out.push((r.get(n)? << (8 - n)) as u8)
+    }
+    Some(out)
+}
+/// Speakers of a stream with these parameters.
+pub fn speakers(channels: usize) -> usize {
+    match channels & 15 {
+        7 => 8,
+        n => n,
+    }
+}
 /// Rate index and stream parameters of an AudioSpecificConfig.
 pub fn config(b: &[u8]) -> Option<(usize, usize)> {
-    let mut r = Bits::new(b);
+    parse(&mut Bits::new(b), true)
+}
+fn parse(r: &mut Bits, extended: bool) -> Option<(usize, usize)> {
     let object = |r: &mut Bits| match r.get(5)? {
         31 => Some(32 + r.get(6)?),
         v => Some(v),
     };
-    let mut kind = object(&mut r)?;
-    let idx = rate_index(&mut r)?;
+    let mut kind = object(r)?;
+    let idx = rate_index(r)?;
     let nc = r.get(4)?;
     let mut extension = None;
     let mut replicated = None;
     if matches!(kind, 5 | 29) {
-        extension = Some(rate_index(&mut r)?);
+        extension = Some(rate_index(r)?);
         replicated = Some(true);
-        kind = object(&mut r)?;
+        kind = object(r)?;
     }
     if !matches!(kind, 1 | 2 | 4) {
         return None;
@@ -1305,17 +1437,18 @@ pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     }
     r.skip(1)?;
     if nc == 0 {
-        setup.places = program(&mut r)?
+        setup.places = program(r)?
     }
     // Backward compatible signalling after the core parameters.
-    if replicated.is_none()
+    if extended
+        && replicated.is_none()
         && r.get(11) == Some(0x2b7)
-        && object(&mut r) == Some(5)
+        && object(r) == Some(5)
         && let Some(present) = r.flag()
     {
         replicated = Some(present);
         if present {
-            extension = Some(rate_index(&mut r)?)
+            extension = Some(rate_index(r)?)
         }
     }
     if setup.frame == 960 {

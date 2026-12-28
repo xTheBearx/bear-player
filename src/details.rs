@@ -743,6 +743,11 @@ fn wave(b: &[u8]) -> Option<(String, Vec<(String, String)>, usize)> {
             name = format!("{kind}, {bits} bits, {}", speakers(short(body, 2)?));
             rate = le(body, 4)?
         }
+        if &b[at..at + 4] == b"data"
+            && let Some(kind) = crate::pcm::disguised(&body[..body.len().min(1 << 16)])
+        {
+            name = format!("{kind} for a digital output (cannot be played)")
+        }
         if &b[at..at + 4] == b"LIST" && body.starts_with(b"INFO") {
             let mut i = 4;
             while let Some(n) = le(body, i + 4) {
