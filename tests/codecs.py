@@ -2059,6 +2059,57 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional stereo, channel gains, band masks and seeks OK")
+    # Every ordinary run/level code with both signs. Read only the code
+    # bits from the project table. The oracle supplies positions and levels.
+    tables=(Path(__file__).resolve().parents[1]/"src/wmapro_vlc.txt").read_text().splitlines()
+    for book in range(2):
+        stem=f"pro-book-{book}"
+        fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,128,16,18,16,4,0,0,64)
+        words=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[book].split()]
+        end,esc=[("0101011","01001010"),("1111111","111100010")][book]
+        data=bytearray()
+        codes=[word for word in words if word not in (end,esc)]
+        assert len(codes)==(270,242)[book]
+        for i,code in enumerate(codes*2):
+            body="00011"+"0"*18+"1"*26+str(book)+code+str(int(i>=len(codes)))+end+"00"
+            packet=f"{i%16:04b}00"+"0"*11+f"{len(body)+11:011b}"+body
+            data+=int(packet.ljust(1024,"0"),2).to_bytes(128,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==2*len(ref)==(2*len(codes)-1)*4096
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+    print("All 512 WMA Professional run/level pairs with both signs OK")
+    # Long VLC prefixes and escaped magnitudes of all three widths.
+    # Use a high bin after the short runs to check the size-dependent run.
+    for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
+                         (96000,4096,28),(192000,8192,28)]:
+        stem=f"pro-escape-{rate}"
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,16000,256,16,18,16,4,0,0,64)
+        data=bytearray()
+        for i in range(34):
+            book=i%2
+            esc=("01001010","111100010")[book]
+            body="00011"+"0"*(n.bit_length()-2)+"10000100"+"1"*bands+str(book)
+            body+=("010000111010001001001","1111110011110000000100")[book]+str(i//2%2)
+            for j,run in enumerate(["0","1000","1001","1010","1011","110"+format(n//2,f"0{n.bit_length()-1}b")]):
+                width=8*(1+j%3)
+                value=(137,327,672)[j%3]+i
+                body+=esc+"1"*(width//8-1)+"0"+format(value,f"0{width}b")+run+str((j+i)%2)
+            body+=("0101011","1111111")[book]+"00"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==2*len(ref)==66*n and max(map(abs,ref))>0.001,stem
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional escaped runs, magnitudes and seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

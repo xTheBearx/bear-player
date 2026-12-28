@@ -65,6 +65,36 @@ fn quantizer(b: &mut Bits<'_>) -> Option<i32> {
     Some(value)
 }
 
+// Vector literals and escaped run/level magnitudes share the same
+// byte-count prefix. The vector code adds a separate magnitude bias.
+fn literal(b: &mut Bits) -> Option<usize> {
+    let mut width = 8;
+    while b.flag()? {
+        width += 8;
+        if width > 24 {
+            return None;
+        }
+    }
+    b.get(width)
+}
+
+fn coefficient(b: &mut Bits, symbol: usize, n: usize) -> Option<(usize, usize)> {
+    if symbol != 65536 {
+        return Some((symbol >> 8, symbol & 255));
+    }
+    let magnitude = literal(b)?;
+    let run = if !b.flag()? {
+        0
+    } else if !b.flag()? {
+        1 + b.get(2)?
+    } else if !b.flag()? {
+        4 + b.get(n.ilog2() as usize)?
+    } else {
+        return None;
+    };
+    Some((run, magnitude))
+}
+
 // Decode a group before reading its sign bits. A four-bin escape
 // splits into two pairs, and each pair can split into literal magnitudes.
 fn group(b: &mut Bits) -> Option<[usize; 4]> {
@@ -83,14 +113,7 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
         for x in pair {
             *x = b.code(128)?;
             if *x == 100 {
-                let mut width = 8;
-                while b.flag()? {
-                    width += 8;
-                    if width > 24 {
-                        return None;
-                    }
-                }
-                *x += b.get(width)?;
+                *x += literal(b)?;
             }
         }
     }
@@ -324,9 +347,10 @@ impl Track {
                     if symbol == 0 {
                         break;
                     }
-                    pos += symbol >> 8;
+                    let (run, magnitude) = coefficient(&mut b, symbol, self.n)?;
+                    pos += run;
                     let bin = spectrum.get_mut(pos)?;
-                    let mag = (symbol & 255) as f64;
+                    let mag = magnitude as f64;
                     *bin = if b.flag()? { -mag } else { mag };
                     pos += 1;
                 }
@@ -455,6 +479,24 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn escaped_run_requires_every_bit() {
+        // Width prefix 110, 24-bit value, long-run prefix and 11 bits.
+        let word = format!("110{:024b}110{:011b}", 100001, 1000);
+        let mut data = [0; 6];
+        for (i, bit) in word.bytes().enumerate() {
+            data[i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        for end in 0..=word.len() {
+            let mut b = Bits::new(&data);
+            b.end = end;
+            assert_eq!(
+                coefficient(&mut b, 65536, 2048),
+                (end == word.len()).then_some((1004, 100001))
+            );
+        }
+        assert!(literal(&mut Bits::new(&[255; 8])).is_none());
+    }
     #[test]
     fn vector_literals_require_complete_magnitudes() {
         // Split into pairs. First pair is (1,1), second pair is split

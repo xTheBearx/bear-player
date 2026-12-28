@@ -333,8 +333,12 @@ The index stores up to four million frame locations. Packets can hold
 multiple frames. A frame can cross one packet boundary, including within
 its length prefix. Seeking reads one predecessor and up to 16 output frames, capped at 65,536 samples per channel.
 
-The two coefficient tables (books 123 and 124) contain 257 and 207
+The two coefficient tables (books 123 and 124) contain 270 and 242
 run/level pairs measured with isolated synthetic pulses of both signs.
+The test suite checks every pair against independent PCM. Each table
+also contains an end marker and an escape for 8-, 16- or 24-bit magnitudes.
+Escapes support zero runs, two-bit short runs and long runs sized to the
+transform. Truncated fields and reserved run prefixes are rejected.
 Book 125 stores scale differences from −6 to +10 with a bias of 16.
 Stepped spectra locate the 18 to 28 scale bands independently at each rate.
 The regression streams exercise both tables, scaling, overlap, silence
@@ -344,7 +348,7 @@ scale envelopes apply after the channel transform, including when only
 one channel has coded coefficients. Comparisons at six rates vary the
 mask, signed vector groups, gain offsets, channel activity and silence
 across seek windows. Unsupported tools include custom stereo matrices,
-multichannel coupling, shorter subframes, run/level escapes and frames
+multichannel coupling, shorter subframes and frames
 extending across more than two packets.
 
 The vector decoder reads groups of four coefficients. Book 126 contains
