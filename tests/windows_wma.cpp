@@ -184,12 +184,20 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, b
 }
 
 int main(int argc, char** argv) {
-    if ((argc != 6 && argc != 7) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    const bool capture = argc == 4 && !std::strcmp(argv[1], "--reference");
+    if ((!capture && argc != 6 && argc != 7) ||
+        FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
     int status = 1;
     try {
-        status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
-            std::atoi(argv[4]) != 0, std::atoi(argv[5]), !std::strcmp(argv[5], "list"),
-            argc == 7 ? argv[6] : nullptr);
+        if (capture) {
+            // Decode a supplied test signal without passing it through an encoder.
+            reference(std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])));
+            status = 0;
+        } else {
+            status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
+                std::atoi(argv[4]) != 0, std::atoi(argv[5]), !std::strcmp(argv[5], "list"),
+                argc == 7 ? argv[6] : nullptr);
+        }
     } catch (HRESULT hr) {
         std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n", static_cast<unsigned long>(hr));
     }

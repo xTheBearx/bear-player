@@ -250,6 +250,30 @@ py -3 tests/windows_wma.py generate target\pro-check --all-formats --case pro --
 python tests/windows_wma.py replay target/pro-check --require-mode pro-long-span --require-mode pro-custom-stereo
 ```
 
+To obtain a Windows reference for an existing short ASF test signal,
+use capture in a Windows SDK Developer Command Prompt. The example
+uses the 32 kHz [Windows encoder signal](https://github.com/ColeSpringer/WaxFlow/blob/689f5a78b526cf996a783dae16ff93848e9cf969/codec/wmapro/testdata/corpus/pro-32000-2ch-16-32k.wma)
+from the WMA Pro corpus. Run the second command on either platform.
+
+```bat
+py -3 tests/windows_wma.py capture target\pro32-check --case pro32 --input pro-32000-2ch-16-32k.wma
+python tests/windows_wma.py replay target/pro32-check
+```
+
+Capture copies the file unchanged, decodes it with Windows and records
+SHA-256 checksums for the input and signed 16-bit reference. Keep the
+entire output directory for replay. Capture accepts one matching lossy
+profile. Lossless verification still requires the original PCM and uses
+generation. Use short, single-stream audio files with stream number 1.
+
+For 32 kHz Pro the report also compares the audio below and above
+8 kHz using a 63-tap half-band filter. Each band lists the RMS levels
+of the player, reference and difference on a scale where 1 is full scale.
+Mismatched lengths leave the band comparison empty. Profile 0x20c6
+currently returns a failing comparison even when the base waveform
+matches. This preserves the reference for reconstruction work and
+prevents partial decoding from counting as verified coverage.
+
 For legacy WMA1, `legacy16` and `legacy22` request mono at 16 and
 22.05 kHz. `legacy` and `legacy48` request stereo at 44.1 and 48 kHz.
 An installed encoder may offer only some of these formats.

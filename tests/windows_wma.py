@@ -1,11 +1,13 @@
-"""Generate Windows Media fixtures on Windows. Replay them on either platform."""
+"""Generate or capture Windows Media fixtures on Windows. Replay on Windows or Linux."""
 import argparse
 import array
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import random
+import shutil
 import struct
 import subprocess
 import sys
@@ -30,6 +32,7 @@ CASES.update({
     "legacy16": (0x160, 16000, 1, 0, 0),
     "legacy22": (0x160, 22050, 1, 0, 0),
     "legacy48": (0x160, 48000, 2, 0, 0),
+    "pro32": (0x162, 32000, 2, 0, 0),
     "pro48": (0x162, 48000, 2, 0, 0),
     "pro44-vbr": (0x162, 44100, 2, 1, 0),
 })
@@ -104,7 +107,7 @@ def invoke(cmd, directory, trace=None):
     return result.stdout
 
 
-def profile(media):
+def audio_format(media):
     # Inspect the ASF stream properties independently so a substituted
     # codec or profile cannot accidentally count as a successful test.
     with media.open("rb") as src:
@@ -122,15 +125,74 @@ def profile(media):
             return None
         if (data[offset:offset+16] == bytes.fromhex("9107dcb7b7a9cf118ee600c00c205365")
                 and data[offset+24:offset+40] == bytes.fromhex("409e69f84d5bcf11a8fd00805f5c442b")):
-            fmt = data[offset+78:offset+length]
-            if len(fmt) < 18:
+            if length < 78:
                 return None
+            n = int.from_bytes(data[offset+64:offset+68], "little")
+            if n < 18 or n > length-78:
+                return None
+            fmt = data[offset+78:offset+78+n]
             tag, channels, rate = struct.unpack_from("<HHI", fmt)
             if tag == 0xfffe and len(fmt) >= 40:
                 tag = struct.unpack_from("<I", fmt, 24)[0]
-            return tag, rate, channels
+            return (tag, rate, channels), fmt
         offset += length
     return None
+
+
+def band_errors(raw, reference):
+    """Compare synchronized stereo PCM above and below one quarter of the rate."""
+    actual = read(raw, "f", 2)
+    expected = read(reference, "h", 2)
+    if len(actual) != len(expected) or len(actual) < 128:
+        return None
+    # A 63-tap symmetric half-band FIR. Omit zero taps and both edges.
+    taps = [(2*k, math.sin(math.pi*k/2)/(math.pi*k) *
+             (0.54 + 0.46*math.cos(math.pi*k/31))) for k in range(1, 32, 2)]
+    norm = 0.5 + 2*sum(w for _, w in taps)
+    energy = [[0., 0., 0.] for _ in range(2)]
+    count = len(actual)-124
+    for i in range(62, len(actual)-62):
+        a = actual[i]*0.5
+        b = expected[i]*0.5
+        for k, weight in taps:
+            a += (actual[i-k]+actual[i+k])*weight
+            b += (expected[i-k]+expected[i+k])*weight
+        a /= norm
+        b /= norm*32768
+        for band, x, y in ((0, a, b), (1, actual[i]-a, expected[i]/32768-b)):
+            energy[band][0] += x*x
+            energy[band][1] += y*y
+            energy[band][2] += (x-y)**2
+    return {label: dict(player_rms=math.sqrt(x/count), reference_rms=math.sqrt(y/count),
+                        error_rms=math.sqrt(error/count))
+            for label, (x, y, error) in zip(("below_8k", "above_8k"), energy)}
+
+
+def digest(path):
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024*1024), b""):
+            checksum.update(block)
+    return checksum.hexdigest()
+
+
+def capture_fixture(folder, name, media):
+    case = CASES[name]
+    info = audio_format(media)
+    if not info or info[0] != case[:3]:
+        raise ValueError(f"input does not match {name}")
+    directory = folder/name
+    directory.mkdir()
+    target = directory/"sample.wma"
+    shutil.copyfile(media, target)
+    log = invoke([folder/"windows_wma.exe", "--reference", *map(str, case[1:3])], directory)
+    (directory/"profile.txt").write_bytes(log)
+    metadata = dict(source="windows-decoder", sample_sha256=digest(target),
+                    reference_sha256=digest(directory/"reference.s16"))
+    catalog = {name: {"formats": [metadata]}}
+    (directory/"generated.json").write_text(json.dumps(metadata)+"\n", encoding="utf-8")
+    (folder/"formats.json").write_text(json.dumps(catalog, indent=2)+"\n", encoding="utf-8")
+    return catalog
 
 
 def replay(directory, examples, case):
@@ -138,7 +200,10 @@ def replay(directory, examples, case):
     suffix = ".exe" if os.name == "nt" else ""
     media = directory/"sample.wma"
     reference = (directory/"reference.s16").read_bytes()
-    result = dict(profile=profile(media))
+    info = audio_format(media)
+    result = dict(profile=info[0] if info else None)
+    if info and info[0][0] == 0x162 and len(info[1]) >= 36 and info[1][:2] == b"\x62\x01":
+        result["extension_word"] = f"0x{struct.unpack_from('<H', info[1], 34)[0]:04x}"
     if len(case) == 6:
         result["requested_class"] = case[5]
     if tag == 0x163:
@@ -151,6 +216,8 @@ def replay(directory, examples, case):
             if tool == "pcm":
                 out = invoke(cmd+["--wma-modes"], directory, result)
                 result.update(compare(out, reference, channels, tag == 0x163))
+                if result["profile"] == (0x162, 32000, 2):
+                    result["bands"] = band_errors(out, reference)
             else:
                 invoke(cmd, directory)
                 result["seek"] = True
@@ -158,6 +225,9 @@ def replay(directory, examples, case):
             result[tool+"_error"] = str(error)
     result["passed"] = bool(result["profile"] == case[:3] and result.get("matches") and result.get("seek")
                             and result.get("reference_matches_source", True))
+    # A close match on a quiet input cannot prove reconstruction.
+    if result.get("extension_word") == "0x20c6" or "pro-base-only" in result.get("observed_modes", []):
+        result.update(passed=False, limitation="base audio only")
     check_class(result)
     return result
 
@@ -203,6 +273,19 @@ def self_test(examples, required=()):
         check_class(record)
         if record["passed"]:
             raise ValueError("mode detection overrode a failed decoder comparison")
+    # Two independent channels, one below and one above 8 kHz.
+    # Remove only the high tone, then only the low tone.
+    tones = [(round(8000*math.sin(math.pi*i/8)), round(8000*math.sin(7*math.pi*i/8)))
+             for i in range(512)]
+    ref = b"".join(struct.pack("<hh", *pair) for pair in tones)
+    for mute, band, other in [(0, "below_8k", "above_8k"), (1, "above_8k", "below_8k")]:
+        raw = b"".join(struct.pack("<ff", 0 if not mute else l/32768,
+                                  0 if mute else r/32768) for l, r in tones)
+        stats = band_errors(raw, ref)
+        if (stats[band]["error_rms"] < 0.1 or stats[other]["error_rms"] > 0.001
+                or band_errors(raw[:-8], ref) is not None):
+            raise ValueError(f"incorrect frequency separation {stats}")
+
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         pcm = source(44100, 2)
@@ -222,6 +305,36 @@ def self_test(examples, required=()):
         print(json.dumps(valid))
         if not valid["passed"]:
             raise ValueError("independent WMA1 comparison failed")
+        # Stand in for the native reader with the existing test waveform.
+        # Exercise capture bookkeeping and replay without invoking a Windows SDK.
+        from unittest.mock import patch
+        capture = directory/"captured"
+        capture.mkdir()
+
+        def stand_in(command, cwd):
+            if command[1:] != ["--reference", "44100", "2"]:
+                raise ValueError("unexpected reader options")
+            shutil.copyfile(directory/"reference.s16", cwd/"reference.s16")
+            return b"portable test"
+
+        with patch(__name__+".invoke", stand_in):
+            catalog = capture_fixture(capture, "legacy", directory/"sample.wma")
+        if not run_cases(capture, examples, ["legacy"], catalog)["legacy"]["passed"]:
+            raise ValueError("portable capture replay failed")
+        for filename in ("sample.wma", "reference.s16"):
+            path = capture/"legacy"/filename
+            original = path.read_bytes()
+            path.write_bytes(original[:-1])
+            result = run_cases(capture, examples, ["legacy"], catalog)["legacy"]
+            if result["passed"] or filename not in result.get("error", ""):
+                raise ValueError("changed capture was accepted")
+            path.write_bytes(original)
+        try:
+            capture_fixture(capture, "pro32", directory/"sample.wma")
+        except ValueError:
+            pass
+        else:
+            raise ValueError("wrong profile accepted for capture")
         # Exercise the inventory/replay contract with independent WMA1
         # files. These synthetic SDK rows check ordering, not Windows output.
         rows = format_rows("codec 2 format 3 tag 0160 rate 44100 channels 2 bytes/sec 16000\n"
@@ -404,6 +517,10 @@ def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
                     saved = json.loads((directory/"generated.json").read_text(encoding="utf-8"))
                     if saved != expected:
                         raise ValueError("fixture differs from format inventory")
+                    if saved.get("source") == "windows-decoder":
+                        for filename, field in (("sample.wma", "sample_sha256"), ("reference.s16", "reference_sha256")):
+                            if digest(directory/filename) != saved.get(field):
+                                raise ValueError(f"{filename} differs from Windows capture")
                 stage = "fixture"
                 result = replay(directory, examples, case)
                 result["stage"] = "verified" if result["passed"] else "playback"
@@ -418,8 +535,9 @@ def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["generate", "replay", "self-test"])
+    parser.add_argument("mode", choices=["generate", "capture", "replay", "self-test"])
     parser.add_argument("directory", nargs="?", type=Path)
+    parser.add_argument("--input", type=Path, help="existing short ASF signal for capture")
     parser.add_argument("--examples", type=Path, default=ROOT/"target/release/examples")
     parser.add_argument("--all-formats", action="store_true",
                         help="generate every matching installed format per selected case")
@@ -427,6 +545,13 @@ def main():
     parser.add_argument("--require-mode", action="append", default=[], metavar="MODE",
                         help="require a passing fixture with this decoder mode (repeatable)")
     args = parser.parse_args()
+    if args.mode == "capture":
+        if not args.input or not args.input.is_file() or not args.case or len(args.case) != 1:
+            parser.error("capture requires --input and one --case")
+        if CASES[args.case[0]][0] == 0x163:
+            parser.error("lossless verification also needs source PCM, use generate")
+    elif args.input:
+        parser.error("--input requires capture")
     if args.all_formats and args.mode != "generate":
         parser.error("--all-formats applies to generation only, replay uses formats.json")
     examples = args.examples.resolve()
@@ -436,9 +561,9 @@ def main():
     if not args.directory:
         parser.error("specify a fixture directory")
     folder = args.directory.resolve()
-    if args.mode == "generate":
+    if args.mode in ("generate", "capture"):
         if os.name != "nt":
-            parser.error("generation needs a Windows SDK Developer Command Prompt")
+            parser.error("generation and capture need a Windows SDK Developer Command Prompt")
         folder.mkdir(parents=True, exist_ok=False)
         invoke(["cl", "/nologo", "/EHsc", "/std:c++17", "/O2",
                 Path(__file__).with_suffix(".cpp").resolve(), "wmvcore.lib", "ole32.lib"], folder)
@@ -448,6 +573,11 @@ def main():
     catalog = None
     if args.mode == "generate":
         catalog = inventory(folder, names, args.all_formats)
+    elif args.mode == "capture":
+        try:
+            catalog = capture_fixture(folder, names[0], args.input)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+            parser.error(f"Windows reference capture failed: {error}")
     elif (folder/"formats.json").is_file():
         try:
             catalog = json.loads((folder/"formats.json").read_text(encoding="utf-8"))
@@ -465,7 +595,7 @@ def main():
     for filename, content in (("results.json", report), ("coverage.json", summary)):
         data = json.dumps(content, indent=2)+"\n"
         (folder/filename).write_text(data, encoding="utf-8")
-        if args.mode == "generate":
+        if args.mode in ("generate", "capture"):
             (folder/("generation-"+filename)).write_text(data, encoding="utf-8")
     print("Coverage", summary)
     return int(bool(summary["missing"]) or not all(x["passed"] for x in report.values()))
