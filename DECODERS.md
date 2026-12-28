@@ -126,7 +126,9 @@ uses a separable four-tap luma filter with intermediate clipping and
 optional horizontal quarter offsets. Chroma stays at half-sample precision.
 Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
 macroblock or coded block. Each half has its own run and level sequence.
-AC prediction and WMV3/VC-1 remain unsupported.
+Intra AC prediction uses directional scans and adds the selected neighbor’s
+quantized edge before dequantization. Both scan orders were measured with
+isolated coefficients. WMV3/VC-1 remains unsupported.
 
 ## ASF audio
 

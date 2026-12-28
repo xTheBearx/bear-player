@@ -68,7 +68,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMV2 four-tap motion interpolation, quarter offsets and block, row and column skip maps
 - [x] WMV2 8×4 and 4×8 inter transforms selected per picture, macroblock or block
 - [x] WMV1 and WMV2 macroblock run/level table switching
-- [ ] WMV AC prediction and WMV3/VC-1
+- [x] WMV1 and WMV2 directional intra AC prediction
+- [ ] WMV3/VC-1 decoding
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

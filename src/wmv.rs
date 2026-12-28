@@ -83,7 +83,7 @@ struct Escape {
     run: usize,
 }
 impl Escape {
-    fn read(&mut self, b: &mut Bits, book: usize, q: usize) -> Option<(bool, usize, f64)> {
+    fn read(&mut self, b: &mut Bits, book: usize, q: usize) -> Option<(bool, usize, i32)> {
         let mut v = b.code(book)?;
         let mode = if v != 0 {
             0
@@ -125,7 +125,7 @@ impl Escape {
         if level == 0 {
             return None;
         }
-        let value = (level * 2 * q + ((q - 1) | 1)) as f64;
+        let value = level as i32;
         Some((last, run, if negative { -value } else { value }))
     }
 }
@@ -133,7 +133,21 @@ impl Escape {
 struct Neighbor {
     dc: i32,
     coded: bool,
+    // Quantized first column and first row, excluding the DC term.
+    edges: [[i32; 7]; 2],
 }
+// AC prediction selects a directional scan and adds the corresponding
+// edge in the quantized domain, including when no residual is signalled.
+const FROM_LEFT: [usize; 64] = [
+    0, 8, 16, 1, 24, 32, 40, 9, 2, 3, 10, 17, 25, 48, 56, 41, 33, 26, 18, 11, 4, 5, 12, 19, 27, 34,
+    49, 57, 50, 42, 35, 28, 20, 13, 6, 7, 14, 21, 29, 36, 43, 51, 58, 59, 52, 44, 37, 30, 22, 15,
+    23, 31, 38, 45, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63,
+];
+const FROM_TOP: [usize; 64] = [
+    0, 1, 8, 2, 3, 9, 16, 24, 17, 10, 4, 5, 11, 18, 25, 32, 40, 48, 33, 26, 19, 12, 6, 7, 13, 20,
+    27, 34, 41, 56, 49, 57, 42, 35, 28, 21, 14, 15, 22, 29, 36, 43, 50, 58, 51, 44, 37, 30, 23, 31,
+    38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63,
+];
 // Inter scan order, measured with one non-zero coefficient at a time.
 const INTER: [usize; 64] = [
     0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 48, 56, 41, 33, 26, 19, 12, 5, 6, 13,
@@ -322,6 +336,7 @@ fn picture(
     let empty = scales.map(|scale| Neighbor {
         dc: ((1024 + scale / 2) / scale) as i32,
         coded: false,
+        edges: [[0; 7]; 2],
     });
     let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
     let stride = 2 * mw + 1;
@@ -341,9 +356,7 @@ fn picture(
             let symbol = if skipped { 0 } else { b.code(mb)? };
             let intra = !inter || symbol >= 64;
             let cbp = symbol & 63;
-            if intra && b.flag()? {
-                return None;
-            }
+            let ac = intra && b.flag()?;
             // The local selector follows the intra prediction flag and
             // precedes motion data. Uncoded macroblocks omit it.
             let (chroma, luma) = if local_tables && cbp != 0 {
@@ -385,14 +398,12 @@ fn picture(
                     (x, y, w, h, 0, stride, (1 + j / 2) * stride + x + 1)
                 };
                 let mut coded = cbp & (32 >> j) != 0;
+                let mut from_top = false;
                 let d = if intra {
                     let [left, diag, top] =
                         [idx - 1, idx - row - 1, idx - row].map(|i| neighbors[i]);
-                    let pred = if (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs() {
-                        top.dc
-                    } else {
-                        left.dc
-                    };
+                    from_top = (left.dc - diag.dc).abs() < (diag.dc - top.dc).abs();
+                    let pred = if from_top { top.dc } else { left.dc };
                     let mut delta = b.code(dc + color as usize)?;
                     if delta == 119 {
                         delta = b.get(8)?
@@ -414,20 +425,26 @@ fn picture(
                     0
                 };
                 neighbors[idx] = if intra {
-                    Neighbor { dc: d, coded }
+                    Neighbor {
+                        dc: d,
+                        coded,
+                        edges: [[0; 7]; 2],
+                    }
                 } else {
                     empty[color as usize]
                 };
-                let mut a = [0.; 64];
-                a[0] = (d * scale as i32) as f64;
+                let mut levels = [0i32; 64];
+                let mut mode = 0;
                 if coded {
-                    let mode = match mb_transform {
+                    mode = match mb_transform {
                         Some(t) => t,
                         None => table(&mut b)?,
                     };
                     let scan: &[usize] = match mode {
                         1 => &WIDE,
                         2 => &TALL,
+                        _ if ac && from_top => &FROM_TOP,
+                        _ if ac => &FROM_LEFT,
                         _ if intra => &SCAN,
                         _ => &INTER,
                     };
@@ -446,21 +463,45 @@ fn picture(
                         loop {
                             let (last, run, v) = escape.read(&mut b, book, q)?;
                             k += run;
-                            a[offset + scan.get(k)?] = v;
+                            levels[offset + scan.get(k)?] = v;
                             k += 1;
                             if last {
                                 break;
                             }
                         }
                     }
-                    a = if mode == 0 {
+                }
+                if intra {
+                    if ac {
+                        let source = if from_top { idx - row } else { idx - 1 };
+                        let step = if from_top { 1 } else { 8 };
+                        for (i, value) in neighbors[source].edges[from_top as usize]
+                            .iter()
+                            .enumerate()
+                        {
+                            levels[step * (i + 1)] += value;
+                        }
+                    }
+                    for i in 1..8 {
+                        neighbors[idx].edges[0][i - 1] = levels[i * 8];
+                        neighbors[idx].edges[1][i - 1] = levels[i];
+                    }
+                }
+                let a = if coded || ac {
+                    let mut a = levels.map(|level| {
+                        level as f64 * (2 * q) as f64 + level.signum() as f64 * ((q - 1) | 1) as f64
+                    });
+                    if intra {
+                        a[0] = (d * scale as i32) as f64;
+                    }
+                    if mode == 0 {
                         transform(transform(a))
                     } else {
                         split_transform(a, mode == 1)
-                    };
+                    }
                 } else {
-                    a.fill((d * scale as i32) as f64 / 8.)
-                }
+                    [(d * scale as i32) as f64 / 8.; 64]
+                };
                 for r in 0..8.min(height.saturating_sub(y * 8)) {
                     for c in 0..8.min(width.saturating_sub(x * 8)) {
                         let xx = x * 8 + c;
@@ -582,6 +623,31 @@ pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directional_ac_prediction() {
+        // The right block inherits a vertical frequency from its left
+        // neighbor, despite having no coded AC of its own.
+        let vertical =
+            picture(&[0, 27, 87, 192, 205, 192, 66, 160], true, 16, 16, None, 0).unwrap();
+        assert_eq!(&vertical[..16], &[145; 16]);
+        assert_eq!(&vertical[112..128], &[111; 16]);
+        assert_eq!(&vertical[128..], &[128; 256]);
+        // A DC step selects the upper predictor for the bottom-left tile.
+        let horizontal = picture(
+            &[0, 27, 11, 128, 160, 102, 224, 33, 0],
+            true,
+            16,
+            16,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            &horizontal[128..136],
+            &[153, 151, 146, 139, 133, 126, 121, 119]
+        );
+        assert_eq!(&horizontal[136..144], &[136; 8]);
+    }
     #[test]
     fn local_run_level_books() {
         for (second, key, predicted) in [
