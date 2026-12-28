@@ -8,6 +8,7 @@ use sdl2::video::WindowContext;
 pub(super) enum Skin {
     #[default]
     Northern,
+    Alchemy,
     Tech,
     Deco,
 }
@@ -34,10 +35,11 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
     Color::RGB(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
 }
 impl Skin {
-    pub const ALL: &'static [Self] = &[Self::Northern, Self::Deco, Self::Tech];
+    pub const ALL: &'static [Self] = &[Self::Northern, Self::Deco, Self::Tech, Self::Alchemy];
     pub fn name(self) -> &'static str {
         match self {
             Self::Northern => "Northern Lights",
+            Self::Alchemy => "Alchemical",
             Self::Tech => "Technological",
             Self::Deco => "Art Deco",
         }
@@ -56,6 +58,12 @@ impl Skin {
                     0x101c28, 0x1c2d3e, 0x284452, 0xe1f6ff, 0x9bbaca, 0x36e7ff, 0x4d718a,
                 ],
                 0,
+            ),
+            Self::Alchemy => (
+                [
+                    0x17142c, 0x2c2140, 0x493460, 0xfff4d9, 0xc5b5d3, 0xf1c278, 0x977347,
+                ],
+                6,
             ),
             Self::Northern => (
                 [
@@ -172,6 +180,11 @@ impl Theme {
                                     let brushed = if row % 3 == 0 { 0.03 } else { 0. };
                                     mix(rgb(0x08111a), rgb(0x436079), surface * (1. - t) + brushed)
                                 }
+                                Skin::Alchemy => {
+                                    let dusk =
+                                        mix(rgb(0x0b1022), rgb(0x302045), wave * 0.65 + t * 0.24);
+                                    mix(dusk, rgb(0x504264), curtain * 0.10)
+                                }
                                 Skin::Northern => {
                                     let delta = wave - t;
                                     let light = if delta < 0. {
@@ -275,6 +288,37 @@ impl Theme {
                     }
                 }
             }
+            Skin::Alchemy => {
+                for y in [3, 52, bottom + 108] {
+                    line(c, (10, y), (w - 11, y), self.edge);
+                    for x in [9, w - 10] {
+                        diamond(c, x, y, 3, self.accent)
+                    }
+                }
+                for i in 0..w / 13 {
+                    let x = (i * 173 + 53) % w;
+                    let y = bottom + 24 + (i * 97) % 80;
+                    if y < bottom + 30 || y > bottom + 73 && x > w - 120 {
+                        line(c, (x, y), (x + 1, y), self.edge)
+                    }
+                }
+                if w >= 1000 {
+                    let mid = (w + 378) / 2;
+                    for phase in -2i32..=2 {
+                        let x = mid + phase * 25;
+                        disc(c, x, 28, 9, self.accent);
+                        if phase != 0 {
+                            disc(
+                                c,
+                                x + phase.signum() * (14 - phase.abs() * 5),
+                                28,
+                                9,
+                                rgb(0x1c1931),
+                            )
+                        }
+                    }
+                }
+            }
             Skin::Northern => {
                 for i in 1..w / 14 {
                     let x = i * 14;
@@ -344,6 +388,18 @@ impl Theme {
                         self.accent,
                     );
                 }
+            }
+            Skin::Alchemy => {
+                let y = h / 2;
+                let r = (w / 6).min(h / 3).min(120);
+                for i in 0..70 {
+                    let px = x - r + (i * 139) % (2 * r);
+                    let py = y - r + (i * 71) % (2 * r);
+                    diamond(c, px, py, if i % 12 == 0 { 2 } else { 1 }, self.edge)
+                }
+                astrolabe(c, x, y, r, self.accent);
+                disc(c, x, y, r / 3, self.accent);
+                disc(c, x + r / 7, y - r / 11, r / 3, rgb(0x211936));
             }
             Skin::Northern => {
                 for i in 0..h {
@@ -444,6 +500,14 @@ impl Theme {
             line(c, (x, y - 5), (x, y + 5), self.on_accent);
             return;
         }
+        if self.skin == Skin::Alchemy {
+            for i in -8i32..=8 {
+                let h = if i == 0 { 11 } else { 8 / i.abs() - 1 };
+                line(c, (x + i, y - h), (x + i, y + h), self.accent)
+            }
+            diamond(c, x, y, 3, self.ink);
+            return;
+        }
         disc(c, x, y, 9, self.panel);
         disc(c, x, y, 7, self.accent);
     }
@@ -462,13 +526,28 @@ impl Theme {
         } else if self.skin == Skin::Tech && primary {
             bevel(c, r, if hover { self.ink } else { self.edge }, self.accent);
             line(c, (x - 24, y - 13), (x + 28, y - 13), self.ink);
+        } else if self.skin == Skin::Alchemy && primary {
+            disc(c, x, y, 23, self.panel);
+            astrolabe(c, x, y, 22, self.accent);
+            disc(c, x, y, 15, self.accent);
+            disc(
+                c,
+                x,
+                y,
+                14,
+                if hover { rgb(0x8852b5) } else { rgb(0x592e78) },
+            );
         } else if primary {
             disc(c, x, y, 22, if hover { self.ink } else { self.edge });
             disc(c, x, y, 19, self.accent);
         } else {
             self.keycap(c, r, false, hover);
         }
-        let fg = if primary { self.on_accent } else { self.ink };
+        let fg = if primary && self.skin != Skin::Alchemy {
+            self.on_accent
+        } else {
+            self.ink
+        };
         if primary && playing {
             for dx in [-6, 2] {
                 fill(c, Rect::new(x + dx, y - 8, 4, 16), fg)
@@ -529,6 +608,34 @@ fn bevel(c: &mut WindowCanvas, r: Rect, edge: Color, color: Color) {
         for j in i..7 {
             line(c, (x + 7 - j + i, y + j), (l - i, y + j), col);
             line(c, (x + i, b - j), (l - 7 + j - i, b - j), col);
+        }
+    }
+}
+
+fn astrolabe(c: &mut WindowCanvas, x: i32, y: i32, r: i32, metal: Color) {
+    let step = std::f32::consts::TAU / 120.;
+    for i in 0..120 {
+        let a = i as f32 * step;
+        for radius in [r, r * 4 / 5] {
+            line(
+                c,
+                polar(x, y, radius, a),
+                polar(x, y, radius, a + step),
+                metal,
+            )
+        }
+        if i % 5 == 0 {
+            line(c, polar(x, y, r * 9 / 10, a), polar(x, y, r, a), metal)
+        }
+        if i % 15 == 0 {
+            let (dx, dy) = polar(x, y, r, a);
+            diamond(c, dx, dy, if r > 40 { 4 } else { 2 }, metal);
+            line(
+                c,
+                polar(x, y, r * 4 / 5, a),
+                polar(x, y, r * 4 / 5, a + 45. * step),
+                metal,
+            );
         }
     }
 }
