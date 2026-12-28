@@ -10,6 +10,7 @@ pub trait Mid:
     + Sub<Output = Self>
     + Mul<Output = Self>
     + Shr<u32, Output = Self>
+    + Ord
 {
     fn of(v: i32) -> Self;
     fn int(self) -> i32;

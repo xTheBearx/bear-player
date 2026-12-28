@@ -1,6 +1,11 @@
 // Deblocking filter, ITU-T H.264 section 8.7. It runs once all slices of a
 // picture are present, because slices may arrive in any order.
-use super::{frame::*, sample::Sample, slice::Grid, tables::chroma_qp};
+use super::{
+    frame::*,
+    sample::{Mid, Sample},
+    slice::Grid,
+    tables::chroma_qp,
+};
 // H.264 tables 8-16 and 8-17.
 const ALPHA: [i32; 52] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 17, 20,
@@ -68,9 +73,144 @@ const TC0: [[i32; 4]; 52] = [
 
 type Strengths = [u8; 4];
 
+/// Limits of one edge: alpha, beta, the clipping bound of every strength and
+/// the largest sample.
+type Limits = (i32, i32, [i32; 4], i32);
+
+/// Filter all `N` lines of an edge side by side. The results equal `line`.
+#[inline(always)]
+fn lanes_any<P: Sample, const N: usize, const CHROMA: bool>(
+    p: &mut [P],
+    (at, across, along): (usize, usize, usize),
+    bs: Strengths,
+    (alpha, beta, bounds, max): Limits,
+) {
+    let chroma = CHROMA;
+    let v = P::Mid::of;
+    let zero = v(0);
+    let taps = if chroma { 2..6 } else { 0..8 };
+    // Samples p3 to q3, one array for each distance from the edge.
+    let mut t = [[zero; N]; 8];
+    let start = at - 4 * across;
+    if across == 1 {
+        for i in 0..N {
+            let row: &[P; 8] = p[start + i * along..][..8].try_into().unwrap();
+            for j in taps.clone() {
+                t[j][i] = row[j].mid()
+            }
+        }
+    } else {
+        for j in taps.clone() {
+            let row: &[P; N] = p[start + j * across..][..N].try_into().unwrap();
+            for (t, s) in t[j].iter_mut().zip(row) {
+                *t = s.mid()
+            }
+        }
+    }
+    let s: [u8; N] = std::array::from_fn(|i| bs[i * 4 / N]);
+    let base: [P::Mid; N] = std::array::from_fn(|i| v(bounds[bs[i * 4 / N] as usize & 3]));
+    let gap = |a: P::Mid, b: P::Mid| (a - b).max(b - a);
+    let bound = |x: P::Mid, l: P::Mid| x.max(zero - l).min(l);
+    let (al, be, small) = (v(alpha), v(beta), v((alpha >> 2) + 2));
+    let mut on = [false; N];
+    let mut any = false;
+    for i in 0..N {
+        let (p1, p0, q0, q1) = (t[2][i], t[3][i], t[4][i], t[5][i]);
+        on[i] = (s[i] != 0) & (gap(p0, q0) < al) & (gap(p1, p0) < be) & (gap(q1, q0) < be);
+        any |= on[i]
+    }
+    if !any {
+        return;
+    }
+    let mut o = t;
+    let (two, three, four) = (v(2), v(3), v(4));
+    let top = v(max);
+    for i in 0..N {
+        let pick = |c: bool, a: P::Mid, b: P::Mid| if c { a } else { b };
+        let [p3, p2, p1, p0, q0, q1, q2, q3] = std::array::from_fn(|j| t[j][i]);
+        let strong = s[i] == 4;
+        let ap = !chroma & (gap(p2, p0) < be);
+        let aq = !chroma & (gap(q2, q0) < be);
+        // Strengths one to three.
+        let c = base[i];
+        let tc = c + pick(chroma | ap, v(1), zero) + pick(aq, v(1), zero);
+        let d = bound(((q0 - p0) * four + p1 - q1 + four) >> 3, tc);
+        let mid = (p0 + q0 + v(1)) >> 1;
+        let weak = [
+            p2,
+            pick(ap, p1 + bound((p2 + mid - two * p1) >> 1, c), p1),
+            (p0 + d).max(zero).min(top),
+            (q0 - d).max(zero).min(top),
+            pick(aq, q1 + bound((q2 + mid - two * q1) >> 1, c), q1),
+            q2,
+        ];
+        // Strength four.
+        let close = gap(p0, q0) < small;
+        let (ap, aq) = (ap & close, aq & close);
+        let hard = [
+            pick(ap, (two * p3 + three * p2 + p1 + p0 + q0 + four) >> 3, p2),
+            pick(ap, (p2 + p1 + p0 + q0 + two) >> 2, p1),
+            pick(
+                ap,
+                (p2 + two * (p1 + p0 + q0) + q1 + four) >> 3,
+                (two * p1 + p0 + q1 + two) >> 2,
+            ),
+            pick(
+                aq,
+                (q2 + two * (q1 + q0 + p0) + p1 + four) >> 3,
+                (two * q1 + q0 + p1 + two) >> 2,
+            ),
+            pick(aq, (q2 + q1 + q0 + p0 + two) >> 2, q1),
+            pick(aq, (two * q3 + three * q2 + q1 + q0 + p0 + four) >> 3, q2),
+        ];
+        for j in if chroma { 2..4 } else { 0..6 } {
+            o[j + 1][i] = pick(on[i], pick(strong, hard[j], weak[j]), t[j + 1][i])
+        }
+    }
+    if across == 1 {
+        for i in 0..N {
+            if on[i] {
+                let row: &mut [P; 8] = (&mut p[start + i * along..][..8]).try_into().unwrap();
+                for j in if chroma { 3..5 } else { 1..7 } {
+                    row[j] = P::clip_mid(o[j][i], max)
+                }
+            }
+        }
+    } else {
+        for j in if chroma { 3..5 } else { 1..7 } {
+            let row: &mut [P; N] = (&mut p[start + j * across..][..N]).try_into().unwrap();
+            for (t, s) in o[j].iter().zip(row) {
+                *s = P::clip_mid(*t, max)
+            }
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn lanes_wide<P: Sample, const N: usize, const CHROMA: bool>(
+    p: &mut [P],
+    place: (usize, usize, usize),
+    bs: Strengths,
+    limits: Limits,
+) {
+    lanes_any::<P, N, CHROMA>(p, place, bs, limits)
+}
+fn lanes<P: Sample, const N: usize, const CHROMA: bool>(
+    p: &mut [P],
+    place: (usize, usize, usize),
+    bs: Strengths,
+    limits: Limits,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::inter::wide() {
+        // SAFETY: the processor supports AVX2.
+        return unsafe { lanes_wide::<P, N, CHROMA>(p, place, bs, limits) };
+    }
+    lanes_any::<P, N, CHROMA>(p, place, bs, limits)
+}
+
 /// Filter the lines across one edge. `across` steps over the edge, `along`
 /// follows it. Every strength covers `run` lines.
-#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn edge<P: Sample>(
     p: &mut [P],
@@ -89,12 +229,30 @@ fn edge<P: Sample>(
     if alpha == 0 || beta == 0 {
         return;
     }
-    let max = (1 << depth) - 1;
+    let limits = (alpha, beta, TC0[a].map(|v| v << up), (1 << depth) - 1);
+    let place = (at, across, along);
+    match (run, chroma) {
+        _ if bs[1..] == [0; 3] => line(p, place, run, bs, chroma, limits),
+        (4, false) => lanes::<P, 16, false>(p, place, bs, limits),
+        (4, true) => lanes::<P, 16, true>(p, place, bs, limits),
+        (2, true) => lanes::<P, 8, true>(p, place, bs, limits),
+        _ => line(p, place, run, bs, chroma, limits),
+    }
+}
+/// Filter line by line, for short edges.
+fn line<P: Sample>(
+    p: &mut [P],
+    (at, across, along): (usize, usize, usize),
+    run: usize,
+    bs: Strengths,
+    chroma: bool,
+    (alpha, beta, bounds, max): Limits,
+) {
     for (k, &s) in bs.iter().enumerate() {
         if s == 0 {
             continue;
         }
-        let base = TC0[a][s as usize & 3] << up;
+        let base = bounds[s as usize & 3];
         for i in 0..run {
             let q = at + (k * run + i) * along;
             let g = |i: usize| p[q - 4 * across + i * across].int();
@@ -248,6 +406,8 @@ impl<P: Sample> Filter<'_, P> {
         let limit = if field { 2 } else { 4 };
         let large = kind & LARGE != 0;
         let intra = self.solid(at);
+        // Skipped and similar macroblocks have no edges inside.
+        let plain = !intra && kind & (SPLIT | FINE) == 0 && self.grid.coded[at] == 0;
         // Left edge.
         if x > 0 {
             if self.mbaff && {
@@ -268,7 +428,7 @@ impl<P: Sample> Filter<'_, P> {
             }
         }
         for e in 1..4 {
-            if large && e % 2 == 1 {
+            if plain || large && e % 2 == 1 {
                 continue;
             }
             let bs = self.inside(at, e, true, intra, limit);
@@ -307,7 +467,7 @@ impl<P: Sample> Filter<'_, P> {
         } else if at >= up && near(at - up) {
             self.top(x, y, at - up, rule, limit)
         }
-        for e in 1..4 {
+        for e in 1..if plain { 1 } else { 4 } {
             if large && e % 2 == 1 {
                 // 4:2:2 chroma still has transform edges here.
                 if self.format != 2 {
@@ -581,4 +741,47 @@ impl<P: Sample> Filter<'_, P> {
             }
         }
     }
+}
+
+#[test]
+fn lanes_equal_lines() {
+    // Random edges of every strength in both directions and sample types.
+    fn check<P: Sample + PartialEq + std::fmt::Debug>(depth: usize, seed: &mut u32) {
+        let mut next = || {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *seed >> 8
+        };
+        let max = (1 << depth) - 1;
+        for round in 0..3000 {
+            let (level, spread) = (next() as i32 & max, 1 + next() % (4 << (round % 6)));
+            let data: Vec<P> = (0..32 * 32)
+                .map(|_| P::clip(level + ((next() % spread) << (depth - 8)) as i32, max))
+                .collect();
+            let bs = std::array::from_fn(|_| (next() % 5) as u8);
+            let a = 16 + next() as usize % 36;
+            let up = depth - 8;
+            let bounds = TC0[a].map(|v| v << up);
+            let limits = (ALPHA[a] << up, BETA[a] << up, bounds, max);
+            for place in [(8 * 32 + 8, 1, 32), (8 * 32 + 8, 32, 1)] {
+                for chroma in [false, true] {
+                    let mut a = [data.clone(), data.clone(), data.clone(), data.clone()];
+                    line(&mut a[0], place, 4, bs, chroma, limits);
+                    line(&mut a[2], place, 2, bs, chroma, limits);
+                    if chroma {
+                        lanes::<P, 16, true>(&mut a[1], place, bs, limits);
+                        lanes_any::<P, 8, true>(&mut a[3], place, bs, limits)
+                    } else {
+                        lanes::<P, 16, false>(&mut a[1], place, bs, limits);
+                        lanes_any::<P, 8, false>(&mut a[3], place, bs, limits)
+                    }
+                    assert_eq!(a[0], a[1]);
+                    assert_eq!(a[2], a[3])
+                }
+            }
+        }
+    }
+    let mut seed = 5;
+    check::<u8>(8, &mut seed);
+    check::<u16>(10, &mut seed);
+    check::<u16>(14, &mut seed)
 }
