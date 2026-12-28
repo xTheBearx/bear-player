@@ -609,6 +609,52 @@ with tempfile.TemporaryDirectory() as temp:
 
     check_small_av1("diag.ivf",raw)
 
+    # libaom testsrc2, CRF 25, no lookahead. Temporal candidates precede
+    # outer spatial neighbors when their weights tie in the last picture.
+    (root/"motion-order.ivf").write_bytes(base64.b64decode(
+        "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"
+    ))
+    motion=ff("-i","motion-order.ivf","-f","rawvideo","-")
+    assert len(motion)==6144*4
+    check_small_av1("motion-order.ivf",[motion[i:i+6144] for i in range(0,len(motion),6144)])
+
     # Opposing translations with a weighted transition at each boundary.
     # The libaom 3.12.1 encodes exercise overlap, intra/inter blending,
     # independent interpolation filters and mixed-size neighbors.

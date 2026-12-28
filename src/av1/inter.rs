@@ -298,7 +298,11 @@ impl Model {
                     // Match spatial references in the near and outer rings.
                     let mut stack: Vec<([i32; 2], usize)> = Vec::with_capacity(8);
                     let mut new_near = false;
-                    let mut add = |x: usize, y: usize, close: bool, weight: usize| {
+                    let mut add = |stack: &mut Vec<([i32; 2], usize)>,
+                                   x: usize,
+                                   y: usize,
+                                   close: bool,
+                                   weight: usize| {
                         if at(x, y) != mask {
                             return false;
                         }
@@ -314,6 +318,8 @@ impl Model {
                     let mut sides = [false; 2];
                     let mut near = 0;
 
+                    let gm = transforms[r].vector(b, precision);
+                    let mut temporal = field.enabled;
                     for d in [1, 3, 5] {
                         for axis in 0..2 {
                             let (a, b, n, other) = if axis == 0 {
@@ -344,52 +350,51 @@ impl Model {
                                 }
                                 let len =
                                     step.max(n.min(sizes[y * (width / 4) + x][axis] as usize));
-                                sides[axis] |= add(x, y, d == 1, len * 2);
+                                sides[axis] |= add(&mut stack, x, y, d == 1, len * 2);
                                 i += len;
                             }
                         }
                         if d == 1 {
                             if w.max(h) <= 16 {
-                                sides[0] |= add(cx + w, cy.wrapping_sub(1), true, 4)
+                                sides[0] |= add(&mut stack, cx + w, cy.wrapping_sub(1), true, 4)
                             }
                             near = sides[0] as usize + sides[1] as usize;
-                            let top_left = add(cx.wrapping_sub(1), cy.wrapping_sub(1), false, 4);
+                            if field.enabled {
+                                let mut sample = |x: usize, y: usize| {
+                                    if let Some(v) = field.lookup(x, y, r, precision) {
+                                        if x == cx && y == cy {
+                                            temporal = (0..2).any(|i| (v[i] - gm[i]).abs() >= 16)
+                                        }
+                                        if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
+                                            e.1 += 2
+                                        } else if stack.len() < 8 {
+                                            stack.push((v, 2))
+                                        }
+                                    }
+                                };
+                                for j in (0..h.min(16)).step_by(if h >= 16 { 4 } else { 2 }) {
+                                    for i in (0..w.min(16)).step_by(if w >= 16 { 4 } else { 2 }) {
+                                        sample(cx + i, cy + j)
+                                    }
+                                }
+                                if w.min(h) >= 2 && w.max(h) < 16 {
+                                    for (i, j) in [
+                                        (cx.wrapping_sub(2), cy + h),
+                                        (cx + w, cy + h),
+                                        (cx + w, cy + h - 2),
+                                    ] {
+                                        if i / 16 == cx / 16 && j / 16 == cy / 16 {
+                                            sample(i, j)
+                                        }
+                                    }
+                                }
+                            }
+                            let top_left =
+                                add(&mut stack, cx.wrapping_sub(1), cy.wrapping_sub(1), false, 4);
                             sides[0] |= top_left;
                         }
                     }
                     let total = sides[0] as usize + sides[1] as usize;
-                    let gm = transforms[r].vector(b, precision);
-                    let mut temporal = field.enabled;
-                    if field.enabled {
-                        let mut sample = |x: usize, y: usize| {
-                            if let Some(v) = field.lookup(x, y, r, precision) {
-                                if x == cx && y == cy {
-                                    temporal = (0..2).any(|i| (v[i] - gm[i]).abs() >= 16)
-                                }
-                                if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
-                                    e.1 += 2
-                                } else if stack.len() < 8 {
-                                    stack.push((v, 2))
-                                }
-                            }
-                        };
-                        for j in (0..h.min(16)).step_by(if h >= 16 { 4 } else { 2 }) {
-                            for i in (0..w.min(16)).step_by(if w >= 16 { 4 } else { 2 }) {
-                                sample(cx + i, cy + j)
-                            }
-                        }
-                        if w.min(h) >= 2 && w.max(h) < 16 {
-                            for (i, j) in [
-                                (cx.wrapping_sub(2), cy + h),
-                                (cx + w, cy + h),
-                                (cx + w, cy + h - 2),
-                            ] {
-                                if i / (sb / 4) == cx / (sb / 4) && j / (sb / 4) == cy / (sb / 4) {
-                                    sample(i, j)
-                                }
-                            }
-                        }
-                    }
                     stack.sort_by_key(|e| std::cmp::Reverse(e.1));
                     // Extend a short stack with motion from other past references.
                     let limit = w.min(h).min(16).min(width / 4 - cx).min(height / 4 - cy);
