@@ -778,6 +778,35 @@ with tempfile.TemporaryDirectory() as temp:
     actual=array.array("f",example("pcm","wma1-band.wav"))
     assert len(actual)==2*len(expected)
     assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002
+    # Line spectral pairs. Feed all ten indices, varying the envelope
+    # independently of the coefficients. Also select a noise band at 16 kHz.
+    for version in (1,2):
+        for rate in (16000,44100):
+            stem=f"lsp-{version}-{rate}"
+            ff("-f","lavfi","-i",f"anullsrc=r={rate}:cl=mono:d=0.3",
+               "-c:a",f"wmav{version}","-b:a","128k",stem+"-base.wav")
+            wave=bytearray((root/(stem+"-base.wav")).read_bytes())
+            start=wave.index(b"data")+8
+            stride=int.from_bytes(wave[32:34],"little")
+            wave[40 if version==1 else 42]=0
+            frames=bytearray()
+            for i in range(40):
+                indices="".join(format((i*(2*j+1)+j*j)%(1<<width),f"0{width}b")
+                                for j,width in enumerate([3]+[4]*7+[3]*2))
+                noise=("1000"+"0101111" if i%2 else "0000") if rate==16000 else ""
+                packet="10111100"+noise+indices+"000"*120+"011110"
+                frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+            wave[start:]=frames
+            wave[start-4:start]=len(frames).to_bytes(4,"little")
+            wave[4:8]=(len(wave)-8).to_bytes(4,"little")
+            (root/(stem+".wav")).write_bytes(wave)
+            ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            expected=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+            actual=array.array("f",example("pcm",stem+".wma"))
+            assert len(actual)==2*len(expected) and max(expected)>0.00001
+            assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
+            example("seek",stem+".wav",stem+".wma")
+    print("WMA1 and WMA2 line spectral pairs and indexed seeks OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Start each stream with one silent frame.
     for version,channels,width in [(1,1,14),(1,2,13),(2,1,14),(2,2,13)]:

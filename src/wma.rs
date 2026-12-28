@@ -10,7 +10,190 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 struct History {
     noise_pos: usize,
     sizes: Option<(usize, usize)>,
-    scales: [Vec<i32>; 2],
+    scales: [Vec<f32>; 2],
+}
+// Line spectral pair coordinates measured by fitting normalized spectral
+// envelopes from synthetic flat-spectrum packets. Each row is indexed by
+// the transmitted 3 or 4 bits. The order on the wire is significant.
+const LSP: [&[f64]; 10] = [
+    &[
+        1.987328781,
+        1.979445333,
+        1.971790889,
+        1.962605475,
+        1.950383815,
+        1.933361183,
+        1.907192387,
+        1.861914159,
+    ],
+    &[
+        1.972599967,
+        1.960831646,
+        1.949825919,
+        1.938061610,
+        1.925166115,
+        1.910102028,
+        1.892323261,
+        1.871498110,
+        1.845648185,
+        1.813580662,
+        1.776200673,
+        1.732652690,
+        1.679078592,
+        1.609590816,
+        1.508296575,
+        1.331203347,
+    ],
+    &[
+        1.901091247,
+        1.864824332,
+        1.834196767,
+        1.801684534,
+        1.766501232,
+        1.728163268,
+        1.685027028,
+        1.637382552,
+        1.585015827,
+        1.517951896,
+        1.436799105,
+        1.339505800,
+        1.241762074,
+        1.122607204,
+        0.967496696,
+        0.740482678,
+    ],
+    &[
+        1.769438626,
+        1.678224696,
+        1.599463704,
+        1.535605808,
+        1.474708005,
+        1.412101658,
+        1.345095428,
+        1.273395095,
+        1.193038158,
+        1.097651757,
+        0.988187230,
+        0.872394509,
+        0.743691789,
+        0.597681894,
+        0.431686390,
+        0.179770307,
+    ],
+    &[
+        1.434283551,
+        1.320383619,
+        1.210740902,
+        1.105779996,
+        1.005617520,
+        0.903359312,
+        0.804374978,
+        0.707096749,
+        0.604274078,
+        0.498140540,
+        0.385095426,
+        0.271068008,
+        0.144074178,
+        0.002199110,
+        -0.167251386,
+        -0.369360882,
+    ],
+    &[
+        0.998956856,
+        0.841881683,
+        0.707537407,
+        0.579066044,
+        0.470555712,
+        0.369669753,
+        0.268266526,
+        0.171633873,
+        0.072084030,
+        -0.030629268,
+        -1.400374124,
+        -0.251289580,
+        -0.372139227,
+        -0.510756323,
+        -0.648875046,
+        -0.803080271,
+    ],
+    &[
+        0.265152798,
+        0.063135640,
+        -0.088720704,
+        -0.211035469,
+        -0.310696755,
+        -0.396803069,
+        -0.472234667,
+        -0.541671207,
+        -0.614447296,
+        -0.689433443,
+        -0.765802028,
+        -0.851700783,
+        -0.952890575,
+        -1.065147042,
+        -1.205107000,
+        -1.376177289,
+    ],
+    &[
+        -0.539402925,
+        -0.737709209,
+        -0.884248677,
+        -1.011179270,
+        -1.133890861,
+        -1.268300662,
+        -1.420419675,
+        -1.620339094,
+        -1.101588037,
+        -1.165125525,
+        -1.233371127,
+        -1.304143936,
+        -1.376633038,
+        -1.468538306,
+        -1.576257699,
+        -1.668936285,
+    ],
+    &[
+        -0.386019815,
+        -0.560093433,
+        -0.669784746,
+        -0.760284586,
+        -0.838460570,
+        -0.908680799,
+        -0.974088705,
+        -1.036949548,
+    ],
+    &[
+        -1.561449874,
+        -1.659440239,
+        -1.726896853,
+        -1.778577489,
+        -1.822030109,
+        -1.862200680,
+        -1.902839773,
+        -1.948204688,
+    ],
+];
+fn envelope(b: &mut Bits, frame: usize, n: usize, out: &mut Vec<f32>) -> Option<()> {
+    let mut roots = [0.; 10];
+    for (root, book) in roots.iter_mut().zip(LSP) {
+        *root = book[b.get(book.len().ilog2() as usize)?];
+    }
+    // Short transforms sample the beginning of the full frame grid.
+    for i in 0..n {
+        let x = 2. * (std::f64::consts::PI * i as f64 / frame as f64).cos();
+        let (mut even, mut odd) = (1., 1.);
+        for pair in roots.chunks_exact(2) {
+            even *= x - pair[0];
+            odd *= x - pair[1];
+        }
+        let power = (2. + x) * even * even + (2. - x) * odd * odd;
+        let scale = power.sqrt().sqrt().recip() as f32;
+        if !scale.is_finite() {
+            return None;
+        }
+        out.push(scale)
+    }
+    Some(())
 }
 fn grid(rate: usize, n: usize, v1: bool) -> Vec<usize> {
     let mut bands = vec![];
@@ -94,6 +277,7 @@ fn substitute(
     start: usize,
     level: f64,
     normalization: f64,
+    dither: f64,
     scale: impl Fn(usize) -> f64,
 ) {
     let n = spectrum.len();
@@ -110,7 +294,7 @@ fn substitute(
         while j > b {
             j -= 1;
             source -= 1;
-            spectrum[j] = (spectrum[source] + noise(j) * 0.02) * level * scale(j);
+            spectrum[j] = (spectrum[source] + noise(j) * dither) * level * scale(j);
         }
         let weight =
             (energy(band) / reference).sqrt() * 10f64.powf(gain as f64 / 20.) * normalization;
@@ -120,9 +304,9 @@ fn substitute(
         }
     }
     for (i, x) in spectrum[..j].iter_mut().enumerate() {
-        *x = (*x + noise(i) * 0.02) * level * scale(i);
+        *x = (*x + noise(i) * dither) * level * scale(i);
     }
-    let tail = level * scale(stop - 1) * 0.02;
+    let tail = level * scale(stop - 1) * dither;
     for (i, x) in spectrum[stop..].iter_mut().enumerate() {
         *x = noise(i + stop) * tail
     }
@@ -130,6 +314,7 @@ fn substitute(
 pub(crate) struct Track {
     book: usize,
     noise: Option<usize>,
+    lsp: bool,
     rate: usize,
     channels: usize,
     stride: usize,
@@ -157,7 +342,7 @@ impl Track {
         let stride = short(fmt, 12)?;
         let extra = short(fmt, 16)?;
         let flags = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-        if !(matches!(flags, 1 | 3) || (!v1 && matches!(flags, 5 | 7 | 21 | 23 | 29 | 31)))
+        if !(flags <= 3 || (!v1 && matches!(flags, 4..=7 | 20..=23 | 28..=31)))
             || !(1..=2).contains(&channels)
             || stride == 0
             || !bytes.is_multiple_of(stride as u64)
@@ -252,6 +437,7 @@ impl Track {
         Some(Self {
             book,
             noise,
+            lsp: flags & 1 == 0,
             n,
             channels,
             rate,
@@ -397,6 +583,10 @@ impl Track {
                 continue;
             }
             scales[c].clear();
+            if self.lsp {
+                envelope(b, self.n, n, &mut scales[c])?;
+                continue;
+            }
             let mut exp = 36i32;
             for &end in bands {
                 if self.v1 && scales[c].is_empty() {
@@ -407,12 +597,12 @@ impl Track {
                 if !(-60..=95).contains(&exp) {
                     return None;
                 }
-                scales[c].resize(end, exp);
+                scales[c].resize(end, 10f32.powf(exp as f32 / 16.));
             }
         }
         for c in 0..self.channels {
             if used[c] {
-                let peak = *scales[c].iter().max()?;
+                let peak = scales[c].iter().copied().reduce(f32::max)? as f64;
                 let mut spectrum = vec![0.; if render { n } else { 0 }];
                 let mut k = if self.v1 { 3 } else { 0 };
                 let stop = stop - high[c].iter().map(|&(a, b, _)| b - a).sum::<usize>();
@@ -441,11 +631,27 @@ impl Track {
                     h.noise_pos = (start + n) % 8192;
                 }
                 if render {
+                    // With no noise bands, WMA1 starts the scale envelope
+                    // at its first coded bin, after the three omitted bins.
                     let scale = |j: usize| {
-                        10f64.powf((scales[c][j * scales[c].len() / n] - peak) as f64 / 16.)
+                        scales[c][(if self.v1 && self.noise.is_none() {
+                            j.saturating_sub(3)
+                        } else {
+                            j
+                        }) * scales[c].len()
+                            / n] as f64
+                            / peak
                     };
                     if self.noise.is_some() {
-                        substitute(&mut spectrum, &high[c], start, level, normalization, scale);
+                        substitute(
+                            &mut spectrum,
+                            &high[c],
+                            start,
+                            level,
+                            normalization,
+                            if self.lsp { 0.04 } else { 0.02 },
+                            scale,
+                        );
                     } else {
                         for (i, x) in spectrum.iter_mut().enumerate() {
                             *x *= level * scale(i)
@@ -617,7 +823,7 @@ fn reject_incompatible_headers() {
             .is_none()
     );
     assert!(Track::new(&fmt, 743 * 8 - 1, &mut Cursor::new([]), 0).is_none());
-    for flags in [0, 2, 3, 4, 7] {
+    for flags in [2, 3, 7, 32, 255] {
         fmt[22] = flags;
         assert!(Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).is_none());
     }

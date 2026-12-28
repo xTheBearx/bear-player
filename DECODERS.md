@@ -138,8 +138,10 @@ WMA Standard v1 and v2 support fixed-size mono and stereo blocks in ASF and WAV.
 Both accept 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz.
 WMA1 uses 1024 samples at 24 and 32 kHz, WMA2 uses 2048.
 Noise substitution follows the version, rate and per-channel bit budget.
-This subset requires VLC exponents and at least 32 kb/s. Below 44.1 kHz
-it requires at least two coded bits per sample across the stream.
+Both versions accept VLC and line spectral pair (LSP) exponents. The ten
+LSP tables were estimated from synthetic packets using normalized spectral
+envelopes. LSP output is approximate. The decoder requires at least 32 kb/s.
+Below 44.1 kHz it requires at least two coded bits per sample across the stream.
 At 44.1 and 48 kHz it selects among three pairs of coefficient tables,
 restores high-frequency bands using the transmitted differential gains
 and tracks dither phase across seeks. Books 108 through 111 were measured
@@ -152,7 +154,7 @@ frame in the first packet and at least one frame start in every packet, with
 a maximum of four million packets. WMA v1 stereo aligns each channel to a byte boundary.
 WMA2 also accepts variable transforms from 128 to 2048 samples at
 all nine rates with
-flags 5, 7, 21, 23, 29 and 31. Adjacent window sizes control the overlap ramps.
+flags 4–7, 20–23 and 28–31. Adjacent window sizes control the overlap ramps.
 Short-block band boundaries were measured with synthetic stepped exponents.
 Playback saves size and exponent history every 128 packets (up to 4096
 checkpoints). A first seek can scan earlier packets without running their
