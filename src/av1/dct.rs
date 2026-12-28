@@ -65,6 +65,17 @@ fn inverse(t: &mut [i32], limit: i32) {
         m *= 2;
     }
 }
+fn identity(t: &mut [i32]) {
+    let scale = match t.len() {
+        4 => 5793,
+        8 => 8192,
+        16 => 11586,
+        _ => 16384,
+    };
+    for x in t {
+        *x = ((i64::from(*x) * scale + 2048) >> 12) as i32;
+    }
+}
 pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: usize) {
     let limit = 1 << (depth + 5).max(15);
     let shift = if w.min(h) == 4 {
@@ -83,7 +94,9 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
                 *v = (*v * 2896 + 2048) >> 12;
             }
         }
-        if kind & 2 != 0 {
+        if matches!(kind, 4 | 5) {
+            identity(row)
+        } else if kind < 4 && kind & 2 != 0 {
             adst(row, 1 << (depth + 7));
         } else {
             inverse(row, 1 << (depth + 7));
@@ -97,7 +110,9 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
         for i in 0..h {
             col[i] = t[i * w + x]
         }
-        if kind & 1 != 0 {
+        if matches!(kind, 4 | 6) {
+            identity(&mut col[..h])
+        } else if kind < 4 && kind & 1 != 0 {
             adst(&mut col[..h], limit);
         } else {
             inverse(&mut col[..h], limit);
