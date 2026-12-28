@@ -23,7 +23,7 @@ fn literal(s: &mut Symbols, n: usize) -> Option<usize> {
     }
     Some(v)
 }
-fn values(s: &mut Symbols, n: usize, cache: &[u8], luma: bool) -> Option<Vec<u8>> {
+fn values(s: &mut Symbols, n: usize, cache: &[u16], luma: bool, depth: usize) -> Option<Vec<u16>> {
     let mut v = Vec::new();
     for &c in cache {
         if v.len() == n {
@@ -34,14 +34,14 @@ fn values(s: &mut Symbols, n: usize, cache: &[u8], luma: bool) -> Option<Vec<u8>
         }
     }
     if v.len() < n {
-        v.push(literal(s, 8)? as u8)
+        v.push(literal(s, depth)? as u16)
     }
     if v.len() < n {
-        let mut bits = 5 + literal(s, 2)?;
+        let mut bits = depth - 3 + literal(s, 2)?;
         while v.len() < n {
-            let x = (*v.last()? as usize + literal(s, bits)? + luma as usize).min(255);
-            v.push(x as u8);
-            let range = 256 - x - luma as usize;
+            let x = (*v.last()? as usize + literal(s, bits)? + luma as usize).min((1 << depth) - 1);
+            v.push(x as u16);
+            let range = (1 << depth) - x - luma as usize;
             bits =
                 bits.min(usize::BITS as usize - range.saturating_sub(1).leading_zeros() as usize);
         }
@@ -103,35 +103,37 @@ impl Palette {
         w: usize,
         h: usize,
         ctx: usize,
-        left: &mut [Vec<u8>; 2],
+        left: &mut [Vec<u16>; 2],
         uv: bool,
         y: bool,
-    ) -> Option<[Vec<u8>; 3]> {
-        let mut list: [Vec<u8>; 3] = Default::default();
+        depth: usize,
+    ) -> Option<[Vec<u16>; 3]> {
+        let mut list: [Vec<u16>; 3] = Default::default();
         let sz = (w * h).ilog2() as usize - 6;
         if y && s.read(&mut self.y[sz][ctx])? != 0 {
             let n = 2 + s.read(&mut self.size[0][sz])?;
-            list[0] = values(s, n, &left[0], true)?;
+            list[0] = values(s, n, &left[0], true, depth)?;
         }
         let above = !list[0].is_empty();
         if uv && s.read(&mut self.uv[above as usize])? != 0 {
             let n = 2 + s.read(&mut self.size[1][sz])?;
-            list[1] = values(s, n, &left[1], false)?;
+            list[1] = values(s, n, &left[1], false, depth)?;
             if literal(s, 1)? == 0 {
                 for _ in 0..n {
-                    list[2].push(literal(s, 8)? as u8)
+                    list[2].push(literal(s, depth)? as u16)
                 }
             } else {
-                let bits = 4 + literal(s, 2)?;
-                let mut v = literal(s, 8)? as u8;
+                let bits = depth - 4 + literal(s, 2)?;
+                let mut v = literal(s, depth)? as u16;
                 list[2].push(v);
                 for _ in 1..n {
-                    let delta = literal(s, bits)? as u8;
+                    let delta = literal(s, bits)? as u16;
                     v = if delta != 0 && literal(s, 1)? != 0 {
                         v.wrapping_sub(delta)
                     } else {
                         v.wrapping_add(delta)
                     };
+                    v &= (1 << depth) - 1;
                     list[2].push(v);
                 }
             }
@@ -143,10 +145,10 @@ impl Palette {
         s: &mut Symbols,
         w: usize,
         h: usize,
-        left: &mut [Vec<u8>; 2],
-        list: [Vec<u8>; 3],
-    ) -> Option<[Vec<u8>; 3]> {
-        let mut out: [Vec<u8>; 3] = Default::default();
+        left: &mut [Vec<u16>; 2],
+        list: [Vec<u16>; 3],
+    ) -> Option<[Vec<u16>; 3]> {
+        let mut out: [Vec<u16>; 3] = Default::default();
         for p in 0..2 {
             left[p].clone_from(&list[p]);
             left[p].dedup();

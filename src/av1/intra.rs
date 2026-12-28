@@ -12,7 +12,8 @@ pub(super) fn tile(
     filter: bool,
     edge: bool,
     sb: usize,
-) -> Option<Vec<u8>> {
+    depth: usize,
+) -> Option<Vec<u16>> {
     let mut s = Symbols::new(data, update)?;
     use super::partition::*;
     let mut tree = Tree::default();
@@ -32,7 +33,8 @@ pub(super) fn tile(
     let mut skip_cdf = [31671, 16515, 4576].map(|v| [v, 32768, 0]);
     let mut coef = Residual::default();
     let pixels = width * height;
-    let mut out = vec![128u8; pixels * 3 / 2];
+    let mid = 1i32 << (depth - 1);
+    let mut out = vec![mid as u16; pixels * 3 / 2];
     let mut done = [pixels / 16, pixels / 64, pixels / 64].map(|n| vec![false; n]);
     let mut uv_top = vec![false; width / 8 + 16];
     let mut above = vec![Context::default(); width / 4 + 32];
@@ -96,7 +98,7 @@ pub(super) fn tile(
                     uv_top[bx / 8..bx / 8 + (bw / 8).max(1)].fill(v);
                     uv_side[by % sb / 8..by % sb / 8 + (bh / 8).max(1)].fill(v);
                 }
-                let mut cache: [Vec<u8>; 2] = Default::default();
+                let mut cache: [Vec<u16>; 2] = Default::default();
                 let colors = if screen && bw.min(bh) >= 8 && bw.max(bh) <= 64 {
                     let ctx = usize::from(!u.palette[0].is_empty())
                         + usize::from(!l.palette[0].is_empty());
@@ -108,7 +110,16 @@ pub(super) fn tile(
                             cache[p].dedup()
                         }
                     }
-                    palette.read(&mut s, bw, bh, ctx, &mut cache, uv_mode == 0, mode == 0)?
+                    palette.read(
+                        &mut s,
+                        bw,
+                        bh,
+                        ctx,
+                        &mut cache,
+                        uv_mode == 0,
+                        mode == 0,
+                        depth,
+                    )?
                 } else {
                     Default::default()
                 };
@@ -184,7 +195,7 @@ pub(super) fn tile(
                                         count += 4
                                     }
                                     let dc = if count == 0 {
-                                        128
+                                        mid
                                     } else {
                                         (sum + count / 2) / count
                                     };
@@ -224,9 +235,10 @@ pub(super) fn tile(
                                             edge,
                                             smooth[p],
                                             &done[plane],
+                                            mid,
                                         )
                                     } else if plane == 0 && filt.is_some() {
-                                        filtered(&out, x, y, w, filt?)
+                                        filtered(&out, x, y, w, filt?, mid)
                                     } else {
                                         predict(
                                             &out[base..],
@@ -235,6 +247,7 @@ pub(super) fn tile(
                                             w,
                                             if plane == 0 { mode } else { uv_mode },
                                             dc,
+                                            mid,
                                         )
                                     };
                                     done[plane][y / 4 * (w / 4) + x / 4] = true;
@@ -243,8 +256,9 @@ pub(super) fn tile(
                                             .get((j + k / 4) * pw.min(w - x0) + i + k % 4)
                                             .map_or(pred[k], |&v| v as i32);
                                         out[dst + k / 4 * w + k % 4] =
-                                            ((dc + ac[k]).clamp(0, 255) + diff[k]).clamp(0, 255)
-                                                as u8;
+                                            ((dc + ac[k]).clamp(0, 2 * mid - 1) + diff[k])
+                                                .clamp(0, 2 * mid - 1)
+                                                as u16;
                                     }
                                 }
                             }
@@ -259,13 +273,13 @@ pub(super) fn tile(
 }
 
 // A lossless prediction transform spans two successive 4x2 filter steps.
-fn filtered(out: &[u8], x: usize, y: usize, w: usize, mode: usize) -> [i32; 16] {
+fn filtered(out: &[u16], x: usize, y: usize, w: usize, mode: usize, mid: i32) -> [i32; 16] {
     let k = y * w + x;
-    let top = if y != 0 { out[k - w] as i32 } else { 127 };
-    let left = if x != 0 { out[k - 1] as i32 } else { 129 };
+    let top = if y != 0 { out[k - w] as i32 } else { mid - 1 };
+    let left = if x != 0 { out[k - 1] as i32 } else { mid + 1 };
     let mut p = [0; 7];
     p[0] = match (x, y) {
-        (0, 0) => 128,
+        (0, 0) => mid,
         (0, _) => top,
         (_, 0) => left,
         _ => out[k - w - 1] as i32,
@@ -276,7 +290,7 @@ fn filtered(out: &[u8], x: usize, y: usize, w: usize, mode: usize) -> [i32; 16] 
         } else if x != 0 {
             left
         } else {
-            127
+            mid - 1
         }
     }
     let mut pred = [0; 16];
@@ -287,7 +301,7 @@ fn filtered(out: &[u8], x: usize, y: usize, w: usize, mode: usize) -> [i32; 16] 
             } else if y != 0 {
                 top
             } else {
-                129
+                mid + 1
             }
         }
         for i in 0..8 {
@@ -296,7 +310,7 @@ fn filtered(out: &[u8], x: usize, y: usize, w: usize, mode: usize) -> [i32; 16] 
                 .zip(p)
                 .map(|(a, b)| a * b)
                 .sum::<i32>();
-            pred[8 * j + i] = ((value + 8) >> 4).clamp(0, 255)
+            pred[8 * j + i] = ((value + 8) >> 4).clamp(0, 2 * mid - 1)
         }
         p[0] = p[6];
         p[1..5].copy_from_slice(&pred[4..8]);
@@ -304,7 +318,15 @@ fn filtered(out: &[u8], x: usize, y: usize, w: usize, mode: usize) -> [i32; 16] 
     pred
 }
 
-fn predict(data: &[u8], x: usize, y: usize, w: usize, mode: usize, dc: i32) -> [i32; 16] {
+fn predict(
+    data: &[u16],
+    x: usize,
+    y: usize,
+    w: usize,
+    mode: usize,
+    dc: i32,
+    mid: i32,
+) -> [i32; 16] {
     if mode == 0 || mode == 13 {
         return [dc; 16];
     }
@@ -315,7 +337,7 @@ fn predict(data: &[u8], x: usize, y: usize, w: usize, mode: usize, dc: i32) -> [
         } else if x > 0 {
             data[k - 1] as i32
         } else {
-            127
+            mid - 1
         }
     };
     let l = |i| {
@@ -324,7 +346,7 @@ fn predict(data: &[u8], x: usize, y: usize, w: usize, mode: usize, dc: i32) -> [
         } else if y > 0 {
             data[k - w] as i32
         } else {
-            129
+            mid + 1
         }
     };
     let corner = if y > 0 && x > 0 {
@@ -334,7 +356,7 @@ fn predict(data: &[u8], x: usize, y: usize, w: usize, mode: usize, dc: i32) -> [
     } else if y > 0 {
         a(0)
     } else {
-        128
+        mid
     };
     let weights = [255, 149, 85, 64];
     std::array::from_fn(|k| {

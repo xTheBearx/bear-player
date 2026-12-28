@@ -8,7 +8,7 @@ pub(super) struct Context {
     pub width: usize,
     pub height: usize,
     pub skip: bool,
-    pub palette: [Vec<u8>; 2],
+    pub palette: [Vec<u16>; 2],
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Block {

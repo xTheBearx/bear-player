@@ -95,6 +95,7 @@ mod tests {
 
 use crate::{Media, bits::Bits};
 struct Sequence {
+    depth: usize,
     sb: usize,
     reduced: bool,
     width: usize,
@@ -110,7 +111,8 @@ struct Sequence {
 impl Sequence {
     fn read(data: &[u8]) -> Option<Self> {
         let mut b = Bits::new(data);
-        if b.get(3)? != 0 {
+        let profile = b.get(3)?;
+        if !matches!(profile, 0 | 2) {
             return None;
         }
         let still = b.flag()?;
@@ -177,7 +179,18 @@ impl Sequence {
         }
         let superres = b.flag()?;
         b.skip(2)?;
-        if b.get(2)? != 0 {
+        let high = b.flag()?;
+        let depth = if profile == 2 {
+            if !high || !b.flag()? {
+                return None;
+            }
+            12
+        } else if high {
+            10
+        } else {
+            8
+        };
+        if b.flag()? {
             return None;
         }
         if b.flag()? {
@@ -189,12 +202,16 @@ impl Sequence {
         if b.flag()? {
             return None;
         }
+        if profile == 2 && b.get(2)? != 3 {
+            return None;
+        }
         b.skip(2)?;
         let separate = b.flag()?;
         if b.flag()? || !b.flag()? || b.get(b.end - b.pos)? != 0 {
             return None;
         }
         Some(Self {
+            depth,
             sb,
             reduced,
             width,
@@ -208,7 +225,7 @@ impl Sequence {
             separate,
         })
     }
-    fn frame(&self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u8>> {
+    fn frame(&self, data: &[u8], groups: &[&[u8]]) -> Option<Vec<u16>> {
         let mut b = Bits::new(data);
         // Visible key frame, no override dimensions, no inter references.
         if !self.reduced && b.get(4)? != 1 {
@@ -277,6 +294,20 @@ pub(crate) fn packet(m: &mut Media, mut data: &[u8]) -> Option<()> {
     m.w = seq.width;
     m.h = seq.height;
     m.room()?;
-    m.yuv(&seq.frame(header?, &groups)?, b"420")?;
+    let planes = seq.frame(header?, &groups)?;
+    let shift = seq.depth - 8;
+    if shift > 0 && m.signal.custom() {
+        let bytes = planes
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        m.frames.push(m.signal.rgb(&bytes, m.w, m.h, shift)?);
+    } else {
+        let bytes = planes
+            .into_iter()
+            .map(|v| (v >> shift) as u8)
+            .collect::<Vec<_>>();
+        m.yuv(&bytes, b"420")?;
+    }
     Some(())
 }

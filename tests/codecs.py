@@ -31,8 +31,8 @@ def compare_audio(name, delay=0):
 
 
 def compare_video(name,frames=13,lossy_idct=False):
-    if name in ("ten.h264","twelve.h264","ten.hevc"):
-        depth = 12 if name == "twelve.h264" else 10
+    if name in ("ten.h264","twelve.h264","ten.hevc","av1-10bit.ivf","av1-12bit.ivf"):
+        depth = 12 if name in ("twelve.h264","av1-12bit.ivf") else 10
         full = ff("-i", name, "-vsync", "0", "-pix_fmt", f"yuv420p{depth}le", "-f", "rawvideo", "-")
         raw = bytes(v >> (depth-8) for v in array.array("H", full))
     else:
@@ -336,6 +336,16 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual==expected,name
         example("seek",name)
         print(name,"partitioned AV1 pixels and seeking OK")
+
+    for depth in (10,12):
+        name=f"av1-{depth}bit.ivf"
+        rng=random.Random(142)
+        data=array.array("H",(rng.getrandbits(depth) for _ in range(160*120*3)))
+        (root/"deep.yuv").write_bytes(data.tobytes())
+        ff("-f","rawvideo","-pix_fmt",f"yuv420p{depth}le","-s","160x120","-i","deep.yuv",
+           "-c:v","libaom-av1","-crf","0","-g","1","-cpu-used","6",name)
+        compare_video(name,2)
+        example("seek",name)
 
     # Check both combined FRAME and separate FRAME_HEADER + TILE_GROUP OBUs.
     for groups in (1,4):

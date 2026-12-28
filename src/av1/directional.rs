@@ -11,7 +11,15 @@ struct Edge {
     len: i32,
 }
 impl Edge {
-    fn new(mut a: [i32; 9], n: usize, d: i32, enabled: bool, have: bool, smooth: bool) -> Self {
+    fn new(
+        mut a: [i32; 9],
+        n: usize,
+        d: i32,
+        enabled: bool,
+        have: bool,
+        smooth: bool,
+        mid: i32,
+    ) -> Self {
         let strength = if !enabled || !have {
             0
         } else if smooth && d >= 64 {
@@ -37,7 +45,7 @@ impl Edge {
                 data[2 * i] = a[i];
                 data[2 * i + 1] =
                     ((9 * (a[i] + a[i + 1]) - a[i.saturating_sub(1)] - a[(i + 2).min(n)] + 8) >> 4)
-                        .clamp(0, 255)
+                        .clamp(0, 2 * mid - 1)
             }
             data[2 * n] = a[n];
         } else {
@@ -57,7 +65,7 @@ impl Edge {
     }
 }
 pub(super) fn predict(
-    data: &[u8],
+    data: &[u16],
     x: usize,
     y: usize,
     w: usize,
@@ -65,12 +73,21 @@ pub(super) fn predict(
     filter: bool,
     smooth: bool,
     done: &[bool],
+    mid: i32,
 ) -> [i32; 16] {
     let start = y * w + x;
-    let top = if y == 0 { 127 } else { data[start - w] as i32 };
-    let left = if x == 0 { 129 } else { data[start - 1] as i32 };
+    let top = if y == 0 {
+        mid - 1
+    } else {
+        data[start - w] as i32
+    };
+    let left = if x == 0 {
+        mid + 1
+    } else {
+        data[start - 1] as i32
+    };
     let corner = match (x, y) {
-        (0, 0) => 128,
+        (0, 0) => mid,
         (0, _) => top,
         (_, 0) => left,
         _ => data[start - w - 1] as i32,
@@ -79,14 +96,14 @@ pub(super) fn predict(
     let mut b = a;
     for i in 0..8 {
         a[i + 1] = if y == 0 {
-            if x == 0 { 127 } else { left }
+            if x == 0 { mid - 1 } else { left }
         } else if x + i < w && done[(y / 4 - 1) * (w / 4) + (x + i) / 4] {
             data[start - w + i] as i32
         } else {
             a[i]
         };
         b[i + 1] = if x == 0 {
-            if y == 0 { 129 } else { top }
+            if y == 0 { mid + 1 } else { top }
         } else if done.get((y + i) / 4 * (w / 4) + x / 4 - 1) == Some(&true) {
             data[start + i * w - 1] as i32
         } else {
@@ -100,6 +117,7 @@ pub(super) fn predict(
         filter,
         y > 0,
         smooth,
+        mid,
     );
     let b = Edge::new(
         b,
@@ -108,6 +126,7 @@ pub(super) fn predict(
         filter,
         x > 0,
         smooth,
+        mid,
     );
     std::array::from_fn(|k| {
         let j = (k % 4) as i32;
