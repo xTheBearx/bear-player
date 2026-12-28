@@ -1990,14 +1990,22 @@ with tempfile.TemporaryDirectory() as temp:
     print("WMA Professional sample precision and extended gains OK")
     # Cover the entire frequency grid with stepped scales and signed
     # unit coefficients. The frame length controls both overlap and seek.
-    for rate,n,bands in [
-        (8000,512,18),(11025,512,20),(12000,512,20),(16000,512,22),
-        (22050,1024,23),(24000,2048,23),(32000,2048,25),(44100,2048,26),
-        (48000,2048,26),(64000,4096,27),(88200,4096,28),(96000,4096,28),
-        (176400,8192,28),(192000,8192,28)]:
-        stem=f"pro-spectrum-{rate}"
+    # Band counts for default, double, half and quarter frame options.
+    configurations=[
+        (8000,512,18,18,17),(11025,512,20,20,17),(12000,512,20,20,17),
+        (16000,512,22,21,17),(22050,1024,23,23,20),(24000,2048,23,23,23),
+        (32000,2048,25,25,24),(44100,2048,26,26,23),(48000,2048,26,26,23),
+        (64000,4096,27,27,26),(88200,4096,28,28,25),(96000,4096,28,28,25),
+        (176400,8192,28,28,25),(192000,8192,28,28,25)]
+    cases=[]
+    for rate,base,normal,half,quarter in configurations:
+        cases.extend([(rate,base,normal,64),(rate,base//2,half,68),(rate,base//4,quarter,70)])
+        if base<8192:
+            cases.append((rate,base*2,normal,66))
+    for rate,n,bands,flags in cases:
+        stem=f"pro-spectrum-{rate}-{flags}"
         stride=n//2
-        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,rate//2,stride,16,18,16,4,0,0,64)
+        fmt=pack("<HHIIHHHHIIII",0x162,1,rate,rate//2,stride,16,18,16,4,0,0,flags)
         width=(8*stride).bit_length()
         data=bytearray()
         for i in range(19):
@@ -2020,7 +2028,7 @@ with tempfile.TemporaryDirectory() as temp:
         (root/(stem+"-ext.wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         assert actual.tobytes()==example("pcm",stem+"-ext.wav")
         example("seek",stem+".wav",stem+".wma",stem+"-ext.wav")
-    print("WMA Professional full spectrum and seeks at 14 sample rates OK")
+    print("WMA Professional full spectrum and seeks at 54 frame size/rate combinations OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

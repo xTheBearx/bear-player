@@ -4,44 +4,42 @@
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-pub(crate) fn frame_samples(rate: usize) -> Option<usize> {
-    Some(match rate {
+pub(crate) fn frame_samples(rate: usize, flags: usize) -> Option<usize> {
+    let base = match rate {
         8000 | 11025 | 12000 | 16000 => 512,
         22050 => 1024,
         24000 | 32000 | 44100 | 48000 => 2048,
         64000 | 88200 | 96000 => 4096,
         176400 | 192000 => 8192,
         _ => return None,
-    })
+    };
+    match flags {
+        0x40 => Some(base),
+        0x42 if base < 8192 => Some(base * 2),
+        0x44 => Some(base / 2),
+        0x46 => Some(base / 4),
+        _ => None,
+    }
 }
 
-// Frequency steps shared by transforms with the same bin spacing.
-// Only interior boundaries are needed. The last band ends at Nyquist.
-fn boundaries(rate: usize, n: usize) -> Option<&'static [usize]> {
-    let grid: &[usize] = match rate {
-        8000 | 32000 | 64000 => &[
-            12, 24, 40, 52, 64, 80, 100, 116, 140, 164, 188, 220, 256, 296, 344, 404, 472, 564,
-            680, 820, 984, 1216, 1536, 1984, 2648, 3656,
-        ],
-        11025 | 22050 | 44100 | 88200 | 176400 => &[
-            8, 20, 28, 36, 48, 60, 72, 84, 100, 116, 136, 160, 184, 216, 252, 292, 344, 408, 492,
-            596, 716, 884, 1116, 1440, 1920, 2656, 3844,
-        ],
-        12000 | 48000 | 96000 | 192000 => &[
-            8, 16, 24, 36, 44, 52, 64, 80, 92, 108, 128, 148, 172, 196, 232, 268, 316, 376, 452,
-            548, 656, 812, 1024, 1324, 1764, 2440, 3532,
-        ],
-        16000 => &[
-            8, 12, 20, 24, 32, 40, 48, 60, 68, 80, 96, 112, 128, 148, 172, 200, 236, 280, 340, 408,
-            492,
-        ],
-        24000 => &[
-            16, 36, 52, 68, 88, 108, 132, 156, 184, 216, 252, 292, 340, 396, 460, 536, 632, 752,
-            904, 1092, 1316, 1620,
-        ],
-        _ => return None,
-    };
-    Some(&grid[..grid.partition_point(|&x| x < n)])
+// Round each frequency to the nearest group of four bins, merging
+// coincident boundaries. The top three frequencies are fitted from
+// stepped spectra and reproduce the observed bins at all supported sizes.
+fn boundaries(rate: usize, n: usize) -> Vec<usize> {
+    let mut edges = Vec::with_capacity(27);
+    for hz in [
+        100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
+        3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 20675, 28576, 41372,
+    ] {
+        let edge = 4 * ((n * hz + rate) / (2 * rate));
+        if edge >= n {
+            break;
+        }
+        if edge > edges.last().copied().unwrap_or(0) {
+            edges.push(edge);
+        }
+    }
+    edges
 }
 
 // Both endpoints of the signed six-bit range introduce five-bit
@@ -124,7 +122,7 @@ pub(crate) struct Track {
     rate: usize,
     channels: usize,
     n: usize,
-    edges: &'static [usize],
+    edges: Vec<usize>,
     depth: i32,
     stride: usize,
     // Packet number and bit offset of each length prefix.
@@ -135,7 +133,7 @@ impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
-        let n = frame_samples(rate)?;
+        let n = frame_samples(rate, short(fmt, 32)?)?;
         let channels = short(fmt, 2)?;
         let depth = short(fmt, 18)? as i32;
         if short(fmt, 0)? != 0x162
@@ -144,7 +142,6 @@ impl Track {
             || short(fmt, 16)? != 18
             || !(8..=32).contains(&depth)
             || !matches!((channels, le(fmt, 20)?), (_, 0) | (1, 4) | (2, 3))
-            || short(fmt, 32)? != 0x40
             || fmt.len() < 36
             || stride < 4
             || !len.is_multiple_of(stride as u64)
@@ -228,7 +225,7 @@ impl Track {
             rate,
             channels,
             n,
-            edges: boundaries(rate, n)?,
+            edges: boundaries(rate, n),
             depth,
             stride,
             starts,

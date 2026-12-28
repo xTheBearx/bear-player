@@ -50,8 +50,10 @@ impl Parser {
         let tag = short(&self.fmt, 0)?;
         if tag == 0x162 {
             let rate = le(&self.fmt, 4)?;
-            return t
-                .checked_add((1000 * wmapro::frame_samples(rate)? + rate / 2).checked_div(rate)?);
+            return t.checked_add(
+                (1000 * wmapro::frame_samples(rate, short(&self.fmt, 32)?)? + rate / 2)
+                    .checked_div(rate)?,
+            );
         }
         if matches!(tag, 0x160 | 0x161) {
             let rate = le(&self.fmt, 4)?;

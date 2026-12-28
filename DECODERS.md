@@ -313,11 +313,15 @@ The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-8- to 32-bit mono or stereo audio, 18 bytes of codec data and encode options 0x40.
+8- to 32-bit mono or stereo audio, 18 bytes of codec data and options 0x40, 0x42, 0x44 or 0x46.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
-Long transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
+Default transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
 22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
-and 8192 at 176.4 and 192 kHz. The same length controls overlap, indexed
+and 8192 at 176.4 and 192 kHz. Options 0x42, 0x44 and 0x46 request
+double, half and quarter length respectively. Double length at 176.4 and
+192 kHz exceeds the supported maximum of 8192 samples. Tests exercise
+all 54 supported combinations, including 128-sample frames.
+The same length controls overlap, indexed
 seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale
 steps, vector groups and run/level coding. The first frame primes the overlap.
@@ -342,7 +346,9 @@ transform. Truncated fields and reserved run prefixes are rejected.
 Book 125 stores all 121 scale differences from −60 to +60 with a bias
 of 60. Pulse levels on either side of a band boundary identify each
 difference. The regression compares the resulting waveform for all codes.
-Stepped spectra locate the 18 to 28 scale bands independently at each rate.
+Stepped spectra locate the 17 to 28 scale bands at each size and rate.
+The three highest boundary frequencies are estimates. Rounding to the
+nearest four bins reproduces every observed band edge in these tests.
 The regression streams exercise both tables, scaling, overlap, silence
 and seeking against independent PCM. Stereo supports independent channels,
 full-band sum/difference and a per-band coupling mask. Both transmitted
