@@ -543,9 +543,15 @@ impl Synth {
             // a candidate pitch can be shorter than the analysis window.
             let mut source = [0.; HISTORY + 160];
             let mut pitch = 0;
-            if use_pitch && mode >= 3 && self.post.is_some() {
-                let first = (*adaptive.as_slice().first()? >> 52) as usize;
-                pitch = if mode >= 8 { first / 4 } else { first };
+            if use_pitch && self.post.is_some() {
+                // Type 2 packs both pulse windows with the lag, so its
+                // entry has already been consumed above.
+                pitch = if let Some((lag, _)) = &window {
+                    *lag as usize
+                } else {
+                    let first = (*adaptive.as_slice().first()? >> 52) as usize;
+                    if mode >= 8 { first / 4 } else { first }
+                };
                 source[..HISTORY].copy_from_slice(&self.excitation);
             }
             for block in 0..blocks {
@@ -600,7 +606,7 @@ impl Synth {
                 let mix = (1. - change.sqrt() / 0.12).clamp(0., 1.);
                 if mix > 0. {
                     source[HISTORY..].copy_from_slice(&voiced);
-                    let radius = if mode >= 8 { 3 } else { 9 };
+                    let radius = if (3..=7).contains(&mode) { 9 } else { 3 };
                     post::enhance_pitch(&source, pitch, radius, mix, &mut voiced);
                 }
             }

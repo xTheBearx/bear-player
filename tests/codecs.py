@@ -1577,10 +1577,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(sustained_errors)==12 and sum(sustained_errors)/12<0.14
 
     # Type 2 uses 54 bits after pitch. Cycle through all 94 window offsets.
+    window_errors={False:[],True:[]}
     for rate in [8000,11025,12000,16000,22050]:
-        for case in ["steady","vary","low","high","mixed"]:
+        cases=["steady","vary","low","high","mixed"]
+        enhanced=rate in (8000,16000,22050)
+        for case,sustained in [(c,v) for c in cases for v in ([False,True] if enhanced else [False])]:
             rng=random.Random(987)
-            stem=f"window-{rate}-{case}"
+            stem=f"window-{rate}-{case}"+("-sustained" if sustained else "")
             private=bytearray(46)
             wide=rate>=16000
             private[18:22]=pack("<I",4096 if wide else 0)
@@ -1596,7 +1599,8 @@ with tempfile.TemporaryDirectory() as temp:
                 for j in range(3):
                     k=3*i+j
                     spectral=34 if wide else 24
-                    bits+=f"{rng.getrandbits(spectral):0{spectral}b}"
+                    index=(0x41ae3f^rng.getrandbits(5)) if sustained else rng.getrandbits(spectral)
+                    bits+=f"{index:0{spectral}b}"
                     pitch=100 if case=="steady" else first+k%10 if case=="low" else 60+(k*3)%80
                     if case=="high":
                         pitch=first+span-1-(k%15)
@@ -1624,6 +1628,29 @@ with tempfile.TemporaryDirectory() as temp:
             rms=math.sqrt(sum(x*x for x in err)/len(err))
             print(stem,"RMS error",rms)
             assert rms<0.00002 and max(ref)>0.01
+
+            if enhanced:
+                # Each type 2 entry contains both pulse blocks. The last
+                # frame of a group cannot look ahead to the next entry.
+                wave=bytearray((root/(stem+".wav")).read_bytes())
+                for flags in (1,109):
+                    wave[56]=flags
+                    key=f"{stem}-post-{flags}"
+                    (root/(key+".wav")).write_bytes(wave)
+                    actual=array.array("f",example("pcm",key+".wav"))[::2]
+                    ref=array.array("f",ff("-i",key+".wav","-f","f32le","-"))
+                    assert len(actual)==len(ref)==132*480
+                    ref=[max(-1,min(1,b)) for b in ref]
+                    ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
+                    print(key,"relative RMS",ratio)
+                    assert ratio<(0.20 if sustained else 0.37),key
+                    window_errors[sustained].append(ratio)
+                    if flags==109 and case=="mixed":
+                        ff("-i",key+".wav","-c","copy","-packet_size","1024",key+".wma")
+                        assert example("pcm",key+".wav")==example("pcm",key+".wma")
+                        example("seek",key+".wav",key+".wma")
+    for sustained,errors in window_errors.items():
+        assert len(errors)==30 and sum(errors)/len(errors)<(0.16 if sustained else 0.26)
 
     # Shared spectral indices. Exercise both interpolation tables and offsets.
     for flags in range(0,32768,4096):

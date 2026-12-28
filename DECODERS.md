@@ -684,17 +684,18 @@ the optional scheduling hints. The Wiener filter operates on the
 synthesized output. Checkpoints include filter history,
 gain and high-pass state, even when seeking past trimmed samples.
 
-With enhancement enabled, adaptive modes 3–16 also reinforce pitch
+With enhancement enabled, adaptive modes 2–16 also reinforce pitch
 before LPC synthesis. The decoder searches around the first transmitted
 pitch for the strongest positive correlation in each 80-sample half.
-It searches up to nine samples either side for asymmetric pulses and
-three for the other adaptive pulses. The delayed excitation gain is
+It searches up to nine samples either side for types 3–7 and three
+for types 2 and 8–16. The delayed excitation gain is
 proportional to the correlation divided by the delayed signal energy,
 capped at 0.6 before normalization. The blend fades to zero as the RMS
 change in line spectral frequencies reaches 0.12 radians. This reduces
 errors during rapid spectral changes. The adaptive codebook retains
 the original excitation. The LPC history follows the enhanced signal.
-Type 2 uses the output filter alone.
+Type 2 reads the lag from the same packed entry as its two pulse
+windows. It never needs the next frame to enhance the current one.
 
 Fixed speech uses strength-dependent bandwidth expansion and derives
 tilt from the first two coefficients of the Wiener filter. Gain follows
@@ -740,7 +741,11 @@ windows, the first extra pulse determines the search origin for the
 second. Synthetic tests cycle through every offset with steady,
 varying, low and high pitch and transitions to type 1. They compare
 PCM with an independent decoder and check WAV and ASF seeking at
-five sample rates.
+five sample rates. Additional tests enable enhancement at 8, 16 and
+22.05 kHz. In 30 type 2 cases with slowly changing spectral parameters,
+mean relative RMS error fell from 20.9% to 14.9%. In 30 cases with
+abrupt changes, the mean fell from 24.7% to 24.5%. These measurements
+use synthetic inputs and compare the output with FFmpeg.
 
 Types 3–7 specify one pitch per frame. Two or four blocks combine
 signed pulses with a delayed signal using an asymmetric 17-tap filter.
