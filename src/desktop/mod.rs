@@ -5,6 +5,7 @@ mod capture;
 mod compare;
 mod deinterlace;
 pub mod files;
+mod integration;
 mod library;
 pub(super) mod picture;
 mod view;
@@ -780,8 +781,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut last = Instant::now();
     let mut activity = last;
     let mut checkpoint = last;
+    let mut controls = integration::Controls::start(private);
     loop {
         let cycle = Instant::now();
+        if !controls.tick(&mut p, &mut c) {
+            return Ok(());
+        }
         let (w, h) = c.output_size()?;
         p.refresh_folder();
         p.update_capture(w as i32, h as i32);

@@ -75,7 +75,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Recent and continue-watching sections, named bookmarks
 - [x] Episode identification and ordering
 - [x] Custom keyboard and mouse-wheel bindings
-- [ ] Tray, Windows media keys and Linux MPRIS
+- [x] Tray integration, SDL media keys and Linux MPRIS
+- [ ] Validate physical tray icons and global multimedia key routing
 - [x] Portable storage and privacy mode
 - [x] HTTP, HTTPS, internet radio and network buffer controls
 - [x] Finite HLS playlists with same-origin transport stream segments

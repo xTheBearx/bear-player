@@ -1,0 +1,227 @@
+// A message-only window receives Shell_NotifyIcon callbacks on the same
+// thread as SDL. SDL owns multimedia keys, avoiding duplicate key events.
+use super::{Command, State};
+use std::{cell::RefCell, ffi::c_void, ptr::null_mut};
+type Handle = *mut c_void;
+#[repr(C)]
+struct Class {
+    style: u32,
+    proc: extern "system" fn(Handle, u32, usize, isize) -> isize,
+    extra: i32,
+    window: i32,
+    module: Handle,
+    icon: Handle,
+    cursor: Handle,
+    brush: Handle,
+    menu: *const u16,
+    name: *const u16,
+}
+#[repr(C)]
+struct Notify {
+    size: u32,
+    window: Handle,
+    id: u32,
+    flags: u32,
+    callback: u32,
+    icon: Handle,
+    tip: [u16; 128],
+    state: u32,
+    mask: u32,
+    info: [u16; 256],
+    version: u32,
+    title: [u16; 64],
+    kind: u32,
+    guid: [u32; 4],
+    balloon: Handle,
+}
+#[repr(C)]
+struct Message {
+    window: Handle,
+    kind: u32,
+    w: usize,
+    l: isize,
+    time: u32,
+    x: i32,
+    y: i32,
+    private: u32,
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(module: *const u16) -> Handle;
+}
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn RegisterClassW(class: &Class) -> u16;
+    fn UnregisterClassW(name: *const u16, instance: Handle) -> i32;
+    fn CreateWindowExW(
+        style: u32,
+        class: *const u16,
+        name: *const u16,
+        flags: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: Handle,
+        menu: Handle,
+        instance: Handle,
+        param: Handle,
+    ) -> Handle;
+    fn DestroyWindow(h: Handle) -> i32;
+    fn DefWindowProcW(h: Handle, msg: u32, w: usize, l: isize) -> isize;
+    fn LoadIconW(instance: Handle, name: *const u16) -> Handle;
+    fn PeekMessageW(msg: *mut Message, window: Handle, min: u32, max: u32, remove: u32) -> i32;
+    fn DispatchMessageW(msg: *const Message) -> isize;
+    fn CreatePopupMenu() -> Handle;
+    fn AppendMenuW(menu: Handle, flags: u32, id: usize, title: *const u16) -> i32;
+    fn GetCursorPos(point: *mut i32) -> i32;
+    fn SetForegroundWindow(h: Handle) -> i32;
+    fn TrackPopupMenu(
+        menu: Handle,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        h: Handle,
+        rect: Handle,
+    ) -> i32;
+    fn DestroyMenu(menu: Handle) -> i32;
+}
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn Shell_NotifyIconW(action: u32, data: *const Notify) -> i32;
+}
+const CALLBACK: u32 = 0x8001;
+thread_local! {static QUEUE:RefCell<Vec<Command>>=const{RefCell::new(vec![])};}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+extern "system" fn handle(h: Handle, msg: u32, w: usize, l: isize) -> isize {
+    unsafe {
+        if msg != CALLBACK {
+            return DefWindowProcW(h, msg, w, l);
+        }
+        let action = match l as u32 {
+            0x202 => Command::ToggleWindow,
+            0x208 => Command::Toggle,
+            0x205 => {
+                let menu = CreatePopupMenu();
+                if menu.is_null() {
+                    return 0;
+                }
+                for (i, title) in [
+                    "Show Bear Player",
+                    "Play / pause",
+                    "Previous",
+                    "Next",
+                    "Stop",
+                    "Quit",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    AppendMenuW(menu, 0, i + 1, wide(title).as_ptr());
+                }
+                let mut point = [0; 2];
+                GetCursorPos(point.as_mut_ptr());
+                SetForegroundWindow(h);
+                let chosen = TrackPopupMenu(menu, 0x102, point[0], point[1], 0, h, null_mut());
+                DestroyMenu(menu);
+                match chosen {
+                    1 => Command::Raise,
+                    2 => Command::Toggle,
+                    3 => Command::Previous,
+                    4 => Command::Next,
+                    5 => Command::Stop,
+                    6 => Command::Quit,
+                    _ => return 0,
+                }
+            }
+            _ => return 0,
+        };
+        QUEUE.with_borrow_mut(|q| q.push(action));
+        0
+    }
+}
+pub(super) struct Native {
+    icon: Notify,
+    module: Handle,
+}
+impl Native {
+    pub(super) fn new() -> Option<Self> {
+        unsafe {
+            let module = GetModuleHandleW(null_mut());
+            let name = wide("BearPlayerTray");
+            let icon = LoadIconW(null_mut(), 32512usize as *const u16);
+            let class = Class {
+                style: 0,
+                proc: handle,
+                extra: 0,
+                window: 0,
+                module,
+                icon,
+                cursor: null_mut(),
+                brush: null_mut(),
+                menu: null_mut(),
+                name: name.as_ptr(),
+            };
+            if RegisterClassW(&class) == 0 {
+                return None;
+            }
+            let h = CreateWindowExW(
+                0,
+                name.as_ptr(),
+                name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                (-3isize) as Handle,
+                null_mut(),
+                module,
+                null_mut(),
+            );
+            if h.is_null() {
+                UnregisterClassW(name.as_ptr(), module);
+                return None;
+            }
+            let mut data: Notify = std::mem::zeroed();
+            data.size = std::mem::size_of::<Notify>() as u32;
+            data.window = h;
+            data.id = 1;
+            data.flags = 7;
+            data.callback = CALLBACK;
+            data.icon = icon;
+            for (d, v) in data.tip.iter_mut().zip(wide("Bear Player")) {
+                *d = v
+            }
+            let tray = Self { icon: data, module };
+            if Shell_NotifyIconW(0, &tray.icon) == 0 {
+                return None;
+            }
+            Some(tray)
+        }
+    }
+    pub(super) fn tick(&mut self, _: &State) -> Vec<Command> {
+        unsafe {
+            let mut msg: Message = std::mem::zeroed();
+            for _ in 0..32 {
+                if PeekMessageW(&mut msg, self.icon.window, 0, 0, 1) == 0 {
+                    break;
+                }
+                DispatchMessageW(&msg);
+            }
+        }
+        QUEUE.with_borrow_mut(std::mem::take)
+    }
+}
+impl Drop for Native {
+    fn drop(&mut self) {
+        unsafe {
+            Shell_NotifyIconW(2, &self.icon);
+            DestroyWindow(self.icon.window);
+            UnregisterClassW(wide("BearPlayerTray").as_ptr(), self.module);
+        }
+    }
+}

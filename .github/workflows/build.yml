@@ -16,10 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev ffmpeg dbus libglib2.0-bin fonts-dejavu-core
       - run: rustup toolchain install 1.93.0 --profile minimal
       - run: rustup override set 1.93.0
       - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        run: cargo build --locked && dbus-run-session -- bash tests/mpris.sh
       - if: runner.os == 'Linux'
         run: python3 tests/matrix.py
       - if: runner.os == 'Linux'
