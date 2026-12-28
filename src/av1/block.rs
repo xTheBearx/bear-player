@@ -3,10 +3,10 @@ use super::Work;
 use super::cdf::Cdfs;
 use super::header::*;
 use super::mvpred::{Mv, Projected, Stack};
-use super::plane::Plane;
 use super::symbol::Symbols;
 use super::tables::*;
 use super::{Frame, inter::Scale};
+use crate::planar::Plane;
 use std::sync::Arc;
 
 /// Values of `Mi::mode`.

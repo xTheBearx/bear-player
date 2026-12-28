@@ -9,7 +9,6 @@ mod header;
 mod inter;
 mod intra;
 mod mvpred;
-mod plane;
 mod residual;
 mod restore;
 mod symbol;
@@ -17,12 +16,12 @@ mod tables;
 mod transform;
 mod warp;
 use crate::color::{Chroma, Signal};
-use crate::{Media, bits::Bits, planar};
+use crate::planar::{self, Plane};
+use crate::{Media, bits::Bits};
 use block::{Area, Mi, Restore, Scratch};
 use cdf::Cdfs;
 use header::{Grain, Header, INTRA_ONLY, KEY, Refs, Sequence};
 use mvpred::{Projected, Saved};
-use plane::Plane;
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -389,16 +388,7 @@ impl Decoder {
             _ if s.color.is_some_and(|c| c[2] == 0) => Chroma::Rgb,
             _ => Chroma::C444,
         };
-        let views: Vec<_> = planes[..s.planes()]
-            .iter()
-            .map(|p| planar::Plane {
-                data: &p.data,
-                stride: p.stride,
-                w: p.w,
-                h: p.h,
-            })
-            .collect();
-        planar::show(m, &views, s.depth, chroma, signal)
+        planar::show(m, &planes[..s.planes()], s.depth, chroma, signal)
     }
     /// References announced with another order hint were lost.
     fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) {
