@@ -436,14 +436,14 @@ impl Sequence {
             }
             select = b.flag()?;
         }
-        b.skip(1)?;
+        let reduced_tx = b.flag()?;
         *grain = Grain::read(&mut b, self.grain, None)?;
         if !groups.is_empty() {
             if !b.flag()? || b.get(b.end - b.pos)? != 0 {
                 return None;
             }
             return tiles.decode(
-                self, groups, update, screen, intrabc, model, q, select, filters,
+                self, groups, update, screen, intrabc, model, q, select, reduced_tx, filters,
             );
         }
         if b.get((8 - b.pos % 8) % 8)? != 0 {
@@ -458,6 +458,7 @@ impl Sequence {
             model,
             q,
             select,
+            reduced_tx,
             filters,
         )
     }

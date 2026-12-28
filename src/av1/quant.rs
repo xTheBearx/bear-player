@@ -56,6 +56,9 @@ struct Coeff {
     eob512: [[usize; 11]; 2],
     eob1024: [[usize; 12]; 2],
     kind: [[usize; 6]; 13],
+    kind8: [[usize; 8]; 13],
+    reduced8: [[usize; 6]; 13],
+    reduced: bool,
 
     last: [[usize; 4]; 32],
     base: Vec<[usize; 5]>,
@@ -67,7 +70,7 @@ struct Coeff {
     depth: usize,
 }
 impl Coeff {
-    fn new(q: usize, depth: usize) -> Self {
+    fn new(q: usize, depth: usize, reduced: bool) -> Self {
         let i = usize::from(q > 20) + usize::from(q > 60) + usize::from(q > 120);
         Self {
             skip: super::ac_tables::SKIP[i],
@@ -76,6 +79,37 @@ impl Coeff {
             eob256: super::ac_tables::EOB256[i],
             eob512: super::ac_tables::EOB512[i],
             eob1024: super::ac_tables::EOB1024[i],
+            reduced,
+            kind8: [
+                [1870, 13742, 14530, 16498, 23770, 27698, 32768, 0],
+                [326, 8796, 14632, 15079, 19272, 27486, 32768, 0],
+                [484, 7576, 7712, 14443, 19159, 22591, 32768, 0],
+                [1126, 15340, 15895, 17023, 20896, 30279, 32768, 0],
+                [655, 4854, 5249, 5913, 22099, 27138, 32768, 0],
+                [1299, 6458, 8885, 9290, 14851, 25497, 32768, 0],
+                [311, 5295, 5552, 6885, 16107, 22672, 32768, 0],
+                [883, 8059, 8270, 11258, 17289, 21549, 32768, 0],
+                [741, 7580, 9318, 10345, 16688, 29046, 32768, 0],
+                [110, 7406, 7915, 9195, 16041, 23329, 32768, 0],
+                [363, 7974, 9357, 10673, 15629, 24474, 32768, 0],
+                [153, 7647, 8112, 9936, 15307, 19996, 32768, 0],
+                [3511, 6332, 11165, 15335, 19323, 23594, 32768, 0],
+            ],
+            reduced8: [
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+                [6554, 13107, 19661, 26214, 32768, 0],
+            ],
             kind: [
                 [1127, 12814, 22772, 27483, 32768, 0],
                 [145, 6761, 11980, 26667, 32768, 0],
@@ -123,8 +157,20 @@ impl Coeff {
         if s.read(&mut self.skip[size][skip])? != 0 {
             return Some((Block::Constant(0), 0, 0));
         }
-        let kind = if p == 0 && size == 1 {
-            match s.read(&mut self.kind[luma_mode])? {
+        let kind = if p == 0 && size == 0 && !self.reduced {
+            match s.read(&mut self.kind8[luma_mode])? {
+                1 => 0,
+                4 => 3,
+                5 => 1,
+                6 => 2,
+                _ => return None,
+            }
+        } else if p == 0 && size <= 1 {
+            match s.read(if size == 0 {
+                &mut self.reduced8[luma_mode]
+            } else {
+                &mut self.kind[luma_mode]
+            })? {
                 1 => 0,
                 2 => 3,
                 3 => 1,
@@ -324,8 +370,10 @@ pub(super) fn tile(
     depth: usize,
     q: usize,
     select: bool,
+    reduced_tx: bool,
     screen: bool,
     filter: bool,
+    edge: bool,
     filters: super::filters::Filters,
 ) -> Option<Vec<u16>> {
     let mut s = Symbols::new(data, update)?;
@@ -360,16 +408,24 @@ pub(super) fn tile(
         [24302, 25602, 32768, 0],
     ];
     let mut uv_pal = [32461, 32768, 0];
-    let mut coeff = Coeff::new(q, depth);
-    let mut top = vec![[(0i32, 0i32); 3]; width.div_ceil(16) + 4];
+    let mut coeff = Coeff::new(q, depth, reduced_tx);
+    let mut top = vec![[(0i32, 0i32); 3]; width.div_ceil(8) + 8];
     let mut tx_top = vec![0; width.div_ceil(16) + 4];
     let mut blocks = Vec::new();
+    let mut done: [Vec<bool>; 3] = std::array::from_fn(|i| {
+        vec![
+            false;
+            (width >> usize::from(i > 0)).div_ceil(8) * (height >> usize::from(i > 0)).div_ceil(8)
+        ]
+    });
+    let mut uv_top = vec![false; width.div_ceil(16) + 4];
     let mut coded = vec![false; width.div_ceil(16) * height.div_ceil(16)];
     let pixels = width * height;
     let mut out = vec![0; pixels * 3 / 2];
     for sy in (0..height).step_by(sb) {
         let mut side = vec![Context::default(); sb / 4];
-        let mut left = [[(0i32, 0i32); 3]; 8];
+        let mut left = [[(0i32, 0i32); 3]; 16];
+        let mut uv_side = [false; 8];
         let mut tx_left = [0; 8];
         for sx in (0..width).step_by(sb) {
             tree.root(sx, sy, sb);
@@ -387,33 +443,34 @@ pub(super) fn tile(
                 let ctx = above[b.x / 4].skip as usize + side[row * 4].skip as usize;
                 let skip = s.read(&mut skip_cdf[ctx])? != 0;
                 let mode = s.read(&mut ymode[above[b.x / 4].mode * 5 + side[row * 4].mode])?;
-                match mode {
-                    0 | 9..=12 => {}
-                    1 | 2 if s.read(&mut angles[mode - 1])? == 3 => {}
-                    _ => return None,
-                }
+                let read_angle =
+                    |s: &mut Symbols, angles: &mut [[usize; 8]; 8], m: usize| -> Option<i32> {
+                        if !(1..=8).contains(&m) {
+                            return Some(0);
+                        }
+                        Some(
+                            [0, 90, 180, 45, 135, 113, 157, 203, 67][m]
+                                + 3 * (s.read(&mut angles[m - 1])? as i32 - 3),
+                        )
+                    };
+                let ay = read_angle(&mut s, &mut angles, mode)?;
                 let color = s.read(if small != 0 {
                     &mut cfl[mode][..]
                 } else {
                     &mut uv[mode][..]
                 })?;
                 let mut alpha = [0; 3];
-                match color {
-                    0 | 9..=12 => {}
-                    1 | 2 if s.read(&mut angles[color - 1])? == 3 => {}
-                    13 => {
-                        let pair = s.read(&mut signs)? + 1;
-                        let codes = [pair / 3, pair % 3];
-                        for i in 0..2 {
-                            if codes[i] != 0 {
-                                let a = 1 + s
-                                    .read(&mut scales[3 * (codes[i] - 1) + codes[1 - i]])?
-                                    as i32;
-                                alpha[i + 1] = if codes[i] == 1 { -a } else { a };
-                            }
+                let auv = read_angle(&mut s, &mut angles, color)?;
+                if color == 13 {
+                    let pair = s.read(&mut signs)? + 1;
+                    let codes = [pair / 3, pair % 3];
+                    for i in 0..2 {
+                        if codes[i] != 0 {
+                            let a =
+                                1 + s.read(&mut scales[3 * (codes[i] - 1) + codes[1 - i]])? as i32;
+                            alpha[i + 1] = if codes[i] == 1 { -a } else { a };
                         }
                     }
-                    _ => return None,
                 }
                 if screen
                     && (mode == 0 && s.read(&mut palette[area])? != 0
@@ -445,7 +502,7 @@ pub(super) fn tile(
                     0
                 };
                 let luma = b.w.max(b.h) >> levels;
-                if luma < 16 {
+                if luma < 8 {
                     return None;
                 }
                 tx_left[row..row + b.h / 16].fill(b.h.min(luma));
@@ -453,6 +510,12 @@ pub(super) fn tile(
                 for plane in 0..3 {
                     let p = usize::from(plane != 0);
                     let stride = width >> p;
+                    let angle = [ay, auv][p];
+                    let smooth = if p == 0 {
+                        above[b.x / 4].smooth || side[row * 4].smooth
+                    } else {
+                        uv_top[col] || uv_side[row]
+                    };
                     let shift = if p == 0 { levels } else { 1 };
                     let nw = if p == 0 { b.w.min(luma) } else { b.w >> shift };
                     let nh = if p == 0 { b.h.min(luma) } else { b.h >> shift };
@@ -462,6 +525,30 @@ pub(super) fn tile(
                         for dx in (0..b.w.min(width - b.x)).step_by(sx) {
                             let x = (b.x + dx) >> p;
                             let y = (b.y + dy) >> p;
+                            let directional = if !matches!(angle, 0 | 90 | 180) {
+                                let offset = [0, pixels, pixels + pixels / 4][plane];
+                                Some(super::directional::large(
+                                    &out[offset..],
+                                    x,
+                                    y,
+                                    stride,
+                                    height >> p,
+                                    nw,
+                                    nh,
+                                    angle,
+                                    edge,
+                                    smooth,
+                                    &done[plane],
+                                    1 << (depth - 1),
+                                ))
+                            } else {
+                                None
+                            };
+                            for r in (y..(y + nh).min(height >> p)).step_by(8) {
+                                for c in (x..(x + nw).min(stride)).step_by(8) {
+                                    done[plane][r / 8 * stride.div_ceil(8) + c / 8] = true;
+                                }
+                            }
                             if filters.active() {
                                 blocks.push((plane, x, y, nw, nh));
                                 if plane == 0 && !skip {
@@ -472,10 +559,10 @@ pub(super) fn tile(
                                     }
                                 }
                             }
-                            let a = (b.x + dx) / 16;
-                            let l = ((b.y + dy) % sb) / 16;
-                            let above = &mut top[a..a + sx / 16];
-                            let side = &mut left[l..l + sy / 16];
+                            let a = (b.x + dx) / 8;
+                            let l = ((b.y + dy) % sb) / 8;
+                            let above = &mut top[a..a + sx / 8];
+                            let side = &mut left[l..l + sy / 8];
                             let mag =
                                 |v: &[[(i32, i32); 3]]| v.iter().map(|u| u[plane].0).max().unwrap();
                             let (lo, hi) = (mag(above).min(mag(side)), mag(above).max(mag(side)));
@@ -597,6 +684,9 @@ pub(super) fn tile(
                                         }
                                     };
                                     let value = match if p == 0 { mode } else { color } {
+                                        1..=8 if directional.is_some() => {
+                                            directional.as_ref()?[j * nw + k]
+                                        }
                                         1 => above(k),
                                         2 => left(j),
                                         9..=11 => {
@@ -634,7 +724,10 @@ pub(super) fn tile(
                         }
                     }
                 }
+                uv_top[col..col + b.w / 16].fill((9..=11).contains(&color));
+                uv_side[row..row + b.h / 16].fill((9..=11).contains(&color));
                 let context = Context {
+                    smooth: (9..=11).contains(&mode),
                     mode: [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0][mode],
                     skip,
                     width: b.w,

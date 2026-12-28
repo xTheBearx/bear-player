@@ -55,6 +55,16 @@ impl Filters {
         coded: &[bool],
     ) {
         let shift = depth - 8;
+        let mut sizes = vec![[0u8; 2]; (w / 8) * (h / 8)];
+        for &(plane, x, y, bw, bh) in blocks {
+            if plane == 0 {
+                for j in (y..(y + bh).min(h)).step_by(8) {
+                    for i in (x..(x + bw).min(w)).step_by(8) {
+                        sizes[j / 8 * (w / 8) + i / 8] = [bw as u8, bh as u8];
+                    }
+                }
+            }
+        }
         for pass in 0..2 {
             for &(p, x, y, bw, bh) in blocks {
                 let l = self.level[if p == 0 { pass } else { p + 1 }];
@@ -81,6 +91,14 @@ impl Filters {
                         base + i * step[1 - pass],
                         step[pass],
                         p == 0,
+                        p == 0 && [bw, bh][pass] >= 16 && {
+                            let (u, v) = if pass == 0 {
+                                (x - 1, y + i)
+                            } else {
+                                (x + i, y - 1)
+                            };
+                            sizes[v / 8 * (w / 8) + u / 8][pass] >= 16
+                        },
                         shift,
                         [lim, 2 * (l + 2) + lim, l >> 4],
                     );
@@ -206,10 +224,18 @@ fn direction(src: &[u16], stride: usize, shift: usize) -> (usize, i32) {
     (d, (cost[d] - cost[(d + 4) % 8]) >> 10)
 }
 
-// Luma transforms span at least 16 samples, chroma at least 8. Frame
+// Luma and chroma transforms span at least 8 samples. Frame
 // dimensions are rounded up to 8 luma samples (4 chroma), so even a clipped
 // boundary has all seven luma or three chroma samples needed on either side.
-fn edge(img: &mut [u16], i: usize, step: usize, y: bool, shift: usize, params: [i32; 3]) {
+fn edge(
+    img: &mut [u16],
+    i: usize,
+    step: usize,
+    y: bool,
+    wide: bool,
+    shift: usize,
+    params: [i32; 3],
+) {
     let [limit, blimit, thresh] = params.map(|v| v << shift);
     let idx = |j: isize| i.wrapping_add_signed(j * step as isize);
     let get = |j| img[idx(j)] as i32;
@@ -226,7 +252,7 @@ fn edge(img: &mut [u16], i: usize, step: usize, y: bool, shift: usize, params: [
         return;
     }
     if (1..=len).all(|k| delta(k, 0) <= 1 << shift) {
-        let n = if y && (4..=6).all(|k| delta(k, 0) <= 1 << shift) {
+        let n = if wide && (4..=6).all(|k| delta(k, 0) <= 1 << shift) {
             6
         } else {
             len

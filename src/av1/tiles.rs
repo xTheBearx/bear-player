@@ -90,6 +90,7 @@ impl Tiles {
         mut model: Option<&mut super::inter::Model>,
         q: usize,
         select: bool,
+        reduced_tx: bool,
         filters: super::filters::Filters,
     ) -> Option<Vec<u16>> {
         let count = (self.x.len() - 1) * (self.y.len() - 1);
@@ -99,7 +100,8 @@ impl Tiles {
         let mut decode = |d: &[u8], w, h, id| {
             if q > 0 {
                 return super::quant::tile(
-                    d, update, w, h, seq.sb, seq.depth, q, select, screen, seq.filter, filters,
+                    d, update, w, h, seq.sb, seq.depth, q, select, reduced_tx, screen, seq.filter,
+                    seq.edge, filters,
                 );
             }
             intra::tile(

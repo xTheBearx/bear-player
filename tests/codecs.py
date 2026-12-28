@@ -380,6 +380,7 @@ with tempfile.TemporaryDirectory() as temp:
     # Fixed libaom 3.12.1 CRF 32 (0x67bb9d) and filtered intra CRF 43 (0xe03298). Keep the
     # encoder's transform and filter decisions stable across CI versions.
     # CRF 25 fixtures cover chroma gradients and mixed 16x16 intra modes.
+    # The 80x80 CRF 20 clips exercise split luma and diagonal prediction.
     for depth,w,h,encoded in [
         (8,32,32,
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
@@ -400,6 +401,10 @@ with tempfile.TemporaryDirectory() as temp:
          "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAAq//m18gCDIWEACyAAACSwAACtB+5BP1Gwm/YU9oQA=="),
         (10,160,160,
          "REtJRgAAIABBVjAxoACgABkAAAABAAAAAQAAAAAAAABlAAAAAAAAAAAAAAASAAoLAAAAA7z8+bXygIAyVBAAjIAAAJAAAArQfuQSrpNQ7W0M2TZS3vyVeGlyJJOgpjd5Uset+9FSX7jZ0lzPfZVr0nNZosSw9qDAetBYHmjS1nNlT9vYgUwWTbi5N+GBrMmhPQ=="),
+        (12,80,80,
+         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAAuAAAAAAAAAAAAAAASAAoLQAAAAzT55tfLGEAyHRQAIoAAggACS4AADyb7UYEwus9mn6V0B/DOkhIQ"),
+        (8,80,80,
+         "REtJRgAAIABBVjAxUABQABkAAAABAAAAAQAAAAAAAAApAAAAAAAAAAAAAAASAAoKAAAAAzT55tfIAjIZFAAigAAAJAAIA2RpjRp3uPjdjaavr7mVoA=="),
     ]:
         name=f"quant-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))
