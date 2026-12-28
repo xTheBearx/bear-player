@@ -164,8 +164,9 @@ pub(crate) struct Head {
     pub depth: usize,
     /// All planes have full width.
     pub full: bool,
-    /// Full planes hold green, blue and red.
-    pub rgb: bool,
+    /// The components are red, green and blue unless the macroblocks say that
+    /// they were converted.
+    rgb: bool,
     pub interlaced: bool,
     /// This field has the lower lines.
     lower: bool,
@@ -232,7 +233,7 @@ pub(crate) fn header(b: &[u8]) -> Option<Head> {
         h,
         depth,
         full,
-        rgb: full && b[0x2c] & 1 == 0,
+        rgb: full && b[0x2c] & 1 != 0,
         interlaced,
         lower: b[5] & 1 != 0,
         mixed: b[6] & 32 != 0,
@@ -307,6 +308,11 @@ impl<'a> Unit<'a> {
             },
             head,
         })
+    }
+    /// Whether the planes hold green, blue and red.
+    fn rgb(&self) -> bool {
+        let first = self.starts.first().and_then(|&i| self.data.get(i + 1));
+        self.head.rgb && first.is_some_and(|v| v & 16 == 0)
     }
     /// Decode one block. Returns whether it has more than one value.
     #[inline(always)]
@@ -389,7 +395,10 @@ impl<'a> Unit<'a> {
         for x in 0..columns {
             let word = b.window();
             let apart = h.mixed && word >> 63 != 0;
-            // A colour transform flag follows, which says nothing new.
+            // All macroblocks use the same colours.
+            if h.rgb && (word >> 52 & 1 == 0) != self.rgb() {
+                return None;
+            }
             let scale = (word << usize::from(h.mixed) >> (53 + usize::from(h.mixed))) as usize;
             b.pos += 12;
             if scale != work.scale {
@@ -416,6 +425,7 @@ impl<'a> Unit<'a> {
                     &mut last[c],
                     &mut block,
                 )?;
+                let c = if self.rgb() { [2, 0, 1][c] } else { c };
                 let stride = work.band.stride(c);
                 let left = x * (stride / columns) + column * 8;
                 let (top, step) = if apart { (line, 2) } else { (line * 8, 1) };
@@ -458,7 +468,7 @@ impl Decoder {
             self.out = vec![0; shape.len()]
         }
         let (depth, interlaced, lower) = (h.depth, h.interlaced, h.lower);
-        let (full, rgb, matrix) = (h.full, h.rgb, h.matrix);
+        let (full, rgb, matrix) = (h.full, first.rgb(), h.matrix);
         let columns = h.w.div_ceil(16);
         let mut units = vec![first];
         let mut whole = true;
@@ -508,9 +518,6 @@ impl Decoder {
         };
         if matches!(signal.matrix, 0 | 2) {
             signal.matrix = matrix
-        }
-        if rgb {
-            signal.full = true
         }
         super::show(m, &self.out, depth, chroma, signal, (shape.w, shape.h))
     }

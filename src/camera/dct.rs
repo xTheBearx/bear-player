@@ -129,7 +129,8 @@ fn rows<const KIND: usize>(c: &Block) -> [[i16; 8]; 8] {
             } else {
                 y[i]
             };
-            o[i] = v as i16
+            // Strong contrasts exceed the range a little.
+            o[i] = v.clamp(-32768, 32767) as i16
         }
     }
     out
