@@ -42,6 +42,7 @@ def x265(params="", *more, pix="yuv420p"):
 
 
 AAC = ["-c:a", "aac"]
+PCM16, PCM24 = ["-c:a", "pcm_s16le"], ["-c:a", "pcm_s24le"]
 CASES = [
     # H.264 as written by x264, phones, screen recorders and editors
     case("h264-default.mp4", v=x264(), a=AAC),
@@ -195,6 +196,35 @@ CASES = [
     case("mjpeg-444.mov", v=["-c:v", "mjpeg", "-pix_fmt", "yuvj444p", "-q:v", "3"], a=["-c:a", "pcm_s16le"], tol="idct"),
     case("mjpeg.mkv", v=["-c:v", "mjpeg", "-q:v", "3"], a=["-c:a", "aac"], tol="idct"),
     case("mjpeg-optimal.avi", v=["-c:v", "mjpeg", "-huffman", "optimal", "-q:v", "3"], a=["-c:a", "libmp3lame"], tol="idct"),
+    # Cameras and editing systems
+    *(case(f"prores-{n}.mov", v=["-c:v", "prores_ks", "-profile:v", str(i), "-pix_fmt", pix], a=PCM16)
+      for i, (n, pix) in enumerate([("proxy", "yuv422p10le"), ("lt", "yuv422p10le"), ("422", "yuv422p10le"),
+                                    ("hq", "yuv422p10le"), ("4444", "yuv444p10le"), ("xq", "yuv444p10le")])),
+    case("prores-alpha.mov", v=["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"], tol="alpha"),
+    case("prores-interlaced.mov", v=["-vf", "setfield=tff", "-flags", "+ildct", "-c:v", "prores_ks"], a=PCM16, s="720x576"),
+    case("prores-odd.mkv", v=["-c:v", "prores_ks", "-profile:v", "3"], a=PCM16, s="426x238"),
+    case("prores-small-slices.mov", v=["-c:v", "prores_ks", "-mbs_per_slice", "1"], a=PCM16),
+    case("prores.mxf", v=["-c:v", "prores_ks", "-profile:v", "3"], a=PCM24, s="1280x720", d=1),
+    *(case(f"dnxhr-{n}.{ext}", v=["-c:v", "dnxhd", "-profile:v", "dnxhr_" + n, "-pix_fmt", pix], a=PCM16, s="640x360")
+      for n, ext, pix in [("lb", "mov", "yuv422p"), ("sq", "mxf", "yuv422p"), ("hq", "mkv", "yuv422p"), ("444", "mov", "yuv444p10le")]),
+    case("dnxhd-120.mov", v=["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], a=PCM16, s="1920x1080", d=1),
+    case("dnxhd-185x.mxf", v=["-c:v", "dnxhd", "-b:v", "185M", "-pix_fmt", "yuv422p10le"], a=PCM24, s="1920x1080", d=1),
+    case("dnxhd-interlaced.mov", v=["-vf", "setfield=tff", "-flags", "+ildct", "-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], a=PCM16, s="1920x1080", d=1),
+    case("dnxhd-720.dnxhd", v=["-c:v", "dnxhd", "-b:v", "90M", "-pix_fmt", "yuv422p"], s="1280x720", r=50, d=1),
+    case("dv-pal.dv", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dv-ntsc.dv", v=["-c:v", "dvvideo", "-pix_fmt", "yuv411p"], a=PCM16, s="720x480", r="30000/1001"),
+    case("dv50.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="720x576"),
+    case("dv-type2.avi", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dv.mxf", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dvcprohd-1080.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="1440x1080", d=1, tol="709"),
+    case("dvcprohd-720.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="960x720", r="60000/1001", d=1, tol="709"),
+    case("mpeg2-long.mxf", v=["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "20M", "-bf", "2", "-g", "12"], a=PCM24, s="1280x720", tol="idct"),
+    case("h264.mxf", v=["-c:v", "libx264", "-pix_fmt", "yuv422p10le", "-bf", "2"], a=PCM24, s="1280x720"),
+    case("imx50.mxf", "-f", "mxf_d10", v=["-vf", "setfield=tff", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
+         "-bufsize", "2000000", "-rc_init_occupancy", "2000000", "-g", "0", "-flags", "+ildct+low_delay", "-dc", "10", "-non_linear_quant", "1", "-intra_vlc", "1", "-ps", "1",
+         "-qmin", "1", "-qmax", "12"], a=PCM16, s="720x608", tol="idct"),
+    case("opatom-dnxhd.mxf", "-f", "mxf_opatom", v=["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], s="1920x1080", d=1),
+    case("opatom-sound.mxf", "-f", "mxf_opatom", "-ac", "1", a=PCM16),
     # Audio only
     case("aac.m4a", a=AAC), case("aac-44.m4a", a=AAC, rate=44100), case("aac.aac", a=AAC),
     case("aac-mono.m4a", "-ac", "1", a=AAC), case("aac-51.m4a", a=AAC, ch="5.1"), case("aac-71.m4a", a=AAC, ch="7.1"),
@@ -282,7 +312,7 @@ def generate(c, path):
     return None if p.returncode == 0 else p.stderr.decode(errors="replace").strip()[-300:]
 
 
-def reference(path, info, tmp):
+def reference(path, info, tmp, matrix="auto"):
     """Decode with FFmpeg into the player's output format."""
     out = {}
     if info.get("w"):
@@ -290,7 +320,7 @@ def reference(path, info, tmp):
                             "stream=pix_fmt,color_range,color_space,width,height", "-of", "json", str(path)]).stdout)
         s = (q.get("streams") or [{}])[0]
         out["pix"] = s.get("pix_fmt", "")
-        filters = "scale=flags=neighbor+accurate_rnd+full_chroma_int:in_color_matrix=auto,format=rgb24"
+        filters = "scale=flags=neighbor+accurate_rnd+full_chroma_int:in_color_matrix=" + matrix + ",format=rgb24"
         p = run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
                  "-vf", filters, "-f", "rawvideo", str(tmp)])
         out["video_error"] = p.stderr.decode(errors="replace")[-200:]
@@ -319,7 +349,8 @@ def compare(c, folder):
         if not info["w"]:
             problems.append("no picture")
         else:
-            reference(path, info, ref)
+            # DV of high definition has no mark of its colours, which SMPTE ST 370 sets.
+            reference(path, info, ref, "bt709" if c["tol"] == "709" else "auto")
             size = info["w"] * info["h"] * 3
             a = np.fromfile(rgb, np.uint8)
             b = np.fromfile(ref, np.uint8)
@@ -403,7 +434,7 @@ def main():
     args = [a for a in args if not Path(a).is_file()]
     cases = [c for c in CASES if any(w in c["name"] for w in args) or not (args or files)]
     cases += [dict(case(f.name, tol="idct") | kinds(f), path=f.resolve()) for f in files]
-    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(int(os.environ.get("JOBS") or os.cpu_count())) as pool:
         results = list(pool.map(lambda c: compare(c, Path(folder)), cases))
     for r in results:
         state = "skip" if r.get("skipped") else "ok  " if r["ok"] else "FAIL"
