@@ -1,0 +1,314 @@
+// Linear DVD-Video titles. Sector addresses are relative to the title VOBS,
+// never to the VIDEO_TS directory, the menu VOB, or a raw device.
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+fn u16at(b: &[u8], i: usize) -> Option<usize> {
+    Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?) as usize)
+}
+fn u32at(b: &[u8], i: usize) -> Option<usize> {
+    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize)
+}
+fn table(b: &[u8], i: usize) -> Option<&[u8]> {
+    let t = b.get(u32at(b, i)?.checked_mul(2048)?..)?;
+    t.get(..u32at(t, 4)?.checked_add(1)?)
+}
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let f = File::open(path).ok()?;
+    if f.metadata().ok()?.len() > 16 << 20 {
+        return None;
+    }
+    let mut b = Vec::new();
+    f.take(16 << 20).read_to_end(&mut b).ok()?;
+    Some(b)
+}
+fn sibling(path: &Path, name: String) -> PathBuf {
+    let p = path.with_file_name(&name);
+    if p.is_file() {
+        p
+    } else {
+        path.with_file_name(name.to_ascii_lowercase())
+    }
+}
+pub fn titles(path: &Path) -> Option<Vec<PathBuf>> {
+    let b = read(path)?;
+    let mut out = vec![];
+    if b.starts_with(b"DVDVIDEO-VMG") {
+        let t = table(&b, 0xc4)?;
+        for i in 0..u16at(t, 0)?.min(99) {
+            let set = *t.get(14 + 12 * i)?;
+            let n = *t.get(15 + 12 * i)?;
+            let ifo = sibling(path, format!("VTS_{set:02}_0.IFO"));
+            if ifo.is_file() && set > 0 && set <= 99 && n > 0 && n <= 99 {
+                out.push(ifo.join(format!("Title {n:02}.dvd")))
+            }
+        }
+    } else if b.starts_with(b"DVDVIDEO-VTS") {
+        for n in 1..=u16at(table(&b, 0xc8)?, 0)?.min(99) {
+            out.push(path.join(format!("Title {n:02}.dvd")))
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+fn seconds(b: &[u8]) -> Option<f64> {
+    let bcd = |x: u8| ((x >> 4) < 10 && (x & 15) < 10).then_some(((x >> 4) * 10 + (x & 15)) as f64);
+    let rate = if b[3] >> 6 == 3 { 30000. / 1001. } else { 25. };
+    Some(3600. * bcd(b[0])? + 60. * bcd(b[1])? + bcd(b[2])? + bcd(b[3] & 63)? / rate)
+}
+#[derive(Default)]
+struct Title {
+    ranges: Vec<(u64, u64)>,
+    chapters: Vec<(f64, String)>,
+}
+fn parse(b: &[u8], n: usize) -> Option<Title> {
+    if !b.starts_with(b"DVDVIDEO-VTS") || !(1..=99).contains(&n) {
+        return None;
+    }
+    let ptt = table(b, 0xc8)?;
+    let pgci = table(b, 0xcc)?;
+    let count = u16at(ptt, 0)?;
+    if n > count {
+        return None;
+    }
+    let start = u32at(ptt, 4 + 4 * n)?;
+    let end = if n < count {
+        u32at(ptt, 8 + 4 * n)?
+    } else {
+        ptt.len()
+    };
+    let parts = ptt.get(start..end)?;
+    if parts.is_empty() || parts.len() % 4 != 0 || parts.len() > 4 * 999 {
+        return None;
+    }
+    let mut title = Title::default();
+    let mut elapsed = 0.;
+    for (i, p) in parts.chunks_exact(4).enumerate() {
+        let chain = u16at(p, 0)?;
+        let program = u16at(p, 2)?;
+        if chain == 0 || chain > u16at(pgci, 0)? {
+            return None;
+        }
+        let pgc = pgci.get(u32at(pgci, 4 + chain * 8)?..)?;
+        let programs = *pgc.get(2)? as usize;
+        let cells = *pgc.get(3)? as usize;
+        if program == 0 || program > programs {
+            return None;
+        }
+        let map = pgc.get(u16at(pgc, 0xe6)?..)?.get(..programs)?;
+        let info = pgc.get(u16at(pgc, 0xe8)?..)?.get(..cells * 24)?;
+        let first = map[program - 1] as usize;
+        let last = if parts.get((i + 1) * 4..).and_then(|v| u16at(v, 0)) == Some(chain) {
+            let next = u16at(parts, (i + 1) * 4 + 2)?;
+            *map.get(next.checked_sub(1)?)? as usize
+        } else {
+            cells + 1
+        };
+        if first == 0 || first >= last || last > cells + 1 {
+            return None;
+        }
+        title.chapters.push((elapsed, format!("Chapter {}", i + 1)));
+        for c in info[(first - 1) * 24..(last - 1) * 24].chunks_exact(24) {
+            if c[0] & 0x30 != 0 {
+                return None;
+            }
+            let lo = u32at(c, 8)? as u64 * 2048;
+            let hi = (u32at(c, 20)? as u64 + 1) * 2048;
+            if hi <= lo || title.ranges.len() >= 4096 {
+                return None;
+            }
+            title.ranges.push((lo, hi));
+            elapsed += seconds(&c[4..8])?;
+        }
+    }
+    Some(title)
+}
+struct Span {
+    start: u64,
+    end: u64,
+    file: usize,
+    offset: u64,
+}
+pub(crate) struct Disc {
+    files: Vec<File>,
+    spans: Vec<Span>,
+    pos: u64,
+}
+impl Disc {
+    pub fn open(path: &Path) -> Option<(Self, Vec<(f64, String)>)> {
+        let (ifo, n) = if path.extension()?.eq_ignore_ascii_case("ifo") {
+            let first = titles(path)?.into_iter().next()?;
+            return Self::open(&first);
+        } else {
+            (
+                path.parent()?,
+                path.file_stem()?
+                    .to_str()?
+                    .strip_prefix("Title ")?
+                    .parse()
+                    .ok()?,
+            )
+        };
+        let name = ifo.file_name()?.to_str()?.to_ascii_uppercase();
+        if name.len() != 12 || !name.starts_with("VTS_") || !name.ends_with("_0.IFO") {
+            return None;
+        }
+        let set = name.get(4..6)?.parse::<u8>().ok()?;
+        let title = parse(&read(ifo)?, n)?;
+        let mut files = vec![];
+        let mut boundaries = vec![0u64];
+        for k in 1..=9 {
+            let Ok(f) = File::open(sibling(ifo, format!("VTS_{set:02}_{k}.VOB"))) else {
+                break;
+            };
+            let size = f.metadata().ok()?.len();
+            if size == 0 || size % 2048 != 0 || size > 1 << 32 {
+                return None;
+            }
+            boundaries.push(boundaries.last()? + size);
+            files.push(f)
+        }
+        let mut spans = vec![];
+        let mut pos = 0;
+        for (lo, hi) in title.ranges {
+            if hi > *boundaries.last()? {
+                return None;
+            }
+            for (file, w) in boundaries.windows(2).enumerate() {
+                let start = lo.max(w[0]);
+                let end = hi.min(w[1]);
+                if start >= end {
+                    continue;
+                }
+                spans.push(Span {
+                    start: pos,
+                    end: pos + (end - start),
+                    file,
+                    offset: start - w[0],
+                });
+                pos += end - start;
+                if pos > 16 << 30 {
+                    return None;
+                }
+            }
+        }
+        Some((
+            Self {
+                files,
+                spans,
+                pos: 0,
+            },
+            title.chapters,
+        ))
+    }
+}
+impl Read for Disc {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let i = self.spans.partition_point(|s| s.end <= self.pos);
+        let Some(s) = self.spans.get(i) else {
+            return Ok(0);
+        };
+        let f = &mut self.files[s.file];
+        f.seek(SeekFrom::Start(s.offset + (self.pos - s.start)))?;
+        let max = (s.end - self.pos).min(b.len() as u64) as usize;
+        let n = f.read(&mut b[..max])?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for Disc {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => self.spans.last().map_or(0, |s| s.end).checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
+}
+
+/// Translate unconditional, direct DVD navigation commands to native controls.
+/// Never execute register programs or treat an unknown instruction as a jump.
+pub fn menu(path: &Path) -> Vec<(String, PathBuf, f64)> {
+    let mut rows = Vec::new();
+    let Some(ifo) = path
+        .parent()
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ifo")))
+    else {
+        return rows;
+    };
+    let manager = sibling(ifo, "VIDEO_TS.IFO".into());
+    for (global, source) in [(true, manager.as_path()), (false, ifo)] {
+        let Some(titles) = titles(source) else {
+            continue;
+        };
+        let Some(stem) = source.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let vob = sibling(source, format!("{}.VOB", stem.to_ascii_uppercase()));
+        let Ok(file) = File::open(vob) else { continue };
+        let mut data = vec![];
+        if file.take(4 << 20).read_to_end(&mut data).is_err() {
+            continue;
+        }
+        for sector in data.chunks_exact(2048) {
+            if sector.get(38..45) != Some(&[0, 0, 1, 0xbf, 3, 0xd4, 0]) || sector[0x8e] & 3 == 0 {
+                continue;
+            }
+            for (i, b) in sector[0xbb..]
+                .chunks_exact(18)
+                .take((sector[0x9e] & 63).min(36) as usize)
+                .enumerate()
+            {
+                let cmd = &b[10..];
+                let chapter = match (global, cmd[0], cmd[1]) {
+                    (true, 0x30, 2) | (false, 0x30, 3) => 1,
+                    (false, 0x30, 5) => u16::from_be_bytes([cmd[2] & 3, cmd[3]]) as usize,
+                    _ => continue,
+                };
+                let title = cmd[5] as usize;
+                if title == 0 || chapter == 0 {
+                    continue;
+                }
+                let Some(target) = titles.get(title - 1) else {
+                    continue;
+                };
+                let Some(time) = target
+                    .parent()
+                    .and_then(read)
+                    .and_then(|data| {
+                        parse(
+                            &data,
+                            if global {
+                                target
+                                    .file_stem()?
+                                    .to_str()?
+                                    .strip_prefix("Title ")?
+                                    .parse()
+                                    .ok()?
+                            } else {
+                                title
+                            },
+                        )
+                    })
+                    .and_then(|t| t.chapters.get(chapter - 1).map(|x| x.0))
+                else {
+                    continue;
+                };
+                rows.push((
+                    format!(
+                        "{} {} · Title {title} / Chapter {chapter}",
+                        if global { "Disc" } else { "Root" },
+                        i + 1
+                    ),
+                    target.clone(),
+                    time,
+                ))
+            }
+            break;
+        }
+    }
+    rows
+}

@@ -7,6 +7,7 @@ pub mod chapters;
 mod coeff;
 mod color;
 mod containers;
+pub mod dvd;
 mod flac;
 mod images;
 mod index;

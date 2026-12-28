@@ -291,6 +291,9 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",surround)
     ff("-f","lavfi","-i","testsrc2=s=160x120:d=0.6","-i","pair-48000.ac3","-c:v","mpeg2video","-c:a","copy","-f","vob","audio.vob")
     example("seek","audio.vob")
+    from dvd_fixture import make_disc
+    make_disc(root)
+    example("seek","VIDEO_TS.IFO")
     # Dither is intentionally independent of the reference decoder.
     ff("-f","lavfi","-i","anoisesrc=seed=33:r=48000:d=0.35:a=0.45","-ac","1","-c:a","ac3","-b:a","96k","dither.ac3")
     a=array.array("f",example("pcm","dither.ac3"))[::2]

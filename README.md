@@ -63,7 +63,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. Disc menus, transcoding and hardware decode are unavailable.
+Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -225,3 +225,9 @@ On Linux, the player registers `org.mpris.MediaPlayer2.bearplayer` on the sessio
 The Windows notification icon supports minimize/restore, middle-click playback and a right-click menu for transport and quit. Both systems use SDL multimedia key events. The Linux session test runs under a private D-Bus session. Physical tray presentation and global key routing still need desktop testing.
 
 Under **Files → Local media servers**, Bear Player sends an IPv4 SSDP MediaServer search on demand. Select a server by address and navigate its UPnP AV ContentDirectory folders. Select a track to open its HTTP resource with the normal network player. Discovery, control and advertised resource addresses require the responding private, link-local or loopback IP. Use trusted networks and servers. DLNA servers must offer ordinary HTTP resources the player can decode. This client does not advertise itself as a renderer or transcode media.
+
+### DVD folders
+
+Open an unencrypted VIDEO_TS directory, its parent folder or VIDEO_TS.IFO. Each title becomes a queue item. Opening VTS_nn_0.IFO limits the queue to that title set. **Video → DVD menu** lists titles and direct disc or root menu button destinations. **J** opens the selected title’s chapters. The indexed reader seeks across split VOBs without merging them on disk.
+
+This supports linear, single-angle titles and native text controls for unconditional JumpTT, JumpVTS_TT and JumpVTS_PTT buttons from the first highlighted navigation pack in the first 4 MiB of each menu VOB. Animated menu graphics, conditional register programs, branching and multi-angle titles are outside this subset. Use a mounted directory for disc images.

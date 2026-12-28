@@ -28,6 +28,7 @@ pub enum Layout {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
+    Disc,
     Servers,
     Network,
     Files,
@@ -54,6 +55,7 @@ enum Menu {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    DiscButton(usize),
     Browse(Option<usize>),
     Back,
     Connect(bool),
@@ -94,6 +96,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    disc: Vec<(String, PathBuf, f64)>,
     servers: upnp::Browser,
     url: String,
     buffer: usize,
@@ -393,6 +396,8 @@ impl Player {
         for path in paths {
             if bear_player::network::remote(&path) {
                 songs.push(path)
+            } else if let Some(titles) = disc_entries(&path) {
+                songs.extend(titles)
             } else if path.is_dir() {
                 match files::folder(&path) {
                     Ok(v) => songs.extend(v),
@@ -525,7 +530,28 @@ impl Player {
                 bear_player::network::set_buffer([256, 1024, 4096, 64][self.ui.buffer]);
                 self.ui.menu = Some(Menu::Network);
             }
+            Action::DiscButton(i) => {
+                if let Some((_, path, t)) = self.ui.disc.get(i).cloned() {
+                    let n = self
+                        .list
+                        .iter()
+                        .position(|v| v == &path)
+                        .unwrap_or_else(|| {
+                            self.list.push(path);
+                            self.list.len() - 1
+                        });
+                    self.load(n);
+                    self.ui.lib.pending = Some(t);
+                }
+            }
             Action::Menu(m) => {
+                if m == Menu::Disc {
+                    self.ui.disc = self
+                        .list
+                        .get(self.idx)
+                        .map(|p| bear_player::dvd::menu(p))
+                        .unwrap_or_default();
+                }
                 if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
                     self.discover()
                 }
@@ -743,7 +769,38 @@ impl Player {
         }
     }
 }
+fn disc_entries(path: &std::path::Path) -> Option<Vec<PathBuf>> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ifo"))
+    {
+        return bear_player::dvd::titles(path);
+    }
+    if path.is_dir() {
+        for f in [
+            "VIDEO_TS.IFO",
+            "video_ts.ifo",
+            "VIDEO_TS/VIDEO_TS.IFO",
+            "video_ts/video_ts.ifo",
+        ] {
+            if let Some(v) = bear_player::dvd::titles(&path.join(f)) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 fn filename(p: &std::path::Path) -> String {
+    if p.extension().is_some_and(|e| e == "dvd") {
+        return format!(
+            "DVD {} · {}",
+            p.parent()
+                .and_then(|x| x.file_stem())
+                .unwrap_or_default()
+                .to_string_lossy(),
+            p.file_stem().unwrap_or_default().to_string_lossy()
+        );
+    }
     if bear_player::network::remote(p) {
         return p
             .to_string_lossy()
@@ -1255,6 +1312,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         assert_eq!(p.pos, 6.);
     }
     for m in [
+        Menu::Disc,
         Menu::Servers,
         Menu::Files,
         Menu::Recent,

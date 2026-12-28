@@ -7,13 +7,24 @@ fn main() {
     }
     for name in std::env::args().skip(1) {
         let path = Path::new(&name);
-        let reference = if name.ends_with("sparse.mp4") {
+        let reference = if name.ends_with("VIDEO_TS.IFO") {
+            path.with_file_name("audio.vob")
+        } else if name.ends_with("sparse.mp4") {
             path.with_file_name("movie.mp4")
         } else {
             path.to_path_buf()
         };
         let all = Media::open(&reference).unwrap();
         let mut live = Media::playback(path).unwrap();
+        if name.ends_with("VIDEO_TS.IFO") {
+            assert_eq!(live.chapters().len(), 2);
+            assert_eq!(live.chapters()[1].0, 0.2);
+            let title = bear_player::dvd::titles(path).unwrap().remove(0);
+            let buttons = bear_player::dvd::menu(&title);
+            assert_eq!(buttons[0].1, title);
+            assert_eq!(buttons[0].2, 0.2);
+            assert_eq!(Media::playback(&title).unwrap().duration(), live.duration());
+        }
         assert!(
             live.is_streaming(),
             "{name} silently fell back to full decoding"

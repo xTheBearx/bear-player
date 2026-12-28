@@ -48,7 +48,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Vorbis in Ogg and audio-only WebM
 - [ ] Opus in Ogg and WebM
 - [ ] WMA and WMV
-- [ ] Unencrypted DVD navigation, chapters and menus
+- [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
+- [ ] Authored DVD menu rendering, conditional commands, branching and multi-angle titles
 
 ## 0.9 — HD and 4K
 

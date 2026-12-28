@@ -952,6 +952,9 @@ impl Media {
             .map_or_else(Vec::new, |m| std::mem::take(&mut m.fonts))
     }
     pub fn chapters(&self) -> &[(f64, String)] {
+        if let Some(s) = &self.system {
+            return &s.chapters;
+        }
         self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())
     }
     pub fn subtitle_tracks(&self) -> &[Vec<text::Cue>] {

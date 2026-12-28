@@ -371,8 +371,21 @@ fn render(m: &mut Media, audio: Track, video: Track) -> Option<()> {
 
 // Expose one elementary stream as a seekable file. A checkpoint describes
 // an entire PES, independent of how many TS packets carry its payload.
+trait Source: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Source for T {}
+fn source(path: &Path) -> Option<(Box<dyn Source>, Vec<(f64, String)>)> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ifo") || e.eq_ignore_ascii_case("dvd"))
+    {
+        let (d, c) = dvd::Disc::open(path)?;
+        Some((Box::new(d), c))
+    } else {
+        Some((Box::new(File::open(path).ok()?), vec![]))
+    }
+}
 struct Elementary {
-    file: BufReader<File>,
+    file: BufReader<Box<dyn Source>>,
     track: Track,
     step: usize,
     pos: u64,
@@ -382,7 +395,7 @@ struct Elementary {
 impl Elementary {
     fn open(path: &Path, track: Track, step: usize) -> Option<Self> {
         Some(Self {
-            file: BufReader::new(File::open(path).ok()?),
+            file: BufReader::new(source(path)?.0),
             track,
             step,
             pos: 0,
@@ -466,6 +479,7 @@ enum Video {
     Avc(Box<movie::Movie>),
 }
 pub(super) struct System {
+    pub(super) chapters: Vec<(f64, String)>,
     video: Option<(Video, Elementary)>,
     audio: Option<(stream::Compressed, BufReader<Elementary>)>,
     count: usize,
@@ -474,8 +488,10 @@ pub(super) struct System {
 }
 impl System {
     pub(super) fn open(path: &Path) -> Option<Media> {
-        let mut file = BufReader::new(File::open(path).ok()?);
-        let len = file.get_ref().metadata().ok()?.len();
+        let (mut source, chapters) = source(path)?;
+        let len = source.seek(SeekFrom::End(0)).ok()?;
+        source.rewind().ok()?;
+        let mut file = BufReader::new(source);
         let mut h = [0; 197];
         file.read_exact(&mut h).ok()?;
         file.rewind().ok()?;
@@ -527,6 +543,7 @@ impl System {
         }
         let shift = (delta as f64 * m.rate as f64 / 90000.).round() as i64;
         let mut s = Self {
+            chapters,
             video,
             audio,
             count,
@@ -535,7 +552,7 @@ impl System {
         };
         if count > 0 {
             s.image(&mut m, 0)?;
-            if pts.len() == count {
+            if s.chapters.is_empty() && pts.len() == count {
                 m.timeline = Timeline::ordered(
                     pts.iter().map(|&v| v as f64 / 90000.).collect(),
                     1. / m.fps,

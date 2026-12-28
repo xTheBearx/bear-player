@@ -937,7 +937,28 @@ pub(super) fn present(
                 }
                 w - 332
             }
+            super::Menu::Disc => {
+                item("Current chapters", Menu(super::Menu::Chapters));
+                for (i, (name, _, _)) in ui.disc.iter().enumerate() {
+                    item(name, DiscButton(i))
+                }
+                for (i, path) in p
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.extension().is_some_and(|e| e == "dvd"))
+                {
+                    item(&filename(path), Track(i))
+                }
+                w - 332
+            }
             super::Menu::Video => {
+                if p.list
+                    .get(p.idx)
+                    .is_some_and(|p| p.extension().is_some_and(|e| e == "dvd"))
+                {
+                    item("DVD menu…", Menu(super::Menu::Disc))
+                }
                 item("Chapters    J", Menu(super::Menu::Chapters));
                 item("Interface color…", Menu(super::Menu::Color));
                 item(

@@ -114,3 +114,5 @@ Automatic colour selection follows [ITU-T H.273](https://www.itu.int/rec/T-REC-H
 The live audio transport follows the [RTP audio/video profile, RFC 3551](https://www.rfc-editor.org/rfc/rfc3551.html).
 
 UPnP browsing follows [ContentDirectory v4](https://openconnectivity.org/wp-content/uploads/2015/11/UPnP-av-ContentDirectory-v4-Service-20101231.pdf), using the version 1 Browse action and DIDL-Lite results.
+
+DVD-Video navigation uses the public [IFO tables](https://dvd.sourceforge.net/dvdinfo/ifo.html), [program chains](https://dvd.sourceforge.net/dvdinfo/pgc.html), [presentation control information](https://dvd.sourceforge.net/dvdinfo/pci_pkt.html) and [VM instruction descriptions](https://dvd.sourceforge.net/dvdinfo/vmi.html). These are secondary references. The full DVD-Video specification remains needed for conformance.
