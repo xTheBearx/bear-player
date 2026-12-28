@@ -102,6 +102,7 @@ impl Media {
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut m = Self::default();
         match b.get(..4)? {
+            _ if b.starts_with(&[255, 216, 255]) => images::jpeg(&mut m, b)?,
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,
             b"\x89PNG" => png::decode(&mut m, b)?,

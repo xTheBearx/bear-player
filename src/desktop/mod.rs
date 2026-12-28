@@ -3,6 +3,7 @@ mod captions;
 mod capture;
 mod deinterlace;
 pub mod files;
+mod library;
 pub(super) mod picture;
 mod view;
 use files::{Dialog, History};
@@ -24,6 +25,14 @@ pub enum Layout {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
     Files,
+    Library,
+    Continue,
+    Search,
+    Name,
+    Bookmark,
+    Saved,
+    Marks,
+    Tabs,
     Recent,
     Audio,
     Sound,
@@ -41,6 +50,15 @@ enum Menu {
 enum Action {
     Adjust(picture::Adjustment),
     Key(K),
+    Tab(Option<usize>),
+    CloseTab,
+    Sort(usize),
+    Filter,
+    Watch,
+    Name(bool),
+    Store(bool),
+    Saved(usize),
+    Mark(usize),
     View(Layout),
     Menu(Menu),
     Dialog(Dialog),
@@ -66,6 +84,8 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    watch: library::Watch,
+    lib: library::Library,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
     sub: captions::Captions,
     capture: capture::Capture,
@@ -170,6 +190,14 @@ impl Player {
         if let Err(e) = self.ui.history.write() {
             self.msg = format!("History error · {e}")
         }
+    }
+    pub(super) fn pending_mark(&mut self) {
+        if let Some(t) = self.ui.lib.pending.take() {
+            self.seek(t);
+        }
+    }
+    pub(super) fn discard_mark(&mut self) {
+        self.ui.lib.pending = None;
     }
     pub fn load(&mut self, i: usize) {
         self.start(i, true);
@@ -300,7 +328,11 @@ impl Player {
             self.cues = cues.clone();
             self.cc = true
         }
-        self.ui.offset = self.idx.saturating_sub(2);
+        self.ui.offset = if self.ui.lib.filter == 0 && self.ui.lib.query.is_empty() {
+            self.idx.saturating_sub(2)
+        } else {
+            0
+        };
         self.remember()
     }
     fn reorder(&mut self, i: usize, j: usize) {
@@ -321,6 +353,7 @@ impl Player {
         self.reset_order()
     }
     fn clear(&mut self) {
+        self.ui.watch = Default::default();
         self.loader.cancel();
         self.remember();
         self.playing = false;
@@ -355,6 +388,8 @@ impl Player {
         }
         if !songs.is_empty() {
             if replace {
+                self.ui.lib.filter = 0;
+                self.ui.lib.query.clear();
                 self.clear()
             }
             let empty = self.list.is_empty();
@@ -396,7 +431,55 @@ impl Player {
         let old = self.ui.menu.take();
         self.ui.page = 0;
         match a {
+            Action::Tab(i) => self.switch_tab(i, false),
+            Action::CloseTab => {
+                if self.ui.lib.tabs().next().is_some() {
+                    self.switch_tab(Some(0), true)
+                } else {
+                    self.msg = "Keep one queue open".into();
+                }
+            }
+            Action::Sort(kind) => self.sort_list(kind),
+            Action::Watch => self.toggle_watch(),
+            Action::Filter => {
+                self.ui.lib.filter = (self.ui.lib.filter + 1) % 4;
+                self.ui.offset = 0;
+                self.ui.menu = Some(Menu::Library);
+            }
+            Action::Name(smart) => {
+                self.ui.lib.smart = smart;
+                self.ui.lib.input.clear();
+                self.ui.menu = Some(Menu::Name);
+            }
+            Action::Store(bookmark) => {
+                self.msg = match self.save_named(bookmark) {
+                    Ok(()) => "Saved".into(),
+                    Err(e) => e,
+                };
+            }
+            Action::Saved(i) => {
+                if let Err(e) = self.open_saved(i) {
+                    self.msg = e
+                }
+            }
+            Action::Mark(i) => {
+                if let Some((_, path, t)) = self.ui.lib.marks.get(i).cloned() {
+                    self.ingest(vec![path], true);
+                    self.ui.lib.pending = Some(t);
+                }
+            }
             Action::Menu(m) => {
+                if matches!(m, Menu::Library | Menu::Marks | Menu::Saved) {
+                    self.discover()
+                }
+                if m == Menu::Bookmark {
+                    self.ui.lib.input.clear();
+                }
+                if m == Menu::Search {
+                    self.ui.offset = 0;
+                    self.ui.collapsed = false;
+                }
+
                 if old != Some(m) {
                     self.ui.menu = Some(m)
                 }
@@ -623,8 +706,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     loop {
         let cycle = Instant::now();
         let (w, h) = c.output_size()?;
+        p.refresh_folder();
         p.update_capture(w as i32, h as i32);
-        let typing = matches!(p.ui.menu, Some(Menu::Find | Menu::Align));
+        let typing = matches!(
+            p.ui.menu,
+            Some(Menu::Find | Menu::Align | Menu::Name | Menu::Search | Menu::Bookmark)
+        );
         if typing && !input.is_active() {
             input.start()
         } else if !typing && input.is_active() {
@@ -640,6 +727,34 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 p.ui.hidden = false;
             }
             let action = match e {
+                Event::TextInput { text, .. }
+                    if matches!(p.ui.menu, Some(Menu::Name | Menu::Search | Menu::Bookmark)) =>
+                {
+                    p.ui.lib.edit(&text, p.ui.menu.unwrap());
+                    p.ui.offset = 0;
+                    continue;
+                }
+                Event::KeyDown {
+                    keycode: Some(k), ..
+                } if matches!(p.ui.menu, Some(Menu::Name | Menu::Search | Menu::Bookmark)) => {
+                    let menu = p.ui.menu.unwrap();
+                    match k {
+                        K::Backspace => {
+                            p.ui.lib.edit("", menu);
+                            p.ui.offset = 0;
+                            continue;
+                        }
+                        K::Escape => {
+                            if menu == Menu::Search {
+                                p.ui.lib.query.clear()
+                            }
+                            Action::Hide
+                        }
+                        K::Return if menu == Menu::Search => Action::Hide,
+                        K::Return => Action::Store(menu == Menu::Bookmark),
+                        _ => continue,
+                    }
+                }
                 Event::TextInput { text, .. } if typing => {
                     if p.ui.sub.query.len() < 160 {
                         p.ui.sub.query.push_str(&text);
@@ -690,6 +805,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                             p.remember();
                             return Ok(());
                         }
+                        K::L if ctrl => Action::Menu(Menu::Library),
+                        K::F if ctrl => Action::Menu(Menu::Search),
+                        K::B if ctrl => Action::Menu(Menu::Bookmark),
+                        K::T if ctrl => Action::Tab(None),
+                        K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => Action::Tab(Some(0)),
                         K::O if ctrl => Action::Dialog(Dialog::Open),
                         K::S if ctrl => Action::Dialog(Dialog::Save),
                         K::D if ctrl => Action::Dialog(Dialog::Folder),
@@ -715,7 +835,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 .filter(|(_, a)| {
                                     matches!(
                                         a,
-                                        Action::Jump(_)
+                                        Action::Saved(_)
+                                            | Action::Mark(_)
+                                            | Action::Tab(_)
+                                            | Action::Sort(_)
+                                            | Action::Jump(_)
                                             | Action::Sync(_)
                                             | Action::Second(_)
                                             | Action::Sound(_)
@@ -944,6 +1068,11 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     for m in [
         Menu::Files,
         Menu::Recent,
+        Menu::Library,
+        Menu::Search,
+        Menu::Saved,
+        Menu::Tabs,
+        Menu::Marks,
         Menu::Audio,
         Menu::Sound,
         Menu::Devices,
@@ -982,6 +1111,40 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.action(Action::Accent(2), &mut c).unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
     assert!(persisted.starts_with("2\n6\t"));
+    p.ui.lib.input = "Scene".into();
+    p.save_named(true).unwrap();
+    p.discover();
+    assert_eq!(p.ui.lib.marks[0].2, 6.);
+    p.ui.lib.input = "My queue".into();
+    p.ui.lib.smart = false;
+    p.save_named(false).unwrap();
+    p.ui.lib.input = "Episodes".into();
+    p.ui.lib.smart = true;
+    p.ui.lib.filter = 2;
+    p.save_named(false).unwrap();
+    fs::write(dir.join("d.y4m"), &data).unwrap();
+    let n =
+        p.ui.lib
+            .saved
+            .iter()
+            .position(|p| extension(p) == "smart")
+            .unwrap();
+    p.open_saved(n).unwrap();
+    p.wait_ready();
+    assert_eq!(p.list.len(), 4);
+    p.switch_tab(Some(0), true);
+    p.wait_ready();
+    assert_eq!(p.list.len(), 3);
+    assert_eq!(p.list[p.idx], path);
+    p.toggle_watch();
+    let start = Instant::now();
+    while !p.list.iter().any(|v| filename(v) == "d.y4m") {
+        p.refresh_folder();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    p.toggle_watch();
+    p.list.truncate(3);
     p.action(Action::Key(K::X), &mut c).unwrap();
     let mut visited = vec![p.idx];
     for _ in 0..2 {
@@ -1026,7 +1189,16 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     bytes.extend(9600u32.to_le_bytes());
     bytes.extend([17u8; 9600]);
     fs::write(&wave, bytes).unwrap();
+    let mut cover = Vec::new();
+    bear_player::png::encode(&mut cover, 1, 1, &[10, 20, 30]).unwrap();
+    fs::write(dir.join("cover.png"), cover).unwrap();
     p.ingest(vec![wave.clone()], true);
+    p.wait_ready();
+    assert_eq!(
+        p.media.as_ref().unwrap().art.as_ref().unwrap().data,
+        [10, 20, 30]
+    );
+    view::draw(&mut c, &font, p).unwrap();
     p.wait_ready();
     p.sound.delay = 50;
     p.seek(0.);

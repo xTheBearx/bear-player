@@ -1,0 +1,376 @@
+use super::*;
+use std::path::Path;
+#[derive(Default)]
+struct Tab {
+    name: String,
+    paths: Vec<PathBuf>,
+    idx: usize,
+    query: String,
+    filter: usize,
+}
+#[derive(Default)]
+pub(super) struct Library {
+    parked: Vec<Tab>,
+    pub name: String,
+    pub query: String,
+    pub filter: usize,
+    pub input: String,
+    pub saved: Vec<PathBuf>,
+    pub smart: bool,
+    pub marks: Vec<(String, PathBuf, f64)>,
+    pub pending: Option<f64>,
+}
+pub const FILTERS: [&str; 4] = ["All", "Audio", "Video", "Images"];
+fn category(p: &Path) -> usize {
+    match extension(p).as_str() {
+        "png" | "bmp" | "gif" | "jpg" | "jpeg" => 3,
+        "mp4" | "mov" | "mkv" | "avi" | "y4m" | "264" | "h264" | "avc" => 2,
+        _ => 1,
+    }
+}
+fn natural(p: &Path) -> String {
+    let mut key = String::new();
+    let mut number = String::new();
+    for c in filename(p).to_lowercase().chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        if !number.is_empty() {
+            key.push_str(&format!("{:0>20}", number));
+            number.clear()
+        }
+        key.push(c);
+    }
+    key
+}
+impl Library {
+    pub fn accepts(&self, path: &Path) -> bool {
+        (self.filter == 0 || category(path) == self.filter)
+            && (self.query.is_empty() || filename(path).to_lowercase().contains(&self.query))
+    }
+    pub fn tabs(&self) -> impl Iterator<Item = &str> {
+        self.parked.iter().map(|v| v.name.as_str())
+    }
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() {
+            "Queue"
+        } else {
+            &self.name
+        }
+    }
+    pub fn edit(&mut self, text: &str, menu: Menu) {
+        let s = if menu == Menu::Search {
+            &mut self.query
+        } else {
+            &mut self.input
+        };
+        if text.is_empty() {
+            s.pop();
+        } else if s.len() < 120 {
+            if menu == Menu::Search {
+                s.push_str(&text.to_lowercase());
+            } else {
+                s.push_str(text);
+            }
+        }
+    }
+}
+impl Player {
+    pub(super) fn switch_tab(&mut self, index: Option<usize>, close: bool) {
+        if let Some(i) = index
+            && i >= self.ui.lib.parked.len()
+        {
+            return;
+        }
+        self.remember();
+        let old = Tab {
+            name: self.ui.lib.title().to_string(),
+            paths: std::mem::take(&mut self.list),
+            idx: self.idx,
+            query: std::mem::take(&mut self.ui.lib.query),
+            filter: self.ui.lib.filter,
+        };
+        let mut tab = if let Some(i) = index {
+            self.ui.lib.parked.remove(i)
+        } else {
+            Tab {
+                name: format!("Queue {}", self.ui.lib.parked.len() + 2),
+                ..Default::default()
+            }
+        };
+        if !close {
+            self.ui.lib.parked.push(old)
+        }
+        self.clear();
+        self.ui.lib.name = tab.name;
+        self.ui.lib.query = tab.query;
+        self.ui.lib.filter = tab.filter;
+        self.list = std::mem::take(&mut tab.paths);
+        if !self.list.is_empty() {
+            self.load(tab.idx.min(self.list.len() - 1));
+        }
+    }
+    pub(super) fn sort_list(&mut self, kind: usize) {
+        let mut items = std::mem::take(&mut self.list)
+            .into_iter()
+            .enumerate()
+            .collect::<Vec<_>>();
+        match kind {
+            0 => items.sort_by_cached_key(|(_, p)| filename(p).to_lowercase()),
+            1 => items.sort_by_cached_key(|(_, p)| (episode(p), natural(p))),
+            2 => items.sort_by_cached_key(|(_, p)| extension(p)),
+            _ => items.reverse(),
+        }
+        self.idx = items.iter().position(|v| v.0 == self.idx).unwrap_or(0);
+        self.list = items.into_iter().map(|v| v.1).collect();
+        self.ui.offset = 0;
+        self.reset_order();
+    }
+    fn storage(&self) -> Option<PathBuf> {
+        Some(self.ui.history.file.as_ref()?.parent()?.join("playlists"))
+    }
+    pub(super) fn discover(&mut self) {
+        self.ui.lib.saved.clear();
+        self.ui.lib.marks.clear();
+        let Some(dir) = self.storage() else { return };
+        self.ui.lib.saved = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| matches!(extension(p).as_str(), "m3u8" | "smart"))
+            .take(1000)
+            .collect();
+        self.ui.lib.saved.sort();
+        if let Ok(s) = fs::read_to_string(dir.join("bookmarks.txt")) {
+            self.ui.lib.marks = s
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.splitn(3, '\t');
+                    let t = fields.next()?.parse::<f64>().ok()?;
+                    let title = fields.next()?.to_string();
+                    let path = PathBuf::from(fields.next()?);
+                    (t.is_finite() && t >= 0.).then_some((title, path, t))
+                })
+                .take(1000)
+                .collect();
+        }
+    }
+    pub(super) fn save_named(&mut self, bookmark: bool) -> Result<(), String> {
+        let name = self.ui.lib.input.trim().to_owned();
+        if name.is_empty()
+            || name.len() > 125
+            || name.contains([
+                '/', '\\', ':', '\r', '\n', '\t', '*', '?', '"', '<', '>', '|',
+            ])
+            || name.starts_with('.')
+        {
+            return Err("Choose a short name without path separators".into());
+        }
+        let dir = self.storage().ok_or("Local history is disabled")?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if bookmark {
+            let p = std::path::absolute(self.list.get(self.idx).ok_or("Open a track first")?)
+                .map_err(|e| e.to_string())?;
+            if p.to_str().is_none_or(|v| v.contains(['\r', '\n', '\t'])) {
+                return Err("Invalid bookmark path".into());
+            }
+            let mut entries = self.ui.lib.marks.clone();
+            entries.insert(0, (name, p, self.pos));
+            entries.truncate(1000);
+            let data = entries
+                .iter()
+                .map(|(title, path, t)| format!("{t}\t{title}\t{}\n", path.display()))
+                .collect::<String>();
+            files::atomic(&dir.join("bookmarks.txt"), &data).map_err(|e| e.to_string())?;
+            self.ui.lib.marks = entries;
+            return Ok(());
+        }
+        let smart = self.ui.lib.smart;
+        let dest = dir.join(format!("{name}.{}", if smart { "smart" } else { "m3u8" }));
+        if dest.exists() {
+            return Err("That playlist name already exists".into());
+        }
+        let selected = self
+            .list
+            .iter()
+            .filter(|p| self.ui.lib.accepts(p))
+            .cloned()
+            .collect::<Vec<_>>();
+        if smart {
+            let roots = self
+                .list
+                .iter()
+                .filter_map(|p| std::path::absolute(p).ok()?.parent().map(PathBuf::from))
+                .collect::<std::collections::BTreeSet<_>>();
+            if roots.is_empty() {
+                return Err("Add tracks before saving a folder rule".into());
+            }
+            let mut content = format!("{}\n{}\n", self.ui.lib.filter, self.ui.lib.query);
+            for root in roots {
+                let p = root.to_str().ok_or("Invalid folder name")?;
+                if p.contains(['\n', '\r']) {
+                    return Err("Invalid folder name".into());
+                }
+                content.push_str(p);
+                content.push('\n');
+            }
+            files::atomic(&dest, &content).map_err(|e| e.to_string())?;
+        } else {
+            files::save(&dest, &selected)?;
+        }
+        self.ui.lib.name = name;
+        self.discover();
+        Ok(())
+    }
+    pub(super) fn open_saved(&mut self, i: usize) -> Result<(), String> {
+        let path = self.ui.lib.saved.get(i).ok_or("Missing playlist")?.clone();
+        let data = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let list = if extension(&path) == "smart" {
+            let mut lines = data.lines();
+            let filter = lines
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n < 4)
+                .ok_or("Invalid rule")?;
+            let rule = Library {
+                query: lines.next().ok_or("Missing filter")?.into(),
+                filter,
+                ..Default::default()
+            };
+            let mut all = vec![];
+            for folder in lines.take(512) {
+                if let Ok(paths) = files::folder(Path::new(folder)) {
+                    all.extend(paths.into_iter().filter(|p| rule.accepts(p)));
+                }
+            }
+            all.sort_by_cached_key(|p| natural(p));
+            all
+        } else {
+            playlist(&path, &data)
+        };
+        if list.is_empty() {
+            return Err("No matching tracks".into());
+        }
+        self.switch_tab(None, false);
+        self.ui.lib.name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.list = list;
+        self.load(0);
+        Ok(())
+    }
+}
+#[test]
+fn episodes() {
+    let mut paths = ["S1E10.mp4", "S2E3.mp4", "S1E2.mp4"].map(PathBuf::from);
+    paths.sort_by_cached_key(|p| natural(p));
+    assert_eq!(filename(&paths[0]), "S1E2.mp4");
+    let lib = Library {
+        filter: 2,
+        query: "s1".into(),
+        ..Default::default()
+    };
+    assert!(lib.accepts(&paths[0]));
+    assert!(!lib.accepts(&paths[2]));
+}
+
+#[derive(Default)]
+pub(super) struct Watch {
+    pub root: Option<PathBuf>,
+    last: Option<Instant>,
+    pending: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    seen: std::collections::HashSet<PathBuf>,
+}
+impl Player {
+    pub(super) fn toggle_watch(&mut self) {
+        if self.ui.watch.root.is_some() {
+            self.ui.watch = Watch::default();
+            self.msg = "Folder monitoring off".into();
+            return;
+        }
+        let Some(root) = self
+            .list
+            .get(self.idx)
+            .and_then(|v| std::path::absolute(v).ok())
+            .and_then(|v| v.parent().map(PathBuf::from))
+        else {
+            self.msg = "Open a local file first".into();
+            return;
+        };
+        self.msg = format!("Watching {}", root.display());
+        self.ui.watch = Watch {
+            root: Some(root),
+            seen: self
+                .list
+                .iter()
+                .filter_map(|p| std::path::absolute(p).ok())
+                .collect(),
+            ..Default::default()
+        };
+    }
+    pub(super) fn refresh_folder(&mut self) {
+        let watch = &mut self.ui.watch;
+        let Some(root) = &watch.root else { return };
+        if let Some(rx) = &watch.pending {
+            match rx.try_recv() {
+                Ok(entries) => {
+                    let mut added = 0;
+                    for p in entries {
+                        if watch.seen.insert(p.clone()) && !self.list.contains(&p) {
+                            self.list.push(p);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.msg = format!("Added {added} files");
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.msg = "Folder scan interrupted".into(),
+            }
+            watch.pending = None;
+        }
+        if watch
+            .last
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        let path = root.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch.last = Some(Instant::now());
+        watch.pending = Some(rx);
+        std::thread::spawn(move || {
+            if let Ok(paths) = files::folder(&path) {
+                let _ = tx.send(paths);
+            }
+        });
+    }
+}
+pub fn episode(path: &Path) -> Option<(u32, u32)> {
+    let name = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    for part in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let split = part
+            .strip_prefix('s')
+            .and_then(|v| v.split_once('e'))
+            .or_else(|| part.split_once('x'));
+        if let Some((a, b)) = split
+            && a.len() <= 2
+            && b.len() <= 3
+            && let (Ok(s), Ok(e)) = (a.parse(), b.parse())
+        {
+            return Some((s, e));
+        }
+    }
+    None
+}
+#[test]
+fn episode_names() {
+    assert_eq!(episode(Path::new("Planet.S2E03.1080p.mp4")), Some((2, 3)));
+    assert_eq!(episode(Path::new("Planet 1x12.mkv")), Some((1, 12)));
+    assert_eq!(episode(Path::new("1920x1080.mkv")), None);
+}

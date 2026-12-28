@@ -34,8 +34,8 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [x] Dual subtitles, two-point timing correction and automatic language selection
 - [x] PGS and VobSub
 - [x] Subtitle search and navigation
-- [ ] Playlist tabs, search, sorting and filters
-- [ ] Named saved and smart playlists
+- [x] Playlist tabs, search, sorting and filters
+- [x] Named saved and smart playlists
 
 See [captions](README.md#captions) for supported style fields and external bitmap formats. The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
 
@@ -67,9 +67,9 @@ See [captions](README.md#captions) for supported style fields and external bitma
 
 ## 1.1 — Library, network and tools
 
-- [ ] Album art, video thumbnails and folder monitoring
-- [ ] Recent and continue-watching sections, named bookmarks
-- [ ] Episode identification and ordering
+- [x] Album art, video thumbnails and folder monitoring
+- [x] Recent and continue-watching sections, named bookmarks
+- [x] Episode identification and ordering
 - [ ] Custom keyboard and mouse-wheel bindings
 - [ ] Tray, Windows media keys and Linux MPRIS
 - [x] Portable storage and privacy mode

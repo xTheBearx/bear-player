@@ -254,6 +254,9 @@ def high12():
 sp.run(["cargo", "build", "--release", "--locked", "--examples"], check=True)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    ff("-f","lavfi","-i","color=red:size=64x48","-frames:v","1","-threads:v","1","cover.jpg")
+    cover=example("rgb","cover.jpg")
+    assert len(cover)==64*48*3 and min(cover[0::3])>230 and max(cover[1::3])<25
     for image,options in [
         ("plain.png",["-pix_fmt","rgb24"]),("adam.png",["-pix_fmt","rgb24","-pred","mixed","-flags","+ilme"]),
         ("gray.png",["-pix_fmt","gray"]),("indexed.png",["-pix_fmt","pal8"]),

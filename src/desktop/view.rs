@@ -24,7 +24,41 @@ fn stage(
                     w - 48,
                 )
             } else {
-                label(c, f, "NOW PLAYING", 32, h / 3 - 34, 13., accent, w - 60);
+                let mut left = 32;
+                if let Some(art) = &m.art {
+                    let creator = c.texture_creator();
+                    let size = (h / 3).min(w / 3).min(220);
+                    if let Ok(mut tex) = creator.create_texture_streaming(
+                        PixelFormatEnum::RGB24,
+                        art.w as u32,
+                        art.h as u32,
+                    ) {
+                        let scale = size as f64 / art.w.max(art.h) as f64;
+                        if tex.update(None, &art.data, art.w * 3).is_ok() {
+                            let _ = c.copy(
+                                &tex,
+                                None,
+                                rect(
+                                    24,
+                                    h / 3 - size / 2,
+                                    (art.w as f64 * scale) as i32,
+                                    (art.h as f64 * scale) as i32,
+                                ),
+                            );
+                            left += size + 12;
+                        }
+                    }
+                }
+                label(
+                    c,
+                    f,
+                    "NOW PLAYING",
+                    left,
+                    h / 3 - 34,
+                    13.,
+                    accent,
+                    w - left - 28,
+                );
                 label(
                     c,
                     f,
@@ -32,21 +66,21 @@ fn stage(
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy(),
-                    32,
+                    left,
                     h / 3,
                     26.,
                     WHITE,
-                    w - 60,
+                    w - left - 28,
                 );
                 label(
                     c,
                     f,
                     &format!("{} Hz", m.rate),
-                    32,
+                    left,
                     h / 3 + 33,
                     15.,
                     GRAY,
-                    w - 60,
+                    w - left - 28,
                 );
                 if p.sound.spectrum {
                     let width = (w - 64) / 31;
@@ -258,15 +292,28 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             (w - 300, top, 300)
         };
         fill(b.c, rect(x, y, width, bottom - y), PANEL);
-        label(
-            b.c,
-            f,
-            &format!("QUEUE   {}", p.list.len()),
-            x + 16,
-            y + 31,
-            14.,
-            accent,
-            width - 175,
+        b.button(
+            rect(x + 9, y + 9, width - 183, 32),
+            &format!("{}  {}  ▾", ui.lib.title(), p.list.len()),
+            Action::Menu(Menu::Library),
+            ui.menu == Some(Menu::Library),
+        );
+        let mut at = x + 10;
+        for (i, name) in ui
+            .lib
+            .tabs()
+            .enumerate()
+            .take(((width - 100) / 95).max(0) as usize)
+        {
+            b.button(rect(at, y + 46, 92, 27), name, Action::Tab(Some(i)), false);
+            at += 95;
+        }
+        b.button(rect(at, y + 46, 34, 27), "+", Action::Tab(None), false);
+        b.button(
+            rect(at + 37, y + 46, 40, 27),
+            "…",
+            Action::Menu(Menu::Tabs),
+            false,
         );
         b.button(
             rect(x + width - 165, y + 9, 64, 32),
@@ -280,16 +327,17 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             Action::Remove,
             false,
         );
-        let rows = ((bottom - y - 49) / 34).max(0) as usize;
+        let rows = ((bottom - y - 81) / 34).max(0) as usize;
         for (row, (i, path)) in p
             .list
             .iter()
             .enumerate()
+            .filter(|(_, p)| ui.lib.accepts(p))
             .skip(ui.offset)
             .take(rows)
             .enumerate()
         {
-            let r = rect(x + 10, y + 48 + 34 * row as i32, width - 20, 32);
+            let r = rect(x + 10, y + 80 + 34 * row as i32, width - 20, 32);
             let active = i == p.idx;
             if active || r.contains_point(ui.mouse) {
                 fill(
@@ -321,7 +369,11 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
             label(
                 b.c,
                 f,
-                &filename(path),
+                &if let Some((s, e)) = library::episode(path) {
+                    format!("S{s:02}E{e:02}  {}", filename(path))
+                } else {
+                    filename(path)
+                },
                 x + 59,
                 r.y() + 21,
                 15.,
@@ -501,7 +553,79 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
         let mut items = Vec::<(String, Action, bool)>::new();
         let mut item = |s: &str, a| items.push((s.into(), a, false));
         let x = match menu {
+            super::Menu::Tabs => {
+                item("New tab    Ctrl+T", Tab(None));
+                item("Close current tab", CloseTab);
+                for (i, name) in ui.lib.tabs().enumerate() {
+                    item(name, Tab(Some(i)))
+                }
+                w - 332
+            }
+            super::Menu::Library => {
+                item("Playlist tabs…", Menu(super::Menu::Tabs));
+                item(
+                    &format!("Search    {}    Ctrl+F", ui.lib.query),
+                    Menu(super::Menu::Search),
+                );
+                item(
+                    &format!("Filter    {}", library::FILTERS[ui.lib.filter]),
+                    Filter,
+                );
+                item(
+                    if ui.watch.root.is_some() {
+                        "Stop watching folder"
+                    } else {
+                        "Watch current folder"
+                    },
+                    Watch,
+                );
+                item("Sort by name", Sort(0));
+                item("Sort in episode order", Sort(1));
+                item("Group by file type", Sort(2));
+                item("Reverse queue", Sort(3));
+                item("Save visible entries…", Name(false));
+                item("Save smart folder rule…", Name(true));
+                item("Saved playlists…", Menu(super::Menu::Saved));
+                item("Bookmark position    Ctrl+B", Menu(super::Menu::Bookmark));
+                item("Bookmarks…", Menu(super::Menu::Marks));
+                w - 332
+            }
+            super::Menu::Saved => {
+                if ui.lib.saved.is_empty() {
+                    item("No saved playlists", Hide)
+                }
+                for (i, p) in ui.lib.saved.iter().enumerate() {
+                    item(&filename(p), Saved(i))
+                }
+                w - 332
+            }
+            super::Menu::Marks => {
+                if ui.lib.marks.is_empty() {
+                    item("No bookmarks", Hide)
+                }
+                for (i, (name, _, t)) in ui.lib.marks.iter().enumerate() {
+                    item(&format!("{}  {}", clock(*t), name), Mark(i))
+                }
+                w - 332
+            }
+            super::Menu::Search => {
+                item(&format!("Filter   {}_", ui.lib.query), Hide);
+                item("Enter to apply · Escape to clear", Hide);
+                12
+            }
+            super::Menu::Name | super::Menu::Bookmark => {
+                item(
+                    &format!("Name    {}_", ui.lib.input),
+                    Store(menu == super::Menu::Bookmark),
+                );
+                item("Save    Enter", Store(menu == super::Menu::Bookmark));
+                w - 332
+            }
             super::Menu::Files => {
+                item(
+                    "Playlists and bookmarks    Ctrl+L",
+                    Menu(super::Menu::Library),
+                );
                 for (s, d) in [
                     ("Open files       Ctrl+O", D::Open),
                     ("Open folder    Ctrl+D", D::Folder),
@@ -515,7 +639,18 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, p: &mut Player) -> Result<(),
                 item("Clear queue", Clear);
                 94
             }
+            super::Menu::Continue => {
+                for (i, (path, time)) in ui.history.recent.iter().enumerate().filter(|v| v.1.1 > 0.)
+                {
+                    item(&format!("{}  {}", clock(*time), filename(path)), Recent(i));
+                }
+                if !ui.history.recent.iter().any(|v| v.1 > 0.) {
+                    item("No unfinished tracks", Hide)
+                }
+                163
+            }
             super::Menu::Recent => {
+                item("Continue watching…", Menu(super::Menu::Continue));
                 item("Clear history", Forget);
                 for (path, (name, time)) in ui.history.recent.iter().enumerate() {
                     item(

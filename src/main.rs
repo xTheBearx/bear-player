@@ -97,6 +97,7 @@ impl Player {
         self.marks = [None; 2];
         self.idx = i % self.list.len();
         self.seek(0.);
+        self.discard_mark();
         self.clear_preview();
         self.cues.clear();
         self.ui.captions.clear();
@@ -126,6 +127,7 @@ impl Player {
                 } else {
                     let extra = std::mem::take(&mut self.ui.captions);
                     self.tracks(restore);
+                    self.pending_mark();
                     for (name, cues) in extra {
                         self.register(name, cues)
                     }

@@ -124,6 +124,8 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                         | "avc"
                         | "y4m"
                         | "png"
+                        | "jpg"
+                        | "jpeg"
                         | "bmp"
                         | "gif"
                         | "rf64"
@@ -162,7 +164,7 @@ pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
     }
     atomic(path, &text).map_err(|e| e.to_string())
 }
-fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
+pub(super) fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = (|| {

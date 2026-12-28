@@ -53,8 +53,10 @@ impl Loader {
                     .map_err(|_| "Indexer failed".to_string())
                     .and_then(|r| r)
                     .and_then(|mut m| {
-                        let still = matches!(extension(&job.path).as_str(), "bmp" | "gif" | "png")
-                            && m.frames.len() == 1
+                        let still = matches!(
+                            extension(&job.path).as_str(),
+                            "bmp" | "gif" | "png" | "jpg" | "jpeg"
+                        ) && m.frames.len() == 1
                             && !m.is_streaming();
                         if still {
                             m.timeline = Default::default();
@@ -62,6 +64,10 @@ impl Loader {
                         }
                         let mut state = Playback::new(m)?;
                         state.still = still;
+                        if state.audio && !state.video {
+                            state.art =
+                                std::panic::catch_unwind(|| cover(&job.path)).ok().flatten();
+                        }
                         state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
                         static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> =
                             std::sync::OnceLock::new();
@@ -158,6 +164,7 @@ pub struct Playback {
     failure: Option<String>,
     pub video: bool,
     pub still: bool,
+    pub art: Option<Art>,
     pub replay: f32,
     pub delay: i32,
     pub audio: bool,
@@ -200,6 +207,7 @@ impl Playback {
             failure: None,
             video: !media.frames.is_empty(),
             still: false,
+            art: None,
             replay: 0.,
             delay: 0,
             audio: !media.samples.is_empty(),
@@ -444,4 +452,69 @@ fn random_seeks_supersede_prefetch() {
         assert_eq!(session.frames[0], expected[index]);
         assert!(session.buffered() <= 6);
     }
+}
+pub struct Art {
+    pub data: Vec<u8>,
+    pub w: usize,
+    pub h: usize,
+}
+fn cover(path: &std::path::Path) -> Option<Art> {
+    use std::io::Read;
+    fn image(bytes: &[u8]) -> Option<Art> {
+        if !bytes.starts_with(b"\x89PNG")
+            && !bytes.starts_with(&[255, 216, 255])
+            && !bytes.starts_with(b"BM")
+        {
+            return None;
+        }
+        let mut m = Media::decode(bytes)?;
+        Some(Art {
+            w: m.w,
+            h: m.h,
+            data: m.frames.pop()?,
+        })
+    }
+    let mut f = fs::File::open(path).ok()?;
+    let mut head = [0; 10];
+    if f.read_exact(&mut head).is_ok() && (head.starts_with(b"ID3") || head.starts_with(b"fLaC")) {
+        let mut data = head.to_vec();
+        let limit = if head.starts_with(b"ID3") {
+            head[6..]
+                .iter()
+                .fold(0u64, |a, &v| 128 * a + (v & 127) as u64)
+        } else {
+            4 << 20
+        };
+        f.take(limit.min(8 << 20)).read_to_end(&mut data).ok()?;
+        let offset = if head.starts_with(b"ID3") {
+            data.windows(4).position(|s| s == b"APIC")
+        } else {
+            Some(4)
+        };
+        if let Some(n) = offset
+            && let Some(i) = data[n..]
+                .windows(3)
+                .position(|s| s == [255, 216, 255] || s == b"\x89PN")
+            && let Some(art) = image(&data[n + i..])
+        {
+            return Some(art);
+        }
+    }
+    for name in [
+        "cover.jpg",
+        "cover.png",
+        "folder.jpg",
+        "folder.png",
+        "cover.bmp",
+        "Folder.jpg",
+    ] {
+        let file = path.with_file_name(name);
+        if file.metadata().is_ok_and(|m| m.len() <= 8 << 20)
+            && let Ok(bytes) = fs::read(file)
+            && let Some(art) = image(&bytes)
+        {
+            return Some(art);
+        }
+    }
+    None
 }

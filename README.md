@@ -45,6 +45,7 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
 | MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. No fragmentation |
 | MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
+| JPG / JPEG | Baseline sequential JPEG with explicit Huffman tables |
 | PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
 | BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
 | GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
@@ -76,6 +77,18 @@ Use Earlier and Later for 50 ms audio adjustments up to five seconds. Audio outs
 **Audio → Output and channels** selects an SDL device or requests mono, stereo, 5.1 or 7.1 output. Surround is a stereo matrix upmix with a silent LFE channel. This does not decode discrete surround sources. The previous output stays active if the device rejects the new configuration.
 
 Ordered audio-only queues preload the next entry at normal speed with zero audio offset and no A–B loop. Ready tracks share the output queue across the transition. Press Z to cycle through 1, 3 or 5 seconds of linear crossfade and off. The overlap is limited to half of either track. A slow open, encoder padding or an unavailable successor can still produce gaps.
+
+## Playlists and library
+
+Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and uses local history for resume.
+
+Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. The type filter cycles through audio, video and images. Filters affect visibility and the entries exported by Save visible entries. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
+
+Save a named snapshot or a smart playlist from the playlist menu. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened. Watch current folder checks every five seconds and appends newly discovered paths without removing existing entries. Monitoring ends when the queue is cleared or switched.
+
+Ctrl+B records a named bookmark. **Recent → Continue watching** lists unfinished tracks. Named lists and bookmarks are local to the active profile and unavailable in private mode.
+
+For audio, the player looks for compatible embedded JPEG/PNG images near the beginning of ID3 or FLAC data, then common cover and folder image filenames. For video, hover over the timeline for thumbnails.
 
 ## Slideshows
 
