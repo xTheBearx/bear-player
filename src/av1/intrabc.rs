@@ -10,11 +10,7 @@ pub(super) struct CopyModel {
     width: usize,
     grid: Vec<Cell>,
     enabled: [usize; 3],
-    joint: [usize; 5],
-    sign: [[usize; 3]; 2],
-    class: [[usize; 12]; 2],
-    small: [[usize; 3]; 2],
-    bits: [[[usize; 3]; 10]; 2],
+    motion: super::motion::Motion,
 }
 impl CopyModel {
     pub fn new(width: usize, height: usize) -> Self {
@@ -22,28 +18,8 @@ impl CopyModel {
             width: width / 4,
             grid: vec![Cell::default(); width * height / 16],
             enabled: [30531, 32768, 0],
-            joint: [4096, 11264, 19328, 32768, 0],
-            sign: [[16384, 32768, 0]; 2],
-            class: [[
-                28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768, 0,
-            ]; 2],
-            small: [[216 * 128, 32768, 0]; 2],
-            bits: [[136, 140, 148, 160, 176, 192, 224, 234, 234, 240].map(|v| [v * 128, 32768, 0]);
-                2],
+            motion: Default::default(),
         }
-    }
-    fn component(&mut self, s: &mut Symbols, i: usize) -> Option<i32> {
-        let negative = s.read(&mut self.sign[i])? != 0;
-        let class = s.read(&mut self.class[i])?;
-        let mut value = if class == 0 {
-            s.read(&mut self.small[i])?
-        } else {
-            1 << class
-        };
-        for j in 0..class {
-            value += s.read(&mut self.bits[i][j])? << j;
-        }
-        Some((value as i32 + 1) * if negative { -1 } else { 1 })
     }
     fn predictor(&self, b: Block, sb: usize) -> Vector {
         let (x, y, w, h) = (b.x / 4, b.y / 4, b.w / 4, b.h / 4);
@@ -139,11 +115,9 @@ impl CopyModel {
     pub fn read(&mut self, s: &mut Symbols, b: Block, sb: usize) -> Option<Option<Vector>> {
         let v = if s.read(&mut self.enabled)? != 0 {
             let mut mv = self.predictor(b, sb);
-            let joint = s.read(&mut self.joint)?;
+            let delta = self.motion.read(s, 0)?;
             for i in 0..2 {
-                if joint & (2 >> i) != 0 {
-                    mv[i] += self.component(s, i)?
-                }
+                mv[i] += delta[i] / 8
             }
             if !self.valid(b, sb, mv) {
                 return None;

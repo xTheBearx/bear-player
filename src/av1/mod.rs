@@ -6,9 +6,11 @@ use grain::Grain;
 mod inter;
 mod intra;
 mod intrabc;
+mod motion;
 mod palette;
 mod partition;
 mod residual;
+mod subpel;
 mod symbol;
 mod tables;
 mod tiles;
@@ -304,7 +306,8 @@ pub(crate) struct Decoder {
     grains: [Grain; 8],
     frames: [Option<std::sync::Arc<Vec<u16>>>; 8],
     models: [Option<Box<inter::Model>>; 8],
-    inter: [bool; 8],
+    transforms: [[motion::Global; 7]; 8],
+    fields: [Option<std::sync::Arc<Vec<motion::Sample>>>; 8],
     order: [usize; 8],
     saved_alt: [usize; 8],
 }
@@ -344,19 +347,38 @@ impl Decoder {
         if seq.superres && b.flag()? || b.flag()? {
             return None;
         }
-        if !integer {
-            b.skip(1)?
-        }
-        if !b.flag()? {
-            b.skip(2)?
-        }
+        let precision = if integer {
+            0
+        } else if b.flag()? {
+            3
+        } else {
+            2
+        };
+        let filter = if b.flag()? { 4 } else { b.get(2)? };
         let switchable = b.flag()?;
-        // 7.9. Every accepted reference currently has zero motion.
-        // LAST is suppressed when its saved ALTREF matches GOLDEN.
-        // LAST2 can still supply the projected zero vector.
-        let use_last = self.saved_alt[refs[0]] != self.order[refs[3]];
-        let projected = use_last && self.inter[refs[0]] || self.inter[refs[1]];
-        let temporal = seq.ref_mvs && b.flag()? && !projected;
+        let use_field = seq.ref_mvs && b.flag()?;
+        let distance = refs.map(|i| {
+            if seq.hint == 0 {
+                return 0;
+            }
+            let modulus = 1i32 << seq.hint;
+            (order as i32 - self.order[i] as i32 + modulus / 2).rem_euclid(modulus) - modulus / 2
+        });
+        let mut field = motion::Field::new(seq.width, seq.height, distance, use_field);
+        // The supported visible-only prediction structure has past references.
+        if use_field {
+            if distance.iter().any(|&d| d < 0) {
+                return None;
+            }
+            for r in [0, 1] {
+                if r == 0 && self.saved_alt[refs[0]] == self.order[refs[3]] {
+                    continue;
+                }
+                if let Some(source) = &self.fields[refs[r]] {
+                    field.project(source, distance[r])
+                }
+            }
+        }
         let keep = update && !b.flag()?;
         let tiles = tiles::Tiles::parse(&mut b, seq)?;
         if !tiles.single() || b.get(9)? != 0 || seq.separate && b.flag()? || b.get(5)? != 0 {
@@ -364,8 +386,14 @@ impl Decoder {
         }
         let warped = seq.warped && b.flag()? && !integer;
         b.skip(1)?;
-        if b.get(7)? != 0 {
-            return None;
+        let mut global = [motion::Global::default(); 7];
+        for i in 0..7 {
+            let prev = if primary == 7 {
+                Default::default()
+            } else {
+                self.transforms[refs[primary]][i]
+            };
+            global[i] = motion::Global::read(&mut b, prev, precision == 3)?;
         }
         *grain = Grain::read(&mut b, seq.grain, Some((&self.grains, &refs)))?;
         let tile = if groups.is_empty() {
@@ -391,19 +419,24 @@ impl Decoder {
             seq.width,
             seq.height,
             seq.sb,
-            temporal,
+            &mut field,
+            &global,
+            precision,
+            filter,
             switchable,
             warped,
             &refs,
             &self.frames,
             seq.depth,
         )?;
+        let saved = std::sync::Arc::new(field.saved);
         let alt = self.order[refs[6]];
         for i in 0..8 {
             if refresh & (1 << i) != 0 {
                 self.grains[i] = grain.clone();
                 self.frames[i] = Some(frame.clone());
-                self.inter[i] = true;
+                self.transforms[i] = global;
+                self.fields[i] = Some(saved.clone());
                 self.order[i] = order;
                 self.saved_alt[i] = alt;
                 self.models[i] = Some(original.as_ref().unwrap_or(&model).clone());
@@ -462,7 +495,8 @@ impl Decoder {
             self.order.fill(order);
             self.saved_alt.fill(order);
             self.frames.fill(Some(std::sync::Arc::new(frame.clone())));
-            self.inter.fill(false);
+            self.transforms.fill(Default::default());
+            self.fields.fill(None);
             self.models.fill(Some(model));
             frame
         };

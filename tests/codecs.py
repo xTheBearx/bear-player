@@ -393,6 +393,27 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("delta.ivf",4)
     example("seek","delta.ivf")
 
+    # Four libaom frames of random vertical bars scrolling left by
+    # four pixels per frame, with replicated right-edge samples.
+    (root/"scroll.ivf").write_bytes(base64.b64decode(
+        "REtJRgAAIABBVjAxoAB4ABkAAAABAAAABAAAAAAAAADZAgAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATLIBRAAgAAA"
+        "wVhmIMZK/AkQrc9/ipDRKtJPD1FLnSPnEBLEFlw9fFP6gdAwNpjYM5dzQAfgmlkWw9QXYw7LQdNLxsmbXqY7lpa8"
+        "i7qx5DLG0j9nh2/9w0Zb+don3OF++lTmH/zJFSZK9iuCBHj4y4WzSpEPRKf2rgdusxirPfSRhEgZbE+VilIY0GSJ"
+        "loBEt4o/sW96zZpnXYquJyqn0mNIgrI0qS6+EWyCaKGVtUfiMx6JaDq2oLMpEHCRmJKYzMBE+5KrDfI7uIg9jguT"
+        "sy2z2A3oGa1larWGiRDiMTqv5q8pjrMaryfdfW9txvhmTjZbaxQDZ+XAn7nthzkTHIuHfaVhUzTld87xzGYktPRz"
+        "Av90MdMDMTTER9gVWmWWs623wRYs5m3RY+T4KVVZt2MfWLHE/Rgg3FuoezRMDRUJaNwHqYqa4N28iFP2Qs4zLRgz"
+        "+zN8PXCo9usy8mKmnY56zugTI4+GE16aKh6FooDhZ9NcYPji/5IzpyPMNGV+zBSnoVnw9t34nIqlDZIQwVQfQVhf"
+        "MA91ADrQ+fApnUCP7ldwiBx50k20bE8jDsUVS6az0OBjJI1BuSCkIvoLuhKovtEYSnecS2bvBtBSQpeN4qgdiWVm"
+        "PvZ4uwXfmNohWUDej9m4RQl4E8nbjRblEPfv+TZiGSI+5Eezcdeq8EJh6qwTTg9OA0i3kuC57Iae1G5B/GajlcTV"
+        "05aqeuMy/XJ8TWNNrjFGz4yuR5jrB6Do+FwHj9+m41NckXJAZ7/Iqc5R/xkVs7XF9KYGX5PqRVTXSoOjWJ8xd58B"
+        "9N6Jc54vVQtII9SLUImjt7532AZupUtBlk+DyTUqOSV43vPW6b11kJPls9YJJkhgbdDonjbrqDmgN4+KZIyBK1CM"
+        "deRUDFZiTo17gXM9XmAV3fgQUK53ixJ7Rqi5IzJjS/4mE+X0bRcja5UMj4jW9WYVAAAAAQAAAAAAAAASADIRMAOA"
+        "gAAARoAAQACXF8/1DEAUAAAAAgAAAAAAAAASADIQMATBAAIARoAAQACZ93JeCBIAAAADAAAAAAAAABIAMg4wBsIE"
+        "BABGgABAAJ92fA=="
+    ))
+    compare_video("scroll.ivf",4)
+    example("seek","scroll.ivf")
+
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.
     (root/"reuse.ivf").write_bytes(base64.b64decode(

@@ -1,4 +1,4 @@
-// Single-reference zero-motion prediction with lossless residuals.
+// Single-reference translation prediction with lossless residuals.
 use super::residual::{Edge, Residual};
 use super::{
     Symbols,
@@ -8,6 +8,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct Model {
     tree: Tree,
+    vectors: super::motion::Motion,
+    drl: [[usize; 3]; 3],
     coef: Residual,
     skip: [[usize; 3]; 3],
     inter: [usize; 3],
@@ -25,6 +27,8 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             tree: Default::default(),
+            vectors: Default::default(),
+            drl: [13104, 24560, 18945].map(binary),
             coef: Residual::default(),
             skip: [31671, 16515, 4576].map(binary),
             inter: binary(806),
@@ -111,7 +115,10 @@ impl Model {
         width: usize,
         height: usize,
         sb: usize,
-        temporal: bool,
+        field: &mut super::motion::Field,
+        transforms: &[super::motion::Global; 7],
+        precision: usize,
+        filter: usize,
         switchable: bool,
         warped: bool,
         refs: &[usize; 7],
@@ -122,6 +129,7 @@ impl Model {
         let mut top = vec![vec![Edge::default(); width / 4]; 3];
         let mut reference = None;
         let mut grid = vec![0u8; width * height / 16];
+        let mut vectors = vec![([0i32; 2], false); grid.len()];
         let mut s = Symbols::new(data, update)?;
         let mut above = vec![Context::default(); width / 4 + 32];
         for y in (0..height).step_by(sb) {
@@ -168,39 +176,146 @@ impl Model {
                     };
                     let mask = 1 << r;
                     // Match spatial references in the near and outer rings.
-                    let scan = |row: bool, d: usize| {
-                        let (a, b, n) = if row { (cx, cy, w) } else { (cy, cx, h) };
-                        let (a, b) = if d == 1 {
-                            (a, b.wrapping_sub(1))
-                        } else {
-                            (a | 1, (b + (b & 1)).wrapping_sub(d))
-                        };
-                        (0..n.min(16))
-                            .step_by(if n >= 16 {
+                    let mut stack: Vec<([i32; 2], usize)> = Vec::with_capacity(8);
+                    let mut new_near = false;
+                    let mut add = |x: usize, y: usize, close: bool, weight: usize| {
+                        if at(x, y) != mask {
+                            return false;
+                        }
+                        let (v, is_new) = vectors[y * (width / 4) + x];
+                        new_near |= close && is_new;
+                        if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
+                            e.1 += weight
+                        } else if stack.len() < 8 {
+                            stack.push((v, weight + if close { 1024 } else { 0 }))
+                        }
+                        true
+                    };
+                    let mut sides = [false; 2];
+                    let mut near = 0;
+                    let mut top_left = false;
+                    for d in [1, 3, 5] {
+                        for axis in 0..2 {
+                            let (a, b, n, other) = if axis == 0 {
+                                (cx, cy, w, h)
+                            } else {
+                                (cy, cx, h, w)
+                            };
+                            if d == 5 && other == 1 {
+                                continue;
+                            }
+                            let (a, b) = if d == 1 {
+                                (a, b.wrapping_sub(1))
+                            } else {
+                                (a | 1, (b + (b & 1)).wrapping_sub(d))
+                            };
+                            let step = if n >= 16 {
                                 4
                             } else if d > 1 {
                                 2
                             } else {
                                 1
-                            })
-                            .any(|i| (if row { at(a + i, b) } else { at(b, a + i) }) == mask)
-                    };
-                    let top_right = w.max(h) <= 16 && at(cx + w, cy.wrapping_sub(1)) == mask;
-                    let top_left = at(cx.wrapping_sub(1), cy.wrapping_sub(1)) == mask;
-                    let a = scan(true, 1) || top_right;
-                    let l = scan(false, 1);
-                    let near = a as usize + l as usize;
-                    let total = (a || top_left || scan(true, 3) || h > 1 && scan(true, 5)) as usize
-                        + (l || scan(false, 3) || w > 1 && scan(false, 5)) as usize;
-                    if s.read(&mut self.new_mv[[total.min(1), 3, 5][near]])? == 0 {
-                        return None;
+                            };
+                            for i in (0..n.min(16)).step_by(step) {
+                                let (x, y) = if axis == 0 { (a + i, b) } else { (b, a + i) };
+                                sides[axis] |= add(x, y, d == 1, step * 2);
+                            }
+                        }
+                        if d == 1 {
+                            if w.max(h) <= 16 {
+                                sides[0] |= add(cx + w, cy.wrapping_sub(1), true, 4)
+                            }
+                            near = sides[0] as usize + sides[1] as usize;
+                            top_left = add(cx.wrapping_sub(1), cy.wrapping_sub(1), false, 4);
+                            sides[0] |= top_left;
+                        }
                     }
-                    if s.read(&mut self.zero_mv[temporal as usize])? != 0 {
-                        s.read(&mut self.ref_mv[[total, 2 + total, 5][near]])?;
+                    let total = sides[0] as usize + sides[1] as usize;
+                    let gm = transforms[r].vector(b, precision);
+                    let mut temporal = field.enabled;
+                    if field.enabled {
+                        let mut sample = |x: usize, y: usize| {
+                            if let Some(v) = field.lookup(x, y, r, precision) {
+                                if x == cx && y == cy {
+                                    temporal = (0..2).any(|i| (v[i] - gm[i]).abs() >= 16)
+                                }
+                                if let Some(e) = stack.iter_mut().find(|e| e.0 == v) {
+                                    e.1 += 2
+                                } else if stack.len() < 8 {
+                                    stack.push((v, 2))
+                                }
+                            }
+                        };
+                        for j in (0..h.min(16)).step_by(if h >= 16 { 4 } else { 2 }) {
+                            for i in (0..w.min(16)).step_by(if w >= 16 { 4 } else { 2 }) {
+                                sample(cx + i, cy + j)
+                            }
+                        }
+                        if w.min(h) >= 2 && w.max(h) < 16 {
+                            for (i, j) in [
+                                (cx.wrapping_sub(2), cy + h),
+                                (cx + w, cy + h),
+                                (cx + w, cy + h - 2),
+                            ] {
+                                if i / (sb / 4) == cx / (sb / 4) && j / (sb / 4) == cy / (sb / 4) {
+                                    sample(i, j)
+                                }
+                            }
+                        }
+                    }
+                    stack.sort_by_key(|e| std::cmp::Reverse(e.1));
+                    let new_ctx =
+                        [total.min(1), 3 - new_near as usize, 5 - new_near as usize][near];
+                    let new = s.read(&mut self.new_mv[new_ctx])? == 0;
+                    let global = !new && s.read(&mut self.zero_mv[temporal as usize])? == 0;
+                    let mv = if global {
+                        if transforms[r].affine && b.w.min(b.h) >= 8 {
+                            return None;
+                        }
+                        gm
+                    } else {
+                        let mut idx = if new {
+                            0
+                        } else {
+                            s.read(&mut self.ref_mv[[total, 2 + total, 5][near]])?
+                        };
+                        if new || idx > 0 {
+                            for _ in 0..2 {
+                                if idx + 1 >= stack.len() {
+                                    break;
+                                }
+                                let ctx = usize::from(stack[idx].1 < 1024)
+                                    + usize::from(stack[idx + 1].1 < 1024);
+                                if s.read(&mut self.drl[ctx])? == 0 {
+                                    break;
+                                }
+                                idx += 1;
+                            }
+                        }
+                        let mut mv = stack.get(idx).map_or(gm, |e| e.0);
+                        if new {
+                            let diff = self.vectors.read(&mut s, precision)?;
+                            for i in 0..2 {
+                                mv[i] += diff[i];
+                                if mv[i].abs() >= 16384 {
+                                    return None;
+                                }
+                            }
+                        }
+                        mv
+                    };
+                    if filter == 4 && (mv[0] | mv[1]) & 7 != 0 {
+                        return None;
                     }
                     let has_warp = warped && (near > 0 || top_left);
                     for row in cy..(cy + h).min(height / 4) {
                         let start = row * width / 4;
+                        if row % 2 == 1 {
+                            for col in (cx | 1..(cx + w).min(width / 4)).step_by(2) {
+                                field.store(col, row, r, mv)
+                            }
+                        }
+                        vectors[start + cx..start + (cx + w).min(width / 4)].fill((mv, new));
                         grid[start + cx..start + (cx + w).min(width / 4)].fill(mask as u8)
                     }
                     if switchable && adjacent > 0 && b.w.min(b.h) >= 8 {
@@ -258,26 +373,45 @@ impl Model {
                                         for i in (x0..right).step_by(2) {
                                             let bit = grid[(j / 2) * (width / 4) + i / 2];
                                             let idx = bit.trailing_zeros() as usize;
-                                            if reference == Some(idx) {
+                                            let v = vectors[(j / 2) * (width / 4) + i / 2].0;
+                                            if reference == Some(idx) && v == [0; 2] {
                                                 continue;
                                             }
                                             let src = frames[*refs.get(idx)?].as_ref()?;
                                             let dest = Arc::make_mut(image.as_mut()?);
-                                            for line in j..j + 2 {
-                                                let start = origin + line * stride + i;
-                                                dest[start..start + 2]
-                                                    .copy_from_slice(&src[start..start + 2]);
-                                            }
+                                            super::subpel::predict(
+                                                &src[origin..],
+                                                &mut dest[origin..],
+                                                stride,
+                                                height >> p,
+                                                i,
+                                                j,
+                                                2,
+                                                2,
+                                                v,
+                                                p,
+                                                if filter == 4 { 0 } else { filter },
+                                                depth,
+                                            )?;
                                         }
                                     }
-                                } else if reference != Some(r) {
+                                } else if reference != Some(r) || mv != [0; 2] {
                                     let src = frames[refs[r]].as_ref()?;
                                     let dest = Arc::make_mut(image.as_mut()?);
-                                    for line in y0..bottom {
-                                        let range = origin + line * stride + x0
-                                            ..origin + line * stride + right;
-                                        dest[range.clone()].copy_from_slice(&src[range]);
-                                    }
+                                    super::subpel::predict(
+                                        &src[origin..],
+                                        &mut dest[origin..],
+                                        stride,
+                                        height >> p,
+                                        x0,
+                                        y0,
+                                        right - x0,
+                                        bottom - y0,
+                                        mv,
+                                        p,
+                                        if filter == 4 { 0 } else { filter },
+                                        depth,
+                                    )?;
                                 }
                                 if skip {
                                     top[plane][x0 / 4..right / 4].fill(Edge::default());
@@ -320,6 +454,10 @@ impl Model {
         }
         s.finish()?;
         self.tree.reset_counts();
+        self.vectors.reset();
+        for d in &mut self.drl {
+            d[2] = 0
+        }
         self.coef.reset_counts();
         self.inter[2] = 0;
         for c in &mut self.motion {

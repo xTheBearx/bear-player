@@ -136,5 +136,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 lossless intra block copy, integer displacement prediction and narrow-block palette decoding
 - [x] AV1 film grain synthesis for supported pictures and key-frame tile probability inheritance
 - [x] AV1 lossless inter residuals and per-block reference selection with zero motion
-- [ ] AV1 lossy pictures, nonzero motion, mixed intra/inter blocks and compound prediction
+- [x] AV1 translational inter prediction with spatial and past-frame candidates, fixed subpixel filters and edge extension
+- [ ] AV1 lossy pictures, extended motion prediction, mixed intra/inter blocks and compound prediction
 - [x] HDR tone mapping and automatic color space selection
