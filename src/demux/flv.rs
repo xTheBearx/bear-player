@@ -113,17 +113,18 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     7 => Codec::Avc,
                     12 => Codec::Hevc,
                     2 => Codec::Mpeg4(Flavour::Flash),
-                    4 | 5 => Codec::Other("On2 VP6".into()),
+                    4 => Codec::Vp6(Form::Flash),
+                    5 => Codec::Vp6(Form::Alpha),
                     3 | 6 => Codec::Other("Screen video".into()),
                     _ => Codec::Other("Unknown video".into()),
                 };
-                let plain = !matches!(first & 15, 7 | 12);
-                (
-                    codec,
-                    format!("{}", first & 15),
-                    if plain { 1 } else { h[12] },
-                    if plain { 1 } else { 2 },
-                )
+                let (packet, at) = match first & 15 {
+                    7 | 12 => (h[12], 2),
+                    // A byte tells what to trim.
+                    4 | 5 => (1, 2),
+                    _ => (1, 1),
+                };
+                (codec, format!("{}", first & 15), packet, at)
             };
             if first >> 4 & 7 == 5 {
                 continue;
@@ -135,6 +136,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             let t = &mut layout.tracks[i];
             if t.codec != codec {
                 continue;
+            }
+            if let (Codec::Vp6(_), 0) = (&codec, t.packets.len()) {
+                t.private = vec![h[12]]
             }
             let mut shift = 0;
             let nals = matches!(codec, Codec::Avc | Codec::Hevc);

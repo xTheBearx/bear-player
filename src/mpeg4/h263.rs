@@ -357,10 +357,7 @@ impl Decoder {
                 self.component(b, near[1], 1)?,
             ]);
         }
-        let v = [
-            Self::unlimited(b, near[0])?,
-            Self::unlimited(b, near[1])?,
-        ];
+        let v = [Self::unlimited(b, near[0])?, Self::unlimited(b, near[1])?];
         if [v[0] - near[0], v[1] - near[1]] == [1; 2] {
             // Prevents a start code.
             b.skip(1)?
@@ -570,7 +567,11 @@ impl Decoder {
             return Some(());
         }
         let escape = self.escape();
-        let q = if n < 4 { self.quant } else { self.chroma_quant() };
+        let q = if n < 4 {
+            self.quant
+        } else {
+            self.chroma_quant()
+        };
         let away = (q - 1) | 1;
         let c = &mut self.blocks[n];
         if !intra {

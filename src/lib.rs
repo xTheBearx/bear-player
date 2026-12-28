@@ -29,6 +29,7 @@ mod index;
 mod inflate;
 mod jpeg;
 mod range;
+mod vp6;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};

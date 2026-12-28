@@ -13,6 +13,9 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         b"MJPG" | b"JPEG" | b"AVRN" | b"LJPG" | b"DMB1" | b"IJPG" | b"JPGL" => Codec::Jpeg,
         b"MPG1" | b"MPG2" | b"MPEG" | b"MPG4" if &upper != b"MPG4" => Codec::Mpeg,
         [1..=2, 0, 0, 0x10] => Codec::Mpeg,
+        b"VP60" | b"VP61" | b"VP62" => Codec::Vp6(Form::Upturned),
+        b"VP6F" | b"FLV4" => Codec::Vp6(Form::Flash),
+        b"VP6A" => Codec::Vp6(Form::Alpha),
         b"VP80" => Codec::Vp8,
         b"VP90" => Codec::Vp9,
         b"AV01" => Codec::Av1,
@@ -23,12 +26,42 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         | b"P010" | b"P210" | b"Y8  " => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         [3, 0, 0, 0] => Codec::Raw([0; 4]),
-        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2"
-        | b"XVIX" | b"UMP4" | b"SIPP" | b"ZMP4" | b"SMP4" | b"SEDG" | b"DM4V" | b"DIGI" | b"INMC"
-        | b"BLZ0" | b"DXGM" | b"EPHV" | b"EM4A" | b"M4CC" | b"MVXM" | b"PM4V" | b"NDIG" | b"FFDS"
-        | b"FVFW" | b"WAWV" | b"DYM4" | b"FMVD" | b"HDX4" | b"LMP4" | b"VSPX" | b"WV1F" | [4, 0, 0, 0] => {
-            Codec::Mpeg4(Flavour::Mpeg4(upper))
-        }
+        b"XVID"
+        | b"DIVX"
+        | b"DX50"
+        | b"FMP4"
+        | b"MP4V"
+        | b"MP4S"
+        | b"3IV2"
+        | b"RMP4"
+        | b"M4S2"
+        | b"XVIX"
+        | b"UMP4"
+        | b"SIPP"
+        | b"ZMP4"
+        | b"SMP4"
+        | b"SEDG"
+        | b"DM4V"
+        | b"DIGI"
+        | b"INMC"
+        | b"BLZ0"
+        | b"DXGM"
+        | b"EPHV"
+        | b"EM4A"
+        | b"M4CC"
+        | b"MVXM"
+        | b"PM4V"
+        | b"NDIG"
+        | b"FFDS"
+        | b"FVFW"
+        | b"WAWV"
+        | b"DYM4"
+        | b"FMVD"
+        | b"HDX4"
+        | b"LMP4"
+        | b"VSPX"
+        | b"WV1F"
+        | [4, 0, 0, 0] => Codec::Mpeg4(Flavour::Mpeg4(upper)),
         b"H263" | b"S263" | b"U263" | b"M263" | b"L263" | b"LSVX" | b"T263" | b"VX1K" | b"ZYGO"
         | b"ILVR" | b"X263" => Codec::Mpeg4(Flavour::H263(upper)),
         b"I263" => Codec::Mpeg4(Flavour::Intel),
@@ -458,6 +491,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 | Codec::Hevc
                 | Codec::Mpeg
                 | Codec::Vp8
+                | Codec::Vp6(_)
                 | Codec::Vp9
                 | Codec::Av1
                 | Codec::Vc1

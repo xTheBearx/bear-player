@@ -1,5 +1,5 @@
 //! Coefficients: their codes, prediction and scaling.
-use super::{value, tables::*};
+use super::{tables::*, value};
 use crate::bits::{Bits, Lookup};
 
 pub type Block = [i32; 64];

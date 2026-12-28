@@ -515,6 +515,8 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             (Codec::Avc, atom(extra, b"avcC"))
         }
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"hvc2" => (Codec::Hevc, atom(extra, b"hvcC")),
+        b"VP6F" | b"FLV4" => (Codec::Vp6(Form::Flash), None),
+        b"VP6A" => (Codec::Vp6(Form::Alpha), None),
         b"vp08" => (Codec::Vp8, None),
         b"vp09" => (Codec::Vp9, None),
         b"av01" | b"dav1" => (Codec::Av1, atom(extra, b"av1C").and_then(|c| c.get(4..))),

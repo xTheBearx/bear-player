@@ -364,9 +364,7 @@ impl Framer {
                 Codec::Avc => Scanner::Avc(Box::default()),
                 Codec::Hevc => Scanner::Hevc(Box::default()),
                 Codec::Mpeg => Scanner::Mpeg,
-                Codec::Mpeg4(f @ Flavour::Mpeg4(_)) => {
-                    Scanner::Part2(Box::new(Scan::new(*f, &[])))
-                }
+                Codec::Mpeg4(f @ Flavour::Mpeg4(_)) => Scanner::Part2(Box::new(Scan::new(*f, &[]))),
                 _ => return None,
             },
             pos: 0,
@@ -969,6 +967,7 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
             };
             let key = match t.codec {
                 Codec::Vp8 => b.first().map(|v| v & 1 == 0),
+                Codec::Vp6(form) => form.key(&b),
                 Codec::Vp9 => vp9::key(&b),
                 Codec::Av1 => Some(av1_key(&b)),
                 _ => Some(true),

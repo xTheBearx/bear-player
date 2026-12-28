@@ -8,7 +8,7 @@ pub(crate) mod mkv;
 pub(crate) mod mp4;
 pub(crate) mod raw;
 pub(crate) mod ts;
-use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue};
+use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue, vp6::Form};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 
@@ -219,6 +219,7 @@ pub(crate) enum Codec {
     Mpeg,
     /// MPEG-4 Part 2, H.263 and their relatives.
     Mpeg4(Flavour),
+    Vp6(Form),
     Jpeg,
     Vc1,
     /// Raw pictures and their FourCC, zero for RGB from an AVI file.
@@ -249,6 +250,7 @@ impl Codec {
                 | Self::Av1
                 | Self::Mpeg
                 | Self::Mpeg4(_)
+                | Self::Vp6(_)
                 | Self::Jpeg
                 | Self::Vc1
                 | Self::Raw(_)
@@ -282,6 +284,7 @@ impl Codec {
             Self::Av1 => "AV1",
             Self::Mpeg => "MPEG-1/2 video",
             Self::Mpeg4(f) => f.name(),
+            Self::Vp6(_) => "On2 VP6",
             Self::Jpeg => "Motion JPEG",
             Self::Vc1 => "VC-1",
             Self::Raw(_) => "Uncompressed video",

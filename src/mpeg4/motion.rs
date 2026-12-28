@@ -191,7 +191,12 @@ fn quarter(t: &mut Target, src: &[u8], stride: usize, [dx, dy]: [usize; 2], low:
             blend(&mut out, &rows[dy / 2 * 16..], 16, n, n, low)
         }
     }
-    for (o, s) in t.data.chunks_mut(t.stride).zip(out.chunks_exact(16)).take(t.h) {
+    for (o, s) in t
+        .data
+        .chunks_mut(t.stride)
+        .zip(out.chunks_exact(16))
+        .take(t.h)
+    {
         o[..n].copy_from_slice(&s[..n])
     }
 }
@@ -482,7 +487,13 @@ impl Motion<'_> {
         let mut b = [0; SIDE * SIDE];
         let (src, stride) =
             self.planes[0].fetch(at.map(|v| v - 1), (SIDE - 1, SIDE - 1), None, &mut b);
-        cubic(&mut out.y, src, stride, 2 * part[0] as usize + shift as usize, part[1]);
+        cubic(
+            &mut out.y,
+            src,
+            stride,
+            2 * part[0] as usize + shift as usize,
+            part[1],
+        );
         self.limited_chroma(out, mv, mv.map(|v| v & 3 != 0), 2)
     }
     /// The motion of the background.

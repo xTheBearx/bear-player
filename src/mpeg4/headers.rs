@@ -176,7 +176,12 @@ impl Stream {
             let Some(at) = rest.windows(3).position(|w| w == [0, 0, 1]) else {
                 // One byte stands for a picture that repeats the last one.
                 return Some(match rest.len() {
-                    1 if self.encoder.divx.or(self.encoder.xvid.map(|x| (x, 0))).is_some() => {
+                    1 if self
+                        .encoder
+                        .divx
+                        .or(self.encoder.xvid.map(|x| (x, 0)))
+                        .is_some() =>
+                    {
                         Header::Empty
                     }
                     _ => Header::None,
@@ -441,7 +446,10 @@ impl Stream {
             && let Some([n]) = list(s, [""])
         {
             e.lavc = Some(n)
-        } else if let Some(v) = text.strip_prefix("Lavc").and_then(|s| list(s, ["", ".", "."])) {
+        } else if let Some(v) = text
+            .strip_prefix("Lavc")
+            .and_then(|s| list(s, ["", ".", "."]))
+        {
             e.lavc = Some(versions(v))
         } else if text == "ffmpeg" {
             e.lavc = Some(4600)
@@ -703,9 +711,8 @@ impl Stream {
                 let (p, q) = (v0[0] - r * o[0], v0[1] - r * o[1]);
                 delta = [[p, -q], [q, p]];
                 let first = |v: i64| (v << n) + (1 << (n - 1));
-                let chroma = |v: i64, d: [i64; 2]| {
-                    d[0] + d[1] + 2 * w2 * r * v - 16 * w2 + (1 << (n + 1))
-                };
+                let chroma =
+                    |v: i64, d: [i64; 2]| d[0] + d[1] + 2 * w2 * r * v - 16 * w2 + (1 << (n + 1));
                 offset = [
                     o.map(first),
                     [chroma(o[0], delta[0]), chroma(o[1], delta[1])],

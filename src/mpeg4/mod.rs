@@ -14,8 +14,8 @@ mod x8;
 
 use crate::{Media, bits::Bits, color, simd::vectorized};
 use headers::{Bugs, Header, Stream, Vop};
-pub(crate) use scan::{Scan, Shot};
 use motion::{Block as Prediction, Motion, Plane, Vector, Warp};
+pub(crate) use scan::{Scan, Shot};
 use std::sync::Arc;
 use tables::*;
 use texture::{Block, Memory};
@@ -262,7 +262,10 @@ impl Decoder {
     pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {
         if let Flavour::Mpeg4(_) = self.flavour {
             // Old phones put plain H.263 where MPEG-4 is expected.
-            if !self.stream.ready && data.len() > 4 && u32::from_be_bytes(*data.first_chunk()?) >> 10 == 32 {
+            if !self.stream.ready
+                && data.len() > 4
+                && u32::from_be_bytes(*data.first_chunk()?) >> 10 == 32
+            {
                 self.flavour = Flavour::H263(*b"s263");
                 return self.packet(m, data);
             }

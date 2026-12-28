@@ -23,7 +23,7 @@ def reference(path):
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
          "-of", "default=nw=1:nk=1", path], capture_output=True, text=True).stdout.split()
     exact = bool(LOOSE & set(codec))
-    key = hashlib.sha256((b"exact" if exact else b"unrotated") + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
+    key = hashlib.sha256((b"opaque" if "vp6a" in codec else b"exact" if exact else b"unrotated") + f"{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
@@ -31,7 +31,9 @@ def reference(path):
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
          "-flags", "unaligned" + "+bitexact" * exact, "-noautorotate", "-i", path, "-map", "0:v:0",
-         "-fps_mode", "passthrough", "-autoscale", "0", "-f", "framehash", "-hash", "sha256", "-"],
+         "-fps_mode", "passthrough", "-autoscale", "0",
+         # The player has no use for the opacity.
+         *(["-pix_fmt", "yuv420p"] if "vp6a" in codec else []), "-f", "framehash", "-hash", "sha256", "-"],
         capture_output=True, text=True)
     rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]
     CACHE.mkdir(parents=True, exist_ok=True)

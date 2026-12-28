@@ -3,7 +3,7 @@
 use crate::{
     Media, aac, ac3, av1, avc,
     demux::{Codec, Track, frames, raw},
-    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm, short, vorbis, vp8, vp9,
+    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm, short, vorbis, vp6, vp8, vp9,
     wmv::vc1,
 };
 pub(crate) enum Picture {
@@ -15,6 +15,7 @@ pub(crate) enum Picture {
     Av1(Box<av1::Decoder>),
     Mpeg(Box<mpeg::Decoder>),
     Mpeg4(Box<mpeg4::Decoder>),
+    Vp6(Box<vp6::Decoder>),
     /// Set up by the first headers, which containers may not repeat.
     Vc1(Option<Box<vc1::Decoder>>),
     Jpeg,
@@ -30,6 +31,7 @@ impl Picture {
             Codec::Av1 => Self::Av1(Box::default()),
             Codec::Mpeg => Self::Mpeg(Box::default()),
             Codec::Mpeg4(f) => Self::Mpeg4(Box::new(mpeg4::Decoder::new(f).sized(t.size))),
+            Codec::Vp6(f) => Self::Vp6(Box::new(vp6::Decoder::new(f, t.size, &t.private))),
             Codec::Vc1 => {
                 let d = vc1::Decoder::new(&t.private, t.size[0], t.size[1]);
                 return Some(Self::Vc1(d.map(Box::new)));
@@ -98,6 +100,7 @@ impl Picture {
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
             Self::Mpeg4(d) => d.reset(),
+            Self::Vp6(d) => d.reset(),
             Self::Jpeg | Self::Raw(..) => (),
         }
     }
@@ -130,6 +133,7 @@ impl Picture {
             Self::Mpeg4(d) => {
                 d.packet(m, data)?;
             }
+            Self::Vp6(d) => d.packet(m, data)?,
             Self::Vc1(d) => {
                 if d.is_none() {
                     *d = vc1::Decoder::new(data, m.w, m.h).map(Box::new)
