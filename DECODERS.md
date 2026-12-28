@@ -138,7 +138,7 @@ with nonzero luma and chroma coefficients and compare every RGB sample
 through ASF playback. Complete, unfragmented all-skip P pictures and
 Advanced skipped frames reuse the preceding reference during indexed seeks.
 High-rate AC coding uses ST 421 tables 219–232 for small quantizer indices.
-Progressive P pictures support one motion vector per macroblock, bilinear
+Progressive P pictures support one or four motion vectors per macroblock, bilinear
 half-pixel prediction, bicubic half- and quarter-pixel luma prediction,
 integer displacements and fixed 8×8 inter residuals. Two-dimensional bicubic
 filtering rounds after each axis and clips after the horizontal pass.
@@ -152,7 +152,9 @@ macroblock padding. All four progressive motion ranges support signed
 literal displacements, predictor pullback and explicit hybrid selection.
 Intensity compensation remaps luma and chroma before motion interpolation.
 It also applies when all macroblocks are skipped.
-Unsupported features include mixed and intra macroblocks in P pictures,
+Four-vector blocks derive chroma motion from the middle two luma vectors
+on each axis. Deblocking uses the nominal vector before FASTUVMC rounding.
+Unsupported features include intra macroblocks in P pictures,
 variable block sizes, B pictures,
 range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes

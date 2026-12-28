@@ -446,10 +446,17 @@ impl Sequence {
         } else {
             None
         };
-        if mode == if q <= 12 { 1 } else { 4 } {
+        let mixed = mode == if q <= 12 { 1 } else { 4 };
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        // Mixed-mode skipped macroblocks can still consume raw type bits.
+        if mixed && target.is_none() {
             return None;
         }
-        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        let types = if mixed {
+            bitplane(&mut b, mw, mh)?
+        } else {
+            None
+        };
         let skips = bitplane(&mut b, mw, mh)?;
         let mvbook = 115 + b.get(2)?;
         let cbpbook = 119 + b.get(2)?;
@@ -489,61 +496,110 @@ impl Sequence {
             let mut output = vec![0; frame.len()];
             let mut predictions =
                 vec![Prediction::default(); if self.filter { frame.len() / 64 } else { 0 }];
-            let mut vectors = vec![[0i32, 0]; mw + 2];
+            let mut vectors = vec![[[0i32, 0]; 4]; mw + 2];
             let mut escape = Escape::default();
             for y in 0..mh {
                 let mut diagonal = [0, 0];
                 for x in 0..mw {
+                    let four = match &types {
+                        Some(flags) => flags[y * mw + x],
+                        None if mixed => b.flag()?,
+                        None => false,
+                    };
                     let skip = match &skips {
                         Some(flags) => flags[y * mw + x],
                         None => b.flag()?,
                     };
-                    let symbol = if skip { 0 } else { b.code(mvbook)? + 1 };
-                    let top = vectors[x + 1];
-                    let left = vectors[x];
-                    let side = if x + 1 == mw {
-                        diagonal
-                    } else {
-                        vectors[x + 2]
-                    };
-                    diagonal = top;
-                    let mut mv = left;
-                    if y != 0 {
+                    let mut pattern = if four && !skip { b.code(cbpbook)? } else { 0 };
+                    let mut current = [[0i32; 2]; 4];
+                    let above = vectors[x + 1];
+                    let previous = vectors[x];
+                    let right = vectors[x + 2];
+                    for j in 0..if four { 4 } else { 1 } {
+                        let symbol = if skip || (four && pattern & (32 >> j) == 0) {
+                            0
+                        } else {
+                            b.code(mvbook)? + 1
+                        };
+                        let delta = difference(&mut b, symbol % 37, range, halfpel)?;
+                        // Neighbours are indexed in raster order within each
+                        // macroblock. For a single vector, use its top-left cell.
+                        let (top, left, side) = match j {
+                            0 => (
+                                above[2],
+                                previous[1],
+                                if four {
+                                    if x == 0 { above[3] } else { diagonal }
+                                } else if x + 1 == mw {
+                                    diagonal
+                                } else {
+                                    right[2]
+                                },
+                            ),
+                            1 => (
+                                above[3],
+                                current[0],
+                                if x + 1 == mw { above[2] } else { right[2] },
+                            ),
+                            2 => (current[0], previous[3], current[1]),
+                            _ => (current[1], current[2], current[0]),
+                        };
+                        let bx = 2 * x + j % 2;
+                        let by = 2 * y + j / 2;
+                        let mut mv = left;
+                        if by != 0 {
+                            for i in 0..2 {
+                                mv[i] = if mw == 1 && !four {
+                                    top[i]
+                                } else {
+                                    top[i].clamp(left[i].min(side[i]), left[i].max(side[i]))
+                                };
+                            }
+                        }
+                        // ST 421 section 8.3.5.3.4, in quarter-pixel units.
+                        let border = if four { 28 } else { 60 };
+                        for (i, pos, extent) in [(0, bx, width), (1, by, height)] {
+                            let origin = 32 * pos as i32;
+                            mv[i] = mv[i].clamp(-border - origin, 4 * extent as i32 - 4 - origin);
+                        }
+                        if bx > 0
+                            && by > 0
+                            && [top, left]
+                                .iter()
+                                .any(|p| (mv[0] - p[0]).abs() + (mv[1] - p[1]).abs() > 32)
+                        {
+                            mv = if b.flag()? { top } else { left };
+                        }
                         for i in 0..2 {
-                            mv[i] = top[i].clamp(left[i].min(side[i]), left[i].max(side[i]));
-                            if mw == 1 {
-                                mv[i] = top[i]
+                            let limit = 1 << (WIDTHS[range][i] - 1);
+                            mv[i] = (mv[i] + delta[i] + limit).rem_euclid(limit * 2) - limit;
+                        }
+                        if four {
+                            current[j] = mv;
+                            if symbol < 37 {
+                                pattern &= !(32 >> j)
+                            }
+                        } else {
+                            current.fill(mv);
+                            if symbol >= 37 {
+                                pattern = b.code(cbpbook)?;
                             }
                         }
                     }
-                    // Pull back the predictor before the hybrid decision, not
-                    // the reconstructed vector (ST 421 section 8.3.5.3.4).
-                    for (i, pos, extent) in [(0, x, width), (1, y, height)] {
-                        let origin = 64 * pos as i32;
-                        mv[i] = mv[i].clamp(-60 - origin, 4 * extent as i32 - 4 - origin);
+                    if !fixed && pattern != 0 {
+                        return None;
                     }
-                    let delta = difference(&mut b, symbol % 37, range, halfpel)?;
-                    if x > 0
-                        && y > 0
-                        && [top, left]
-                            .iter()
-                            .any(|p| (mv[0] - p[0]).abs() + (mv[1] - p[1]).abs() > 32)
-                    {
-                        mv = if b.flag()? { top } else { left };
-                    }
-                    for i in 0..2 {
-                        let limit = 1 << (WIDTHS[range][i] - 1);
-                        mv[i] = (mv[i] + delta[i] + limit).rem_euclid(limit * 2) - limit;
-                    }
-                    vectors[x + 1] = mv;
-                    let mask = if symbol >= 37 {
-                        if !fixed {
-                            return None;
-                        }
-                        b.code(cbpbook)?
-                    } else {
-                        0
-                    };
+                    diagonal = above[3];
+                    vectors[x + 1] = current;
+                    let mask = pattern;
+                    let chroma: [i32; 2] = std::array::from_fn(|axis| {
+                        let mut a = current.map(|v| v[axis]);
+                        a.sort_unstable();
+                        (a[1] + a[2]) / 2
+                    });
+                    // Deblocking compares the nominal chroma vector before
+                    // FASTUVMC rounds it for sample interpolation.
+                    let nominal = chroma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
                     for j in 0..6 {
                         let mut residual = [0; 64];
                         if mask & (32 >> j) != 0 {
@@ -571,13 +627,10 @@ impl Sequence {
                                 height,
                                 x * 16 + (j % 2) * 8,
                                 y * 16 + (j / 2) * 8,
-                                mv,
+                                current[j],
                             )
                         } else {
-                            let uv = mv.map(|d| {
-                                let t = (d + i32::from(d & 3 == 3)) >> 1;
-                                if self.fast_uv { t / 2 * 2 } else { t }
-                            });
+                            let uv = nominal.map(|t| if self.fast_uv { t / 2 * 2 } else { t });
                             (
                                 area + (j - 4) * area / 4,
                                 width / 2,
@@ -589,7 +642,7 @@ impl Sequence {
                         };
                         if self.filter {
                             predictions[start / 64 + by / 8 * (stride / 8) + bx / 8] = Prediction {
-                                vector: v.map(|c| c as i16),
+                                vector: if j < 4 { v } else { nominal }.map(|c| c as i16),
                                 coded: mask & (32 >> j) != 0,
                             };
                         }
@@ -607,7 +660,7 @@ impl Sequence {
                         // Bound the integer origin, retaining the subpixel phase
                         // and the original predictor for subsequent blocks.
                         let mut v = v;
-                        if self.advanced.is_none() && j < 4 {
+                        if self.advanced.is_none() && j < 4 && !four {
                             for (i, pos, extent) in [(0, x, width), (1, y, height)] {
                                 let origin = 16 * pos as i32;
                                 v[i] = 4 * (v[i] >> 2).clamp(-16 - origin, extent as i32 - origin)

@@ -1769,6 +1769,39 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","intensity.avi","-c","copy","-packet_size","512","intensity.wmv")
     compare_video("intensity.wmv",12)
     example("seek","intensity.wmv")
+    # Mixed one- and four-vector macroblocks. Four luma deltas
+    # share a single chroma predictor. Include skipped neighbours.
+    mixed_fields=[]
+    movie=bytearray(header)
+    for i in range(6):
+        all_four=i in (2,3)
+        mode="100110000" if all_four else "00110001"
+        types="1010"+"0"*8 if all_four else "00000"
+        fields=mode+types+"00000"+"0000110"
+        for mb in range(80):
+            four=all_four or mb%3!=2
+            skip=mb%5==4
+            fields+=("" if all_four else str(int(four)))+str(int(skip))
+            if not skip:
+                if four:
+                    fields+="010" if i<4 else "11"
+                    for j in range(4):
+                        code=("000000","000011")[i%2]
+                        if i>=4 and j==0:
+                            code=("00111","01101")[i%2]
+                        fields+=code+f"{(i+j+mb)%4:02b}"
+                    if i>=4:
+                        for k in (0,4,5):
+                            fields+="0000011001"+("10111" if mb==k==0 else "")
+                            fields+=f"{(mb+k)%64:06b}001111"
+                else:
+                    fields+="000000"+f"{(i+mb)%4:02b}"
+        mixed_fields.append("00"+fields)
+        movie+=chunk(picture)+chunk("001"+fields)
+    (root/"mixed.avi").write_bytes(movie)
+    ff("-i","mixed.avi","-c","copy","-packet_size","512","mixed.wmv")
+    compare_video("mixed.wmv",12)
+    example("seek","mixed.wmv")
     # All four extended ranges, signed literal motion, edge pullback
     # and explicit hybrid prediction in skipped macroblocks.
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
@@ -1851,6 +1884,13 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-r","25","-f","vc1","-i","light.vc1","-c","copy","-packet_size","512","light.wmv")
     compare_video("light.wmv",12)
     example("seek","light.wmv")
+    mixed=sequence+unit(14,"0100110000011000")
+    for fields in mixed_fields:
+        mixed+=unit(13,picture)+unit(13,fields)
+    (root/"four.vc1").write_bytes(mixed)
+    ff("-r","25","-f","vc1","-i","four.vc1","-c","copy","-packet_size","512","four.wmv")
+    compare_video("four.wmv",12)
+    example("seek","four.wmv")
     extended=sequence+unit(14,"01000110000110000")
     for displacement in displacements:
         extended+=unit(13,picture)+unit(13,displacement)

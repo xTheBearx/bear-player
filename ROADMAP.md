@@ -86,7 +86,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VC-1 intra overlap smoothing and Advanced profile conditional overlap maps
 - [x] VC-1 extended one-vector motion ranges, predictor pullback and hybrid selection
 - [x] VC-1 intensity compensation for skipped and moving one-vector macroblocks
-- [ ] VC-1 mixed and four-vector motion, intra macroblocks in P pictures, subblock transforms and filtering, B pictures and interlaced decoding
+- [x] Progressive VC-1 mixed and four-vector inter motion, chroma prediction and deblocking
+- [ ] VC-1 intra macroblocks in P pictures, subblock transforms and filtering, B pictures and interlaced decoding
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files
