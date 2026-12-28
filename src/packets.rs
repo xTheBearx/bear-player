@@ -90,7 +90,7 @@ pub(super) struct Compressed {
     next: usize,
     pos: u64,
     mp: mp3::Decoder,
-    layer2: [mp3::Bank; 2],
+    layer2: mp2::Decoder,
     dolby: Box<ac3::Decoder>,
     ad: aac::Decoder,
 }
@@ -246,7 +246,7 @@ impl Compressed {
     }
     fn reset(&mut self) {
         self.mp = Default::default();
-        self.layer2 = Default::default();
+        self.layer2.reset();
         self.dolby = Default::default();
         self.ad.restart();
     }
@@ -283,10 +283,7 @@ impl Compressed {
             let before = m.samples.len();
             let result = match self.format.kind {
                 Kind::Dolby => self.dolby.frame(&b, &mut m.samples),
-                Kind::Low => {
-                    let table = mp2::header(&b)?.2;
-                    mp2::frame(&b, table, &mut self.layer2, m)
-                }
+                Kind::Low => self.layer2.frame(&b, &mut m.samples),
                 Kind::Mp3 => self.mp.frame(&b, &mut m.samples),
                 Kind::Adts => self.ad.adts(&b, &mut m.samples),
             };

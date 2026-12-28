@@ -507,6 +507,41 @@ pub(super) struct Decoder {
     previous: Vec<Vec<f64>>,
 }
 impl Decoder {
+    /// Headers as MKV and other containers store them: laced together.
+    pub(super) fn private(data: &[u8]) -> Option<(Self, u32)> {
+        let mut s = data.strip_prefix(&[2])?;
+        let mut lace = || {
+            let mut sum = 0usize;
+            loop {
+                let (v, rest) = s.split_first()?;
+                s = rest;
+                sum += *v as usize;
+                if *v != 255 {
+                    return Some(sum);
+                }
+            }
+        };
+        let a = lace()?;
+        let b = lace()?;
+        if !s.get(a..a + b)?.starts_with(b"\x03vorbis") {
+            return None;
+        }
+        let mut m = Media::default();
+        let d = Self::new(&s[..a], &s[a + b..], &mut m)?;
+        Some((d, m.rate))
+    }
+    /// Block size of an audio packet from its first byte. Each packet yields
+    /// a quarter of its own and the previous size, the first one nothing.
+    pub(super) fn block(&self, first: u8) -> Option<usize> {
+        if first & 1 != 0 {
+            return None;
+        }
+        let mode = (first as usize >> 1) & ((1 << ilog(self.modes.len() - 1)) - 1);
+        Some(self.sizes[self.modes.get(mode)?.0 as usize])
+    }
+    pub(super) fn reset(&mut self) {
+        self.previous.clear()
+    }
     pub(super) fn new(head: &[u8], setup: &[u8], m: &mut Media) -> Option<Self> {
         if !head.starts_with(b"\x01vorbis") || le(head, 7)? != 0 || head.get(29)? & 1 == 0 {
             return None;
@@ -729,35 +764,15 @@ impl Track {
         }
     }
     pub(super) fn private(data: &[u8], m: &mut Media) -> Option<Self> {
-        let mut s = data.strip_prefix(&[2])?;
-        let mut lace = || {
-            let mut sum = 0usize;
-            loop {
-                let (v, rest) = s.split_first()?;
-                s = rest;
-                sum += *v as usize;
-                if *v != 255 {
-                    return Some(sum);
-                }
-            }
-        };
-        let a = lace()?;
-        let b = lace()?;
-        if !s.get(a..a + b)?.starts_with(b"\x03vorbis") {
-            return None;
-        }
-        Some(Self::new(Decoder::new(&s[..a], &s[a + b..], m)?))
+        let (decoder, rate) = Decoder::private(data)?;
+        m.rate = rate;
+        Some(Self::new(decoder))
     }
     pub(super) fn add(&mut self, offset: (u64, usize), first: u8) -> Option<()> {
-        if self.offsets.len() >= 4_000_000 || offset.1 > 16 << 20 || first & 1 != 0 {
+        if self.offsets.len() >= 4_000_000 || offset.1 > 16 << 20 {
             return None;
         }
-        let decoder = &self.links.last()?.1;
-        let flag = decoder
-            .modes
-            .get((first as usize >> 1) & ((1 << ilog(decoder.modes.len() - 1)) - 1))?
-            .0;
-        let n = decoder.sizes[flag as usize];
+        let n = self.links.last()?.1.block(first)?;
         if self.last != 0 {
             self.samples += (self.last + n) / 4
         }
@@ -790,7 +805,7 @@ impl Track {
         }
         let i = self.ends.partition_point(|&x| x <= start).checked_sub(1)?;
         for link in &mut self.links {
-            link.1.previous.clear();
+            link.1.reset();
         }
         m.samples.clear();
         m.origin = start;
