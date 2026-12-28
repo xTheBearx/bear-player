@@ -105,8 +105,12 @@ Indexed playback reads one picture at a time (32 MiB compressed limit) and
 can read supported audio alongside it. Picture timestamps must increase.
 Each track starts at zero, so intentional offsets between tracks are lost.
 The last picture uses the mean interval, or 40 ms for a single picture.
-Inter pictures, AC prediction, macroblock table switching and WMV3/VC-1
-remain unsupported. Files with non-key pictures can still play as audio.
+A fully skipped WMV1 picture or a WMV2 picture using the supported zero-motion,
+zero-residual pattern reuses the preceding reference. The index validates the
+entire repeat payload and records the reference byte range at the new timestamp.
+Repeat packets must fit in one payload. Other inter pictures, AC prediction,
+macroblock table switching and WMV3/VC-1 remain unsupported. Files with
+unsupported inter pictures can still play as audio.
 
 ## ASF audio
 

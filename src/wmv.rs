@@ -214,6 +214,38 @@ pub(crate) fn picture(data: &[u8], second: bool, w: usize, h: usize) -> Option<V
     (b.end - b.pos < 8).then_some(out)
 }
 
+// A fully skipped WMV1 picture or a WMV2 picture with zero motion and
+// no residual can share its reference even when seeking backwards.
+pub(crate) fn repeats(data: &[u8], second: bool, w: usize, h: usize) -> Option<()> {
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+        return None;
+    }
+    let mut b = Bits::new(data);
+    let count = w.div_ceil(16) * h.div_ceil(16);
+    if second {
+        if !b.flag()? || b.get(5)? == 0 || b.get(10)? != 0x23 {
+            return None;
+        }
+        for _ in 0..count {
+            if b.get(5)? != 4 {
+                return None;
+            }
+        }
+    } else {
+        if b.get(2)? != 1 || b.get(5)? == 0 || !b.flag()? || b.flag()? {
+            return None;
+        }
+        table(&mut b)?;
+        b.skip(2)?;
+        for _ in 0..count {
+            if !b.flag()? {
+                return None;
+            }
+        }
+    }
+    let pad = b.end - b.pos;
+    (pad < 8 && b.get(pad)? == 0).then_some(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +259,16 @@ mod tests {
             for end in 0..packet.len() {
                 assert!(picture(&packet[..end], second, 16, 16).is_none());
             }
+        }
+    }
+    #[test]
+    fn reject_changed_or_incomplete_repeats() {
+        for (second, packet) in [(false, &[0x47, 0x7c][..]), (true, &[0x8c, 0x23, 0x20][..])] {
+            repeats(packet, second, 16, 16).unwrap();
+            let mut changed = packet.to_vec();
+            *changed.last_mut().unwrap() ^= if second { 32 } else { 4 };
+            assert!(repeats(&changed, second, 16, 16).is_none());
+            assert!(repeats(&packet[..packet.len() - 1], second, 16, 16).is_none());
         }
     }
 }

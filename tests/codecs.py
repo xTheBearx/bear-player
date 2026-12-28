@@ -510,6 +510,12 @@ with tempfile.TemporaryDirectory() as temp:
            "-c:v",f"wmv{version}","-q:v","3","-g","1","-packet_size","512",name)
         compare_video(name,8,True)
         example("seek",name)
+        # Three distinct references separated by unchanged P pictures.
+        repeated=f"repeat{version}.wmv"
+        ff("-f","lavfi","-i","nullsrc=s=160x120:r=25:d=0.40,geq=lum=64+64*floor(N/4):cb=128:cr=128",
+           "-c:v",f"wmv{version}","-q:v","3","-g","4",repeated)
+        compare_video(repeated,10,True)
+        example("seek",repeated)
     ff("-i","intra1.wmv","-i","audio-v2-44100-2.wma","-c","copy",
        "-packet_size","512","mixed.wmv")
     assert example("rgb","mixed.wmv")==example("rgb","intra1.wmv")

@@ -31,7 +31,7 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
     Some(u32::from_le_bytes(v) as usize)
 }
 struct Parser {
-    pictures: Option<Vec<(u64, usize)>>,
+    pictures: Option<Vec<(u64, usize, u64)>>,
     id: usize,
     track: Track,
     fmt: Vec<u8>,
@@ -45,6 +45,29 @@ impl Parser {
         }
         self.track.entries.push((self.track.length, offset, 0));
         self.track.length += len as u64;
+        Some(())
+    }
+    fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
+        if let Some(v) = &mut self.pictures {
+            let (start, end) = if stream & 128 != 0 {
+                (
+                    self.track.length,
+                    self.track.length.checked_add(size as u64)?,
+                )
+            } else {
+                if size != payload.len() {
+                    return None;
+                }
+                let second = self.fmt[30] == b'2';
+                if second && self.fmt.get(53..55)? != [0xb4, 0x80] {
+                    return None;
+                }
+                wmv::repeats(payload, second, le(&self.fmt, 0)?, le(&self.fmt, 4)?)?;
+                let &(start, _, end) = v.last()?;
+                (start, end)
+            };
+            v.push((start, time, end));
+        }
         Some(())
     }
     fn packet(&mut self, base: u64, packet: &[u8]) -> Option<()> {
@@ -92,31 +115,24 @@ impl Parser {
             if stream & 127 != self.id {
                 continue;
             }
-            if self.pictures.is_some() && stream & 128 == 0 {
-                return None;
-            }
             if n == 1 {
                 if self.remaining != 0 {
                     return None;
                 }
                 let mut time = offset;
                 while !payload.is_empty() {
-                    if let Some(v) = &mut self.pictures {
-                        v.push((self.track.length, time));
-                        time = time.checked_add(rep[0] as usize)?;
-                    }
                     let count = number(&mut payload, 1)?;
                     let start = pos + (len - payload.len()) as u64;
-                    take(&mut payload, count)?;
+                    let part = take(&mut payload, count)?;
+                    self.picture(stream, time, part, count)?;
+                    time = time.checked_add(rep[0] as usize)?;
                     self.add(start, count)?;
                 }
             } else {
                 if n >= 8 {
                     let size = le(rep, 0)?;
                     if self.remaining == 0 {
-                        if let Some(v) = &mut self.pictures {
-                            v.push((self.track.length, le(rep, 4)?))
-                        }
+                        self.picture(stream, le(rep, 4)?, payload, size)?;
                         self.size = size;
                         self.remaining = size
                     }
@@ -292,7 +308,7 @@ fn sound(m: &mut Media, p: Parser, b: &[u8]) -> Option<()> {
 }
 
 struct Pictures {
-    offsets: Vec<u64>,
+    offsets: Vec<(u64, u64)>,
     timeline: Timeline,
     fps: f64,
     w: usize,
@@ -314,7 +330,7 @@ impl Pictures {
             frames.iter().map(|f| f.1 as f64 / 1000.).collect(),
             1. / fps,
         )?;
-        let offsets = frames.iter().map(|f| f.0).chain([p.track.length]).collect();
+        let offsets = frames.iter().map(|f| (f.0, f.2)).collect();
         Some(Self {
             offsets,
             timeline,
@@ -343,7 +359,7 @@ impl Video {
     pub(crate) fn open(path: &Path, file: &mut BufReader<File>) -> Option<(Self, u64)> {
         let mut p = Parser::parse(&mut *file, true)?;
         let pictures = Pictures::new(&mut p)?;
-        let n = pictures.offsets.len() - 1;
+        let n = pictures.offsets.len();
         let input = BufReader::new(Elementary::open(path, p.track, 0)?);
         file.rewind().ok()?;
         let audio = Reader::open(path, file);
@@ -373,14 +389,17 @@ impl Video {
         Some(())
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
-        if self.current == Some(n) {
+        if self
+            .current
+            .is_some_and(|i| self.pictures.offsets[i] == self.pictures.offsets[n])
+        {
             return Some(());
         }
         if self.current.is_none() {
             self.sample(m, 0)?
         }
-        let start = *self.pictures.offsets.get(n)?;
-        let len = usize::try_from(self.pictures.offsets.get(n + 1)? - start).ok()?;
+        let (start, end) = *self.pictures.offsets.get(n)?;
+        let len = usize::try_from(end - start).ok()?;
         if len > 32 * 1024 * 1024 {
             return None;
         }
@@ -408,9 +427,9 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
             data.extend_from_slice(b.get(pos as usize..(pos + end - start) as usize)?);
         }
-        for pair in pictures.offsets.windows(2) {
+        for &(start, end) in &pictures.offsets {
             index::active()?;
-            pictures.show(m, data.get(pair[0] as usize..pair[1] as usize)?)?;
+            pictures.show(m, data.get(start as usize..end as usize)?)?;
             ok = true;
         }
     }
