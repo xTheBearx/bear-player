@@ -271,6 +271,45 @@ impl Coupling {
     }
 }
 
+// A packet boundary can split any header field. Keep only the leading
+// payload bits needed for the window layout, counts and reset flag.
+struct Prefix {
+    bytes: [u8; 192],
+    len: usize,
+}
+// At most 8 channels x 16 windows x (8 mask + 3 length bits),
+// followed by the frame flags and two sample counts.
+impl Default for Prefix {
+    fn default() -> Self {
+        Self {
+            bytes: [0; 192],
+            len: 0,
+        }
+    }
+}
+impl Prefix {
+    fn append(&mut self, mut bits: Bits, count: usize) -> Option<()> {
+        let take = count.min(self.bytes.len() * 8 - self.len);
+        for i in self.len..self.len + take {
+            self.bytes[i / 8] |= (bits.get(1)? as u8) << (7 - i % 8);
+        }
+        self.len += take;
+        Some(())
+    }
+    fn bits(&self) -> Bits<'_> {
+        Bits {
+            data: &self.bytes,
+            pos: 0,
+            end: self.len,
+        }
+    }
+}
+
+struct ProFrame {
+    planes: Vec<Vec<Vec<f64>>>,
+    keep: std::ops::Range<usize>,
+}
+
 pub(crate) struct Track {
     lossless: bool,
     resets: Vec<usize>,
@@ -329,7 +368,7 @@ impl Track {
         let depth = short(fmt, 18)? as i32;
         let lossless = short(fmt, 0)? == 0x163;
         if (!lossless && short(fmt, 0)? != 0x162)
-            || (lossless && !matches!(depth, 16 | 24))
+            || (lossless && (!matches!(depth, 16 | 24)))
             || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
@@ -349,11 +388,26 @@ impl Track {
         let mut resets = Vec::new();
         let mut trims = Vec::new();
         let mut removed = 0usize;
-        let mut prefix_bits = crate::wmalossless::Prefix::default();
+        let mut prefix_bits = Prefix::default();
+        let read_header = |mut bits: Bits| -> Option<(bool, usize)> {
+            if lossless {
+                return crate::wmalossless::header(&mut bits, n, max_shift, channels);
+            }
+            if max_shift != 0 {
+                Self::layout(&mut bits, channels, n, max_shift, |_, _, _| {})?;
+            }
+            Some((false, Self::trim(&mut bits, channels, n)?.len()))
+        };
         let mut record = |index, (reset, kept): (bool, usize)| -> Option<()> {
             if reset && kept != 0 {
                 resets.push(index);
             }
+            // Pro's first coded frame only primes the overlap. The
+            // second coded frame owns output frame zero and its trims.
+            if !lossless && index == 0 {
+                return Some(());
+            }
+            let index = index - usize::from(!lossless);
             if kept < n {
                 removed = removed.checked_add(n - kept)?;
                 trims.push((index, removed));
@@ -386,11 +440,9 @@ impl Track {
                     if length < width + 6 || total > length {
                         return None;
                     }
-                    if lossless {
-                        prefix_bits.append(bits.clone(), carry - missing)?;
-                        if total == length {
-                            record(starts.len() - 1, prefix_bits.parse(n, max_shift, channels)?)?;
-                        }
+                    prefix_bits.append(bits.clone(), carry - missing)?;
+                    if total == length {
+                        record(starts.len() - 1, read_header(prefix_bits.bits())?)?;
                     }
                     if total < length {
                         // An intermediate packet must be all continuation.
@@ -427,18 +479,13 @@ impl Track {
                 if starts.len() >= 4_000_000 {
                     return None;
                 }
-                if lossless {
-                    if available < width || length > available {
-                        prefix_bits = Default::default();
-                        prefix_bits.append(bits.clone(), available.saturating_sub(width))?;
-                    } else {
-                        let mut head = bits.clone();
-                        head.end = pos + length;
-                        record(
-                            starts.len(),
-                            crate::wmalossless::header(&mut head, n, max_shift, channels)?,
-                        )?;
-                    }
+                if available < width || length > available {
+                    prefix_bits = Default::default();
+                    prefix_bits.append(bits.clone(), available.saturating_sub(width))?;
+                } else {
+                    let mut head = bits.clone();
+                    head.end = pos + length;
+                    record(starts.len(), read_header(head)?)?;
                 }
                 starts.push((packet, pos as u32));
                 if available < width || length > available {
@@ -456,7 +503,7 @@ impl Track {
         }
         if pending.is_some()
             || starts.len() <= usize::from(!lossless)
-            || starts.len().checked_mul(n)? <= removed
+            || (starts.len() - usize::from(!lossless)).checked_mul(n)? <= removed
         {
             return None;
         }
@@ -507,39 +554,38 @@ impl Track {
         Some(low)
     }
 
-    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<Vec<Vec<f64>>>> {
-        let mut b = Bits::new(data);
-        b.pos = pos;
-        let width = (self.stride * 8).ilog2() as usize + 1;
-        let length = b.get(width)?;
-        let end = pos.checked_add(length)?;
-        if end > b.end || end < b.pos + 6 {
-            return None;
-        }
-        b.end = end;
-        let max_shift = self.window.len() - 1;
-        let shared = max_shift == 0 || b.flag()? || self.channels == 1;
-        let mut remaining = vec![self.n; self.channels];
-        let mut layout = vec![Vec::new(); self.channels];
+    fn layout(
+        b: &mut Bits,
+        channels: usize,
+        size: usize,
+        max_shift: usize,
+        mut visit: impl FnMut(usize, usize, usize),
+    ) -> Option<()> {
+        let shared = max_shift == 0 || b.flag()? || channels == 1;
+        // The index only needs to advance to the trim flags, without
+        // allocating a window plan for every frame in the file.
+        let mut slots = [size; 8];
+        let remaining = slots.get_mut(..channels)?;
         // Select a nonempty subset at the earliest unfinished time.
         // The final minimum-size window has no length field.
         while let Some(left) = remaining.iter().copied().max().filter(|&v| v > 0) {
-            let mut ready = (0..self.channels)
-                .filter(|&ch| remaining[ch] == left)
-                .collect::<Vec<_>>();
-            if !shared && ready.len() > 1 && left > self.n >> max_shift {
-                let mut selected = Vec::new();
-                for ch in ready {
-                    if b.flag()? {
-                        selected.push(ch);
+            let mut ready = 0u8;
+            for (ch, &v) in remaining.iter().enumerate() {
+                if v == left {
+                    ready |= 1 << ch;
+                }
+            }
+            if !shared && ready.count_ones() > 1 && left > size >> max_shift {
+                for ch in 0..channels {
+                    if ready & (1 << ch) != 0 && !b.flag()? {
+                        ready &= !(1 << ch);
                     }
                 }
-                if selected.is_empty() {
+                if ready == 0 {
                     return None;
                 }
-                ready = selected;
             }
-            let shift = if left == self.n >> max_shift {
+            let shift = if left == size >> max_shift {
                 max_shift
             } else {
                 match max_shift {
@@ -555,15 +601,54 @@ impl Track {
                     _ => return None,
                 }
             };
-            let n = self.n >> shift;
-            for ch in ready {
-                remaining[ch] = left.checked_sub(n)?;
-                layout[ch].push((self.n - left, shift));
+            let n = size >> shift;
+            for (ch, v) in remaining.iter_mut().enumerate() {
+                if ready & (1 << ch) != 0 {
+                    *v = left.checked_sub(n)?;
+                    visit(ch, size - left, shift);
+                }
             }
         }
+        Some(())
+    }
+
+    fn trim(b: &mut Bits, channels: usize, n: usize) -> Option<std::ops::Range<usize>> {
+        if channels > 1 && b.flag()? {
+            return None;
+        }
+        if !b.flag()? {
+            return Some(0..n);
+        }
+        let width = n.ilog2() as usize + 1;
+        let start = if b.flag()? { b.get(width)? } else { 0 };
+        let tail = if b.flag()? { b.get(width)? } else { 0 };
+        let end = n.checked_sub(tail)?;
+        (start <= end).then_some(start..end)
+    }
+
+    fn frame(&self, data: &[u8], pos: usize) -> Option<ProFrame> {
+        let mut b = Bits::new(data);
+        b.pos = pos;
+        let width = (self.stride * 8).ilog2() as usize + 1;
+        let length = b.get(width)?;
+        let end = pos.checked_add(length)?;
+        if end > b.end || end < b.pos + 6 {
+            return None;
+        }
+        b.end = end;
+        let max_shift = self.window.len() - 1;
+        let mut layout = vec![Vec::new(); self.channels];
+        Self::layout(
+            &mut b,
+            self.channels,
+            self.n,
+            max_shift,
+            |ch, start, shift| layout[ch].push((start, shift)),
+        )?;
+        let keep = Self::trim(&mut b, self.channels, self.n)?;
         let mut blocks = vec![Vec::new(); self.channels];
         let mut history = vec![None; self.channels];
-        let mut first = true;
+
         // Subframes with identical start and length share a transform
         // header. Break ties in channel order, not mask transmission order.
         while let Some((_, &(start, shift))) = layout
@@ -575,23 +660,25 @@ impl Track {
             let members = (0..self.channels)
                 .filter(|&ch| layout[ch].get(blocks[ch].len()) == Some(&(start, shift)))
                 .collect::<Vec<_>>();
-            let planes = self.block(&mut b, shift, first, start == 0, &members, &mut history)?;
+            let planes = self.block(&mut b, shift, start == 0, &members, &mut history)?;
             for (ch, plane) in members.into_iter().zip(planes) {
                 blocks[ch].push(plane);
             }
-            first = false;
         }
         if b.flag()? || b.pos + 1 != end {
             return None;
         }
-        Some(blocks)
+        Some(ProFrame {
+            planes: blocks,
+            keep,
+        })
     }
 
     fn block(
         &self,
         b: &mut Bits,
         shift: usize,
-        first: bool,
+
         initial: bool,
         members: &[usize],
         history: &mut [Option<Envelope>],
@@ -599,12 +686,7 @@ impl Track {
         let n = self.n >> shift;
         let edges = &self.edges[shift];
         let channels = members.len();
-        if b.get(match (first, self.channels > 1) {
-            (true, true) => 5,
-            (true, false) | (false, true) => 3,
-            (false, false) => 2,
-        })? != 0
-        {
+        if b.get(if self.channels > 1 { 3 } else { 2 })? != 0 {
             return None;
         }
         let bands = edges.len() + 1;
@@ -898,7 +980,8 @@ impl Track {
                 }
                 continue;
             }
-            for (ch, blocks) in self.frame(&data, pos)?.into_iter().enumerate() {
+            let decoded = self.frame(&data, pos)?;
+            for (ch, blocks) in decoded.planes.into_iter().enumerate() {
                 let mut center = self.n / 2;
                 for block in blocks {
                     let (front, back) = block.split_at(block.len() / 2);
@@ -909,8 +992,11 @@ impl Track {
                 }
             }
             if primed {
+                if decoded.keep.len() != self.origin(index) - self.origin(index - 1) {
+                    return None;
+                }
                 m.samples
-                    .extend(out[..self.n].iter().map(|v| v.map(|x| x as f32)))
+                    .extend(out[decoded.keep].iter().map(|v| v.map(|x| x as f32)))
             }
             primed = true;
             out.copy_within(self.n.., 0);
@@ -930,6 +1016,76 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_variable_layout() {
+        // Sixteen one-unit blocks, each explicit mask selects all eight channels.
+        let word = format!("0{}11{:014b}1{:014b}1", "111111110000".repeat(15), 19, 8111);
+        let mut data = [0; 28];
+        for (i, x) in word.bytes().enumerate() {
+            data[i / 8] |= (x - b'0') << (7 - i % 8);
+        }
+        for cut in 0..=word.len() {
+            let mut prefix = Prefix::default();
+            let mut bits = Bits::new(&data);
+            prefix.append(bits.clone(), cut).unwrap();
+            if cut < word.len() {
+                assert!(crate::wmalossless::header(&mut prefix.bits(), 8192, 4, 8).is_none());
+            }
+            bits.skip(cut).unwrap();
+            prefix.append(bits, word.len() - cut).unwrap();
+            assert_eq!(
+                crate::wmalossless::header(&mut prefix.bits(), 8192, 4, 8),
+                Some((true, 81))
+            );
+        }
+        // One unit then four units are requested in a four-unit frame.
+        assert!(crate::wmalossless::header(&mut Bits::new(&[0b10011000]), 512, 2, 1).is_none());
+    }
+
+    #[test]
+    fn split_trim_headers() {
+        for trim in [0, 13, 511, 512, 513] {
+            let word = (0b111u32 << 29) | (27 << 19) | (1 << 18) | (trim << 8) | (1 << 7);
+            let bytes = word.to_be_bytes();
+            for cut in 0..=25 {
+                let mut prefix = Prefix::default();
+                let mut bits = Bits::new(&bytes);
+                prefix.append(bits.clone(), cut).unwrap();
+                if cut < 25 {
+                    assert!(crate::wmalossless::header(&mut prefix.bits(), 512, 0, 1).is_none());
+                }
+                bits.skip(cut).unwrap();
+                prefix.append(bits, 25 - cut).unwrap();
+                assert_eq!(
+                    crate::wmalossless::header(&mut prefix.bits(), 512, 0, 1),
+                    512usize.checked_sub(trim as usize).map(|n| (true, n))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn split_pro_trim_headers() {
+        for tail in [0, 1, 500, 501, 502, 512] {
+            let word = (0b11u32 << 30) | (11 << 20) | (1 << 19) | (tail << 9);
+            let bytes = word.to_be_bytes();
+            for cut in 0..=23 {
+                let mut prefix = Prefix::default();
+                let mut bits = Bits::new(&bytes);
+                prefix.append(bits.clone(), cut).unwrap();
+                if cut < 23 {
+                    assert!(Track::trim(&mut prefix.bits(), 1, 512).is_none());
+                }
+                bits.skip(cut).unwrap();
+                prefix.append(bits, 23 - cut).unwrap();
+                assert_eq!(
+                    Track::trim(&mut prefix.bits(), 1, 512),
+                    (tail <= 501).then_some(11..512 - tail as usize)
+                );
+            }
+        }
+    }
+
     #[test]
     fn stereo_rotations_are_orthogonal_and_bounded() {
         for angle in 0..64u8 {
@@ -1122,6 +1278,7 @@ mod tests {
         assert!(
             check(&data)
                 .unwrap()
+                .planes
                 .iter()
                 .flatten()
                 .flatten()

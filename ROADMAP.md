@@ -87,6 +87,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Independent WMA Pro channel windows with per-channel overlap and coupled subgroups
 - [x] Experimental WMA Pro stereo rotation matrices, signs and selective band masks
 - [x] Multi-packet WMA Pro frame assembly with split prefixes, non-byte-aligned joins and indexed seeks
+- [x] WMA Pro leading and trailing sample trims with overlap, split headers and indexed seeking
 - [x] Both WMA Pro run/level tables with all 512 pairs, signed escapes, long runs and truncation checks
 - [x] All 121 WMA Pro scale differences from −60 to +60 and indexed playback across scale changes
 - [x] WMA Pro differential scale updates, escaped band runs and peak normalization across subframe sizes

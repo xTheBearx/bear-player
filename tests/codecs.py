@@ -2410,6 +2410,35 @@ with tempfile.TemporaryDirectory() as temp:
     assert example("pcm","pro-embed.wma")==actual.tobytes()
     example("seek","pro-embed-2.wav","pro-embed.wma")
     print("WMA Professional all stereo rotations against three-channel PCM OK")
+    # Trims affect presentation after overlap. The priming frame has
+    # no output, so its otherwise valid counts cannot shorten playback.
+    for ch in (1,2):
+        stem=f"pro-trim-{ch}"
+        fmt=pack("<HHIIHHHHIIII",0x162,ch,44100,32000,256,16,18,16,4 if ch==1 else 3,0,0,64)
+        data=bytearray()
+        count=0
+        for i in range(42):
+            start=(33,0,500,37,0,2048,0)[i%7]
+            tail=(47,3,1547,0,0,0,411)[i%7]
+            if i:
+                count+=2048-start-tail
+            body="0" if ch==2 else ""
+            body+="1"+(f"1{start:012b}" if start else "0")+(f"1{tail:012b}" if tail else "0")
+            body+="0011" if ch==1 else "00001101"
+            body+="0"*(10*ch)+f"{i%19:06b}"+"0"*(5 if ch==2 else 0)
+            body+=("00"+"1"*26)*ch+"0"+("00"+str(i%2))*(i+9)+"010101100"
+            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+            data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(actual)==count*2 and len(ref)==count*ch,(stem,len(ref),count)
+        assert max(abs(a-b) for a,b in zip(actual[::3-ch],ref))<0.000002,stem
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional leading and trailing trims and seeks OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

@@ -398,6 +398,11 @@ The same length controls overlap, indexed
 seeking and ASF startup compensation. It decodes length-prefixed frames in each
 packet, including silence, extended signed quantizers, four scale
 steps, vector groups and run/level coding. The first frame primes the overlap.
+Subsequent frames can specify leading and trailing sample counts to omit.
+The index accounts for both counts, even when a header spans packets.
+All transforms still contribute to the overlap, including those in a
+fully trimmed frame. Tests compare mono and stereo WAV and ASF output
+and seeks with the reference waveform.
 The extended header supplies the valid bit count, even when the nominal
 WAV depth is 16. Measured pulse levels give a base gain in dB of
 floor(90 × valid bits / 16), normalized by 2 to the power of (valid bits − 1).

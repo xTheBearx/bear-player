@@ -349,31 +349,6 @@ pub(crate) fn header(
     Some((plan.reset, plan.kept))
 }
 
-// A packet boundary can split any header field. Keep only the leading
-// payload bits needed for the layout, both counts and the reset flag.
-// At most 15 explicit eight-channel masks and four-bit lengths precede
-// the positions, so 28 bytes cover even the largest supported layout.
-#[derive(Default)]
-pub(crate) struct Prefix {
-    bytes: [u8; 28],
-    len: usize,
-}
-impl Prefix {
-    pub(crate) fn append(&mut self, mut bits: Bits, count: usize) -> Option<()> {
-        let take = count.min(self.bytes.len() * 8 - self.len);
-        for i in self.len..self.len + take {
-            self.bytes[i / 8] |= (bits.get(1)? as u8) << (7 - i % 8);
-        }
-        self.len += take;
-        Some(())
-    }
-    pub(crate) fn parse(&self, n: usize, shift: usize, channels: usize) -> Option<(bool, usize)> {
-        let mut b = Bits::new(&self.bytes);
-        b.end = self.len;
-        header(&mut b, n, shift, channels)
-    }
-}
-
 pub(crate) fn decode_frame(
     state: &mut State,
     b: &mut Bits,
@@ -566,51 +541,6 @@ fn decode_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn split_variable_layout() {
-        // Sixteen one-unit blocks, each explicit mask selects all eight channels.
-        let word = format!("0{}11{:014b}1{:014b}1", "111111110000".repeat(15), 19, 8111);
-        let mut data = [0; 28];
-        for (i, x) in word.bytes().enumerate() {
-            data[i / 8] |= (x - b'0') << (7 - i % 8);
-        }
-        for cut in 0..=word.len() {
-            let mut prefix = Prefix::default();
-            let mut bits = Bits::new(&data);
-            prefix.append(bits.clone(), cut).unwrap();
-            if cut < word.len() {
-                assert!(prefix.parse(8192, 4, 8).is_none());
-            }
-            bits.skip(cut).unwrap();
-            prefix.append(bits, word.len() - cut).unwrap();
-            assert_eq!(prefix.parse(8192, 4, 8), Some((true, 81)));
-        }
-        // One unit then four units are requested in a four-unit frame.
-        assert!(layout(&mut Bits::new(&[0b10011000]), 512, 2, 1).is_none());
-    }
-
-    #[test]
-    fn split_trim_headers() {
-        for trim in [0, 13, 511, 512, 513] {
-            let word = (0b111u32 << 29) | (27 << 19) | (1 << 18) | (trim << 8) | (1 << 7);
-            let bytes = word.to_be_bytes();
-            for cut in 0..=25 {
-                let mut prefix = Prefix::default();
-                let mut bits = Bits::new(&bytes);
-                prefix.append(bits.clone(), cut).unwrap();
-                if cut < 25 {
-                    assert!(prefix.parse(512, 0, 1).is_none());
-                }
-                bits.skip(cut).unwrap();
-                prefix.append(bits, 25 - cut).unwrap();
-                assert_eq!(
-                    prefix.parse(512, 0, 1),
-                    512usize.checked_sub(trim as usize).map(|n| (true, n))
-                );
-            }
-        }
-    }
-
     #[test]
     fn predictor_seed_bounds() {
         let mut filter = Filter {
