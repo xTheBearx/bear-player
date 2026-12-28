@@ -67,7 +67,7 @@ fn inverse(t: &mut [i32], limit: i32) {
 }
 pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: usize) {
     let limit = 1 << (depth + 5).max(15);
-    let shift = if w == h { 2 } else { 1 };
+    let shift = if w == h && w >= 16 { 2 } else { 1 };
     for row in t.chunks_exact_mut(w).take(32) {
         if row.iter().all(|&v| v == 0) {
             continue;
@@ -105,11 +105,14 @@ pub(super) fn transform(t: &mut [i32], w: usize, h: usize, depth: usize, kind: u
 // The asymmetric sine transform uses alternating endpoint samples and
 // emits the final butterflies in bit-reversed Gray code order.
 fn adst(t: &mut [i32], limit: i32) {
-    let mut a = [0; 16];
-    for i in 0..8 {
-        a[2 * i] = t[15 - 2 * i];
+    let n = t.len();
+    debug_assert!(matches!(n, 8 | 16));
+    let mut buf = [0; 16];
+    let a = &mut buf[..n];
+    for i in 0..n / 2 {
+        a[2 * i] = t[n - 1 - 2 * i];
         a[2 * i + 1] = t[2 * i];
-        rotate(&mut a, 2 * i, 2 * i + 1, 62 - 8 * i, true);
+        rotate(a, 2 * i, 2 * i + 1, 64 - (32 + 128 * i) / n, true);
     }
     for half in [8, 4, 2] {
         for chunk in a.chunks_exact_mut(half * 2) {
@@ -134,8 +137,8 @@ fn adst(t: &mut [i32], limit: i32) {
             }
         }
     }
-    for i in 0..16 {
-        let v = a[reverse(i ^ (i >> 1), 16)];
+    for i in 0..n {
+        let v = a[reverse(i ^ (i >> 1), n)];
         t[i] = if i % 2 == 0 { v } else { -v };
     }
 }

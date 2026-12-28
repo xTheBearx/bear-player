@@ -93,7 +93,7 @@ impl Filters {
         let src = img.to_vec();
         for y in (0..h).step_by(8) {
             for x in (0..w).step_by(8) {
-                if !coded[y / 32 * w.div_ceil(32) + x / 32] {
+                if !coded[y / 16 * w.div_ceil(16) + x / 16] {
                     continue;
                 }
                 let (dir, var) = direction(&src[y * w + x..], w, shift);
@@ -206,7 +206,7 @@ fn direction(src: &[u16], stride: usize, shift: usize) -> (usize, i32) {
     (d, (cost[d] - cost[(d + 4) % 8]) >> 10)
 }
 
-// Quantized DC transforms are at least 16 samples wide and high. Frame
+// Luma transforms span at least 16 samples, chroma at least 8. Frame
 // dimensions are rounded up to 8 luma samples (4 chroma), so even a clipped
 // boundary has all seven luma or three chroma samples needed on either side.
 fn edge(img: &mut [u16], i: usize, step: usize, y: bool, shift: usize, params: [i32; 3]) {

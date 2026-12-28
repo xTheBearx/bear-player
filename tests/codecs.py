@@ -379,7 +379,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Fixed libaom 3.12.1 CRF 32 (0x67bb9d) and filtered intra CRF 43 (0xe03298). Keep the
     # encoder's transform and filter decisions stable across CI versions.
-    # Last three fixtures use CRF 25 AC gradients and chroma prediction.
+    # CRF 25 fixtures cover chroma gradients and mixed 16x16 intra modes.
     for depth,w,h,encoded in [
         (8,32,32,
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
@@ -398,6 +398,8 @@ with tempfile.TemporaryDirectory() as temp:
          "REtJRgAAIABBVjAxYABgABkAAAABAAAAAQAAAAAAAAA2AAAAAAAAAAAAAAASAAoKAAAAAzX75tfIAjImFAAjIAAAJAAgFVyV/7B8cedv2GVi3Vg2O0b7zpxUz9HmOhrbJ5g="),
         (8,64,64,
          "REtJRgAAIABBVjAxQABAABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAAq//m18gCDIWEACyAAACSwAACtB+5BP1Gwm/YU9oQA=="),
+        (10,160,160,
+         "REtJRgAAIABBVjAxoACgABkAAAABAAAAAQAAAAAAAABlAAAAAAAAAAAAAAASAAoLAAAAA7z8+bXygIAyVBAAjIAAAJAAAArQfuQSrpNQ7W0M2TZS3vyVeGlyJJOgpjd5Uset+9FSX7jZ0lzPfZVr0nNZosSw9qDAetBYHmjS1nNlT9vYgUwWTbi5N+GBrMmhPQ=="),
     ]:
         name=f"quant-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))

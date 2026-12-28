@@ -48,214 +48,20 @@ const DC: [i32; 768] = [
     10031, 10245, 10465, 10702, 10946, 11210, 11482, 11776, 12081, 12409, 12750, 13118, 13501,
     13913, 14343, 14807, 15290, 15812, 16356, 16943, 17575, 18237, 18949, 19718, 20521, 21387,
 ];
-const SKIP: [[[usize; 3]; 8]; 4] = [
-    [
-        [6308, 32768, 0],
-        [1366, 32768, 0],
-        [15628, 32768, 0],
-        [30462, 32768, 0],
-        [17920, 32768, 0],
-        [3778, 32768, 0],
-        [15336, 32768, 0],
-        [28981, 32768, 0],
-    ],
-    [
-        [26584, 32768, 0],
-        [5583, 32768, 0],
-        [21313, 32768, 0],
-        [29390, 32768, 0],
-        [26726, 32768, 0],
-        [4215, 32768, 0],
-        [15756, 32768, 0],
-        [28341, 32768, 0],
-    ],
-    [
-        [28573, 32768, 0],
-        [5124, 32768, 0],
-        [18719, 32768, 0],
-        [28468, 32768, 0],
-        [30669, 32768, 0],
-        [3648, 32768, 0],
-        [15690, 32768, 0],
-        [26815, 32768, 0],
-    ],
-    [
-        [31539, 32768, 0],
-        [4656, 32768, 0],
-        [16074, 32768, 0],
-        [24704, 32768, 0],
-        [31671, 32768, 0],
-        [3440, 32768, 0],
-        [13117, 32768, 0],
-        [22702, 32768, 0],
-    ],
-];
-const SHORT: [[[usize; 10]; 1]; 4] = [
-    [[2520, 3240, 5952, 8870, 12577, 17558, 19954, 24168, 32768, 0]],
-    [[
-        6402, 8148, 12623, 15072, 18728, 22847, 26447, 29377, 32768, 0,
-    ]],
-    [[
-        11514, 13794, 17480, 20754, 24361, 27378, 29492, 31277, 32768, 0,
-    ]],
-    [[
-        23110, 24597, 27140, 28894, 30167, 30927, 31392, 32094, 32768, 0,
-    ]],
-];
-const END: [[[usize; 12]; 2]; 4] = [
-    [
-        [
-            393, 421, 751, 1623, 3160, 6352, 13345, 18047, 22571, 25830, 32768, 0,
-        ],
-        [
-            1865, 1988, 2930, 4242, 10533, 16538, 21354, 27255, 28546, 31784, 32768, 0,
-        ],
-    ],
-    [
-        [
-            696, 948, 3145, 5702, 9706, 13217, 17851, 21856, 25692, 28034, 32768, 0,
-        ],
-        [
-            2672, 3591, 9330, 17084, 22725, 24284, 26527, 28027, 28377, 30876, 32768, 0,
-        ],
-    ],
-    [
-        [
-            2784, 3831, 7041, 10521, 14847, 18844, 23155, 26682, 29229, 31045, 32768, 0,
-        ],
-        [
-            9577, 12466, 17739, 20750, 22061, 23215, 24601, 25483, 25843, 32056, 32768, 0,
-        ],
-    ],
-    [
-        [
-            6698, 8334, 11961, 15762, 20186, 23862, 27434, 29326, 31082, 32050, 32768, 0,
-        ],
-        [
-            20569, 22426, 25569, 26859, 28053, 28913, 29486, 29724, 29807, 32570, 32768, 0,
-        ],
-    ],
-];
-const SPLIT: [[[[usize; 3]; 6]; 2]; 4] = [
-    [
-        [
-            [5391, 32768, 0],
-            [18039, 32768, 0],
-            [23566, 32768, 0],
-            [22431, 32768, 0],
-            [25822, 32768, 0],
-            [32197, 32768, 0],
-        ],
-        [
-            [1818, 32768, 0],
-            [7282, 32768, 0],
-            [25273, 32768, 0],
-            [10923, 32768, 0],
-            [31554, 32768, 0],
-            [32624, 32768, 0],
-        ],
-    ],
-    [
-        [
-            [10311, 32768, 0],
-            [18047, 32768, 0],
-            [24806, 32768, 0],
-            [23288, 32768, 0],
-            [27914, 32768, 0],
-            [32296, 32768, 0],
-        ],
-        [
-            [1045, 32768, 0],
-            [11703, 32768, 0],
-            [20590, 32768, 0],
-            [18554, 32768, 0],
-            [25970, 32768, 0],
-            [31938, 32768, 0],
-        ],
-    ],
-    [
-        [
-            [10692, 32768, 0],
-            [19090, 32768, 0],
-            [24357, 32768, 0],
-            [24442, 32768, 0],
-            [28312, 32768, 0],
-            [32169, 32768, 0],
-        ],
-        [
-            [3832, 32768, 0],
-            [11663, 32768, 0],
-            [18889, 32768, 0],
-            [19782, 32768, 0],
-            [23313, 32768, 0],
-            [31330, 32768, 0],
-        ],
-    ],
-    [
-        [
-            [8430, 32768, 0],
-            [17318, 32768, 0],
-            [24154, 32768, 0],
-            [23674, 32768, 0],
-            [28789, 32768, 0],
-            [32139, 32768, 0],
-        ],
-        [
-            [2056, 32768, 0],
-            [11746, 32768, 0],
-            [16852, 32768, 0],
-            [18635, 32768, 0],
-            [24715, 32768, 0],
-            [31484, 32768, 0],
-        ],
-    ],
-];
-const RECT: [[[usize; 11]; 2]; 4] = [
-    [
-        [
-            641, 983, 3707, 5430, 10234, 14958, 18788, 23412, 26061, 32768, 0,
-        ],
-        [
-            5095, 6446, 9996, 13354, 16017, 17986, 20919, 26129, 29140, 32768, 0,
-        ],
-    ],
-    [
-        [
-            1230, 2278, 5035, 7776, 11871, 15346, 19590, 24584, 28749, 32768, 0,
-        ],
-        [
-            7265, 9979, 15819, 19250, 21780, 23846, 26478, 28396, 31811, 32768, 0,
-        ],
-    ],
-    [
-        [
-            2624, 3936, 6480, 9686, 13979, 17726, 23267, 28410, 31078, 32768, 0,
-        ],
-        [
-            12015, 14769, 19588, 22052, 24222, 25812, 27300, 29219, 32114, 32768, 0,
-        ],
-    ],
-    [
-        [
-            5927, 7809, 10923, 14597, 19439, 24135, 28456, 31142, 32060, 32768, 0,
-        ],
-        [
-            21093, 23043, 25742, 27658, 29097, 29716, 30073, 30820, 31956, 32768, 0,
-        ],
-    ],
-];
 struct Coeff {
-    rect: [[usize; 11]; 2],
-    split: [[[usize; 3]; 6]; 2],
-    skip: [[usize; 3]; 8],
-    short: [[usize; 10]; 2],
-    kind: [[usize; 6]; 4],
-    end: [[usize; 12]; 2],
-    last: [[usize; 4]; 24],
+    skip: [[[usize; 3]; 13]; 4],
+    eob64: [[usize; 8]; 2],
+    eob128: [[usize; 9]; 2],
+    eob256: [[usize; 10]; 2],
+    eob512: [[usize; 11]; 2],
+    eob1024: [[usize; 12]; 2],
+    kind: [[usize; 6]; 13],
+
+    last: [[usize; 4]; 32],
     base: Vec<[usize; 5]>,
-    extra: [[usize; 3]; 54],
+    extra: [[usize; 3]; 72],
     ac: i32,
-    range: [[usize; 5]; 126],
+    range: [[usize; 5]; 168],
     sign: [[usize; 3]; 6],
     step: i32,
     depth: usize,
@@ -264,27 +70,27 @@ impl Coeff {
     fn new(q: usize, depth: usize) -> Self {
         let i = usize::from(q > 20) + usize::from(q > 60) + usize::from(q > 120);
         Self {
-            skip: SKIP[i],
-            rect: RECT[i],
-            split: SPLIT[i],
-            short: [
-                [
-                    [310, 584, 1887, 3589, 6168, 8611, 11352, 15652, 32768, 0],
-                    [1448, 2109, 4151, 6263, 9329, 13260, 17944, 23300, 32768, 0],
-                    [3089, 3920, 6038, 9460, 14266, 19881, 25766, 29176, 32768, 0],
-                    [
-                        5348, 7113, 11820, 15924, 22106, 26777, 30334, 31757, 32768, 0,
-                    ],
-                ][i],
-                SHORT[i][0],
-            ],
+            skip: super::ac_tables::SKIP[i],
+            eob64: super::ac_tables::EOB64[i],
+            eob128: super::ac_tables::EOB128[i],
+            eob256: super::ac_tables::EOB256[i],
+            eob512: super::ac_tables::EOB512[i],
+            eob1024: super::ac_tables::EOB1024[i],
             kind: [
                 [1127, 12814, 22772, 27483, 32768, 0],
                 [145, 6761, 11980, 26667, 32768, 0],
                 [362, 5887, 11678, 16725, 32768, 0],
+                [385, 15213, 18587, 30693, 32768, 0],
+                [25, 2914, 23134, 27903, 32768, 0],
+                [60, 4470, 11749, 23991, 32768, 0],
                 [37, 3332, 14511, 21448, 32768, 0],
+                [157, 6320, 13036, 17439, 32768, 0],
+                [119, 6719, 12906, 29396, 32768, 0],
+                [47, 5537, 12576, 21499, 32768, 0],
+                [269, 6076, 11258, 23115, 32768, 0],
+                [83, 5615, 12001, 17228, 32768, 0],
+                [1968, 5556, 12023, 18547, 32768, 0],
             ],
-            end: END[i],
             last: super::ac_tables::LAST[i],
             base: super::ac_tables::BASE[i].to_vec(),
             extra: super::ac_tables::EXTRA[i],
@@ -300,44 +106,45 @@ impl Coeff {
         s: &mut Symbols,
         p: usize,
         ctx: i32,
-        small: usize,
         nonzero: usize,
         split: Option<usize>,
         w: usize,
         h: usize,
-        filt: Option<usize>,
+        luma_mode: usize,
         color: usize,
     ) -> Option<(Block, i32, i32)> {
         let rect = w != h;
-        if s.read(if let Some(index) = split {
-            &mut self.split[2 - small][index]
+        let size = (w.max(h).ilog2() - 3) as usize;
+        let skip = if p == 0 {
+            split.map_or(0, |v| v + 1)
         } else {
-            &mut self.skip[4 * small + p * (1 + nonzero)]
-        })? != 0
-        {
+            7 + nonzero
+        };
+        if s.read(&mut self.skip[size][skip])? != 0 {
             return Some((Block::Constant(0), 0, 0));
         }
-        let kind = if small == 2 {
-            match s.read(&mut self.kind[filt.map_or(0, |v| [0, 1, 2, 3, 0][v])])? {
+        let kind = if p == 0 && size == 1 {
+            match s.read(&mut self.kind[luma_mode])? {
                 1 => 0,
                 2 => 3,
                 3 => 1,
                 4 => 2,
                 _ => return None,
             }
-        } else if p == 1 && small == 1 && color <= 2 {
-            color
+        } else if p == 1 && size <= 1 {
+            [0, 1, 2, 0, 3, 1, 2, 2, 1, 3, 1, 2, 3, 0][color]
         } else {
             0
         };
-        let tag = s.read(if rect && small + p == 1 {
-            &mut self.rect[p][..]
-        } else if small + p == 2 {
-            &mut self.short[p][..]
-        } else {
-            &mut self.end[p][..]
+        let tag = s.read(match w.min(32) * h.min(32) {
+            64 => &mut self.eob64[p][..],
+            128 => &mut self.eob128[p][..],
+            256 => &mut self.eob256[p][..],
+            512 => &mut self.eob512[p][..],
+            1024 => &mut self.eob1024[p][..],
+            _ => return None,
         })?;
-        let context = (2 - small - p) * 2 + p;
+        let context = size * 2 + p;
         let bit = |s: &mut Symbols| s.read(&mut [16384, 32768, 0]);
         let n = if tag < 2 {
             tag + 1
@@ -428,7 +235,7 @@ impl Coeff {
                 };
                 let index = offset + near.iter().sum::<usize>().div_ceil(2).min(6);
                 for _ in 0..4 {
-                    let more = s.read(&mut self.range[21 * (context.min(2 + p)) + index])?;
+                    let more = s.read(&mut self.range[21 * (context.min(4 + p)) + index])?;
                     value += more;
                     if more != 3 {
                         break;
@@ -476,7 +283,7 @@ impl Coeff {
             total = (total + value).min(63);
             let step = if pos == 0 { self.step } else { self.ac };
             let magnitude = ((value as i64 * step as i64) & 0xffffff) as i32;
-            data[pos] = ((magnitude >> (2 - p - small)) * sign).clamp(-limit, limit - 1);
+            data[pos] = ((magnitude >> size.saturating_sub(1)) * sign).clamp(-limit, limit - 1);
         }
         if n == 1 && kind == 0 {
             let v = if rect {
@@ -485,7 +292,7 @@ impl Coeff {
                 data[0]
             };
             let norm = |v: i32| (v * 2896 + 2048) >> 12;
-            let row = if rect {
+            let row = if rect || w == 8 {
                 (norm(v) + 1) >> 1
             } else {
                 (norm(v) + 2) >> 2
@@ -525,20 +332,28 @@ pub(super) fn tile(
     let mut tree = Tree::default();
     let mut above = vec![Context::default(); width / 4 + 32];
     let mut skip_cdf = [31671, 16515, 4576].map(|v| [v, 32768, 0]);
-    let mut ymode = tables::YMODE[0];
-    let mut uv = tables::UV[0];
+    let mut ymode = tables::YMODE;
+    let mut uv = tables::UV;
     let mut signs = [1418, 2123, 13340, 18405, 26972, 28343, 32294, 32768, 0];
     let mut scales = tables::ALPHA;
     let mut angles = tables::ANGLE;
-    let mut cfl = tables::CFL[0];
+    let mut cfl = tables::CFL;
     let mut tx = [5782, 5782, 16803].map(|v| [v, if v == 5782 { 11475 } else { 22759 }, 32768, 0]);
     let mut palette = [
-        tables::PAL_Y[6][0],
+        tables::PAL_Y[2][0],
+        tables::PAL_Y[3][0],
         tables::PAL_Y[4][0],
         tables::PAL_Y[5][0],
+        tables::PAL_Y[6][0],
     ];
+    let mut tx16 = [
+        [12272, 30172, 32768, 0],
+        [12272, 30172, 32768, 0],
+        [18677, 30848, 32768, 0],
+    ];
+    let mut filters_intra = [12408, 14301, 12756, 22343].map(|v| [v, 32768, 0]);
     let mut fmode = [8949, 12776, 17211, 29558, 32768, 0];
-    let mut filter32 = [22343, 32768, 0];
+
     let mut tx32 = [
         [12986, 15180, 32768, 0],
         [12986, 15180, 32768, 0],
@@ -547,38 +362,44 @@ pub(super) fn tile(
     let mut uv_pal = [32461, 32768, 0];
     let mut coeff = Coeff::new(q, depth);
     let mut top = vec![[(0i32, 0i32); 3]; width.div_ceil(16) + 4];
-    let mut tx_top = vec![0; width.div_ceil(32) + 2];
+    let mut tx_top = vec![0; width.div_ceil(16) + 4];
     let mut blocks = Vec::new();
-    let mut coded = vec![false; width.div_ceil(32) * height.div_ceil(32)];
+    let mut coded = vec![false; width.div_ceil(16) * height.div_ceil(16)];
     let pixels = width * height;
     let mut out = vec![0; pixels * 3 / 2];
     for sy in (0..height).step_by(sb) {
         let mut side = vec![Context::default(); sb / 4];
         let mut left = [[(0i32, 0i32); 3]; 8];
-        let mut tx_left = [0; 4];
+        let mut tx_left = [0; 8];
         for sx in (0..width).step_by(sb) {
             tree.root(sx, sy, sb);
             while let Some(b) = tree.next(&mut s, &above, &side, width, height)? {
-                if !matches!(b.w, 32 | 64) || !matches!(b.h, 32 | 64) {
+                if !matches!(b.w, 16 | 32 | 64) || !matches!(b.h, 16 | 32 | 64) {
                     return None;
                 }
-                let small = usize::from(b.w.max(b.h) == 32);
-                let rect = b.w != b.h;
-                let row = (b.y % sb) / 32;
-                let col = b.x / 32;
-                let ctx = above[b.x / 4].skip as usize + side[row * 8].skip as usize;
+                if b.w.max(b.h) > 2 * b.w.min(b.h) {
+                    return None;
+                }
+                let small = 6 - b.w.max(b.h).ilog2() as usize;
+                let area = (b.w * b.h).ilog2() as usize - 8;
+                let row = (b.y % sb) / 16;
+                let col = b.x / 16;
+                let ctx = above[b.x / 4].skip as usize + side[row * 4].skip as usize;
                 let skip = s.read(&mut skip_cdf[ctx])? != 0;
-                if s.read(&mut ymode)? != 0 {
-                    return None;
+                let mode = s.read(&mut ymode[above[b.x / 4].mode * 5 + side[row * 4].mode])?;
+                match mode {
+                    0 | 9..=12 => {}
+                    1 | 2 if s.read(&mut angles[mode - 1])? == 3 => {}
+                    _ => return None,
                 }
-                let color = s.read(if small == 1 {
-                    &mut cfl[..]
+                let color = s.read(if small != 0 {
+                    &mut cfl[mode][..]
                 } else {
-                    &mut uv[..]
+                    &mut uv[mode][..]
                 })?;
                 let mut alpha = [0; 3];
                 match color {
-                    0 => {}
+                    0 | 9..=12 => {}
                     1 | 2 if s.read(&mut angles[color - 1])? == 3 => {}
                     13 => {
                         let pair = s.read(&mut signs)? + 1;
@@ -595,19 +416,27 @@ pub(super) fn tile(
                     _ => return None,
                 }
                 if screen
-                    && (s.read(&mut palette[if rect { 2 } else { small }])? != 0
+                    && (mode == 0 && s.read(&mut palette[area])? != 0
                         || color == 0 && s.read(&mut uv_pal)? != 0)
                 {
                     return None;
                 }
-                let filt = if filter && small == 1 && s.read(&mut filter32)? != 0 {
+                let filt = if mode == 0
+                    && filter
+                    && small != 0
+                    && s.read(
+                        &mut filters_intra[usize::from(b.w == 32) * 2 + usize::from(b.h == 32)],
+                    )? != 0
+                {
                     Some(s.read(&mut fmode)?)
                 } else {
                     None
                 };
                 let tc = usize::from(tx_left[row] >= b.h) + usize::from(tx_top[col] >= b.w);
                 let levels = if select {
-                    s.read(if small == 1 {
+                    s.read(if small == 2 {
+                        &mut tx16[tc]
+                    } else if small == 1 {
                         &mut tx32[tc]
                     } else {
                         &mut tx[tc]
@@ -619,8 +448,8 @@ pub(super) fn tile(
                 if luma < 16 {
                     return None;
                 }
-                tx_left[row..row + b.h / 32].fill(b.h.min(luma));
-                tx_top[col..col + b.w / 32].fill(b.w.min(luma));
+                tx_left[row..row + b.h / 16].fill(b.h.min(luma));
+                tx_top[col..col + b.w / 16].fill(b.w.min(luma));
                 for plane in 0..3 {
                     let p = usize::from(plane != 0);
                     let stride = width >> p;
@@ -638,7 +467,7 @@ pub(super) fn tile(
                                 if plane == 0 && !skip {
                                     for r in (y..(y + nh).min(height)).step_by(16) {
                                         for c in (x..(x + nw).min(width)).step_by(16) {
-                                            coded[r / 32 * width.div_ceil(32) + c / 32] = true;
+                                            coded[r / 16 * width.div_ceil(16) + c / 16] = true;
                                         }
                                     }
                                 }
@@ -674,12 +503,11 @@ pub(super) fn tile(
                                     &mut s,
                                     p,
                                     ctx,
-                                    small + if p == 0 { levels } else { 0 },
                                     (lo != 0) as usize + (hi != 0) as usize,
                                     split,
                                     nw,
                                     nh,
-                                    filt,
+                                    filt.map_or(mode, |v| [0, 1, 2, 6, 0][v]),
                                     color,
                                 )?
                             };
@@ -725,7 +553,7 @@ pub(super) fn tile(
 
                             let mut luma = [0i32; 256];
                             if alpha[plane] != 0 {
-                                // Chroma-from-luma is signaled only for 32x32
+                                // Chroma-from-luma is signaled only up to 32x32
                                 // blocks here. Average 2x2 cells with Q3 precision.
                                 for j in 0..nh {
                                     for k in 0..nw {
@@ -738,7 +566,8 @@ pub(super) fn tile(
                                             .sum::<i32>();
                                     }
                                 }
-                                let mean = (luma.iter().sum::<i32>() + 128) >> 8;
+                                let mean = (luma.iter().sum::<i32>() + (nw * nh / 2) as i32)
+                                    / (nw * nh) as i32;
                                 for v in &mut luma {
                                     let diff = (*v - mean) * alpha[plane];
                                     *v = diff.signum() * ((diff.abs() + 32) >> 6);
@@ -748,14 +577,53 @@ pub(super) fn tile(
                                 let start = base + j * stride;
                                 for k in 0..nw.min(stride - x) {
                                     let mid = 1 << (depth - 1);
-                                    let value = match (p, color) {
-                                        (1, 1) if y != 0 => out[base - stride + k] as i32,
-                                        (1, 1) if x != 0 => out[base - 1] as i32,
-                                        (1, 1) => mid - 1,
-                                        (1, 2) if x != 0 => out[start - 1] as i32,
-                                        (1, 2) if y != 0 => out[base - stride] as i32,
-                                        (1, 2) => mid + 1,
-                                        (1, 13) => (pred + luma[j * nw + k]).clamp(0, 2 * mid - 1),
+                                    let above = |i: usize| {
+                                        if y != 0 {
+                                            out[base - stride + i.min(stride - x - 1)] as i32
+                                        } else if x != 0 {
+                                            out[base - 1] as i32
+                                        } else {
+                                            mid - 1
+                                        }
+                                    };
+                                    let left = |i: usize| {
+                                        if x != 0 {
+                                            out[base - 1 + i.min((height >> p) - y - 1) * stride]
+                                                as i32
+                                        } else if y != 0 {
+                                            out[base - stride] as i32
+                                        } else {
+                                            mid + 1
+                                        }
+                                    };
+                                    let value = match if p == 0 { mode } else { color } {
+                                        1 => above(k),
+                                        2 => left(j),
+                                        9..=11 => {
+                                            let a = weights(nw)[k];
+                                            let b = weights(nh)[j];
+                                            let h = a * left(j) + (256 - a) * above(nw - 1);
+                                            let v = b * above(k) + (256 - b) * left(nh - 1);
+                                            match if p == 0 { mode } else { color } {
+                                                9 => (h + v + 256) >> 9,
+                                                10 => (v + 128) >> 8,
+                                                _ => (h + 128) >> 8,
+                                            }
+                                        }
+                                        12 => {
+                                            let corner = match (x, y) {
+                                                (0, 0) => mid,
+                                                (0, _) => above(0),
+                                                (_, 0) => left(0),
+                                                _ => out[base - stride - 1] as i32,
+                                            };
+                                            let estimate = left(j) + above(k) - corner;
+                                            [left(j), above(k), corner]
+                                                .into_iter()
+                                                .min_by_key(|v| (estimate - *v).abs())
+                                                .unwrap()
+                                        }
+                                        13 => (pred + luma[j * nw + k]).clamp(0, 2 * mid - 1),
                                         _ => pred,
                                     };
                                     out[start + k] = (value + residual.at(j * nw + k))
@@ -767,13 +635,14 @@ pub(super) fn tile(
                     }
                 }
                 let context = Context {
+                    mode: [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0][mode],
                     skip,
                     width: b.w,
                     height: b.h,
                     ..Default::default()
                 };
                 above[b.x / 4..b.x / 4 + b.w / 4].fill(context.clone());
-                side[row * 8..row * 8 + b.h / 4].fill(context);
+                side[row * 4..row * 4 + b.h / 4].fill(context);
             }
         }
     }
@@ -836,5 +705,25 @@ fn filtered_dc(
                     (v + residual.at(r * txw + c)).clamp(0, (1 << depth) - 1) as u16;
             }
         }
+    }
+}
+
+fn weights(n: usize) -> &'static [i32] {
+    match n {
+        8 => &[255, 197, 146, 105, 73, 50, 37, 32],
+        16 => &[
+            255, 225, 196, 170, 145, 123, 102, 84, 68, 54, 43, 33, 26, 20, 17, 16,
+        ],
+        32 => &[
+            255, 240, 225, 210, 196, 182, 169, 157, 145, 133, 122, 111, 101, 92, 83, 74, 66, 59,
+            52, 45, 39, 34, 29, 25, 21, 17, 14, 12, 10, 9, 8, 8,
+        ],
+        64 => &[
+            255, 248, 240, 233, 225, 218, 210, 203, 196, 189, 182, 176, 169, 163, 156, 150, 144,
+            138, 133, 127, 121, 116, 111, 106, 101, 96, 91, 86, 82, 77, 73, 69, 65, 61, 57, 54, 50,
+            47, 44, 41, 38, 35, 32, 29, 27, 25, 22, 20, 18, 16, 15, 13, 12, 10, 9, 8, 7, 6, 6, 5,
+            5, 4, 4, 4,
+        ],
+        _ => unreachable!(),
     }
 }
