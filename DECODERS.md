@@ -320,8 +320,8 @@ The reader shares the WMA Professional packet index and continuation
 handling. Every frame contributes samples, including the first.
 
 Predictive sequences begin with a reset and use one to eight adaptive filters per
-channel (16 to 256 taps in multiples of eight), independent channels or joint stereo,
-and no prefilter. The channel header lists all filter lengths followed
+channel (16 to 256 taps in multiples of eight) with independent channels
+or joint stereo. The channel header lists all filter lengths followed
 by their individual shifts. The decoder reverses the filter cascade,
 maintaining independent weights and history for each stage. It reads an initial magnitude and signed
 sample, then decodes signed Rice residuals with an escape for large
@@ -340,7 +340,14 @@ Joint stereo adds a bit to the signed initial sample and predictor range
 for each plane. The decoder subtracts half the right-minus-left difference
 (rounded down) from the midpoint to recover the left sample, then adds
 the difference to recover the right. Scaling follows stereo reconstruction.
-Arithmetic coding, optional prefilters and multichannel coupling are unsupported.
+An optional adaptive filter uses two to 32 prior sample times in mono or
+stereo. It reconstructs each sample in channel order before undoing joint
+stereo. The right predictor can use the current left value. An inactive
+plane contributes zeros to the shared history without adapting its weights.
+An alternative mode integrates first differences after stereo reconstruction.
+Both modes preserve their history across reads and seek checkpoints.
+Arithmetic coding, other prefilter configurations and multichannel
+coupling remain unsupported.
 The decoder rejects reconstructed samples outside the signed output range.
 
 Tests check literal samples against known inputs and predictive frames

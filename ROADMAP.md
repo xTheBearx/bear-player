@@ -95,6 +95,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Lossless single-stage continuation frames with bounded predictor checkpoints and sample-exact WAV/ASF seek comparisons
 - [x] WMA Lossless predictor cascades with one to eight stages per channel, unequal orders and 24-bit stereo tests at 128 and 512 samples per frame
 - [x] WMA Lossless joint stereo including 17- and 25-bit differences, inactive planes and scaling after stereo reconstruction
+- [x] WMA Lossless first differences and adaptive interleaved prediction, including joint stereo, inactive planes and seek history
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks

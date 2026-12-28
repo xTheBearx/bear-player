@@ -48,8 +48,48 @@ struct Channel {
 pub(crate) struct State {
     channels: Vec<Channel>,
     joint: bool,
+    sums: Vec<i32>,
+    cross: Option<CrossFilter>,
     decay: usize,
     factor: i64,
+}
+
+// Two to 32 prior sample times. Later channels can also use the
+// channels already reconstructed at the current sample time.
+#[derive(Clone, Default)]
+struct CrossFilter {
+    shift: usize,
+    weights: Vec<Vec<i32>>,
+    history: std::collections::VecDeque<i32>,
+}
+impl CrossFilter {
+    fn apply(&mut self, planes: &mut [Vec<i32>], precision: usize, active: usize) -> Option<()> {
+        let half = 1i64 << (precision - 1);
+        let limit = self.weights.last()?.len();
+        let channels = planes.len();
+        for i in 0..planes[0].len() {
+            for (ch, (plane, weights)) in planes.iter_mut().zip(&mut self.weights).enumerate() {
+                if active & (1 << (channels - 1 - ch)) != 0 {
+                    let error = plane[i];
+                    let mut sum = (1i64 << self.shift) / 2;
+                    for (&x, w) in self.history.iter().rev().zip(weights) {
+                        sum = sum.checked_add(i64::from(x) * i64::from(*w))?;
+                        *w = w.checked_add(error.signum() * x.signum())?;
+                    }
+                    let sample = (sum >> self.shift).checked_add(i64::from(error))?;
+                    if !(-half..half).contains(&sample) {
+                        return None;
+                    }
+                    plane[i] = sample as i32;
+                }
+                if self.history.len() == limit {
+                    self.history.pop_front();
+                }
+                self.history.push_back(plane[i]);
+            }
+        }
+        Some(())
+    }
 }
 
 // Keep the end of the most recent read and a bounded set of seek points.
@@ -222,12 +262,40 @@ pub(crate) fn decode_frame(
     };
 
     if reset {
+        if b.flag()? {
+            return None;
+        } // arithmetic coding
+        let difference = b.flag()?;
+        state.joint = b.flag()?;
+        if state.joint && mix.len() != 2 {
+            return None;
+        }
+        let cross = b.flag()?;
+        state.sums.clear();
+        state.cross = None;
+        if difference {
+            if cross || b.get(9)? != 0 {
+                return None;
+            }
+            state.sums.resize(mix.len(), 0);
+        } else if cross {
+            if mix.len() > 2 {
+                return None;
+            }
+            let order = 2 * (1 + b.get(4)?) * mix.len();
+            let shift = b.get(4)?;
+            if b.get(2)? != 0 {
+                return None;
+            }
+            state.cross = Some(CrossFilter {
+                shift,
+                weights: (0..mix.len()).map(|ch| vec![0; order + ch]).collect(),
+                history: Default::default(),
+            });
+        } else if b.flag()? {
+            return None;
+        }
         // Filter orders precede the shifts within each channel.
-        state.joint = match b.get(5)? {
-            0 => false,
-            4 if mix.len() == 2 => true,
-            _ => return None,
-        };
         state.channels.clear();
         for _ in mix {
             let count = 1 + b.get(3)?;
@@ -278,39 +346,49 @@ pub(crate) fn decode_frame(
         }
         let scale = state.factor << omitted;
         let half = 1i64 << (depth - 1);
-        let mut mid = Vec::new();
-        for (ch, &weights) in mix.iter().enumerate() {
+        let mut planes = Vec::with_capacity(mix.len());
+        for (ch, channel) in state.channels.iter_mut().enumerate() {
+            let mut values = if ch == 0 {
+                std::mem::take(&mut plane)
+            } else {
+                vec![0; samples.len()]
+            };
             if active & (1 << (mix.len() - 1 - ch)) != 0 {
                 predict(
                     b,
                     depth,
                     state.joint,
-                    &mut state.channels[ch],
+                    channel,
                     state.decay,
                     reset,
-                    &mut plane,
+                    &mut values,
                 )?;
-            } else if state.joint {
-                plane.fill(0);
-            } else {
-                continue;
             }
-            if state.joint {
-                if ch == 0 {
-                    mid = std::mem::replace(&mut plane, vec![0; samples.len()]);
-                    continue;
-                }
-                // The side signal is right minus left. Round the half
-                // difference down even for negative odd differences.
-                for (left, right) in mid.iter_mut().zip(&mut plane) {
-                    *left -= *right >> 1;
-                    *right += *left;
-                }
-                restore(&mut mid, scale, half)?;
-                mix_plane(samples, &mid, depth, mix[0]);
+            planes.push(values);
+        }
+        if let Some(cross) = &mut state.cross {
+            cross.apply(&mut planes, depth + usize::from(state.joint), active)?;
+        }
+        if state.joint {
+            let [mid, side] = planes.as_mut_slice() else {
+                return None;
+            };
+            // The side signal is right minus left. Round the half
+            // difference down even for negative odd differences.
+            for (left, right) in mid.iter_mut().zip(side) {
+                *left -= *right >> 1;
+                *right += *left;
             }
-            restore(&mut plane, scale, half)?;
-            mix_plane(samples, &plane, depth, weights);
+        }
+        for (ch, (values, &weights)) in planes.iter_mut().zip(mix).enumerate() {
+            if let Some(total) = state.sums.get_mut(ch) {
+                for x in values.iter_mut() {
+                    *total = total.checked_add(*x)?;
+                    *x = *total;
+                }
+            }
+            restore(values, scale, half)?;
+            mix_plane(samples, values, depth, weights);
         }
     }
     if b.pos + 2 != end || b.flag()? {

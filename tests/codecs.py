@@ -2694,9 +2694,13 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
-    for n,flags,base,peak,depth,joint in [(512,64,1,180,24,False),(128,70,23,4000,24,False),
-                                          (512,64,1,180,16,True),(128,70,23,4000,24,True)]:
-        stem=f"cascade-{n}-{joint}"
+    for n,flags,base,peak,depth,joint,mode in [(512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),
+                                          (512,64,1,180,16,True,"plain"),(128,70,23,4000,24,True,"plain"),
+                                          (512,64,1,180,24,False,"cross"),
+                                          (512,64,1,180,24,True,"cross"),
+                                          (512,64,1,180,24,False,"delta"),
+                                          (512,64,1,180,24,True,"delta")]:
+        stem=f"cascade-{n}-{joint}-{mode}"
         rng=random.Random(515)
         frames=[]
         for i in range(32):
@@ -2704,6 +2708,10 @@ with tempfile.TemporaryDirectory() as temp:
             body="000"
             if reset:
                 body="00100100" if joint else "00100000"
+                if mode=="cross":
+                    body="00100"+str(int(joint))+"1"+f"{i//2:04b}"+"110000"
+                elif mode=="delta":
+                    body="00101"+str(int(joint))+"0"*10
                 for count in (1+i//4,8-i//4):
                     body+=f"{count-1:03b}"
                     body+="".join(f"{j+base:07b}" for j in range(count))
@@ -2717,7 +2725,7 @@ with tempfile.TemporaryDirectory() as temp:
                     continue
                 body+="0"
                 if reset:
-                    initial=-(2**(depth-1)+71) if joint and c and i==24 else 0
+                    initial=-(2**(depth-1)+71) if mode=="plain" and joint and c and i==24 else 0
                     bits=depth+int(joint)
                     body+="0"*depth+format(initial%(1<<bits),f"0{bits}b")
                 for j in range(n-int(reset)):
@@ -2752,7 +2760,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(ref)==len(frames)*n*2*4
         assert ref==example("pcm",f"{stem}.wav")==example("pcm",f"{stem}.wma")
         example("seek",f"{stem}.wav",f"{stem}.wma")
-        print(f"WMA Lossless {depth}-bit stereo cascades, {n} samples, joint={joint} OK")
+        print(f"WMA Lossless {depth}-bit stereo cascades, {n} samples, joint={joint}, {mode} OK")
 
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
