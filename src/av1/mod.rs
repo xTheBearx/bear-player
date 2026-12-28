@@ -385,10 +385,19 @@ impl Decoder {
             self.models[refs[primary]].clone()?
         };
         let original = (!keep).then(|| model.clone());
-        let chosen = model.validate(
-            tile, update, seq.width, seq.height, seq.sb, temporal, switchable, warped,
+        let frame = model.decode(
+            tile,
+            update,
+            seq.width,
+            seq.height,
+            seq.sb,
+            temporal,
+            switchable,
+            warped,
+            &refs,
+            &self.frames,
+            seq.depth,
         )?;
-        let frame = self.frames[refs[chosen]].clone()?;
         let alt = self.order[refs[6]];
         for i in 0..8 {
             if refresh & (1 << i) != 0 {

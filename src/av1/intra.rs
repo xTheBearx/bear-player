@@ -292,7 +292,7 @@ pub(super) fn tile(
     }
     s.finish()?;
     if let Some(model) = model {
-        model.inherit_key(tree, skip_cdf)
+        model.inherit_key(tree, skip_cdf, coef)
     }
     Some(out)
 }

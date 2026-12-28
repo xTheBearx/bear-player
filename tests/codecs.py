@@ -377,6 +377,22 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("grain.ivf",5)
     example("seek","grain.ivf")
 
+    # Sparse luma and chroma changes across three predicted pictures.
+    # With libaom 3.12.1, blocks select both LAST and GOLDEN references.
+    rng=random.Random(1008)
+    frame=bytearray(rng.randbytes(28800))
+    raw=bytearray(frame)
+    for _ in range(3):
+        for _ in range(60):
+            frame[rng.randrange(len(frame))]=rng.randrange(256)
+        raw.extend(frame)
+    (root/"delta.yuv").write_bytes(raw)
+    ff("-f","rawvideo","-pix_fmt","yuv420p","-s","160x120","-i","delta.yuv",
+       "-c:v","libaom-av1","-crf","0","-g","10","-lag-in-frames","0",
+       "-cpu-used","6","delta.ivf")
+    compare_video("delta.ivf",4)
+    example("seek","delta.ivf")
+
     # Two independent libaom lossless GOPs (blue, yellow), five frames
     # each. The non-key frames use inherited CDFs and zero-motion skips.
     (root/"reuse.ivf").write_bytes(base64.b64decode(

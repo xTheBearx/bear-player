@@ -1,5 +1,6 @@
 use super::{Symbols, tables::*};
 const SCAN: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+#[derive(Clone)]
 pub(super) struct Residual {
     skip: [[usize; 3]; 13],
     pt: [[usize; 6]; 4],
@@ -52,6 +53,20 @@ pub(super) struct Edge {
     sign: i32,
 }
 impl Residual {
+    pub fn reset_counts(&mut self) {
+        fn clear<const N: usize>(rows: &mut [[usize; N]]) {
+            for row in rows {
+                row[N - 1] = 0;
+            }
+        }
+        clear(&mut self.skip);
+        clear(&mut self.pt);
+        clear(&mut self.extra);
+        clear(&mut self.last);
+        clear(&mut self.base);
+        clear(&mut self.br);
+        clear(&mut self.sign);
+    }
     pub fn block(
         &mut self,
         s: &mut Symbols,
