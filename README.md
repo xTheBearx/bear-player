@@ -38,7 +38,13 @@ The updater uses curl and needs public HTTPS access to GitHub. The digest checks
 
 ## Packages
 
-The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6 or 7). The Windows packaging script runs an unattended install and uninstall in a fresh temporary directory.
+The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6 or 7). The Windows packaging script tests installation and removal in a fresh temporary directory unless the account already has Bear Player installed.
+
+### Self-signing on Windows
+
+With Windows SDK `signtool.exe` on PATH, run `.\packaging\windows.ps1 -SelfSign` after building the release. The first run creates a three-year RSA code-signing certificate named `Bear Player (Self-Signed)` in the current user's Personal store. The private key stays on that machine. Later runs under the same account reuse the newest valid matching key. A new profile or an expired key produces a different fingerprint.
+
+The script signs a copy of the player, the uninstaller and the setup program with SHA-256. It exports the public certificate to `target\release\Bear-Player.cer` and prints its SHA-256 fingerprint. No trust settings are changed. Self-signatures do not establish public publisher identity. Windows may display a warning. Verify against a fingerprint obtained separately from the download. These local builds have no trusted timestamp. Standard release automation has no access to this local key and builds unsigned packages.
 
 ## Build and run
 

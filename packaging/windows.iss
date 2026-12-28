@@ -2,6 +2,12 @@
   #define Version "0.5.0"
 #endif
 [Setup]
+#ifdef SignedBuild
+SignedUninstaller=yes
+#ifdef WindowsSigner
+SignTool=BearSign
+#endif
+#endif
 #if VER >= 0x07000000
 SetupArchitecture=x64
 #endif
@@ -25,7 +31,11 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\bear-player.exe
 WizardStyle=modern
 [Files]
+#ifdef WindowsSigner
+Source: "..\target\release\signed\bear-player.exe"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "..\target\release\bear-player.exe"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "..\README.md"; DestDir: "{app}"
 Source: "..\DECODERS.md"; DestDir: "{app}"
 Source: "..\STANDARDS.md"; DestDir: "{app}"
