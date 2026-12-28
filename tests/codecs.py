@@ -1833,6 +1833,42 @@ with tempfile.TemporaryDirectory() as temp:
         assert samples.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate mixed windows and indexed seek OK")
+    # WMA1 LSP short blocks can omit the high-band flags and stop the
+    # dither sequence early. Full-size blocks still use the normal grid.
+    for rate,full,flags in [(11025,512,2),(12000,512,2),(16000,512,4),
+                            (24000,1024,2),(32000,1024,1),(48000,2048,1)]:
+        stride=round(full*16000/rate)
+        width=3 if full==2048 else 2
+        fmt=pack("<HHIIHHHHH",0x160,1,rate,16000,stride,16,4,0,20 if width==3 else 12)
+        for shift in range(1,full.bit_length()-7):
+            stem=f"compact-noise-{rate}-{shift}"
+            size=f"{shift:0{width}b}"
+            silent=(size+"0")*(1<<shift)
+            packets=[size*2+silent,silent]
+            for i in range(65 if shift==1 else 7):
+                lsp="".join(format((i*(2*j+1)+j*j)%(1<<w),f"0{w}b")
+                            for j,w in enumerate([3]+[4]*7+[3]*2))
+                block=size+"10101000"+"1"+lsp+"000"*8+"011110"
+                short=block+(size+"0")*((1<<shift)-1)
+                if i%5==2:
+                    # Signal a full block next, then return to short windows.
+                    packets.extend([short[:-width-1]+"0"*(width+1),
+                                    size+"10101000"+"0"*flags+lsp+"000"*8+"011110"])
+                else:
+                    packets.extend([short,silent])
+            data=b"".join(int(p.ljust(stride*8,"0"),2).to_bytes(stride,"big") for p in packets)
+            body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+            ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+            raw=example("pcm",stem+".wav")
+            assert raw==example("pcm",stem+".wma")
+            example("seek",stem+".wav",stem+".wma")
+            actual=array.array("f",raw)[::2]
+            ref=array.array("f",ff("-i",stem+".wav","-af","asetpts=N/SR/TB","-f","f32le","-"))
+            assert len(actual)==len(ref)==(len(packets)-1)*full
+            error=max(abs(a-b) for a,b in zip(actual,ref))
+            print(stem,"peak error",error,"signal",max(ref))
+            assert max(ref)>0.00001 and error<0.000002
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8

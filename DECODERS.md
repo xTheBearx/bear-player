@@ -308,7 +308,22 @@ Playback saves size and exponent history every 128 packets (up to 4096
 checkpoints). A first seek can scan earlier packets without running their
 inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Short-window noise substitution uses the current
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
-frequency grid. Experimental WMA1 variable VLC uses the WMA1 single-bin grid
+frequency grid.
+
+For WMA1 variable LSP streams without a reservoir, the player probes
+up to 16 packets for a second layout observed with synthetic reference
+decodes. Short blocks omit the high-band flags. Dither stops after the
+low bands and a short noise tail. Higher positions retain the last
+spectral values written there, including across full-to-short transitions.
+The seek cache tracks these values and the dither phase. The compact
+interpretation requires at least two active packets and zero padding
+in every probed packet. The ordinary grid takes precedence when both
+layouts fit. Long silent introductions and nonzero padding can prevent
+detection. Synthetic mono WAV and ASF samples cover 11.025, 12, 16,
+24, 32 and 48 kHz, including seeks after packet 128. This heuristic
+has not been validated with an original encoder.
+
+Experimental WMA1 variable VLC uses the WMA1 single-bin grid
 for each block size. Synthetic 128, 256, 512 and 1024 sample blocks match a direct
 cosine sum. Full-size mono VLC payloads repacked with variable-window headers
 match the original fixed-window PCM at nine rates from 8 to 48 kHz.

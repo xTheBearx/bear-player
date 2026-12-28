@@ -9,6 +9,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 #[derive(Default, Clone)]
 struct History {
     noise_pos: usize,
+    retained: [Vec<f64>; 2],
     sizes: Option<(usize, usize)>,
     scales: [Vec<f32>; 2],
 }
@@ -273,6 +274,7 @@ static NOISE: std::sync::LazyLock<Vec<f64>> = std::sync::LazyLock::new(|| {
 // the absolute transform bin. Gain is relative to the last replaced band.
 fn substitute(
     spectrum: &mut [f64],
+    stop: usize,
     bands: &[(usize, usize, i32)],
     start: usize,
     level: f64,
@@ -280,8 +282,6 @@ fn substitute(
     dither: f64,
     scale: impl Fn(usize) -> f64,
 ) {
-    let n = spectrum.len();
-    let stop = n - n * 9 / 100;
     let energy = |&(a, b, _): &(usize, usize, i32)| {
         (a..b).map(|i| scale(i).powi(2)).sum::<f64>() / (b - a) as f64
     };
@@ -315,6 +315,7 @@ pub(crate) struct Track {
     book: usize,
     noise: Option<usize>,
     lsp: bool,
+    compact_noise: bool,
     rate: usize,
     channels: usize,
     stride: usize,
@@ -467,7 +468,8 @@ impl Track {
                 })
             .min(n.ilog2() as usize - 7)
         };
-        Some(Self {
+        let mut track = Self {
+            compact_noise: false,
             book,
             noise,
             lsp: flags & 1 == 0,
@@ -499,7 +501,41 @@ impl Track {
                 max_shift.ilog2() as usize + 1
             },
             checkpoints: Default::default(),
-        })
+        };
+        if v1 && track.lsp && noise.is_some() && max_shift > 0 && header_bits == 0 {
+            // Some variable WMA1 packets have no high-band flags. Probe
+            // whole packets, never change interpretation midstream or on
+            // a seek. Prefer the ordinary grid when both parses succeed.
+            let probe_len = stride * packets.min(16);
+            let mut probe = vec![0; probe_len];
+            r.seek(SeekFrom::Start(base)).ok()?;
+            r.read_exact(&mut probe).ok()?;
+            if !track.matches_layout(&probe) {
+                track.compact_noise = true;
+                track.compact_noise = track.matches_layout(&probe);
+            }
+        }
+        Some(track)
+    }
+    fn matches_layout(&self, data: &[u8]) -> bool {
+        let mut history = History::default();
+        let mut active = 0;
+        for packet in data.chunks_exact(self.stride) {
+            let mut bits = Bits::new(packet);
+            let before = history.noise_pos;
+            if self.frame(&mut bits, &mut history, false).is_none() {
+                return false;
+            }
+            if before != history.noise_pos {
+                active += 1;
+            }
+            while bits.pos < bits.end {
+                if bits.get((bits.end - bits.pos).min(24)) != Some(0) {
+                    return false;
+                }
+            }
+        }
+        active >= 2
     }
     pub(crate) fn count(&self) -> usize {
         (self.frames - 1) * self.n
@@ -584,9 +620,17 @@ impl Track {
         // for high-band flags and exponents. Reused exponents do not
         // change the number of noise flags in the current window.
         let bands = self.bands.get((self.n / n).ilog2() as usize)?;
-        let stop = n - n * 9 / 100;
+        // The upper coded bin is rounded once at full resolution.
+        let stop = (self.n - self.n * 9 / 100) / (self.n / n);
+        let compact = self.compact_noise && n < self.n;
+        let coded = if compact {
+            (n * self.noise? + 50) / 100
+        } else {
+            stop
+        };
+        let filled = coded + (n - stop);
         let mut high = [vec![], vec![]];
-        if let Some(percent) = self.noise {
+        if let Some(percent) = self.noise.filter(|_| !compact) {
             for c in 0..self.channels {
                 if used[c] {
                     let mut start = (n * percent + 50) / 100;
@@ -639,9 +683,10 @@ impl Track {
         for c in 0..self.channels {
             if used[c] {
                 let peak = scales[c].iter().copied().reduce(f32::max)? as f64;
-                let mut spectrum = vec![0.; if render { n } else { 0 }];
+                let reconstruct = render || self.compact_noise;
+                let mut spectrum = vec![0.; if reconstruct { n } else { 0 }];
                 let mut k = if self.v1 { 3 } else { 0 };
-                let stop = stop - high[c].iter().map(|&(a, b, _)| b - a).sum::<usize>();
+                let stop = coded - high[c].iter().map(|&(a, b, _)| b - a).sum::<usize>();
                 while k < stop {
                     let (run, mag) = match b.code(self.book + usize::from(ms && c == 1))? {
                         0 => break,
@@ -660,16 +705,16 @@ impl Track {
                         return None;
                     }
                     let sign = if b.flag()? { -1. } else { 1. };
-                    if render {
+                    if reconstruct {
                         spectrum[k] = sign * mag as f64;
                     }
                     k += 1;
                 }
                 let start = h.noise_pos;
                 if self.noise.is_some() {
-                    h.noise_pos = (start + n) % 8192;
+                    h.noise_pos = (start + filled) % 8192;
                 }
-                if render {
+                if reconstruct {
                     // With no noise bands, WMA1 starts the scale envelope
                     // at its first coded bin, after the three omitted bins.
                     let scale = |j: usize| {
@@ -683,7 +728,8 @@ impl Track {
                     };
                     if self.noise.is_some() {
                         substitute(
-                            &mut spectrum,
+                            &mut spectrum[..filled],
+                            coded,
                             &high[c],
                             start,
                             level,
@@ -696,6 +742,27 @@ impl Track {
                             *x *= level * scale(i)
                         }
                     }
+                    if self.compact_noise {
+                        // After a transition to a shorter block the bins
+                        // beyond its noise tail keep the most recent values
+                        // at those positions. Only short windows read them.
+                        let prior = &mut h.retained[c];
+                        prior.resize(self.n / 2, 0.);
+                        if filled < n {
+                            // The inverse transform divides by its length.
+                            // Store normalized values across size changes.
+                            for (dst, &src) in spectrum[filled..].iter_mut().zip(&prior[filled..n])
+                            {
+                                *dst = src * n as f64;
+                            }
+                        }
+                        let keep = filled.min(prior.len());
+                        for (dst, &src) in prior[..keep].iter_mut().zip(&spectrum) {
+                            *dst = src / n as f64;
+                        }
+                    }
+                }
+                if render {
                     for (j, x) in aac::inverse(&spectrum).into_iter().enumerate() {
                         out[j][c] = x * 2.;
                     }
@@ -935,4 +1002,45 @@ fn wma2_extended_vlc_marker() {
         assert_eq!(track.size_bits, width);
         assert!(!track.lsp);
     }
+}
+
+#[test]
+fn legacy_noise_layout_requires_consistent_packets() {
+    let mut fmt = [0u8; 22];
+    fmt[..4].copy_from_slice(&[0x60, 1, 1, 0]);
+    fmt[4..8].copy_from_slice(&16000u32.to_le_bytes());
+    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
+    fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
+    fmt[16] = 4;
+    fmt[20] = 12;
+    let probe = |packets: &[&str]| {
+        let mut data = Vec::new();
+        for (i, body) in packets.iter().enumerate() {
+            let header = if i == 0 { "0101" } else { "" };
+            let bits = format!("{header}{body}");
+            data.extend(
+                u128::from_str_radix(&format!("{bits:0<128}"), 2)
+                    .unwrap()
+                    .to_be_bytes(),
+            );
+        }
+        Track::new(&fmt, data.len() as u64, &mut Cursor::new(data), 0)
+            .unwrap()
+            .compact_noise
+    };
+    let silent = "010010";
+    let block = |flags: &str| {
+        format!(
+            "0110101000{flags}1{}{}011110010",
+            "0".repeat(37),
+            "000".repeat(8)
+        )
+    };
+    let compact = block("");
+    let ordinary = block("0000");
+    assert!(!probe(&[silent, silent]));
+    assert!(!probe(&[silent, &compact]));
+    assert!(!probe(&[&ordinary, &ordinary]));
+    assert!(probe(&[&compact, silent, &compact]));
+    assert!(!probe(&[&compact, &compact, "111"]));
 }
