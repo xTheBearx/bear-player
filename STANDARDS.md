@@ -110,3 +110,5 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | BMP | [Microsoft bitmap storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage) |
 
 Automatic colour selection follows [ITU-T H.273](https://www.itu.int/rec/T-REC-H.273), [BT.709](https://www.itu.int/rec/R-REC-BT.709) and [BT.2020](https://www.itu.int/rec/R-REC-BT.2020). See [BT.2100](https://www.itu.int/rec/R-REC-BT.2100) for the PQ and HLG transfer functions. The SDR highlight compression curve is a player setting chosen in code.
+
+The live audio transport follows the [RTP audio/video profile, RFC 3551](https://www.rfc-editor.org/rfc/rfc3551.html).

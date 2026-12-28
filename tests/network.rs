@@ -78,3 +78,91 @@ fn network_paths() {
         vec![Path::new(&url)]
     );
 }
+fn rtp(seq: u16, time: u32, pt: u8) -> Vec<u8> {
+    let mut pkt = vec![0x80, pt];
+    pkt.extend(seq.to_be_bytes());
+    pkt.extend(time.to_be_bytes());
+    pkt.extend(1u32.to_be_bytes());
+    pkt.extend([0x40, 0, 0xc0, 0]);
+    pkt
+}
+#[test]
+fn rtsp_interleaved() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("rtsp://{}/sample", listener.local_addr().unwrap());
+    let job = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        for (i, method) in ["DESCRIBE", "SETUP", "PLAY", "TEARDOWN"].iter().enumerate() {
+            let mut buf = vec![];
+            while !buf.ends_with(b"\r\n\r\n") {
+                let mut v = [0];
+                stream.read_exact(&mut v).unwrap();
+                buf.push(v[0])
+            }
+            let request = String::from_utf8(buf).unwrap();
+            assert!(request.starts_with(method));
+            if i > 1 {
+                assert!(request.contains("Session: bear-test"))
+            }
+            if i == 3 {
+                break;
+            }
+            let body = if i == 0 {
+                "v=0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 L16/48000/1\r\na=control:audio\r\n"
+            } else {
+                ""
+            };
+            let extra = if i == 1 {
+                "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\nSession: bear-test;timeout=60\r\n"
+            } else {
+                ""
+            };
+            write!(
+                stream,
+                "RTSP/1.0 200 OK\r\nCSeq: {}\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+                i + 1,
+                body.len()
+            )
+            .unwrap();
+            if i == 2 {
+                for (seq, t) in [(65535, u32::MAX - 1), (0, 0), (0, 0), (2, 4)] {
+                    stream.write_all(&[36, 2, 0, 16]).unwrap();
+                    stream.write_all(&rtp(seq, t, 96)).unwrap()
+                }
+            }
+        }
+    });
+    let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
+    assert_eq!(m.rate, 48000);
+    for _ in 0..2 {
+        assert_eq!(m.radio_packet().unwrap().unwrap(), [[0.5; 2], [-0.5; 2]])
+    }
+    assert_eq!(
+        m.radio_packet().unwrap().unwrap(),
+        [[0.; 2], [0.; 2], [0.5; 2], [-0.5; 2]]
+    );
+    drop(m);
+    job.join().unwrap();
+}
+#[test]
+fn udp_audio() {
+    use std::net::UdpSocket;
+    let addr = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let job = thread::spawn(move || {
+        for seq in 0..15 {
+            thread::sleep(Duration::from_millis(10));
+            sender.send_to(&rtp(seq, seq as u32 * 2, 11), addr).unwrap();
+        }
+    });
+    let mut m = Media::playback_track(Path::new(&format!("rtp://{addr}")), 0).unwrap();
+    assert_eq!(m.rate, 44100);
+    assert_eq!(m.radio_packet().unwrap().unwrap(), [[0.5; 2], [-0.5; 2]]);
+    job.join().unwrap();
+}

@@ -488,7 +488,9 @@ impl Player {
             Action::Connect(radio) => {
                 let url = std::mem::take(&mut self.ui.url);
                 let url = url.trim();
-                if url.starts_with("http://") || url.starts_with("https://") {
+                if url.starts_with("rtp://") || url.starts_with("rtsp://") {
+                    self.ingest(vec![url.into()], true)
+                } else if url.starts_with("http://") || url.starts_with("https://") {
                     self.ingest(
                         vec![PathBuf::from(if radio {
                             format!("radio+{url}")
@@ -498,7 +500,7 @@ impl Player {
                         true,
                     )
                 } else {
-                    self.msg = "Enter an HTTP or HTTPS address".into()
+                    self.msg = "Enter HTTP, HTTPS, RTP or RTSP".into()
                 }
             }
             Action::Buffer => {

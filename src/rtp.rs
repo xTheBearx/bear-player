@@ -1,0 +1,373 @@
+// RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams.
+use crate::{Media, index};
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
+    time::{Duration, Instant},
+};
+type Result<T> = std::result::Result<T, String>;
+fn field<'a>(header: &'a str, key: &str) -> Option<&'a str> {
+    header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim())
+}
+struct Control {
+    socket: TcpStream,
+    seq: u32,
+    session: String,
+    url: String,
+    channel: u8,
+}
+impl Control {
+    fn request(&mut self, verb: &str, url: &str, extra: &str) -> Result<(String, String)> {
+        self.seq += 1;
+        write!(
+            self.socket,
+            "{verb} {url} RTSP/1.0\r\nCSeq: {}\r\n{extra}{}\r\n",
+            self.seq, self.session
+        )
+        .map_err(|e| e.to_string())?;
+        let mut bytes = vec![];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            if bytes.len() > 32768 {
+                return Err("RTSP headers too large".into());
+            }
+            let mut byte = [0];
+            self.socket
+                .read_exact(&mut byte)
+                .map_err(|e| e.to_string())?;
+            bytes.push(byte[0])
+        }
+        let header = String::from_utf8(bytes).map_err(|_| "Invalid RTSP response")?;
+        if !header.starts_with("RTSP/1.0 200 ")
+            || field(&header, "CSeq").and_then(|v| v.parse::<u32>().ok()) != Some(self.seq)
+        {
+            return Err("RTSP server rejected the request".into());
+        }
+        let n = field(&header, "Content-Length")
+            .unwrap_or("0")
+            .parse::<usize>()
+            .map_err(|_| "Invalid body length")?;
+        if n > 1 << 20 {
+            return Err("Oversized RTSP response".into());
+        }
+        let mut body = vec![0; n];
+        self.socket
+            .read_exact(&mut body)
+            .map_err(|e| e.to_string())?;
+        Ok((
+            header,
+            String::from_utf8(body).map_err(|_| "Invalid session description")?,
+        ))
+    }
+    fn connect(url: &str) -> Result<(Self, Format)> {
+        let name = url
+            .strip_prefix("rtsp://")
+            .ok_or("Expected RTSP")?
+            .split('/')
+            .next()
+            .unwrap();
+        if name.is_empty()
+            || name.contains('@')
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("Invalid RTSP address".into());
+        }
+        let addr = if name.contains(':') && !name.ends_with(']') {
+            name.to_owned()
+        } else {
+            format!("{name}:554")
+        };
+        let socket = addr
+            .to_socket_addrs()
+            .map_err(|e| e.to_string())?
+            .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(8)).ok())
+            .ok_or("Cannot connect to RTSP server")?;
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| e.to_string())?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|e| e.to_string())?;
+        let mut c = Self {
+            socket,
+            seq: 0,
+            session: String::new(),
+            url: url.to_owned(),
+            channel: 0,
+        };
+        let (h, sdp) = c.request("DESCRIBE", url, "Accept: application/sdp\r\n")?;
+        let mut chosen = None;
+        for part in sdp.split("\nm=").skip(1) {
+            let mut lines = part.lines();
+            let mut items = lines.next().unwrap_or_default().split_whitespace();
+            if items.next() != Some("audio") {
+                continue;
+            }
+            items.next();
+            if items.next() != Some("RTP/AVP") {
+                continue;
+            }
+            let control = lines
+                .find_map(|s| s.strip_prefix("a=control:"))
+                .unwrap_or("*");
+            for value in items {
+                let Ok(pt) = value.parse::<u8>() else {
+                    continue;
+                };
+                let map = part
+                    .lines()
+                    .find_map(|s| s.strip_prefix(&format!("a=rtpmap:{pt} ")));
+                if let Some(format) = Format::new(pt, map) {
+                    chosen = Some((format, control));
+                    break;
+                }
+            }
+            if chosen.is_some() {
+                break;
+            }
+        }
+        let (format, track) = chosen.ok_or("Expected a PCMA, PCMU or L16 RTSP audio track")?;
+        let base = field(&h, "Content-Base").unwrap_or(url);
+        let path = if track == "*" {
+            url.to_owned()
+        } else if track.starts_with("rtsp://") {
+            track.to_owned()
+        } else if track.starts_with('/') {
+            format!("rtsp://{name}{track}")
+        } else {
+            format!("{}/{}", base.trim_end_matches('/'), track)
+        };
+        if path.chars().any(|v| v.is_control() || v.is_whitespace()) {
+            return Err("Invalid RTSP control address".into());
+        }
+        let (h, _) = c.request(
+            "SETUP",
+            &path,
+            "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n",
+        )?;
+        let transport = field(&h, "Transport").ok_or("Missing RTSP transport")?;
+        c.channel = transport
+            .split("interleaved=")
+            .nth(1)
+            .and_then(|v| v.split('-').next()?.parse().ok())
+            .ok_or("RTSP requires interleaved TCP")?;
+        let id = field(&h, "Session")
+            .ok_or("Missing RTSP session")?
+            .split(';')
+            .next()
+            .unwrap();
+        if id.is_empty() || id.chars().any(char::is_control) {
+            return Err("Invalid RTSP session".into());
+        }
+        c.session = format!("Session: {id}\r\n");
+        c.request("PLAY", url, "Range: npt=0.000-\r\n")?;
+        Ok((c, format))
+    }
+    fn receive(&mut self) -> Result<Option<Vec<u8>>> {
+        let mut h = [0; 4];
+        loop {
+            if let Err(e) = self.socket.read_exact(&mut h) {
+                if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                    return Ok(None);
+                }
+                return Err(e.to_string());
+            }
+            if h[0] != b'$' {
+                return Err("Expected interleaved RTP".into());
+            }
+            let mut data = vec![0; u16::from_be_bytes([h[2], h[3]]) as usize];
+            self.socket
+                .read_exact(&mut data)
+                .map_err(|e| e.to_string())?;
+            if h[1] == self.channel {
+                return Ok(Some(data));
+            }
+        }
+    }
+}
+impl Drop for Control {
+    fn drop(&mut self) {
+        if !self.session.is_empty() {
+            let _ = write!(
+                self.socket,
+                "TEARDOWN {} RTSP/1.0\r\nCSeq: {}\r\n{}\r\n",
+                self.url,
+                self.seq + 1,
+                self.session
+            );
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Format {
+    pt: u8,
+    rate: usize,
+    channels: usize,
+    tag: usize,
+    bits: usize,
+}
+impl Format {
+    fn new(pt: u8, map: Option<&str>) -> Option<Self> {
+        let mut fields = map
+            .unwrap_or(match pt {
+                0 => "PCMU/8000",
+                8 => "PCMA/8000",
+                10 => "L16/44100/2",
+                11 => "L16/44100",
+                _ => "",
+            })
+            .split('/');
+        let (tag, bits) = match fields.next()?.to_ascii_uppercase().as_str() {
+            "PCMU" => (7, 8),
+            "PCMA" => (6, 8),
+            "L16" => (1, 16),
+            _ => return None,
+        };
+        let rate = fields.next()?.parse().ok()?;
+        let channels = fields.next().unwrap_or("1").parse().ok()?;
+        if !(1..=2).contains(&channels) || !(8000..=192000).contains(&rate) {
+            return None;
+        }
+        Some(Self {
+            pt,
+            tag,
+            bits,
+            rate,
+            channels,
+        })
+    }
+}
+enum Source {
+    Socket(UdpSocket),
+    Control(Control),
+}
+pub(crate) struct Stream {
+    source: Source,
+    format: Option<Format>,
+    ssrc: Option<u32>,
+    last: Option<u16>,
+    next: Option<u32>,
+}
+impl Stream {
+    pub(crate) fn open(url: &str) -> Result<Media> {
+        let (source, format) = if let Some(bind) = url.strip_prefix("rtp://") {
+            let addr = bind
+                .parse::<SocketAddr>()
+                .map_err(|_| "Use rtp://IP:port")?;
+            let socket = if let std::net::IpAddr::V4(group) = addr.ip()
+                && group.is_multicast()
+            {
+                let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, addr.port()))
+                    .map_err(|e| e.to_string())?;
+                socket
+                    .join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
+                    .map_err(|e| e.to_string())?;
+                socket
+            } else {
+                UdpSocket::bind(addr).map_err(|e| e.to_string())?
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .map_err(|e| e.to_string())?;
+            (Source::Socket(socket), None)
+        } else {
+            let (control, format) = Control::connect(url)?;
+            (Source::Control(control), Some(format))
+        };
+        let mut stream = Self {
+            source,
+            format,
+            ssrc: None,
+            last: None,
+            next: None,
+        };
+        let mut m = Media::default();
+        m.samples = stream.read()?.ok_or("No RTP packets")?;
+        m.rate = stream.format.unwrap().rate as u32;
+        m.rtp = Some(Box::new(stream));
+        Ok(m)
+    }
+    pub(crate) fn read(&mut self) -> Result<Option<Vec<[f32; 2]>>> {
+        let start = Instant::now();
+        loop {
+            index::active().ok_or("Open cancelled")?;
+            if start.elapsed() > Duration::from_secs(12) {
+                return Err("Timed out waiting for RTP audio".into());
+            }
+            let data = match &mut self.source {
+                Source::Control(c) => match c.receive()? {
+                    Some(v) => v,
+                    None => return Ok(None),
+                },
+                Source::Socket(socket) => {
+                    let mut buf = vec![0; 65536];
+                    match socket.recv_from(&mut buf) {
+                        Ok((n, _)) => buf.truncate(n),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                    buf
+                }
+            };
+            if let Some(v) = self.packet(&data) {
+                return Ok(Some(v));
+            }
+        }
+    }
+    fn packet(&mut self, b: &[u8]) -> Option<Vec<[f32; 2]>> {
+        if b.len() < 12 || b[0] >> 6 != 2 {
+            return None;
+        }
+        let pt = b[1] & 127;
+        let f = self.format.or_else(|| Format::new(pt, None))?;
+        if pt != f.pt {
+            return None;
+        }
+        let seq = u16::from_be_bytes([b[2], b[3]]);
+        let ts = u32::from_be_bytes(b[4..8].try_into().ok()?);
+        let ssrc = u32::from_be_bytes(b[8..12].try_into().ok()?);
+        if self.ssrc.is_some_and(|id| id != ssrc)
+            || self
+                .last
+                .is_some_and(|last| seq.wrapping_sub(last) as i16 <= 0)
+        {
+            return None;
+        }
+        let mut start = 12 + 4 * (b[0] as usize & 15);
+        if b[0] & 16 != 0 {
+            start +=
+                4 + 4 * u16::from_be_bytes(b.get(start + 2..start + 4)?.try_into().ok()?) as usize
+        }
+        let pad = if b[0] & 32 != 0 {
+            *b.last()? as usize
+        } else {
+            0
+        };
+        let payload = b.get(start..b.len().checked_sub(pad)?)?;
+        if payload.is_empty() {
+            return None;
+        }
+        let mut m = Media::default();
+        let gap = ts.wrapping_sub(self.next.unwrap_or(ts)) as usize;
+        if gap <= f.rate / 2 {
+            m.samples.resize(gap, [0.; 2])
+        }
+        let before = m.samples.len();
+        m.pcm(payload, f.rate, f.channels, f.bits, f.tag, true)?;
+        self.ssrc = Some(ssrc);
+        self.last = Some(seq);
+        self.next = Some(ts.wrapping_add((m.samples.len() - before) as u32));
+        self.format = Some(f);
+        Some(m.samples)
+    }
+}

@@ -20,6 +20,7 @@ mod mpeg;
 pub mod network;
 pub mod png;
 mod qmf;
+mod rtp;
 mod sbr;
 mod stream;
 pub mod text;
@@ -60,6 +61,7 @@ pub struct Media {
     pub timeline: Timeline,
     recovery: bool,
     pub recovered: u64,
+    rtp: Option<Box<rtp::Stream>>,
     radio: Option<Box<network::Radio>>,
     temporary: Option<network::Temp>,
 }
@@ -102,6 +104,7 @@ impl Default for Media {
             recovery: false,
             recovered: 0,
             radio: None,
+            rtp: None,
             temporary: None,
         }
     }

@@ -24,6 +24,8 @@ pub fn remote(p: &Path) -> bool {
             || s.starts_with("http://")
             || s.starts_with("radio+https://")
             || s.starts_with("radio+http://")
+            || s.starts_with("rtp://")
+            || s.starts_with("rtsp://")
     })
 }
 fn check(url: &str) -> Result<(), String> {
@@ -259,6 +261,9 @@ fn hls(url: &str, file: &mut File, limit: u64, depth: usize) -> Result<(), Strin
 }
 pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
     let url = path.to_str().ok_or("Invalid network path")?;
+    if url.starts_with("rtp://") || url.starts_with("rtsp://") {
+        return crate::rtp::Stream::open(url);
+    }
     if let Some(url) = url.strip_prefix("radio+") {
         return Radio::open(url);
     }
@@ -380,11 +385,14 @@ impl Radio {
 }
 impl Media {
     pub fn is_radio(&self) -> bool {
-        self.radio.is_some()
+        self.radio.is_some() || self.rtp.is_some()
     }
     pub fn radio_packet(&mut self) -> Result<Option<Vec<[f32; 2]>>, String> {
         if !self.samples.is_empty() {
             return Ok(Some(std::mem::take(&mut self.samples)));
+        }
+        if let Some(s) = &mut self.rtp {
+            return s.read();
         }
         self.radio.as_mut().ok_or("Radio closed")?.read()
     }
