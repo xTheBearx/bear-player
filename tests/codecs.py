@@ -1433,7 +1433,13 @@ with tempfile.TemporaryDirectory() as temp:
         for mb in range(80):
             residual+="0"+zero+mask+"0000011001"+("10111" if mb==0 else "")
             residual+=f"{mb%64:06b}010000"
-        return motion,residual
+        # Both axes use four-tap filtering. The third P picture
+        # references the accumulated motion and residual above.
+        mode="1" if i<4 else "001"
+        diagonal=["00010","00100","0011","000000000001"][m]
+        cubic=prefix+"001100"+mode+"00000"+f"{m:02b}"*2+"1100"+diagonal
+        cubic+=f"{i%4:02b}{(i+1)%4:02b}"+"1"*79
+        return motion,residual,cubic
     for profile,tag in [(0x06,"simple"),(0x46,"main")]:
         header[extra:extra+4]=bytes([profile,0xa1,0x80,0x0d])
         movie=bytearray(header)
@@ -1459,7 +1465,7 @@ with tempfile.TemporaryDirectory() as temp:
         name=f"vc1-{tag}"
         (root/(name+".avi")).write_bytes(movie)
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
-        compare_video(name+".wmv",30)
+        compare_video(name+".wmv",36)
         example("seek",name+".wmv")
     # Advanced profile sequence, entry point and progressive pictures.
     # Start code emulation prevention applies independently to each unit.
@@ -1495,7 +1501,7 @@ with tempfile.TemporaryDirectory() as temp:
         movie+=unit(13,"010011001"+"1010"+"0"*8+"0000110")
     (root/"advanced.vc1").write_bytes(movie)
     ff("-r","25","-f","vc1","-i","advanced.vc1","-c","copy","-packet_size","512","advanced.wmv")
-    compare_video("advanced.wmv",40)
+    compare_video("advanced.wmv",48)
     example("seek","advanced.wmv")
     # Cross multiple ASF packets per intra picture, including a partial
     # bottom macroblock row. Exercise independent sound and image seeks.

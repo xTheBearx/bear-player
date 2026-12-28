@@ -350,7 +350,7 @@ impl Sequence {
         let frame = if distance == 0 {
             self.decode(data, w, h)?
         } else {
-            let mut frame = decoder.reference.as_ref()?.clone();
+            let mut frame = decoder.reference.take()?;
             self.predicted(data, w, h, Some((&mut frame, distance)))?;
             frame
         };
@@ -490,9 +490,7 @@ impl Sequence {
                     vectors[x + 1] = mv;
                     // Keep predictors within the one-macroblock border. Larger
                     // excursions require the profile-specific pullback rules.
-                    if mv.iter().any(|v| v.abs() > 32)
-                        || (!bilinear && mv.iter().any(|v| v % 4 != 0))
-                    {
+                    if mv.iter().any(|v| v.abs() > 32) {
                         return None;
                     }
                     let mask = if symbol >= 37 {
@@ -547,10 +545,27 @@ impl Sequence {
                             )
                         };
                         let src = &frame[start..start + stride * rows];
+                        // Advanced profile extends the coded picture edges,
+                        // not the macroblock padding used by Simple and Main.
+                        let bounds = if self.advanced.is_none() {
+                            [stride, rows]
+                        } else if j < 4 {
+                            [w, h]
+                        } else {
+                            [w.div_ceil(2), h.div_ceil(2)]
+                        };
                         for (i, r) in residual.iter().enumerate() {
                             let px = bx + i % 8;
                             let py = by + i / 8;
-                            let pred = bilinear_sample(src, stride, rows, px, py, v, rounding);
+                            let pred = interpolate(
+                                src,
+                                stride,
+                                bounds,
+                                [px, py],
+                                v,
+                                rounding,
+                                j < 4 && !bilinear,
+                            );
                             output[start + py * stride + px] = (pred + r).clamp(0, 255) as u8;
                         }
                     }
@@ -822,21 +837,58 @@ fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i3
     }
     Some(d)
 }
-fn bilinear_sample(
+// ST 421 section 8.3.6.5.2. Two-axis prediction retains extra
+// precision between vertical and horizontal four-tap filters.
+fn interpolate(
     src: &[u8],
-    w: usize,
-    h: usize,
-    x: usize,
-    y: usize,
+    stride: usize,
+    [w, h]: [usize; 2],
+    [x, y]: [usize; 2],
     v: [i32; 2],
     round: bool,
+    cubic: bool,
 ) -> i32 {
     let [dx, dy] = v.map(|d| d & 3);
     let sample = |i: i32, j: i32| {
         let sx = (x as i32 + (v[0] >> 2) + i).clamp(0, w as i32 - 1);
         let sy = (y as i32 + (v[1] >> 2) + j).clamp(0, h as i32 - 1);
-        src[sy as usize * w + sx as usize] as i32
+        src[sy as usize * stride + sx as usize] as i32
     };
+    if dx == 0 && dy == 0 {
+        return sample(0, 0);
+    }
+    if cubic {
+        const F: [[i32; 4]; 4] = [[0; 4], [-4, 53, 18, -3], [-1, 9, 9, -1], [-3, 18, 53, -4]];
+        let apply = |phase: i32, p: [i32; 4]| {
+            F[phase as usize]
+                .iter()
+                .zip(p)
+                .map(|(a, b)| a * b)
+                .sum::<i32>()
+        };
+        let bits = |phase| if phase == 2 { 4 } else { 6 };
+        let r = i32::from(round);
+        let shift = if dx == 0 {
+            bits(dy)
+        } else {
+            bits(dx) + bits(dy) - 7
+        };
+        let column = |i| {
+            if dy == 0 {
+                return sample(i, 0);
+            }
+            let t = apply(dy, std::array::from_fn(|j| sample(i, j as i32 - 1)));
+            (t + (1 << (shift - 1)) - 1 + r) >> shift
+        };
+        let value = if dx == 0 {
+            column(0)
+        } else {
+            let n = if dy == 0 { bits(dx) } else { 7 };
+            let t = apply(dx, std::array::from_fn(|i| column(i as i32 - 1)));
+            (t + (1 << (n - 1)) - r) >> n
+        };
+        return value.clamp(0, 255);
+    }
     let row = |j| sample(0, j) * (4 - dx) + sample(1, j) * dx;
     (row(0) * (4 - dy) + row(1) * dy + 8 - i32::from(round)) >> 4
 }

@@ -139,13 +139,15 @@ through ASF playback. Complete, unfragmented all-skip P pictures and
 Advanced skipped frames reuse the preceding reference during indexed seeks.
 High-rate AC coding uses ST 421 tables 219–232 for small quantizer indices.
 Progressive P pictures support one motion vector per macroblock, bilinear
-half-pixel prediction, integer displacements and fixed 8×8 inter residuals.
-The decoder retains the full padded reference for motion compensation. Each
-vector component is limited to eight pixels. Mixed and intra macroblocks
-in P pictures, intensity compensation and variable block sizes are unsupported.
-Other inter pictures, loop and overlap filtering, range
-reduction and scaled pictures
-remain unsupported. Progressive Advanced profile (WVC1) also supports I and BI
+half-pixel prediction, bicubic half- and quarter-pixel luma prediction,
+integer displacements and fixed 8×8 inter residuals. Two-dimensional bicubic
+filtering rounds after each axis and clips after the horizontal pass.
+The decoder retains the full padded reference for motion compensation.
+Advanced profile sampling extends the coded edges instead of reading
+macroblock padding. Each vector component is limited to eight pixels.
+Unsupported features include mixed and intra macroblocks in P pictures,
+intensity compensation, variable block sizes, B pictures, loop and overlap
+filtering, range reduction and scaled pictures. Progressive Advanced profile (WVC1) also supports I and BI
 pictures in ASF with a fixed sequence and entry point. The decoder removes
 start code emulation prevention and reads all seven bitplane modes including
 NORM6 and differential AC prediction. Slices, field coding, HRD, range mapping,
