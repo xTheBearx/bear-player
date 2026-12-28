@@ -179,7 +179,10 @@ available inter neighbors and break ties in favor of the opposite field.
 Two-reference P fields select the dominant or alternate reference per
 macroblock and scale neighboring vectors for the signaled reference distance.
 Tests cover all eight two-reference tables, both field positions and the
-four distance ranges. Nonzero B-field motion differences remain unsupported.
+four distance ranges. B fields decode signed motion differences in all eight two-reference tables
+and maintain independent forward and backward vector histories. The first
+backward field uses the distinct scaling constants in ST 421 Table 115.
+Direct B fields still require stationary anchors.
 Intra refresh in P and B fields supports all eight one-vector mode
 tables, optional coded patterns, DC and AC prediction, field-local
 coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.

@@ -2899,6 +2899,33 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",15)
         example("seek",name+".wmv")
+    # Tables 132–139. Alternate the selected reference parity and
+    # keep independent forward/backward prediction histories.
+    altbooks=[["11010","0110"],["11101","1000"],["00010","10101"],["10110","1001"],["111001","0110"],["0010","11111"],["01110","0000"],["0010","0001"]]
+    diffbooks=[["1100","1111"],["011","1111"],["0100","1011"],["000","011"],["0101","1101"],["1101","1001"],["001","0100"],["11","010"]]
+    for variant in range(16):
+        case=variant%8
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100000000011000")
+        for i in range(8):
+            order=str(i%2)+f"0{(i//2)%2}0"
+            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            if not i:
+                continue
+            for j in range(2):
+                book=(i+j)%8
+                body="100111"+"00000"+"000"+f"{book:03b}"+"000"+"110"
+                for mb in range(40):
+                    mode=case%4 if case%4!=3 else (mb+i+j)%3
+                    body+="001"+("1","00","0111")[mode]
+                    for d in range(2 if mode==2 else 1):
+                        axis=(case//4+d)%2
+                        body+=(altbooks if variant>=8 and mb%7==0 else diffbooks)[book][axis]+str((mb+i+j+d)%2)
+                stream+=unit(13-j,("11100"+order+"000" if not j else "")+body)
+        name=f"bmov{variant}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",15)
+        example("seek",name+".wmv")
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):

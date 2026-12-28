@@ -553,6 +553,7 @@ pub(crate) struct Decoder {
     reference: Option<Vec<u8>>,
     past: Option<Vec<u8>>,
     colocated: Vec<[i32; 2]>,
+    field_distance: usize,
 }
 impl Decoder {
     pub(crate) fn decode(

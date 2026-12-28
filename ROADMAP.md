@@ -117,7 +117,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Intra refresh in interlaced VC-1 P and B frames with directional AC prediction and mixed skipped blocks
 - [x] Separate-field intra refresh in P and B fields with raw direction maps, AC prediction and loop filtering
 - [x] Mixed direct and explicit B-field prediction with dominant field selection and opposite-parity ties
-- [ ] VC-1 B-field motion differences and remaining B modes
+- [x] Nonzero B-field motion differences, independent directional predictors and reference polarity scaling
+- [ ] VC-1 direct B-field motion from moving anchors and remaining multi-vector field modes
 - [x] Linear unencrypted DVD navigation, chapters and native direct-jump menus
 - [x] DVD menu selection and chapter seeking for non-interleaved camera angles
 - [x] Interleaved DVD angles with NAV-based cell selection across VOB files

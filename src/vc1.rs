@@ -865,10 +865,11 @@ impl Sequence {
             }
         }
         if self.advanced.is_some_and(|a| a.interlace)
-            && self.advanced_type(data) == Some(0)
+            && matches!(self.advanced_type(data), Some(0 | 12))
             && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
         {
-            let frame = self.field_pair(data, pos, w, h, Some(decoder))?;
+            let (frame, refdist) = self.field_pair(data, pos, w, h, Some(decoder))?;
+            decoder.field_distance = refdist;
             decoder.past = decoder.reference.take();
             decoder.colocated = vec![[0; 2]; w.div_ceil(16) * h.div_ceil(16)];
             return decoder.present(frame, w, h);
@@ -881,7 +882,7 @@ impl Sequence {
                     && let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12])
                 {
                     return super::Decoder::crop(
-                        &self.field_pair(data, pos, w, h, Some(decoder))?,
+                        &self.field_pair(data, pos, w, h, Some(decoder))?.0,
                         w,
                         h,
                     );
@@ -1741,7 +1742,7 @@ impl Sequence {
         }
         if self.advanced.is_some_and(|adv| adv.interlace) {
             if let Some(pos) = data.windows(4).position(|v| v == [0, 0, 1, 12]) {
-                return self.field_pair(data, pos, w, h, None);
+                return Some(self.field_pair(data, pos, w, h, None)?.0);
             }
         }
         let mut interlaced = false;
@@ -1787,7 +1788,7 @@ impl Sequence {
         w: usize,
         h: usize,
         decoder: Option<&super::Decoder>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>, usize)> {
         let adv = self.advanced?;
         let first = self.payload(&data[..pos], w, h)?;
         let mut rest = &data[pos..];
@@ -1815,10 +1816,14 @@ impl Sequence {
         let rounding = b.flag()?;
         b.skip(1)?;
         let mut refdist = 0;
+        let mut distances = [0; 2];
         if pair >= 4 {
-            if b.get(3)? == 7 && b.get(4)? >= 14 {
-                return None;
-            }
+            let code = b.get(3)?;
+            let code = if code == 7 { 7 + b.get(4)? } else { code };
+            let fraction = *B_SCALE.get(code)? as usize;
+            let span = decoder.map_or(0, |d| d.field_distance);
+            distances[0] = (span * fraction) >> 8;
+            distances[1] = span.saturating_sub(distances[0] + 1);
         } else if self.refdist {
             refdist = b.get(2)?;
             if refdist == 3 {
@@ -1843,7 +1848,7 @@ impl Sequence {
                 refdist,
             )?
         } else if matches!(pair, 4 | 5) {
-            self.b_field(b, w, h, !top_first, rounding, None, decoder?)?
+            self.b_field(b, w, h, !top_first, rounding, None, decoder?, distances)?
         } else {
             self.intra_plane_set(b, w, fh, false)?
         };
@@ -1856,6 +1861,7 @@ impl Sequence {
                 rounding,
                 Some(&first),
                 decoder?,
+                distances,
             )?
         } else if matches!(pair, 1 | 3) {
             self.predict_field(
@@ -1886,7 +1892,7 @@ impl Sequence {
             }
             start += stride * (fh.next_multiple_of(16) / factor);
         }
-        Some(output)
+        Some((output, refdist))
     }
     // ST 421 Tables 89, 95 and 110. Direct B fields without residuals
     // can average same-parity anchors when the future motion is zero.
@@ -1899,17 +1905,17 @@ impl Sequence {
         rounding: bool,
         paired: Option<&[u8]>,
         decoder: &super::Decoder,
+        distances: [usize; 2],
     ) -> Option<Vec<u8>> {
         let (q, index, half, uniform) = self.quant(&mut b)?;
         if self.advanced?.post {
             b.skip(2)?;
         }
-        for enabled in [self.extended, self.extended_dmv] {
+        let mut ranges = [0; 2];
+        for (level, enabled) in ranges.iter_mut().zip([self.extended, self.extended_dmv]) {
             if enabled {
-                for _ in 0..3 {
-                    if !b.flag()? {
-                        break;
-                    }
+                while *level < 3 && b.flag()? {
+                    *level += 1;
                 }
             }
         }
@@ -1938,7 +1944,9 @@ impl Sequence {
         }
         let cubic = mode != if q <= 12 { 3 } else { 0 };
         let mut field = vec![0; mw * mh * 384];
-        let mut polarity = vec![None; mw * mh];
+        let mut polarity = [vec![None; mw * mh], vec![None; mw * mh]];
+        let mut vectors = [vec![[0; 2]; mw * mh], vec![[0; 2]; mw * mh]];
+        let halfpel = !cubic || mode == 2;
         let stationary = decoder.colocated.iter().all(|v| *v == [0, 0]);
         for k in 0..mw * mh {
             let symbol = inter_symbol(&mut b, &FIELD_ONE[codes.mode])?;
@@ -1951,9 +1959,7 @@ impl Sequence {
             }
             let coded = symbol >= 4;
             let moving = symbol & 1 != 0;
-            if moving {
-                return None;
-            }
+
             let f = match &forward {
                 Some(flags) => flags[k],
                 None => b.flag()?,
@@ -1964,39 +1970,89 @@ impl Sequence {
                 Prediction::Backward
             } else if !b.flag()? {
                 Prediction::Direct
-            } else if !b.flag()? {
-                Prediction::Interpolated
             } else {
-                return None;
-            }; // INTERPMVP carries a second vector.
+                Prediction::Interpolated
+            };
+            let second = prediction == Prediction::Interpolated && b.flag()?;
             let direct = prediction == Prediction::Direct;
             if direct && !stationary {
                 return None;
             }
-            // ST 421 §10.3.5.4.3.3. Direct motion uses the same parity.
-            // Explicit motion follows its neighbors, with opposite parity
-            // on ties. Intra neighbors have no reference to contribute.
-            let mut votes = 0;
-            let mut vote = |i: usize| match polarity[i] {
-                Some(true) => votes += 1,
-                Some(false) => votes -= 1,
-                None => {}
-            };
-            if k % mw != 0 {
-                vote(k - 1);
-            }
-            if k >= mw {
-                vote(k - mw);
-                if mw > 1 {
-                    vote(if k % mw + 1 == mw {
-                        k - mw - 1
+            // Each direction maintains a separate reference field and vector
+            // context, even if only the other direction contributes pixels.
+            for dir in 0..2 {
+                let coded = if dir == 0 {
+                    moving && !direct && prediction != Prediction::Backward
+                } else {
+                    second || moving && prediction == Prediction::Backward
+                };
+                let (delta, flip) = if coded {
+                    field_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+                } else {
+                    ([0; 2], false)
+                };
+                let above = k.checked_sub(mw);
+                let left = if k % mw != 0 { Some(k - 1) } else { None };
+                let side = above.and_then(|i| {
+                    if mw == 1 {
+                        None
+                    } else if k % mw == mw - 1 {
+                        Some(i - 1)
                     } else {
-                        k - mw + 1
-                    });
+                        Some(i + 1)
+                    }
+                });
+                let votes = [above, left, side]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| polarity[dir][i])
+                    .map(|v| if v { 1 } else { -1 })
+                    .sum::<i32>();
+                let same = direct || (votes > 0) ^ flip;
+                polarity[dir][k] = Some(same);
+                if direct {
+                    continue;
                 }
+                let candidate = |i: Option<usize>| {
+                    let i = i?;
+                    let mut mv = vectors[dir][i];
+                    if polarity[dir][i]? != same {
+                        for axis in 0..2 {
+                            let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                            mv[axis] = if dir == 1 && paired.is_none() {
+                                scale_backward(mv[axis], axis, same, distances[dir], limit)
+                            } else {
+                                scale_field(
+                                    mv[axis],
+                                    axis,
+                                    same,
+                                    paired.is_some(),
+                                    distances[dir],
+                                    limit,
+                                )
+                            };
+                        }
+                    }
+                    Some(mv)
+                };
+                let mut v = match (candidate(above), candidate(left), candidate(side)) {
+                    (Some(a), c, Some(d)) => {
+                        let l = c.unwrap_or_default();
+                        std::array::from_fn(|i| a[i].clamp(l[i].min(d[i]), l[i].max(d[i])))
+                    }
+                    (None, Some(l), Some(d)) => {
+                        std::array::from_fn(|i| 0i32.clamp(l[i].min(d[i]), l[i].max(d[i])))
+                    }
+                    (a, c, d) => a.or(c).or(d).unwrap_or_default(),
+                };
+                for axis in 0..2 {
+                    let limit = 1 << (WIDTHS[ranges[0]][axis] - 1 - axis);
+                    let bias = i32::from(!same && bottom && axis == 1);
+                    v[axis] =
+                        (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
+                }
+                vectors[dir][k] = v;
             }
-            let same = direct || votes > 0;
-            polarity[k] = Some(same);
             let mut base = 0;
             let mut dest = 0;
             for factor in [1, 2, 2] {
@@ -2011,31 +2067,47 @@ impl Sequence {
                     None => (&past[opposite..], stride * 2),
                 };
                 let ahead = &future[opposite..];
+                let offsets = [0usize, 1].map(|dir| {
+                    let mut mv = vectors[dir][k].map(|v| v << halfpel as usize);
+                    if factor == 2 {
+                        mv = mv.map(|v| (v + i32::from(v & 3 == 3)) >> 1);
+                    }
+                    if polarity[dir][k] != Some(true) {
+                        mv[1] += if bottom { 2 } else { -2 };
+                    }
+                    if factor == 2 && self.fast_uv {
+                        mv = mv.map(|v| v / 2 * 2);
+                    }
+                    mv
+                });
                 for row in k / mw * side..(k / mw + 1) * side {
-                    let y = 2 * row.min(visible - 1) + usize::from(bottom);
                     for x in k % mw * side..(k % mw + 1) * side {
-                        let sample = |src: &[u8], pitch, anchor: &[u8]| {
-                            if same {
-                                return anchor[base + y * stride + x] as i32;
-                            }
+                        let sample = |dir: usize| {
+                            let (src, pitch) = if polarity[dir][k] == Some(true) {
+                                (
+                                    &[past, future][dir][base + usize::from(bottom) * stride..],
+                                    stride * 2,
+                                )
+                            } else if dir == 0 {
+                                (previous, step)
+                            } else {
+                                (ahead, stride * 2)
+                            };
                             interpolate(
                                 src,
                                 pitch,
-                                [stride, visible],
+                                [w.div_ceil(factor), visible],
                                 [x, row],
-                                [0, if bottom { 2 } else { -2 }],
+                                offsets[dir],
                                 rounding,
                                 cubic && factor == 1,
                             )
                         };
                         let value = match prediction {
-                            Prediction::Forward => sample(previous, step, past),
-                            Prediction::Backward => sample(ahead, stride * 2, future),
+                            Prediction::Forward => sample(0),
+                            Prediction::Backward => sample(1),
                             Prediction::Interpolated | Prediction::Direct => {
-                                (sample(previous, step, past)
-                                    + sample(ahead, stride * 2, future)
-                                    + 1)
-                                    >> 1
+                                (sample(0) + sample(1) + 1) >> 1
                             }
                         };
                         field[dest + row * stride + x] = value as u8;
@@ -3406,6 +3478,27 @@ fn motion_predictor(p: &[FrameMotion], k: usize, w: usize, slot: usize, field: b
 }
 // ST 421 Figure 119 and Tables 113–114. Motion is expressed in
 // the field's native precision. Scale the candidates before the median.
+// ST 421 Table 115. Backward references in the first B field
+// reverse the role of same- and opposite-parity scaling.
+fn scale_backward(n: i32, axis: usize, same: bool, dist: usize, limit: i32) -> i32 {
+    let [scale, near, far, x, y, dx, dy] = [
+        [171, 384, 230, 43, 11, 26, 7],
+        [205, 320, 239, 51, 13, 17, 4],
+        [219, 299, 244, 55, 14, 12, 3],
+        [228, 288, 246, 57, 14, 10, 3],
+    ][dist.min(3)];
+    if same {
+        return n * scale >> 8;
+    }
+    let v = if n.abs() > [255, 63][axis] {
+        n
+    } else if n.abs() < [x, y][axis] {
+        n * near >> 8
+    } else {
+        (n * far >> 8) + n.signum() * [dx, dy][axis]
+    };
+    v.clamp(-limit, limit - 1)
+}
 fn scale_field(n: i32, axis: usize, same: bool, second: bool, distance: usize, limit: i32) -> i32 {
     let [opp, near, far, x, y, dx, dy] = [
         [
