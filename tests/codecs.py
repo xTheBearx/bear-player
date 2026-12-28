@@ -382,6 +382,18 @@ with tempfile.TemporaryDirectory() as temp:
         pixels=example("rgb",name)
         assert len(pixels)==768 and max(abs(p-level) for p in pixels)<=2, (transfer,pixels[:3])
         example("seek",name)
+    # Force both fragmented and multi-object ASF packets.
+    for codec in ("pcm_s16le","pcm_mulaw","mp2","mp3","ac3"):
+        name=f"audio-{codec}.asf"
+        ff("-f","lavfi","-i","sine=frequency=901:duration=2:sample_rate=48000",
+           "-ac","2","-c:a",codec,"-packet_size","512",name)
+        actual=array.array("f",example("pcm",name))
+        ref=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(actual)==len(ref)>180000,(name,len(actual),len(ref))
+        rms=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/len(ref))
+        assert rms<0.0001,(name,rms)
+        example("seek",name)
+    print("ASF fragmented and packed audio, PCM comparison and seek OK")
     # Two 48 kHz tones (440 Hz core, 960 Hz extension) sharing one 32 ms
     # interval. The custom map starts after chanmape at bit 52 of stream 1.
     raw=base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())

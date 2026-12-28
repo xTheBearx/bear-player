@@ -1,3 +1,5 @@
+#[path = "asf.rs"]
+pub(crate) mod asf;
 // H.222.0 / ISO 13818-1. Reassemble PSI and PES payloads independently.
 // Discontinuities are reported instead of splicing unrelated reference data.
 use super::*;

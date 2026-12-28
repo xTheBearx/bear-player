@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 enum Layout {
+    Asf(Box<transport::asf::Reader>),
     Mpeg(Box<mpeg::Indexed>),
     Flac(Flac),
     Audio(Box<Compressed>),
@@ -43,6 +44,11 @@ impl Stream {
                 let c = Compressed::index(&mut file, p, end, index::Cache::for_file(path))?;
                 let count = c.frames * c.unit;
                 (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+            }
+            [0x30, 0x26, 0xb2, 0x75] => {
+                file.rewind().ok()?;
+                let (a, n) = transport::asf::Reader::open(path, &mut file)?;
+                (Layout::Asf(Box::new(a)), 0, 1, n)
             }
             [0, 0, 1, 179] => {
                 let c = mpeg::Indexed::scan(&mut file)?;
@@ -186,7 +192,7 @@ impl Stream {
         };
         if stride == 0
             || len == 0
-            || (!matches!(layout, Layout::Audio(_) | Layout::Flac(_))
+            || (!matches!(layout, Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_))
                 && base.checked_add(len)? > end)
             || len % stride as u64 != 0
         {
@@ -202,6 +208,9 @@ impl Stream {
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let n = n.min(self.count - 1);
+        if let Layout::Asf(a) = &mut self.layout {
+            return a.load(m, n);
+        }
         if let Layout::Mpeg(c) = &mut self.layout {
             c.load(&mut self.file, m, n)?;
             m.origin = n;
@@ -228,7 +237,7 @@ impl Stream {
         m.frames.clear();
         m.origin = start;
         match &self.layout {
-            Layout::Mpeg(_) | Layout::Audio(_) | Layout::Flac(_) => unreachable!(),
+            Layout::Mpeg(_) | Layout::Audio(_) | Layout::Flac(_) | Layout::Asf(_) => unreachable!(),
             Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
             Layout::Au(h) => {
                 let mut data = h.clone();

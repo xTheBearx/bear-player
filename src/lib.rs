@@ -150,6 +150,7 @@ impl Media {
         let mut m = Self::default();
         match b.get(..4)? {
             _ if b.starts_with(&[255, 216, 255]) => images::jpeg(&mut m, b)?,
+            [0x30, 0x26, 0xb2, 0x75] => transport::asf::decode(&mut m, b)?,
             b"DKIF" => movie::Movie::decode(&mut m, b)?,
             b"GIF8" => images::gif(&mut m, b)?,
             _ if b.starts_with(b"BM") => images::bmp(&mut m, b)?,

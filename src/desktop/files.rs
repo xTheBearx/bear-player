@@ -106,6 +106,7 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
                     extension(p).as_str(),
                     "ac3"
                         | "eac3"
+                        | "asf"
                         | "ec3"
                         | "mp2"
                         | "mp3"
