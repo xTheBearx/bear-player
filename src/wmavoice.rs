@@ -167,7 +167,6 @@ struct Synth {
     seed: u64,
     order: usize,
     second: bool,
-    noise: [f64; 64],
     gains: [f64; 6],
     excitation: [f64; HISTORY],
     last_pitch: usize,
@@ -556,6 +555,18 @@ impl Synth {
                 let pair = (frame >> (14 * (1 - block.min(1)))) as usize;
                 let offset = (pair >> 6) & 255;
 
+                // Comfort noise uses one contiguous window per 160 samples.
+                // Advance once even for a partially trimmed frame. Speech
+                // leaves the random position generator untouched.
+                let noise_start = if blocks == 1 && prediction.is_none() {
+                    self.seed ^= self.seed >> 12;
+                    self.seed ^= self.seed << 25;
+                    self.seed ^= self.seed >> 27;
+                    let random = self.seed.wrapping_mul(2685821657736338717);
+                    ((random as u128 * (COMFORT.len() - size + 1) as u128) >> 64) as usize
+                } else {
+                    0
+                };
                 let mut samples = [0.; 160];
                 for n in 0..size {
                     let mut x = if let Some(signal) = &prediction {
@@ -563,20 +574,7 @@ impl Synth {
                     } else if blocks == 2 {
                         FIXED[offset + n] * SCALE[pair & 63]
                     } else {
-                        // xorshift64* scaled to unit variance. Preserve state across trims.
-                        self.seed ^= self.seed >> 12;
-                        self.seed ^= self.seed << 25;
-                        self.seed ^= self.seed >> 27;
-                        let r = (self.seed.wrapping_mul(2685821657736338717) >> 32) as i32;
-                        // Match the short-lag autocorrelation of the excitation.
-                        let white = r as f64 * (3f64.sqrt() / 2147483648.);
-                        let colored = COLOR[1..]
-                            .iter()
-                            .zip(&self.noise)
-                            .fold(white * COLOR[0], |sum, (a, b)| sum + a * b);
-                        self.noise.rotate_right(1);
-                        self.noise[0] = colored;
-                        colored * GAIN[(frame & 255) as usize]
+                        COMFORT[noise_start + n] * GAIN[(frame & 255) as usize]
                     };
                     self.excitation[HISTORY - size + n] = x;
                     for (&c, &y) in a[..self.order].iter().zip(&self.history) {
@@ -766,7 +764,6 @@ impl Track {
             second: flags & 8192 != 0,
             history: [0.; 16],
             seed: 0xe6f237c79a0155bd,
-            noise: [0.; 64],
             gains: [0.; 6],
             excitation: [0.; HISTORY],
             last_pitch: 0,

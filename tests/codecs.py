@@ -1766,12 +1766,23 @@ with tempfile.TemporaryDirectory() as temp:
         def spectrum(x):
             energy=sum(a*a for a in x)
             return math.sqrt(energy/len(x)),[sum(a*b for a,b in zip(x,x[k:]))/energy
-                                             for k in (1,2,3,5,10,20)]
+                                             for k in (1,2,3,5,10,20,46,56,78,119)]
         level,corr=spectrum(actual[::2])
         expected,shape=spectrum(ref)
         error=max(abs(a-b) for a,b in zip(corr,shape))
         print(stem,"level ratio",level/expected,"correlation error",error)
-        assert abs(level/expected-1)<0.12 and error<0.08
+        assert abs(level/expected-1)<0.05 and error<0.065
+        if keep==480:
+            # A fresh position is selected every 160 samples. Compare
+            # frame-to-frame variation independently of overall level.
+            def variation(signal,rms):
+                levels=[math.sqrt(sum(a*a for a in signal[i:i+160])/160)/rms
+                        for i in range(0,len(signal),160)]
+                mean=sum(levels)/len(levels)
+                return math.sqrt(sum((v-mean)**2 for v in levels)/len(levels))
+            difference=abs(variation(actual[::2],level)-variation(ref,expected))
+            print(stem,"frame RMS variation error",difference)
+            assert difference<0.035
 
     check_modes("comfort0.wma", "voice-noise")
     for rate,kbps,ch,bands in [

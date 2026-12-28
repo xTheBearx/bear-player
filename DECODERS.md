@@ -741,11 +741,30 @@ on a long recording. Each 64-superframe checkpoint preserves the random
 generator and both filter histories. Split packets and partial final
 durations retain the same synthesis history as contiguous frames.
 
-The player generates its own comfort noise. The optional NumPy and SciPy
-script in tests/voice_calibration.py estimates the spectral tables, gain
-levels, fixed excitation coefficients and noise correlation from synthetic inputs to an independent
-FFmpeg process. Its stdout reproduces src/wmavoice_tables.rs in the test
-environment. The companion tests/voice_residual_calibration.py estimates
+Type 0 uses a 160-sample excitation window selected from 840 overlapping
+positions. The player makes one deterministic random selection per noise
+frame, including trimmed frames. Speech leaves that generator unchanged.
+The output is repeatable across seeks. Individual noise samples differ
+from the independent decoder because the position sequences differ.
+
+The optional NumPy and SciPy script in tests/voice_calibration.py
+estimates spectral tables, gains and excitation coefficients from
+synthetic inputs to an independent FFmpeg process. Run
+`python tests/voice_calibration.py --comfort-only` to regenerate just
+the 999 noise coefficients. The script inverts a stationary LPC filter
+and identifies adjacent windows by six matching coefficients. It
+requires all 840 positions and checks the fit across all 160 samples
+of every window. The full script also generates the other tables in
+src/wmavoice_tables.rs.
+
+The noise regression compares level, frame-to-frame RMS variation and
+autocorrelation at ten delays between 1 and 119 samples. In a separate
+40-stream synthetic comparison, the mean of the largest absolute
+autocorrelation errors per stream fell from 0.053 to 0.016. This
+comparison used 400 superframes per stream and both spectral offsets
+at 8 and 16 kHz. Real encoder validation is still needed.
+
+The companion tests/voice_residual_calibration.py estimates
 both interpolation banks and the shared residual corrections. It
 reproduces src/wmavoice_residual.rs. The fit is approximate. Among 500
 held-out groups per configuration the 95th percentile of the maximum

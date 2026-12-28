@@ -2,6 +2,7 @@
 
 Requires FFmpeg on PATH, NumPy and SciPy. Run with OPENBLAS_NUM_THREADS=1
 and redirect stdout to a temporary file to inspect the Rust tables.
+Pass --comfort-only to regenerate just the comfort noise table.
 The oracle only sees synthetic WAVs. Two filters driven by the same
 excitation let us solve for both sets of LPC coefficients by eliminating
 that unknown input. Invert one filter to measure subsequent probes.
@@ -13,7 +14,7 @@ import subprocess as sp
 import numpy as np
 import scipy.sparse as ss
 import scipy.sparse.linalg as sl
-from scipy.linalg import solve_toeplitz
+from scipy.spatial import cKDTree
 
 
 def pcm(values, gains=None, flags=0, fixed=None, residual=False):
@@ -124,13 +125,37 @@ def fit():
     t = np.convolve(g, coeff)[:len(g)]
     gains = np.median((t/e).reshape(-1, 160), axis=1)[:256]*np.std(e[160:])
 
-    # Fit an autoregressive noise model from statistics only.
-    coeff, b = excitation(300)
-    e = np.convolve(b, coeff)[160:len(b)]
-    corr = np.array([e[:len(e)-k]@e[k:] for k in range(65)])
-    corr /= corr[0]
-    ar = solve_toeplitz(corr[:-1], corr[1:])
-    return gains, np.r_[np.sqrt(1-corr[1:]@ar), ar]
+    # Recover the excitation codebook from overlapping 160-sample
+    # windows. Six consecutive taps distinguish adjacent positions.
+    # Discard the first frame while the spectral filter settles.
+    coeff, b = excitation(4000)
+    frames = np.convolve(b, coeff)[160:len(b)].reshape(-1, 160)
+    frames /= np.std(e[160:])
+    tree = cKDTree(frames[:, :6])
+    representatives = {min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)}
+    assert len(representatives) == 840
+    following = {}
+    for i in representatives:
+        candidates = tree.query_ball_point(frames[i, 1:7], 1e-4)
+        if candidates:
+            following[i] = min(candidates)
+    start, = representatives.difference(following.values())
+    positions = np.full(len(frames), -1)
+    for offset in range(840):
+        positions[tree.query_ball_point(frames[start, :6], 1e-4)] = offset
+        start = following.get(start)
+    assert start is None and positions.min() == 0
+    taps = positions[:, None] + np.arange(160)
+    shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(taps.ravel())
+    assert len(shape) == 999 and np.std(frames-shape[taps]) < 1e-5
+    return gains, shape
+
+
+def comfort_table(noise):
+    print("#[rustfmt::skip]\nconst COMFORT: [f64; 999] = [")
+    for i in range(0,999,8):
+        print("    "+", ".join(f"{v:.9e}" for v in noise[i:i+8])+",")
+    print("];")
 
 
 def tables(co,shift,gains,noise,wide,offset):
@@ -146,12 +171,7 @@ def tables(co,shift,gains,noise,wide,offset):
     for i in range(0,256,8):
         print("    "+row(gains[i:i+8])[1:-1]+",")
     print("];")
-    print("#[rustfmt::skip]\nconst COLOR: [f64; 65] = [")
-    for i in range(0,65,8):
-        print("    "+row(noise[i:i+8])[1:-1]+",")
-    print("];")
-
-
+    comfort_table(noise)
     print("#[rustfmt::skip]\nconst WIDE: [[f64; 16]; 640] = [")
     for r in wide:
         print("    "+row(r)+",")
@@ -186,5 +206,8 @@ def fixed_tables():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--comfort-only"]:
+        comfort_table(fit()[1])
+        sys.exit(0)
     tables(*spectral(False), *fit(), *spectral(True))
     fixed_tables()
