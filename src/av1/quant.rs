@@ -425,6 +425,7 @@ pub(super) fn tile(
         tables::PAL_Y[4][0],
         tables::PAL_Y[5][0],
     ];
+    let mut fmode = [8949, 12776, 17211, 29558, 32768, 0];
     let mut filter32 = [22343, 32768, 0];
     let mut tx32 = [
         [12986, 15180, 32768, 0],
@@ -470,9 +471,11 @@ pub(super) fn tile(
                 {
                     return None;
                 }
-                if filter && small == 1 && s.read(&mut filter32)? != 0 {
-                    return None;
-                }
+                let filt = if filter && small == 1 && s.read(&mut filter32)? != 0 {
+                    Some(s.read(&mut fmode)?)
+                } else {
+                    None
+                };
                 let tc = usize::from(tx_left[row] >= b.h) + usize::from(tx_top[col] >= b.w);
                 let levels = if select {
                     s.read(if small == 1 {
@@ -552,6 +555,20 @@ pub(super) fn tile(
                                 v[plane] = level
                             }
                             let base = [0, pixels, pixels + pixels / 4][plane] + y * stride + x;
+                            if let (0, Some(mode)) = (plane, filt) {
+                                filtered_dc(
+                                    &mut out,
+                                    x,
+                                    y,
+                                    width,
+                                    nw.min(width - x),
+                                    nh.min(height - y),
+                                    depth,
+                                    mode,
+                                    residual,
+                                );
+                                continue;
+                            }
                             let mut sum = 0;
                             let mut count = 0;
                             if y != 0 {
@@ -594,4 +611,59 @@ pub(super) fn tile(
     s.finish()?;
     filters.apply(&mut out, width, height, depth, &blocks, &coded);
     Some(out)
+}
+
+// Predict the full transform before adding its residual. Each 4×2 step
+// consumes neighboring predictions, not already reconstructed samples.
+fn filtered_dc(
+    out: &mut [u16],
+    x: usize,
+    y: usize,
+    stride: usize,
+    w: usize,
+    h: usize,
+    depth: usize,
+    mode: usize,
+    residual: i32,
+) {
+    let mut buf = [0u16; 33 * 33];
+    let base = y * stride + x;
+    let mid = 1u16 << (depth - 1);
+    let t = if y != 0 { out[base - stride] } else { mid - 1 };
+    let l = if x != 0 { out[base - 1] } else { mid + 1 };
+    buf[0] = match (x, y) {
+        (0, 0) => mid,
+        (0, _) => t,
+        (_, 0) => l,
+        _ => out[base - stride - 1],
+    };
+    for i in 0..w {
+        buf[i + 1] = if y != 0 {
+            out[base - stride + i]
+        } else if x != 0 {
+            l
+        } else {
+            mid - 1
+        };
+    }
+    for j in 0..h {
+        buf[33 * (j + 1)] = if x != 0 {
+            out[base + j * stride - 1]
+        } else if y != 0 {
+            t
+        } else {
+            mid + 1
+        };
+    }
+    for j in (0..h).step_by(4) {
+        for i in (0..w).step_by(4) {
+            let pred = super::intra::filtered(&buf, i + 1, j + 1, 33, mode, mid as i32);
+            for (k, v) in pred.into_iter().enumerate() {
+                let r = j + k / 4;
+                let c = i + k % 4;
+                buf[(r + 1) * 33 + c + 1] = v as u16;
+                out[base + r * stride + c] = (v + residual).clamp(0, (1 << depth) - 1) as u16;
+            }
+        }
+    }
 }

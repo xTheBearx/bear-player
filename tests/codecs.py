@@ -377,9 +377,11 @@ with tempfile.TemporaryDirectory() as temp:
     compare_video("grain.ivf",5)
     example("seek","grain.ivf")
 
-    # Fixed libaom 3.12.1 CRF 32 key pictures, 0x67bb9d. Keep the
+    # Fixed libaom 3.12.1 CRF 32 (0x67bb9d) and filtered intra CRF 43 (0xe03298). Keep the
     # encoder's transform and filter decisions stable across CI versions.
     for depth,w,h,encoded in [
+        (8,32,32,
+         "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAhAAAAAAAAAAAAAAASAAoKAAAAAif+bXyAIDIREADWAAACgAAAEKOn6sUV5Mg="),
         (8,160,120,
          "REtJRgAAIABBVjAxoAB4ABkAAAABAAAAAQAAAAAAAAAmAAAAAAAAAAAAAAASAAoKAAAAA7T/c2vkATIWEACQAAAA"
          "oAAgAcTI3MljTSl8pkZXJg=="),
@@ -390,7 +392,7 @@ with tempfile.TemporaryDirectory() as temp:
          "REtJRgAAIABBVjAxIAAgABkAAAABAAAAAQAAAAAAAAAgAAAAAAAAAAAAAAASAAoKQAAAAif+bXyxhDIQEADAAAAC"
          "gAAAAuWGF2eu9A=="),
     ]:
-        name=f"dc-{depth}.ivf"
+        name=f"dc-{depth}-{w}.ivf"
         (root/name).write_bytes(base64.b64decode(encoded))
         raw=ff("-i",name,"-f","rawvideo","-")
         if depth>8:

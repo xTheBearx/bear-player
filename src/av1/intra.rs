@@ -76,7 +76,14 @@ pub(super) fn tile(
 }
 
 // A lossless prediction transform spans two successive 4x2 filter steps.
-fn filtered(out: &[u16], x: usize, y: usize, w: usize, mode: usize, mid: i32) -> [i32; 16] {
+pub(super) fn filtered(
+    out: &[u16],
+    x: usize,
+    y: usize,
+    w: usize,
+    mode: usize,
+    mid: i32,
+) -> [i32; 16] {
     let k = y * w + x;
     let top = if y != 0 { out[k - w] as i32 } else { mid - 1 };
     let left = if x != 0 { out[k - 1] as i32 } else { mid + 1 };
