@@ -520,7 +520,13 @@ nominal and valid depths at 44.1 and 48 kHz.
 The index stores up to four million frame locations. Packets can hold
 multiple frames. A frame may span multiple packets and its length prefix
 may straddle a boundary. Intermediate packets must use their full payload
-for the continuation. The index keeps one entry per frame, and the reader
+for the continuation. When a continuation ends, the rest of that packet
+can hold another frame or zero padding. If fewer than a full length
+field of zeros remain, the next packet's continuation count distinguishes
+padding from a split length. A zero length followed by nonzero data
+is rejected. Tests compare 150 frames with zero, three, six, nine and
+216 padding bits against both aligned packets and reference PCM.
+The index keeps one entry per frame, and the reader
 joins only the indicated bits, bounded by the frame length. Tests repack
 identical frames into three and four packets and compare WAV and ASF
 playback and seeking. Reference PCM comes from the same frames repacked
@@ -568,6 +574,8 @@ test rotates independently decoded PCM for constant matrices and uses
 single-band signals to check mask selection. A second test embeds all
 256 combinations of angle and signs in a three-channel matrix with a
 silent center and compares both output channels across changing masks.
+The same stereo frames are repacked across two or three packets each.
+WAV and ASF playback and seeking must match the aligned stream exactly.
 Commercial streams have not been verified.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.

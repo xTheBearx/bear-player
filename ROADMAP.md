@@ -120,6 +120,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] Portable ASF fixture checker with exact lossless source comparison, independent WMA1 samples and seek tests
 - [x] Record WMA modes and require selected modes in fixtures passing profile, PCM and seek checks
 - [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation
+- [x] Distinguish WMA Pro packet padding from split length prefixes and check stereo rotations across padded continuations
 - [ ] Verify WMA Pro custom stereo matrices and frames spanning more than two packets against original encoder output
 - [x] WMA Lossless signed fixed coefficients and 32-bit accumulation for high-amplitude 24-bit samples
 - [x] WMA Lossless 32-bit adaptive filter accumulation and signed 16-bit weight updates at both limits

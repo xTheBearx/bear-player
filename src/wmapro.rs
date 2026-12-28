@@ -432,7 +432,12 @@ impl Track {
             }
             match pending.take() {
                 None if carry != 0 => return None,
-                Some((available, prefix)) => {
+                Some((_, _, true)) if carry == 0 => {
+                    // The trailing zeros were padding, not a split prefix.
+                    // No frame header or trim was recorded for this entry.
+                    starts.pop()?;
+                }
+                Some((available, prefix, _)) => {
                     // The packet boundary may even bisect the length prefix.
                     let missing = width.saturating_sub(available);
                     let capacity = bits.end - bits.pos;
@@ -458,32 +463,31 @@ impl Track {
                         if !lossless {
                             crate::wma_trace::record("pro-long-span");
                         }
-                        pending = Some((total, length));
+                        pending = Some((total, length, false));
                         continue;
                     }
                     bits.skip(carry - missing)?;
-                    // A final packet can consist only of the continuation
-                    // followed by zero padding, without another length prefix.
-                    if packet + 1 == packets {
-                        let mut padding = bits.clone();
-                        let mut zero = true;
-                        while padding.pos < padding.end {
-                            if padding.flag()? {
-                                zero = false;
-                                break;
-                            }
-                        }
-                        if zero {
-                            continue;
-                        }
-                    }
                 }
                 _ => {}
             }
+            let mut after_carry = carry != 0;
             while bits.pos < bits.end {
                 let pos = bits.pos;
                 let available = bits.end - pos;
                 let length = bits.get(width.min(available))?;
+                // A completed continuation can be followed by zero fill
+                // in any packet. Fewer than width zero bits could also
+                // start the next prefix. Let the next carry decide.
+                let possible_padding = after_carry && length == 0;
+                after_carry = false;
+                if possible_padding && (available >= width || packet + 1 == packets) {
+                    while bits.pos < bits.end {
+                        if bits.get((bits.end - bits.pos).min(32))? != 0 {
+                            return None;
+                        }
+                    }
+                    break;
+                }
                 if starts.len() >= 4_000_000 {
                     return None;
                 }
@@ -497,7 +501,7 @@ impl Track {
                 }
                 starts.push((packet, pos as u32));
                 if available < width || length > available {
-                    pending = Some((available, length));
+                    pending = Some((available, length, possible_padding));
                     break;
                 }
                 if length < width + 6 {
@@ -1283,6 +1287,33 @@ mod tests {
         assert!(track(&header(), &packets).is_none());
     }
     #[test]
+    fn distinguish_zero_fill_from_a_split_length() {
+        // Two 1007-bit payloads leave three zeros after a 2011-bit frame.
+        // A positive carry completes a 17-bit frame starting in those
+        // three bits. With no carry its prefix starts in packet three.
+        for (carry, offset) in [(14, (1, 1021)), (0, (2, 17))] {
+            let mut packets = Vec::new();
+            for (i, count) in [0, 1004, carry].into_iter().enumerate() {
+                let mut bits = format!("{i:04b}00{count:011b}");
+                match i {
+                    0 => bits.push_str(&format!("{:011b}", 2011)),
+                    2 if carry == 0 => bits.push_str(&format!("{:011b}", 17)),
+                    2 => bits.push_str(&format!("{:08b}", 17)),
+                    _ => {}
+                }
+                bits.push_str(&"0".repeat(1024 - bits.len()));
+                packets.extend(
+                    bits.as_bytes()
+                        .chunks_exact(8)
+                        .map(|chunk| chunk.iter().fold(0u8, |v, b| (v << 1) | (b & 1))),
+                );
+            }
+            let t = track(&header(), &packets).unwrap();
+            assert_eq!(t.starts, [(0, 17), offset]);
+        }
+    }
+
+    #[test]
     fn reject_orphaned_or_inconsistent_continuations() {
         let mut data = silence();
         data[2] = 0x40; // 1024 bits, only 1007 available
@@ -1293,8 +1324,11 @@ mod tests {
         let t = track(&header(), &data);
         assert!(t.is_none()); // still only one frame
         data.extend_from_slice(&silence()[..128]);
-        // Refuse an empty length prefix between frames.
+        // All-zero fill between the continuation and a fresh packet.
+        assert_eq!(track(&header(), &data).unwrap().starts, [(0, 17), (2, 17)]);
+        data[255] = 1;
         assert!(track(&header(), &data).is_none());
+        data[255] = 0;
         data[133] = 0x88; // 17-bit frame starting 34 bits into packet two
         assert!(track(&header(), &data).is_some());
         data[130] = 0;

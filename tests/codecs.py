@@ -2620,6 +2620,41 @@ with tempfile.TemporaryDirectory() as temp:
     check_modes("span-32.wma", "pro-long-span")
     check_modes("span-128.wav")
     print("WMA Professional frames across three and four packets OK")
+    # End each frame on a fresh packet boundary with zero fill. At a
+    # 32-byte stride, these leave 216, 9, 6, 3 and 0 spare bits.
+    def padded_frames(stem,channels,stride,bodies,tag=0x162,rate=44100):
+        width=(stride*8).bit_length()
+        capacity=stride*8-6-width
+        data=bytearray()
+        for body in bodies:
+            length=width+len(body)
+            assert length<1<<width
+            frame=f"{length:0{width}b}"+body
+            for pos in range(0,length,capacity):
+                payload=frame[pos:pos+capacity]
+                carry=len(payload) if pos else 0
+                packet=f"{len(data)//stride%16:04b}00{carry:0{width}b}"+payload
+                data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        fmt=pack("<HHIIHHHHIIII",tag,channels,rate,16000*channels,stride,16,18,16,
+                 4 if channels==1 else 3,0,0,64)
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        raw=example("pcm",stem+".wav")
+        assert raw==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+        return raw
+    bodies=[]
+    for i in range(150):
+        bins=(66,135,136,137,138)[i%5]
+        body="00011"+"0"*10+f"{i%12:06b}00"+"1"*26+"0"
+        bodies.append(body+("00"+str(i%2))*bins+"010101100")
+    padded=padded_frames("padded",1,32,bodies)
+    assert padded==padded_frames("aligned",1,128,bodies)
+    ref=array.array("f",ff("-i","padded.wav","-f","f32le","-"))
+    assert len(ref)==149*2048 and max(map(abs,ref))>0.001
+    assert max(abs(a-b) for a,b in zip(array.array("f",padded)[::2],ref))<0.000002
+    print("WMA Professional padded continuations and exact packet endings OK")
     # Repack the same coded frames without changing any samples. Full
     # packets split a frame, including splits inside its length prefix.
     for stride in (128,130,174):
@@ -3040,6 +3075,7 @@ with tempfile.TemporaryDirectory() as temp:
     # Embed each custom pair in a three-channel rotation. Two zero-angle
     # rotations leave the silent center channel untouched, so the reference
     # can synthesize the coupled spectrum without using its missing pair mode.
+    pairs=[]
     for channels in (2,3):
         stem=f"pro-embed-{channels}"
         fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
@@ -3057,8 +3093,10 @@ with tempfile.TemporaryDirectory() as temp:
             body+="1"+"0"*(10*channels)+f"{i%6:06b}"+"000"+"0"*channels
             body+=("00"+"1"*26)*channels
             for ch in range(2):
-                body+="0"+("00"+str((i+ch)%2))*(211+ch*59)+"0101011"
+                body+="0"+("00"+str((i+ch)%2))*(281+ch*58)+"0101011"
             body+="00"
+            if channels==2:
+                pairs.append(body)
             packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
             data+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
         wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
@@ -3072,6 +3110,10 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","pro-embed-2.wav","-c","copy","pro-embed.wma")
     assert example("pcm","pro-embed.wma")==actual.tobytes()
     example("seek","pro-embed-2.wav","pro-embed.wma")
+    # At 128 bytes, the full-band and masked rotations take two and
+    # three packets respectively. Reuse the independently checked PCM.
+    assert padded_frames("padded-pairs",2,128,pairs)==actual.tobytes()
+    check_modes("padded-pairs.wma","pro-custom-stereo","pro-long-span")
     print("WMA Professional all stereo rotations against three-channel PCM OK")
     # Trims affect presentation after overlap. The priming frame has
     # no output, so its otherwise valid counts cannot shorten playback.
@@ -3236,6 +3278,19 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional escaped runs, magnitudes and seeks OK")
+    # The same packet index drives WMA Lossless. Each 16-bit mono
+    # block exceeds one packet, leaving zero fill after its final bits.
+    # Trim selected tails to check that padding never advances the clock.
+    bodies=[]
+    expected=array.array("f")
+    for i in range(36):
+        values=[(i*83+j*37)%65536-32768 for j in range(512)]
+        trim=(i*73)%512
+        expected.extend(x/32768 for x in values[:512-trim] for _ in range(2))
+        body=f"0101{trim:010b}010"
+        bodies.append(body+"".join(f"{x%65536:016b}" for x in values)+"00")
+    assert padded_frames("lossless-fill",1,1024,bodies,0x163,8000)==expected.tobytes()
+    print("WMA Lossless padded continuations with tail trims OK")
     # WMA Lossless literal blocks have no priming frame. Compare directly
     # to the known source values, including both signed extrema.
     for rate,n,ch,depth,flags in [
