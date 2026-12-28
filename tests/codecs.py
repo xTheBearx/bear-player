@@ -5162,10 +5162,12 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"fcm.vc1").write_bytes(progressive)
     ff("-r","25","-f","vc1","-i","fcm.vc1","-c","copy","-packet_size","512","fcm.wmv")
     compare_video("fcm.wmv",40)
+    compare_video("fcm.vc1",40)
     example("seek","fcm.wmv")
     (root/"interlace.vc1").write_bytes(interlaced)
     ff("-r","25","-f","vc1","-i","interlace.vc1","-c","copy","-packet_size","512","interlace.wmv")
     compare_video("interlace.wmv",15)
+    compare_video("interlace.vc1",15)
     example("seek","interlace.wmv")
     # Independently quantized fields, alternating field order and partial final rows.
     fields=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry
@@ -5189,6 +5191,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"fields.vc1").write_bytes(fields)
     ff("-r","25","-f","vc1","-i","fields.vc1","-c","copy","-packet_size","512","fields.wmv")
     compare_video("fields.wmv",15)
+    compare_video("fields.vc1",15)
     example("seek","fields.wmv")
     # I/P field pairs use a half-line parity offset even at zero motion.
     # Cross both field orders and rounding controls with every 1-MV table.
