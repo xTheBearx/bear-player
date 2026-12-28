@@ -449,7 +449,7 @@ impl<T> FieldWriter<T> {
     }
 }
 
-/// Buffers that wait for reuse./// Buffers that wait for reuse. New ones cost much time to clear.
+/// Buffers that wait for reuse. New ones cost much time to clear.
 pub(crate) struct Shelf<T>(Mutex<Vec<Arc<Rows<T>>>>);
 impl<T> Default for Shelf<T> {
     fn default() -> Self {

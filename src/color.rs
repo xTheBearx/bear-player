@@ -268,7 +268,7 @@ impl Signal {
         let threads = if w * h < 1 << 19 {
             1
         } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+            crate::pool::threads().min(4)
         };
         let part = h.div_ceil(threads);
         std::thread::scope(|scope| {
