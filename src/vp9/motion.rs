@@ -1,0 +1,351 @@
+use super::*;
+pub(super) type Mv = [i32; 2];
+#[derive(Clone)]
+pub(super) struct Motion {
+    pub intra: [u8; 4],
+    pub y: [u8; 36],
+    mode: [u8; 21],
+    filter: [u8; 8],
+    single: [u8; 10],
+    mv: [u8; 69],
+}
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            intra: [9, 102, 187, 225],
+            y: Y,
+            mode: [
+                2, 173, 34, 7, 145, 85, 7, 166, 63, 7, 94, 66, 8, 64, 46, 17, 81, 31, 25, 29, 30,
+            ],
+            filter: [235, 162, 36, 255, 34, 3, 149, 144],
+            single: [33, 16, 77, 74, 142, 142, 172, 170, 238, 247],
+            mv: [
+                32, 64, 96, 128, 224, 144, 192, 168, 192, 176, 192, 198, 198, 245, 216, 136, 140,
+                148, 160, 176, 192, 224, 234, 234, 240, 128, 216, 128, 176, 160, 176, 176, 192,
+                198, 198, 208, 208, 136, 140, 148, 160, 176, 192, 224, 234, 234, 240, 128, 128, 64,
+                96, 112, 64, 64, 96, 64, 128, 128, 64, 96, 112, 64, 64, 96, 64, 160, 128, 160, 128,
+            ],
+        }
+    }
+}
+pub fn header(h: &mut Header, r: &mut Bool) -> Option<()> {
+    let p = &mut h.prob.motion;
+    for v in &mut p.mode {
+        entropy::update(r, v)?
+    }
+    if h.filter == 4 {
+        for v in &mut p.filter {
+            entropy::update(r, v)?
+        }
+    }
+    for v in &mut p.intra {
+        entropy::update(r, v)?
+    }
+    if (h.bias[1] != h.bias[2] || h.bias[1] != h.bias[3]) && r.flag()? {
+        return None;
+    }
+    for v in p
+        .single
+        .iter_mut()
+        .chain(&mut p.y)
+        .chain(&mut h.prob.partition)
+    {
+        entropy::update(r, v)?
+    }
+    for v in &mut p.mv[..if h.hp { 69 } else { 65 }] {
+        if r.bit(252)? {
+            *v = (2 * r.take(7)? + 1) as u8
+        }
+    }
+    Some(())
+}
+fn hp(h: &Header, mv: Mv) -> bool {
+    h.hp && mv.iter().all(|v| v.abs() < 64)
+}
+fn delta(r: &mut Bool, h: &Header, mut base: Mv) -> Option<Mv> {
+    let p = &h.prob.motion.mv;
+    let joint = r.tree(&[0, 2, -1, 4, -2, -3], p)?;
+    let high = hp(h, base);
+    for i in 0..2 {
+        if joint & (2 >> i) == 0 {
+            continue;
+        }
+        let q = &p[3 + i * 22..];
+        let sign = r.bit(q[0])?;
+        let class = r.tree(
+            &[
+                0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
+            ],
+            &q[1..],
+        )?;
+        let (d, offset) = if class == 0 {
+            let bit = r.bit(q[11])? as usize;
+            (bit, bit * 3)
+        } else {
+            let mut d = 1 << class;
+            for k in 0..class {
+                d |= (r.bit(q[12 + k])? as usize) << k
+            }
+            (d, 6)
+        };
+        let frac = r.tree(&[0, 2, -1, 4, -2, -3], &p[47 + i * 9 + offset..])?;
+        let last = !high || r.bit(p[65 + i * 2 + usize::from(class > 0)])?;
+        base[i] += ((d * 8 + frac * 2 + last as usize + 1) as i32) * if sign { -1 } else { 1 }
+    }
+    Some(base)
+}
+fn size(c: &Cell) -> usize {
+    match (c.w, c.h) {
+        (4, 4) => 0,
+        (4, 8) => 1,
+        (8, 4) => 2,
+        (8, 8) => 3,
+        (8, 16) => 4,
+        (16, 8) => 5,
+        (16, 16) => 6,
+        (16, 32) => 7,
+        (32, 16) => 8,
+        (32, 32) => 9,
+        (32, 64) => 10,
+        (64, 32) => 11,
+        _ => 12,
+    }
+}
+fn refs(
+    pic: &Picture,
+    h: &Header,
+    c: &Cell,
+    x: usize,
+    y: usize,
+    sub: Option<usize>,
+) -> (usize, [Mv; 2]) {
+    let mut counter = 0;
+    let mut candidates = [[0; 2]; 2];
+    let mut count = 0;
+    let mut push = |mv: Mv| {
+        if count == 0 || count == 1 && mv != candidates[0] {
+            candidates[count] = mv;
+            count += 1
+        }
+    };
+    for same in [true, false] {
+        for (i, offset) in SEARCH[size(c)].chunks_exact(2).enumerate() {
+            let (row, col) = (y as i32 + offset[0], x as i32 + offset[1]);
+            if row < 0 || col < pic.start as i32 || row >= pic.rows as i32 || col >= pic.end as i32
+            {
+                continue;
+            }
+            let v = pic.cells[row as usize * pic.cols + col as usize];
+            if i < 2 && same {
+                counter += if v.reference == 0 {
+                    9
+                } else {
+                    [0, 0, 3, 1][v.motion]
+                }
+            }
+            if v.reference == 0 || (v.reference == c.reference) != same {
+                continue;
+            }
+            let k = if same && i < 2 {
+                if let Some(b) = sub {
+                    if offset[1] == 0 {
+                        2 + b % 2
+                    } else {
+                        1 + b / 2 * 2
+                    }
+                } else {
+                    3
+                }
+            } else {
+                3
+            };
+            let mv = v.mv[k];
+            push(if h.bias[c.reference] != h.bias[v.reference] {
+                mv.map(|n| -n)
+            } else {
+                mv
+            })
+        }
+        if let Some(prev) = &h.previous {
+            let v = prev.cells[y * pic.cols + x];
+            if v.reference != 0 && (v.reference == c.reference) == same {
+                push(if h.bias[c.reference] != h.bias[v.reference] {
+                    v.mv[3].map(|n| -n)
+                } else {
+                    v.mv[3]
+                })
+            }
+        }
+    }
+    for mv in &mut candidates {
+        mv[0] = mv[0].clamp(
+            -128 - 64 * y as i32,
+            128 + 64 * (pic.rows as i32 - y as i32 - c.h.div_ceil(8) as i32),
+        );
+        mv[1] = mv[1].clamp(
+            -128 - 64 * x as i32,
+            128 + 64 * (pic.cols as i32 - x as i32 - c.w.div_ceil(8) as i32),
+        );
+        if sub.is_none() && !hp(h, *mv) {
+            *mv = mv.map(|v| v / 2 * 2)
+        }
+    }
+    if let Some(k) = sub
+        && k > 0
+    {
+        let prior = if k == 3 { c.mv[2] } else { c.mv[0] };
+        let mut near = [0, 0];
+        for v in c.mv[..if k == 3 { 2 } else { 0 }]
+            .iter()
+            .rev()
+            .chain(candidates.iter())
+        {
+            if *v != prior {
+                near = *v;
+                break;
+            }
+        }
+        candidates = [prior, near]
+    }
+    (
+        match counter {
+            0 => 2,
+            1 | 4 => 3,
+            2 => 4,
+            3 => 1,
+            6 => 0,
+            18 => 6,
+            _ => 5,
+        },
+        candidates,
+    )
+}
+pub fn modes(
+    r: &mut Bool,
+    h: &Header,
+    pic: &Picture,
+    x: usize,
+    y: usize,
+    c: &mut Cell,
+    a: Cell,
+    l: Cell,
+) -> Option<()> {
+    let prob = &h.prob.motion;
+    let mut factors = vec![];
+    if y > 0 {
+        factors.push(a.reference)
+    }
+    if x > pic.start {
+        factors.push(l.reference)
+    }
+    let ctx1 = match factors.as_slice() {
+        [u, v] if *u != 0 && *v != 0 => 2 * ((*u == 1) as usize + (*v == 1) as usize),
+        _ => factors
+            .iter()
+            .find(|&&r| r != 0)
+            .map_or(2, |&r| 4 * (r == 1) as usize),
+    };
+    c.reference = if !r.bit(prob.single[ctx1 * 2])? {
+        1
+    } else {
+        let ctx = match factors.as_slice() {
+            [0, 0] => 2,
+            [0, 1] | [1, 0] | [1, 1] => 3,
+            [u, v] if *u > 1 && *v > 1 => 2 * ((*u == 2) as usize + (*v == 2) as usize),
+            _ => factors
+                .iter()
+                .find(|&&r| r > 1)
+                .map_or(2, |&r| 4 * (r == 2) as usize),
+        };
+        2 + r.bit(prob.single[ctx * 2 + 1])? as usize
+    };
+    let (ctx, base) = refs(pic, h, c, x, y, None);
+    let decode = |r: &mut Bool| r.tree(&[-2, 2, 0, 4, -1, -3], &prob.mode[ctx * 3..]);
+    let small = c.w < 8 || c.h < 8;
+    if !small {
+        c.motion = decode(r)?
+    }
+    c.filter = if h.filter == 4 {
+        let u = if a.reference != 0 { a.filter } else { 3 };
+        let v = if l.reference != 0 { l.filter } else { 3 };
+        let ctx = if u == v || v == 3 {
+            u
+        } else if u == 3 {
+            v
+        } else {
+            3
+        };
+        r.tree(&[0, 2, -1, -2], &prob.filter[ctx * 2..])?
+    } else {
+        h.filter
+    };
+    let (w, bh) = (c.w.min(8) / 4, c.h.min(8) / 4);
+    for j in (0..2).step_by(bh) {
+        for i in (0..2).step_by(w) {
+            if small {
+                c.motion = decode(r)?
+            }
+            let mv = match c.motion {
+                2 => [0; 2],
+                3 => delta(r, h, base[0])?,
+                k if small => refs(pic, h, c, x, y, Some(2 * j + i)).1[k],
+                k => base[k],
+            };
+            for row in j..j + bh {
+                c.mv[row * 2 + i..row * 2 + i + w].fill(mv)
+            }
+        }
+    }
+    Some(())
+}
+pub fn render(p: &mut Plane, source: &Plane, cell: Cell, x: usize, y: usize, d: usize, n: usize) {
+    for j in (0..n).step_by(4) {
+        for i in (0..n).step_by(4) {
+            let mv = if d == 1 {
+                cell.mv[((y + j) % 8 / 4) * 2 + (x + i) % 8 / 4]
+            } else {
+                std::array::from_fn(|k| {
+                    let sum = cell.mv.iter().map(|m| m[k]).sum::<i32>();
+                    (sum + sum.signum() * 2) / 4
+                })
+            };
+            let [my, mx] = mv.map(|n| n * (2 / d as i32));
+            let (sx, sy) = ((x + i) as i32 + (mx >> 4), (y + j) as i32 + (my >> 4));
+            let tap = |n: i32| TAPS[cell.filter * 16 + (n & 15) as usize];
+            let read = |col: i32, row: i32| {
+                source.data[row.clamp(0, source.height as i32 - 1) as usize * source.stride
+                    + col.clamp(0, source.width as i32 - 1) as usize] as i32
+            };
+            for a in 0..4 {
+                let mut tmp = [0; 11];
+                for (b, line) in tmp.iter_mut().enumerate() {
+                    let yy = sy + b as i32 - 3;
+                    *line = if mx & 15 == 0 {
+                        read(sx + a, yy)
+                    } else {
+                        ((64 + tap(mx)
+                            .iter()
+                            .enumerate()
+                            .map(|(k, &v)| v * read(sx + a + k as i32 - 3, yy))
+                            .sum::<i32>())
+                            >> 7)
+                            .clamp(0, 255)
+                    };
+                }
+                for b in 0..4 {
+                    let v = if my & 15 == 0 {
+                        tmp[b + 3]
+                    } else {
+                        (64 + tap(my)
+                            .iter()
+                            .zip(&tmp[b..])
+                            .map(|(f, x)| f * x)
+                            .sum::<i32>())
+                            >> 7
+                    };
+                    p.data[(y + j + b) * p.stride + x + i + a as usize] = v.clamp(0, 255) as u8
+                }
+            }
+        }
+    }
+}

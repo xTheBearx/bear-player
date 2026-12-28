@@ -1,0 +1,588 @@
+mod entropy;
+mod motion;
+use std::sync::Arc;
+mod filter;
+mod predict;
+mod tables;
+mod transform;
+use super::*;
+use crate::{bits::Bits, range::Bool};
+use tables::*;
+#[derive(Clone)]
+struct Prob {
+    motion: motion::Motion,
+    coeff: [u8; 1728],
+    tx: [u8; 24],
+    skip: [u8; 3],
+    partition: [u8; 48],
+}
+impl Default for Prob {
+    fn default() -> Self {
+        Self {
+            motion: Default::default(),
+            coeff: COEFF,
+            tx: TX,
+            skip: [192, 128, 64],
+            partition: PART,
+        }
+    }
+}
+#[derive(Default)]
+struct Header {
+    refs: [Option<Arc<Picture>>; 3],
+    previous: Option<Arc<Picture>>,
+    hp: bool,
+    filter: usize,
+    bias: [bool; 4],
+    refresh: usize,
+    show: bool,
+    keep: bool,
+    parallel: bool,
+    context: usize,
+    tile_x: usize,
+    tile_y: usize,
+    prob: Prob,
+    lossless: bool,
+    tx: usize,
+    level: i32,
+    sharp: i32,
+    adjust: [i32; 6],
+    q: [[i32; 2]; 2],
+    key: bool,
+}
+fn signed(r: &mut Bits, n: usize) -> Option<i32> {
+    let x = r.get(n)? as i32;
+    Some(if r.flag()? { -x } else { x })
+}
+fn compressed(b: &[u8]) -> Option<Bool<'_>> {
+    let mut r = Bool::new(b)?;
+    (!r.flag()?).then_some(r)
+}
+impl Header {
+    fn parse(&mut self, m: &mut Media, b: &[u8], dec: &mut Decoder) -> Option<usize> {
+        let mut r = Bits::new(b);
+        if r.get(4)? != 8 || r.flag()? {
+            return None;
+        }
+        self.key = !r.flag()?;
+        self.show = r.flag()?;
+        let error = r.flag()?;
+        let intra = !self.key && !self.show && r.flag()?;
+        if self.key {
+            *dec = Decoder::default();
+            self.refresh = 255
+        } else if !error {
+            r.skip(2)?
+        }
+        if self.key || intra {
+            if r.get(24)? != 0x498342 {
+                return None;
+            }
+            if self.key {
+                if r.get(3)? == 7 {
+                    return None;
+                }
+                m.signal.full = r.flag()?
+            } else {
+                self.refresh = r.get(8)?;
+                self.key = true
+            }
+            m.dimensions(1 + r.get(16)?, 1 + r.get(16)?, m.fps)?;
+            if r.flag()? {
+                r.skip(32)?
+            }
+        } else {
+            self.refresh = r.get(8)?;
+            for i in 0..3 {
+                self.refs[i] = Some(dec.slots[r.get(3)?].clone()?);
+                self.bias[i + 1] = r.flag()?
+            }
+            if !r.flag()?
+                && !r.flag()?
+                && !r.flag()?
+                && (1 + r.get(16)?, 1 + r.get(16)?) != (m.w, m.h)
+            {
+                return None;
+            }
+            if r.flag()? {
+                r.skip(32)?
+            }
+            self.hp = r.flag()?;
+            self.filter = if r.flag()? {
+                4
+            } else {
+                [1, 0, 2, 3][r.get(2)?]
+            };
+            if !error {
+                self.previous = dec.previous.clone()
+            }
+        }
+        let w = m.w;
+        self.keep = !error && r.flag()?;
+        self.parallel = error || r.flag()?;
+        self.context = r.get(2)?;
+        if !self.key && !error {
+            self.prob = dec.contexts[self.context].clone()
+        }
+        self.level = r.get(6)? as i32;
+        self.sharp = r.get(3)? as i32;
+        if r.flag()? {
+            self.adjust = if self.key {
+                [1, 0, -1, -1, 0, 0]
+            } else {
+                dec.adjust
+            };
+            if r.flag()? {
+                for d in &mut self.adjust {
+                    if r.flag()? {
+                        *d = signed(&mut r, 6)?
+                    }
+                }
+            }
+        }
+        let q = r.get(8)? as i32;
+        let mut delta = [0; 3];
+        for v in &mut delta {
+            if r.flag()? {
+                *v = signed(&mut r, 4)?
+            }
+        }
+        self.lossless = q == 0 && delta == [0; 3];
+        let ix = |n: i32| (q + n).clamp(0, 255) as usize;
+        self.q = [
+            [DC[ix(delta[0])], AC[ix(0)]],
+            [DC[ix(delta[1])], AC[ix(delta[2])]],
+        ];
+        if r.flag()? {
+            return None;
+        }
+        let sb = w.div_ceil(64);
+        while 64 << self.tile_x < sb {
+            self.tile_x += 1
+        }
+        while sb >> (self.tile_x + 1) >= 4 && r.flag()? {
+            self.tile_x += 1
+        }
+        self.tile_y = if r.flag()? { 1 + r.get(1)? } else { 0 };
+        let len = r.get(16)?;
+        let at = r.pos.div_ceil(8);
+        let mut bits = compressed(b.get(at..at + len)?)?;
+        self.tx = if self.lossless {
+            0
+        } else {
+            let t = bits.take(2)?;
+            if t == 3 { 3 + bits.flag()? as usize } else { t }
+        };
+        if self.tx == 4 {
+            for sz in 1..4 {
+                for ctx in 0..2 {
+                    for j in 0..sz {
+                        entropy::update(&mut bits, &mut self.prob.tx[sz * 6 + ctx * 3 + j])?
+                    }
+                }
+            }
+        }
+        for sz in 0..=self.tx.min(3) {
+            if bits.flag()? {
+                for i in 0..432 {
+                    if (9..18).contains(&(i % 108)) {
+                        continue;
+                    }
+                    entropy::update(&mut bits, &mut self.prob.coeff[sz * 432 + i])?
+                }
+            }
+        }
+        for p in &mut self.prob.skip {
+            entropy::update(&mut bits, p)?
+        }
+        if !self.key {
+            motion::header(self, &mut bits)?
+        }
+        Some(at + len)
+    }
+}
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    reference: usize,
+    motion: usize,
+    mv: [motion::Mv; 4],
+    filter: usize,
+    modes: [usize; 4],
+    tx: usize,
+    skip: bool,
+    w: usize,
+    h: usize,
+}
+struct Plane {
+    stride: usize,
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+    above: Vec<usize>,
+    left: Vec<usize>,
+}
+impl Plane {
+    fn new(width: usize, height: usize) -> Self {
+        let stride = width.next_multiple_of(64);
+        Self {
+            stride,
+            width,
+            height,
+            data: vec![0; stride * height.next_multiple_of(64)],
+            above: vec![0; stride / 4],
+            left: vec![0; height.next_multiple_of(64) / 4],
+        }
+    }
+}
+struct Picture {
+    end: usize,
+    start: usize,
+    planes: [Plane; 3],
+    cells: Vec<Cell>,
+    cols: usize,
+    rows: usize,
+}
+const MODES: [i8; 18] = [
+    0, 2, -9, 4, -1, 6, 8, 12, -2, 10, -4, -5, -3, 14, -8, 16, -6, -7,
+];
+impl Picture {
+    fn new(m: &Media) -> Self {
+        let cols = m.w.div_ceil(8);
+        let rows = m.h.div_ceil(8);
+        Self {
+            cols,
+            rows,
+            end: cols,
+            start: 0,
+            cells: vec![Cell::default(); cols * rows],
+            planes: std::array::from_fn(|i| {
+                let d = if i == 0 { 1 } else { 2 };
+                Plane::new(cols * 8 / d, rows * 8 / d)
+            }),
+        }
+    }
+    fn output(&self, m: &mut Media) -> Option<()> {
+        let mut bytes = vec![];
+        for (i, p) in self.planes.iter().enumerate() {
+            let d = if i == 0 { 1 } else { 2 };
+            for row in p.data.chunks_exact(p.stride).take(m.h.div_ceil(d)) {
+                bytes.extend_from_slice(&row[..m.w.div_ceil(d)])
+            }
+        }
+        m.planar(&bytes, m.signal, 0)
+    }
+    fn block(
+        &mut self,
+        r: &mut Bool,
+        h: &Header,
+        x: usize,
+        y: usize,
+        w: usize,
+        height: usize,
+    ) -> Option<()> {
+        if x >= self.cols || y >= self.rows {
+            return Some(());
+        }
+        let a = if y == 0 {
+            Cell::default()
+        } else {
+            self.cells[(y - 1) * self.cols + x]
+        };
+        let l = if x == self.start {
+            Cell::default()
+        } else {
+            self.cells[y * self.cols + x - 1]
+        };
+        let mut cell = Cell {
+            w,
+            h: height,
+            ..Default::default()
+        };
+        cell.skip = r.bit(h.prob.skip[a.skip as usize + l.skip as usize])?;
+        let ctx = match (y > 0, x > self.start) {
+            (false, false) => 0,
+            (true, false) => 2 * (a.reference == 0) as usize,
+            (false, true) => 2 * (l.reference == 0) as usize,
+            _ => match (a.reference == 0) as usize + (l.reference == 0) as usize {
+                2 => 3,
+                n => n,
+            },
+        };
+        let inter = !h.key && r.bit(h.prob.motion.intra[ctx])?;
+        let max = ((w.min(height) / 4).ilog2() as usize).min(3);
+        cell.tx = if h.tx == 4 && max != 0 && !(inter && cell.skip) {
+            let mut u = if y == 0 || a.skip { max } else { a.tx };
+            let mut v = if x == self.start || l.skip { max } else { l.tx };
+            if y == 0 {
+                u = v
+            }
+            if x == self.start {
+                v = u
+            }
+            let off = max * 6 + 3 * usize::from(u + v > max);
+            let mut t = 0;
+            while t < max && r.bit(h.prob.tx[off + t])? {
+                t += 1
+            }
+            t
+        } else {
+            max.min(h.tx)
+        };
+        let uv = if inter {
+            motion::modes(r, h, self, x, y, &mut cell, a, l)?;
+            0
+        } else {
+            let (sx, sy) = (w.min(8) / 4, height.min(8) / 4);
+            for j in (0..2).step_by(sy) {
+                for i in (0..2).step_by(sx) {
+                    let above = if j == 0 {
+                        a.modes[2 + i]
+                    } else {
+                        cell.modes[i]
+                    };
+                    let left = if i == 0 {
+                        l.modes[1 + 2 * j]
+                    } else {
+                        cell.modes[2 * j]
+                    };
+                    let group = match w.min(height) {
+                        4 => 0,
+                        8 => 1,
+                        16 => 2,
+                        _ => 3,
+                    };
+                    let mode = r.tree(
+                        &MODES,
+                        if h.key {
+                            &KY[(above * 10 + left) * 9..]
+                        } else {
+                            &h.prob.motion.y[group * 9..]
+                        },
+                    )?;
+                    for b in j..j + sy {
+                        cell.modes[2 * b + i..2 * b + i + sx].fill(mode)
+                    }
+                }
+            }
+            r.tree(
+                &MODES,
+                &(if h.key { &KU } else { &UV })[cell.modes[3] * 9..],
+            )?
+        };
+        for j in y..(y + height.div_ceil(8)).min(self.rows) {
+            self.cells[j * self.cols + x..j * self.cols + (x + w.div_ceil(8)).min(self.cols)]
+                .fill(cell)
+        }
+        let mut any = false;
+        for (i, p) in self.planes.iter_mut().enumerate() {
+            let d = if i == 0 { 1 } else { 2 };
+            let (x0, y0, bw, bh) = (x * 8 / d, y * 8 / d, w.max(8) / d, height.max(8) / d);
+            let tx = cell.tx.min((bw.min(bh) / 4).ilog2() as usize);
+            let n = 4 << tx;
+            for yy in (0..bh).step_by(n) {
+                for xx in (0..bw).step_by(n) {
+                    let (px, py) = (x0 + xx, y0 + yy);
+                    if px >= p.width || py >= p.height {
+                        continue;
+                    }
+                    let mode = if i != 0 {
+                        uv
+                    } else if w < 8 || height < 8 {
+                        cell.modes[yy / 4 * 2 + xx / 4]
+                    } else {
+                        cell.modes[3]
+                    };
+                    let ty = if inter || i != 0 || n == 32 || h.lossless {
+                        0
+                    } else {
+                        [0, 1, 2, 0, 3, 1, 2, 2, 1, 3][mode]
+                    };
+                    if inter {
+                        motion::render(
+                            p,
+                            &h.refs[cell.reference - 1].as_ref()?.planes[i],
+                            cell,
+                            px,
+                            py,
+                            d,
+                            n,
+                        )
+                    } else {
+                        predict::intra(p, px, py, n, mode, xx + n < bw, px != self.start * 8 / d)
+                    }
+                    let top = &mut p.above[px / 4..(px + n) / 4];
+                    let side = &mut p.left[py / 4..(py + n) / 4];
+                    let mut data = [0; 1024];
+                    let ctx = top.contains(&1) as usize + side.contains(&1) as usize;
+                    let coded =
+                        !cell.skip && entropy::coeff(r, h, tx, ty, ctx, i, inter, &mut data)?;
+                    any |= coded;
+                    top.fill(coded as usize);
+                    side.fill(coded as usize);
+                    if coded {
+                        transform::inverse(&mut data, n, ty, h.lossless);
+                        for k in 0..n * n {
+                            let pos = (py + k / n) * p.stride + px + k % n;
+                            p.data[pos] = (p.data[pos] as i32 + data[k]).clamp(0, 255) as u8
+                        }
+                    }
+                }
+            }
+        }
+        if inter && !any && w.min(height) >= 8 {
+            cell.skip = true;
+            for j in y..(y + height / 8).min(self.rows) {
+                self.cells[j * self.cols + x..j * self.cols + (x + w / 8).min(self.cols)].fill(cell)
+            }
+        }
+        Some(())
+    }
+    fn partition(
+        &mut self,
+        r: &mut Bool,
+        h: &Header,
+        x: usize,
+        y: usize,
+        log: usize,
+    ) -> Option<()> {
+        if x >= self.cols || y >= self.rows {
+            return Some(());
+        }
+        let n = 1 << log;
+        let a = y > 0
+            && (x..(x + n).min(self.cols)).any(|i| self.cells[(y - 1) * self.cols + i].w < n * 8);
+        let l = x > self.start
+            && (y..(y + n).min(self.rows)).any(|i| self.cells[i * self.cols + x - 1].h < n * 8);
+        let ctx = 4 * log + 2 * l as usize + a as usize;
+        let p = &(if h.key { &KP } else { &h.prob.partition })[3 * ctx..];
+        let part = match (x + n / 2 < self.cols, y + n / 2 < self.rows) {
+            (true, true) => r.tree(&[0, 2, -1, 4, -2, -3], p)?,
+            (true, false) => {
+                if r.bit(p[1])? {
+                    3
+                } else {
+                    1
+                }
+            }
+            (false, true) => {
+                if r.bit(p[2])? {
+                    3
+                } else {
+                    2
+                }
+            }
+            _ => 3,
+        };
+        if log == 0 || part != 3 {
+            let w = if part >= 2 { 4 * n } else { 8 * n };
+            let bh = if part % 2 == 1 { 4 * n } else { 8 * n };
+            self.block(r, h, x, y, w, bh)?;
+            if n > 1 && part == 1 {
+                self.block(r, h, x, y + n / 2, w, bh)?
+            }
+            if n > 1 && part == 2 {
+                self.block(r, h, x + n / 2, y, w, bh)?
+            }
+        } else {
+            for i in 0..4 {
+                self.partition(r, h, x + i % 2 * n / 2, y + i / 2 * n / 2, log - 1)?
+            }
+        }
+        Some(())
+    }
+}
+#[derive(Default)]
+pub(crate) struct Decoder {
+    slots: [Option<Arc<Picture>>; 8],
+    contexts: [Prob; 4],
+    adjust: [i32; 6],
+    previous: Option<Arc<Picture>>,
+}
+impl Decoder {
+    pub(crate) fn frame(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
+        if *b.first()? & 0xf8 == 0x88 {
+            return self.slots[(b[0] & 7) as usize].as_ref()?.output(m);
+        }
+        let mut header = Header::default();
+        let offset = header.parse(m, b, self)?;
+        let mut data = b.get(offset..)?;
+        let mut pic = Picture::new(m);
+        let (cols, rows) = (1 << header.tile_x, 1 << header.tile_y);
+        for j in 0..rows {
+            for i in 0..cols {
+                let len = if j + 1 == rows && i + 1 == cols {
+                    data.len()
+                } else {
+                    let n = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+                    data = &data[4..];
+                    n
+                };
+                let mut r = compressed(data.get(..len)?)?;
+                data = &data[len..];
+                let xcut = |i: usize| i * pic.cols.div_ceil(8) / cols * 8;
+                let ycut = |j: usize| j * pic.rows.div_ceil(8) / rows * 8;
+                pic.start = xcut(i);
+                let xmax = xcut(i + 1);
+                pic.end = xmax.min(pic.cols);
+                for p in &mut pic.planes {
+                    p.left.fill(0)
+                }
+                for y in (ycut(j)..ycut(j + 1)).step_by(8) {
+                    for x in (pic.start..xmax).step_by(8) {
+                        pic.partition(&mut r, &header, x, y, 3)?
+                    }
+                }
+            }
+        }
+        filter::apply(&mut pic, &header);
+        for (i, p) in pic.planes.iter_mut().enumerate() {
+            let d = if i == 0 { 1 } else { 2 };
+            p.width = m.w.div_ceil(d);
+            p.height = m.h.div_ceil(d);
+        }
+        self.adjust = header.adjust;
+        if header.keep {
+            self.contexts[header.context] = header.prob
+        }
+        let pic = Arc::new(pic);
+        for i in 0..8 {
+            if header.refresh & (1 << i) != 0 {
+                self.slots[i] = Some(pic.clone())
+            }
+        }
+        self.previous = header.show.then(|| pic.clone());
+        if header.show {
+            pic.output(m)?
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn sizes(tail: &[u8], len: usize) -> Option<Vec<usize>> {
+    let marker = *tail.last()?;
+    let width = (1 + ((marker >> 3) & 3)) as usize;
+    let count = (1 + (marker & 7)) as usize;
+    let span = 2 + width * count;
+    if marker & 224 != 192 || tail.len() < span || tail[tail.len() - span] != marker {
+        return Some(vec![len]);
+    }
+    let values = tail[tail.len() - span + 1..tail.len() - 1]
+        .chunks_exact(width)
+        .map(|b| b.iter().rev().fold(0usize, |x, &c| x * 256 + c as usize))
+        .collect::<Vec<_>>();
+    (values.iter().sum::<usize>() + span == len && !values.contains(&0)).then_some(values)
+}
+impl Decoder {
+    pub(crate) fn packet(&mut self, m: &mut Media, mut b: &[u8]) -> Option<()> {
+        let mut shown = false;
+        for n in sizes(b, b.len())? {
+            if shown {
+                return None;
+            }
+            shown = b[0] & 10 != 0;
+            self.frame(m, b.get(..n)?)?;
+            b = &b[n..];
+        }
+        Some(())
+    }
+}

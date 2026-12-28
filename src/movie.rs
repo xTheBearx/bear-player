@@ -136,6 +136,7 @@ pub(super) struct Movie {
         (Vec<u8>, Option<usize>, Option<std::sync::Arc<FrameInfo>>),
     >,
     audio_decoder: aac::Decoder,
+    vp9: Option<Box<vp9::Decoder>>,
     vp8: Option<Box<vp8::Decoder>>,
     hidden: Vec<(usize, Packet)>,
     video_decoder: avc::Decoder,
@@ -450,15 +451,22 @@ impl Movie {
             let data = read(r, self.video[self.vcursor])?;
             m.capture_info = !retain;
             m.info = None;
-            if let Some(d) = self.vp8.as_mut() {
+            if self.vp8.is_some() || self.vp9.is_some() {
+                let mut decode = |m: &mut Media, bytes: &[u8]| {
+                    if let Some(d) = self.vp9.as_mut() {
+                        d.packet(m, bytes)
+                    } else {
+                        self.vp8.as_mut()?.frame(m, bytes)
+                    }
+                };
                 let start = self.hidden.partition_point(|(n, _)| *n < self.vcursor);
                 for &(n, packet) in &self.hidden[start..] {
                     if n != self.vcursor {
                         break;
                     }
-                    d.frame(m, &read(r, packet)?)?;
+                    decode(m, &read(r, packet)?)?;
                 }
-                d.frame(m, &data)?;
+                decode(m, &data)?;
             } else if self.size == 0 {
                 let before = m.frames.len();
                 let mut start = 0;
@@ -703,8 +711,12 @@ impl Movie {
                     let id = num(215)?;
                     let private = element(track, 0x63a2);
                     match element(track, 0x86)? {
-                        b"V_VP8" if video.is_none() => {
-                            movie.vp8 = Some(Box::default());
+                        id_code @ (b"V_VP8" | b"V_VP9") if video.is_none() => {
+                            if id_code == b"V_VP9" {
+                                movie.vp9 = Some(Box::default())
+                            } else {
+                                movie.vp8 = Some(Box::default())
+                            }
                             m.fps = 1e9 / num(0x23e383).unwrap_or(40000000) as f64;
                             video = Some(id)
                         }
@@ -838,8 +850,8 @@ impl Movie {
                         return None;
                     }
                     if video == Some(track) {
-                        if movie.vp8.is_some() {
-                            let tag = *b.get(3)?;
+                        if movie.vp8.is_some() || movie.vp9.is_some() {
+                            let tag = frame_tag(f, packet, *b.get(3)?, movie.vp9.is_some())?;
                             if tag & 16 == 0 {
                                 if movie.hidden.len() >= 4000000 {
                                     return None;
@@ -1033,7 +1045,8 @@ impl Movie {
     fn ivf<R: Read + Seek>(m: &mut Media, file: &mut R) -> Option<Self> {
         let end = file.seek(SeekFrom::End(0)).ok()?;
         let header = read(file, (0, 32))?;
-        if &header[4..12] != b"\0\0 \0VP80" {
+        let nine = &header[8..12] == b"VP90";
+        if !nine && &header[4..12] != b"\0\0 \0VP80" {
             return None;
         }
         let fps = le(&header, 16)? as f64 / le(&header, 20)? as f64;
@@ -1042,7 +1055,8 @@ impl Movie {
         }
         m.fps = fps;
         let mut movie = Self {
-            vp8: Some(Box::default()),
+            vp8: (!nine).then(Box::default),
+            vp9: nine.then(Box::default),
             ..Default::default()
         };
         let mut pos = 32;
@@ -1059,11 +1073,12 @@ impl Movie {
             if pos > end {
                 return None;
             }
-            if h[12] & 16 == 0 {
+            let tag = frame_tag(file, packet, h[12], nine)?;
+            if tag & 16 == 0 {
                 movie.hidden.push((movie.video.len(), packet));
                 continue;
             }
-            if h[12] & 1 == 0 {
+            if tag & 1 == 0 {
                 movie.keys.push(movie.video.len())
             }
             movie.video.push(packet);
@@ -1075,4 +1090,24 @@ impl Movie {
         (m.timeline, movie.display) = Timeline::ordered(pts, 1. / fps)?;
         Some(movie)
     }
+}
+
+fn frame_tag<R: Read + Seek>(file: &mut R, (pos, n): Packet, v: u8, nine: bool) -> Option<u8> {
+    if !nine {
+        return Some(v);
+    }
+    if v & 8 != 0 {
+        return Some(17);
+    }
+    let mut show = v & 2 != 0;
+    if !show {
+        let len = n.min(34);
+        let tail = read(file, (pos + (n - len) as u64, len))?;
+        let sizes = vp9::sizes(&tail, n)?;
+        if sizes.len() > 1 {
+            let offset = sizes[..sizes.len() - 1].iter().sum::<usize>();
+            show = read(file, (pos + offset as u64, 1))?[0] & 10 != 0;
+        }
+    }
+    Some(16 * show as u8 + ((v & 4) >> 2))
 }

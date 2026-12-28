@@ -52,7 +52,7 @@ Links include normative specifications, catalogs, manuals and secondary leads. A
 | VVC | [ITU-T H.266](https://www.itu.int/ITU-T/Recommendations/rec.aspx?Rec=H.266) |
 | WebM | [WebM guidelines](https://www.webmproject.org/code/specs/container/) |
 | VP8 | [RFC 6386](https://www.rfc-editor.org/info/rfc6386/) |
-| VP9 | [Header description only](https://downloads.webmproject.org/docs/vp9/vp9-bitstream_superframe-and-uncompressed-header_v1.0.pdf#page=2) |
+| VP9 | [VP9 Bitstream and Decoding Process Specification v0.7](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf) |
 | AV1 | [AOMedia specification](https://aomedia.org/specifications/av1/) |
 | Vorbis | [Xiph Vorbis I](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) |
 | Theora | [Xiph project resources](https://www.xiph.org/theora/) |

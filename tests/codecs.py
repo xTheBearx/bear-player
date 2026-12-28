@@ -271,6 +271,10 @@ with tempfile.TemporaryDirectory() as temp:
     ff("-i","sample.ivf","-f","lavfi","-i","sine=duration=1.2","-c:v","copy","-c:a","libvorbis","av.webm")
     compare_video("av.webm",30)
     example("seek","av.webm")
+    for name,opts in [("vp9.ivf",["-g","10"]),("vp9.webm",["-lossless","1"])]:
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=1.2","-c:v","libvpx-vp9","-threads","1","-b:v","250k",*opts,name)
+        compare_video(name,30)
+        example("seek",name)
     # Same YCbCr samples, different transfer characteristics.
     (root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))
     for transfer,level in [("smpte2084",213),("arib-std-b67",189),("bt709",130)]:

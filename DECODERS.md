@@ -90,3 +90,7 @@ The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bit
 ## VP8
 
 The Rust decoder reads the frame header, segmentation map, range-coded mode and coefficient partitions, split motion vectors, reference updates, inverse Walsh and cosine transforms, subpixel predictions and loop filters. It accepts 8-bit 4:2:0 pictures of constant dimensions. The IVF and Matroska indexes group hidden references with the next visible picture. Seek restarts at the previous VP8 keyframe. Separate frame scaling hints are ignored. Tests compare RGB converted from independently decoded YUV against the player and seek between keyframes with and without Vorbis audio.
+
+## VP9
+
+The profile 0 decoder handles 8-bit 4:2:0 keyframes and inter frames, single-reference motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size and frame-parallel probability state. Segmentation, compound prediction, backward probability adaptation, scaled references and profiles 1–3 are incomplete.
