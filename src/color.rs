@@ -205,97 +205,240 @@ pub(crate) struct Signal {
     pub transfer: usize,
     pub matrix: usize,
 }
+/// Sample layout of a decoded picture. Planes are stored one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Chroma {
+    Mono,
+    #[default]
+    C420,
+    C422,
+    C440,
+    C411,
+    C444,
+    /// Green, blue and red planes at full resolution.
+    Rgb,
+}
+impl Chroma {
+    /// Horizontal and vertical chroma divisors, or None without chroma.
+    pub(crate) fn factors(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Mono => None,
+            Self::C420 => Some((2, 2)),
+            Self::C422 => Some((2, 1)),
+            Self::C440 => Some((1, 2)),
+            Self::C411 => Some((4, 1)),
+            Self::C444 | Self::Rgb => Some((1, 1)),
+        }
+    }
+    pub(crate) fn samples(self, w: usize, h: usize) -> usize {
+        w * h
+            + self
+                .factors()
+                .map_or(0, |(x, y)| 2 * w.div_ceil(x) * h.div_ceil(y))
+    }
+}
 impl Signal {
     pub(crate) fn custom(self) -> bool {
-        self.full || matches!(self.matrix, 1 | 9) || matches!(self.transfer, 16 | 18)
+        self.full
+            || matches!(self.matrix, 1 | 4 | 7 | 8 | 9 | 10)
+            || matches!(self.transfer, 16 | 18)
     }
+    #[cfg(test)]
     pub(crate) fn rgb(self, data: &[u8], w: usize, h: usize, shift: usize) -> Option<Vec<u8>> {
-        self.rgb_sampled(data, w, h, shift, (2, 2))
+        self.convert(data, w, h, 8 + shift, Chroma::C420)
     }
-    pub(crate) fn rgb_sampled(
+    /// Convert a planar picture to interleaved 8-bit RGB. Samples deeper than
+    /// eight bits are little-endian 16-bit words.
+    pub(crate) fn convert(
         self,
         data: &[u8],
         w: usize,
         h: usize,
-        shift: usize,
-        (dx, dy): (usize, usize),
+        depth: usize,
+        chroma: Chroma,
     ) -> Option<Vec<u8>> {
-        let bytes = if shift == 0 { 1 } else { 2 };
-        let step = w.div_ceil(dx);
-        let size = w * h;
-        let chroma = step * h.div_ceil(dy);
-        if data.len() != (size + 2 * chroma) * bytes || shift > 4 {
+        let bytes = if depth == 8 { 1 } else { 2 };
+        if !(8..=16).contains(&depth) || w == 0 || data.len() != chroma.samples(w, h) * bytes {
             return None;
         }
-        let scale = (1 << shift) as f64;
-        let read = |i: usize| {
-            if bytes == 1 {
-                data[i] as f64
-            } else {
-                u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as f64 / scale
-            }
+        if depth == 8 && !self.custom() && chroma == Chroma::C420 {
+            return Some(rgb420(data, w, h));
+        }
+        let mut out = vec![0; w * h * 3];
+        let threads = if w * h < 1 << 19 {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
         };
+        let part = h.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (i, rows) in out.chunks_mut(part * w * 3).enumerate() {
+                let mut work = move || self.rows(data, (w, h), depth, chroma, i * part, rows);
+                if threads == 1 {
+                    work()
+                } else {
+                    scope.spawn(work);
+                }
+            }
+        });
+        Some(out)
+    }
+    fn rows(
+        self,
+        data: &[u8],
+        (w, h): (usize, usize),
+        depth: usize,
+        chroma: Chroma,
+        first: usize,
+        out: &mut [u8],
+    ) {
+        let bytes = if depth == 8 { 1 } else { 2 };
+        let factors = chroma.factors();
+        let scale = (1u32 << (depth - 8)) as f32;
+        let top = ((1u32 << depth) - 1) as f32;
         let (kr, kb) = match self.matrix {
             1 => (0.2126, 0.0722),
-            9 => (0.2627, 0.0593),
+            4 => (0.30, 0.11),
+            7 => (0.212, 0.087),
+            9 | 10 => (0.2627, 0.0593),
             _ => (0.299, 0.114),
         };
         let kg = 1. - kr - kb;
-        let hdr = matches!(self.transfer, 16 | 18);
         let (black, yr, cr) = if self.full {
-            (0., 256. - 1. / scale, 256. - 1. / scale)
+            (0., top, top)
         } else {
-            (16., 219., 224.)
+            (16. * scale, 219. * scale, 224. * scale)
         };
-        let mut out = Vec::with_capacity(size * 3);
-        for i in 0..size {
-            let j = size + (i / w / dy) * step + (i % w) / dx;
-            let y = (read(i) - black) / yr;
-            let u = (read(j) - 128.) / cr;
-            let v = (read(j + chroma) - 128.) / cr;
-            let r = y + 2. * (1. - kr) * v;
-            let b = y + 2. * (1. - kb) * u;
-            let g = (y - kr * r - kb * b) / kg;
-            let mut rgb = [r, g, b];
-            if hdr {
-                let lut = if self.transfer == 16 { &*PQ } else { &*HLG };
-                let mut linear = rgb.map(|x| lut[(x.clamp(0., 1.) * 4095.).round() as usize]);
-                if self.transfer == 18 {
-                    let y = linear[0] * kr + linear[1] * kg + linear[2] * kb;
-                    let gain = 1000. * y.powf(0.2);
-                    linear = linear.map(|x| x * gain);
-                }
-                let [r, g, b] = linear;
-                if self.primaries == 9 || self.matrix == 9 {
-                    linear = [
-                        1.66049 * r - 0.58764 * g - 0.07285 * b,
-                        -0.12455 * r + 1.13290 * g - 0.00835 * b,
-                        -0.01815 * r - 0.10058 * g + 1.11873 * b,
-                    ]
-                }
-                // A shared highlight knee keeps channel ratios intact.
-                // 203 cd/m² diffuse white maps to 80% linear SDR white.
-                let peak = linear.into_iter().fold(0f64, f64::max);
-                rgb = linear
-                    .map(|v| SRGB[((v / (peak + 50.75)).clamp(0., 1.) * 4095.).round() as usize]);
-            }
-            out.extend(rgb.map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
+        let (gain, tint) = (255. / yr, 255. / cr);
+        let half = 128. * scale;
+        // Weights of Cb and Cr in each output channel.
+        let weights = if self.matrix == 8 {
+            [[-1., 1.], [1., 0.], [-1., -1.]]
+        } else {
+            [
+                [0., 2. * (1. - kr)],
+                [-2. * kb * (1. - kb) / kg, -2. * kr * (1. - kr) / kg],
+                [2. * (1. - kb), 0.],
+            ]
         }
-        Some(out)
+        .map(|v: [f32; 2]| v.map(|x| x * tint));
+        let load = |at: usize, step: usize, line: &mut [f32], bias: f32| {
+            if bytes == 1 {
+                if step == 1 {
+                    for (v, &b) in line.iter_mut().zip(&data[at..]) {
+                        *v = b as f32 - bias
+                    }
+                } else {
+                    for (v, &b) in line.chunks_mut(step).zip(&data[at..]) {
+                        v.fill(b as f32 - bias)
+                    }
+                }
+            } else {
+                let words = data[2 * at..].as_chunks::<2>().0;
+                if step == 1 {
+                    for (v, &b) in line.iter_mut().zip(words) {
+                        *v = u16::from_le_bytes(b) as f32 - bias
+                    }
+                } else {
+                    for (v, &b) in line.chunks_mut(step).zip(words) {
+                        v.fill(u16::from_le_bytes(b) as f32 - bias)
+                    }
+                }
+            }
+        };
+        let hdr = matches!(self.transfer, 16 | 18);
+        let mut lines = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+        for (i, pixels) in out.chunks_exact_mut(w * 3).enumerate() {
+            let y = first + i;
+            let [a, b, c] = &mut lines;
+            if chroma == Chroma::Rgb {
+                let levels = if self.full { 0. } else { black };
+                load(w * (2 * h + y), 1, a, levels);
+                load(w * y, 1, b, levels);
+                load(w * (h + y), 1, c, levels);
+                for v in [&mut *a, &mut *b, &mut *c] {
+                    for v in v {
+                        *v *= gain
+                    }
+                }
+            } else {
+                load(w * y, 1, a, black);
+                if let Some((dx, dy)) = factors {
+                    let step = w.div_ceil(dx);
+                    let at = w * h + y / dy * step;
+                    load(at, dx, b, half);
+                    load(at + step * h.div_ceil(dy), dx, c, half);
+                } else {
+                    b.fill(0.);
+                    c.fill(0.);
+                }
+                for ((a, b), c) in a.iter_mut().zip(b.iter_mut()).zip(c.iter_mut()) {
+                    let y = *a * gain;
+                    let (u, v) = (*b, *c);
+                    *a = y + weights[0][0] * u + weights[0][1] * v;
+                    *b = y + weights[1][0] * u + weights[1][1] * v;
+                    *c = y + weights[2][0] * u + weights[2][1] * v;
+                }
+            }
+            if hdr {
+                self.tone(&mut lines, [kr, kg, kb]);
+            }
+            let [a, b, c] = &lines;
+            for (((p, a), b), c) in pixels
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(a)
+                .zip(b)
+                .zip(c)
+            {
+                // Casts from float saturate, which also clamps the range.
+                *p = [(a + 0.5) as u8, (b + 0.5) as u8, (c + 0.5) as u8]
+            }
+        }
+    }
+    fn tone(self, lines: &mut [Vec<f32>; 3], weights: [f32; 3]) {
+        let lut = if self.transfer == 16 { &*PQ } else { &*HLG };
+        let wide = self.primaries == 9 || self.matrix == 9;
+        let [a, b, c] = lines;
+        for ((a, b), c) in a.iter_mut().zip(b).zip(c) {
+            let mut linear =
+                [*a, *b, *c].map(|x| lut[(x.clamp(0., 255.) * (4095. / 255.) + 0.5) as usize]);
+            if self.transfer == 18 {
+                let y: f32 = linear.iter().zip(weights).map(|(v, k)| v * k).sum();
+                let gain = GAIN[(y.clamp(0., 1.) * 4095. + 0.5) as usize];
+                linear = linear.map(|x| x * gain);
+            }
+            let [r, g, bl] = linear;
+            if wide {
+                linear = [
+                    1.66049 * r - 0.58764 * g - 0.07285 * bl,
+                    -0.12455 * r + 1.13290 * g - 0.00835 * bl,
+                    -0.01815 * r - 0.10058 * g + 1.11873 * bl,
+                ]
+            }
+            // A shared highlight knee keeps channel ratios intact.
+            // 203 cd/m² diffuse white maps to 80% linear SDR white.
+            let peak = linear.into_iter().fold(0f32, f32::max);
+            [*a, *b, *c] = linear
+                .map(|v| SRGB[((v / (peak + 50.75)).clamp(0., 1.) * 4095. + 0.5) as usize] * 255.);
+        }
     }
 }
 use std::sync::LazyLock;
-fn transfer(f: impl Fn(f64) -> f64) -> Vec<f64> {
-    (0..4096).map(|v| f(v as f64 / 4095.)).collect()
+fn transfer(f: impl Fn(f64) -> f64) -> Vec<f32> {
+    (0..4096).map(|v| f(v as f64 / 4095.) as f32).collect()
 }
-static PQ: LazyLock<Vec<f64>> = LazyLock::new(|| {
+static PQ: LazyLock<Vec<f32>> = LazyLock::new(|| {
     transfer(|x| {
         let v = x.powf(32. / 2523.);
         10000.
             * ((v - 3424. / 4096.).max(0.) / (2413. / 128. - 2392. / 128. * v)).powf(16384. / 2610.)
     })
 });
-static HLG: LazyLock<Vec<f64>> = LazyLock::new(|| {
+// The HLG reference display applies a system gamma of 1.2 at 1000 cd/m².
+static GAIN: LazyLock<Vec<f32>> = LazyLock::new(|| transfer(|y| 1000. * y.powf(0.2)));
+static HLG: LazyLock<Vec<f32>> = LazyLock::new(|| {
     transfer(|v| {
         if v <= 0.5 {
             v * v / 3.
@@ -304,7 +447,7 @@ static HLG: LazyLock<Vec<f64>> = LazyLock::new(|| {
         }
     })
 });
-static SRGB: LazyLock<Vec<f64>> = LazyLock::new(|| {
+static SRGB: LazyLock<Vec<f32>> = LazyLock::new(|| {
     transfer(|v| {
         if v <= 0.0031308 {
             12.92 * v

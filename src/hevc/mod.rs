@@ -68,14 +68,15 @@ impl Picture {
         for (i, p) in self.planes.iter().enumerate() {
             let d = if i == 0 { 1 } else { 2 };
             for row in p.data.chunks_exact(p.w).take(s.height / d) {
-                bytes.extend(
-                    row[..s.width / d]
-                        .iter()
-                        .map(|v| (v >> (s.depth - 8)) as u8),
-                )
+                let row = &row[..s.width / d];
+                if s.depth == 8 {
+                    bytes.extend(row.iter().map(|&v| v as u8))
+                } else {
+                    bytes.extend(row.iter().flat_map(|&v| (v as u16).to_le_bytes()))
+                }
             }
         }
-        m.planar(&bytes, m.signal, 0)
+        m.picture(&bytes, s.depth, crate::color::Chroma::C420, m.signal)
     }
 }
 #[derive(Default, Clone, Copy)]

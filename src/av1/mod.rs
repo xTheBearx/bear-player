@@ -812,20 +812,12 @@ impl Decoder {
             planes.truncate(dst);
         }
         grain.apply(&mut planes, m.w, m.h, seq.depth);
-        let shift = seq.depth - 8;
-        if shift > 0 && m.signal.custom() {
-            let bytes = planes
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>();
-            m.frames.push(m.signal.rgb(&bytes, m.w, m.h, shift)?);
+        let bytes = if seq.depth == 8 {
+            planes.into_iter().map(|v| v as u8).collect::<Vec<_>>()
         } else {
-            let bytes = planes
-                .into_iter()
-                .map(|v| (v >> shift) as u8)
-                .collect::<Vec<_>>();
-            m.yuv(&bytes, b"420")?;
-        }
+            planes.into_iter().flat_map(u16::to_le_bytes).collect()
+        };
+        m.picture(&bytes, seq.depth, crate::color::Chroma::C420, m.signal)?;
         Some(())
     }
 }

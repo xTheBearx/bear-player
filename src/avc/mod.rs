@@ -1392,8 +1392,8 @@ impl Decoder {
         }
         let divisor = if self.parity.is_some() { 2 } else { 1 };
         let signal = self.signal.unwrap_or(m.signal);
-        let shift = if signal.custom() { self.depth } else { 0 };
-        let wide = shift > 0;
+        let depth = 8 + self.depth;
+        let wide = depth > 8;
         let mut raw = vec![];
         for (i, pl) in planes.iter().enumerate() {
             let sub = if i == 0 { 1 } else { 2 };
@@ -1408,11 +1408,7 @@ impl Decoder {
                     raw.extend(row[x..x + m.w / sub].iter().flat_map(|v| v.to_le_bytes()));
                     continue;
                 }
-                raw.extend(
-                    row[x..x + m.w / sub]
-                        .iter()
-                        .map(|v| (v >> self.depth) as u8),
-                )
+                raw.extend(row[x..x + m.w / sub].iter().map(|&v| v as u8))
             }
         }
         let mut display = self.poc;
@@ -1437,7 +1433,7 @@ impl Decoder {
                     }
                 }
                 m.first_field = Some(if order <= self.poc { prev } else { side });
-                m.planar(&woven, signal, shift)?;
+                m.picture(&woven, depth, crate::color::Chroma::C420, signal)?;
                 display = display.min(order);
                 true
             } else {
@@ -1448,7 +1444,7 @@ impl Decoder {
             m.first_field = self
                 .interlaced
                 .then_some(usize::from(self.field_order[1] < self.field_order[0]));
-            m.planar(&raw, signal, shift)?;
+            m.picture(&raw, depth, crate::color::Chroma::C420, signal)?;
             true
         };
         if complete && self.poc_bits != 0 {

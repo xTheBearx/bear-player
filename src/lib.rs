@@ -8,6 +8,8 @@ pub mod chapters;
 mod coeff;
 mod color;
 mod containers;
+#[doc(hidden)]
+pub use containers::native_pictures;
 pub mod dvd;
 mod flac;
 mod hevc;

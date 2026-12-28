@@ -49,7 +49,7 @@ impl Picture {
                 bytes.extend_from_slice(&row[..m.w.div_ceil(d)])
             }
         }
-        m.planar(&bytes, m.signal, 0)
+        m.picture(&bytes, 8, crate::color::Chroma::C420, m.signal)
     }
 }
 pub(crate) struct Decoder {

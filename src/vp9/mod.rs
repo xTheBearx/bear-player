@@ -431,46 +431,29 @@ impl Picture {
     }
     fn output(&self, m: &mut Media) -> Option<()> {
         let mut bytes = vec![];
-        let wide = m.signal.custom() && self.chroma != Chroma::Gbr;
-        let shift = self.planes[0].max.count_ones() as usize - 8;
+        let depth = self.planes[0].max.count_ones() as usize;
         for (i, p) in self.planes.iter().enumerate() {
             let (dx, dy) = self.chroma.factors(i);
             for row in p.data.chunks_exact(p.stride).take(m.h.div_ceil(dy)) {
                 let row = row.get(..m.w.div_ceil(dx))?;
-                if wide && shift > 0 {
+                if depth > 8 {
                     bytes.extend(row.iter().flat_map(|v| v.to_le_bytes()))
                 } else {
-                    bytes.extend(row.iter().map(|v| (v >> shift) as u8))
+                    bytes.extend(row.iter().map(|&v| v as u8))
                 }
             }
         }
-        m.room()?;
-        if self.chroma == Chroma::Gbr {
-            let n = m.w * m.h;
-            if bytes.len() != 3 * n {
-                return None;
+        let mut signal = m.signal;
+        let chroma = match self.chroma {
+            Chroma::C420 => crate::color::Chroma::C420,
+            Chroma::C422 => crate::color::Chroma::C422,
+            Chroma::Gbr => {
+                signal.full = true;
+                crate::color::Chroma::Rgb
             }
-            m.frames.push(
-                (0..n)
-                    .flat_map(|i| [bytes[2 * n + i], bytes[i], bytes[n + i]])
-                    .collect(),
-            )
-        } else if wide {
-            m.frames.push(
-                m.signal
-                    .rgb_sampled(&bytes, m.w, m.h, shift, self.chroma.factors(1))?,
-            )
-        } else {
-            m.yuv(
-                &bytes,
-                match self.chroma {
-                    Chroma::C420 => b"420",
-                    Chroma::C422 => b"422",
-                    _ => b"444",
-                },
-            )?;
-        }
-        Some(())
+            _ => crate::color::Chroma::C444,
+        };
+        m.picture(&bytes, depth, chroma, signal)
     }
     fn block(
         &mut self,

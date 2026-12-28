@@ -51,11 +51,23 @@ impl<'a> Bits<'a> {
         if n > 32 || self.pos + n > self.end {
             return None;
         }
-        let mut v = 0;
-        for _ in 0..n {
-            v = v * 2 + ((self.data[self.pos / 8] >> (7 - self.pos % 8)) & 1) as usize;
-            self.pos += 1
-        }
+        let start = self.pos / 8;
+        // Five bytes always cover 32 bits at any alignment.
+        let word = match self.data.get(start..start + 8) {
+            Some(b) => u64::from_be_bytes(b.try_into().unwrap()),
+            None => {
+                let rest = self.data.get(start..).unwrap_or_default();
+                let mut b = [0; 8];
+                b[..rest.len()].copy_from_slice(rest);
+                u64::from_be_bytes(b)
+            }
+        };
+        let v = if n == 0 {
+            0
+        } else {
+            (word << (self.pos % 8) >> (64 - n)) as usize
+        };
+        self.pos += n;
         Some(v)
     }
     pub fn flag(&mut self) -> Option<bool> {

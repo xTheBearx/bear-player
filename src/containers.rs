@@ -1,4 +1,11 @@
 use super::*;
+// Conformance checks compare decoder output before colour conversion.
+static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Store decoded planar samples in `Media::frames` instead of RGB pixels.
+#[doc(hidden)]
+pub fn native_pictures(on: bool) {
+    NATIVE.store(on, std::sync::atomic::Ordering::Relaxed)
+}
 impl Media {
     pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
         if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
@@ -12,51 +19,53 @@ impl Media {
     pub(super) fn room(&self) -> Option<()> {
         ((self.frames.len() + 1) * self.w * self.h * 3 <= LIMIT).then_some(())
     }
-    pub(super) fn planar(&mut self, b: &[u8], signal: color::Signal, shift: usize) -> Option<()> {
+    /// Queue one decoded planar picture for display.
+    pub(super) fn picture(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
         self.room()?;
-        if signal.custom() {
-            self.frames.push(signal.rgb(b, self.w, self.h, shift)?)
-        } else {
-            let stride = self.w.div_ceil(2);
-            if b.len() != self.w * self.h + 2 * stride * self.h.div_ceil(2) {
-                return None;
-            }
-            self.frames.push(color::rgb420(b, self.w, self.h))
+        if NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            self.frames.push(data.to_vec());
+            return Some(());
         }
+        self.frames
+            .push(signal.convert(data, self.w, self.h, depth, chroma)?);
         Some(())
     }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
-        self.room()?;
-        let (w, h) = (self.w, self.h);
-        let (sx, sy) = match format {
-            b"444" => (1, 1),
-            b"422" => (2, 1),
-            b"420" | b"420jpeg" | b"420mpeg2" | b"420paldv" => (2, 2),
-            b"mono" => (0, 0),
-            _ => return None,
-        };
-        let stride = if sx == 0 { 0 } else { w.div_ceil(sx) };
-        let plane = if sy == 0 { 0 } else { stride * h.div_ceil(sy) };
-        let len = w * h + 2 * plane;
-        let b = b.get(..len)?;
-        if sy == 2 {
-            self.planar(b, self.signal, 0)?;
-            return Some(len);
-        }
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for i in 0..w * h {
-            let y = (b[i] as i32 - 16) * 298;
-            let (u, v) = if plane == 0 {
-                (0, 0)
-            } else {
-                let j = w * h + i / w / sy * stride + i % w / sx;
-                (b[j] as i32 - 128, b[j + plane] as i32 - 128)
-            };
-            for n in [y + 409 * v, y - 100 * u - 208 * v, y + 516 * u] {
-                rgb.push(((n + 128) >> 8).clamp(0, 255) as u8)
+        use color::Chroma::*;
+        let (chroma, depth) = match format {
+            b"444" => (C444, 8),
+            b"422" => (C422, 8),
+            b"440" => (C440, 8),
+            b"411" => (C411, 8),
+            b"420" | b"420jpeg" | b"420mpeg2" | b"420paldv" => (C420, 8),
+            b"mono" => (Mono, 8),
+            _ => {
+                let text = std::str::from_utf8(format).ok()?;
+                if let Some(depth) = text.strip_prefix("mono") {
+                    (Mono, depth.parse().ok()?)
+                } else {
+                    let (base, depth) = text.split_once('p')?;
+                    let chroma = match base {
+                        "420" => C420,
+                        "422" => C422,
+                        "444" => C444,
+                        _ => return None,
+                    };
+                    (chroma, depth.parse().ok()?)
+                }
             }
+        };
+        if !(8..=16).contains(&depth) {
+            return None;
         }
-        self.frames.push(rgb);
+        let len = chroma.samples(self.w, self.h) * if depth == 8 { 1 } else { 2 };
+        self.picture(b.get(..len)?, depth, chroma, self.signal)?;
         Some(len)
     }
     pub(super) fn y4m(&mut self, b: &[u8]) -> Option<()> {
