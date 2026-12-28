@@ -286,6 +286,37 @@ impl Signal {
     fn rows(
         self,
         data: &[u8],
+        size: (usize, usize),
+        depth: usize,
+        chroma: Chroma,
+        first: usize,
+        out: &mut [u8],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[target_feature(enable = "avx2")]
+            fn wide(
+                s: Signal,
+                data: &[u8],
+                size: (usize, usize),
+                depth: usize,
+                chroma: Chroma,
+                first: usize,
+                out: &mut [u8],
+            ) {
+                s.lines(data, size, depth, chroma, first, out)
+            }
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: the processor supports AVX2.
+                return unsafe { wide(self, data, size, depth, chroma, first, out) };
+            }
+        }
+        self.lines(data, size, depth, chroma, first, out)
+    }
+    #[inline(always)]
+    fn lines(
+        self,
+        data: &[u8],
         (w, h): (usize, usize),
         depth: usize,
         chroma: Chroma,
@@ -323,31 +354,17 @@ impl Signal {
         }
         .map(|v: [f32; 2]| v.map(|x| x * tint));
         let load = |at: usize, step: usize, line: &mut [f32], bias: f32| {
-            if bytes == 1 {
-                if step == 1 {
-                    for (v, &b) in line.iter_mut().zip(&data[at..]) {
-                        *v = b as f32 - bias
-                    }
-                } else {
-                    for (v, &b) in line.chunks_mut(step).zip(&data[at..]) {
-                        v.fill(b as f32 - bias)
-                    }
-                }
+            let words = data[bytes * at..].as_chunks::<2>().0;
+            let words = words.iter().map(|&b| u16::from_le_bytes(b) as f32 - bias);
+            if bytes == 2 {
+                spread(line, step, words)
             } else {
-                let words = data[2 * at..].as_chunks::<2>().0;
-                if step == 1 {
-                    for (v, &b) in line.iter_mut().zip(words) {
-                        *v = u16::from_le_bytes(b) as f32 - bias
-                    }
-                } else {
-                    for (v, &b) in line.chunks_mut(step).zip(words) {
-                        v.fill(u16::from_le_bytes(b) as f32 - bias)
-                    }
-                }
+                spread(line, step, data[at..].iter().map(|&b| b as f32 - bias))
             }
         };
         let hdr = matches!(self.transfer, 16 | 18);
         let mut lines = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+        let mut levels = [vec![0u8; w], vec![0; w], vec![0; w]];
         for (i, pixels) in out.chunks_exact_mut(w * 3).enumerate() {
             let y = first + i;
             let [a, b, c] = &mut lines;
@@ -383,7 +400,13 @@ impl Signal {
             if hdr {
                 self.tone(&mut lines, [kr, kg, kb]);
             }
-            let [a, b, c] = &lines;
+            for (o, v) in levels.iter_mut().zip(&lines) {
+                for (o, v) in o.iter_mut().zip(v) {
+                    // SAFETY: the limits also replace what is no number.
+                    *o = unsafe { (v + 0.5).max(0.).min(255.).to_int_unchecked::<i32>() } as u8
+                }
+            }
+            let [a, b, c] = &levels;
             for (((p, a), b), c) in pixels
                 .as_chunks_mut::<3>()
                 .0
@@ -392,8 +415,7 @@ impl Signal {
                 .zip(b)
                 .zip(c)
             {
-                // Casts from float saturate, which also clamps the range.
-                *p = [(a + 0.5) as u8, (b + 0.5) as u8, (c + 0.5) as u8]
+                *p = [*a, *b, *c]
             }
         }
     }
@@ -423,6 +445,29 @@ impl Signal {
             [*a, *b, *c] = linear
                 .map(|v| SRGB[((v / (peak + 50.75)).clamp(0., 1.) * 4095. + 0.5) as usize] * 255.);
         }
+    }
+}
+/// Fill a line with samples that each cover `step` pixels.
+#[inline(always)]
+fn spread(line: &mut [f32], step: usize, samples: impl Iterator<Item = f32>) {
+    match step {
+        1 => line.iter_mut().zip(samples).for_each(|(v, s)| *v = s),
+        2 => {
+            // The last sample of an odd width covers one pixel.
+            let (pairs, last) = line.as_chunks_mut::<2>();
+            let mut samples = samples;
+            pairs
+                .iter_mut()
+                .zip(&mut samples)
+                .for_each(|(v, s)| *v = [s; 2]);
+            if let [v] = last {
+                *v = samples.next().unwrap_or(0.)
+            }
+        }
+        _ => line
+            .chunks_mut(step)
+            .zip(samples)
+            .for_each(|(v, s)| v.fill(s)),
     }
 }
 /// Bilinear scaling of interleaved RGB, for streams that change their size.
