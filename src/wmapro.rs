@@ -1,4 +1,4 @@
-// WMA Professional, long mono and stereo transforms with vector and run/level coding.
+// WMA Professional, long multichannel transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
@@ -118,9 +118,152 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
     Some(v)
 }
 
+// Speaker order follows ascending WAVE speaker bits. Fold to the player's
+// stereo bus before synthesis. LFE does not feed the main speakers.
+fn speakers(channels: usize, mask: usize) -> Option<Vec<[f64; 2]>> {
+    use std::f64::consts::FRAC_1_SQRT_2 as side;
+    if channels == 1 && matches!(mask, 0 | 4) {
+        return Some(vec![[1.; 2]]);
+    }
+    let mask = if channels == 2 && mask == 0 { 3 } else { mask };
+    if mask.count_ones() as usize != channels || mask & !0x73f != 0 || mask & 3 != 3 {
+        return None;
+    }
+    (0..11)
+        .filter(|&i| mask & (1 << i) != 0)
+        .map(|i| {
+            Some(match i {
+                0 => [1., 0.],
+                1 => [0., 1.],
+                2 | 8 => [side, side],
+                3 => [0., 0.],
+                4 | 9 => [side, 0.],
+                5 | 10 => [0., side],
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+struct Coupling {
+    members: Vec<usize>,
+    matrix: [[f64; 8]; 8],
+    active: [bool; 28],
+}
+impl Coupling {
+    fn read(b: &mut Bits, channels: usize, bands: usize) -> Option<Vec<Self>> {
+        let mut remaining = (0..channels).collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        while remaining.len() > 1 {
+            let mut members = Vec::new();
+            if remaining.len() == 2 {
+                members.append(&mut remaining);
+            } else {
+                let mut next = Vec::new();
+                for ch in remaining {
+                    if b.flag()? {
+                        members.push(ch)
+                    } else {
+                        next.push(ch)
+                    }
+                }
+                remaining = next;
+            }
+            let size = members.len();
+            if size == 0 {
+                return None;
+            }
+            if size == 1 {
+                continue;
+            }
+            let mut matrix = [[0.; 8]; 8];
+            let all = if size == 2 {
+                let mode = b.get(2)?;
+                if mode == 2 {
+                    continue;
+                }
+                if mode == 3 {
+                    return None;
+                }
+                let gain = if channels == 2 { 1. } else { 181. / 256. };
+                matrix[0][0] = gain;
+                matrix[0][1] = -gain;
+                matrix[1][0] = gain;
+                matrix[1][1] = gain;
+                mode == 1
+            } else {
+                if !b.flag()? {
+                    continue;
+                }
+                if b.flag()? {
+                    // Each coded angle rotates two rows of the signed identity.
+                    let mut angles = Vec::new();
+                    for _ in 0..size * (size - 1) / 2 {
+                        angles.push(b.get(6)?)
+                    }
+                    for i in 0..size {
+                        matrix[i][i] = if b.flag()? { 1. } else { -1. }
+                    }
+                    let mut angles = angles.into_iter();
+                    for i in 1..size {
+                        for j in 0..i {
+                            let angle = (32. - angles.next()? as f64) * std::f64::consts::PI / 64.;
+                            let (sin, cos) = angle.sin_cos();
+                            for k in 0..size {
+                                let (x, y) = (matrix[j][k], matrix[i][k]);
+                                matrix[j][k] = cos * x - sin * y;
+                                matrix[i][k] = sin * x + cos * y;
+                            }
+                        }
+                    }
+                } else if size == 3 {
+                    // Three speakers use a common signal, a difference
+                    // between the first two, and a third-channel residual.
+                    for (row, values) in matrix.iter_mut().zip([
+                        [148., 181., 105.],
+                        [148., -181., 105.],
+                        [148., 0., -209.],
+                    ]) {
+                        row[..3].copy_from_slice(&values.map(|v| v / 256.));
+                    }
+                } else {
+                    // The fixed transforms use a cosine basis rounded to
+                    // eight fraction bits. No fixed basis above six channels.
+                    if size > 6 {
+                        return None;
+                    }
+                    for i in 0..size {
+                        for j in 0..size {
+                            let beta = if j == 0 { 1. } else { 2. };
+                            let angle =
+                                std::f64::consts::PI * ((2 * i + 1) * j) as f64 / (2 * size) as f64;
+                            matrix[i][j] =
+                                (256. * (beta / size as f64).sqrt() * angle.cos()).round() / 256.;
+                        }
+                    }
+                }
+                b.flag()?
+            };
+            let mut active = [all; 28];
+            if !all {
+                for item in &mut active[..bands] {
+                    *item = b.flag()?
+                }
+            }
+            groups.push(Self {
+                members,
+                matrix,
+                active,
+            });
+        }
+        Some(groups)
+    }
+}
+
 pub(crate) struct Track {
     rate: usize,
     channels: usize,
+    mix: Vec<[f64; 2]>,
     n: usize,
     edges: Vec<usize>,
     depth: i32,
@@ -137,11 +280,10 @@ impl Track {
         let channels = short(fmt, 2)?;
         let depth = short(fmt, 18)? as i32;
         if short(fmt, 0)? != 0x162
-            || !matches!(channels, 1 | 2)
+            || !(1..=8).contains(&channels)
             || !(8..=32).contains(&short(fmt, 14)?)
             || short(fmt, 16)? != 18
             || !(8..=32).contains(&depth)
-            || !matches!((channels, le(fmt, 20)?), (_, 0) | (1, 4) | (2, 3))
             || fmt.len() < 36
             || stride < 4
             || !len.is_multiple_of(stride as u64)
@@ -224,6 +366,7 @@ impl Track {
         Some(Self {
             rate,
             channels,
+            mix: speakers(channels, le(fmt, 20)?)?,
             n,
             edges: boundaries(rate, n),
             depth,
@@ -246,35 +389,21 @@ impl Track {
             return None;
         }
         b.end = end;
-        let stereo = self.channels == 2;
-        if b.get(if stereo { 5 } else { 3 })? != 0 {
+        let channels = self.channels;
+        if b.get(if channels > 1 { 5 } else { 3 })? != 0 {
             return None;
         }
         let bands = self.edges.len() + 1;
-        let mut coupled = [false; 28];
-        let mut independent = true;
-        if stereo {
-            match b.get(2)? {
-                2 => (),
-                1 => {
-                    coupled.fill(true);
-                    independent = false;
-                }
-                0 => {
-                    independent = false;
-                    for flag in &mut coupled[..bands] {
-                        *flag = b.flag()?;
-                    }
-                }
-                _ => return None,
-            }
+        let groups = Coupling::read(&mut b, channels, bands)?;
+        let mut coded = vec![false; channels];
+        for flag in &mut coded {
+            *flag = b.flag()?
         }
-        let coded = [b.flag()?, stereo && b.flag()?];
-        let mut spectra = [vec![0.; self.n], vec![0.; if stereo { self.n } else { 0 }]];
-        let mut gains = [[0.; 28]; 2];
-        if coded[0] || coded[1] {
+        let mut spectra = vec![vec![0.; self.n]; channels];
+        let mut gains = vec![[0.; 28]; channels];
+        if coded.contains(&true) {
             let explicit = b.flag()?;
-            let mut counts = [self.n / 4; 2];
+            let mut counts = vec![self.n / 4; channels];
             if explicit {
                 for count in &mut counts[..self.channels] {
                     *count = b.get(self.n.ilog2() as usize - 1)?;
@@ -284,8 +413,8 @@ impl Track {
                 }
             }
             let quant = quantizer(&mut b)?;
-            let mut adjust = [0i32; 2];
-            if stereo {
+            let mut adjust = vec![0i32; channels];
+            if channels > 1 {
                 let width = b.get(3)?;
                 for delta in &mut adjust {
                     if b.flag()? {
@@ -356,35 +485,49 @@ impl Track {
         if b.flag()? || b.pos + 1 != end {
             return None;
         }
-        let [mut left, mut right] = spectra;
-        // Apply the channel transform to quantized coefficients before
-        // scaling. Each output has its own gain even in a coupled band.
+        let mut mixed = [vec![0.; self.n], vec![0.; self.n]];
         let mut start = 0;
         for (band, end) in self.edges.iter().copied().chain([self.n]).enumerate() {
-            if !independent {
-                for i in start..end {
-                    let (x, y) = (left[i], right[i]);
-                    if coupled[band] {
-                        left[i] = x - y;
-                        right[i] = x + y;
-                    } else {
-                        left[i] = x * 1.4140625;
-                        right[i] = y * 1.4140625;
+            let mut weights = [[0.; 2]; 8];
+            for ch in 0..channels {
+                weights[ch] = self.mix[ch].map(|w| w * gains[ch][band]);
+            }
+            // Compose the channel transform, per-output scaling and fold
+            // into one pair of weights per input for this band.
+            for group in &groups {
+                if group.active[band] {
+                    let original = weights;
+                    for (j, &src) in group.members.iter().enumerate() {
+                        weights[src] = std::array::from_fn(|side| {
+                            group
+                                .members
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &dst)| original[dst][side] * group.matrix[i][j])
+                                .sum()
+                        });
+                    }
+                } else if channels == 2 {
+                    for w in &mut weights[..2] {
+                        *w = w.map(|x| x * 1.4140625)
                     }
                 }
             }
-            for x in &mut left[start..end] {
-                *x *= gains[0][band];
-            }
-            if stereo {
-                for x in &mut right[start..end] {
-                    *x *= gains[1][band];
+            for ch in 0..channels {
+                for side in 0..2 {
+                    let weight = weights[ch][side];
+                    if weight == 0. {
+                        continue;
+                    }
+                    for i in start..end {
+                        mixed[side][i] += weight * spectra[ch][i]
+                    }
                 }
             }
             start = end;
         }
-        let left = aac::inverse(&left);
-        let right = stereo.then(|| aac::inverse(&right));
+        let left = aac::inverse(&mixed[0]);
+        let right = (channels > 1).then(|| aac::inverse(&mixed[1]));
         let other = right.as_ref().unwrap_or(&left);
         Some(
             left.iter()

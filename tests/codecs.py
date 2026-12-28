@@ -2029,6 +2029,53 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+"-ext.wav")
         example("seek",stem+".wav",stem+".wma",stem+"-ext.wav")
     print("WMA Professional full spectrum and seeks at 54 frame size/rate combinations OK")
+    # Channel-group masks address only unassigned speakers. Compare the
+    # stereo fold against a separate mix of the reference decoder's PCM.
+    for channels,speakers in [(3,7),(4,51),(5,55),(6,63),(7,1807),(8,1599)]:
+        stem=f"pro-group-{channels}"
+        fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,64000,512,16,18,16,speakers,0,0,64)
+        payload=bytearray()
+        for i in range(21):
+            bands="".join(str((j+i)%2) for j in range(26))
+            size=min(channels,6)
+            tail=["","","10"][channels-size]
+            group="1"*size+"0"*(channels-size)
+            angles="".join(f"{(j*11+i)%64:06b}" for j in range(channels*(channels-1)//2))
+            signs="".join(str((i+j)%2) for j in range(channels))
+            pair="11"+"0"*(channels-2)+("01" if i%2 else "00"+bands)
+            pair+=["","","01"][channels-2] if channels<=4 else "1"*(channels-2)+"0"
+            transform=["1"*channels+"0",group+"101"+tail,group+"100"+bands+tail,
+                       pair,pair,"1"*channels+"11"+angles+signs+"1",
+                       "1"*channels+"11"+angles+signs+"0"+bands][i%7]
+            used="".join(str(int((i+j)%3!=0)) for j in range(channels))
+            body="00000"+transform+used+"1"+"0"*(10*channels)
+            body+=f"{i:06b}"+"001"+"".join("11" if j%2 else "0" for j in range(channels))
+            for j in range(channels):
+                body+="00"+"".join(("01","001")[(k+j)%2] for k in range(26))
+            for j,active in enumerate(used):
+                if active=="1":
+                    body+="0"+("00"+str((i+j)%2))*(13+j*3)+"0101011"
+            body+="00"
+            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+            payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+        (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(ref)==20*2048*channels and len(actual)==20*4096
+        order=[j for j in range(11) if speakers&(1<<j)]
+        for side in (0,1):
+            sources=[order.index(j) for j in (2,4+side,8,9+side) if j in order]
+            for frame in range(20):
+                def mixed(t):
+                    k=t*channels
+                    return ref[k+side]+sum(ref[k+j] for j in sources)/math.sqrt(2)
+                error=max(abs(actual[2*t+side]-mixed(t)) for t in range(frame*2048,(frame+1)*2048))
+                assert error<0.000002,(stem,side,frame,error)
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional multichannel matrices and stereo downmix OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

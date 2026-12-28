@@ -313,7 +313,7 @@ The reader reconstructs overlap from one preceding packet, discards two
 startup blocks and drains the final window at EOF.
 
 WMA Professional (experimental) accepts tag 0x0162 in WAV and ASF with
-8- to 32-bit mono or stereo audio, 18 bytes of codec data and options 0x40, 0x42, 0x44 or 0x46.
+8- to 32-bit audio with one to eight channels, 18 bytes of codec data and options 0x40, 0x42, 0x44 or 0x46.
 The reader accepts the standard tag and the WAVEFORMATEXTENSIBLE subtype.
 Default transforms contain 512 samples at 8, 11.025, 12 and 16 kHz, 1024 at
 22.05 kHz, 2048 at 24, 32, 44.1 and 48 kHz, 4096 at 64, 88.2 and 96 kHz
@@ -355,9 +355,18 @@ full-band sum/difference and a per-band coupling mask. Both transmitted
 scale envelopes apply after the channel transform, including when only
 one channel has coded coefficients. Comparisons at six rates vary the
 mask, signed vector groups, gain offsets, channel activity and silence
-across seek windows. Unsupported tools include custom stereo matrices,
-multichannel coupling, shorter subframes and frames
-extending across more than two packets.
+across seek windows.
+
+For three to eight speakers the decoder reads groups from the remaining
+channels. It supports independent channels, coupled pairs, fixed matrices
+for groups of three to six, and transmitted rotations for groups of three
+to eight. Each matrix may apply to a subset of bands. The stereo output
+routes left and right directly, mixes center and back center to both
+sides at 1/√2, mixes side and rear speakers to the corresponding side
+at 1/√2 and omits LFE. Multichannel input requires a speaker mask.
+Tests compare this mix with independently decoded channels in WAV and ASF.
+Unsupported tools include custom stereo matrices, shorter subframes
+and frames extending across more than two packets.
 
 The vector decoder reads groups of four coefficients. Book 126 contains
 126 groups and a prefix that switches to two pairs. Book 127 contains
