@@ -392,6 +392,8 @@ with tempfile.TemporaryDirectory() as temp:
         bits=(bits&~(65535<<shift))|(mask<<shift)
         data=bytearray(bits.to_bytes(len(dep),"big"))
         data[2]|=stream<<3
+        return checksum(data)
+    def checksum(data):
         crc=0
         for byte in data[2:-2]:
             crc^=byte<<8
@@ -418,6 +420,35 @@ with tempfile.TemporaryDirectory() as temp:
         (root/"bad.eac3").write_bytes(invalid)
         assert b"Unsupported or invalid" in example("check","bad.eac3")
     print("E-AC-3 dependent speaker mapping, packet grouping, malformed input and seeking OK")
+    # Single mono E-AC-3 interval built from a 6600 Hz tone. SPX copies
+    # bins starting at 61 into 133..229 and crosses one source wrap.
+    spectral=base64.decodebytes((Path(__file__).parent/"fixtures"/"spectral.eac3.b64").read_bytes())
+    for noisy in (False,True):
+        name=f"spectral-{noisy}.eac3"
+        data=bytearray(spectral)
+        if noisy:
+            # Change the five-bit blend field from 31 to zero.
+            assert data[13]>>3==31
+            data[13]&=7
+            data=checksum(data)
+        (root/name).write_bytes(data*8)
+        output=example("pcm",name)
+        assert output==example("pcm",name)
+        a=array.array("f",output)[::2]
+        ref=array.array("f",ff("-i",name,"-f","f32le","-"))
+        assert len(a)==len(ref)==12288
+        if noisy:
+            # The independently seeded noise differs. Compare energy in
+            # the full signal and after two first differences.
+            for order in range(3):
+                ratio=sum(x*x for x in a)/sum(x*x for x in ref)
+                assert 0.8<ratio<1.2,(order,ratio)
+                a=[x-y for x,y in zip(a,a[1:])]
+                ref=[x-y for x,y in zip(ref,ref[1:])]
+        else:
+            assert math.sqrt(sum((x-y)**2 for x,y in zip(a,ref))/len(a))<0.0001
+        example("seek",name)
+    print("E-AC-3 spectral extension, attenuation, noise energy and seeking OK")
     for codec in ("ac3","eac3"):
         for hz in (32000,44100,48000):
             name=f"pair-{hz}.{codec}"

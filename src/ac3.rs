@@ -1,5 +1,6 @@
 // ETSI TS 102 366, sections 4-7. All allocation arithmetic uses the
 // integer logarithmic domain. Tables 6.14-16 are indexed in bitstream order.
+mod spectral;
 use crate::{LIMIT, Media, aac, bits::Bits};
 const H: [[i32; 50]; 3] = [
     [
@@ -265,6 +266,7 @@ const STRATEGY: [[usize; 6]; 32] = [
 ];
 #[derive(Default)]
 struct Enhanced {
+    spectral: spectral::Extension,
     active: bool,
     stream_type: usize,
     block: usize,
@@ -386,7 +388,11 @@ impl Frame {
                 }
                 self.phase = self.mode == 2 && b.flag()?;
                 let lo = b.get(4)?;
-                let end = b.get(4)? + 3;
+                let end = if e.spectral.start != 0 {
+                    (e.spectral.start - 37) / 12
+                } else {
+                    b.get(4)? + 3
+                };
                 if end <= lo {
                     return None;
                 }
@@ -447,14 +453,20 @@ impl Frame {
                 b.skip(8)?
             }
         }
-        if self.e.active && (self.e.block == 0 || b.flag()?) && b.flag()? {
-            return None;
+        if self.e.active {
+            self.e.spectral.read(b, self.e.block == 0, n)?;
         }
         self.coupling(b)?;
         let coupled = !self.bands.is_empty();
         let start = usize::from(!coupled);
         let last = n + usize::from(self.lfe);
-        let cutoff = if coupled { self.ch[0].lo } else { 253 };
+        let cutoff = if coupled {
+            self.ch[0].lo
+        } else if self.e.spectral.start != 0 {
+            self.e.spectral.start
+        } else {
+            253
+        };
         if self.mode == 2 && ((self.e.active && self.e.block == 0) || b.flag()?) {
             self.remat.fill(false);
             for (i, lo) in [13, 25, 37, 61].into_iter().enumerate() {
@@ -475,6 +487,8 @@ impl Frame {
             if strategy[j] > 0 {
                 let end = if self.join[j - 1] {
                     cutoff
+                } else if self.e.spectral.uses(j - 1) {
+                    self.e.spectral.start
                 } else {
                     73 + 3 * b.get(6)?
                 };
@@ -597,6 +611,7 @@ impl Frame {
                 }
             }
         }
+        self.e.spectral.apply(&mut self.ch[1..=n], &mut self.seed);
         let mut pcm = [[0f32; 2]; 256];
         for j in 1..=last {
             let c = &self.ch[j];
@@ -962,11 +977,7 @@ impl Decoder {
             }
         }
         if atten {
-            for _ in 0..n {
-                if b.flag()? {
-                    b.skip(5)?
-                }
-            }
+            e.spectral.attenuations(b, n)?
         }
         if count != 1 && b.flag()? {
             return None;
