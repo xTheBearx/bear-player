@@ -255,7 +255,8 @@ and invalid channel count variants. These checks cover a limited corpus.
 
 Run `python tests/sync.py` from the repository root with FFmpeg and ffprobe
 available. It generates three flashes and matching 10 ms audio pulses for
-each of eleven fixture combinations. The indexed player reports image times
+each of fourteen fixture combinations, including SILK, hybrid, CELT and
+5.1 multistream Opus. The indexed player reports image times
 and threshold crossings, which are checked against decoded reference samples
 and container timestamps. Two tests deliberately advance or delay audio by
 60 ms. The tolerance is one millisecond on the decoded timeline. Device

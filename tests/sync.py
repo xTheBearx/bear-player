@@ -27,6 +27,9 @@ def check(root):
         ("vp8.webm","libvpx","libvorbis",[]),
         ("vp9.webm","libvpx-vp9","libvorbis",[]),
         ("opus.webm","libvpx","libopus",["-ar","16000","-application","voip"]),
+        ("hybrid.webm","libvpx","libopus",["-application","voip"]),
+        ("celt.webm","libvpx-vp9","libopus",["-application","lowdelay","-frame_duration","5"]),
+        ("surround.webm","libvpx","libopus",["-mapping_family","1","-af","pan=5.1|FL=c0|FR=c0"]),
         ("late.mkv","libx264","ac3",["-bf","0"]),
         ("early.mkv","libx264","ac3",["-bf","0"]),
         ("ac3.mkv","libx264","ac3",["-bf","0"]),
@@ -37,17 +40,20 @@ def check(root):
         path=root/name
         def ff(*args):
             return subprocess.check_output(["ffmpeg","-y","-loglevel","error",*args],cwd=root)
-        speech=audio=="libopus"
+        bitrate,channels={
+            "opus.webm":("12k",1), "hybrid.webm":("20k",1),
+            "celt.webm":("96k",2), "surround.webm":("320k",6),
+        }.get(name,("128k",2))
         intentional={"late.mkv":60,"early.mkv":-60}.get(name,0)
         ff("-i","flash.y4m","-itsoffset",str(intentional/1000),"-i","clicks.wav","-threads","1","-c:v",video,"-c:a",audio,
-           "-b:a","12000" if speech else "128k","-ac","1" if speech else "2",*flags,name)
+           "-b:a",bitrate,"-ac",str(channels),*flags,name)
         output=subprocess.check_output(["target/release/examples/sync",path],text=True)
         def times(tag):
             return [float(s.split()[1]) for s in output.splitlines() if s.startswith(tag)]
         vid,aud=times("video"),times("audio")
         rgb=ff("-i",name,"-vsync","0","-pix_fmt","gray","-f","rawvideo","-")
         assert [i for i,v in enumerate(rgb[::19200]) if v>128]==marks
-        pcm=array.array('f',ff("-i",name,"-ar","48000","-f","f32le","-"))[::1 if speech else 2]
+        pcm=array.array('f',ff("-i",name,"-ar","48000","-f","f32le","-"))[::channels]
         probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries",
             "frame=media_type,best_effort_timestamp_time","-of","json",path]))["frames"]
         def origin(kind):
