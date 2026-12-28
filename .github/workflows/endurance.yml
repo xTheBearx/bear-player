@@ -1,0 +1,32 @@
+name: Two hour playback
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/endurance.yml'
+permissions:
+  contents: read
+jobs:
+  endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 155
+    env:
+      SDL_AUDIODRIVER: dummy
+      SDL_VIDEODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "BEAR_SOAK=$RUNNER_TEMP/bear-endurance.mp4" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev fonts-dejavu-core ffmpeg python3-numpy
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup override set 1.93.0
+      - name: Generate fully allocated AVC and AAC movie
+        run: /usr/bin/python3 tests/soak.py "$BEAR_SOAK"
+      - name: Play for two hours and check frame order
+        run: |
+          set -o pipefail
+          cargo test --release --locked --bin bear-player endurance -- --ignored --nocapture 2>&1 | tee endurance.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playback-log
+          path: endurance.log
