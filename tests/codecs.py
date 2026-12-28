@@ -1835,6 +1835,20 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         compare_video(name+".wmv",11 if choice is None else 18)
         example("seek",name+".wmv")
+    # All 21 BFRACTION codes with a moving anchor in both motion precisions.
+    for precision in (0,1):
+        movie=bytearray(header)
+        for code in range(21):
+            i=code%len(anchors)
+            fraction=f"{code:03b}" if code<7 else "111"+f"{code-7:04b}"
+            movie+=chunk("0001"+anchors[i][3:])
+            movie+=chunk(predicted("001",i)[2])
+            movie+=chunk("0000"+fraction+"001100"+str(precision)+"00000"*2+"0000110"+"11"*80)
+        name=f"fractions-{precision}"
+        (root/(name+".avi")).write_bytes(movie)
+        ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",63)
+        example("seek",name+".wmv")
     # First macroblock has explicit forward, backward or dual motion.
     # Direct and one-vector residuals carry an escaped coefficient.
     motion=["00"+"000000"+"00"+mode+("01"+mode)*79 for mode in ("0","10","11")]
