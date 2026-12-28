@@ -1945,7 +1945,9 @@ impl Sequence {
         let mut field = vec![0; mw * mh * 384];
         let mut direct = None;
         for k in 0..mw * mh {
-            let coded = codes.has_residual(&mut b)?;
+            let (coded, false) = codes.macroblock(&mut b)? else {
+                return None;
+            };
             let f = match &forward {
                 Some(flags) => flags[k],
                 None => b.flag()?,
@@ -2023,8 +2025,8 @@ impl Sequence {
         Some(field)
     }
     // ST 421 Table 88. A one-reference P field can use the preceding
-    // I field in the same picture. Even a stationary vector needs a
-    // half-line displacement because the fields have opposite parity.
+    // I field in the same picture. Predict motion in coded units before
+    // converting to quarter samples and applying the half-line parity shift.
     fn predict_second_field(
         &self,
         mut b: Bits,
@@ -2041,12 +2043,14 @@ impl Sequence {
         if b.get(2)? != 0 {
             return None;
         } // NUMREF=0, REFFIELD=0
-        for enabled in [self.extended, self.extended_dmv] {
+        let mut ranges = [0; 2];
+        for (level, enabled) in ranges.iter_mut().zip([self.extended, self.extended_dmv]) {
             if enabled {
                 for _ in 0..3 {
                     if !b.flag()? {
                         break;
                     }
+                    *level += 1;
                 }
             }
         }
@@ -2059,29 +2063,76 @@ impl Sequence {
         }
         let cubic = mode != if q <= 12 { 4 } else { 0 };
         let mut codes = FieldCodes::read(self, &mut b, q, index, half, uniform, false)?;
-        let mut out = Vec::with_capacity(first.len());
-        let mut offset = 0;
-        for factor in [1, 2, 2] {
-            let stride = w.next_multiple_of(16) / factor;
-            let rows = h.next_multiple_of(16) / factor;
-            for y in 0..rows {
-                for x in 0..stride {
-                    out.push(interpolate(
-                        &first[offset..],
-                        stride,
-                        [stride, h.div_ceil(factor)],
-                        [x, y],
-                        [0, if top_first { 2 } else { -2 }],
-                        rounding,
-                        cubic && factor == 1,
-                    ) as u8);
+        let halfpel = !cubic || mode == 2;
+        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
+        let mut vectors = vec![[0i32; 2]; mw * mh];
+        let mut out = vec![0; first.len()];
+        for k in 0..mw * mh {
+            let (coded, moving) = codes.macroblock(&mut b)?;
+            let delta = if moving {
+                interlace_delta(&mut b, codes.mv, ranges[0], ranges[1])?
+            } else {
+                [0, 0]
+            };
+            let mut v = single_field_predictor(&vectors, k, mw);
+            if k >= mw && k % mw != 0 {
+                let a = vectors[k - mw];
+                let c = vectors[k - 1];
+                if [a, c].iter().any(|p| {
+                    (v[0] - p[0]).abs() + (v[1] - p[1]).abs() > if halfpel { 16 } else { 32 }
+                }) {
+                    v = if b.flag()? { a } else { c };
                 }
             }
-            offset += stride * rows;
-        }
-        let (mw, mh) = (w.div_ceil(16), h.div_ceil(16));
-        for k in 0..mw * mh {
-            if codes.has_residual(&mut b)? {
+            for axis in 0..2 {
+                let limit = 1 << (WIDTHS[ranges[0]][axis] - 1);
+                let bias = i32::from(top_first && axis == 1);
+                v[axis] =
+                    (v[axis] + delta[axis] + limit - bias).rem_euclid(2 * limit) - limit + bias;
+            }
+            vectors[k] = v;
+            let luma = v.map(|x| x << halfpel as usize);
+            let chroma = luma.map(|d| (d + i32::from(d & 3 == 3)) >> 1);
+            let mut base = 0;
+            for factor in [1, 2, 2] {
+                let side = 16 / factor;
+                let stride = mw * side;
+                let nominal = if factor == 1 { luma } else { chroma };
+                let mut mv = nominal;
+                mv[1] += if top_first { 2 } else { -2 };
+                // FASTUVMC rounds the displaced sample, after the parity shift.
+                if factor == 2 && self.fast_uv {
+                    mv = mv.map(|t| t / 2 * 2);
+                }
+                let x0 = k % mw * side;
+                let y0 = k / mw * side;
+                for row in y0..y0 + side {
+                    for x in x0..x0 + side {
+                        out[base + row * stride + x] = interpolate(
+                            &first[base..],
+                            stride,
+                            [w.div_ceil(factor), h.div_ceil(factor)],
+                            [x, row],
+                            mv,
+                            rounding,
+                            cubic && factor == 1,
+                        ) as u8;
+                    }
+                }
+                if let Some(edges) = &mut codes.edges {
+                    if edges.is_empty() {
+                        edges.resize(out.len() / 64, Prediction::default());
+                    }
+                    for y in (y0..y0 + side).step_by(8) {
+                        for x in (x0..x0 + side).step_by(8) {
+                            edges[base / 64 + y / 8 * (stride / 8) + x / 8].vector =
+                                nominal.map(|v| v as i16);
+                        }
+                    }
+                }
+                base += stride * mh * side;
+            }
+            if coded {
                 codes.add(&mut b, &mut out, k, mw, mh)?;
             }
         }
@@ -2367,6 +2418,7 @@ impl QuantMap {
 // ST 421 Tables 88–89 and 94–95. Each field has an independent
 // escape-length history and a half-height grid of macroblocks.
 struct FieldCodes {
+    mv: usize,
     mode: usize,
     cbp: usize,
     quant: QuantMap,
@@ -2388,7 +2440,7 @@ impl FieldCodes {
         bidir: bool,
     ) -> Option<Self> {
         let mode = b.get(3)?;
-        b.skip(2 + usize::from(bidir))?;
+        let mv = b.get(2 + usize::from(bidir))?;
         let cbp = b.get(3)?;
         let quant = QuantMap::read(b, seq.dquant, q)?;
         let fixed = if seq.variable_transform {
@@ -2407,6 +2459,7 @@ impl FieldCodes {
         escape.interlaced = true;
         Some(Self {
             mode,
+            mv,
             cbp,
             quant,
             fixed,
@@ -2444,8 +2497,28 @@ impl FieldCodes {
             );
         }
     }
-    fn has_residual(&self, b: &mut Bits) -> Option<bool> {
-        // Tables 152–159, modes 2 and 4 (no differential vector).
+    fn macroblock(&self, b: &mut Bits) -> Option<(bool, bool)> {
+        // Tables 152–159. Modes 3 and 5 carry a vector differential.
+        let diff = [
+            (1, 3),
+            (1, 2),
+            (0, 1),
+            (11, 4),
+            (3, 3),
+            (2, 2),
+            (1, 4),
+            (5, 3),
+        ][self.mode];
+        let both = [
+            (1, 4),
+            (1, 4),
+            (5, 3),
+            (4, 3),
+            (0, 2),
+            (3, 2),
+            (1, 2),
+            (0, 1),
+        ][self.mode];
         let (plain, n) = Sequence::stationary_code(self.mode);
         let (coded, m) = [
             (1, 2),
@@ -2458,13 +2531,20 @@ impl FieldCodes {
             (3, 2),
         ][self.mode];
         let mut prefix = 0;
-        for len in 1..=n.max(m) {
+        for len in 1..=4 {
             prefix = 2 * prefix + b.get(1)?;
-            if (prefix, len) == (plain, n) {
-                return Some(false);
+            let key = (prefix, len);
+            if key == (plain, n) {
+                return Some((false, false));
             }
-            if (prefix, len) == (coded, m) {
-                return Some(true);
+            if key == (coded, m) {
+                return Some((true, false));
+            }
+            if key == diff {
+                return Some((false, true));
+            }
+            if key == both {
+                return Some((true, true));
             }
         }
         None
@@ -2509,13 +2589,10 @@ impl FieldCodes {
                 if edges.is_empty() {
                     edges.resize(out.len() / 64, Prediction::default());
                 }
-                edges[base / 64
-                    + (k / mw * size + y) / 8 * (stride / 8)
-                    + (k % mw * size + x) / 8] = Prediction {
-                    coded,
-                    split,
-                    vector: [0, 0],
-                };
+                let edge = &mut edges
+                    [base / 64 + (k / mw * size + y) / 8 * (stride / 8) + (k % mw * size + x) / 8];
+                edge.coded = coded;
+                edge.split = split;
             }
             for (i, v) in residual.into_iter().enumerate() {
                 let dst = out.get_mut(origin + i / 8 * stride + i % 8)?;
@@ -3040,6 +3117,20 @@ fn motion_predictor(p: &[FrameMotion], k: usize, w: usize, slot: usize, field: b
         .copied()
         .unwrap_or_default()
 }
+fn single_field_predictor(v: &[[i32; 2]], k: usize, mw: usize) -> [i32; 2] {
+    if k < mw {
+        return if k > 0 { v[k - 1] } else { [0; 2] };
+    }
+    let up = v[k - mw];
+    if mw == 1 {
+        return up;
+    }
+    let x = k % mw;
+    let side = v[if x + 1 == mw { k - mw - 1 } else { k - mw + 1 }];
+    let left = if x == 0 { [0; 2] } else { v[k - 1] };
+    std::array::from_fn(|i| up[i].clamp(side[i].min(left[i]), side[i].max(left[i])))
+}
+
 fn difference(b: &mut Bits, code: usize, range: usize, half: bool) -> Option<[i32; 2]> {
     if code == 36 {
         return None;

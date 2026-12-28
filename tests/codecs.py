@@ -2742,6 +2742,30 @@ with tempfile.TemporaryDirectory() as temp:
             ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
             compare_video(name+".wmv",8)
             example("seek",name+".wmv")
+    # Accumulate signed motion along each axis. Exercise both precisions,
+    # FASTUVMC after the field offset, and moving blocks with residuals.
+    for variant in range(16):
+        stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+unit(14,"0100"+str(int(variant%8>=4))+str(variant//8)+"0000011000")
+        for i in range(8):
+            stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
+            quant="01001" if variant%4<2 else "10011"
+            head=quant+"001"+f"{i:03b}{i%4:02b}000110"
+            mode=["001","01","0","1011","011","10","0001","101"][i]
+            delta=[["101","111","010","1101"],["00","110","10","011"]][variant%2][i%4]
+            body="".join(mode+delta+str((mb//5+i)%2) for mb in range(40))
+            if variant%8>=4:
+                both=["0001","0001","101","100","00","11","01","0"][i]
+                body=""
+                for mb in range(40):
+                    motion=delta+str((mb//5+i)%2)
+                    body+=both+motion+"010010011"+"0000011001"+("000111" if mb==0 else "")
+                    body+=f"{(mb+i)%64:06b}{(mb+i)%2}00101"
+            stream+=unit(12,head+body)
+        name=f"pmotion-{variant}"
+        (root/(name+".vc1")).write_bytes(stream)
+        ff("-r","25","-f","vc1","-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
+        compare_video(name+".wmv",8)
+        example("seek",name+".wmv")
     # Direct B/B, B/BI and BI/B fields. Independently code each
     # FORWARDMB map and alternate the field order on every anchor.
     pairs=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")+entry

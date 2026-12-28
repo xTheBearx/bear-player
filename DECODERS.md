@@ -173,12 +173,14 @@ field uses the already reconstructed first field for forward prediction.
 B fields accept residuals with all four transform sizes. The loop filter
 checks every eight-pixel boundary and uses coded subblocks for internal
 edges. Direct prediction extends the last visible line of each field.
-Combining direct and explicit prediction in a field, nonzero field motion
+Combining direct and explicit prediction in a field, nonzero B-field motion
 differences and two-reference P fields remain unsupported.
 Separate I/I and BI/BI fields
 (FCM=11) decode with independent predictors and quantizers before weaving
 luma and chroma in field order. I/P pairs support a second field referencing
-the first with stationary one-vector macroblocks. P fields accept
+the first with one motion vector per macroblock. All four single-reference
+motion tables support signed differences, half- and quarter-pixel prediction
+and FASTUVMC rounding after the field parity offset. P fields accept
 coded residuals in all four transform sizes and all eight 1-MV and coded
 block pattern tables. Filtering uses the coded subblock masks.
 The parity offset uses bilinear or bicubic luma interpolation and bilinear
