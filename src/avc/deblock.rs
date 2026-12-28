@@ -1,0 +1,584 @@
+// Deblocking filter, ITU-T H.264 section 8.7. It runs once all slices of a
+// picture are present, because slices may arrive in any order.
+use super::{frame::*, sample::Sample, slice::Grid, tables::chroma_qp};
+// H.264 tables 8-16 and 8-17.
+const ALPHA: [i32; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 17, 20,
+    22, 25, 28, 32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 101, 113, 127, 144, 162, 182, 203, 226,
+    255, 255,
+];
+const BETA: [i32; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
+];
+const TC0: [[i32; 4]; 52] = [
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 0],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 0, 1],
+    [-1, 0, 1, 1],
+    [-1, 0, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 1],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 1, 2],
+    [-1, 1, 2, 3],
+    [-1, 1, 2, 3],
+    [-1, 2, 2, 3],
+    [-1, 2, 2, 4],
+    [-1, 2, 3, 4],
+    [-1, 2, 3, 4],
+    [-1, 3, 3, 5],
+    [-1, 3, 4, 6],
+    [-1, 3, 4, 6],
+    [-1, 4, 5, 7],
+    [-1, 4, 5, 8],
+    [-1, 4, 6, 9],
+    [-1, 5, 7, 10],
+    [-1, 6, 8, 11],
+    [-1, 6, 8, 13],
+    [-1, 7, 10, 14],
+    [-1, 8, 11, 16],
+    [-1, 9, 12, 18],
+    [-1, 10, 13, 20],
+    [-1, 11, 15, 23],
+    [-1, 13, 17, 25],
+];
+
+type Strengths = [u8; 4];
+
+/// Filter the lines across one edge. `across` steps over the edge, `along`
+/// follows it. Every strength covers `run` lines.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn edge<P: Sample>(
+    p: &mut [P],
+    at: usize,
+    across: usize,
+    along: usize,
+    run: usize,
+    bs: Strengths,
+    (a, b): (i32, i32),
+    chroma: bool,
+    depth: usize,
+) {
+    let (a, b) = (a.clamp(0, 51) as usize, b.clamp(0, 51) as usize);
+    let up = depth as u32 - 8;
+    let (alpha, beta) = (ALPHA[a] << up, BETA[b] << up);
+    if alpha == 0 || beta == 0 {
+        return;
+    }
+    let max = (1 << depth) - 1;
+    for (k, &s) in bs.iter().enumerate() {
+        if s == 0 {
+            continue;
+        }
+        let base = TC0[a][s as usize & 3] << up;
+        for i in 0..run {
+            let q = at + (k * run + i) * along;
+            let g = |i: usize| p[q - 4 * across + i * across].int();
+            let (p1, p0, q0, q1) = (g(2), g(3), g(4), g(5));
+            if (p0 - q0).abs() >= alpha || (p1 - p0).abs() >= beta || (q1 - q0).abs() >= beta {
+                continue;
+            }
+            if chroma {
+                let (x, y) = if s == 4 {
+                    ((2 * p1 + p0 + q1 + 2) >> 2, (2 * q1 + q0 + p1 + 2) >> 2)
+                } else {
+                    let tc = base + 1;
+                    let d = (((q0 - p0) * 4 + p1 - q1 + 4) >> 3).clamp(-tc, tc);
+                    (p0 + d, q0 - d)
+                };
+                p[q - across] = P::clip(x, max);
+                p[q] = P::clip(y, max);
+                continue;
+            }
+            let (p2, q2) = (g(1), g(6));
+            let (ap, aq) = ((p2 - p0).abs() < beta, (q2 - q0).abs() < beta);
+            if s == 4 {
+                let small = (p0 - q0).abs() < (alpha >> 2) + 2;
+                if ap && small {
+                    let p3 = g(0);
+                    p[q - across] = P::clip((p2 + 2 * (p1 + p0 + q0) + q1 + 4) >> 3, max);
+                    p[q - 2 * across] = P::clip((p2 + p1 + p0 + q0 + 2) >> 2, max);
+                    p[q - 3 * across] = P::clip((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, max)
+                } else {
+                    p[q - across] = P::clip((2 * p1 + p0 + q1 + 2) >> 2, max)
+                }
+                if aq && small {
+                    let q3 = p[q + 3 * across].int();
+                    p[q] = P::clip((q2 + 2 * (q1 + q0 + p0) + p1 + 4) >> 3, max);
+                    p[q + across] = P::clip((q2 + q1 + q0 + p0 + 2) >> 2, max);
+                    p[q + 2 * across] = P::clip((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3, max)
+                } else {
+                    p[q] = P::clip((2 * q1 + q0 + p1 + 2) >> 2, max)
+                }
+                continue;
+            }
+            let tc = base + ap as i32 + aq as i32;
+            let d = (((q0 - p0) * 4 + p1 - q1 + 4) >> 3).clamp(-tc, tc);
+            let mid = (p0 + q0 + 1) >> 1;
+            if ap {
+                let v = ((p2 + mid - 2 * p1) >> 1).clamp(-base, base);
+                p[q - 2 * across] = P::clip(p1 + v, max)
+            }
+            if aq {
+                let v = ((q2 + mid - 2 * q1) >> 1).clamp(-base, base);
+                p[q + across] = P::clip(q1 + v, max)
+            }
+            p[q - across] = P::clip(p0 + d, max);
+            p[q] = P::clip(q0 - d, max)
+        }
+    }
+}
+
+/// The picture being filtered.
+pub struct Filter<'a, P: Sample> {
+    pub planes: &'a mut [Vec<P>; 3],
+    pub motion: &'a Motion,
+    pub grid: &'a Grid,
+    pub cols: usize,
+    pub rows: usize,
+    /// Fields of the picture: 1 top, 2 bottom, 3 frame.
+    pub side: u8,
+    pub mbaff: bool,
+    /// Chroma format, or zero when only `luma` is filtered.
+    pub format: usize,
+    pub luma: usize,
+    pub depth: [usize; 2],
+}
+/// Motion of one 4x4 block with picture codes instead of list positions.
+type Cell = ([u32; 2], [Vector; 2]);
+
+impl<P: Sample> Filter<'_, P> {
+    pub fn run(&mut self) {
+        let step = if self.side == 3 { 1 } else { 2 };
+        if self.mbaff {
+            for y in (0..self.rows).step_by(2) {
+                for x in 0..self.cols {
+                    self.macroblock(x, y);
+                    self.macroblock(x, y + 1)
+                }
+            }
+            return;
+        }
+        for y in ((self.side == 2) as usize..self.rows).step_by(step) {
+            for x in 0..self.cols {
+                self.macroblock(x, y)
+            }
+        }
+    }
+    fn motion(&self, mb: usize, x: usize, y: usize) -> Cell {
+        let m = self.motion;
+        let kind = m.kind[mb];
+        let lists = &m.lists[m.slice[mb] as usize - 1];
+        let b = y / 2 * 2 + x / 2;
+        let mut out = ([u32::MAX; 2], [[0; 2]; 2]);
+        for l in 0..2 {
+            let r = m.refs[l][mb][b];
+            if r >= 0 {
+                out.0[l] = if self.mbaff && kind & FIELD != 0 {
+                    lists[l][r as usize / 2] & !3 | 1 << (r & 1)
+                } else {
+                    lists[l][r as usize]
+                };
+                out.1[l] = m.vectors[l][mb][y * 4 + x]
+            }
+        }
+        out
+    }
+    fn differs(a: &Cell, b: &Cell, limit: i16) -> bool {
+        let near = |a: Vector, b: Vector| {
+            (a[0] as i32 - b[0] as i32).abs() < 4
+                && (a[1] as i32 - b[1] as i32).abs() < limit as i32
+        };
+        let straight = || near(a.1[0], b.1[0]) && near(a.1[1], b.1[1]);
+        let crossed = || near(a.1[0], b.1[1]) && near(a.1[1], b.1[0]);
+        if a.0 == b.0 {
+            !(straight() || a.0[0] == a.0[1] && crossed())
+        } else if a.0[0] == b.0[1] && a.0[1] == b.0[0] {
+            !crossed()
+        } else {
+            true
+        }
+    }
+    /// Filtered with the largest strengths.
+    fn solid(&self, mb: usize) -> bool {
+        let m = self.motion;
+        m.kind[mb] & INTRA != 0 || self.grid.rules[m.slice[mb] as usize - 1].strong
+    }
+    fn coded(&self, mb: usize, x: usize, y: usize) -> bool {
+        self.grid.coded[mb] >> (y * 4 + x) & 1 != 0
+    }
+    fn macroblock(&mut self, x: usize, y: usize) {
+        let w = self.cols;
+        let at = y * w + x;
+        let m = self.motion;
+        if m.slice[at] == 0 {
+            return;
+        }
+        let rule = self.grid.rules[m.slice[at] as usize - 1];
+        if rule.mode == 1 {
+            return;
+        }
+        let kind = m.kind[at];
+        let field = kind & FIELD != 0;
+        let near = |i: usize| m.slice[i] != 0 && (rule.mode == 0 || m.slice[i] == m.slice[at]);
+        let limit = if field { 2 } else { 4 };
+        let large = kind & LARGE != 0;
+        let intra = self.solid(at);
+        // Left edge.
+        if x > 0 {
+            if self.mbaff && {
+                let pair = (y & !1) * w + x - 1;
+                near(pair) && (m.kind[pair] & FIELD != 0) != field
+            } {
+                self.mixed_left(x, y, rule)
+            } else if near(at - 1) {
+                let p = at - 1;
+                let bs = std::array::from_fn(|k| {
+                    if intra || self.solid(p) {
+                        4
+                    } else {
+                        self.strength((at, 0, k), (p, 3, k), limit)
+                    }
+                });
+                self.vertical(x, y, 0, bs, p, rule)
+            }
+        }
+        for e in 1..4 {
+            if large && e % 2 == 1 {
+                continue;
+            }
+            let bs = self.inside(at, e, true, intra, limit);
+            self.vertical(x, y, e, bs, at, rule)
+        }
+        // Top edge.
+        let up = if self.side != 3 || field { 2 * w } else { w };
+        if self.mbaff {
+            let pair = (y & !1) * w + x;
+            if !field && y % 2 == 1 {
+                self.top(x, y, at - w, rule, limit)
+            } else if pair >= 2 * w && near(pair - 2 * w) {
+                let above = pair - 2 * w;
+                if m.kind[above] & FIELD != 0 && !field {
+                    // The lines of both fields are filtered separately.
+                    for k in 0..2 {
+                        let p = above + k * w;
+                        let bs = std::array::from_fn(|i| {
+                            if intra || self.solid(p) {
+                                3
+                            } else {
+                                1 + (self.coded(at, i, 0) || self.coded(p, i, 3)) as u8
+                            }
+                        });
+                        self.horizontal((x, y), 0, bs, p, rule, Some(k))
+                    }
+                } else {
+                    let p = if field && y % 2 == 0 && m.kind[above] & FIELD != 0 {
+                        above
+                    } else {
+                        above + w
+                    };
+                    self.top(x, y, p, rule, limit)
+                }
+            }
+        } else if at >= up && near(at - up) {
+            self.top(x, y, at - up, rule, limit)
+        }
+        for e in 1..4 {
+            if large && e % 2 == 1 {
+                // 4:2:2 chroma still has transform edges here.
+                if self.format != 2 {
+                    continue;
+                }
+            }
+            let bs = self.inside(at, e, false, intra, limit);
+            self.horizontal((x, y), e, bs, at, rule, None)
+        }
+    }
+    fn top(&mut self, x: usize, y: usize, p: usize, rule: super::slice::Rule, limit: i16) {
+        let m = self.motion;
+        let at = y * self.cols + x;
+        let field = |i: usize| m.kind[i] & FIELD != 0;
+        let intra = self.solid(at) || self.solid(p);
+        let bs = std::array::from_fn(|k| {
+            if intra {
+                if field(at) || field(p) { 3 } else { 4 }
+            } else if self.coded(at, k, 0) || self.coded(p, k, 3) {
+                2
+            } else if field(at) != field(p) {
+                1
+            } else {
+                self.strength((at, k, 0), (p, k, 3), limit)
+            }
+        });
+        self.horizontal((x, y), 0, bs, p, rule, None)
+    }
+    fn strength(
+        &self,
+        (a, ax, ay): (usize, usize, usize),
+        (b, bx, by): (usize, usize, usize),
+        limit: i16,
+    ) -> u8 {
+        if self.coded(a, ax, ay) || self.coded(b, bx, by) {
+            2
+        } else {
+            Self::differs(&self.motion(a, ax, ay), &self.motion(b, bx, by), limit) as u8
+        }
+    }
+    /// Strengths of an edge inside a macroblock.
+    fn inside(&self, at: usize, e: usize, vertical: bool, intra: bool, limit: i16) -> Strengths {
+        if intra {
+            return [3; 4];
+        }
+        let kind = self.motion.kind[at];
+        let moves = if e == 2 {
+            kind & SPLIT != 0
+        } else {
+            kind & FINE != 0
+        };
+        std::array::from_fn(|k| {
+            let (a, b) = if vertical {
+                ((at, e, k), (at, e - 1, k))
+            } else {
+                ((at, k, e), (at, k, e - 1))
+            };
+            if moves {
+                self.strength(a, b, limit)
+            } else {
+                2 * (self.coded(a.0, a.1, a.2) || self.coded(b.0, b.1, b.2)) as u8
+            }
+        })
+    }
+    /// First sample and line distance of a macroblock, as `Slice::place`.
+    fn place(&self, x: usize, y: usize, w: usize, h: usize) -> (usize, usize) {
+        let stride = self.cols * w;
+        if self.motion.kind[y * self.cols + x] & FIELD != 0 {
+            ((y & !1) * h * stride + y % 2 * stride + x * w, stride * 2)
+        } else {
+            (y * h * stride + x * w, stride)
+        }
+    }
+    /// Averaged quantizers of luma, Cb and Cr without the depth offset.
+    fn quantizers(&self, a: usize, b: usize, rule: super::slice::Rule) -> [i32; 3] {
+        let q = [a, b].map(|i| self.grid.qp[i] as i32);
+        let bias = self.depth.map(|d| 6 * (d as i32 - 8));
+        std::array::from_fn(|p| {
+            if p == 0 {
+                return ((q[0] + q[1] + 1) >> 1) - bias[0];
+            }
+            let v = q.map(|q| chroma_qp(q, rule.chroma[p - 1], bias[0], bias[1]));
+            ((v[0] + v[1] + 1) >> 1) - bias[1]
+        })
+    }
+    fn vertical(
+        &mut self,
+        x: usize,
+        y: usize,
+        e: usize,
+        bs: Strengths,
+        other: usize,
+        rule: super::slice::Rule,
+    ) {
+        if bs == [0; 4] {
+            return;
+        }
+        let q = self.quantizers(y * self.cols + x, other, rule);
+        let levels = |p: usize| (q[p] + rule.offsets[0], q[p] + rule.offsets[1]);
+        let (base, step) = self.place(x, y, 16, 16);
+        let plane = &mut self.planes[self.luma];
+        edge(
+            plane,
+            base + e * 4,
+            1,
+            step,
+            4,
+            bs,
+            levels(0),
+            false,
+            self.depth[0],
+        );
+        for p in 1..if self.format == 0 { 1 } else { 3 } {
+            if self.format == 3 {
+                let plane = &mut self.planes[p];
+                edge(
+                    plane,
+                    base + e * 4,
+                    1,
+                    step,
+                    4,
+                    bs,
+                    levels(p),
+                    false,
+                    self.depth[1],
+                );
+            } else if e % 2 == 0 {
+                let h = 8 * self.format;
+                let (base, step) = self.place(x, y, 8, h);
+                let plane = &mut self.planes[p];
+                edge(
+                    plane,
+                    base + e * 2,
+                    1,
+                    step,
+                    h / 4,
+                    bs,
+                    levels(p),
+                    true,
+                    self.depth[1],
+                );
+            }
+        }
+    }
+    /// `lines` selects one field of the lines around a frame macroblock.
+    fn horizontal(
+        &mut self,
+        (x, y): (usize, usize),
+        e: usize,
+        bs: Strengths,
+        other: usize,
+        rule: super::slice::Rule,
+        lines: Option<usize>,
+    ) {
+        if bs == [0; 4] {
+            return;
+        }
+        let at = y * self.cols + x;
+        let large = self.motion.kind[at] & LARGE != 0;
+        let q = self.quantizers(at, other, rule);
+        let levels = |p: usize| (q[p] + rule.offsets[0], q[p] + rule.offsets[1]);
+        let shift = |(base, step): (usize, usize)| match lines {
+            Some(k) => (base + k * step, step * 2),
+            None => (base, step),
+        };
+        let (base, step) = shift(self.place(x, y, 16, 16));
+        if !(large && e % 2 == 1) {
+            for p in 0..if self.format == 3 { 3 } else { 1 } {
+                let plane = &mut self.planes[self.luma + p];
+                let depth = self.depth[(p > 0) as usize];
+                edge(
+                    plane,
+                    base + e * 4 * step,
+                    step,
+                    1,
+                    4,
+                    bs,
+                    levels(p),
+                    false,
+                    depth,
+                )
+            }
+        }
+        if matches!(self.format, 1 | 2) && (self.format == 2 || e % 2 == 0) {
+            let h = 8 * self.format;
+            let (base, step) = shift(self.place(x, y, 8, h));
+            let line = if self.format == 2 { e * 4 } else { e * 2 };
+            for p in 1..3 {
+                let plane = &mut self.planes[p];
+                edge(
+                    plane,
+                    base + line * step,
+                    step,
+                    1,
+                    2,
+                    bs,
+                    levels(p),
+                    true,
+                    self.depth[1],
+                )
+            }
+        }
+    }
+    /// Left edge between a field and a frame macroblock pair. Every strength
+    /// covers two lines of the current macroblock.
+    fn mixed_left(&mut self, x: usize, y: usize, rule: super::slice::Rule) {
+        let w = self.cols;
+        let at = y * w + x;
+        let pair = (y & !1) * w + x - 1;
+        let field = self.motion.kind[at] & FIELD != 0;
+        let m = self.motion;
+        for i in 0..8 {
+            // Lines 2i and 2i + 1 of a frame macroblock meet both fields, so
+            // strengths alternate. Lines of a field macroblock meet the
+            // upper, then the lower frame macroblock.
+            let (p, row, lines) = if field {
+                (pair + i / 4 * w, i % 4, [i * 2, i * 2 + 1])
+            } else {
+                let second = i % 2;
+                let line = i / 2 * 4;
+                (
+                    pair + second * w,
+                    (line + y % 2 * 16) / 8,
+                    [line + second, line + second + 2],
+                )
+            };
+            let own = lines[0] / 4;
+            let s = if self.solid(at) || self.solid(p) {
+                4
+            } else if self.coded(at, 0, own) || self.coded(p, 3, row) {
+                2
+            } else {
+                1
+            };
+            let q = self.quantizers(at, p, rule);
+            let levels = |p: usize| (q[p] + rule.offsets[0], q[p] + rule.offsets[1]);
+            let bs = [s, 0, 0, 0];
+            let (base, step) = self.place(x, y, 16, 16);
+            let gap = lines[1] - lines[0];
+            for k in 0..if self.format == 3 { 3 } else { 1 } {
+                let plane = &mut self.planes[self.luma + k];
+                let depth = self.depth[(k > 0) as usize];
+                let from = base + lines[0] * step;
+                edge(plane, from, 1, gap * step, 2, bs, levels(k), false, depth)
+            }
+            if self.format == 1 || self.format == 2 {
+                let h = 8 * self.format;
+                let (base, step) = self.place(x, y, 8, h);
+                for k in 1..3 {
+                    let plane = &mut self.planes[k];
+                    let depth = self.depth[1];
+                    let (from, gap, run) = if self.format == 2 {
+                        (lines[0], gap, 2)
+                    } else if field {
+                        (i, 1, 1)
+                    } else {
+                        (i / 2 * 2 + i % 2, 1, 1)
+                    };
+                    edge(
+                        plane,
+                        base + from * step,
+                        1,
+                        gap * step,
+                        run,
+                        bs,
+                        levels(k),
+                        true,
+                        depth,
+                    )
+                }
+            }
+        }
+    }
+}
