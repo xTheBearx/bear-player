@@ -2692,6 +2692,65 @@ with tempfile.TemporaryDirectory() as temp:
     example("seek","chain.wav","chain.wma")
     print("WMA Lossless continuation, predictor checkpoints and resets OK")
 
+    # Recover all predictors before folding to stereo. In particular,
+    # an LFE plane can affect other channels even though its mix is zero.
+    for channels,mask in [(3,7),(4,51),(5,55),(6,63),(7,319),(8,1599)]:
+        stem=f"cross-{channels}"
+        depth=16 if channels%2 else 24
+        rng=random.Random(774+channels)
+        frames=[]
+        for i in range(20):
+            reset=i%5==0
+            body="000"
+            if reset:
+                body="0010001"+f"{i:04b}110100"
+                body+="".join("000"+f"{c+1:07b}"+"1111" for c in range(channels))
+                body+="0"*11
+                means=[0]*channels
+            active="".join("0" if i%5==2 and c==1 else "1" for c in range(channels))
+            body+="0"+active+"0"
+            for c in range(channels):
+                if active[c]=="0":
+                    continue
+                body+="0"
+                if reset:
+                    body+="0"*depth+format(c+4,f"0{depth}b")
+                for j in range(512-int(reset)):
+                    error=rng.randint(-12,12) if i!=19 else (rng.randint(-15,15) if j<496 else 0)
+                    k=max(0,means[c]-1).bit_length()
+                    value=2*abs(error)-int(error<0)
+                    body+="1"*(value>>k)+"0"
+                    if k:
+                        body+=format(value%(1<<k),f"0{k}b")
+                    means[c]=abs(error)
+            frames.append(body+"00")
+        stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
+        width=(stride*8).bit_length()
+        spare=stride*8-6-2*width-len(frames[-1])
+        assert 0<=spare<=12
+        frames[-1]=frames[-1][:-12]+"10"*spare+"0"*(12-spare)
+        fmt=pack("<HHIIHHHHIIII",0x163,channels,8000,stride*8000//512,stride,depth,18,depth,mask,0,0,64)
+        data=bytearray()
+        for i,body in enumerate(frames):
+            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            assert len(packet)<=stride*8
+            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        (root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        ff("-i",stem+".wav","-c","copy",stem+".wma")
+        ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",example("pcm",stem+".wav"))
+        assert len(ref)==channels*512*20 and len(actual)==2*512*20
+        speakers=[1<<i for i in range(11) if mask&(1<<i)]
+        for side,route in enumerate((0x314,0x524)):
+            extra=[c for c,bit in enumerate(speakers) if bit&route]
+            for j,v in enumerate(actual[side::2]):
+                start=j*channels
+                target=ref[start+side]+sum(ref[start+c] for c in extra)/math.sqrt(2)
+                assert abs(target-v)<2e-8,(stem,side,j,target,v)
+        assert actual.tobytes()==example("pcm",stem+".wma")
+        example("seek",stem+".wav",stem+".wma")
+    print("WMA Lossless cross-channel prediction for three through eight speakers OK")
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
     for n,flags,base,peak,depth,joint,mode in [(512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),

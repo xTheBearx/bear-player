@@ -317,9 +317,6 @@ pub(crate) fn decode_frame(
         };
         state.cross = None;
         if cross {
-            if mix.len() > 2 {
-                return None;
-            }
             let order = 2 * (1 + b.get(4)?) * mix.len();
             let shift = b.get(4)?;
             if b.get(2)? != 0 {

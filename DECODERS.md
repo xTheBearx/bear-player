@@ -340,16 +340,18 @@ Joint stereo adds a bit to the signed initial sample and predictor range
 for each plane. The decoder subtracts half the right-minus-left difference
 (rounded down) from the midpoint to recover the left sample, then adds
 the difference to recover the right. Scaling follows stereo reconstruction.
-An optional adaptive filter uses two to 32 prior sample times in mono or
-stereo. It reconstructs each sample in channel order before undoing joint
-stereo. The right predictor can use the current left value. An inactive
+An optional adaptive filter uses two to 32 prior sample times for one to
+eight channels. It reconstructs each sample in channel order before undoing joint
+stereo. Each predictor can use earlier channels at the same sample time. An inactive
 plane contributes zeros to the shared history without adapting its weights.
 A fixed predictor can follow stereo reconstruction, alone or in combination
 with the adaptive filter. Its one to 16 coefficients use a shared shift
 of zero to 15 bits. A single unit coefficient with no shift integrates
 first differences. Both filters preserve history across reads and seeks.
-Arithmetic coding, other prefilter configurations and multichannel
-coupling remain unsupported.
+Tests compare three through eight channels with a separate downmix of
+reference PCM. This includes inactive planes, resets, both sample depths
+and LFE contributions to prediction before the stereo downmix.
+Arithmetic coding and other prefilter configurations remain unsupported.
 The decoder rejects reconstructed samples outside the signed output range.
 
 Tests check literal samples against known inputs and predictive frames
