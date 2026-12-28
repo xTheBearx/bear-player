@@ -22,7 +22,7 @@ pub(crate) fn guess(b: &[u8]) -> Option<Codec> {
         let sure = b.get(4..8) == Some(b"icpf")
             || b.first() == Some(&0) && matches!(b.get(1), Some(20 | 84 | 148));
         let f = prores::header(b).filter(|f| sure && f.w > 0 && f.h > 0)?;
-        Some(Codec::Prores).filter(|_| f.w <= 16384)
+        (f.w <= 16384).then_some(Codec::Prores)
     }
 }
 /// Hand over a picture. The first one sets the size of the video.

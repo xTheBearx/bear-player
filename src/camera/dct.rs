@@ -185,7 +185,7 @@ pub fn fields(c: &Block, out: &mut [u16; 64]) {
     // 0.6532814824 and 0.2705980501 with twelve bits.
     const C: [i32; 2] = [2676, 1108];
     let mut x = *c;
-    for v in x.chunks_exact_mut(8) {
+    for v in x.as_chunks_mut::<8>().0 {
         for v in v.as_chunks_mut::<2>().0 {
             *v = [v[0].wrapping_add(v[1]), v[0].wrapping_sub(v[1])]
         }

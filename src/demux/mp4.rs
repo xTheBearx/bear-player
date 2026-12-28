@@ -191,6 +191,16 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
             t.skip = -s.shift
         }
     }
+    // Parameter sets of the stream itself come before those of the class.
+    for t in &mut layout.tracks {
+        if t.codec == Codec::Avc
+            && t.private.starts_with(&[0, 0, 1])
+            && let Some(p) = t.packets.first()
+            && mxf::equipped(input.peek(p.pos, (p.size as usize).min(1 << 12)))
+        {
+            t.private.clear()
+        }
+    }
     layout.settle();
     layout.damaged |= layout.holes.any();
     // Packets may lie in parts which have not arrived.
@@ -564,7 +574,7 @@ pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     if t.codec == Codec::Avc && t.private.is_empty() && name.starts_with(b"ai") {
         // AVC-Intra of class 50 or 100 without its parameter sets.
         let class = if name[2] == b'5' { 50 } else { 100 };
-        let fields = atom(extra, b"fiel").and_then(|f| f.first()) == Some(&2);
+        let fields = matches!(name[3], b'5' | b'6');
         t.private = mxf::intra(class, word(entry, 26).unwrap_or(0), fields)
     }
     // Without a configuration the packets carry their own parameters.

@@ -297,7 +297,12 @@ impl<'a> Unit<'a> {
             first,
         };
         Some(Self {
-            starts: table.chunks_exact(4).map(|v| number(v) as usize).collect(),
+            starts: table
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| number(v) as usize)
+                .collect(),
             data: b.get(head.body..)?,
             precision: match (head.depth, head.full) {
                 (8, _) => precision(4, 32, 6, 0),

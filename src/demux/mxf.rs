@@ -115,7 +115,12 @@ impl Set {
     /// The references in a list, as far as sensible.
     fn list(&self, tag: u16) -> Vec<&[u8]> {
         let b = self.get(tag).and_then(|b| b.get(8..)).unwrap_or_default();
-        b.chunks_exact(16).take(LIST).collect()
+        b.as_chunks::<16>()
+            .0
+            .iter()
+            .take(LIST)
+            .map(|b| &b[..])
+            .collect()
     }
 }
 /// Properties with the local numbers and lengths of two bytes each.
@@ -674,6 +679,10 @@ fn signal(about: &Set) -> Option<Signal> {
     }
     (s.primaries != 2 || s.transfer != 2 || s.matrix != 2 || s.full).then_some(s)
 }
+/// Whether a picture of AVC brings its parameters.
+pub fn equipped(b: &[u8]) -> bool {
+    b.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == 7)
+}
 /// Parameter sets of AVC-Intra, which leaves out what the class prescribes.
 pub fn intra(class: usize, h: usize, interlaced: bool) -> Vec<u8> {
     let scan = if interlaced && h > 720 { 'i' } else { 'p' };
@@ -684,7 +693,7 @@ pub fn intra(class: usize, h: usize, interlaced: bool) -> Vec<u8> {
         .filter_map(|l| l.strip_prefix(&name[..]))
         .flat_map(str::split_whitespace)
     {
-        out.extend([0, 0, 0, 1]);
+        out.extend([0, 0, 1]);
         out.extend((0..set.len() / 2).map(|i| u8::from_str_radix(&set[2 * i..][..2], 16).unwrap()))
     }
     out
@@ -762,10 +771,7 @@ fn video(input: &mut Input, layout: &mut Layout, f: &Found, e: &Entry) -> Option
         } else {
             100
         };
-        if !head
-            .windows(4)
-            .any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == 7)
-        {
+        if !equipped(&head) {
             t.private = intra(class, h, scan != 0)
         }
     }
