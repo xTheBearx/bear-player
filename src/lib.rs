@@ -19,7 +19,6 @@ mod details;
 #[doc(hidden)]
 pub use containers::native_pictures;
 #[doc(hidden)]
-pub use demux::dump;
 pub use details::{Details, details};
 pub mod dvd;
 mod flac;

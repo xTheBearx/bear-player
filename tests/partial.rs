@@ -182,7 +182,7 @@ fn missing_parts() {
                 if holes.iter().any(near) {
                     continue;
                 }
-                let mut picture = |m: &mut Media| {
+                let picture = |m: &mut Media| {
                     let n = m.timeline.frame(t, m.fps);
                     m.prepare(n)
                         .unwrap_or_else(|e| panic!("{what} at {t}: {e}"));

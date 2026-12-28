@@ -19,7 +19,6 @@ pub(super) struct Theme {
     pub muted: Color,
     pub faint: Color,
     pub accent: Color,
-    pub on_accent: Color,
     pub selection: Color,
     pub chip: Color,
     pub on_chip: Color,
@@ -82,11 +81,6 @@ impl Look {
             muted: c(0x5f5f5f, 0x9a9a9a),
             faint: c(0xababab, 0x5e5e5e),
             accent,
-            on_accent: if light || own.is_none() {
-                Color::WHITE
-            } else {
-                rgb(0x101010)
-            },
             selection: match own {
                 Some(_) => mix(panel, accent, 0.25),
                 None => c(0xcce4f7, 0x094771),

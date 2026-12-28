@@ -21,6 +21,8 @@ fn action(s: &str) -> Option<Action> {
         "captions" => Action::Key(K::C),
         "screenshot" => Action::Key(K::F8),
         "queue" => Action::ToggleQueue,
+        "details" => Action::Details,
+        "reload" => Action::Reload,
         "slower" => Action::Key(K::Minus),
         "faster" => Action::Key(K::Equals),
         "open" => Action::Dialog(Dialog::Open),
