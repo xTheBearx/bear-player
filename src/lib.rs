@@ -20,6 +20,8 @@ mod details;
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
+#[doc(hidden)]
+pub use pool::decoding_threads;
 pub mod dvd;
 mod flac;
 mod hevc;
@@ -46,6 +48,7 @@ mod pcm;
 mod pieces;
 mod planar;
 pub mod png;
+mod pool;
 mod qmf;
 mod rtp;
 mod sbr;

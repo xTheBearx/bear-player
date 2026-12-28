@@ -10,18 +10,42 @@ mod predict;
 mod residual;
 mod transform;
 mod unit;
-use super::{Media, bits::Bits};
+use super::{
+    Media,
+    bits::Bits,
+    codec::Shot,
+    pool::{Crew, Finish, Progress, Rows, Shelf, Ticket, Tools, Writer},
+};
 use cabac::Cabac;
 use motion::{Motion, Vector};
 use params::*;
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use unit::Worker;
-#[derive(Clone)]
-struct Plane {
-    data: Vec<u16>,
+/// Samples of a colour, being written or being read.
+struct Plane<D> {
+    data: D,
     stride: usize,
     w: usize,
     h: usize,
+}
+/// What later pictures need of a picture. They may refer to it as soon as
+/// decoding begins and wait for the rows they use.
+struct Image {
+    planes: Vec<Plane<Arc<Rows<u16>>>>,
+    poc: i32,
+    cols: usize,
+    ctbs: usize,
+    ctb: usize,
+    motion: Arc<Rows<Motion>>,
+    slice: Arc<Rows<u16>>,
+    slices: OnceLock<Vec<SliceInfo>>,
+    /// Rows of tree blocks whose vectors are known.
+    rows: Arc<Progress>,
+    /// Finished luma lines.
+    lines: Arc<Progress>,
 }
 #[derive(Default, Clone, Copy)]
 struct Sao {
@@ -42,24 +66,33 @@ struct SliceInfo {
     kind: usize,
     refs: [[(i32, bool); 16]; 2],
 }
-/// A picture with the side information that filters and later pictures use.
-/// Cells are 4x4 luma samples.
-#[derive(Clone)]
-struct Canvas {
-    planes: Vec<Plane>,
-    poc: i32,
-    cols: usize,
-    ctbs: usize,
-    ctb: usize,
+/// Side information that only the picture itself needs, kept for reuse.
+#[derive(Default)]
+struct Side {
     info: Vec<u8>,
     depth: Vec<u8>,
     modes: Vec<u8>,
     qp: Vec<i8>,
-    motion: Vec<Motion>,
-    slice: Vec<u16>,
+    tile: Vec<u16>,
+    sao: Vec<[Sao; 3]>,
+}
+/// A picture in the making. Cells are 4x4 luma samples.
+struct Canvas {
+    image: Arc<Image>,
+    planes: Vec<Plane<Writer<u16>>>,
+    cols: usize,
+    ctbs: usize,
+    info: Vec<u8>,
+    depth: Vec<u8>,
+    modes: Vec<u8>,
+    qp: Vec<i8>,
+    motion: Writer<Motion>,
+    slice: Writer<u16>,
     tile: Vec<u16>,
     sao: Vec<[Sao; 3]>,
     slices: Vec<SliceInfo>,
+    // Dropped after the writers.
+    _ends: [Finish; 2],
 }
 impl Canvas {
     const NONE: u16 = u16::MAX;
@@ -72,63 +105,95 @@ impl Canvas {
     /// Samples no filter may change.
     const EXACT: u8 = 64;
     const SKIP: u8 = 128;
-    fn new(s: &Sequence, old: Option<Self>) -> Self {
+    fn new(s: &Sequence, poc: i32, shop: &Shop) -> Self {
         let cols = s.w.div_ceil(4);
         let cells = cols * s.h.div_ceil(4);
         let ctbs = s.w.div_ceil(1 << s.ctb);
         let blocks = ctbs * s.h.div_ceil(1 << s.ctb);
         let (dx, dy) = s.sub();
         let count = if s.format == 0 { 1 } else { 3 };
+        let planes: Vec<_> = (0..count)
+            .map(|i| {
+                let (w, h) = if i == 0 {
+                    (s.w, s.h)
+                } else {
+                    (s.w / dx, s.h / dy)
+                };
+                Plane {
+                    data: shop.samples[i.min(1)].writer(w * h, 0),
+                    stride: w,
+                    w,
+                    h,
+                }
+            })
+            .collect();
+        let motion = shop.motion.writer(cells, Motion::INTRA);
+        let slice = shop.slice.writer(blocks, Self::NONE);
+        let image = Arc::new(Image {
+            planes: planes
+                .iter()
+                .map(|p| Plane {
+                    data: p.data.rows().clone(),
+                    stride: p.stride,
+                    w: p.w,
+                    h: p.h,
+                })
+                .collect(),
+            poc,
+            cols,
+            ctbs,
+            ctb: s.ctb,
+            motion: motion.rows().clone(),
+            slice: slice.rows().clone(),
+            slices: OnceLock::new(),
+            rows: Default::default(),
+            lines: Default::default(),
+        });
+        Self {
+            planes,
+            cols,
+            ctbs,
+            info: vec![],
+            depth: vec![],
+            modes: vec![],
+            qp: vec![],
+            motion,
+            slice,
+            tile: vec![],
+            sao: vec![],
+            slices: vec![],
+            _ends: [&image.rows, &image.lines].map(|p| Finish(p.clone())),
+            image,
+        }
+    }
+    /// Get ready for the first block.
+    fn equip(&mut self, side: Side) {
+        let (cells, blocks) = (self.motion.rows().len(), self.slice.rows().len());
         // Every cell is written before it is read, except the block tables.
-        let mut c = match old {
-            Some(c)
-                if c.planes.len() == count
-                    && c.info.len() == cells
-                    && c.slice.len() == blocks
-                    && c.planes[0].stride == s.w
-                    && c.planes[count - 1].stride == if count == 1 { s.w } else { s.w / dx }
-                    && c.planes[count - 1].h == if count == 1 { s.h } else { s.h / dy } =>
-            {
-                c
-            }
-            _ => Self {
-                planes: (0..count)
-                    .map(|i| {
-                        let (w, h) = if i == 0 {
-                            (s.w, s.h)
-                        } else {
-                            (s.w / dx, s.h / dy)
-                        };
-                        Plane {
-                            data: vec![0; w * h],
-                            stride: w,
-                            w,
-                            h,
-                        }
-                    })
-                    .collect(),
-                poc: 0,
-                cols,
-                ctbs,
-                ctb: s.ctb,
-                info: vec![0; cells],
-                depth: vec![0; cells],
-                modes: vec![1; cells],
-                qp: vec![0; cells],
-                motion: vec![Motion::INTRA; cells],
-                slice: vec![],
-                tile: vec![0; blocks],
-                sao: vec![],
-                slices: vec![],
-            },
-        };
-        c.ctb = s.ctb;
-        c.slice.clear();
-        c.slice.resize(blocks, Self::NONE);
-        c.sao.clear();
-        c.sao.resize(blocks, Default::default());
-        c.slices.clear();
-        c
+        (self.info, self.depth, self.modes) = (side.info, side.depth, side.modes);
+        (self.qp, self.tile, self.sao) = (side.qp, side.tile, side.sao);
+        self.info.resize(cells, 0);
+        self.depth.resize(cells, 0);
+        self.modes.resize(cells, 1);
+        self.qp.resize(cells, 0);
+        self.tile.resize(blocks, 0);
+        self.sao.clear();
+        self.sao.resize(blocks, Default::default());
+        self.slice.from(0).fill(Self::NONE)
+    }
+    /// End decoding and return the memory of the side information.
+    fn close(self) -> Side {
+        if !self.slices.is_empty() {
+            let _ = self.image.slices.set(self.slices);
+        }
+        Side {
+            info: self.info,
+            depth: self.depth,
+            modes: self.modes,
+            qp: self.qp,
+            tile: self.tile,
+            sao: self.sao,
+        }
     }
     fn cell(&self, x: usize, y: usize) -> usize {
         y / 4 * self.cols + x / 4
@@ -151,14 +216,19 @@ impl Canvas {
             *v |= edge << 1
         }
     }
+}
+impl Image {
+    fn cell(&self, x: usize, y: usize) -> usize {
+        y / 4 * self.cols + x / 4
+    }
     fn slice_at(&self, x: usize, y: usize) -> Option<&SliceInfo> {
-        self.slices
-            .get(self.slice[(y >> self.ctb) * self.ctbs + (x >> self.ctb)] as usize)
+        let i = (y >> self.ctb) * self.ctbs + (x >> self.ctb);
+        self.slices.get()?.get(*self.slice.get(i) as usize)
     }
 }
 #[derive(Clone)]
 struct Reference {
-    pic: Arc<Canvas>,
+    pic: Arc<Image>,
     long: bool,
 }
 /// Decoding order of the tree blocks of a picture.
@@ -200,6 +270,14 @@ struct Saved {
     rice: [u8; 4],
     qp: i32,
 }
+/// A slice segment to be decoded by a job.
+struct Task {
+    h: Slice,
+    refs: Option<[Vec<Reference>; 2]>,
+    /// Index of its slice.
+    slice: usize,
+    data: Vec<u8>,
+}
 struct Current {
     pic: Canvas,
     s: Arc<Sequence>,
@@ -214,20 +292,52 @@ struct Current {
     broken: bool,
     shown: bool,
     ty: usize,
+    tasks: Vec<Task>,
 }
 struct Buffers {
     predicted: [predict::Samples; 2],
     block: transform::Block,
     luma: transform::Block,
     copies: Vec<Vec<u16>>,
+    trail: filter::Trail,
+}
+impl Default for Buffers {
+    fn default() -> Self {
+        Self {
+            predicted: [[0; predict::ROW * predict::ROW]; 2],
+            block: [0; 1024],
+            luma: [0; 1024],
+            copies: vec![],
+            trail: Default::default(),
+        }
+    }
+}
+/// Memory for pictures and jobs, shared with the jobs.
+#[derive(Default)]
+struct Shop {
+    samples: [Shelf<u16>; 2],
+    motion: Shelf<Motion>,
+    slice: Shelf<u16>,
+    tools: Tools,
+}
+/// How packets are decoded.
+#[derive(Default)]
+enum Mode {
+    /// At once, passing over damage.
+    #[default]
+    Direct,
+    /// By a job, as long as nothing is unusual.
+    Collect(Option<Current>),
+    /// Something is unusual.
+    Refuse,
 }
 pub(crate) struct Decoder {
     sequences: [Option<(Vec<u8>, Arc<Sequence>)>; 16],
     parameters: [Option<(Vec<u8>, Arc<Parameters>)>; 64],
     current: Option<Current>,
     refs: Vec<Reference>,
-    spare: Vec<Canvas>,
-    buffers: Option<Box<Buffers>>,
+    shop: Arc<Shop>,
+    mode: Mode,
     /// Count of the previous picture that others may depend on.
     prev: i32,
     /// The next random access point starts a new sequence.
@@ -248,8 +358,8 @@ impl Default for Decoder {
             parameters: [const { None }; 64],
             current: None,
             refs: vec![],
-            spare: vec![],
-            buffers: None,
+            shop: Default::default(),
+            mode: Mode::Direct,
             prev: 0,
             fresh: true,
             skip: false,
@@ -289,6 +399,48 @@ pub(crate) struct Position {
     pub hidden: bool,
 }
 impl Decoder {
+    /// The state between two packets, to go back to.
+    pub fn save(&self) -> Self {
+        Self {
+            sequences: self.sequences.clone(),
+            parameters: self.parameters.clone(),
+            refs: self.refs.clone(),
+            shop: self.shop.clone(),
+            unescaped: vec![],
+            current: None,
+            mode: Mode::Direct,
+            ..*self
+        }
+    }
+    /// Start a job that decodes an access unit. None if the unit needs
+    /// `packet`, which the caller must then apply to the state before.
+    pub fn start(
+        &mut self,
+        m: &mut Media,
+        b: &[u8],
+        size: usize,
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        self.mode = Mode::Collect(None);
+        let done = self.packet(m, b, size);
+        let mode = std::mem::take(&mut self.mode);
+        done?;
+        let Mode::Collect(work) = mode else {
+            return None;
+        };
+        let Some(work) = work else {
+            return self.hidden.then(|| Ticket::known(Shot::default()));
+        };
+        let (shop, m) = (self.shop.clone(), m.apart());
+        Some(crew.run(move |stop| work.run(m, &shop, stop, wanted)))
+    }
+    /// Note something that a job cannot deal with.
+    fn refuse(&mut self) {
+        if !matches!(self.mode, Mode::Direct) {
+            self.mode = Mode::Refuse
+        }
+    }
     /// Forget pictures but keep parameter sets, before a jump.
     pub fn reset(&mut self) {
         self.current = None;
@@ -457,6 +609,7 @@ impl Decoder {
             if let Some(c) = &mut self.current {
                 c.broken = true
             }
+            self.refuse();
             return None;
         };
         if self.current.is_none() {
@@ -478,7 +631,7 @@ impl Decoder {
             }
             if fresh {
                 self.fresh = false;
-                self.recycle(|_| false)
+                self.refs.clear()
             } else if self.fresh {
                 // Playback begins between random access points.
                 self.fresh = false;
@@ -489,15 +642,18 @@ impl Decoder {
             }
             self.begin(m, ty, s, p, h.clone())?
         }
+        let direct = matches!(self.mode, Mode::Direct);
         let c = self.current.as_mut()?;
         if h.poc != c.h.poc && !h.dependent {
             c.broken = true;
+            self.refuse();
             return None;
         }
         if !h.dependent {
             c.refs = [vec![], vec![]];
             if h.kind < 2 && !select(&self.refs, &h, &mut c.refs) {
                 c.broken = true;
+                self.refuse();
                 return None;
             }
             let mut info = SliceInfo {
@@ -520,22 +676,28 @@ impl Decoder {
             c.pic.slices.push(info)
         } else if c.pic.slices.is_empty() {
             c.broken = true;
+            self.refuse();
             return None;
         }
+        let slice = c.pic.slices.len() - 1;
+        if !direct {
+            c.tasks.push(Task {
+                refs: (!h.dependent).then(|| std::mem::take(&mut c.refs)),
+                data: body.get(bits.pos / 8..)?.to_vec(),
+                slice,
+                h: h.clone(),
+            });
+            c.h = h;
+            return Some(());
+        }
         c.h = h;
-        let buffers = self.buffers.get_or_insert_with(|| {
-            Box::new(Buffers {
-                predicted: [[0; predict::ROW * predict::ROW]; 2],
-                block: [0; 1024],
-                luma: [0; 1024],
-                copies: vec![],
-            })
-        });
-        let result = c.decode(body.get(bits.pos / 8..)?, buffers);
+        let mut buffers = self.shop.tools.take::<Buffers>();
+        let result = c.decode(body.get(bits.pos / 8..)?, slice, &mut buffers, None);
         if result.is_none() {
             buffers.block.fill(0);
             c.broken = true
         }
+        self.shop.tools.give(buffers);
         result
     }
     fn begin(
@@ -563,11 +725,11 @@ impl Decoder {
         }
         // Keep what the reference picture set names and stand in for the rest.
         let size = (s.w, s.h, if s.format == 0 { 1 } else { 3 });
-        let fits = |c: &Canvas| (c.planes[0].w, c.planes[0].h, c.planes.len()) == size;
+        let fits = |c: &Image| (c.planes[0].w, c.planes[0].h, c.planes.len()) == size;
         let matches = |r: &Reference, n: &Named| {
             fits(&r.pic) && n.mask.map_or(r.pic.poc, |k| r.pic.poc & k) == n.poc
         };
-        self.recycle(|r| h.named.iter().any(|n| matches(r, n)));
+        self.refs.retain(|r| h.named.iter().any(|n| matches(r, n)));
         for n in &h.named {
             if let Some(r) = self.refs.iter_mut().find(|r| matches(r, n)) {
                 r.long = n.long;
@@ -577,7 +739,12 @@ impl Decoder {
                 continue;
             }
             self.damaged = true;
-            let mut pic = Canvas::new(&s, None);
+            if !matches!(self.mode, Mode::Direct) {
+                self.mode = Mode::Refuse;
+                return None;
+            }
+            let mut pic = Canvas::new(&s, n.poc, &self.shop);
+            pic.equip(Side::default());
             // The nearest known picture hides a gap better than plain grey.
             let near = self
                 .refs
@@ -585,19 +752,26 @@ impl Decoder {
                 .filter(|r| fits(&r.pic))
                 .min_by_key(|r| r.pic.poc.abs_diff(n.poc));
             for (i, plane) in pic.planes.iter_mut().enumerate() {
+                let out = plane.data.from(0);
                 match near {
-                    Some(r) if m.recovery => plane.data.copy_from_slice(&r.pic.planes[i].data),
-                    _ => plane.data.fill(1 << (s.depth[i.min(1)] - 1)),
+                    Some(r) if m.recovery => {
+                        r.pic.lines.wait(s.h);
+                        out.copy_from_slice(r.pic.planes[i].data.read(0..out.len()))
+                    }
+                    _ => out.fill(1 << (s.depth[i.min(1)] - 1)),
                 }
             }
-            pic.poc = n.poc;
+            pic.motion.from(0).fill(Motion::INTRA);
             self.refs.push(Reference {
-                pic: Arc::new(pic),
+                pic: pic.image.clone(),
                 long: n.long,
-            })
+            });
+            pic.close();
         }
-        let mut pic = Canvas::new(&s, self.spare.pop());
-        pic.poc = h.poc;
+        let mut pic = Canvas::new(&s, h.poc, &self.shop);
+        if matches!(self.mode, Mode::Direct) {
+            pic.equip(*self.shop.tools.take())
+        }
         let order = Order::new(&s, &p)?;
         self.current = Some(Current {
             pic,
@@ -610,20 +784,10 @@ impl Decoder {
             saved: None,
             above: None,
             broken: false,
+            tasks: vec![],
             ty,
         });
         Some(())
-    }
-    fn recycle(&mut self, keep: impl Fn(&Reference) -> bool) {
-        for r in std::mem::take(&mut self.refs) {
-            if keep(&r) {
-                self.refs.push(r)
-            } else if let Ok(c) = Arc::try_unwrap(r.pic)
-                && self.spare.len() < 4
-            {
-                self.spare.push(c)
-            }
-        }
     }
     /// Filter, show and store the picture being decoded, if any. In strict
     /// mode a picture with missing blocks is an error.
@@ -631,14 +795,36 @@ impl Decoder {
         let Some(mut c) = self.current.take() else {
             return Some(());
         };
-        let missing = c.pic.slice.contains(&Canvas::NONE);
+        if c.tasks.is_empty() && !matches!(self.mode, Mode::Direct) {
+            self.mode = Mode::Refuse
+        }
+        match &mut self.mode {
+            Mode::Direct => (),
+            // One packet has one picture.
+            Mode::Collect(work @ None) if !c.broken => {
+                let _ = c.pic.image.slices.set(c.pic.slices.clone());
+                self.hidden |= !c.shown;
+                self.refs.push(Reference {
+                    pic: c.pic.image.clone(),
+                    long: false,
+                });
+                *work = Some(c);
+                return Some(());
+            }
+            mode => {
+                *mode = Mode::Refuse;
+                return None;
+            }
+        }
+        let missing = c.pic.slice.all().contains(&Canvas::NONE);
         let broken = c.broken || missing;
         self.damaged |= broken;
         if missing {
             c.conceal(&self.refs)
         }
-        let copies = &mut self.buffers.as_mut()?.copies;
-        filter::apply(&c.s, &c.p, &mut c.pic, copies);
+        let mut buffers = self.shop.tools.take::<Buffers>();
+        filter::apply(&c.s, &c.p, &mut c.pic, &mut buffers.copies);
+        self.shop.tools.give(buffers);
         let mut result = Some(());
         if broken && !m.recovery {
             result = None
@@ -646,14 +832,15 @@ impl Decoder {
             if m.capture_info {
                 m.info = Some(c.info())
             }
-            result = c.output(m)
+            result = output(&c.s, &c.pic.planes, |p| p.data.all(), m)
         } else {
             self.hidden = true
         }
         self.refs.push(Reference {
-            pic: Arc::new(c.pic),
+            pic: c.pic.image.clone(),
             long: false,
         });
+        self.shop.tools.give(Box::new(c.pic.close()));
         result
     }
 }
@@ -698,9 +885,56 @@ fn select(refs: &[Reference], h: &Slice, out: &mut [Vec<Reference>; 2]) -> bool 
     true
 }
 impl Current {
-    fn decode(&mut self, data: &[u8], buffers: &mut Buffers) -> Option<()> {
+    /// Decode, filter and convert a picture whose slices were collected.
+    /// Rows are published as soon as they are finished.
+    fn run(mut self, mut m: Media, shop: &Shop, stop: &AtomicBool, wanted: bool) -> Option<Shot> {
+        let mut buffers = shop.tools.take::<Buffers>();
+        self.pic.equip(*shop.tools.take());
+        let mut trail = std::mem::take(&mut buffers.trail);
+        let tasks = std::mem::take(&mut self.tasks);
+        trail.start(&self.pic, tasks.iter().any(|t| t.h.sao.contains(&true)));
+        let mut fine = true;
+        for t in tasks {
+            self.h = t.h;
+            if let Some(refs) = t.refs {
+                self.refs = refs
+            }
+            let trail = Some((&mut trail, stop));
+            fine = self.decode(&t.data, t.slice, &mut buffers, trail).is_some();
+            if !fine {
+                buffers.block.fill(0);
+                break;
+            }
+        }
+        fine &= trail.complete();
+        buffers.trail = trail;
+        shop.tools.give(buffers);
+        let mut shot = Shot::default();
+        if fine && self.shown && m.capture_info {
+            shot.info = Some(self.info())
+        }
+        let image = self.pic.image.clone();
+        shop.tools.give(Box::new(self.pic.close()));
+        if !fine {
+            return None;
+        }
+        if self.shown {
+            let s = self.s;
+            shot.show(wanted, move || {
+                output(&s, &image.planes, |p| p.data.read(0..p.data.len()), &mut m)?;
+                Some(m)
+            })?
+        }
+        Some(shot)
+    }
+    fn decode(
+        &mut self,
+        data: &[u8],
+        slice: usize,
+        buffers: &mut Buffers,
+        mut trail: Option<(&mut filter::Trail, &AtomicBool)>,
+    ) -> Option<()> {
         let (s, p, h) = (&*self.s, &*self.p, &self.h);
-        let slice = self.pic.slices.len() - 1;
         let table = self.pic.slices[slice].refs;
         let l = s.ctb;
         let cols = self.pic.ctbs;
@@ -756,7 +990,10 @@ impl Current {
                     w.r.rice = v.rice
                 }
             }
-            w.pic.slice[address] = w.slice;
+            if trail.is_some() && w.pic.slice.all()[address] != Canvas::NONE {
+                return None;
+            }
+            w.pic.slice.from(address)[0] = w.slice;
             w.pic.tile[address] = tile;
             w.offsets(col, row);
             w.tree(col << l, row << l, l)?;
@@ -769,8 +1006,16 @@ impl Current {
             }
             let done = w.r.terminate();
             if w.r.exhausted() {
-                w.pic.slice[address] = Canvas::NONE;
+                w.pic.slice.from(address)[0] = Canvas::NONE;
                 return None;
+            }
+            if let Some((trail, stop)) = &mut trail
+                && trail.step(row)
+            {
+                trail.advance(s, p, w.pic);
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
             }
             if done {
                 self.saved = Some(Saved {
@@ -793,14 +1038,17 @@ impl Current {
     /// Fill blocks no slice covered from the nearest reference picture.
     fn conceal(&mut self, refs: &[Reference]) {
         let pic = &mut self.pic;
-        let poc = pic.poc;
+        let poc = pic.image.poc;
         let near = refs
             .iter()
             .filter(|r| {
                 r.pic.planes.len() == pic.planes.len()
-                    && r.pic.planes[0].data.len() == pic.planes[0].data.len()
+                    && r.pic.planes[0].data.len() == pic.planes[0].data.rows().len()
             })
             .min_by_key(|r| r.pic.poc.abs_diff(poc));
+        if let Some(r) = near {
+            r.pic.lines.wait(self.s.h)
+        }
         pic.slices.push(SliceInfo {
             first: usize::MAX,
             disabled: true,
@@ -812,17 +1060,18 @@ impl Current {
         });
         let index = pic.slices.len() - 1;
         let n = 1 << self.s.ctb;
-        for k in 0..pic.slice.len() {
-            if pic.slice[k] != Canvas::NONE {
+        for k in 0..pic.slice.rows().len() {
+            if pic.slice.all()[k] != Canvas::NONE {
                 continue;
             }
-            pic.slice[k] = index as u16;
+            pic.slice.from(k)[0] = index as u16;
             let (x, y) = (k % pic.ctbs * n, k / pic.ctbs * n);
             for j in y / 4..((y + n) / 4).min(pic.info.len() / pic.cols) {
                 let range = j * pic.cols + x / 4..j * pic.cols + ((x + n) / 4).min(pic.cols);
                 pic.info[range.clone()].fill(Canvas::INTRA);
                 pic.qp[range.clone()].fill(0);
-                pic.motion[range].fill(Motion::INTRA)
+                pic.depth[range.clone()].fill(0);
+                pic.motion.from(range.start)[..range.len()].fill(Motion::INTRA)
             }
             let (dx, dy) = self.s.sub();
             for (c, plane) in pic.planes.iter_mut().enumerate() {
@@ -830,54 +1079,14 @@ impl Current {
                 let (x0, x1) = (x / dx, ((x + n) / dx).min(plane.w));
                 for j in y / dy..((y + n) / dy).min(plane.h) {
                     let range = j * plane.stride + x0..j * plane.stride + x1;
+                    let out = &mut plane.data.from(range.start)[..range.len()];
                     match near {
-                        Some(r) => {
-                            plane.data[range.clone()].copy_from_slice(&r.pic.planes[c].data[range])
-                        }
-                        None => plane.data[range].fill(1 << (self.s.depth[c.min(1)] - 1)),
+                        Some(r) => out.copy_from_slice(r.pic.planes[c].data.read(range)),
+                        None => out.fill(1 << (self.s.depth[c.min(1)] - 1)),
                     }
                 }
             }
         }
-    }
-    fn output(&self, m: &mut Media) -> Option<()> {
-        use crate::color::Chroma;
-        let s = &self.s;
-        let depth = s.depth[0].max(s.depth[1]);
-        let depth = if s.format == 0 { s.depth[0] } else { depth };
-        let [x, y, w, h] = s.window;
-        let (dx, dy) = s.sub();
-        let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
-        for (c, plane) in self.pic.planes.iter().enumerate() {
-            let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
-            // Planes of unequal depth are shown at the greater one.
-            let shift = depth - s.depth[c.min(1)];
-            for row in plane
-                .data
-                .chunks_exact(plane.stride)
-                .skip(y / dy)
-                .take(h / dy)
-            {
-                let row = &row[x / dx..(x + w) / dx];
-                if depth == 8 {
-                    bytes.extend(row.iter().map(|&v| v as u8))
-                } else {
-                    bytes.extend(row.iter().flat_map(|&v| (v << shift).to_le_bytes()))
-                }
-            }
-        }
-        let mut signal = s.signal.unwrap_or(m.signal);
-        let chroma = match s.format {
-            0 => Chroma::Mono,
-            1 => Chroma::C420,
-            2 => Chroma::C422,
-            _ if signal.matrix == usize::MAX => Chroma::Rgb,
-            _ => Chroma::C444,
-        };
-        if signal.matrix == usize::MAX {
-            signal.matrix = 0
-        }
-        m.picture_sized(&bytes, depth, chroma, signal, (w, h))
     }
     /// Describe the picture for the frame inspector, by 16x16 blocks.
     fn info(&self) -> Arc<crate::FrameInfo> {
@@ -888,7 +1097,7 @@ impl Current {
             .map(|i| {
                 let (x, y) = (i % cols * 16, i / cols * 16);
                 let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));
-                let m = pic.motion[at];
+                let m = pic.motion.all()[at];
                 crate::BlockInfo {
                     qp: pic.qp[at] as i16,
                     motion: std::array::from_fn(|k| {
@@ -913,6 +1122,49 @@ impl Current {
             blocks,
         })
     }
+}
+/// Queue the visible part of a picture for display.
+fn output<D>(
+    s: &Sequence,
+    planes: &[Plane<D>],
+    samples: impl Fn(&Plane<D>) -> &[u16],
+    m: &mut Media,
+) -> Option<()> {
+    use crate::color::Chroma;
+    let depth = s.depth[0].max(s.depth[1]);
+    let depth = if s.format == 0 { s.depth[0] } else { depth };
+    let [x, y, w, h] = s.window;
+    let (dx, dy) = s.sub();
+    let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
+    for (c, plane) in planes.iter().enumerate() {
+        let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
+        // Planes of unequal depth are shown at the greater one.
+        let shift = depth - s.depth[c.min(1)];
+        for row in samples(plane)
+            .chunks_exact(plane.stride)
+            .skip(y / dy)
+            .take(h / dy)
+        {
+            let row = &row[x / dx..(x + w) / dx];
+            if depth == 8 {
+                bytes.extend(row.iter().map(|&v| v as u8))
+            } else {
+                bytes.extend(row.iter().flat_map(|&v| (v << shift).to_le_bytes()))
+            }
+        }
+    }
+    let mut signal = s.signal.unwrap_or(m.signal);
+    let chroma = match s.format {
+        0 => Chroma::Mono,
+        1 => Chroma::C420,
+        2 => Chroma::C422,
+        _ if signal.matrix == usize::MAX => Chroma::Rgb,
+        _ => Chroma::C444,
+    };
+    if signal.matrix == usize::MAX {
+        signal.matrix = 0
+    }
+    m.picture_sized(&bytes, depth, chroma, signal, (w, h))
 }
 /// Split a byte stream at its start codes.
 pub(crate) fn units(b: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -973,6 +1225,7 @@ impl Decoder {
             while b.len() > size {
                 let len = b[..size].iter().fold(0usize, |a, &v| 256 * a + v as usize);
                 let Some(unit) = b.get(size..size + len) else {
+                    self.refuse();
                     // Decode what there is of a truncated unit.
                     if m.recovery {
                         self.nal(m, &b[size..]);
@@ -991,7 +1244,10 @@ impl Decoder {
         }
         // Two fields or a repeated picture in one packet: keep the first.
         m.frames.truncate(before + 1);
-        result.filter(|_| m.frames.len() == before + 1 || self.hidden)
+        result.filter(|_| {
+            let collected = matches!(self.mode, Mode::Collect(Some(_)));
+            m.frames.len() == before + 1 || self.hidden || collected
+        })
     }
 }
 #[test]

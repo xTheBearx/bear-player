@@ -3,9 +3,76 @@
 use crate::{
     Media, aac, ac3, av1, avc,
     demux::{Codec, Track, frames, raw},
-    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm, short, vorbis, vp8, vp9,
+    flac, hevc, images, jpeg, le, mp2, mp3, mpeg, opus, pcm,
+    pool::{Crew, Ticket},
+    short, vorbis, vp8, vp9,
     wmv::vc1,
 };
+/// A picture as it is shown.
+#[derive(Default)]
+pub(crate) struct Drawn {
+    pub pixels: Vec<u8>,
+    pub native: Option<(usize, crate::color::Chroma, crate::color::Signal)>,
+}
+/// What a packet gives that was decoded by a job.
+#[derive(Default)]
+pub(crate) struct Shot {
+    /// Unless the packet shows nothing.
+    pub pixels: Option<Pixels>,
+    /// The field that is shown first, for interlaced pictures.
+    pub field: Option<usize>,
+    pub info: Option<std::sync::Arc<crate::FrameInfo>>,
+}
+type Draw = Box<dyn FnOnce() -> Option<Drawn> + Send>;
+pub(crate) enum Pixels {
+    Ready(Drawn),
+    /// Pictures passed over on the way to another are not converted.
+    Raw(Draw),
+}
+impl Shot {
+    /// Set the picture, now if it is wanted. `draw` queues it in some media.
+    pub fn show(
+        &mut self,
+        wanted: bool,
+        draw: impl FnOnce() -> Option<Media> + Send + 'static,
+    ) -> Option<()> {
+        let draw = move || {
+            let mut m = draw()?;
+            Some(Drawn {
+                pixels: m.frames.pop()?,
+                native: m.native,
+            })
+        };
+        self.pixels = Some(if wanted {
+            Pixels::Ready(draw()?)
+        } else {
+            Pixels::Raw(Box::new(draw))
+        });
+        Some(())
+    }
+}
+impl Pixels {
+    pub fn draw(self) -> Option<Drawn> {
+        match self {
+            Self::Ready(d) => Some(d),
+            Self::Raw(f) => f(),
+        }
+    }
+}
+impl Media {
+    /// Empty media with the properties that matter for a decoded picture.
+    pub(crate) fn apart(&self) -> Self {
+        Self {
+            w: self.w,
+            h: self.h,
+            fps: self.fps,
+            signal: self.signal,
+            recovery: self.recovery,
+            capture_info: self.capture_info,
+            ..Self::default()
+        }
+    }
+}
 pub(crate) enum Picture {
     /// The second value is the width of length fields, zero for start codes.
     Avc(Box<avc::Decoder>, usize),
@@ -95,6 +162,29 @@ impl Picture {
             Self::Av1(d) => d.reset(),
             Self::Mpeg(d) => d.reset(),
             Self::Jpeg | Self::Raw(..) => (),
+        }
+    }
+    /// The state between two packets, for decoders that work with a crew.
+    pub fn save(&self) -> Option<Self> {
+        match self {
+            Self::Hevc(d, size) => Some(Self::Hevc(Box::new(d.save()), *size)),
+            _ => None,
+        }
+    }
+    /// Start to decode a packet on another thread. Pictures which are not
+    /// `wanted` are kept as they are. When the result is None, or the job
+    /// fails, the packet is unusual: go back to the state before it and use
+    /// `packet`.
+    pub fn start(
+        &mut self,
+        m: &mut Media,
+        data: &[u8],
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        match self {
+            Self::Hevc(d, size) => d.start(m, data, *size, crew, wanted),
+            _ => None,
         }
     }
     /// Decode a packet. Returns whether it has a picture to show, which is
