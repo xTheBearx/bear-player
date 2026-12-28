@@ -1,6 +1,6 @@
 // Xiph Vorbis I. Bits are packed least-significant first. Each codeword
 // follows its path from the root, in the order assigned by the setup header.
-use crate::{LIMIT, Media, aac, le};
+use crate::{LIMIT, Media, aac, le, mix};
 use std::f64::consts::FRAC_PI_2;
 struct Input<'a>(&'a [u8], usize);
 fn ilog(n: usize) -> usize {
@@ -178,17 +178,101 @@ struct Class {
     master: usize,
     books: Vec<usize>,
 }
-struct Floor {
+enum Floor {
+    Line(Segments),
+    Spectral(Lsp),
+}
+// Floor type 0: line spectral pairs over a Bark-scaled frequency axis.
+struct Lsp {
+    order: usize,
+    rate: f64,
+    map: usize,
+    bits: usize,
+    offset: f64,
+    books: Vec<usize>,
+}
+impl Lsp {
+    fn read(b: &mut Input) -> Option<Self> {
+        let f = Self {
+            order: b.get(8)?,
+            rate: b.get(16)? as f64,
+            map: b.get(16)?,
+            bits: b.get(6)?,
+            offset: b.get(8)? as f64,
+            books: (0..=b.get(4)?)
+                .map(|_| b.get(8))
+                .collect::<Option<Vec<_>>>()?,
+        };
+        (f.order > 0 && f.rate > 0. && f.map > 0 && f.bits <= 32).then_some(f)
+    }
+    fn curve(&self, b: &mut Input, books: &[Book], n: usize) -> Option<Option<Vec<f64>>> {
+        let amplitude = b.get(self.bits)?;
+        if amplitude == 0 {
+            return Some(None);
+        }
+        let book = books.get(*self.books.get(b.get(ilog(self.books.len()))?)?)?;
+        let mut pairs: Vec<f64> = Vec::with_capacity(self.order + book.dim);
+        while pairs.len() < self.order {
+            let base = pairs.last().copied().unwrap_or(0.);
+            pairs.extend(book.vector(b)?.iter().map(|v| v + base));
+        }
+        let pairs: Vec<_> = pairs[..self.order].iter().map(|v| v.cos()).collect();
+        let bark = |x: f64| {
+            13.1 * (0.00074 * x).atan() + 2.24 * (0.0000000185 * x * x).atan() + 0.0001 * x
+        };
+        let top = (1u64 << self.bits) as f64 - 1.;
+        let mut out = Vec::with_capacity(n);
+        let mut last = (usize::MAX, 0.);
+        for i in 0..n {
+            let z = bark(self.rate * i as f64 / (2 * n) as f64) * self.map as f64
+                / bark(self.rate / 2.);
+            let k = (z as usize).min(self.map - 1);
+            if k != last.0 {
+                let w = (std::f64::consts::PI * k as f64 / self.map as f64).cos();
+                let product = |first: usize| -> f64 {
+                    pairs[first..]
+                        .iter()
+                        .step_by(2)
+                        .map(|c| 4. * (c - w) * (c - w))
+                        .product()
+                };
+                let odd = if self.order > 1 { product(1) } else { 1. };
+                let (p, q) = if self.order % 2 == 1 {
+                    ((1. - w * w) * odd, product(0) / 4.)
+                } else {
+                    ((1. - w) / 2. * odd, (1. + w) / 2. * product(0))
+                };
+                let level = amplitude as f64 * self.offset / (top * (p + q).sqrt()) - self.offset;
+                last = (k, (0.11512925 * level).exp());
+            }
+            out.push(last.1);
+        }
+        Some(Some(out))
+    }
+}
+impl Floor {
+    fn read(b: &mut Input) -> Option<Self> {
+        Some(match b.get(16)? {
+            0 => Self::Spectral(Lsp::read(b)?),
+            1 => Self::Line(Segments::read(b)?),
+            _ => return None,
+        })
+    }
+    fn curve(&self, b: &mut Input, books: &[Book], n: usize) -> Option<Option<Vec<f64>>> {
+        match self {
+            Self::Line(f) => f.curve(b, books, n),
+            Self::Spectral(f) => f.curve(b, books, n),
+        }
+    }
+}
+struct Segments {
     parts: Vec<usize>,
     classes: Vec<Class>,
     x: Vec<usize>,
     mult: usize,
 }
-impl Floor {
+impl Segments {
     fn read(b: &mut Input) -> Option<Self> {
-        if b.get(16)? != 1 {
-            return None;
-        }
         let parts = (0..b.get(5)?)
             .map(|_| b.get(4))
             .collect::<Option<Vec<_>>>()?;
@@ -414,7 +498,7 @@ struct Mapping {
 }
 pub(super) struct Decoder {
     sizes: [usize; 2],
-    channels: usize,
+    speakers: Vec<[f32; 2]>,
     books: Vec<Book>,
     floors: Vec<Floor>,
     residues: Vec<Residue>,
@@ -428,7 +512,8 @@ impl Decoder {
             return None;
         }
         let channels = head[11] as usize;
-        if !(1..=2).contains(&channels) {
+        let speakers = mix::weights(mix::vorbis_order(channels));
+        if channels == 0 || speakers.is_empty() {
             return None;
         }
         let sizes = [1 << (head[28] & 15), 1 << (head[28] >> 4)];
@@ -469,7 +554,7 @@ impl Decoder {
                 for _ in 0..=b.get(8)? {
                     let a = b.get(ilog(channels - 1))?;
                     let z = b.get(ilog(channels - 1))?;
-                    if a == z {
+                    if a == z || a.max(z) >= channels {
                         return None;
                     }
                     pair.push((a, z))
@@ -502,7 +587,7 @@ impl Decoder {
         }
         Some(Self {
             sizes,
-            channels,
+            speakers,
             books,
             floors,
             residues,
@@ -524,10 +609,12 @@ impl Decoder {
         let mut curves = vec![];
         let mut used = vec![];
         for &s in &map.mux {
+            // A packet may end early. What is missing then counts as silence.
             let floor = self
                 .floors
                 .get(map.sub.get(s)?.0)?
-                .curve(&mut b, &self.books, n / 2)?;
+                .curve(&mut b, &self.books, n / 2)
+                .flatten();
             used.push(floor.is_some());
             curves.push(floor)
         }
@@ -537,14 +624,19 @@ impl Decoder {
                 used[z] = true
             }
         }
-        let mut coeff = vec![vec![0.; n / 2]; self.channels];
+        let mut coeff = vec![vec![0.; n / 2]; self.speakers.len()];
         for (s, &(_, r)) in map.sub.iter().enumerate() {
-            let ids = (0..self.channels)
+            let ids = (0..self.speakers.len())
                 .filter(|&i| map.mux[i] == s)
                 .collect::<Vec<_>>();
-            self.residues
+            if self
+                .residues
                 .get(r)?
-                .add(&mut b, &self.books, &mut coeff, &ids, &used)?
+                .add(&mut b, &self.books, &mut coeff, &ids, &used)
+                .is_none()
+            {
+                break;
+            }
         }
         for &(a, z) in map.pair.iter().rev() {
             for j in 0..n / 2 {
@@ -594,16 +686,15 @@ impl Decoder {
             }
             for i in 0..len {
                 let mut frame = [0.; 2];
-                for c in 0..self.channels {
+                for (c, w) in self.speakers.iter().enumerate() {
                     let a = self.previous[c].get(i + old / 2).copied().unwrap_or(0.);
                     let z = (i + n / 2).checked_sub(len).map_or(0., |k| block[c][k]);
-                    frame[c] = (a + z) as f32;
-                    if !frame[c].is_finite() {
+                    let v = (a + z) as f32;
+                    if !v.is_finite() {
                         return None;
                     }
-                }
-                if self.channels == 1 {
-                    frame[1] = frame[0]
+                    frame[0] += v * w[0];
+                    frame[1] += v * w[1];
                 }
                 out.push(frame)
             }
@@ -614,22 +705,26 @@ impl Decoder {
 }
 use std::io::{Cursor, Read, Seek, SeekFrom};
 pub(super) struct Track {
-    decoder: Decoder,
+    // A chained file holds several logical streams, each with its own setup
+    // and the index of its first packet.
+    links: Vec<(usize, Decoder)>,
     offsets: Vec<(u64, usize)>,
     // Only packets straddling Ogg page boundaries need secondary ranges.
     splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
     ends: Vec<usize>,
     last: usize,
+    base: usize,
     pub(super) samples: usize,
 }
 impl Track {
     fn new(decoder: Decoder) -> Self {
         Self {
-            decoder,
+            links: vec![(0, decoder)],
             offsets: vec![],
             splits: Default::default(),
             ends: vec![],
             last: 0,
+            base: 0,
             samples: 0,
         }
     }
@@ -657,12 +752,12 @@ impl Track {
         if self.offsets.len() >= 4_000_000 || offset.1 > 16 << 20 || first & 1 != 0 {
             return None;
         }
-        let flag = self
-            .decoder
+        let decoder = &self.links.last()?.1;
+        let flag = decoder
             .modes
-            .get((first as usize >> 1) & ((1 << ilog(self.decoder.modes.len() - 1)) - 1))?
+            .get((first as usize >> 1) & ((1 << ilog(decoder.modes.len() - 1)) - 1))?
             .0;
-        let n = self.decoder.sizes[flag as usize];
+        let n = decoder.sizes[flag as usize];
         if self.last != 0 {
             self.samples += (self.last + n) / 4
         }
@@ -670,6 +765,18 @@ impl Track {
         self.last = n;
         self.offsets.push(offset);
         Some(())
+    }
+    // The final granule position of a complete stream trims its last packet.
+    fn finish(&mut self, granule: Option<u64>) {
+        let first = self.links.last().map_or(0, |l| l.0);
+        if let Some(n) = granule.and_then(|n| usize::try_from(n).ok()) {
+            self.samples = self.samples.min(self.base.saturating_add(n));
+            for end in &mut self.ends[first..] {
+                *end = self.samples.min(*end)
+            }
+        }
+        self.base = self.samples;
+        self.last = 0;
     }
     pub(super) fn load<R: Read + Seek>(
         &mut self,
@@ -682,7 +789,9 @@ impl Track {
             return None;
         }
         let i = self.ends.partition_point(|&x| x <= start).checked_sub(1)?;
-        self.decoder.previous.clear();
+        for link in &mut self.links {
+            link.1.previous.clear();
+        }
         m.samples.clear();
         m.origin = start;
         let mut packet = vec![];
@@ -697,7 +806,16 @@ impl Track {
                 packet.resize(p + n, 0);
                 r.read_exact(&mut packet[p..]).ok()?;
             }
-            self.decoder.packet(&packet, &mut m.samples)?;
+            let k = self.links.partition_point(|l| l.0 <= j) - 1;
+            let expected = self.ends[j] - self.ends[i];
+            if self.links[k].1.packet(&packet, &mut m.samples).is_none() {
+                if !m.recovery {
+                    return None;
+                }
+                m.recovered += 1;
+            }
+            // Silence replaces a damaged packet and its missing overlap.
+            m.samples.resize(expected, [0.; 2]);
             if self.ends[j] >= end {
                 break;
             }
@@ -709,80 +827,142 @@ impl Track {
     pub(super) fn ogg<R: Read + Seek>(m: &mut Media, r: &mut R) -> Option<Self> {
         let mut ident = vec![];
         let mut track: Option<Self> = None;
-        let n = scan_ogg(r, |count, packet, ranges| {
-            match count {
-                0 => {
+        let mut scratch = Media::default();
+        scan_ogg(r, |event| {
+            match event {
+                Ogg::Packet(0, packet, _) => {
                     if !packet.starts_with(b"\x01vorbis") {
                         return None;
                     }
                     ident = packet.to_vec()
                 }
-                1 => {
+                Ogg::Packet(1, packet, _) => {
                     if !packet.starts_with(b"\x03vorbis") {
                         return None;
                     }
                 }
-                2 => track = Some(Self::new(Decoder::new(&ident, packet, m)?)),
-                _ => {
-                    let t = track.as_mut()?;
-                    if ranges.len() > 1 {
-                        t.splits.insert(t.offsets.len(), ranges[1..].to_vec());
+                Ogg::Packet(2, packet, _) => match &mut track {
+                    None => track = Some(Self::new(Decoder::new(&ident, packet, m)?)),
+                    Some(t) => {
+                        let next = Decoder::new(&ident, packet, &mut scratch)?;
+                        if scratch.rate != m.rate {
+                            return None;
+                        }
+                        t.links.push((t.offsets.len(), next));
                     }
-                    t.add(*ranges.first()?, *packet.first()?)?;
+                },
+                Ogg::Packet(_, packet, ranges) => {
+                    let t = track.as_mut()?;
+                    let Some(&first) = packet.first() else {
+                        return Some(());
+                    };
+                    let at = t.offsets.len();
+                    if t.add(*ranges.first()?, first).is_some() && ranges.len() > 1 {
+                        t.splits.insert(at, ranges[1..].to_vec());
+                    }
+                }
+                Ogg::End(granule) => {
+                    if let Some(t) = &mut track {
+                        t.finish(granule)
+                    }
                 }
             }
             Some(())
-        })?;
-        let mut t = track?;
-        if n > t.samples as u64 {
-            return None;
-        }
-        t.samples = n as usize;
-        Some(t)
+        });
+        track.filter(|t| t.samples > 0)
     }
 }
+pub(super) enum Ogg<'a> {
+    /// Packet number within its logical stream, data and file ranges.
+    Packet(usize, &'a [u8], &'a [(u64, usize)]),
+    /// Last granule position if the stream was closed properly.
+    End(Option<u64>),
+}
+static CRC: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        (0..8).fold((i as u32) << 24, |c, _| {
+            c << 1 ^ if c >> 31 != 0 { 0x04c11db7 } else { 0 }
+        })
+    })
+});
+// Visit the packets of the first logical stream and of any streams chained
+// after it. Other multiplexed streams and damaged pages are passed over and a
+// missing end of stream is accepted, so partial downloads stay playable.
 pub(super) fn scan_ogg<R: Read + Seek>(
     r: &mut R,
-    mut visit: impl FnMut(usize, &[u8], &[(u64, usize)]) -> Option<()>,
-) -> Option<u64> {
+    mut visit: impl FnMut(Ogg) -> Option<()>,
+) -> Option<()> {
     let len = r.seek(SeekFrom::End(0)).ok()?;
-    r.rewind().ok()?;
     let mut serial = None;
-    let mut seq = 0;
+    let mut seq = None;
     let mut pos = 0;
     let mut packet = vec![];
     let mut ranges = vec![];
     let mut count = 0;
-    while pos < len {
+    let mut open = false;
+    while pos + 27 <= len {
         crate::index::active()?;
+        r.seek(SeekFrom::Start(pos)).ok()?;
         let mut page = vec![0; 27];
         r.read_exact(&mut page).ok()?;
-        if !page.starts_with(b"OggS\0")
-            || *serial.get_or_insert(le(&page, 14)?) != le(&page, 14)?
-            || le(&page, 18)? != seq
-            || (page[5] & 1 != 0) != (!packet.is_empty())
-        {
-            return None;
+        if !page.starts_with(b"OggS\0") {
+            if pos == 0 {
+                return None;
+            }
+            // Look for the next capture pattern.
+            let n = (len - pos - 1).min(65536) as usize;
+            let mut rest = vec![0; n];
+            r.seek(SeekFrom::Start(pos + 1)).ok()?;
+            r.read_exact(&mut rest).ok()?;
+            pos += match rest.windows(4).position(|w| w == b"OggS") {
+                Some(i) => 1 + i as u64,
+                None => n.saturating_sub(3).max(1) as u64,
+            };
+            seq = None;
+            continue;
         }
-        seq += 1;
         let offset = 27 + page[26] as usize;
         page.resize(offset, 0);
-        r.read_exact(&mut page[27..]).ok()?;
+        if r.read_exact(&mut page[27..]).is_err() {
+            break;
+        }
         let size = offset + page[27..].iter().map(|&v| v as usize).sum::<usize>();
         page.resize(size, 0);
-        r.read_exact(&mut page[offset..]).ok()?;
-        let mut crc = 0u32;
-        for (i, &v) in page.iter().enumerate() {
-            if !(22..26).contains(&i) {
-                crc ^= (v as u32) << 24
-            }
-            for _ in 0..8 {
-                crc = crc << 1 ^ if crc >> 31 != 0 { 0x04c11db7 } else { 0 }
-            }
+        if r.read_exact(&mut page[offset..]).is_err() {
+            break;
         }
+        let crc = page.iter().enumerate().fold(0u32, |c, (i, &v)| {
+            let v = if (22..26).contains(&i) { 0 } else { v };
+            c << 8 ^ CRC[((c >> 24) as u8 ^ v) as usize]
+        });
         if crc != le(&page, 22)? as u32 {
-            return None;
+            pos += 4;
+            continue;
         }
+        let id = le(&page, 14)?;
+        // Leave video, text and index streams to their own readers.
+        let known = |head: &[u8]| head.starts_with(b"\x01vorbis") || head.starts_with(b"OpusHead");
+        if page[5] & 2 != 0 && !open && known(&page[offset..]) {
+            serial = Some(id);
+            open = true;
+            count = 0;
+            seq = None;
+            packet.clear();
+            ranges.clear();
+        }
+        if serial != Some(id) || !open {
+            pos += size as u64;
+            continue;
+        }
+        let number = le(&page, 18)?;
+        let joined = seq == Some(number) && page[5] & 1 != 0;
+        if !joined {
+            packet.clear();
+            ranges.clear();
+        }
+        seq = Some(number.wrapping_add(1));
+        // The first packet continues one whose beginning was lost.
+        let mut orphan = page[5] & 1 != 0 && packet.is_empty();
         let mut p = offset;
         let mut start = p;
         for &v in &page[27..offset] {
@@ -801,18 +981,24 @@ pub(super) fn scan_ogg<R: Read + Seek>(
             if v == 255 {
                 continue;
             }
-            visit(count, &packet, &ranges)?;
+            if !std::mem::take(&mut orphan) {
+                visit(Ogg::Packet(count, &packet, &ranges))?;
+                count += 1;
+            }
             packet.clear();
             ranges.clear();
-            count += 1;
         }
         pos += size as u64;
         if page[5] & 4 != 0 {
+            open = false;
             let n = u64::from_le_bytes(page[6..14].try_into().ok()?);
-            return (pos == len && packet.is_empty() && n > 0).then_some(n);
+            visit(Ogg::End((n != u64::MAX).then_some(n)))?;
         }
     }
-    None
+    if open {
+        visit(Ogg::End(None))?;
+    }
+    serial.map(|_| ())
 }
 pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     let mut r = Cursor::new(data);

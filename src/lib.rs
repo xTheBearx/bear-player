@@ -23,12 +23,15 @@ mod range;
 mod vp8;
 mod vp9;
 pub use index::{open_interruptible, set_index_directory};
+mod mix;
 mod movie;
 mod mp2;
 mod mp3;
 mod mpeg;
 pub mod network;
 mod opus;
+mod packets;
+mod pcm;
 pub mod png;
 mod qmf;
 mod rtp;
@@ -250,76 +253,35 @@ impl Media {
                     avc::annex(&mut m, b)?
                 }
             }
-            [11, 119, _, _] => ac3::decode(&mut m, b)?,
-            _ if aac::header(b).is_some() => aac::decode(&mut m, b)?,
-            _ if mp2::header(b).is_some() => mp2::decode(&mut m, b)?,
-            _ if b.starts_with(b"ID3") || mp3::header(b).is_some() => mp3::decode(&mut m, b)?,
+            b"ID3\x02" | b"ID3\x03" | b"ID3\x04"
+                if b.get(mp3::offset(b)?..)?.starts_with(b"fLaC") =>
+            {
+                flac::decode(&mut m, b)?
+            }
+            _ if b.starts_with(b"ID3")
+                || ac3::header(b).is_some()
+                || aac::header(b).is_some()
+                || mp2::header(b).is_some()
+                || mp3::header(b).is_some()
+                || mp3::free(b).is_some() =>
+            {
+                packets::decode(&mut m, b)?
+            }
             b"OggS" => {
-                if b.get(27 + *b.get(26)? as usize..)?
-                    .starts_with(b"\x01vorbis")
-                {
+                // Video or index streams may precede the sound.
+                let start = &b[..b.len().min(4096)];
+                let has = |key: &[u8]| start.windows(key.len()).any(|w| w == key);
+                if has(b"\x01vorbis") {
                     vorbis::decode(&mut m, b)?
-                } else if b.get(27 + *b.get(26)? as usize..)?.starts_with(b"OpusHead") {
+                } else if has(b"OpusHead") {
                     movie::Movie::decode(&mut m, b)?
                 } else {
                     flac::ogg(&mut m, b)?
                 }
             }
             b"fLaC" => flac::decode(&mut m, b)?,
-            b"RIFF" if b.get(8..12)? == b"WAVE" => {
-                let mut fmt = None;
-                for (k, d) in chunks(&b[12..], false) {
-                    match k {
-                        b"fmt " => fmt = Some(d),
-                        b"data" => m.wave(fmt?, d)?,
-                        _ => (),
-                    }
-                }
-            }
-            b".snd" => {
-                let off = be(b, 4)?;
-                let len = be(b, 8)?;
-                let (tag, bits) = match be(b, 12)? {
-                    1 => (7, 8),
-                    2..=5 => (1, (be(b, 12)? - 1) * 8),
-                    6 => (3, 32),
-                    7 => (3, 64),
-                    27 => (6, 8),
-                    _ => return None,
-                };
-                let data = b.get(off..)?;
-                m.pcm(
-                    if len == 0xffffffff {
-                        data
-                    } else {
-                        data.get(..len)?
-                    },
-                    be(b, 16)?,
-                    be(b, 20)?,
-                    bits,
-                    tag,
-                    true,
-                )?
-            }
-            b"FORM" if b.get(8..12)? == b"AIFF" => {
-                let mut fmt = None;
-                for (k, d) in chunks(&b[12..], true) {
-                    match k {
-                        b"COMM" => {
-                            let exp =
-                                usize::from(u16::from_be_bytes(d.get(8..10)?.try_into().ok()?));
-                            let rate = be(d, 10)?
-                                .checked_shr(16414usize.checked_sub(exp)?.try_into().ok()?)?;
-                            fmt = Some((rate, be(d, 0)? >> 16, be(d, 6)? >> 16))
-                        }
-                        b"SSND" => {
-                            let (r, c, s) = fmt?;
-                            m.pcm(d.get(8 + be(d, 0)?..)?, r, c, s, 1, true)?
-                        }
-                        _ => (),
-                    }
-                }
-            }
+            b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => pcm::decode(&mut m, b)?,
+            b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(&mut m, b)?,
             b"YUV4" => m.y4m(b)?,
             b"RIFF" if b.get(8..12)? == b"AVI " => m.avi(&b[12..])?,
             [26, 69, 223, 163] => {
@@ -331,27 +293,36 @@ impl Media {
             _ => {
                 if movie::Movie::decode(&mut m, b).is_none() {
                     m = Self::default();
-                    m.mov(b)?
+                    if m.mov(b).is_none() {
+                        packets::searchable(b).then_some(())?;
+                        // Self-framing sound may follow unrelated bytes.
+                        m = Self::default();
+                        packets::decode(&mut m, b)?
+                    }
                 }
             }
         }
         (m.duration() > 0. && m.duration().is_finite()).then_some(m)
     }
     fn wave(&mut self, f: &[u8], d: &[u8]) -> Option<()> {
+        let raw = f;
         let format = wave_format(f)?;
         let f = format.as_ref();
-        let tag = short(f, 0)?;
-        if tag == 10 {
-            return wmavoice::decode(self, f, d);
+        match short(f, 0)? {
+            10 => wmavoice::decode(self, f, d),
+            0x162 | 0x163 => wmapro::decode(self, f, d),
+            0x160 | 0x161 => wma::decode(self, f, d),
+            0x50 | 0x55 => mp3::decode(self, d),
+            0x2000 => ac3::decode(self, d),
+            0xff | 0x1600 | 0x1610 => aac::decode(self, d),
+            _ => {
+                let format = pcm::Format::wave(raw)?;
+                self.rate = format.rate as u32;
+                format.decode(d, &mut self.samples)
+            }
         }
-        if matches!(tag, 0x162 | 0x163) {
-            return wmapro::decode(self, f, d);
-        }
-        if matches!(tag, 0x160 | 0x161) {
-            return wma::decode(self, f, d);
-        }
-        self.pcm(d, le(f, 4)?, short(f, 2)?, short(f, 14)?, tag, false)
     }
+    /// Append interleaved PCM in the usual channel order.
     fn pcm(
         &mut self,
         data: &[u8],
@@ -361,56 +332,14 @@ impl Media {
         tag: usize,
         big: bool,
     ) -> Option<()> {
-        if !(1..=2).contains(&c)
-            || !(1..=384000).contains(&r)
-            || !matches!(
-                (tag, bits),
-                (1, 8 | 16 | 24 | 32) | (3, 32 | 64) | (6 | 7, 8)
-            )
-        {
+        if !(1..=64).contains(&c) {
             return None;
         }
-        let size = bits / 8;
-        if !data.len().is_multiple_of(size * c)
-            || self.samples.len() + data.len() / (size * c) > LIMIT / 8
-        {
+        let format = pcm::Format::new(r, bits, tag, big, &mix::mask_order(0, c))?;
+        if !data.len().is_multiple_of(format.stride) {
             return None;
         }
         self.rate = r as u32;
-        let sample = |s: &[u8]| {
-            let mut n = 0u64;
-            for i in 0..size {
-                n = n * 256 + s[if big { i } else { size - 1 - i }] as u64
-            }
-            let v = match tag {
-                3 if bits == 32 => f32::from_bits(n as u32),
-                3 => f64::from_bits(n) as f32,
-                6 | 7 => {
-                    let a = n as i32 ^ if tag == 7 { 255 } else { 85 };
-                    let e = (a >> 4) & 7;
-                    let q = (a & 15) * 16;
-                    let mag = if tag == 7 {
-                        (((q / 2) + 132) << e) - 132
-                    } else if e == 0 {
-                        q + 8
-                    } else {
-                        (q + 264) << (e - 1)
-                    };
-                    (if (a & 128 == 0) == (tag == 6) {
-                        -mag
-                    } else {
-                        mag
-                    }) as f32
-                        / 32768.
-                }
-                _ if bits == 8 && !big => (n as f32 - 128.) / 128.,
-                _ => ((n << (64 - bits)) as i64) as f32 / 9223372036854775808.,
-            };
-            if v.is_finite() { v.clamp(-1., 1.) } else { 0. }
-        };
-        for f in data.chunks_exact(size * c) {
-            self.samples.push([sample(f), sample(&f[(c - 1) * size..])])
-        }
-        Some(())
+        format.decode(data, &mut self.samples)
     }
 }
