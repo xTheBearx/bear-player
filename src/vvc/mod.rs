@@ -1,0 +1,438 @@
+// H.266 / VVC base layer: Main 10 and Main 10 4:4:4 with up to 16 bits.
+// The base layer of multilayer streams plays; other layers are skipped.
+mod aps;
+mod cabac;
+mod context;
+mod header;
+mod motion;
+mod params;
+mod picture;
+mod tables;
+#[cfg(test)]
+mod tests;
+mod transform;
+use super::{Media, bits::Bits};
+use aps::*;
+use header::*;
+use motion::*;
+use params::*;
+use picture::*;
+use std::sync::Arc;
+#[derive(Clone)]
+struct Reference {
+    pic: Arc<Canvas>,
+    long: bool,
+}
+/// Everything the slices of a picture share.
+struct Current {
+    pic: Canvas,
+    s: Arc<Sequence>,
+    p: Arc<Parameters>,
+    h: Arc<Picture>,
+    layout: Layout,
+    curve: Option<Arc<Curve>>,
+    scaling: Option<Arc<Scaling>>,
+    /// Some slice data was missing or damaged.
+    broken: bool,
+    shown: bool,
+    ty: usize,
+}
+/// Stored parameter sets with the bytes they were read from.
+type Stored<T> = Option<(Vec<u8>, Arc<T>)>;
+pub(crate) struct Decoder {
+    sequences: [Stored<Sequence>; 16],
+    parameters: [Stored<Parameters>; 64],
+    filters: [Option<Arc<Filters>>; 8],
+    mappings: [Option<Arc<Mapping>>; 4],
+    scalings: [Option<Arc<Scaling>>; 8],
+    /// Picture header of its own unit, until the first slice.
+    header: Option<Arc<Picture>>,
+    current: Option<Current>,
+    refs: Vec<Reference>,
+    spare: Vec<Canvas>,
+    side: Side,
+    /// Count of the previous picture that others may depend on.
+    prev: i32,
+    /// The next random access point starts a new sequence.
+    fresh: bool,
+    /// Leading pictures refer to pictures before the starting point.
+    skip: bool,
+    /// Pictures before this count are incomplete after a gradual start.
+    recovery: Option<i32>,
+    unescaped: Vec<u8>,
+    pub poc: i32,
+    /// The last packet had a picture that is not meant to be shown.
+    pub hidden: bool,
+    /// The last picture lacks slices or references.
+    pub damaged: bool,
+}
+impl Default for Decoder {
+    fn default() -> Self {
+        Self {
+            sequences: [const { None }; 16],
+            parameters: [const { None }; 64],
+            filters: [const { None }; 8],
+            mappings: [const { None }; 4],
+            scalings: [const { None }; 8],
+            header: None,
+            current: None,
+            refs: vec![],
+            spare: vec![],
+            side: Side::default(),
+            prev: 0,
+            fresh: true,
+            skip: false,
+            recovery: None,
+            unescaped: vec![],
+            poc: 0,
+            hidden: false,
+            damaged: false,
+        }
+    }
+}
+fn unescape(b: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut start = 0;
+    let mut i = 2;
+    while i < b.len() {
+        // A three after two zeros only separates them from the next byte.
+        if b[i] == 3 && b[i - 1] == 0 && b[i - 2] == 0 && i >= start + 2 {
+            out.extend_from_slice(&b[start..i]);
+            start = i + 1;
+            i += 3
+        } else {
+            i += if b[i] > 3 { 3 } else { 1 };
+        }
+    }
+    out.extend_from_slice(&b[start.min(b.len())..])
+}
+/// Position of a picture found without decoding it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Position {
+    /// First slice of a picture.
+    pub start: bool,
+    /// Decoding can begin here.
+    pub key: bool,
+    /// Counts restart at this picture.
+    pub fresh: bool,
+    pub poc: i32,
+    pub hidden: bool,
+}
+/// How a picture relates to those before it.
+struct Place {
+    key: bool,
+    fresh: bool,
+    poc: i32,
+    /// Leading picture of a random access point that began decoding.
+    lost: bool,
+}
+const SPS: usize = 15;
+const PPS: usize = 16;
+const APS: std::ops::RangeInclusive<usize> = 17..=18;
+const PH: usize = 19;
+const END: std::ops::RangeInclusive<usize> = 21..=22;
+impl Decoder {
+    /// Forget pictures but keep parameter sets, before a jump.
+    pub fn reset(&mut self) {
+        self.current = None;
+        self.header = None;
+        self.refs.clear();
+        self.fresh = true;
+        self.skip = false;
+        self.recovery = None;
+        self.prev = 0
+    }
+    /// Picture size and rate, once a sequence is known.
+    pub fn shape(&self) -> Option<([usize; 2], Option<f64>)> {
+        let p = &self.parameters.iter().flatten().next()?.1;
+        let s = &self.sequences[p.sequence].as_ref()?.1;
+        let [_, _, w, h] = p.crop(s)?;
+        Some(([w, h], s.fps))
+    }
+    /// Take a parameter set. Unused sets may be unreadable.
+    fn set(&mut self, ty: usize, body: &[u8]) -> Option<()> {
+        let mut r = Bits::new(body);
+        match ty {
+            SPS => {
+                let s = Sequence::parse(&mut r)?;
+                let slot = &mut self.sequences[s.id];
+                if !matches!(slot, Some((old, _)) if old == body) {
+                    *slot = Some((body.to_vec(), Arc::new(s)))
+                }
+            }
+            PPS => {
+                let p = Parameters::parse(&mut r)?;
+                let slot = &mut self.parameters[p.id];
+                if !matches!(slot, Some((old, _)) if old == body) {
+                    *slot = Some((body.to_vec(), Arc::new(p)))
+                }
+            }
+            _ => {
+                let (id, set) = aps::parse(&mut r)?;
+                match set {
+                    // A set may add to an earlier one of the same number.
+                    Adaptation::Filters(f) => *self.filters.get_mut(id)? = Some(Arc::new(f)),
+                    Adaptation::Mapping(m) => *self.mappings.get_mut(id)? = Some(Arc::new(m)),
+                    Adaptation::Scaling(l) => *self.scalings.get_mut(id)? = Some(Arc::from(l)),
+                }
+            }
+        }
+        Some(())
+    }
+    fn active(&self, id: usize) -> Option<(&Arc<Sequence>, &Arc<Parameters>)> {
+        let p = &self.parameters.get(id)?.as_ref()?.1;
+        let s = &self.sequences[p.sequence].as_ref()?.1;
+        // Smaller pictures need a sequence that allows them.
+        let fits = p.w <= s.w && p.h <= s.h && (s.resampling || (p.w, p.h) == (s.w, s.h));
+        fits.then_some((s, p))
+    }
+    fn picture(&self, r: &mut Bits) -> Option<Picture> {
+        Picture::parse(r, |id| self.active(id).map(|(s, p)| (&**s, &**p)))
+    }
+    /// Count of a picture and what its type means at this point.
+    fn place(&mut self, ty: usize, h: &Picture) -> Option<Place> {
+        let (s, p) = self.active(h.parameters)?;
+        let entry = (7..=10).contains(&ty) && !p.mixed;
+        let key = entry && ty != GDR || ty == GDR && self.fresh;
+        let fresh = IDR.contains(&ty) && entry || key && self.fresh;
+        let poc = match h.cycle {
+            Some(n) => n.wrapping_shl(s.bits as u32) + h.low,
+            None if fresh => h.low,
+            None => count(h.low, s.bits, self.prev),
+        };
+        if key {
+            self.skip = fresh && ty == CRA;
+        }
+        if fresh {
+            self.recovery = (ty == GDR).then(|| poc.saturating_add(h.recovery as i32))
+        }
+        Some(Place {
+            key,
+            fresh,
+            poc,
+            lost: self.skip && ty == RASL,
+        })
+    }
+    /// Remember a picture for the counts of later ones.
+    fn passed(&mut self, ty: usize, layer: u8, h: &Picture, poc: i32) {
+        if layer == 1 && !h.unused && ty != RADL && ty != RASL {
+            self.prev = poc
+        }
+    }
+    /// Follow parameter sets and picture counts without decoding samples.
+    pub fn scan(&mut self, b: &[u8]) -> Option<Position> {
+        if b.len() < 2 || b[0] & 191 != 0 {
+            return None;
+        }
+        let ty = (b[1] >> 3) as usize;
+        let layer = b[1] & 7;
+        let mut body = vec![];
+        let h = match ty {
+            SPS | PPS => {
+                unescape(&b[2..], &mut body);
+                self.set(ty, &body);
+                return None;
+            }
+            PH => {
+                unescape(&b[2..], &mut body);
+                let h = self.picture(&mut Bits::new(&body));
+                self.header = h.map(Arc::new);
+                return None;
+            }
+            0..=10 => {
+                if b.get(2)? & 128 == 0 {
+                    // The picture starts with the first slice after its header.
+                    let Some(h) = self.header.take() else {
+                        return Some(Position {
+                            start: false,
+                            key: false,
+                            fresh: false,
+                            poc: self.poc,
+                            hidden: false,
+                        });
+                    };
+                    h
+                } else {
+                    unescape(&b[2..b.len().min(1024)], &mut body);
+                    let mut r = Bits::new(&body);
+                    r.skip(1)?;
+                    Arc::new(self.picture(&mut r)?)
+                }
+            }
+            _ => {
+                self.fresh |= END.contains(&ty);
+                return None;
+            }
+        };
+        let place = self.place(ty, &h)?;
+        self.fresh = false;
+        self.poc = place.poc;
+        self.passed(ty, layer, &h, place.poc);
+        Some(Position {
+            start: true,
+            key: place.key,
+            fresh: place.fresh,
+            poc: place.poc,
+            hidden: !h.shown || place.lost || self.recovery.is_some_and(|n| place.poc < n),
+        })
+    }
+    /// Take one NAL unit without its start code. Pictures end with `finish`.
+    pub fn nal(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
+        // Tolerate empty units and skip layers above the base layer.
+        if b.len() < 2 || b[0] & 63 != 0 {
+            return Some(());
+        }
+        if b[0] & 128 != 0 {
+            return None;
+        }
+        let ty = (b[1] >> 3) as usize;
+        let mut body = std::mem::take(&mut self.unescaped);
+        let mut result = Some(());
+        match ty {
+            SPS | PPS => {
+                unescape(&b[2..], &mut body);
+                result = self.finish(m);
+                self.set(ty, &body);
+            }
+            17..=18 => {
+                debug_assert!(APS.contains(&ty));
+                unescape(&b[2..], &mut body);
+                self.set(ty, &body);
+            }
+            PH => {
+                unescape(&b[2..], &mut body);
+                result = self.finish(m);
+                let h = self.picture(&mut Bits::new(&body));
+                result = result.and(h.is_some().then_some(()));
+                self.header = h.map(Arc::new)
+            }
+            21..=22 => {
+                result = self.finish(m);
+                self.fresh = true
+            }
+            0..=10 => {
+                unescape(&b[2..], &mut body);
+                result = self.slice(m, ty, b[1] & 7, &body)
+            }
+            _ => (),
+        }
+        self.unescaped = body;
+        result
+    }
+    fn slice(&mut self, m: &mut Media, ty: usize, layer: u8, body: &[u8]) -> Option<()> {
+        let mut r = Bits::new(body);
+        let own = r.flag()?;
+        let mut first = None;
+        if own {
+            self.finish(m)?;
+            self.header = None;
+            first = Some(Arc::new(self.picture(&mut r)?))
+        } else if let Some(h) = self.header.take() {
+            self.finish(m)?;
+            first = Some(h)
+        }
+        let Some(h) = first else {
+            if self.current.is_none() {
+                // The rest of a skipped picture.
+                return (self.hidden || m.recovery).then_some(());
+            }
+            let result = self.part(&mut r, ty, false);
+            if result.is_none()
+                && let Some(c) = &mut self.current
+            {
+                c.broken = true
+            }
+            return result;
+        };
+        let place = self.place(ty, &h)?;
+        self.poc = place.poc;
+        self.damaged = false;
+        self.hidden = place.lost;
+        if place.lost {
+            return Some(());
+        }
+        if place.fresh {
+            self.recycle(|_| false)
+        } else if self.fresh {
+            // Playback begins between random access points.
+            self.damaged = true
+        }
+        self.fresh = false;
+        self.passed(ty, layer, &h, place.poc);
+        self.begin(m, ty, h)?;
+        let result = self.part(&mut r, ty, own);
+        if result.is_none()
+            && let Some(c) = &mut self.current
+        {
+            c.broken = true
+        }
+        result
+    }
+    fn begin(&mut self, m: &mut Media, ty: usize, h: Arc<Picture>) -> Option<()> {
+        let (s, p) = self.active(h.parameters)?;
+        let (s, p) = (s.clone(), p.clone());
+        let [_, _, w, height] = p.crop(&s)?;
+        if m.w == 0 {
+            let fps = if m.fps == 1. {
+                s.fps.unwrap_or(25.)
+            } else {
+                m.fps
+            };
+            m.dimensions(w, height, fps)?;
+        }
+        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::LIMIT {
+            return None;
+        }
+        let layout = Layout::new(&s, &p)?;
+        let curve = match h.lmcs {
+            Some(i) => Some(Arc::new(Curve::new(self.mappings[i].as_ref()?, s.depth)?)),
+            None => None,
+        };
+        let scaling = match h.scaling {
+            Some(i) => Some(self.scalings[i].clone()?),
+            None => None,
+        };
+        let mut pic = Canvas::new(&s, &p, self.spare.pop());
+        pic.poc = self.poc;
+        self.side.begin(p.w, p.h, pic.slice.len());
+        let early = self.recovery.is_some_and(|n| self.poc < n);
+        self.current = Some(Current {
+            pic,
+            layout,
+            curve,
+            scaling,
+            shown: h.shown && !early,
+            h,
+            s,
+            p,
+            broken: false,
+            ty,
+        });
+        Some(())
+    }
+    /// Decode one slice of the current picture.
+    fn part(&mut self, r: &mut Bits, ty: usize, own: bool) -> Option<()> {
+        let c = self.current.as_mut()?;
+        let _h = Slice::parse(r, ty, &c.s, &c.p, &c.layout, &c.h, own)?;
+        Some(())
+    }
+    fn recycle(&mut self, keep: impl Fn(&Reference) -> bool) {
+        for r in std::mem::take(&mut self.refs) {
+            if keep(&r) {
+                self.refs.push(r)
+            } else if let Ok(c) = Arc::try_unwrap(r.pic)
+                && self.spare.len() < 4
+            {
+                self.spare.push(c)
+            }
+        }
+    }
+    pub fn finish(&mut self, _m: &mut Media) -> Option<()> {
+        self.current = None;
+        Some(())
+    }
+}
+/// Split a byte stream at its start codes.
+pub(crate) fn units(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    crate::hevc::units(b)
+}

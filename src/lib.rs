@@ -31,6 +31,7 @@ mod jpeg;
 mod range;
 mod vp8;
 mod vp9;
+mod vvc;
 pub use index::{open_interruptible, set_index_directory};
 mod mc;
 mod mdct;
