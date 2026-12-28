@@ -114,6 +114,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA1 short-window VLC steps and active noise substitution checked against fixed-window PCM at half rate
 - [x] Experimental compact WMA1 LSP noise bands, full-to-short spectral history and seek checks at six rates
 - [x] Alternate WMA1 VLC exponent layout with mixed block sizes, envelope reuse and reference comparisons at all nine rates
+- [x] Detect compact LSP and alternate VLC layouts across WMA1 bit reservoir boundaries with 34 split-stream checks
 - [ ] Resolve legacy WMA1 short-window VLC and noise-band packet boundaries against independently encoded streams
 - [x] Portable ASF fixture checker with exact lossless source comparison, independent WMA1 samples and seek tests
 - [ ] Run the Windows SDK fixture generator on a Windows host and retain profile reports for encoder validation

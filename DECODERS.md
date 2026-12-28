@@ -310,7 +310,7 @@ inverse transforms. WMA1 accepts variable blocks with LSP or VLC exponents. Shor
 window’s band boundaries and retains the noise sequence across seeks. Both versions sample short LSP envelopes on the full frame
 frequency grid.
 
-For WMA1 variable LSP or VLC streams without a reservoir, the player probes
+For WMA1 variable LSP or VLC streams, the player probes
 up to 16 packets for a second layout observed with synthetic reference
 decodes. Short blocks omit the high-band flags. Dither stops after the
 low bands and a short noise tail. Higher positions retain the last
@@ -355,8 +355,18 @@ consume four bins. Tests vary the exponent step, sign, gain and window
 size and reuse envelopes at all nine rates. These are synthetic inputs.
 A stream of uniform windows can parse under both layouts even though
 the resulting audio differs. The player keeps the ordinary frequency
-grid in that case and for streams using a bit reservoir. Original
-encoder examples are still needed to resolve ambiguous streams.
+grid in that case. Original encoder examples are still needed to
+resolve ambiguous streams.
+
+When WMA1 uses a bit reservoir, the probe joins the last frame in
+each packet to its continuation in the next packet. The last packet
+in the probe supplies only continuation bits. The repeated window
+sizes must match the transition announced by the preceding packet.
+This prevents a false match when a decoder reads padding as coefficients.
+Tests split 16 compact LSP streams and nine alternate VLC streams at
+varying bit offsets. The VLC tests also group two frames per packet.
+All 34 variants check full playback and seeking in WAV and ASF
+against the equivalent unsplit PCM.
 Run `python3 tests/wma1_windows.py` after building the release `pcm` example
 to compare both layouts against the local FFmpeg build. The diagnostic
 prints the error for each layout and requires one match per window size.

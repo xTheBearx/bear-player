@@ -1833,6 +1833,39 @@ with tempfile.TemporaryDirectory() as temp:
         assert samples.tobytes()==example("pcm",name+".wav")
         example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate mixed windows and indexed seek OK")
+    def check_wma1_split(stem,fmt,full,packets,sizes,width,raw,group):
+        # Start the last frame of each group just before a packet boundary.
+        # Vary the break inside the window codes, gain and exponents.
+        rate=int.from_bytes(fmt[4:8],"little")
+        avg=int.from_bytes(fmt[8:12],"little")
+        offset_bits=((avg*full+rate//2)//rate).bit_length()+4
+        records=[]
+        for i in range(0,len(packets),group):
+            prefix="" if i==0 else f"{sizes[i-1]:0{width}b}{sizes[i]:0{width}b}"
+            data=prefix+"".join(packets[i:i+group])
+            tail=packets[i+group-1]
+            cut=len(data)-len(tail)+min(len(tail)-1,[1,3,7,17,39][(i//group)%5])
+            records.append((data[:cut],data[cut:]))
+        stride=int.from_bytes(fmt[12:14],"little")*group
+        capacity=stride*8-8-offset_bits
+        data=bytearray()
+        carry=""
+        for i,(head,rest) in enumerate(records+[("0","")]):
+            length=capacity-len(head)
+            assert len(carry)<=length<1<<offset_bits
+            count=group if i<len(records) else 1
+            packet=f"{i%16:04b}{count:04b}{length:0{offset_bits}b}"+carry.ljust(length,"0")+head
+            data+=int(packet,2).to_bytes(stride,"big")
+            carry=rest
+        split=bytearray(fmt)
+        split[12:14]=pack("<H",stride)
+        split[20]|=2
+        body=b"WAVEfmt "+pack("<I",len(split))+split+b"data"+pack("<I",len(data))+data
+        name=stem+f"-split-{group}"
+        (root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+        ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+        assert raw==example("pcm",name+".wav")==example("pcm",name+".wma"),name
+        example("seek",name+".wav",name+".wma")
     # Measured WMA1 alternate VLC layout. Each row specifies the full
     # frame size, full-frame noise flags, and exponent delta counts for
     # successively shorter transforms. Mix the sizes to disambiguate
@@ -1849,6 +1882,7 @@ with tempfile.TemporaryDirectory() as temp:
         fmt=pack("<HHIIHHHHH",0x160,1,rate,32000,stride,16,4,0,13)
         pattern=list(range(len(deltas)))+[1,0]
         sequence=pattern*(24 if rate in (16000,44100,48000) else 4)
+        packets=[]
         data=bytearray()
         for i,k in enumerate(sequence):
             size=f"{k:0{width}b}"
@@ -1866,6 +1900,7 @@ with tempfile.TemporaryDirectory() as temp:
                 step=(7*i+13*j)%deltas[k]
                 packet+="01010"+"0"*step+"1010"+"0"*(deltas[k]-1-step)
                 packet+=("000" if (i+j)%2 else "001")*40+"011110"
+            packets.append(packet)
             data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
         body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
         (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
@@ -1879,6 +1914,8 @@ with tempfile.TemporaryDirectory() as temp:
         error=max(abs(a-b) for a,b in zip(actual,ref))
         print(stem,"peak error",error,"signal",max(ref))
         assert error<0.000001 and max(ref)>0.01
+        for group in (1,2):
+            check_wma1_split(stem,fmt,full,packets,sequence,width,raw,group)
     # WMA1 LSP short blocks can omit the high-band flags and stop the
     # dither sequence early. Full-size blocks still use the normal grid.
     for rate,full,flags in [(11025,512,2),(12000,512,2),(16000,512,4),
@@ -1891,11 +1928,13 @@ with tempfile.TemporaryDirectory() as temp:
             size=f"{shift:0{width}b}"
             silent=(size+"0")*(1<<shift)
             packets=[size*2+silent,silent]
+            sizes=[shift,shift]
             for i in range(65 if shift==1 else 7):
                 lsp="".join(format((i*(2*j+1)+j*j)%(1<<w),f"0{w}b")
                             for j,w in enumerate([3]+[4]*7+[3]*2))
                 block=size+"10101000"+"1"+lsp+"000"*8+"011110"
                 short=block+(size+"0")*((1<<shift)-1)
+                sizes.extend([shift,0 if i%5==2 else shift])
                 if i%5==2:
                     # Signal a full block next, then return to short windows.
                     packets.extend([short[:-width-1]+"0"*(width+1),
@@ -1915,6 +1954,7 @@ with tempfile.TemporaryDirectory() as temp:
             error=max(abs(a-b) for a,b in zip(actual,ref))
             print(stem,"peak error",error,"signal",max(ref))
             assert max(ref)>0.00001 and error<0.000002
+            check_wma1_split(stem,fmt,full,packets,sizes,width,raw,1)
     # Exercise WMA1 normalization with a selected noise band at 75% of Nyquist.
     wave=bytearray((root/"audio-v1-48000-1.wav").read_bytes())
     start=wave.index(b"data")+8

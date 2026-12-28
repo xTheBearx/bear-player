@@ -538,7 +538,7 @@ impl Track {
             },
             checkpoints: Default::default(),
         };
-        if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 && header_bits == 0 {
+        if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 {
             // Some variable WMA1 packets have no high-band flags. Probe
             // whole packets, never change interpretation midstream or on
             // a seek. Prefer the ordinary grid when both parses succeed.
@@ -561,14 +561,82 @@ impl Track {
         }
         Some(track)
     }
+    // Playback and layout probes must use the same bit offsets. Keep the
+    // original header in place so WMA1 stereo alignment is unchanged.
+    fn read_packet<'a>(
+        &self,
+        r: &mut (impl Read + Seek),
+        packet: usize,
+        bytes: &'a mut Vec<u8>,
+        continuation: &mut [u8],
+    ) -> Option<(Bits<'a>, usize)> {
+        bytes.truncate(self.stride);
+        r.read_exact(bytes).ok()?;
+        if self.starts.is_empty() {
+            return Some((Bits::new(bytes), packet + 1));
+        }
+        let start = self.starts.get(packet)?.1;
+        let mut limit = self.stride * 8;
+        let mut next = self.frames;
+        if let Some(&(f, to)) = self.starts.get(packet + 1) {
+            next = f;
+            let len = to.div_ceil(8);
+            r.read_exact(&mut continuation[..len]).ok()?;
+            r.seek(SeekFrom::Current(-(len as i64))).ok()?;
+            let mut extra = Bits::new(&continuation[..len]);
+            extra.skip(self.header_bits)?;
+            limit += to - self.header_bits;
+            while extra.pos < to {
+                let take = 8.min(to - extra.pos);
+                bytes.push((extra.get(take)? << (8 - take)) as u8);
+            }
+        }
+        Some((
+            Bits {
+                data: bytes,
+                pos: start,
+                end: limit,
+            },
+            next,
+        ))
+    }
+
     fn matches_layout(&self, data: &[u8]) -> bool {
         let mut history = History::default();
         let mut active = 0;
-        for packet in data.chunks_exact(self.stride) {
-            let mut bits = Bits::new(packet);
-            let before = history.active_blocks;
-            if self.frame(&mut bits, &mut history, false).is_none() {
+        let mut reader = Cursor::new(data);
+        let mut bytes = vec![0; self.stride];
+        let mut continuation = vec![0; self.stride];
+        let mut frame = 0;
+        // In a reservoir the last packet in the probe supplies only
+        // continuation bits. Its own final frame is still incomplete.
+        let limit = (data.len() / self.stride).saturating_sub(usize::from(!self.starts.is_empty()));
+        for packet in 0..limit {
+            let Some((mut bits, next)) =
+                self.read_packet(&mut reader, packet, &mut bytes, &mut continuation)
+            else {
                 return false;
+            };
+            if !self.starts.is_empty() {
+                // The new packet repeats the preceding block size and
+                // the size announced for its successor. A wrong layout
+                // can consume padding as coefficients but leave a
+                // contradictory transition at the next boundary.
+                if let Some((prev, current)) = history.sizes.take() {
+                    let mut header = bits.clone();
+                    if header.get(self.size_bits) != Some(prev)
+                        || header.get(self.size_bits) != Some(current)
+                    {
+                        return false;
+                    }
+                }
+            }
+            let before = history.active_blocks;
+            while frame < next {
+                if self.frame(&mut bits, &mut history, false).is_none() {
+                    return false;
+                }
+                frame += 1;
             }
             if before != history.active_blocks {
                 active += 1;
@@ -898,36 +966,12 @@ impl Track {
             if !self.starts.is_empty() {
                 history.sizes = None
             }
-            let mut start = 0;
-            let mut limit = self.stride * 8;
-            let mut next = frame + 1;
-            if frame < self.frames {
-                bytes.truncate(self.stride);
-                r.read_exact(&mut bytes).ok()?;
-                if !self.starts.is_empty() {
-                    start = self.starts.get(packet)?.1;
-                    next = self.frames;
-                    if let Some(&(f, to)) = self.starts.get(packet + 1) {
-                        next = f;
-                        let len = to.div_ceil(8);
-                        r.read_exact(&mut continuation[..len]).ok()?;
-                        r.seek(SeekFrom::Current(-(len as i64))).ok()?;
-                        let mut extra = Bits::new(&continuation[..len]);
-                        extra.skip(self.header_bits)?;
-                        limit += to - self.header_bits;
-                        while extra.pos < to {
-                            let take = 8.min(to - extra.pos);
-                            bytes.push((extra.get(take)? << (8 - take)) as u8);
-                        }
-                    }
-                }
-            }
-            packet += 1;
-            let mut bits = Bits {
-                data: &bytes,
-                pos: start,
-                end: limit,
+            let (mut bits, next) = if frame < self.frames {
+                self.read_packet(r, packet, &mut bytes, &mut continuation)?
+            } else {
+                (Bits::new(&[]), frame + 1)
             };
+            packet += 1;
             while frame < next && frame <= end {
                 let current = if frame == self.frames {
                     vec![[0.; 2]; self.n]
