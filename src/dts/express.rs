@@ -57,13 +57,13 @@ const ORDER: [[usize; 8]; 8] = [
 ];
 const LEVELS: [f32; 8] = [-1., -0.625, -0.291_666_67, 0., 0.25, 0.5, 0.75, 1.];
 /// Coefficients of the bank that divides each band in four.
-const WINDOW: [f32; 4] = [0.022810893, 0.41799772, 0.9084481, 0.99973983];
-const TURNS: [f32; 4] = [0.068974845, 0.34675997, 0.29396889, 0.19642374];
+const WINDOW: [f32; 4] = [0.022810893, 0.41799772, 0.9084481, 0.9997398];
+const TURNS: [f32; 4] = [0.068974845, 0.34675997, 0.2939689, 0.19642374];
 const ALIAS: [f32; 2] = [0.30865827, 0.038060233];
 /// Recursive filters which interpolate the low frequency channel.
 const LOW: [[f32; 4]; 5] = [
-    [-0.98618466, 1.9861259, 1., -1.984051],
-    [-0.98883152, 1.9887193, 1., -1.9979848],
+    [-0.98618466, 1.986126, 1., -1.984051],
+    [-0.9888315, 1.9887193, 1., -1.9979848],
     [-0.99252087, 1.9923381, 1., -1.9990897],
     [-0.9959169, 1.9956781, 1., -1.9993745],
     [-0.99872285, 1.998455, 1., -1.9994639],
@@ -456,7 +456,7 @@ impl Express {
         let mut value = start as f32 / ((1 << (first - 1)) - 1) as f32;
         let mut at = b.get(8) as i32;
         let mut step = *steps.get(at as usize)?;
-        let scale = (16 << self.setup.range) as f32 * 0.0000078265894;
+        let scale = (16 << self.setup.range) as f32 * 7.826_589_4e-6;
         for v in &mut self.low {
             let code = b.get(bits + 1);
             let size = code & ((1 << bits) - 1);
@@ -687,10 +687,10 @@ impl Express {
             let rate = s.rate as usize >> (s.range - s.limited);
             let f = i * rate / s.bands;
             *q = match 18000 / (12 * f / 1000 + 100 + 40 * steep) + 20 * level {
-                ..=95 => 1,
-                ..=140 => 2,
-                ..=180 => 3,
-                ..=230 => 4,
+                0..=95 => 1,
+                96..=140 => 2,
+                141..=180 => 3,
+                181..=230 => 4,
                 _ => 5,
             }
         }

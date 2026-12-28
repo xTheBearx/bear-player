@@ -194,6 +194,8 @@ pub(crate) struct Decoder {
     warm: bool,
     /// The previous frame was lossless.
     exact: bool,
+    /// The frame has only what refines a core.
+    lone: bool,
     /// Rate of the output, set by the first frame.
     rate: usize,
 }
@@ -234,8 +236,16 @@ impl Decoder {
         // Most packets hold one frame, perhaps with padding.
         while let Some(n) = whole(b) {
             let n = n.min(b.len());
-            let s = self.decode(&b[..n])?;
-            self.mix(&s, out);
+            match self.decode(&b[..n]) {
+                Some(s) => self.mix(&s, out),
+                // A stream may be cut between the core of a frame and the
+                // rest, which means nothing on its own.
+                None if self.lone => {
+                    let n = self.length(b).filter(|&n| n > 0)?;
+                    out.resize(out.len() + n, [0.; 2])
+                }
+                None => return None,
+            }
             b = &b[n..];
             while b.first() == Some(&0) {
                 b = &b[1..]
@@ -245,6 +255,7 @@ impl Decoder {
     }
     /// The parts of one frame.
     fn decode(&mut self, data: &[u8]) -> Option<core::Sound> {
+        self.lone = false;
         let warm = std::mem::take(&mut self.warm);
         let exact = std::mem::take(&mut self.exact);
         let mut has_core = false;
@@ -263,6 +274,8 @@ impl Decoder {
         let part = |r: &Option<std::ops::Range<usize>>| rest.get(r.clone()?);
         // Only the first substream belongs to this program.
         let asset = asset.unwrap_or_default();
+        let refined = [&asset.lossless, &asset.bands, &asset.more, &asset.bits];
+        self.lone = !has_core && refined.iter().any(|r| r.is_some());
         let mut lossless = false;
         let mut skip = false;
         if let Some(data) = part(&asset.lossless) {
@@ -277,7 +290,7 @@ impl Decoder {
                 Err(lossless::Failure::Late) if exact && has_core && self.lossless.layers() > 0 => {
                     (lossless, skip) = (true, true)
                 }
-                Err(_) => (),
+                Err(e) => self.lone &= matches!(e, lossless::Failure::Late),
             }
         }
         if has_core {

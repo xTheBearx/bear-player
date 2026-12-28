@@ -179,7 +179,9 @@ fn split(
     let (mut pos, mut gap, mut gaps) = (part.start, false, vec![]);
     while pos < part.end {
         index::active()?;
-        let n = (part.end - pos).min(4096);
+        // Missing parts begin at round positions.
+        let step = if words { 4096 } else { 4096 - pos % 4096 };
+        let n = (part.end - pos).min(step);
         let block = input.peek(pos, n as usize);
         if block.is_empty() {
             break;
@@ -215,11 +217,13 @@ fn split(
 /// digital output in a WAVE file.
 pub fn digital(input: &mut Input, head: &[u8], named: bool) -> Option<Layout> {
     if let Some(h) = input.hidden() {
-        let (mut t, _) = split(input, h.codec, h.pos..h.pos + h.len, true)?;
-        if let Some(pace) = h.pace {
-            place(&mut t, h.pos, pace)
-        }
+        let end = h.pos + h.len;
+        let (mut t, gaps) = split(input, h.codec, h.pos..end, h.pace.is_some())?;
         let mut layout = Layout::new("WAVE");
+        match h.pace {
+            Some(pace) => place(&mut t, h.pos, pace),
+            None => spread(&mut layout, &mut t, &gaps, end),
+        }
         layout.tracks.push(t);
         return Some(layout);
     }

@@ -207,10 +207,9 @@ fn predictors(b: &mut Bits, list: &mut [Channel], from: usize) -> Option<()> {
         }
     }
     for ch in list {
-        for p in ch.predictors[from.min(ch.bands)..ch.bands].iter_mut() {
-            if let Some(p) = p {
-                *p = b.get(12)? as u16
-            }
+        let list = &mut ch.predictors[from.min(ch.bands)..ch.bands];
+        for p in list.iter_mut().flatten() {
+            *p = b.get(12)? as u16
         }
     }
     Some(())
