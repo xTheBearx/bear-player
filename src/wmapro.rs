@@ -18,11 +18,12 @@ const ENDS: [[usize; 26]; 2] = [
 pub(crate) struct Track {
     rate: usize,
     stride: usize,
-    frames: usize,
+    // Packet number and bit offset of each length prefix.
+    starts: Vec<(u32, u32)>,
     window: Vec<f64>,
 }
 impl Track {
-    pub(crate) fn new(fmt: &[u8], len: u64) -> Option<Self> {
+    pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
         if short(fmt, 0)? != 0x162
@@ -39,32 +40,96 @@ impl Track {
         {
             return None;
         }
-        let frames = usize::try_from(len / stride as u64).ok()?;
-        if frames < 2 || frames.checked_mul(N).is_none() {
+        let packets = u32::try_from(len / stride as u64).ok()?;
+        let mut starts = Vec::new();
+        let mut data = vec![0; stride];
+        let width = (stride * 8).ilog2() as usize + 1;
+        let mut pending = None;
+        r.seek(SeekFrom::Start(base)).ok()?;
+        for packet in 0..packets {
+            crate::index::active()?;
+            r.read_exact(&mut data).ok()?;
+            let mut bits = Bits::new(&data);
+            bits.skip(4)?;
+            if bits.get(2)? != 0 {
+                return None;
+            }
+            let carry = bits.get(width)?;
+            if carry > bits.end - bits.pos {
+                return None;
+            }
+            match pending.take() {
+                None if carry != 0 => return None,
+                Some((available, prefix)) => {
+                    // The packet boundary may even bisect the length prefix.
+                    let missing = width.saturating_sub(available);
+                    if available + carry < width + 6
+                        || carry == 0
+                        || carry < missing
+                        || (prefix << missing | bits.get(missing)?) != available + carry
+                    {
+                        return None;
+                    }
+                    bits.skip(carry - missing)?;
+                    // A final packet can consist only of the continuation
+                    // followed by zero padding, without another length prefix.
+                    if packet + 1 == packets {
+                        let mut padding = bits.clone();
+                        let mut zero = true;
+                        while padding.pos < padding.end {
+                            if padding.flag()? {
+                                zero = false;
+                                break;
+                            }
+                        }
+                        if zero {
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            while bits.pos < bits.end {
+                let pos = bits.pos;
+                let available = bits.end - pos;
+                let length = bits.get(width.min(available))?;
+                if starts.len() >= 4_000_000 {
+                    return None;
+                }
+                starts.push((packet, pos as u32));
+                if available < width || length > available {
+                    pending = Some((available, length));
+                    break;
+                }
+                if length < width + 6 {
+                    return None;
+                }
+                bits.pos = pos + length - 1;
+                if !bits.flag()? {
+                    break;
+                }
+            }
+        }
+        if pending.is_some() || starts.len() < 2 || starts.len().checked_mul(N).is_none() {
             return None;
         }
         Some(Self {
             rate,
             stride,
-            frames,
+            starts,
             window: aac::window(N, false),
         })
     }
     pub(crate) fn count(&self) -> usize {
-        (self.frames - 1) * N
+        (self.starts.len() - 1) * N
     }
 
-    fn packet(&self, data: &[u8]) -> Option<Vec<f64>> {
+    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<f64>> {
         let mut b = Bits::new(data);
-        let width = b.end.ilog2() as usize + 1;
-        b.skip(4)?;
-        // No continuation from the preceding packet.
-        if b.get(2 + width)? != 0 {
-            return None;
-        }
-        let start = b.pos;
+        b.pos = pos;
+        let width = (self.stride * 8).ilog2() as usize + 1;
         let length = b.get(width)?;
-        let end = start.checked_add(length)?;
+        let end = pos.checked_add(length)?;
         if end > b.end || end < b.pos + 6 {
             return None;
         }
@@ -110,8 +175,8 @@ impl Track {
                 pos += 1;
             }
         }
-        // Reserved bit and no additional frame in this packet.
-        if b.get(2)? != 0 || b.pos != end {
+        // The index already consumed the final continuation flag.
+        if b.flag()? || b.pos + 1 != end {
             return None;
         }
         let mut pcm = aac::inverse(&spectrum);
@@ -138,23 +203,43 @@ impl Track {
         first: usize,
         count: usize,
     ) -> Option<()> {
-        if first >= self.frames - 1 {
+        if first >= self.starts.len() - 1 {
             return None;
         }
-        r.seek(SeekFrom::Start(base.checked_add(
-            (first as u64).checked_mul(self.stride as u64)?,
-        )?))
-        .ok()?;
         m.origin = first * N;
         m.rate = self.rate as u32;
         m.samples.clear();
+        let width = (self.stride * 8).ilog2() as usize + 1;
         let mut data = vec![0; self.stride];
+        let mut extra = vec![0; self.stride];
+        let mut cached = None;
         let mut previous: Option<Vec<f64>> = None;
-        // The first packet supplies the overlap for the requested frame.
-        for _ in first..=(first + count).min(self.frames - 1) {
+        for &(packet, offset) in &self.starts[first..=(first + count).min(self.starts.len() - 1)] {
             crate::index::active()?;
-            r.read_exact(&mut data).ok()?;
-            let block = self.packet(&data)?;
+            if cached != Some(packet) {
+                r.seek(SeekFrom::Start(
+                    base.checked_add(packet as u64 * self.stride as u64)?,
+                ))
+                .ok()?;
+                data.truncate(self.stride);
+                r.read_exact(&mut data).ok()?;
+                cached = Some(packet);
+            }
+            let pos = offset as usize;
+            let mut b = Bits::new(&data);
+            b.pos = pos;
+            if b.end - pos < width || pos + b.get(width)? > b.end {
+                r.read_exact(&mut extra).ok()?;
+                let mut tail = Bits::new(&extra);
+                tail.skip(6)?;
+                let mut left = tail.get(width)?;
+                while left > 0 {
+                    let take = left.min(8);
+                    data.push((tail.get(take)? << (8 - take)) as u8);
+                    left -= take;
+                }
+            }
+            let block = self.frame(&data, pos)?;
             if let Some(last) = previous {
                 m.samples.extend(
                     last[N..]
@@ -169,11 +254,11 @@ impl Track {
     }
 }
 pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
-    let t = Track::new(fmt, audio.len() as u64)?;
+    let t = Track::new(fmt, audio.len() as u64, &mut Cursor::new(audio), 0)?;
     if t.count() > LIMIT / 8 {
         return None;
     }
-    t.range(&mut Cursor::new(audio), 0, m, 0, t.frames - 1)
+    t.range(&mut Cursor::new(audio), 0, m, 0, t.starts.len() - 1)
 }
 
 #[cfg(test)]
@@ -196,30 +281,58 @@ mod tests {
         }
         f
     }
-    #[test]
-    fn reject_unsupported_layouts() {
-        let fmt = header();
-        for offset in [2, 12, 14, 16, 18, 20, 32] {
-            let mut bad = fmt.clone();
-            bad[offset] = 3;
-            assert!(Track::new(&bad, 256).is_none());
-        }
-        assert!(Track::new(&fmt[..35], 256).is_none());
-        assert!(Track::new(&fmt, 128).is_none());
-        assert!(Track::new(&fmt, 257).is_none());
+    fn track(fmt: &[u8], data: &[u8]) -> Option<Track> {
+        Track::new(fmt, data.len() as u64, &mut Cursor::new(data), 0)
     }
-
-    #[test]
-    fn frame_bounds_and_unsupported_tools() {
-        let t = Track::new(&header(), 256).unwrap();
+    fn silence() -> Vec<u8> {
         let mut packet = [0; 128];
         packet[3] = 0x10;
         packet[2] = 1;
-        assert!(t.packet(&packet).unwrap().iter().all(|x| *x == 0.));
+        packet.repeat(2)
+    }
+    #[test]
+    fn reject_unsupported_layouts() {
+        let fmt = header();
+        let data = silence();
+        for offset in [2, 12, 14, 16, 18, 20, 32] {
+            let mut bad = fmt.clone();
+            bad[offset] = 3;
+            assert!(track(&bad, &data).is_none());
+        }
+        assert!(track(&fmt[..35], &data).is_none());
+        assert!(track(&fmt, &data[..128]).is_none());
+        assert!(track(&fmt, &data[..255]).is_none());
+    }
+    #[test]
+    fn reject_orphaned_or_inconsistent_continuations() {
+        let mut data = silence();
+        data[2] = 0x40; // 1024 bits, only 1007 available
+        data[3] = 0;
+        assert!(track(&header(), &data).is_none());
+        data[129] = 8;
+        data[130] = 0x80; // 17 continuation bits
+        let t = track(&header(), &data);
+        assert!(t.is_none()); // still only one frame
+        data.extend_from_slice(&silence()[..128]);
+        // Refuse an empty length prefix between frames.
+        assert!(track(&header(), &data).is_none());
+        data[133] = 0x88; // 17-bit frame starting 34 bits into packet two
+        assert!(track(&header(), &data).is_some());
+        data[130] = 0;
+        assert!(track(&header(), &data).is_none());
+    }
+    #[test]
+    fn frame_bounds_and_unsupported_tools() {
+        let data = silence();
+        let check = |d: &[u8]| {
+            let t = track(&header(), d)?;
+            t.frame(&d[..128], 17)
+        };
+        assert!(check(&data).unwrap().iter().all(|x| *x == 0.));
         for bit in [4, 6, 17, 27, 28, 29, 30, 31, 32, 33] {
-            let mut bad = packet;
+            let mut bad = data.clone();
             bad[bit / 8] ^= 128 >> (bit % 8);
-            assert!(t.packet(&bad).is_none(), "{bit}");
+            assert!(check(&bad).is_none(), "{bit}");
         }
     }
 }

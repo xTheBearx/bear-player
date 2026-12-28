@@ -1854,6 +1854,48 @@ with tempfile.TemporaryDirectory() as temp:
         assert actual.tobytes()==example("pcm",stem+".wma")
         example("seek",stem+".wav",stem+".wma")
     print("WMA Professional long mono frames, PCM and seeks OK")
+    # Repack the same coded frames without changing any samples. Full
+    # packets split a frame, including splits inside its length prefix.
+    for stride in (128,130,174):
+        width=(stride*8).bit_length()
+        capacity=stride*8-6-width
+        fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,stride,16,18,16,4,0,0,64)
+        def coded(i,more):
+            body="00011"+"0"*10+f"{(i%27):06b}00"+"1"*26+"0"
+            body+=("001" if i%2 else "000")*20+"01010110"+str(int(more))
+            return f"{len(body)+width:0{width}b}"+body
+        def packet(i,carry,body):
+            bits=f"{i%16:04b}00{carry:0{width}b}"+body
+            return int(bits.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        def write(name,payload):
+            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(payload))+payload
+            (root/name).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+        count=148
+        write("plain.wav",b"".join(packet(i,0,coded(i,False)) for i in range(count)))
+        expected=example("pcm","plain.wav")
+        output=bytearray()
+        i=0
+        tail=""
+        while i<count or tail:
+            body=tail
+            carry=len(tail)
+            tail=""
+            while i<count and len(body)<capacity:
+                size=len(coded(i,False))
+                body+=coded(i,i+1<count and len(body)+size<capacity)
+                i+=1
+            tail=body[capacity:]
+            output+=packet(len(output)//stride,carry,body[:capacity])
+        name=f"pro-packed-{stride}"
+        write(name+".wav",output)
+        ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
+        assert expected==example("pcm",name+".wav")==example("pcm",name+".wma")
+        ref=array.array("f",ff("-i",name+".wav","-f","f32le","-"))
+        actual=array.array("f",expected)
+        assert len(actual)==2*len(ref)
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.00002
+        example("seek",name+".wav",name+".wma")
+    print("Packed and split WMA Professional frames OK")
     # Repack 44.1 kHz WMA into superframes. Preserve the v1 stereo
     # channel byte boundaries. Test a silent startup frame and a split
     # first frame with no complete frame in the first packet.

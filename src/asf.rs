@@ -350,7 +350,7 @@ impl Reader {
         let mut input = BufReader::new(Elementary::open(path, p.track, 0)?);
         let (audio, count) = match short(&p.fmt, 0)? {
             0x162 => {
-                let t = wmapro::Track::new(&p.fmt, end)?;
+                let t = wmapro::Track::new(&p.fmt, end, &mut input, 0)?;
                 let n = t.count();
                 (Audio::Pro(t), n as u64)
             }

@@ -137,7 +137,7 @@ impl Stream {
                                     return None;
                                 }
                                 if short(&fmt, 0)? == 0x162 {
-                                    let t = wmapro::Track::new(&fmt, bytes)?;
+                                    let t = wmapro::Track::new(&fmt, bytes, &mut file, p)?;
                                     let count = t.count();
                                     break (Layout::Pro(t), p, 1, count as u64);
                                 }
