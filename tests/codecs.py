@@ -276,8 +276,10 @@ with tempfile.TemporaryDirectory() as temp:
         ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","24","-c:v",codec,
            "-bf","2","-q:v","3",*flags,name)
         compare_video(name,24,True)
+        example("seek",name)
     for name,source,fmt in [("film.mpg","test.m1v","mpeg"),("disc.vob","test.m2v","vob")]:
         ff("-i",source,"-i","48000-192.mp2","-c","copy","-f",fmt,name)
+        example("seek",name)
         assert example("rgb",name)==example("rgb",source)
         def start_time(track):
             return float(sp.check_output(["ffprobe","-loglevel","error","-select_streams",track,
@@ -349,6 +351,11 @@ with tempfile.TemporaryDirectory() as temp:
                     BEAR_TEST_MOVIE=str(root / "large-tracks.mp4")), check=True)
     ff("-i","movie.mp4","-c","copy","-f","mpegts","movie.ts")
     compare_video("movie.ts")
+    example("seek","movie.ts")
+    ts=(root/"movie.ts").read_bytes()
+    (root/"movie.m2ts").write_bytes(b"".join(bytes(4)+ts[i:i+188] for i in range(0,len(ts),188)))
+    example("seek","movie.m2ts")
+    assert example("rgb","movie.m2ts")==example("rgb","movie.ts")
     ff("-i","movie.ts","-map","0:a","-c","copy","-f","adts","transport.aac")
     audio=example("pcm","transport.aac")
     samples=example("pcm","movie.ts")

@@ -1,6 +1,11 @@
 // H.222.0 / ISO 13818-1. Reassemble PSI and PES payloads independently.
 // Discontinuities are reported instead of splicing unrelated reference data.
 use super::*;
+use std::{
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom},
+    path::Path,
+};
 fn word(b: &[u8], p: usize) -> Option<usize> {
     Some(u16::from_be_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
 }
@@ -54,6 +59,10 @@ impl Psi {
 }
 #[derive(Default)]
 struct Track {
+    indexed: bool,
+    physical: u64,
+    length: u64,
+    entries: Vec<(u64, u64, usize)>,
     pid: usize,
     kind: u8,
     cc: Option<u8>,
@@ -109,11 +118,22 @@ impl Track {
             }
             self.pts.push(t);
         }
-        self.data.extend_from_slice(b.get(offset..end)?);
+        let bytes = b.get(offset..end)?;
+        if !bytes.is_empty() {
+            if self.indexed {
+                if self.entries.len() >= 4_000_000 {
+                    return None;
+                }
+                self.entries.push((self.length, self.physical, offset));
+                self.length += bytes.len() as u64;
+            } else {
+                self.data.extend_from_slice(bytes)
+            }
+        }
         self.packet.clear();
         Some(())
     }
-    fn push(&mut self, data: &[u8], start: bool, cc: u8) -> Option<()> {
+    fn push(&mut self, data: &[u8], start: bool, cc: u8, physical: u64) -> Option<()> {
         if let Some(last) = self.cc {
             if last == cc {
                 return Some(());
@@ -124,7 +144,8 @@ impl Track {
         }
         self.cc = Some(cc);
         if start {
-            self.finish()?
+            self.finish()?;
+            self.physical = physical;
         } else if self.packet.is_empty() {
             return Some(());
         }
@@ -146,11 +167,32 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     if b.len() % step != 0 {
         return None;
     }
+    let (audio, video) = packets(b, step, offset, b.len() as u64, false)?;
+    render(m, audio, video)
+}
+fn packets(
+    mut reader: impl Read,
+    step: usize,
+    offset: usize,
+    size: u64,
+    indexed: bool,
+) -> Option<(Track, Track)> {
     let (mut pat, mut pmt) = (Psi::default(), Psi::default());
     let mut map = None;
-    let mut audio = Track::default();
-    let mut video = Track::default();
-    for raw in b.chunks_exact(step) {
+    let mut audio = Track {
+        indexed,
+        ..Default::default()
+    };
+    let mut video = Track {
+        indexed,
+        ..Default::default()
+    };
+    let mut raw = vec![0; step];
+    for physical in (0..size).step_by(step) {
+        if physical % 4096 == 0 {
+            index::active()?
+        }
+        reader.read_exact(&mut raw).ok()?;
         let p = &raw[offset..];
         if p[0] != 71 || p[1] & 128 != 0 || p[3] & 192 != 0 {
             return None;
@@ -197,34 +239,58 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
                 }
             }
         } else if pid == audio.pid {
-            audio.push(data, start, p[3] & 15)?
+            audio.push(data, start, p[3] & 15, physical)?
         } else if pid == video.pid {
-            video.push(data, start, p[3] & 15)?
+            video.push(data, start, p[3] & 15, physical)?
         }
     }
     audio.finish()?;
     video.finish()?;
+    Some((audio, video))
+}
+pub(super) fn program(m: &mut Media, data: &[u8]) -> Option<()> {
+    let (audio, video) = packs(data, data.len() as u64, false)?;
     render(m, audio, video)
 }
-pub(super) fn program(m: &mut Media, mut data: &[u8]) -> Option<()> {
-    let mut audio = Track::default();
-    let mut video = Track::default();
-    while !data.is_empty() {
-        let id = *data.strip_prefix(&[0, 0, 1])?.first()?;
+fn packs(mut reader: impl Read, size: u64, indexed: bool) -> Option<(Track, Track)> {
+    let mut audio = Track {
+        indexed,
+        ..Default::default()
+    };
+    let mut video = Track {
+        indexed,
+        ..Default::default()
+    };
+    let mut pos = 0;
+    let mut packet = Vec::new();
+    while pos < size {
+        index::active()?;
+        let physical = pos;
+        packet.resize(4, 0);
+        reader.read_exact(&mut packet).ok()?;
+        let id = *packet.strip_prefix(&[0, 0, 1])?.first()?;
         if id == 0xb9 {
             break;
         }
-        let size = match id {
-            0xba => match *data.get(4)? {
-                0x40..=0x7f => 14 + (*data.get(13)? as usize & 7),
+        packet.resize(6, 0);
+        reader.read_exact(&mut packet[4..]).ok()?;
+        let n = match id {
+            0xba => match packet[4] {
+                0x40..=0x7f => {
+                    packet.resize(14, 0);
+                    reader.read_exact(&mut packet[6..]).ok()?;
+                    14 + (packet[13] as usize & 7)
+                }
                 0x20..=0x2f => 12,
                 _ => return None,
             },
-            0xbb..=0xff => 6 + word(data, 4)?,
+            0xbb..=0xff => 6 + word(&packet, 4)?,
             _ => return None,
         };
-        let packet = data.get(..size)?;
-        data = &data[size..];
+        let prefix = packet.len();
+        packet.resize(n, 0);
+        reader.read_exact(&mut packet[prefix..]).ok()?;
+        pos += n as u64;
         let (track, kind) = match id {
             0xe0..=0xef => (&mut video, 2),
             0xc0..=0xdf => (&mut audio, 3),
@@ -235,11 +301,12 @@ pub(super) fn program(m: &mut Media, mut data: &[u8]) -> Option<()> {
             track.kind = kind
         }
         if track.pid == id as usize {
-            track.packet.extend_from_slice(packet);
+            track.physical = physical;
+            track.packet.extend_from_slice(&packet);
             track.finish()?;
         }
     }
-    render(m, audio, video)
+    Some((audio, video))
 }
 fn render(m: &mut Media, audio: Track, video: Track) -> Option<()> {
     match video.kind {
@@ -274,4 +341,225 @@ fn render(m: &mut Media, audio: Track, video: Track) -> Option<()> {
         }
     }
     Some(())
+}
+
+// Expose one elementary stream as a seekable file. A checkpoint describes
+// an entire PES, independent of how many TS packets carry its payload.
+struct Elementary {
+    file: BufReader<File>,
+    track: Track,
+    step: usize,
+    pos: u64,
+    cache: Vec<u8>,
+    base: u64,
+}
+impl Elementary {
+    fn open(path: &Path, track: Track, step: usize) -> Option<Self> {
+        Some(Self {
+            file: BufReader::new(File::open(path).ok()?),
+            track,
+            step,
+            pos: 0,
+            cache: Vec::new(),
+            base: 0,
+        })
+    }
+    fn refill(&mut self) -> Option<()> {
+        let i = self
+            .track
+            .entries
+            .partition_point(|e| e.0 <= self.pos)
+            .checked_sub(1)?;
+        let (base, physical, mut skip) = self.track.entries[i];
+        let end = self
+            .track
+            .entries
+            .get(i + 1)
+            .map_or(self.track.length, |v| v.0);
+        let n = usize::try_from(end - base).ok()?;
+        self.base = base;
+        self.cache.clear();
+        if self.step == 0 {
+            self.file
+                .seek(SeekFrom::Start(physical + skip as u64))
+                .ok()?;
+            self.cache.resize(n, 0);
+            self.file.read_exact(&mut self.cache).ok()?;
+        } else {
+            self.file.seek(SeekFrom::Start(physical)).ok()?;
+            let mut pkt = [0; 192];
+            while self.cache.len() < n {
+                let raw = &mut pkt[..self.step];
+                self.file.read_exact(raw).ok()?;
+                let p = &raw[self.step - 188..];
+                if p[0] != 71 {
+                    return None;
+                }
+                if p[3] & 16 == 0 || word(p, 1)? & 8191 != self.track.pid {
+                    continue;
+                }
+                let data = p.get(if p[3] & 32 != 0 { 5 + p[4] as usize } else { 4 }..)?;
+                let offset = skip.min(data.len());
+                skip -= offset;
+                let data = &data[offset..];
+                self.cache
+                    .extend_from_slice(&data[..data.len().min(n - self.cache.len())]);
+            }
+        }
+        Some(())
+    }
+}
+impl Read for Elementary {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.track.length || out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos < self.base || self.pos >= self.base + self.cache.len() as u64 {
+            self.refill().ok_or(io::ErrorKind::InvalidData)?;
+        }
+        let data = &self.cache[(self.pos - self.base) as usize..];
+        let n = data.len().min(out.len());
+        out[..n].copy_from_slice(&data[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for Elementary {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => self.track.length.checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
+}
+enum Video {
+    Mpeg(Box<mpeg::Indexed>),
+    Avc(Box<movie::Movie>),
+}
+pub(super) struct System {
+    video: Option<(Video, Elementary)>,
+    audio: Option<(stream::Compressed, BufReader<Elementary>)>,
+    count: usize,
+    shift: i64,
+    samples: usize,
+}
+impl System {
+    pub(super) fn open(path: &Path) -> Option<Media> {
+        let mut file = BufReader::new(File::open(path).ok()?);
+        let len = file.get_ref().metadata().ok()?.len();
+        let mut h = [0; 197];
+        file.read_exact(&mut h).ok()?;
+        file.rewind().ok()?;
+        let (step, (audio, video)) = if h.starts_with(&[0, 0, 1, 186]) {
+            (0, packs(file, len, true)?)
+        } else if h[0] == 71 && h[188] == 71 && len % 188 == 0 {
+            (188, packets(file, 188, 0, len, true)?)
+        } else if h[4] == 71 && h[196] == 71 && len % 192 == 0 {
+            (192, packets(file, 192, 4, len, true)?)
+        } else {
+            return None;
+        };
+        let mut m = Media::default();
+        let pts = video.pts.clone();
+        let mut count = 0;
+        let delta = match (pts.iter().min(), audio.pts.first()) {
+            (Some(v), Some(a)) => a - v,
+            _ => 0,
+        };
+        let video = if video.kind != 0 {
+            let mut r = Elementary::open(path, video, step)?;
+            let d = if r.track.kind == 0x1b {
+                let d = movie::Movie::annex(&mut m, &mut r)?;
+                count = d.frame_count();
+                Video::Avc(Box::new(d))
+            } else {
+                let d = mpeg::Indexed::scan(&mut r)?;
+                count = d.count();
+                Video::Mpeg(Box::new(d))
+            };
+            Some((d, r))
+        } else {
+            None
+        };
+        let mut samples = 0;
+        let audio = if audio.kind != 0 {
+            let end = audio.length;
+            let mut r = BufReader::new(Elementary::open(path, audio, step)?);
+            let d = stream::Compressed::index(&mut r, 0, end, None)?;
+            let (rate, n) = d.specs();
+            samples = n;
+            m.rate = rate as u32;
+            Some((d, r))
+        } else {
+            None
+        };
+        if count == 0 && samples == 0 || delta.unsigned_abs() > 30 * 90000 {
+            return None;
+        }
+        let shift = (delta as f64 * m.rate as f64 / 90000.).round() as i64;
+        let mut s = Self {
+            video,
+            audio,
+            count,
+            shift,
+            samples,
+        };
+        if count > 0 {
+            s.image(&mut m, 0)?;
+            if pts.len() == count {
+                m.timeline = Timeline::ordered(
+                    pts.iter().map(|&v| v as f64 / 90000.).collect(),
+                    1. / m.fps,
+                )?
+                .0;
+            }
+        }
+        if samples > 0 {
+            s.sound(&mut m, 0)?
+        }
+        m.system = Some(Box::new(s));
+        Some(m)
+    }
+    pub(super) fn duration(&self, m: &Media) -> f64 {
+        m.timeline
+            .duration(self.count, m.fps)
+            .max((self.samples as i64 + self.shift) as f64 / m.rate as f64)
+    }
+    pub(super) fn image(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let Some((d, r)) = &mut self.video else {
+            return self.sound(m, n);
+        };
+        let n = n.min(self.count - 1);
+        match d {
+            Video::Avc(a) => a.video(r, m, n, false),
+            Video::Mpeg(d) => d.load(r, m, n),
+        }
+    }
+    pub(super) fn sound(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let (d, r) = self.audio.as_mut()?;
+        let pos = n as i128 - self.shift as i128;
+        if pos < 0 || pos >= self.samples as i128 {
+            m.origin = n;
+            m.samples.clear();
+            m.samples.resize(
+                if pos < 0 {
+                    (-pos).min(4096) as usize
+                } else {
+                    4096
+                },
+                [0.; 2],
+            );
+            return Some(());
+        }
+        d.load(r, m, pos as usize)?;
+        let origin = m.origin as i64 + self.shift;
+        if origin < 0 {
+            m.samples.drain(..(-origin as usize).min(m.samples.len()));
+        }
+        m.origin = origin.max(0) as usize;
+        Some(())
+    }
 }

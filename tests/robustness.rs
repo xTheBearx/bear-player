@@ -30,3 +30,14 @@ fn truncation_and_mutated_payloads() {
         }
     }
 }
+
+#[test]
+fn program_without_video_payload() {
+    // MPEG-1 pack followed by a video PES containing only its control byte.
+    let data = [
+        0, 0, 1, 0xba, 0x21, 0, 1, 0, 1, 0x80, 0, 1, 0, 0, 1, 0xe0, 0, 1, 0x0f,
+    ];
+    for n in 0..=data.len() {
+        assert!(Media::decode(&data[..n]).is_none())
+    }
+}

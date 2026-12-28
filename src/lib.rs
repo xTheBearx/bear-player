@@ -26,6 +26,7 @@ mod transport;
 pub use timing::Timeline;
 pub struct Media {
     movie: Option<Box<movie::Movie>>,
+    system: Option<Box<transport::System>>,
     stream: Option<stream::Stream>,
     origin: usize,
     pub rate: u32,
@@ -61,6 +62,7 @@ impl Default for Media {
     fn default() -> Self {
         Self {
             movie: None,
+            system: None,
             stream: None,
             origin: 0,
             rate: 48000,
@@ -82,6 +84,9 @@ impl Media {
         self.recovery = true;
     }
     pub fn duration(&self) -> f64 {
+        if let Some(s) = &self.system {
+            return s.duration(self);
+        }
         if let Some(movie) = &self.movie {
             return movie.duration(self);
         }

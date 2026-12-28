@@ -8,12 +8,12 @@ Keep decoding in the repository’s Rust code. SDL supplies presentation and dev
 - [x] Off-thread video and audio decoding with bounded decoded buffers, pause, seek and track changes
 - [x] Timestamp synchronization and variable frame rate presentation
 - [x] Progressive seek indexing and reusable on-disk indexes
-- [ ] AVX2, SSE and NEON acceleration with scalar comparisons
+- [x] AVX2, SSE and NEON acceleration with scalar comparisons
 - [x] Recover after damaged audio packets and resume video at a safe sync point
 - [x] Diagnostics for decode time, buffer depth, memory, frame drops and synchronization error
 - [x] Decoder throughput and CPU benchmarks
 
-See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passed scalar comparisons on Linux x86-64. The AArch64 NEON implementation still needs a native test. The benchmark doubles as a strict integrity scan. The seek test checks 2,000 random destinations plus superseded requests.
+See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passed scalar comparisons on Linux x86-64. [Native AArch64 NEON comparisons passed](https://github.com/xTheBearx/bear-player/actions/runs/52195210079). The benchmark doubles as a strict integrity scan. The seek test checks 2,000 random destinations plus superseded requests.
 
 ## 0.7 — Playback controls and desktop
 

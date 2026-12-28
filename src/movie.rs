@@ -349,7 +349,7 @@ impl Movie {
         }
         Some(())
     }
-    fn video<R: Read + Seek>(
+    pub(super) fn video<R: Read + Seek>(
         &mut self,
         r: &mut R,
         m: &mut Media,
@@ -469,6 +469,9 @@ impl Movie {
             a.video(&mut r, m, i, true)?
         }
         Some(())
+    }
+    pub(super) fn frame_count(&self) -> usize {
+        self.video.len()
     }
     pub fn duration(&self, m: &Media) -> f64 {
         (self.samples as f64 / m.rate as f64).max(m.timeline.duration(self.video.len(), m.fps))
@@ -746,7 +749,7 @@ impl Movie {
 // Scan Annex B byte-stream start codes across buffer boundaries. This path
 // groups consecutive slices of a picture with constant parameter sets.
 impl Movie {
-    fn annex(m: &mut Media, file: &mut File) -> Option<Self> {
+    pub(super) fn annex<R: Read + Seek>(m: &mut Media, file: &mut R) -> Option<Self> {
         file.rewind().ok()?;
         let mut movie = Self::default();
         let mut buffer = vec![0; 65536];

@@ -7,6 +7,7 @@ use std::{
     path::Path,
 };
 enum Layout {
+    Mpeg(Box<mpeg::Indexed>),
     Flac(Flac),
     Audio(Box<Compressed>),
     Wave(Vec<u8>),
@@ -20,7 +21,7 @@ pub(super) struct Stream {
     stride: usize,
     count: usize,
 }
-fn read(f: &mut BufReader<File>, pos: u64, n: usize) -> Option<Vec<u8>> {
+fn read<R: Read + Seek>(f: &mut R, pos: u64, n: usize) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(pos)).ok()?;
     let mut b = vec![0; n];
     f.read_exact(&mut b).ok()?;
@@ -41,6 +42,11 @@ impl Stream {
                 let c = Compressed::index(&mut file, p, end, index::Cache::for_file(path))?;
                 let count = c.frames * c.unit;
                 (Layout::Audio(Box::new(c)), 0, 1, count as u64)
+            }
+            [0, 0, 1, 179] => {
+                let c = mpeg::Indexed::scan(&mut file)?;
+                let n = c.count();
+                (Layout::Mpeg(Box::new(c)), 0, 1, n as u64)
             }
             b"fLaC" => {
                 let info = read(&mut file, 8, 34)?;
@@ -195,6 +201,11 @@ impl Stream {
     }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
         let n = n.min(self.count - 1);
+        if let Layout::Mpeg(c) = &mut self.layout {
+            c.load(&mut self.file, m, n)?;
+            m.origin = n;
+            return Some(());
+        }
         if let Layout::Flac(c) = &mut self.layout {
             return c.load(&mut self.file, m, n);
         }
@@ -216,7 +227,7 @@ impl Stream {
         m.frames.clear();
         m.origin = start;
         match &self.layout {
-            Layout::Audio(_) | Layout::Flac(_) => unreachable!(),
+            Layout::Mpeg(_) | Layout::Audio(_) | Layout::Flac(_) => unreachable!(),
             Layout::Wave(fmt) => m.wave(fmt, &bytes)?,
             Layout::Au(h) => {
                 let mut data = h.clone();
@@ -253,6 +264,9 @@ impl Media {
             m.stream = Some(s);
             return Ok(m);
         }
+        if let Some(m) = transport::System::open(path) {
+            return Ok(m);
+        }
         if let Some(m) = movie::Movie::open(path, 0) {
             return Ok(m);
         }
@@ -265,12 +279,17 @@ impl Media {
             .is_some_and(|s| matches!(s.layout, Layout::Y4(_)))
     }
     pub fn is_streaming(&self) -> bool {
-        self.stream.is_some() || self.movie.is_some()
+        self.system.is_some() || self.stream.is_some() || self.movie.is_some()
     }
     pub fn origin(&self) -> usize {
         self.origin
     }
     pub fn prepare(&mut self, index: usize) -> Result<(), String> {
+        if let Some(mut s) = self.system.take() {
+            let ok = s.image(self, index);
+            self.system = Some(s);
+            return ok.ok_or("Invalid systems packet".into());
+        }
         if self.movie.is_some() {
             if !self.frames.is_empty() {
                 return self.movie_update(index, true);
@@ -289,7 +308,14 @@ impl Media {
         Ok(())
     }
     pub fn sample(&mut self, index: usize) -> Result<[f32; 2], String> {
-        if self.movie.is_some() {
+        if let Some(mut s) = self.system.take() {
+            let need = index < self.origin || index - self.origin >= self.samples.len();
+            let ok = !need || s.sound(self, index).is_some();
+            self.system = Some(s);
+            if !ok {
+                return Err("Invalid systems audio".into());
+            }
+        } else if self.movie.is_some() {
             if index < self.origin || index - self.origin >= self.samples.len() {
                 self.movie_update(index, false)?
             }
@@ -317,7 +343,7 @@ impl Media {
 
 // One checkpoint per 256 packets. Reconstruct transform overlap and the
 // MPEG reservoir from preceding packets after a non-sequential seek.
-struct Compressed {
+pub(super) struct Compressed {
     unit: usize,
     rate: usize,
     frames: usize,
@@ -339,8 +365,11 @@ fn packet(h: &[u8]) -> Option<(usize, usize, usize)> {
     }
 }
 impl Compressed {
-    fn index(
-        f: &mut BufReader<File>,
+    pub(super) fn specs(&self) -> (usize, usize) {
+        (self.rate, self.frames * self.unit)
+    }
+    pub(super) fn index<R: Read + Seek>(
+        f: &mut BufReader<R>,
         base: u64,
         end: u64,
         cache: Option<index::Cache>,
@@ -406,7 +435,12 @@ impl Compressed {
             ad: Default::default(),
         })
     }
-    fn load(&mut self, f: &mut BufReader<File>, m: &mut Media, n: usize) -> Option<()> {
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        f: &mut BufReader<R>,
+        m: &mut Media,
+        n: usize,
+    ) -> Option<()> {
         let target = n / self.unit;
         if target != self.next {
             self.mp = Default::default();

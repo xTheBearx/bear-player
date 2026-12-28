@@ -308,6 +308,9 @@ impl Decoder {
         last.map(|_| ())
     }
     fn present(&self, m: &mut Media, v: &[u8]) -> Option<()> {
+        if v.is_empty() || m.w == 0 || m.h == 0 {
+            return None;
+        }
         let mut data = Vec::new();
         let mut base = 0;
         for s in [1, 2, 2] {
@@ -455,8 +458,8 @@ impl Decoder {
         Some(())
     }
 }
-pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
-    let mut d = Decoder {
+fn new_decoder() -> Decoder {
+    Decoder {
         p: Params::default(),
         matrix: [DEFAULT, [16; 64]],
         basis: basis(),
@@ -465,7 +468,9 @@ pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
         refs: Default::default(),
         current: vec![],
         filled: vec![],
-    };
+    }
+}
+fn feed(d: &mut Decoder, m: &mut Media, mut data: &[u8]) -> Option<()> {
     while !data.is_empty() {
         let tail = data.strip_prefix(&[0, 0, 1])?;
         let (&id, tail) = tail.split_first()?;
@@ -476,6 +481,143 @@ pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
         d.unit(m, id, &mut Bits::new(&tail[..n]))?;
         data = &tail[n..];
     }
-    d.finish(m)?;
+    d.finish(m)
+}
+pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
+    let mut d = new_decoder();
+    feed(&mut d, m, data)?;
     d.present(m, &d.refs[1])
+}
+
+// Sequence headers are the reset points. An open GOP may start with
+// backward-displayed pictures that still need the preceding sequence.
+use std::io::{Read, Seek, SeekFrom};
+pub(super) struct Indexed {
+    decoder: Decoder,
+    positions: Vec<u64>,
+    anchors: Vec<(usize, usize)>,
+    next: usize,
+    display: usize,
+}
+impl Indexed {
+    pub(super) fn scan<R: Read + Seek>(reader: &mut R) -> Option<Self> {
+        reader.rewind().ok()?;
+        let mut window = u64::MAX;
+        let mut offset = 0;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut positions = Vec::new();
+        let mut anchors = Vec::new();
+        let mut header = None;
+        let mut key = None;
+        let mut display = 0;
+        let mut reference = false;
+        loop {
+            crate::index::active()?;
+            let len = reader.read(&mut buf).ok()?;
+            if len == 0 {
+                break;
+            }
+            for &byte in &buf[..len] {
+                window = window << 8 | byte as u64;
+                offset += 1;
+                match (window >> 16) as u32 {
+                    0x1b3 => {
+                        header = Some(offset - 6);
+                    }
+                    0x100 => {
+                        if positions.len() >= 16_000_000 {
+                            return None;
+                        }
+                        let kind = (window >> 3) & 7;
+                        let index = positions.len();
+                        let start = header.take();
+                        positions.push(start.unwrap_or(offset - 6));
+                        match kind {
+                            1 | 2 => {
+                                if reference {
+                                    if let Some(i) = key.take() {
+                                        anchors.push((display, i))
+                                    }
+                                    display += 1;
+                                }
+                                if kind == 1 && start.is_some() {
+                                    key = Some(index)
+                                }
+                                reference = true;
+                            }
+                            3 => display += 1,
+                            _ => return None,
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        if let Some(i) = key {
+            anchors.push((display, i))
+        }
+        if anchors.first() != Some(&(0, 0)) {
+            return None;
+        }
+        positions.push(offset);
+        Some(Self {
+            decoder: new_decoder(),
+            positions,
+            anchors,
+            next: 0,
+            display: 0,
+        })
+    }
+    pub(super) fn count(&self) -> usize {
+        self.positions.len() - 1
+    }
+    pub(super) fn load<R: Read + Seek>(
+        &mut self,
+        reader: &mut R,
+        m: &mut Media,
+        n: usize,
+    ) -> Option<()> {
+        if n >= self.count() {
+            return None;
+        }
+        let i = self.anchors.partition_point(|&(rank, _)| rank <= n) - 1;
+        let (rank, key) = self.anchors[i];
+        if n < self.display || self.next < key {
+            self.decoder = new_decoder();
+            self.next = key;
+            self.display = rank;
+        }
+        loop {
+            crate::index::active()?;
+            m.frames.clear();
+            if self.next == self.count() {
+                self.decoder.present(m, &self.decoder.refs[1])?;
+                self.next += 1;
+            } else {
+                let pos = *self.positions.get(self.next)?;
+                let len = self.positions[self.next + 1].checked_sub(pos)?;
+                if len > 64 << 20 {
+                    return None;
+                }
+                reader.seek(SeekFrom::Start(pos)).ok()?;
+                let mut data = vec![0; len as usize];
+                reader.read_exact(&mut data).ok()?;
+                self.next += 1;
+                if self.decoder.refs[0].is_empty()
+                    && data.starts_with(&[0, 0, 1, 0])
+                    && (*data.get(5)? >> 3) & 7 == 3
+                {
+                    continue;
+                }
+                feed(&mut self.decoder, m, &data)?;
+            }
+            if m.frames.is_empty() {
+                continue;
+            }
+            self.display += 1;
+            if self.display == n + 1 {
+                return Some(());
+            }
+        }
+    }
 }
