@@ -287,8 +287,9 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             for p in &mut t.packets {
                 p.time -= t.skip
             }
-            if let Some(p) = t.packets.last_mut() {
-                p.length = (p.length - padding as f32 / rate as f32).max(0.)
+            // The padding can be longer than a packet.
+            if let Some(p) = t.packets.last().filter(|_| !fragmented) {
+                t.end = p.time + p.length as f64 - padding as f64 / rate
             }
         }
         layout.tracks.push(t);

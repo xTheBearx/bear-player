@@ -6168,6 +6168,12 @@ with tempfile.TemporaryDirectory() as temp:
         (root/name).write_bytes(base64.decodebytes(encoded.read_bytes()))
         actual=array.array("f",example("pcm",name))
         reference=array.array("f",ff("-i",name,"-f","f32le","-"))
+        if name.endswith(".m4a"):
+            # iTunSMPB counts samples of the core, 22050 a second. FFmpeg
+            # takes them for output samples and keeps the padding.
+            delay,length=(0x800,0x2f60) if name=="he.m4a" else (0xc00,0x44e8)
+            assert len(actual)==4*length
+            reference=reference[2*delay:][:len(actual)]
         assert len(actual)==len(reference)
         rate=int(example("check",name).split()[-5])
         assert rate==(48000 if name=="hf.aac" else 44100)
