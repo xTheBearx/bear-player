@@ -407,7 +407,7 @@ Custom stereo matrices and frames extending across more than two
 packets remain unsupported.
 
 Bits 3–5 of the encode options select up to 2, 4, 8 or 16 subframes.
-The decoder accepts a shared layout across channels, including unequal
+The decoder accepts shared and independent channel layouts, including unequal
 transform lengths down to 128 samples. Adjacent transforms overlap on
 the shorter window, even across packet boundaries. Reused envelopes
 map each new band midpoint to the original scale grid. The gain and the
@@ -415,8 +415,11 @@ run width for escaped coefficients follow the current subframe.
 Tests compare 8-, 16- and 24-bit escapes in 128-, 256-, 512- and
 1024-sample subframes against reference PCM.
 Tests include 128–2048 sample transitions, mixed layouts, silent leading
-blocks, stereo coupling, six-channel input and random seeks. Independent
-channel layouts remain unsupported.
+blocks, stereo coupling, six-channel input and random seeks. Channels with the same
+start and length share a block header. Each channel retains its own scale
+history and overlap tail until the windowed samples are mixed. Tests vary
+the mask order, exchange short and long windows between stereo channels
+and combine a coupled front pair with an independently tiled center.
 
 Book 129 updates individual scale bands in later subframes. It contains
 118 run and magnitude pairs, an end marker and an escape carrying an

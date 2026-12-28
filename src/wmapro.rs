@@ -154,7 +154,7 @@ struct Coupling {
     active: [bool; 28],
 }
 impl Coupling {
-    fn read(b: &mut Bits, channels: usize, bands: usize) -> Option<Vec<Self>> {
+    fn read(b: &mut Bits, channels: usize, bands: usize, stereo: bool) -> Option<Vec<Self>> {
         let mut remaining = (0..channels).collect::<Vec<_>>();
         let mut groups = Vec::new();
         while remaining.len() > 1 {
@@ -188,7 +188,7 @@ impl Coupling {
                 if mode == 3 {
                     return None;
                 }
-                let gain = if channels == 2 { 1. } else { 181. / 256. };
+                let gain = if stereo { 1. } else { 181. / 256. };
                 matrix[0][0] = gain;
                 matrix[0][1] = -gain;
                 matrix[1][0] = gain;
@@ -434,7 +434,7 @@ impl Track {
         (self.starts.len() - usize::from(!self.lossless)) * self.n
     }
 
-    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<Vec<[f64; 2]>>> {
+    fn frame(&self, data: &[u8], pos: usize) -> Option<Vec<Vec<Vec<f64>>>> {
         let mut b = Bits::new(data);
         b.pos = pos;
         let width = (self.stride * 8).ilog2() as usize + 1;
@@ -445,15 +445,27 @@ impl Track {
         }
         b.end = end;
         let max_shift = self.window.len() - 1;
-        let mut layout = Vec::new();
-        let mut left = self.n;
-        if max_shift != 0 {
-            // A single tiling for all channels. Mono has no grouping bits.
-            if !b.flag()? && self.channels != 1 {
-                return None;
+        let shared = max_shift == 0 || b.flag()? || self.channels == 1;
+        let mut remaining = vec![self.n; self.channels];
+        let mut layout = vec![Vec::new(); self.channels];
+        // Select a nonempty subset at the earliest unfinished time.
+        // The final minimum-size window has no length field.
+        while let Some(left) = remaining.iter().copied().max().filter(|&v| v > 0) {
+            let mut ready = (0..self.channels)
+                .filter(|&ch| remaining[ch] == left)
+                .collect::<Vec<_>>();
+            if !shared && ready.len() > 1 && left > self.n >> max_shift {
+                let mut selected = Vec::new();
+                for ch in ready {
+                    if b.flag()? {
+                        selected.push(ch);
+                    }
+                }
+                if selected.is_empty() {
+                    return None;
+                }
+                ready = selected;
             }
-        }
-        while left > 0 {
             let shift = if left == self.n >> max_shift {
                 max_shift
             } else {
@@ -471,13 +483,30 @@ impl Track {
                 }
             };
             let n = self.n >> shift;
-            left = left.checked_sub(n)?;
-            layout.push(shift);
+            for ch in ready {
+                remaining[ch] = left.checked_sub(n)?;
+                layout[ch].push((self.n - left, shift));
+            }
         }
-        let mut blocks = Vec::new();
+        let mut blocks = vec![Vec::new(); self.channels];
         let mut history = vec![None; self.channels];
-        for (i, shift) in layout.into_iter().enumerate() {
-            blocks.push(self.block(&mut b, shift, i == 0, &mut history)?);
+        let mut first = true;
+        // Subframes with identical start and length share a transform
+        // header. Break ties in channel order, not mask transmission order.
+        while let Some((_, &(start, shift))) = layout
+            .iter()
+            .enumerate()
+            .filter_map(|(ch, plan)| Some((ch, plan.get(blocks[ch].len())?)))
+            .min_by_key(|(_, (start, _))| *start)
+        {
+            let members = (0..self.channels)
+                .filter(|&ch| layout[ch].get(blocks[ch].len()) == Some(&(start, shift)))
+                .collect::<Vec<_>>();
+            let planes = self.block(&mut b, shift, first, start == 0, &members, &mut history)?;
+            for (ch, plane) in members.into_iter().zip(planes) {
+                blocks[ch].push(plane);
+            }
+            first = false;
         }
         if b.flag()? || b.pos + 1 != end {
             return None;
@@ -490,12 +519,14 @@ impl Track {
         b: &mut Bits,
         shift: usize,
         first: bool,
+        initial: bool,
+        members: &[usize],
         history: &mut [Option<Envelope>],
-    ) -> Option<Vec<[f64; 2]>> {
+    ) -> Option<Vec<Vec<f64>>> {
         let n = self.n >> shift;
         let edges = &self.edges[shift];
-        let channels = self.channels;
-        if b.get(match (first, channels > 1) {
+        let channels = members.len();
+        if b.get(match (first, self.channels > 1) {
             (true, true) => 5,
             (true, false) | (false, true) => 3,
             (false, false) => 2,
@@ -504,7 +535,7 @@ impl Track {
             return None;
         }
         let bands = edges.len() + 1;
-        let groups = Coupling::read(b, channels, bands)?;
+        let groups = Coupling::read(b, channels, bands, self.channels == 2)?;
         let mut coded = vec![false; channels];
         for flag in &mut coded {
             *flag = b.flag()?
@@ -515,7 +546,7 @@ impl Track {
             let explicit = b.flag()?;
             let mut counts = vec![n / 4; channels];
             if explicit {
-                for count in &mut counts[..self.channels] {
+                for count in &mut counts {
                     *count = b.get(n.ilog2() as usize - 1)?;
                     if *count > n / 4 {
                         return None;
@@ -536,9 +567,9 @@ impl Track {
             let base_db = 90 * self.depth / 16 + quant;
             let full_scale = (1u64 << (self.depth - 1)) as f64;
             // Both scale envelopes are transmitted even for a silent channel.
-            for ch in 0..self.channels {
-                let update = first || b.flag()?;
-                let mut env = history[ch].unwrap_or(Envelope {
+            for ch in 0..channels {
+                let update = initial || b.flag()?;
+                let mut env = history[members[ch]].unwrap_or(Envelope {
                     shift,
                     step: 1,
                     values: [0; 28],
@@ -558,7 +589,7 @@ impl Track {
                     env.shift = shift;
                 }
                 if update {
-                    if history[ch].is_some() {
+                    if history[members[ch]].is_some() {
                         env.update(b, bands)?;
                     } else {
                         env.step = b.get(2)? as i32 + 1;
@@ -568,7 +599,7 @@ impl Track {
                             *v = level * env.step;
                         }
                     }
-                    history[ch] = Some(env);
+                    history[members[ch]] = Some(env);
                 }
                 // Resampling may discard the peak band even on a reuse block.
                 let scales = env.values;
@@ -578,7 +609,7 @@ impl Track {
                     *gain = 10f64.powf(db as f64 / 20.) / full_scale;
                 }
             }
-            for ch in 0..self.channels {
+            for ch in 0..channels {
                 if !coded[ch] {
                     continue;
                 }
@@ -620,61 +651,46 @@ impl Track {
                 }
             }
         }
-        let mut mixed = [vec![0.; n], vec![0.; n]];
         let mut start = 0;
         for (band, end) in edges.iter().copied().chain([n]).enumerate() {
-            let mut weights = [[0.; 2]; 8];
-            for ch in 0..channels {
-                weights[ch] = self.mix[ch].map(|w| w * gains[ch][band]);
-            }
-            // Compose the channel transform, per-output scaling and fold
-            // into one pair of weights per input for this band.
             for group in &groups {
                 if group.active[band] {
-                    let original = weights;
-                    for (j, &src) in group.members.iter().enumerate() {
-                        weights[src] = std::array::from_fn(|side| {
-                            group
-                                .members
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &dst)| original[dst][side] * group.matrix[i][j])
-                                .sum()
-                        });
+                    for bin in start..end {
+                        let mut input = [0.; 8];
+                        for (j, &ch) in group.members.iter().enumerate() {
+                            input[j] = spectra[ch][bin];
+                        }
+                        for (j, &ch) in group.members.iter().enumerate() {
+                            spectra[ch][bin] =
+                                group.matrix[j].iter().zip(input).map(|(a, b)| a * b).sum();
+                        }
                     }
-                } else if channels == 2 {
-                    for w in &mut weights[..2] {
-                        *w = w.map(|x| x * 1.4140625)
+                } else if self.channels == 2 {
+                    for gain in &mut gains {
+                        gain[band] *= 1.4140625;
                     }
                 }
             }
             for ch in 0..channels {
-                for side in 0..2 {
-                    let weight = weights[ch][side];
-                    if weight == 0. {
-                        continue;
-                    }
-                    for i in start..end {
-                        mixed[side][i] += weight * spectra[ch][i]
-                    }
+                for bin in &mut spectra[ch][start..end] {
+                    *bin *= gains[ch][band];
                 }
             }
             start = end;
         }
-        let left = aac::inverse(&mixed[0]);
-        let right = (channels > 1).then(|| aac::inverse(&mixed[1]));
-        let other = right.as_ref().unwrap_or(&left);
-        Some(
-            left.iter()
-                .zip(other)
-                .map(|(x, y)| [2. * x, 2. * y])
-                .collect(),
-        )
+        Some(spectra.iter().map(|v| aac::inverse(v)).collect())
     }
 
     // Join each pair of adjacent half-windows once, including the join
     // between packets. The shorter transform determines the taper length.
-    fn overlap(&self, out: &mut [[f64; 2]], center: usize, prev: &[[f64; 2]], next: &[[f64; 2]]) {
+    fn overlap(
+        &self,
+        out: &mut [[f64; 2]],
+        center: usize,
+        prev: &[f64],
+        next: &[f64],
+        mix: [f64; 2],
+    ) {
         let width = prev.len().min(next.len());
         let taper = &self.window[(self.n / width).ilog2() as usize];
         for (half, reverse) in [(prev, true), (next, false)] {
@@ -687,7 +703,7 @@ impl Track {
                 }
                 let weight = taper.get(j - pad).copied().unwrap_or(1.);
                 for side in 0..2 {
-                    out[start + i][side] += sample[side] * weight
+                    out[start + i][side] += 2. * sample * weight * mix[side]
                 }
             }
         }
@@ -719,7 +735,7 @@ impl Track {
         let mut data = vec![0; self.stride];
         let mut extra = vec![0; self.stride];
         let mut cached = None;
-        let mut previous = vec![[0.; 2]; self.n];
+        let mut previous = vec![vec![0.; self.n]; self.channels];
         let mut out = vec![[0.; 2]; 2 * self.n];
         let mut primed = false;
         let limit = (first + count + usize::from(!self.lossless)).min(self.starts.len());
@@ -783,13 +799,15 @@ impl Track {
                 }
                 continue;
             }
-            let mut center = self.n / 2;
-            for block in self.frame(&data, pos)? {
-                let (front, back) = block.split_at(block.len() / 2);
-                self.overlap(&mut out, center, &previous, front);
-                previous.clear();
-                previous.extend_from_slice(back);
-                center += front.len();
+            for (ch, blocks) in self.frame(&data, pos)?.into_iter().enumerate() {
+                let mut center = self.n / 2;
+                for block in blocks {
+                    let (front, back) = block.split_at(block.len() / 2);
+                    self.overlap(&mut out, center, &previous[ch], front, self.mix[ch]);
+                    previous[ch].clear();
+                    previous[ch].extend_from_slice(back);
+                    center += front.len();
+                }
             }
             if primed {
                 m.samples

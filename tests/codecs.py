@@ -2211,6 +2211,57 @@ with tempfile.TemporaryDirectory() as temp:
         assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
         example("seek",stem+".wav")
     print("WMA Professional short subframe coefficient escapes OK")
+    # Assign the long window to either channel in either mask order.
+    # The other channel has two short windows and its own scale history.
+    stem="pro-independent"
+    fmt=pack("<HHIIHHHHIIII",0x162,2,44100,32000,256,16,18,16,3,0,0,72)
+    data=bytearray()
+    for i in range(39):
+        body=("01010","00110","01001","00101")[i%4]+"00"
+        lengths=(1024,2048,1024) if i%4 in (0,3) else (2048,1024,1024)
+        for j,n in enumerate(lengths):
+            body+="000"
+            if (i+j)%7==0:
+                body+="0"
+                continue
+            body+="11"+"0"*(n.bit_length()-2)+f"{(i+j)%12:06b}"
+            body+=("0" if (i+lengths.index(1024))%7 else "100"+"1"*26) if j==2 else "00"+"1"*26
+            body+="0"+("00"+str((i+j)%2))*(7+j*11)+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+        data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ff("-i",stem+".wav","-c","copy",stem+".wma")
+    ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm",stem+".wav"))
+    assert len(actual)==len(ref)==38*4096 and max(map(abs,ref))>0.001
+    assert max(abs(a-b) for a,b in zip(actual,ref))<0.000002,stem
+    assert actual.tobytes()==example("pcm",stem+".wma")
+    example("seek",stem+".wav",stem+".wma")
+    print("WMA Professional independent channel windows OK")
+    # The front pair stays coupled while center uses shorter windows.
+    stem="pro-independent-center"
+    fmt=pack("<HHIIHHHHIIII",0x162,3,44100,32000,256,16,18,16,7,0,0,72)
+    data=bytearray()
+    for i in range(36):
+        body=("011001" if i%2 else "00011110")+"00"
+        body+="00001101"+"0"*20+"00000000000"+("00"+"1"*26)*2
+        body+="0"+"000"*12+"0101011"
+        for j in range(2):
+            body+="00011"+"0"*9+"000000"+("0" if j else "00"+"1"*26)
+            body+="0"+("00"+str((i+j)%2))*17+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+        data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm",stem+".wav"))
+    assert len(actual)==35*4096 and len(ref)==35*6144
+    assert max(abs(a-ref[k//2*3+k%2]-ref[k//2*3+2]/2**0.5) for k,a in enumerate(actual))<0.000002
+    example("seek",stem+".wav")
+    print("WMA Professional coupled pair with independent center OK")
     # Long stereo blocks with independent levels. Alternate the transform
     # and coded channels so a seek must restore both overlap tails.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),

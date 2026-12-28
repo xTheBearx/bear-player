@@ -82,6 +82,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Pro long stereo blocks, per-channel gains, full and selective frequency-band coupling, silence and indexed seeks
 - [x] WMA Pro channel groups, per-band pair and multichannel coupling, custom rotations and stereo downmix for up to eight speakers
 - [x] WMA Pro shared subframes down to 128 samples, unequal windows, cross-size scale reuse and indexed seeking
+- [x] Independent WMA Pro channel windows with per-channel overlap and coupled subgroups
 - [x] Both WMA Pro run/level tables with all 512 pairs, signed escapes, long runs and truncation checks
 - [x] All 121 WMA Pro scale differences from −60 to +60 and indexed playback across scale changes
 - [x] WMA Pro differential scale updates, escaped band runs and peak normalization across subframe sizes
