@@ -81,6 +81,7 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] WMA Pro full-length transforms at 14 rates from 8 to 192 kHz, extended WAV and ASF format headers and indexed seeks
 - [x] WMA Pro long stereo blocks, per-channel gains, full and selective frequency-band coupling, silence and indexed seeks
 - [x] Both WMA Pro run/level tables with all 512 pairs, signed escapes, long runs and truncation checks
+- [x] All 121 WMA Pro scale differences from −60 to +60 and indexed playback across scale changes
 - [ ] Legacy WMA1 variable-block compatibility and other WMA profiles
 - [x] WMV1 and WMV2 intra pictures in ASF with indexed seeking and optional audio
 - [x] WMV1 skipped pictures and WMV2 zero-motion repeats with direct reference seeks

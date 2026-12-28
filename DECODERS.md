@@ -339,7 +339,9 @@ The test suite checks every pair against independent PCM. Each table
 also contains an end marker and an escape for 8-, 16- or 24-bit magnitudes.
 Escapes support zero runs, two-bit short runs and long runs sized to the
 transform. Truncated fields and reserved run prefixes are rejected.
-Book 125 stores scale differences from −6 to +10 with a bias of 16.
+Book 125 stores all 121 scale differences from −60 to +60 with a bias
+of 60. Pulse levels on either side of a band boundary identify each
+difference. The regression compares the resulting waveform for all codes.
 Stepped spectra locate the 18 to 28 scale bands independently at each rate.
 The regression streams exercise both tables, scaling, overlap, silence
 and seeking against independent PCM. Stereo supports independent channels,

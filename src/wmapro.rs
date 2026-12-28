@@ -305,7 +305,7 @@ impl Track {
                 let mut level = 0;
                 let mut scales = [0i32; 28];
                 for v in &mut scales[..bands] {
-                    level += b.code(125)? as i32 - 16;
+                    level += b.code(125)? as i32 - 60;
                     *v = level;
                 }
                 let peak = *scales[..bands].iter().max()?;

@@ -2081,6 +2081,27 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(actual)==2*len(ref)==(2*len(codes)-1)*4096
         assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
     print("All 512 WMA Professional run/level pairs with both signs OK")
+    # The second band changes level while the first stays fixed. Place
+    # eight unit coefficients on each side of the 44.1 kHz boundary.
+    scale_codes=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[2].split()]
+    assert len(scale_codes)==121
+    stem="pro-all-scales"
+    fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,128,16,18,16,4,0,0,64)
+    data=bytearray()
+    for i,code in enumerate(scale_codes):
+        body="00011"+"0"*18+"1"+code+"1"*24+"0"+"000"*16+"010101100"
+        packet=f"{i%16:04b}00"+"0"*11+f"{len(body)+11:011b}"+body
+        data+=int(packet.ljust(1024,"0"),2).to_bytes(128,"big")
+    wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+    (root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+    ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+    ref=array.array("f",ff("-i",stem+".wav","-f","f32le","-"))
+    actual=array.array("f",example("pcm",stem+".wav"))
+    assert len(actual)==2*len(ref)==120*4096
+    assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.00000002
+    assert actual.tobytes()==example("pcm",stem+".wma")
+    example("seek",stem+".wav",stem+".wma")
+    print("All 121 WMA Professional scale differences and seeks OK")
     # Long VLC prefixes and escaped magnitudes of all three widths.
     # Use a high bin after the short runs to check the size-dependent run.
     for rate,n,bands in [(8000,512,18),(22050,1024,23),(44100,2048,26),
