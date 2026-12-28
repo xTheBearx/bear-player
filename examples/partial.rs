@@ -74,7 +74,9 @@ fn main() {
                 }
                 i
             };
-            list(&mut part, &mut |f| drop(all.insert(f.to_vec())));
+            list(&mut part, &mut |f| {
+                all.insert(f.to_vec());
+            });
             let n = list(&mut whole, &mut |f| kept += usize::from(all.contains(f)));
             kept = kept * steps / n.max(1)
         }

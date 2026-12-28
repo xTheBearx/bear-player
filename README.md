@@ -8,17 +8,30 @@ The current development build adds background loading and decoding, variable-rat
 
 ## Desktop
 
-Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. Switching views preserves the playback position and pause state. The Queue button toggles the list. Fullscreen hides the controls after three seconds of playback without input.
+Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. The tabs under the menu bar and the keys 1, 2 and 3 switch between them and preserve the playback position and pause state. **Queue** and **Details** at the right of the tabs choose what the side panel shows. Fullscreen hides the controls after three seconds of playback without input.
 
 - **File** opens files, folders or playlists. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. Remove deletes the current queue entry only.
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
-- **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint.
-- **Skins** or **Ctrl+K** opens the skin picker, also available under **Video → Skins**. Choose Northern Lights (default), Art Deco, Technological, Alchemical, Analog Hi-Fi or Swiss Modern. At 1100 pixels wide or more, Analog Hi-Fi shows stereo peak meters and a volume dial. Drag the dial vertically or use the mouse wheel over it. Switching skins preserves the queue, playback position and layout. **Video → Interface color** overrides the current accent. Choose **Skin default** or switch to a different skin to restore its own color. Private sessions keep changes in memory only. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
+- **Recent → Remember recently played files** is off by default. While it is off, nothing about the files you play is stored, and resume positions last until you quit. Turn it on to keep up to 20 paths with their positions. Turning it off again or choosing **Clear the list** deletes the stored list. A list written by version 0.5 or earlier stays untouched and unused until you turn the setting on or delete it in the same menu.
+- **Details** or **Ctrl+I** describes the current file: container, duration, bit rates, codec with profile and level, picture size, frame rate, sample format, colours, sound, languages, tags, and the encoder and the program that wrote the file as far as the file names them. This also works for files that cannot be played. **Copy** puts the text on the clipboard. `cargo run --example details -- FILE` prints the same.
+- **View** has light and dark colours and an optional accent colour. Settings are stored in `bear-player/settings.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux. Private sessions keep changes in memory only.
 - **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
 
-Use `--portable` to store history and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
+Use `--portable` to store settings, the recent list if it is on, and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
 
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
+
+## Partly downloaded files
+
+Files with missing parts play as far as their data goes, whether the start, the middle or the end is missing. This covers downloads that reserve the full size and fill it out of order, and files that are cut off. Names ending in `.part`, `.crdownload`, `.!qB` and similar are recognized.
+
+- The timeline marks missing stretches, and Details lists them with their times and share of the file.
+- Playback jumps over missing stretches. Turn off **Playback → Skip missing parts** to wait through them instead.
+- When playback reaches a gap or the end and the file has changed since, the player opens it again and goes on with the new data. **Ctrl+R** does this at any time.
+
+Some formats describe their contents in one place only. An MP4 or MOV file needs its index, which is at the start or at the end. Matroska, FLV, FLAC, Opus and WAV files need their first few kilobytes. Without that part the player says which part to download first. AVI, MPEG-TS, MPEG-PS, MP3 and raw H.264, H.265 and MPEG video play without their start. Raw H.264 and H.265 files and formats without a clock play what is there without gaps in time.
+
+`python3 tests/partial.py` damages 21 kinds of files in six ways each and compares what is left with the whole file.
 
 ## Default applications
 
@@ -60,7 +73,7 @@ Use 64-bit Rust 1.93 or newer with Cargo.
 
 - Windows: use the MSVC Rust toolchain, Visual Studio C++ Build Tools and CMake 3.31 on PATH. Cargo builds SDL2 from source. File dialogs use Windows PowerShell and Windows Forms. The release executable is in target/release/bear-player.exe.
 - Linux (Debian, Ubuntu or Mint): install build-essential, libsdl2-dev, fonts-dejavu-core and zenity (or kdialog) for file dialogs. The release executable is in target/release/bear-player.
-- A functioning audio device is required. Set BEAR_FONT to the path of a TrueType font to override Segoe UI or DejaVu Sans.
+- A functioning audio device is required. The interface uses Segoe UI on Windows and the first of Inter, Noto Sans and DejaVu Sans on Linux. Set BEAR_FONT to the path of another TrueType font to override this.
 
 ```sh
 cargo build --release --locked
@@ -72,36 +85,37 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
-| ASF video | WMV1 and WMV2 intra and motion-compensated pictures, plus progressive WMV3 and WVC1 intra and predicted pictures with one or four motion vectors per macroblock. Includes progressive Main and Advanced profile B and BI pictures, interlaced WVC1 intra frames and field pairs, limited interlaced P and B prediction, indexed seeking and optional ASF audio. |
+| ASF video | WMV1, WMV2 and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
 | ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Voice mono ten- and sixteen-pole comfort noise, fixed-codebook speech and adaptive speech types 2–16 with spectral denoising and pitch enhancement checked against seven Windows encoder profiles. Experimental WMA Lossless literal blocks, independent channel boundaries, joint stereo and one to eight prediction stages with resets and continuations, including unprefixed Windows profile 0x01a1. Experimental WMA Pro one- to eight-channel vector and run/level frames tested at 36 rates from 8 to 192 kHz in WAV and ASF. Low-rate 32 kHz profile 0x20c6 plays base audio only. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
-| M1V, M2V, MPG, MPEG, VOB | MPEG-1/2 4:2:0 frame pictures with frame prediction. Indexed playback. Standard program stream audio IDs for Layer II/III |
-| TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |
-| MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
-| AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
+| M1V, M2V, MPG, MPEG, VOB | MPEG-1 and MPEG-2 in 4:2:0, 4:2:2 and 4:4:4 with frame and field pictures and every prediction mode. Layer II/III and AC-3 audio in program streams |
+| TS, MTS, M2TS | First program with H.264, H.265, MPEG-1/2 or VC-1 video and AAC, AC-3, E-AC-3 or Layer II/III audio |
+| MP3 | MPEG-1/2/2.5 Layer III from 8 to 48 kHz, CBR, VBR and free format, tags, gapless trimming |
+| AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS or MP4. No SSR, ELD or LD |
 | H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
-| WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
+| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
-| AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, WebM, Matroska and MP4, including fragmented MP4 |
-| VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
-| VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM and Matroska, including indexed keyframe seeking and superframes |
-| HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
+| AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, OBU, WebM, Matroska and MP4, including fragmented MP4 |
+| VP8 | All profiles in IVF, WebM, Matroska and AVI |
+| VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM, Matroska and MP4 |
+| HEVC / H.265 | Main, Main 10, Main Still Picture and range extension profiles: 8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, with all slice, tile and wavefront layouts. Annex B, MP4, Matroska and MPEG-TS. See [checks and limits](DECODERS.md) |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
-| Vorbis | Ogg, WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |
-| AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
-| MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. Fragmented AVC and AAC are supported |
-| MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
-| JPG / JPEG | Baseline sequential JPEG with explicit Huffman tables |
+| Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
+| AVI | OpenDML and older files, with or without an index. H.264, H.265, VP8, VP9, AV1, MPEG-1/2, VC-1, Motion JPEG and uncompressed video |
+| MOV / MP4 | H.264, H.265, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
+| MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
+| FLV | H.264, H.265, AV1 or VP9 with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
+| JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |
 | PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
 | BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
 | GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
-| Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
+| Y4M | Planar 420, 422, 440, 444, 411 or mono with 8 to 16 bits |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
+Decoded audio is mono or stereo. Decoded pictures are shown with 8 bits per channel. High dynamic range video is tone mapped. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -127,7 +141,7 @@ Ordered audio-only queues preload the next entry at normal speed with zero audio
 
 ## Playlists and library
 
-Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and uses local history for resume.
+Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and its position.
 
 Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. The type filter cycles through audio, video and images. Filters affect visibility and the entries exported by Save visible entries. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
 
@@ -164,6 +178,8 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Split, Cinema, Compact | 1, 2, 3 |
 | Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S |
 | Show queue, remove current, shuffle | Q, Delete, X |
+| File details, open the file again | Ctrl+I, Ctrl+R |
+| View menu with colours | Ctrl+K |
 | Audio menu, caption menu | A, T |
 | Play or pause, stop | Space, S |
 | Pause and step one frame backward or forward | Comma, period |
@@ -183,9 +199,9 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 
 ## Custom controls
 
-Copy [bindings.txt](packaging/bindings.txt) into the same directory as history.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
+Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
 
-Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
+Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
 ## Verification
 

@@ -3,7 +3,7 @@ use super::*;
 
 /// The three decoders behind one interface.
 enum Any {
-    Vp8(vp8::Decoder),
+    Vp8(Box<vp8::Decoder>),
     Vp9(Box<vp9::Decoder>),
     Av1(Box<av1::Decoder>),
 }

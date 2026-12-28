@@ -313,3 +313,19 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 compound global motion with per-reference affine warps, fractional blending and rotation, zoom and pan comparisons
 - [x] AV1 decoder covering all profiles: tiles, segmentation, quantization matrices, super-resolution, scaled references, layers and every chroma layout
 - [x] HDR tone mapping and automatic color space selection
+
+## Compatibility, partial files and interface
+
+- [x] One container layer for playback, seeking and thumbnails in AVI, MP4, Matroska, MPEG-TS, MPEG-PS, FLV, IVF, OBU, ASF and raw streams
+- [x] Play files with missing parts, mark and skip the gaps, and reopen files that have grown
+- [x] Compare decoded pictures with FFmpeg bit for bit (`tests/conform.py`) and survey 247 generated files (`tests/compat.py`)
+- [x] HEVC Main, Main 10 and range extensions, H.264 in every profile up to High 4:4:4 Predictive, and all of VC-1
+- [x] One light and dark interface in place of the skins, with file details and a status bar
+- [x] Recently played files off by default
+- [ ] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [ ] Apple Lossless and DTS
+- [ ] ProRes and DNxHD
+- [ ] Theora, Sorenson H.263, FFV1 and HuffYUV
+- [ ] VVC
+- [ ] AVIF, WebP and JPEG XL still images
+- [ ] Frame-parallel or slice-parallel decoding for 4K

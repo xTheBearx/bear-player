@@ -10,7 +10,6 @@ pub(crate) struct Track {
     /// Offset in the stream, position of the piece in the file, and bytes to
     /// skip there.
     pub entries: Vec<(u64, u64, usize)>,
-    pub data: Vec<u8>,
 }
 pub(crate) struct Elementary {
     file: BufReader<File>,

@@ -2,7 +2,6 @@
 // macroblock, the loop filter runs once a picture is complete. Frames stay
 // in planar form until they are shown.
 mod arith;
-pub(crate) mod cabac;
 mod deblock;
 mod frame;
 mod header;
@@ -652,14 +651,6 @@ impl Decoder {
         self.ranks.push((self.group, self.poc));
         Some(())
     }
-    /// Sort all delivered pictures for display.
-    pub fn arrange(&mut self, m: &mut Media) {
-        let ranks = std::mem::take(&mut self.ranks);
-        let from = m.frames.len().saturating_sub(ranks.len());
-        let mut frames: Vec<_> = ranks.into_iter().zip(m.frames.drain(from..)).collect();
-        frames.sort_by_key(|f| f.0);
-        m.frames.extend(frames.into_iter().map(|f| f.1))
-    }
     /// Describe the picture for the inspector.
     fn inspect(&self, c: &Current) -> crate::FrameInfo {
         let (sps, motion, grid) = (&c.sps, &c.frame.motion[0], &self.grids[0]);
@@ -966,14 +957,4 @@ impl View<'_> {
             }
         }
     }
-}
-/// Decode a whole byte stream in display order.
-pub fn annex(m: &mut Media, b: &[u8]) -> Option<()> {
-    let mut d = Decoder::default();
-    let mut fine = Some(());
-    split(b, |nal| fine = fine.and_then(|_| d.nal(m, nal)));
-    fine?;
-    d.finish(m)?;
-    d.arrange(m);
-    (!m.frames.is_empty()).then_some(())
 }

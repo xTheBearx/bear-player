@@ -586,7 +586,13 @@ impl Movie {
             Some(first.time + t.skip)
         });
         let origin = layout.origin.unwrap_or_else(|| {
-            let picture = starts.first().copied();
+            let mut picture = starts.first().copied();
+            if let Some(v) = video.as_ref().filter(|_| layout.damaged) {
+                // The first picture counts even if it cannot be shown.
+                let first = layout.tracks[v.track].packets.iter().take(32);
+                let first = first.map(|p| p.time).fold(f64::NAN, f64::min);
+                picture = picture.map(|t| t.min(first))
+            }
             match (picture, begin) {
                 (Some(v), Some(a)) if layout.lead => v.min(a),
                 (Some(v), _) => v,
@@ -664,7 +670,9 @@ impl Movie {
                 if v.lost[i] {
                     add(end.min(at), at + step)
                 } else {
-                    if at - end > 1f64.max(4. * step) {
+                    // Pictures may be far apart, unless data is known to be lost.
+                    let least: f64 = if t.packets[i].broken { 0.2 } else { 1. };
+                    if at - end > least.max(4. * step) {
                         add(end, at)
                     }
                 }
@@ -684,7 +692,7 @@ impl Movie {
             }
         }
         let total = self.duration(m);
-        if total - end > 1. {
+        if total - end > if self.layout.damaged { 0.2 } else { 1. } {
             add(end, total)
         }
         // A frame here and there is no loss.

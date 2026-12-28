@@ -122,6 +122,9 @@ pub fn reason(input: &mut Input) -> String {
                 Download the end of the file first"
             .into();
     }
+    if input.peek(0, 4096).iter().all(|&b| b == 0) {
+        return super::START.into();
+    }
     "Unsupported or invalid file".into()
 }
 struct State {
