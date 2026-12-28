@@ -81,7 +81,7 @@ impl Stream {
                     (Layout::Asf(Box::new(a)), 0, 1, n)
                 }
             }
-            [0, 0, 1, 179] => {
+            _ if mpeg::probe(&h) => {
                 let c = mpeg::Indexed::scan(&mut file)?;
                 let n = c.count();
                 (Layout::Mpeg(Box::new(c)), 0, 1, n as u64)
@@ -348,13 +348,10 @@ impl Media {
         if let Layout::Wmv(v) = &s.layout {
             return Some(v.duration(self));
         }
-        Some(
-            s.count as f64
-                / if self.frames.is_empty() {
-                    self.rate as f64
-                } else {
-                    self.fps
-                },
-        )
+        Some(if self.frames.is_empty() {
+            s.count as f64 / self.rate as f64
+        } else {
+            self.timeline.duration(s.count, self.fps)
+        })
     }
 }

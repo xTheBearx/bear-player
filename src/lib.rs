@@ -13,6 +13,7 @@ pub use containers::native_pictures;
 pub mod dvd;
 mod flac;
 mod hevc;
+mod idct;
 mod images;
 mod index;
 mod inflate;
@@ -244,7 +245,7 @@ impl Media {
                 transport::decode(&mut m, b)?
             }
             [0, 0, 1, 186] => transport::program(&mut m, b)?,
-            [0, 0, 1, 179] => mpeg::decode(&mut m, b)?,
+            _ if mpeg::probe(b) => mpeg::decode(&mut m, b)?,
             _ if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) => {
                 if b.windows(5)
                     .take(128)
