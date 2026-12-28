@@ -16,7 +16,7 @@ jobs:
       SDL_VIDEODRIVER: dummy
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev ffmpeg dbus libglib2.0-bin fonts-dejavu-core
       - run: rustup toolchain install 1.93.0 --profile minimal
@@ -34,43 +34,72 @@ jobs:
       - if: runner.os == 'Linux'
         run: python3 packaging/linux.py
       - if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --yes --no-progress
-          }
-          .\packaging\windows.ps1
-      - uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: bear-player-${{ runner.os }}
+          name: windows-input
+          path: target/release/bear-player.exe
+          retention-days: 1
+          if-no-files-found: error
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bear-player-Linux
           path: |
-            target/release/bear-player.exe
-            target/release/bear-player-setup.exe
             target/release/*.deb
             target/release/bear-player
           if-no-files-found: error
   arm:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
       - run: rustup toolchain install 1.93.0 --profile minimal
       - run: cargo +1.93.0 test --locked --lib
       - run: cargo +1.93.0 build --release --locked --bin bear-player
       - run: python3 packaging/linux.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bear-player-arm64
           path: target/release/*.deb
           if-no-files-found: error
 
-  publish-installers:
+  sign-windows:
     needs: [test, arm]
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-input
+          path: target/release
+      - name: Sign and verify player, installer and uninstaller
+        shell: pwsh
+        env:
+          BEAR_PFX_BASE64: ${{ secrets.BEAR_PFX_BASE64 }}
+          BEAR_PFX_PASSWORD: ${{ secrets.BEAR_PFX_PASSWORD }}
+          BEAR_CERT_SHA256: ${{ vars.BEAR_CERT_SHA256 }}
+        run: |
+          .\packaging\windows.ps1 -ReleaseSign
+          New-Item -ItemType Directory -Path verified | Out-Null
+          Copy-Item target/release/signed/bear-player.exe,target/release/bear-player-setup.exe,target/release/Bear-Player.cer verified/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bear-player-Windows
+          path: verified/*
+          if-no-files-found: error
+
+  publish-installers:
+    needs: [sign-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: bear-player-*
           path: installers
@@ -83,7 +112,7 @@ jobs:
         run: |
           version=${TAG#v}
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          packages=(installers/bear-player-setup.exe)
+          packages=(installers/bear-player-setup.exe installers/bear-player.exe installers/Bear-Player.cer)
           for arch in amd64 arm64; do
             deb="installers/bear-player_${version}_${arch}.deb"
             test "$(dpkg-deb -f "$deb" Version)" = "$version"

@@ -44,7 +44,15 @@ The Windows installer is a per-user Inno Setup package with a Start menu entry a
 
 With Windows SDK `signtool.exe` on PATH, run `.\packaging\windows.ps1 -SelfSign` after building the release. The first run creates a three-year RSA code-signing certificate named `Bear Player (Self-Signed)` in the current user's Personal store. The private key stays on that machine. Later runs under the same account reuse the newest valid matching key. A new profile or an expired key produces a different fingerprint.
 
-The script signs a copy of the player, the uninstaller and the setup program with SHA-256. It exports the public certificate to `target\release\Bear-Player.cer` and prints its SHA-256 fingerprint. No trust settings are changed. Self-signatures do not establish public publisher identity. Windows may display a warning. Verify against a fingerprint obtained separately from the download. These local builds have no trusted timestamp. Standard release automation has no access to this local key and builds unsigned packages.
+The script signs a copy of the player, the uninstaller and the setup program with SHA-256. It exports the public certificate to `target\release\Bear-Player.cer` and prints its SHA-256 fingerprint. No trust settings are changed. Self-signatures do not establish public publisher identity. Windows may display a warning. Verify against a fingerprint obtained separately from the download. These local builds have no trusted timestamp. Release automation uses a separate, persistent certificate.
+
+### Tagged Windows releases
+
+Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
+
+The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The updater verifies the GitHub asset digest and does not pin this certificate.
+
+The initial release certificate fingerprint (SHA-256) is `BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`. Verify the release's `Bear-Player.cer` using `Get-FileHash .\Bear-Player.cer -Algorithm SHA256`. The downloadable certificate contains only the public key. GitHub secrets cannot be read back through the settings page. Replacing or losing the PFX requires a new signing identity and fingerprint.
 
 ## Build and run
 
