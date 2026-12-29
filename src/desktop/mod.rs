@@ -15,6 +15,7 @@ mod keys;
 mod library;
 mod look;
 mod mend;
+mod modal;
 pub(super) mod picture;
 use look::Look;
 mod signature;
@@ -88,6 +89,23 @@ enum Menu {
     Play,
     Defaults,
     Updates,
+}
+/// A file dialog, and what it is about. Playback goes on meanwhile and may
+/// have come to another file when it is answered.
+struct Asking {
+    dialog: Dialog,
+    answer: std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>,
+    list: Vec<PathBuf>,
+    file: Option<PathBuf>,
+}
+/// How the player got over damage that stopped the decoder.
+#[derive(Default)]
+pub struct Rescue {
+    pub opening: bool,
+    pub tries: u32,
+    /// Where it began, and where the file was opened again.
+    pub from: f64,
+    pub place: f64,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -208,7 +226,7 @@ pub struct Desktop {
     film: Option<Rect>,
     covers: Vec<Rect>,
     pressed: bool,
-    scrub: bool,
+    pub scrub: bool,
     /// Left end and width of the volume control while it is held.
     dial: Option<(i32, i32)>,
     /// The side panel shows what the file is.
@@ -237,6 +255,9 @@ pub struct Desktop {
     /// Switches for the view, the bands and the dynamics.
     pills: [dials::Pill; 3],
     beside: dials::Beside,
+    pub rescue: Rescue,
+    /// The file dialog that is open.
+    asking: Option<Asking>,
     /// The address goes to the end of the queue.
     append: bool,
     /// When the levels last fell, and those that stand in the text.
@@ -342,7 +363,20 @@ impl Player {
             self.start(self.idx.saturating_sub(1), false)
         }
     }
+    /// Store the position now and then. This is no time to wait for a disk.
+    fn checkpoint(&mut self) {
+        self.note();
+        if let Err(e) = self.ui.history.write_soon() {
+            self.msg = format!("History error · {e}")
+        }
+    }
     pub fn remember(&mut self) {
+        self.note();
+        if let Err(e) = self.ui.history.write() {
+            self.msg = format!("History error · {e}")
+        }
+    }
+    fn note(&mut self) {
         if self.ui.history.file.is_some()
             && self.media.is_some()
             && let Some(path) = self.list.get(self.idx)
@@ -350,9 +384,6 @@ impl Player {
             if !bear_player::network::remote(path) {
                 self.ui.history.record(path, self.pos)
             }
-        }
-        if let Err(e) = self.ui.history.write() {
-            self.msg = format!("History error · {e}")
         }
     }
     pub(super) fn pending_mark(&mut self) {
@@ -642,15 +673,47 @@ impl Player {
             .into();
             return;
         }
-        self.audio.pause();
-        match files::choose(d) {
+        if self.ui.asking.is_some() {
+            self.msg = "Another file dialog is still open".into();
+            return;
+        }
+        // The film goes on, and the window answers, while the dialog is open.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(files::choose(d)));
+        self.ui.asking = Some(Asking {
+            dialog: d,
+            answer: rx,
+            list: self.list.clone(),
+            file: self.list.get(self.idx).cloned(),
+        })
+    }
+    /// Take what was chosen in the file dialog.
+    fn answer(&mut self) {
+        let Some(asking) = &self.ui.asking else {
+            return;
+        };
+        let chosen = match asking.answer.try_recv() {
+            Ok(v) => v,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("The file dialog failed".into()),
+        };
+        let Some(Asking {
+            dialog: d,
+            list,
+            file,
+            ..
+        }) = self.ui.asking.take()
+        else {
+            return;
+        };
+        match chosen {
             Ok(v) if v.is_empty() => (),
             Ok(v) if d == Dialog::Save => {
-                self.msg = files::save(&v[0], &self.list)
+                self.msg = files::save(&v[0], &list)
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
-            Ok(mut v) if d == Dialog::Healthy => self.mend(Some(v.remove(0))),
+            Ok(mut v) if d == Dialog::Healthy => self.mend_file(file, Some(v.remove(0))),
             Ok(v) => self.ingest(
                 v,
                 !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),
@@ -1244,6 +1307,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     p.ui.card = view::capable(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
+    #[cfg(windows)]
+    let _held = modal::watch(&ctx.event()?);
     let video = ctx.video()?;
     let input = video.text_input();
     let mut last = Instant::now();
@@ -1254,13 +1319,14 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         Ok(text.map(|v| v.trim().to_owned()))
     };
     let mut checkpoint = last;
+    let mut drawn = false;
     let mut controls = integration::Controls::start(private);
     loop {
         let cycle = Instant::now();
         if !controls.tick(&mut p, &mut c) {
             return Ok(());
         }
-        let (w, h) = c.output_size()?;
+        let (w, h) = c.output_size().unwrap_or(c.window().size());
         p.refresh_folder();
         p.ui.servers.poll();
         if let Some(started) = p.ui.updates.poll() {
@@ -1275,6 +1341,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         p.update_capture(w as i32, h as i32);
         p.update_mend();
+        p.answer();
         let typing = matches!(
             p.ui.menu,
             Some(
@@ -1298,8 +1365,25 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         p.point(cycle);
         p.listen(cycle);
-        view::present(&mut surface, &mut c, &f, &mut p)?;
-        for e in events.poll_iter() {
+        if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
+            // Windows takes the card away for a while when it locks the
+            // screen or another program fills it. Begin anew until it is back.
+            if !drawn {
+                return Err(e);
+            }
+            surface = view::Surface::new(&creator)
+        } else {
+            drawn = true
+        }
+        let list = modal::collect(&mut events, &mut || {
+            let now = Instant::now();
+            p.go_on((now - last).as_secs_f64().min(0.1));
+            last = now;
+            if view::present(&mut surface, &mut c, &f, &mut p).is_err() {
+                surface = view::Surface::new(&creator)
+            }
+        });
+        for e in list {
             if matches!(
                 e,
                 Event::MouseMotion { .. }
@@ -1310,8 +1394,13 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 activity = Instant::now();
                 p.ui.hidden = false;
             }
-            if p.media_key(&e, &mut c)? {
-                continue;
+            match p.media_key(&e, &mut c) {
+                Ok(false) => (),
+                Ok(true) => continue,
+                Err(e) => {
+                    p.msg = e;
+                    continue;
+                }
             }
             let action = match e {
                 Event::TextInput { text, .. } if p.ui.menu == Some(Menu::Network) => {
@@ -1577,7 +1666,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
                 _ => continue,
             };
-            p.action(action, &mut c)?;
+            if let Err(e) = p.action(action, &mut c) {
+                p.msg = e
+            }
             if matches!(
                 action,
                 Action::Dialog(_) | Action::Recent(_) | Action::Audio(_) | Action::Track(_)
@@ -1596,22 +1687,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 && p.ui.drag.is_none()
                 && !p.ui.scrub;
         ctx.mouse().show_cursor(!p.ui.hidden || p.ui.pip.is_some());
-        let result = if p.ui.scrub {
-            p.audio.pause();
-            Ok(())
-        } else {
-            p.tick((now - last).as_secs_f64().min(0.1))
-        }
-        .and_then(|_| p.prepare_video());
-        if let Err(e) = result {
-            p.playing = false;
-            p.audio.clear();
-            p.media = None;
-            p.loader.cancel();
-            p.msg = e
-        }
+        p.go_on((now - last).as_secs_f64().min(0.1));
         if checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
-            p.remember();
+            p.checkpoint();
             checkpoint = now
         }
         last = now;

@@ -86,6 +86,58 @@ impl Player {
         self.seek(self.pos);
         self.msg = "The sound device stopped".into()
     }
+    /// Let the time go on. Whatever fails, the program goes on as well.
+    fn go_on(&mut self, dt: f64) {
+        if self.ui.rescue.opening {
+            self.poll_open();
+            if self.loader.busy() {
+                return;
+            }
+            self.ui.rescue.opening = false
+        }
+        let result = if self.ui.scrub {
+            self.audio.pause();
+            Ok(())
+        } else {
+            self.tick(dt)
+        };
+        if let Err(e) = result.and_then(|_| self.prepare_video()) {
+            self.rescue(e)
+        }
+    }
+    /// The decoder gave up. Open the file again behind the place, further
+    /// away each time, and stop only if that does not help either.
+    fn rescue(&mut self, error: String) {
+        self.audio.clear();
+        self.audio.pause();
+        let last = &mut self.ui.rescue;
+        if self.pos > last.place + 10. || self.pos < last.from {
+            last.tries = 0
+        }
+        if last.tries == 0 {
+            last.from = self.pos
+        }
+        let place = self.pos + f64::from(1 << last.tries);
+        let begun = |m: &Playback| m.shown.is_some() || self.pos > 0.;
+        let useful = |m: &&Playback| !m.live && place < m.duration() && begun(m);
+        let path = self.list.get(self.idx).cloned();
+        if last.tries < 6
+            && self.media.as_ref().filter(useful).is_some()
+            && let Some(path) = path
+        {
+            last.tries += 1;
+            last.place = place;
+            last.opening = true;
+            self.msg = format!("Skipped a damaged part at {}", clock(self.pos));
+            self.pos = place;
+            self.loader.open(path, self.ui.audio_index, false);
+            return;
+        }
+        self.playing = false;
+        self.media = None;
+        self.loader.cancel();
+        self.msg = error
+    }
     /// Go on behind parts of the file that are missing, unless they have
     /// arrived in the meantime.
     fn pass_gaps(&mut self) {
@@ -149,6 +201,7 @@ impl Player {
             return;
         }
         self.marks = [None; 2];
+        self.ui.rescue = Default::default();
         self.ui.compare.close();
         if self.media.as_ref().is_some_and(|m| m.live) {
             self.media = None
@@ -778,5 +831,6 @@ mod tests {
         p.key(K::S);
         desktop::exercise(&mut p, &ctx);
         output::exercise(&mut p, &ctx);
+        engine::exercise(&mut p);
     }
 }

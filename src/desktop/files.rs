@@ -152,11 +152,17 @@ pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
     atomic(path, &text).map_err(|e| e.to_string())
 }
 pub(super) fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
+    replace(path, s, true)
+}
+/// Replace a file as a whole. If it has to last, wait until the disk has it.
+fn replace(path: &Path, s: &str, last: bool) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = (|| {
         f.write_all(s.as_bytes())?;
-        f.sync_all()?;
+        if last {
+            f.sync_all()?
+        }
         drop(f);
         fs::rename(&tmp, path)
     })();
@@ -275,6 +281,13 @@ impl History {
     }
     /// Store the list, if it is wanted.
     pub fn write(&self) -> std::io::Result<()> {
+        self.put(true)
+    }
+    /// The same without waiting for the disk.
+    pub fn write_soon(&self) -> std::io::Result<()> {
+        self.put(false)
+    }
+    fn put(&self, last: bool) -> std::io::Result<()> {
         let Some(path) = self.file.as_ref().filter(|_| self.keep) else {
             return Ok(());
         };
@@ -283,7 +296,7 @@ impl History {
         let s: String = list
             .map(|(p, t)| format!("{t}\t{}\n", p.display()))
             .collect();
-        atomic(path, &s)
+        replace(path, &s, last)
     }
     pub(super) fn save(&self) -> std::io::Result<()> {
         let Some(path) = self.settings() else {

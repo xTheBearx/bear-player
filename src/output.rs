@@ -19,6 +19,8 @@ pub struct Output {
     given: u64,
     /// When to look for a device again after one stopped.
     again: Option<Instant>,
+    /// How often in a row a device had stopped.
+    stops: u32,
 }
 /// Notices that a device no longer takes any sound, although it reports no
 /// error. The picture would wait for it for ever.
@@ -26,12 +28,19 @@ pub struct Output {
 struct Watch {
     /// Bytes that were played so far, and since when it is that many.
     last: Option<(u64, Instant)>,
+    /// The last look. Time in which nobody looked does not count.
+    seen: Option<Instant>,
 }
 impl Watch {
     fn stuck(&mut self, played: u64, waiting: bool, now: Instant) -> bool {
+        let long = |t: Instant| now.duration_since(t) > Duration::from_millis(500);
+        if self.seen.replace(now).is_some_and(long) {
+            self.last = None
+        }
         match self.last {
+            // Wireless headphones may take more than a second to start.
             Some((old, since)) if old == played && waiting => {
-                now.duration_since(since) > Duration::from_millis(700)
+                now.duration_since(since) > Duration::from_secs(3)
             }
             _ => {
                 self.last = Some((played, now));
@@ -94,6 +103,7 @@ impl Output {
             watch: Watch::default(),
             given: 0,
             again: None,
+            stops: 0,
         }
     }
     /// Change to a device. The current output stays if that fails.
@@ -119,7 +129,9 @@ impl Output {
         self.line = Line::Silent(Silent::new(channels, system));
         self.given = 0;
         self.watch = Watch::default();
-        self.again = Some(Instant::now() + Duration::from_secs(3));
+        // Less and less often, as every try is a short interruption.
+        self.stops = (self.stops + 1).min(6);
+        self.again = Some(Instant::now() + Duration::from_secs(3 << (self.stops - 1)));
     }
     /// Whether it is time to look for a device again.
     pub fn due(&mut self) -> bool {
@@ -243,9 +255,15 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     // A device that no longer takes sound is noticed after a while.
     let (mut watch, start) = (Watch::default(), Instant::now());
     let at = |ms| start + Duration::from_millis(ms);
-    assert!(!watch.stuck(0, true, start) && !watch.stuck(800, true, at(600)));
-    assert!(!watch.stuck(800, true, at(1200)) && watch.stuck(800, true, at(1400)));
-    assert!(!watch.stuck(900, true, at(1500)) && !watch.stuck(900, false, at(9000)));
+    for ms in (0..3000).step_by(100) {
+        assert!(!watch.stuck(800, true, at(ms)))
+    }
+    assert!(watch.stuck(800, true, at(3100)));
+    // The computer slept, or a menu held the program up.
+    assert!(!watch.stuck(800, true, at(60000)));
+    for ms in (60000..70000).step_by(100) {
+        assert!(!watch.stuck(ms, true, at(ms)) && !watch.stuck(ms, false, at(ms)))
+    }
 
     // A device arrives.
     driver("dummy");

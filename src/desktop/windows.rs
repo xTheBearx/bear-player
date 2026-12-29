@@ -53,6 +53,21 @@ struct Message {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(module: *const u16) -> Handle;
+    fn GetCurrentProcess() -> Handle;
+    fn SetProcessInformation(process: Handle, class: i32, data: *const u32, size: u32) -> i32;
+}
+/// Windows saves power on programs that are not in front: it gives them slower
+/// processors and lets them sleep too long. A film on another screen needs
+/// both all the time.
+pub(super) fn full_speed() {
+    const THROTTLING: i32 = 4;
+    // The speed, and the exact clock, which older versions do not know.
+    for what in [1u32, 4] {
+        let state = [1, what, 0];
+        // SAFETY: the structure has three numbers, and the call only reads it.
+        // An old version that does not know it does nothing.
+        unsafe { SetProcessInformation(GetCurrentProcess(), THROTTLING, state.as_ptr(), 12) };
+    }
 }
 #[link(name = "user32")]
 unsafe extern "system" {
