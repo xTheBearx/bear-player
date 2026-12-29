@@ -33,6 +33,7 @@ CROSS = None if WINDOWS in TARGETS and shutil.which("x86_64-w64-mingw32-gcc") el
 WINE = CROSS or (None if shutil.which("wine") else "Wine")
 # Some builds of Wine crash when TMPDIR is set.
 wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINEDEBUG": "-all"}
+DOCKER = None if output("docker", "info", "--format", "{{.ServerVersion}}").strip() and OLD else f"Docker and Rust {MSRV}"
 # Name, command, what is missing, part of the quick run, further environment.
 STEPS = [
     ("format", ["cargo", "fmt", "--check"], None, True, {}),
@@ -53,6 +54,8 @@ STEPS = [
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
     ("desktop bus", ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
      None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus", False, {}),
+    ("linux package", ["packaging/linux-old.sh"], DOCKER, False, {}),
+    ("linux systems", [PY, "tests/distros.py"], DOCKER or FFMPEG, False, {}),
     ("arm", ["cargo", "check", "--locked", "--lib", "--target", ARM],
      None if ARM in TARGETS else f"rustup target add {ARM}", False, {}),
     ("windows build", ["cargo", "build", "--release", "--locked", "--target", WINDOWS], CROSS, False, {}),

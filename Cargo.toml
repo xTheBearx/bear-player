@@ -8,6 +8,8 @@ rust-version = "1.93"
 
 [features]
 wma-trace = []
+# SDL inside the player, as always on Windows. The Linux package uses it.
+own-sdl = ["sdl2/bundled", "sdl2/static-link"]
 
 [dependencies]
 sha2 = "0.10"

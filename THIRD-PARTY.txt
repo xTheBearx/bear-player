@@ -563,8 +563,8 @@ License: MIT AND Zlib
 Part of the project of sdl2, whose license stands above.
 
 
-SDL, included in the Windows version
-====================================
+SDL, included in the Windows version and the Linux packages
+===========================================================
 
 Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
 
