@@ -330,6 +330,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] DTS and DTS-HD
 - [x] ProRes, DNxHD, DV and MXF files
 - [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
-- [ ] VVC
+- [x] VVC (H.266)
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

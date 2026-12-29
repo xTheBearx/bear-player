@@ -47,6 +47,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (1, "dv dif", "video/x-dv"),
     (1, "h264 264 avc", "video/x-h264"),
     (1, "h265 265 hevc", "video/x-h265"),
+    (1, "h266 266 vvc", "video/x-h266"),
     (1, "ifo", "application/x-dvd-ifo"),
     (1, "ivf", "video/x-ivf"),
     (1, "m1v m2v mpg mpeg vob", "video/mpeg"),
@@ -249,6 +250,9 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
                     | "h265"
                     | "265"
                     | "hevc"
+                    | "h266"
+                    | "266"
+                    | "vvc"
                     | "m1v"
                     | "m2v"
                     | "ifo"

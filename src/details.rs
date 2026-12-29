@@ -253,6 +253,29 @@ fn video(t: &Track, first: &[u8]) -> (String, String) {
                 profile = format!("{kind}, level {level}{tier}")
             }
         }
+        Codec::Vvc => {
+            // The profile follows when a flag before it says so.
+            let list = sets();
+            let set = list
+                .iter()
+                .find(|s| s.len() > 6 && s[1] >> 3 == 15 && s[3] & 1 == 1);
+            if let Some(s) = set {
+                let kind = match s[4] >> 1 {
+                    1 => "Main 10",
+                    2 => "Main 12",
+                    17 => "Multilayer Main 10",
+                    33 => "Main 10 4:4:4",
+                    34 => "Main 12 4:4:4",
+                    49 => "Multilayer Main 10 4:4:4",
+                    65 => "Main 10 Still Picture",
+                    97 => "Main 10 4:4:4 Still Picture",
+                    _ => "Unknown",
+                };
+                let tier = if s[4] & 1 != 0 { ", High tier" } else { "" };
+                let level = format!("{}.{}", s[5] >> 4, (s[5] & 15) / 3);
+                profile = format!("{kind}, level {level}{tier}")
+            }
+        }
         Codec::Vp9 => {
             if let Some(v) = first.first() {
                 profile = format!("Profile {}", v >> 5 & 1 | v >> 3 & 2)

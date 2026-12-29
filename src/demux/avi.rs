@@ -10,6 +10,7 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
     let codec = match &upper {
         b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" => Codec::Avc,
         b"HEVC" | b"H265" | b"X265" | b"HVC1" | b"HEV1" => Codec::Hevc,
+        b"VVC1" | b"H266" => Codec::Vvc,
         b"MJPG" | b"JPEG" | b"AVRN" | b"LJPG" | b"DMB1" | b"IJPG" | b"JPGL" => Codec::Jpeg,
         b"MPG1" | b"MPG2" | b"MPEG" | b"MPG4" if &upper != b"MPG4" => Codec::Mpeg,
         [1..=2, 0, 0, 0x10] => Codec::Mpeg,
@@ -496,6 +497,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             t.codec,
             Codec::Avc
                 | Codec::Hevc
+                | Codec::Vvc
                 | Codec::Mpeg
                 | Codec::Vp8
                 | Codec::Vp6(_)
@@ -586,6 +588,8 @@ fn guess(b: &[u8]) -> Option<Track> {
     if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) {
         let codec = if raw::is_hevc(b) {
             Codec::Hevc
+        } else if raw::is_vvc(b) {
+            Codec::Vvc
         } else {
             Codec::Avc
         };

@@ -85,8 +85,8 @@ fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
     let Some(last) = last else {
         return (0..t.packets.len()).map(absent).collect();
     };
-    // H.264 and H.265 may also begin with gradually refreshed pictures.
-    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc);
+    // H.264 to H.266 may also begin with gradually refreshed pictures.
+    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
     // Pictures shown before a key picture but stored after it may need
     // pictures of the missing part.
     let mut lead = None;
@@ -235,7 +235,7 @@ impl View {
             }
         } else {
             let data = t.changes[..n].last().map_or(&t.private, |c| &c.1);
-            if n != self.applied || matches!(t.codec, Codec::Avc | Codec::Hevc) {
+            if n != self.applied || matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc) {
                 self.decoder.configure(m, data)
             }
         }
@@ -281,7 +281,18 @@ impl View {
         while self.cursor < t.packets.len() {
             let i = self.cursor;
             if self.lost[i] {
-                gap = true;
+                // Pictures left out because they lead a key picture are no
+                // gap behind it.
+                let n = self.keys.partition_point(|&k| (k as usize) < i);
+                let key = self.keys[..n].last().map(|&k| t.packets[k as usize].time);
+                let leads = key.is_some_and(|k| t.packets[i].time < k);
+                gap |= !leads;
+                // Later pictures may still use what it brings for them.
+                if t.codec == Codec::Vvc
+                    && let Some(data) = t.data(input, &t.packets[i])
+                {
+                    self.decoder.prepare(m, &data)
+                }
                 self.cursor += 1;
                 continue;
             }

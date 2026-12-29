@@ -588,6 +588,7 @@ pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"hvc2" => (Codec::Hevc, atom(extra, b"hvcC")),
         b"VP6F" | b"FLV4" => (Codec::Vp6(Form::Flash), None),
         b"VP6A" => (Codec::Vp6(Form::Alpha), None),
+        b"vvc1" | b"vvi1" => (Codec::Vvc, atom(extra, b"vvcC").and_then(|c| c.get(4..))),
         b"vp08" => (Codec::Vp8, None),
         b"vp09" => (Codec::Vp9, None),
         b"av01" | b"dav1" => (Codec::Av1, atom(extra, b"av1C").and_then(|c| c.get(4..))),

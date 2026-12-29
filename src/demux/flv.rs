@@ -1,4 +1,4 @@
-// Flash Video: AVC, HEVC, AV1 and VP9 pictures with AAC, MP3 and PCM sound,
+// Flash Video: AVC, HEVC, VVC, AV1 and VP9 pictures with AAC, MP3 and PCM sound,
 // including the extended tags of Enhanced RTMP.
 use super::*;
 use crate::mix;
@@ -103,7 +103,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     b"av01" => Codec::Av1,
                     b"vp09" => Codec::Vp9,
                     b"vp08" => Codec::Vp8,
-                    b"vvc1" => Codec::Other("H.266 / VVC".into()),
+                    b"vvc1" => Codec::Vvc,
                     _ => Codec::Other("Unknown video".into()),
                 };
                 let tag = String::from_utf8_lossy(four).into_owned();
@@ -141,7 +141,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 t.private = vec![h[12]]
             }
             let mut shift = 0;
-            let nals = matches!(codec, Codec::Avc | Codec::Hevc);
+            let nals = matches!(codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
             if nals && (first & 128 == 0 || packet == 1) {
                 shift = (number(&h[11 + at as usize..14 + at as usize]) as i32) << 8 >> 8;
                 at += 3

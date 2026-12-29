@@ -219,6 +219,7 @@ impl Holes {
 pub(crate) enum Codec {
     Avc,
     Hevc,
+    Vvc,
     Vp8,
     Vp9,
     Av1,
@@ -266,6 +267,7 @@ impl Codec {
             self,
             Self::Avc
                 | Self::Hevc
+                | Self::Vvc
                 | Self::Vp8
                 | Self::Vp9
                 | Self::Av1
@@ -312,6 +314,7 @@ impl Codec {
         match self {
             Self::Avc => "H.264 / AVC",
             Self::Hevc => "H.265 / HEVC",
+            Self::Vvc => "H.266 / VVC",
             Self::Vp8 => "VP8",
             Self::Vp9 => "VP9",
             Self::Av1 => "AV1",

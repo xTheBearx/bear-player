@@ -4,7 +4,7 @@ use crate::{
     avc,
     camera::dv,
     demux::{Codec, Track, raw},
-    hevc, mpeg4, theora,
+    hevc, mpeg4, theora, vvc,
 };
 /// Width of a pixel over its height by the number in H.264, HEVC and VVC.
 const KINDS: [(usize, usize); 17] = [
@@ -58,14 +58,15 @@ pub(crate) fn pixel(t: &Track, heads: &[Vec<u8>], size: [usize; 2]) -> f64 {
         return 1.;
     }
     let own = || match &t.codec {
-        Codec::Avc | Codec::Hevc => {
+        Codec::Avc | Codec::Hevc | Codec::Vvc => {
             let mut sets = raw::sets(&t.codec, &t.private);
             for b in heads {
                 sets.extend(raw::sets(&t.codec, b))
             }
             sets.iter().find_map(|s| match t.codec {
                 Codec::Avc => avc::shape(s),
-                _ => hevc::shape(s),
+                Codec::Hevc => hevc::shape(s),
+                _ => vvc::shape(s),
             })
         }
         Codec::Mpeg => std::iter::once(&t.private)
