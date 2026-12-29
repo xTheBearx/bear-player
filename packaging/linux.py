@@ -12,11 +12,11 @@ version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 dest = target / f"bear-player_{version}_{arch}.deb"
 binary = target / "bear-player"
-# The program starts only with a C library that is at least as new as the one it
-# was built with asks for. Weak symbols may be missing.
-symbols = subprocess.check_output(["readelf", "--dyn-syms", "--wide", binary], text=True)
-needs = [tuple(map(int, v.split("."))) for line in symbols.splitlines() if " WEAK " not in line
-         for v in re.findall(r"@GLIBC_([0-9.]+)", line)]
+# The program starts only with a C library that has all versions it names, even
+# if weak symbols alone use one. Only a version that is itself weak may be missing.
+versions = subprocess.check_output(["readelf", "--version-info", "--wide", binary], text=True)
+needs = [tuple(map(int, v.split("."))) for v, flags in
+         re.findall(r"Name: GLIBC_([0-9.]+)\s+Flags: (.*?)\s+Version:", versions) if "WEAK" not in flags]
 libc = ".".join(map(str, max(needs)))
 if max(needs) > (2, 39):
     raise SystemExit(f"The package would need glibc {libc}. Build it on Ubuntu 24.04 or older.")
