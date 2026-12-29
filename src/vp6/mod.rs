@@ -817,7 +817,7 @@ impl Decoder {
                 }
             }
         }
-        m.picture_sized(&out, 8, color::Chroma::C420, m.signal, (w, h))
+        m.picture_sized(out.into(), 8, color::Chroma::C420, m.signal, (w, h))
     }
 }
 type Vector32 = [i32; 2];

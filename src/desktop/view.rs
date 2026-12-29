@@ -883,7 +883,7 @@ impl Bar<'_> {
     /// What the current file is, in the side panel.
     fn details(&mut self, x: i32, y: i32, w: i32, h: i32, p: &Player) -> usize {
         let theme = self.theme;
-        let Some(d) = p.loader.details() else {
+        let Some(d) = p.facts() else {
             let text = if p.loader.busy() {
                 "Reading…"
             } else {
@@ -1753,7 +1753,12 @@ pub(super) fn present(
                     Key(K::D),
                 );
                 if ui.card != bear_player::Card::Nothing {
-                    items.push(("Use the graphics card".into(), Card, ui.history.card))
+                    items.push(("Colours on the graphics card".into(), Card, ui.history.card));
+                    items.push((
+                        "Decode on the graphics card".into(),
+                        Decode,
+                        ui.history.decode,
+                    ))
                 }
                 ui.picture.menu(&mut items);
                 w - 332

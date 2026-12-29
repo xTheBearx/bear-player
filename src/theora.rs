@@ -551,7 +551,7 @@ impl Decoder {
         if signal.primaries == 0 && signal.matrix == 0 {
             signal = s.signal
         }
-        m.picture_sized(&out, 8, s.chroma, signal, (w, h))
+        m.picture_sized(out.into(), 8, s.chroma, signal, (w, h))
     }
     fn decode(&mut self, data: &[u8]) -> Option<()> {
         let s = self.setup.as_ref()?;

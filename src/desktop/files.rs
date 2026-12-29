@@ -173,6 +173,8 @@ pub struct History {
     pub skip: bool,
     /// The graphics card may convert colours.
     pub card: bool,
+    /// The graphics card may decode video.
+    pub decode: bool,
     /// A list from before it became optional still exists.
     pub(super) leftover: bool,
     pub file: Option<PathBuf>,
@@ -186,6 +188,7 @@ impl Default for History {
             keep: false,
             skip: true,
             card: true,
+            decode: false,
             leftover: false,
             file: None,
         }
@@ -236,6 +239,7 @@ impl History {
                 ("recent", v) => self.keep = v == "on",
                 ("skip", v) => self.skip = v != "off",
                 ("card", v) => self.card = v != "off",
+                ("decode", v) => self.decode = v == "on",
                 _ => (),
             }
         }
@@ -285,11 +289,12 @@ impl History {
         fs::create_dir_all(path.parent().unwrap())?;
         let on = |v| if v { "on" } else { "off" };
         let mut s = format!(
-            "look={}\nrecent={}\nskip={}\ncard={}\n",
+            "look={}\nrecent={}\nskip={}\ncard={}\ndecode={}\n",
             self.look.name(),
             on(self.keep),
             on(self.skip),
-            on(self.card)
+            on(self.card),
+            on(self.decode)
         );
         if let Some(i) = self.accent {
             s.push_str(&format!("accent={i}\n"))

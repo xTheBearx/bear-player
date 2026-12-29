@@ -1206,7 +1206,7 @@ fn output<D>(
     if signal.matrix == usize::MAX {
         signal.matrix = 0
     }
-    m.picture_sized(&bytes, depth, chroma, signal, (w, h))
+    m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
 }
 /// Split a byte stream at its start codes.
 pub(crate) fn units(b: &[u8]) -> impl Iterator<Item = &[u8]> {

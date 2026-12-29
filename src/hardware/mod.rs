@@ -180,7 +180,12 @@ pub(crate) struct Session {
 impl Session {
     /// None if the system has no such thing.
     pub fn new() -> Option<Self> {
-        let devices = devices();
+        let mut devices = devices();
+        // One of several cards, counted from 1.
+        let one = std::env::var("BEAR_CARD").ok().and_then(|v| v.parse().ok());
+        if let Some(n) = one.filter(|&n: &usize| n > 0) {
+            devices = devices.into_iter().skip(n - 1).take(1).collect()
+        }
         (!devices.is_empty()).then(|| Self {
             devices: Arc::new(devices),
             state: Default::default(),
@@ -251,7 +256,10 @@ impl Sheet {
     pub fn planar(&self, [x, y, w, h]: [usize; 4]) -> Vec<u8> {
         let size = if self.depth > 8 { 2 } else { 1 };
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let mut out = vec![0; (w * h + 2 * cw * ch) * size];
+        // With room for what may follow, so that it need not move.
+        let bytes = (w * h + 2 * cw * ch) * size;
+        let mut out = Vec::with_capacity(bytes + 16);
+        out.resize(bytes, 0);
         let (luma, chroma) = out.split_at_mut(w * h * size);
         let line = |at: usize| &self.data[at * self.stride..];
         if size == 1 {
@@ -299,7 +307,7 @@ impl Sheet {
             return crate::planar::show(m, &self.planes(w, h), self.depth, chroma, signal);
         }
         m.native = Some((self.depth, chroma, signal));
-        m.picture(&self.planar([0, 0, w, h]), self.depth, chroma, signal)
+        m.picture_owned(self.planar([0, 0, w, h]), self.depth, chroma, signal)
     }
     /// The planes as wide samples.
     pub fn planes(&self, w: usize, h: usize) -> [crate::planar::Plane; 3] {

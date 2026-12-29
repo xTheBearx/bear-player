@@ -36,7 +36,17 @@ impl Media {
         chroma: color::Chroma,
         signal: color::Signal,
     ) -> Option<()> {
-        self.picture_sized(data, depth, chroma, signal, (self.w, self.h))
+        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
+    }
+    /// The same for a picture that need not be copied.
+    pub(super) fn picture_owned(
+        &mut self,
+        data: Vec<u8>,
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
     }
     /// Leave pictures unconverted that this card can convert. `Planes::read`
     /// tells how they are stored.
@@ -55,7 +65,7 @@ impl Media {
     /// Queue a picture whose size may differ from the first one's.
     pub(super) fn picture_sized(
         &mut self,
-        data: &[u8],
+        mut data: std::borrow::Cow<[u8]>,
         depth: usize,
         chroma: color::Chroma,
         signal: color::Signal,
@@ -64,18 +74,19 @@ impl Media {
         self.native = Some((depth, chroma, signal));
         self.room()?;
         if native() {
-            self.frames.push(data.to_vec());
+            self.frames.push(data.into_owned());
             return Some(());
         }
         let planes = color::Planes::new(depth, chroma, signal, (w, h));
         if (w, h) == (self.w, self.h)
             && planes.fits(self.card)
-            && let Some(picture) = planes.pack(data, w, h)
+            && let Some(tag) = planes.tag(data.len(), w, h)
         {
-            self.frames.push(picture);
+            data.to_mut().extend(tag);
+            self.frames.push(data.into_owned());
             return Some(());
         }
-        let mut rgb = signal.convert(data, w, h, depth, chroma)?;
+        let mut rgb = signal.convert(&data, w, h, depth, chroma)?;
         if (w, h) != (self.w, self.h) {
             rgb = color::resize(&rgb, (w, h), (self.w, self.h))
         }

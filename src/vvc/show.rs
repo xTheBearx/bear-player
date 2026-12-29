@@ -96,7 +96,7 @@ impl Current {
         if signal.matrix == usize::MAX {
             signal.matrix = 0
         }
-        m.picture_sized(&bytes, depth, chroma, signal, (w, h))
+        m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
     }
     /// Describe the picture for the frame inspector, by 16x16 blocks.
     pub fn info(&self, side: &Side) -> Arc<crate::FrameInfo> {

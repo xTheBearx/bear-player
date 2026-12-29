@@ -84,7 +84,7 @@ impl Current {
             let [x, y, w, h] = s.window;
             let signal = s.signal.unwrap_or(m.signal);
             let planar = sheet.planar([x, y, w, h]);
-            m.picture_sized(&planar, depth, Chroma::C420, signal, (w, h))?;
+            m.picture_sized(planar.into(), depth, Chroma::C420, signal, (w, h))?;
             Some(m)
         })
     }

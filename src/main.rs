@@ -223,6 +223,7 @@ impl Player {
         {
             let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
             m.keep_planes(card.unwrap_or_default());
+            m.decode_on_card(self.ui.history.decode);
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];

@@ -3,7 +3,8 @@
 //
 // hardware [--limit N] [--once] FILE...
 //
-// --once leaves out the comparison and the jumps, and only plays.
+// --once leaves out the comparison and the jumps, and only plays. BEAR_CARD=2
+// takes the second of several cards.
 use bear_player::Media;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -19,13 +20,17 @@ fn count(m: &Media, limit: usize) -> usize {
         .take_while(|&i| m.timeline.start(i, m.fps) < duration - 1e-9)
         .count()
 }
-/// Play in order. Returns milliseconds and the pictures made by the card.
+/// Play in order. Returns the milliseconds after the first picture, which the
+/// processor always decodes, and the number of pictures made by the card.
 fn play(path: &Path, card: bool, limit: usize) -> Result<(f64, usize), String> {
     let mut m = open(path, card)?;
     let n = count(&m, limit);
-    let start = Instant::now();
+    let mut start = Instant::now();
     let mut made = 0;
     for i in 0..n {
+        if i == 1 {
+            start = Instant::now()
+        }
         m.prepare(i)?;
         made += m.decoding_device().is_some() as usize
     }

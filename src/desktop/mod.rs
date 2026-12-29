@@ -122,6 +122,7 @@ enum Action {
     Reload,
     Remember(bool),
     Card,
+    Decode,
     SkipMissing,
     Group(usize),
     FileType(usize),
@@ -200,6 +201,19 @@ pub struct Desktop {
     hidden: bool,
 }
 impl Player {
+    /// The details of the file, and what decodes its video.
+    fn facts(&self) -> Option<bear_player::Details> {
+        let mut d = self.loader.details()?.clone();
+        let m = self.media.as_ref().filter(|m| m.video);
+        if self.ui.history.decode
+            && let Some(m) = m
+            && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
+        {
+            let device = m.device().unwrap_or("Processor".into());
+            s.rows.push(("Decoded by".into(), device))
+        }
+        Some(d)
+    }
     pub(super) fn clear_preview(&mut self) {
         self.ui.capture.clear_preview();
         self.ui.bitmaps.clear();
@@ -923,6 +937,19 @@ impl Player {
                 self.ui.menu = Some(Menu::Video);
                 self.store()
             }
+            Action::Decode => {
+                self.ui.history.decode = !self.ui.history.decode;
+                self.ui.menu = Some(Menu::Video);
+                self.ui.page = page;
+                if let Some(m) = &mut self.media {
+                    m.decode_on_card(self.ui.history.decode)
+                }
+                if self.media.as_ref().is_some_and(|m| m.video && !m.live) {
+                    // What is there was still decoded the other way.
+                    self.seek(self.pos)
+                }
+                self.store()
+            }
             Action::Remember(on) => {
                 if let Err(e) = self.ui.history.remember(on) {
                     self.msg = format!("Settings error · {e}")
@@ -936,7 +963,7 @@ impl Player {
                 self.ui.scroll = 0
             }
             Action::Copy => {
-                if let Some(d) = self.loader.details() {
+                if let Some(d) = self.facts() {
                     let clipboard = c.window().subsystem().clipboard();
                     self.msg = match clipboard.set_clipboard_text(&d.text()) {
                         Ok(()) => "Details copied".into(),
@@ -1679,6 +1706,15 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     );
     press(p, &mut c, &|a| matches!(a, Action::Details));
     view::present(&mut surface, &mut c, &font, p).unwrap();
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    // Such video is not for a card, if there is one.
+    let facts = p.facts().unwrap();
+    assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    p.action(Action::Hide, &mut c).unwrap();
+    assert_eq!(p.facts().unwrap().get("Video", "Decoded by"), None);
     assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
     press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
     view::present(&mut surface, &mut c, &font, p).unwrap();

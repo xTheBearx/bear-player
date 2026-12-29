@@ -146,6 +146,15 @@ impl Loader {
         Some(event)
     }
 }
+/// What a player wants of the graphics card, and what it got.
+#[derive(Default)]
+struct Wish {
+    /// The colours that it converts.
+    card: Card,
+    decode: bool,
+    /// The one that decodes.
+    device: Option<String>,
+}
 struct Image {
     info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
@@ -229,7 +238,7 @@ pub struct Playback {
     pub frames: Vec<Vec<u8>>,
     /// The colours of the picture, unless it is RGB.
     pub planes: Option<Planes>,
-    card: Arc<Mutex<Card>>,
+    wish: Arc<Mutex<Wish>>,
     pub samples: Vec<[f32; 2]>,
     /// Stretches of time without data in the file.
     pub missing: Vec<(f64, f64)>,
@@ -303,7 +312,7 @@ impl Playback {
             samples: vec![],
             frames: vec![],
             planes: None,
-            card: Arc::default(),
+            wish: Arc::default(),
             missing: media.missing().to_vec(),
             notice: media.notice().map(String::from),
             turns: media.turns(),
@@ -315,7 +324,7 @@ impl Playback {
             streamed: media.is_streaming(),
         };
         let (video, audio, duration) = (state.video, state.audio, state.duration);
-        let card = state.card.clone();
+        let wish = state.wish.clone();
         let working = Working::new();
         std::thread::Builder::new()
             .name("bear-decode".into())
@@ -329,7 +338,7 @@ impl Playback {
                         job = newer
                     }
                     let has = (video, audio);
-                    if let Err(e) = produce(&mut media, &job, has, duration, &stop, &card) {
+                    if let Err(e) = produce(&mut media, &job, has, duration, &stop, &wish) {
                         let _ = job.output.send(Err(e));
                     }
                 }
@@ -394,7 +403,7 @@ impl Playback {
     /// Pictures may come with the colours they were stored in, for this card
     /// to convert. One that is there already is converted if it is not able.
     pub fn keep_planes(&mut self, card: Card) {
-        *self.card.lock().unwrap() = card;
+        self.wish.lock().unwrap().card = card;
         let able = |p: &mut Planes| match card {
             Card::Nothing => false,
             Card::Fixed => p.basic().is_some(),
@@ -406,6 +415,14 @@ impl Playback {
         {
             *data = rgb
         }
+    }
+    /// Let the graphics card decode the video if it can.
+    pub fn decode_on_card(&mut self, on: bool) {
+        self.wish.lock().unwrap().decode = on
+    }
+    /// The graphics card that decoded the last picture, if one did.
+    pub fn device(&self) -> Option<String> {
+        self.wish.lock().unwrap().device.clone()
     }
     pub fn poll(&mut self, time: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
@@ -481,12 +498,12 @@ fn produce(
     (video, audio): (bool, bool),
     duration: f64,
     stop: &Arc<AtomicBool>,
-    card: &Mutex<Card>,
+    wish: &Mutex<Wish>,
 ) -> Result<(), String> {
     if media.is_radio() && video {
         for index in 0.. {
             let start = Instant::now();
-            media.keep_planes(*card.lock().unwrap());
+            media.keep_planes(wish.lock().unwrap().card);
             let image = media.next_rtp_frame()?.map(|pixels| Image {
                 index,
                 info: media.info.clone(),
@@ -565,8 +582,12 @@ fn produce(
         loop {
             let start = Instant::now();
             let image = if need_image {
-                media.keep_planes(*card.lock().unwrap());
+                let Wish { card, decode, .. } = *wish.lock().unwrap();
+                media.keep_planes(card);
+                media.decode_on_card(decode);
                 media.prepare(frame)?;
+                let device = media.decoding_device();
+                wish.lock().unwrap().device = device;
                 let index = frame.saturating_sub(media.origin()).min(
                     media
                         .frames

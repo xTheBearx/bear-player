@@ -306,8 +306,9 @@ impl Planes {
             Card::Any => (8..=16).contains(&self.depth),
         }
     }
-    /// The picture with its tag, unless that could be taken for RGB.
-    pub(crate) fn pack(self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    /// What belongs behind a picture of this length, unless that could be
+    /// taken for RGB.
+    pub(crate) fn tag(self, length: usize, w: usize, h: usize) -> Option<[u8; TAG]> {
         let s = self.signal;
         let tag = [
             self.depth,
@@ -319,15 +320,9 @@ impl Planes {
             0,
             0,
         ];
-        let tag = tag.map(|v| u8::try_from(v).ok());
-        let size = data.len() + TAG;
-        if data.len() != self.bytes(w, h) || size == w * h * 3 || tag.contains(&None) {
-            return None;
-        }
-        let mut out = Vec::with_capacity(size);
-        out.extend_from_slice(data);
-        out.extend(tag.iter().flatten());
-        Some(out)
+        let small = tag.iter().all(|&v| v < 256);
+        let fine = length == self.bytes(w, h) && length + TAG != w * h * 3 && small;
+        fine.then(|| tag.map(|v| v as u8))
     }
     /// How a picture is stored, or None for RGB.
     pub fn read(picture: &[u8], w: usize, h: usize) -> Option<Self> {
