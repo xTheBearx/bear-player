@@ -492,16 +492,7 @@ impl Player {
         self.ui.captions.clear();
         if let Some(m) = &self.media {
             let duration = m.duration();
-            for (i, cues) in m.subtitle_tracks().iter().enumerate() {
-                self.ui.captions.push((
-                    format!(
-                        "Embedded {} {}",
-                        i + 1,
-                        m.languages.get(i).map(String::as_str).unwrap_or("")
-                    ),
-                    cues.clone(),
-                ))
-            }
+            self.ui.captions = embedded(m);
             // An explicit tab, bookmark or disc position takes priority
             // over history. Seek just once, before saving the new position.
             if let Some(target) = self.ui.lib.pending.take() {
@@ -511,12 +502,33 @@ impl Player {
             }
         }
         self.discover_captions(abs);
-        self.ui.offset = if self.ui.lib.filter == 0 && self.ui.lib.query.is_empty() {
-            self.idx.saturating_sub(2)
-        } else {
-            0
-        };
         self.remember()
+    }
+    /// More may be known of a file that began to play before it was read.
+    pub fn learn(&mut self) {
+        let Some(m) = &mut self.media else { return };
+        let facts = m.learn();
+        if !std::mem::take(&mut m.fresh) {
+            return;
+        }
+        let mut fonts = std::mem::take(&mut m.fonts);
+        fonts.append(&mut self.ui.sub.fonts);
+        self.ui.sub.fonts = fonts;
+        // Captions of other files follow those of the film.
+        let new = embedded(m);
+        let old = self.ui.captions.len().min(new.len());
+        let i = self.ui.caption;
+        if i < old && self.ui.captions[i].1 == self.cues {
+            self.cues = new[i].1.clone()
+        }
+        self.ui.captions.splice(..old, new);
+        if let Some(facts) = facts {
+            self.loader.learn(facts.details);
+            if let Some(m) = self.media.take() {
+                self.watch_growth(&m);
+                self.media = Some(m)
+            }
+        }
     }
     fn reorder(&mut self, i: usize, j: usize) {
         if i == j || i >= self.list.len() || j >= self.list.len() {
@@ -1212,6 +1224,14 @@ impl Player {
         }
     }
 }
+/// The captions that a film brings itself, with their names.
+fn embedded(m: &Playback) -> Vec<(String, Vec<Cue>)> {
+    let name = |i: usize| m.languages.get(i).map_or("", String::as_str);
+    let tracks = m.subtitle_tracks().iter().enumerate();
+    tracks
+        .map(|(i, cues)| (format!("Embedded {} {}", i + 1, name(i)), cues.clone()))
+        .collect()
+}
 fn disc_entries(path: &std::path::Path) -> Option<Vec<PathBuf>> {
     if path
         .extension()
@@ -1589,10 +1609,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         // The view limits this to the length of the text.
                         p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
                     } else {
-                        p.ui.offset =
-                            p.ui.offset
-                                .saturating_add_signed(-(y as isize))
-                                .min(p.list.len().saturating_sub(1))
+                        // The view limits this to the length of the list.
+                        p.ui.offset = p.ui.offset.saturating_add_signed(-(y as isize))
                     }
                     continue;
                 }

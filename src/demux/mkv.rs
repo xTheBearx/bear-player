@@ -113,6 +113,7 @@ pub fn lace(b: &[u8], mode: u8) -> Option<(usize, Vec<usize>)> {
         .all(|&n| n > 0)
         .then_some((total - s.len(), sizes))
 }
+#[derive(Clone)]
 struct State {
     id: usize,
     delay: f64,
@@ -342,22 +343,52 @@ pub fn guess(b: &[u8]) -> Option<Track> {
     }
     Some(t)
 }
-pub fn parse(input: &mut Input) -> Option<Layout> {
-    let mut layout = Layout::new("Matroska");
-    let mut states: Vec<State> = vec![];
-    let mut scale = 1e-3;
-    let end = input.len;
-    let mut pos = 0;
-    let mut budget = 64usize << 20;
-    let mut total = 0;
-    let mut clusters = 0;
-    let mut last = 0f64;
-    let mut lost = std::collections::HashSet::new();
-    let mut gaps = 0;
-    while pos < end {
+/// Reads a file element by element, from any cluster on. What it knows by then
+/// can be used at any time.
+#[derive(Clone)]
+pub(crate) struct Reader {
+    layout: Layout,
+    states: Vec<State>,
+    scale: f64,
+    end: u64,
+    /// The next element, and the first one of the segment.
+    pos: u64,
+    base: u64,
+    budget: usize,
+    total: usize,
+    clusters: usize,
+    /// The latest time so far.
+    last: f64,
+    lost: std::collections::HashSet<usize>,
+    gaps: usize,
+}
+impl Reader {
+    fn new(input: &Input) -> Self {
+        Self {
+            layout: Layout::new("Matroska"),
+            states: vec![],
+            scale: 1e-3,
+            end: input.len,
+            pos: 0,
+            base: 0,
+            budget: 64 << 20,
+            total: 0,
+            clusters: 0,
+            last: 0.,
+            lost: Default::default(),
+            gaps: 0,
+        }
+    }
+    /// Read one element. False at the end of the file.
+    pub fn step(&mut self, input: &mut Input) -> Option<bool> {
+        if self.pos >= self.end {
+            return Some(false);
+        }
+        let end = self.end;
+        let layout = &mut self.layout;
         index::active()?;
-        let here = pos;
-        let known = header(input, pos).filter(|h| {
+        let here = self.pos;
+        let known = header(input, self.pos).filter(|h| {
             matches!(
                 h.0,
                 0x1a45dfa3
@@ -377,34 +408,35 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         let Some((id, body, stop)) = known else {
             // Find the next cluster by its identifier and time element.
             layout.damaged = true;
-            gaps += 1;
+            self.gaps += 1;
             let next = input.find(here + 1, end, 32, |b| {
                 b.starts_with(&[0x1f, 0x43, 0xb6, 0x75])
                     && b.len() >= 14
                     && (5..14).any(|i| matches!(b[i], 0xe7 | 0xec | 0xbf | 0xab))
             });
             match next {
-                Some(p) => pos = p,
-                None => break,
+                Some(p) => self.pos = p,
+                None => return Some(false),
             }
-            continue;
+            return Some(true);
         };
         if id == SEGMENT {
-            pos = body;
+            self.pos = body;
+            self.base = body;
             if let Some(stop) = stop {
                 layout.truncated(end, stop)
             }
-            continue;
+            return Some(true);
         }
         let stop = match (id, stop) {
             (CLUSTER, None) => end,
             (_, Some(s)) => s,
-            _ => break,
+            _ => return Some(false),
         };
         let whole = stop <= end;
         if id != CLUSTER {
             let n = stop.saturating_sub(body) as usize;
-            pos = stop;
+            self.pos = stop;
             if !whole
                 || !matches!(
                     id,
@@ -412,7 +444,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 )
                 || n > 64 << 20
             {
-                continue;
+                return Some(true);
             }
             let data = input.get(body, n)?.to_vec();
             match id {
@@ -423,10 +455,10 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 }
                 0x1549a966 => {
                     if let Some(v) = element(&data, 0x2ad7b1).and_then(uint) {
-                        scale = v as f64 / 1e9
+                        self.scale = v as f64 / 1e9
                     }
                     if let Some(d) = element(&data, 0x4489).and_then(float) {
-                        layout.duration = d * scale
+                        layout.duration = d * self.scale
                     }
                     for (key, name) in [
                         (0x7ba9, "Title"),
@@ -438,11 +470,11 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                         }
                     }
                 }
-                0x1654ae6b if layout.tracks.is_empty() || states.is_empty() => {
+                0x1654ae6b if layout.tracks.is_empty() || self.states.is_empty() => {
                     for (_, track) in elements(&data).filter(|x| x.0 == 0xae) {
                         if let Some((t, s)) = describe(track) {
                             layout.tracks.push(t);
-                            states.push(s)
+                            self.states.push(s)
                         }
                     }
                 }
@@ -458,19 +490,19 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     }
                 }
                 0x1043a770 => layout.chapters = chapters::mkv(&data).unwrap_or_default(),
-                0x1254c367 => tags(&mut layout, &data),
+                0x1254c367 => tags(layout, &data),
                 _ => (),
             }
-            continue;
+            return Some(true);
         }
-        clusters += 1;
+        self.clusters += 1;
         let mut at = body;
         let mut clock = 0f64;
         let limit = stop.min(end);
-        pos = limit;
+        self.pos = limit;
         while at < limit {
             let Some((id, s, e)) = header(input, at) else {
-                pos = at;
+                self.pos = at;
                 break;
             };
             if matches!(
@@ -478,7 +510,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 CLUSTER | 0x1c53bb6b | 0x1254c367 | 0x1941a469 | 0x1043a770 | 0x114d9b74
             ) {
                 // The next element ends a cluster of unknown length.
-                pos = at;
+                self.pos = at;
                 break;
             }
             let known = child(id);
@@ -499,7 +531,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     };
                     if let Some(p) = next {
                         layout.damaged = true;
-                        gaps += 1;
+                        self.gaps += 1;
                         at = p;
                         continue;
                     }
@@ -507,8 +539,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                         layout.damaged = true
                     }
                     // Look for a cluster inside the damaged one.
-                    pos = if limit == end { end } else { at + 1 };
-                    gaps += 1;
+                    self.pos = if limit == end { end } else { at + 1 };
+                    self.gaps += 1;
                     break;
                 }
             };
@@ -565,19 +597,19 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             if b.len() < 4 {
                 continue;
             }
-            let time = (clock + i16::from_be_bytes([b[0], b[1]]) as f64) * scale;
+            let time = (clock + i16::from_be_bytes([b[0], b[1]]) as f64) * self.scale;
             let flags = b[2];
             let data = s + (head.len() - b.len() + 3) as u64;
-            let mut i = states.iter().position(|s| s.id == number);
-            if i.is_none() && !lost.contains(&number) {
+            let mut i = self.states.iter().position(|s| s.id == number);
+            if i.is_none() && !self.lost.contains(&number) {
                 // The track list was in a missing part.
                 let first = input.get(data, (e - data) as usize)?.to_vec();
                 match guess(&first).filter(|_| flags & 6 == 0) {
                     Some(t) => {
-                        i = Some(states.len());
+                        i = Some(self.states.len());
                         layout.tracks.push(t);
                         layout.damaged = true;
-                        states.push(State {
+                        self.states.push(State {
                             id: number,
                             delay: 0.,
                             step: 0.,
@@ -586,29 +618,29 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                             styles: Default::default(),
                         })
                     }
-                    None if lost.len() < 64 && total < 4096 => (),
+                    None if self.lost.len() < 64 && self.total < 4096 => (),
                     None => {
-                        lost.insert(number);
+                        self.lost.insert(number);
                     }
                 }
             }
             let Some(i) = i else {
-                total += 1;
+                self.total += 1;
                 continue;
             };
-            let (t, state) = (&mut layout.tracks[i], &mut states[i]);
-            let broken = std::mem::replace(&mut state.gaps, gaps) != gaps;
-            last = last.max(time);
-            total += 1;
-            if total > COUNT {
+            let (t, state) = (&mut layout.tracks[i], &mut self.states[i]);
+            let broken = std::mem::replace(&mut state.gaps, self.gaps) != self.gaps;
+            self.last = self.last.max(time);
+            self.total += 1;
+            if self.total > COUNT {
                 return None;
             }
             if t.codec.text() {
                 let n = (e - data) as usize;
-                if n > budget {
+                if n > self.budget {
                     continue;
                 }
-                budget -= n;
+                self.budget -= n;
                 let mut value = input.get(data, n)?.to_vec();
                 if state.zipped {
                     let Some(v) = crate::inflate::expand(&value, 1 << 20) else {
@@ -617,7 +649,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     value = v
                 }
                 let value = String::from_utf8_lossy(&value).into_owned();
-                let length = length.map_or(state.step.max(2.), |v| v as f64 * scale);
+                let length = length.map_or(state.step.max(2.), |v| v as f64 * self.scale);
                 if let Some(v) = cue(&value, t.codec == Codec::Script, &state.styles) {
                     t.cues.push((time, time + length, v))
                 }
@@ -648,7 +680,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 } else if let Some(v) = length
                     && t.codec.video()
                 {
-                    p.length = (v as f64 * scale) as f32
+                    p.length = (v as f64 * self.scale) as f32
                 }
                 let head = input.peek(at, n.min(16));
                 p.first = head.first().copied().unwrap_or(0);
@@ -665,39 +697,137 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 t.packets.push(p)
             }
         }
+        Some(true)
     }
-    for (t, s) in layout.tracks.iter_mut().zip(&states) {
-        t.skip = s.delay;
-        // The Opus header repeats the delay for files without the element.
-        if t.codec == Codec::Opus && s.delay == 0. {
-            t.skip = t
-                .private
-                .get(10..12)
-                .map_or(0., |b| u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.);
-            for p in &mut t.packets {
-                p.time -= t.skip
+    /// The latest time so far.
+    pub fn last(&self) -> f64 {
+        self.last
+    }
+    pub fn damaged(&self) -> bool {
+        self.layout.damaged
+    }
+    pub fn finish(self) -> Option<Layout> {
+        let Self {
+            mut layout,
+            states,
+            end,
+            clusters,
+            last,
+            ..
+        } = self;
+        for (t, s) in layout.tracks.iter_mut().zip(&states) {
+            t.skip = s.delay;
+            // The Opus header repeats the delay for files without the element.
+            if t.codec == Codec::Opus && s.delay == 0. {
+                t.skip = t
+                    .private
+                    .get(10..12)
+                    .map_or(0., |b| u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.);
+                for p in &mut t.packets {
+                    p.time -= t.skip
+                }
             }
         }
+        if clusters == 0 {
+            return None;
+        }
+        if layout.duration > 0. && layout.expected > end {
+            layout.duration = layout.duration.max(last)
+        } else if layout.duration < last || layout.duration > last + 60. && !layout.damaged {
+            layout.duration = 0.
+        }
+        let missing_start = layout
+            .tracks
+            .iter()
+            .flat_map(|t| t.packets.first())
+            .all(|p| p.time > 1.);
+        layout.origin = (layout.damaged && missing_start).then_some(0.);
+        layout
+            .tracks
+            .iter()
+            .any(|t| !t.packets.is_empty())
+            .then_some(layout)
     }
-    if clusters == 0 {
-        return None;
+}
+/// What an undamaged file tells before its first cluster and in its cues, so
+/// that reading can begin anywhere.
+pub(crate) struct Head {
+    start: Reader,
+    /// Times and clusters of key pictures.
+    cues: Vec<(f64, u64)>,
+}
+impl Head {
+    pub fn read(input: &mut Input) -> Option<Self> {
+        let mut start = Reader::new(input);
+        let mut place = None;
+        loop {
+            let (id, body, stop) = header(input, start.pos)?;
+            match id {
+                CLUSTER => break,
+                0x1c53bb6b => place = Some(start.pos),
+                0x114d9b74 if place.is_none() => {
+                    let n = stop?.checked_sub(body).filter(|&n| n < 1 << 16)?;
+                    let list = input.get(body, n as usize)?.to_vec();
+                    let mut entries = elements(&list).filter(|e| e.0 == 0x4dbb);
+                    let cues = entries.find(|e| element(e.1, 0x53ab) == Some(b"\x1c\x53\xbb\x6b"));
+                    let offset = cues.and_then(|e| element(e.1, 0x53ac)).and_then(uint);
+                    place = offset.and_then(|v| start.base.checked_add(v))
+                }
+                _ => (),
+            }
+            if !start.step(input)? {
+                return None;
+            }
+        }
+        let (id, body, stop) = header(input, place?)?;
+        let n = stop?.checked_sub(body).filter(|&n| n < 32 << 20)?;
+        // Nothing lasts longer than a month.
+        let sane = start.layout.duration > 0. && start.layout.duration < 3e6;
+        if id != 0x1c53bb6b || start.layout.damaged || !sane {
+            return None;
+        }
+        let video = start.layout.tracks.iter().position(|t| t.codec.video())?;
+        let track = start.states[video].id as u64;
+        let data = input.get(body, n as usize)?.to_vec();
+        let mut cues = vec![];
+        for (_, point) in elements(&data).filter(|e| e.0 == 0xbb) {
+            let time = element(point, 0xb3).and_then(uint)? as f64 * start.scale;
+            for (_, at) in elements(point).filter(|e| e.0 == 0xb7) {
+                let value = |key| element(at, key).and_then(uint);
+                let pos = start.base.checked_add(value(0xf1)?)?;
+                if value(0xf7) == Some(track) && pos >= start.pos && pos < input.len {
+                    cues.push((time, pos))
+                }
+            }
+        }
+        cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!cues.is_empty()).then_some(Self { start, cues })
     }
-    if layout.duration > 0. && layout.expected > end {
-        layout.duration = layout.duration.max(last)
-    } else if layout.duration < last || layout.duration > last + 60. && !layout.damaged {
-        layout.duration = 0.
+    pub fn duration(&self) -> f64 {
+        self.start.layout.duration
     }
-    let missing_start = layout
-        .tracks
-        .iter()
-        .flat_map(|t| t.packets.first())
-        .all(|p| p.time > 1.);
-    layout.origin = (layout.damaged && missing_start).then_some(0.);
-    layout
-        .tracks
-        .iter()
-        .any(|t| !t.packets.is_empty())
-        .then_some(layout)
+    pub fn tracks(&self) -> &[Track] {
+        &self.start.layout.tracks
+    }
+    /// Reads from the first cluster on.
+    pub fn first(&self) -> Reader {
+        self.start.clone()
+    }
+    /// Reads from the last key picture before a time on, if that is not in the
+    /// first cluster.
+    pub fn from(&self, time: f64) -> Option<Reader> {
+        let n = self.cues.partition_point(|c| c.0 <= time);
+        let pos = self.cues[..n].last()?.1;
+        (pos > self.start.pos).then(|| Reader {
+            pos,
+            ..self.start.clone()
+        })
+    }
+}
+pub fn parse(input: &mut Input) -> Option<Layout> {
+    let mut reader = Reader::new(input);
+    while reader.step(input)? {}
+    reader.finish()
 }
 fn tags(layout: &mut Layout, data: &[u8]) {
     for (_, tag) in elements(data).filter(|v| v.0 == 0x7373) {

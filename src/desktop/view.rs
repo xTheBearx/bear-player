@@ -511,6 +511,8 @@ struct Bar<'a> {
     covers: Vec<Rect>,
     /// The title row of the queue.
     head: Option<Rect>,
+    /// The first file that the queue shows, within the length of the list.
+    offset: usize,
     mouse: (i32, i32),
     theme: Theme,
 }
@@ -1125,6 +1127,7 @@ pub(super) fn present(
         buttons: vec![],
         covers: vec![],
         head: None,
+        offset: ui.offset,
         mouse: ui.mouse,
         theme,
     };
@@ -1601,6 +1604,7 @@ pub(super) fn present(
                 b.buttons.push((rect(0, 0, w, floor), Hide));
                 b.sound(x, below, h, p);
                 p.ui.scroll = scroll;
+                p.ui.offset = b.offset;
                 p.ui.track = track;
                 (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
                 b.c.present();
@@ -1966,6 +1970,7 @@ pub(super) fn present(
         p.ui.page = page;
     }
     p.ui.scroll = scroll;
+    p.ui.offset = b.offset;
     p.ui.track = track;
     (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
     p.ui.covers = b.covers;

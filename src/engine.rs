@@ -1,7 +1,7 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
-use bear_player::{Card, Details, Planes};
+use bear_player::{Card, Details, Facts, Planes};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
@@ -38,6 +38,9 @@ impl Loader {
     }
     pub fn details(&self) -> Option<&Details> {
         self.details.as_deref()
+    }
+    pub fn learn(&mut self, details: Details) {
+        self.details = Some(Arc::new(details))
     }
     pub fn adopt_details(&mut self, from: &mut Self) {
         self.details = from.details.take();
@@ -118,7 +121,27 @@ struct Image {
     planes: Option<Planes>,
     pixels: Vec<u8>,
 }
+/// What the decoder knows of the file from a chunk on, which may be more than
+/// before.
+struct Known {
+    timeline: bear_player::Timeline,
+    fps: f64,
+    /// How many places the pictures before have moved on the timeline.
+    moved: isize,
+    captions: Option<Vec<Vec<Cue>>>,
+}
+impl Known {
+    fn new(media: &mut Media, moved: isize) -> Self {
+        Self {
+            timeline: media.timeline.clone(),
+            fps: media.fps,
+            moved,
+            captions: media.fresh_captions(),
+        }
+    }
+}
 struct Chunk {
+    known: Option<Known>,
     recovered: u64,
     image: Option<Image>,
     pcm: Vec<[f32; 2]>,
@@ -205,6 +228,13 @@ pub struct Playback {
     pub decode_ms: f64,
     pub stalls: u64,
     pub waiting: bool,
+    /// What becomes known once all of the file has been read.
+    facts: Option<Receiver<Facts>>,
+    learned: bool,
+    /// The captions have changed since the player took them.
+    pub fresh: bool,
+    /// Fonts that the file brought.
+    brought: usize,
     #[cfg(test)]
     streamed: bool,
 }
@@ -215,7 +245,12 @@ impl Playback {
         let capacity = (48 * 1024 * 1024 / (size.0 * size.1 * 3).max(1)).clamp(1, 6);
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
+        let facts = media.read_rest(stop.clone());
         let mut state = Self {
+            facts,
+            learned: false,
+            fresh: false,
+            brought: 0,
             _stop: Stop(stop.clone()),
             tx,
             rx: mpsc::channel().1,
@@ -274,6 +309,7 @@ impl Playback {
             #[cfg(test)]
             streamed: media.is_streaming(),
         };
+        state.brought = state.fonts.len();
         let (video, audio, duration) = (state.video, state.audio, state.duration);
         let wish = state.wish.clone();
         let working = Working::new();
@@ -283,14 +319,14 @@ impl Playback {
             .spawn(move || {
                 // The file is closed before the count goes down.
                 let _working = working;
-                let mut media = media;
+                let (mut media, mut duration) = (media, duration);
                 while let Ok(mut job) = commands.recv() {
                     while let Ok(newer) = commands.try_recv() {
                         job = newer
                     }
                     let has = (video, audio);
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        produce(&mut media, &job, (has, size), duration, &stop, &wish)
+                        produce(&mut media, &job, (has, size), &mut duration, &stop, &wish)
                     }));
                     let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
                     if let Err(e) = result {
@@ -307,6 +343,36 @@ impl Playback {
     }
     pub fn duration(&self) -> f64 {
         self.duration
+    }
+    fn sort_chapters(&mut self) {
+        self.chapters.retain(|(t, _)| *t < self.duration);
+        self.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.chapters.dedup_by(|a, b| a.0 == b.0)
+    }
+    /// What became known when all of the file had been read, once.
+    pub fn learn(&mut self) -> Option<Facts> {
+        let mut facts = match self.facts.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            other => other.ok(),
+        };
+        self.facts = None;
+        if let Some(f) = &mut facts {
+            self.learned = true;
+            self.duration = f.duration;
+            self.tracks = f.tracks;
+            self.captions = std::mem::take(&mut f.captions);
+            self.languages = std::mem::take(&mut f.languages);
+            self.missing = std::mem::take(&mut f.missing);
+            self.notice = f.notice.take();
+            self.chapters.append(&mut f.chapters);
+            self.sort_chapters();
+            if f.fonts.len() > self.brought {
+                let fonts = std::mem::take(&mut f.fonts).into_iter();
+                self.fonts = fonts.filter_map(Font::from_bytes).map(Arc::new).collect()
+            }
+            self.fresh = true
+        }
+        facts
     }
     pub fn origin(&self) -> usize {
         self.origin
@@ -385,7 +451,6 @@ impl Playback {
     /// Buffer ahead of the mix cursor, keeping PCM back to the audible time.
     pub fn poll_retaining(&mut self, time: f64, audible: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
-        let target = self.timeline.frame(time, self.fps);
         while self.failure.is_none()
             && !self.end
             && self.queue.len() < self.capacity
@@ -400,6 +465,24 @@ impl Playback {
                 Err(TryRecvError::Empty) => break,
                 Err(_) => return Err("Decode worker stopped unexpectedly".into()),
             };
+            if let Some(Known {
+                timeline,
+                fps,
+                moved,
+                captions,
+            }) = chunk.known
+            {
+                (self.timeline, self.fps) = (timeline, fps);
+                // Those of the whole file are better.
+                if let Some(captions) = captions.filter(|_| !self.learned) {
+                    self.captions = captions;
+                    self.fresh = true
+                }
+                let queued = self.queue.iter_mut().map(|image| &mut image.index);
+                for i in queued.chain(&mut self.shown) {
+                    *i = i.saturating_add_signed(moved)
+                }
+            }
             self.samples.extend(chunk.pcm);
             self.recovered = chunk.recovered;
             self.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
@@ -419,6 +502,7 @@ impl Playback {
                 }
             }
         }
+        let target = self.timeline.frame(time, self.fps);
         while self
             .queue
             .front()
@@ -469,7 +553,7 @@ fn produce(
     media: &mut Media,
     job: &Seek,
     ((video, audio), size): ((bool, bool), (usize, usize)),
-    duration: f64,
+    known: &mut f64,
     stop: &Arc<AtomicBool>,
     wish: &Mutex<Wish>,
 ) -> Result<(), String> {
@@ -502,6 +586,7 @@ fn produce(
             if job
                 .output
                 .send(Ok(Chunk {
+                    known: None,
                     image,
                     pcm,
                     recovered: 0,
@@ -521,6 +606,7 @@ fn produce(
             let next = media.radio_packet()?;
             let last = next.is_none();
             let chunk = Chunk {
+                known: None,
                 recovered: 0,
                 image: None,
                 pcm: next.unwrap_or_default(),
@@ -540,23 +626,37 @@ fn produce(
         } else {
             None
         };
-        let duration = if live && video {
+        let mut duration = if live && video {
             media.segment_frames() as f64 / media.fps
         } else if live {
             media.duration()
         } else {
-            duration
+            *known
         };
         if live {
             media.timeline = Default::default();
+        } else if media.partly() {
+            media.reach(job.time)?;
+            duration = media.duration();
+            *known = duration
         }
         let rate = media.rate as f64;
         let mut position = job.time;
         let mut sample = (position * rate) as usize;
         let mut frame = media.timeline.frame(position, media.fps);
         let mut need_image = video;
+        // The last one may never have arrived.
+        let mut news = (!live).then(|| Known::new(media, 0));
         loop {
             let start = Instant::now();
+            if media.partly() {
+                let late = (-job.delay).max(0) as usize;
+                let moved = media.follow(frame, sample + late)?;
+                frame = frame.saturating_add_signed(moved);
+                news = Some(Known::new(media, moved));
+                duration = media.duration();
+                *known = duration
+            }
             let image = if need_image {
                 let Wish { card, decode, .. } = *wish.lock().unwrap();
                 media.keep_planes(card);
@@ -615,6 +715,7 @@ fn produce(
             }
             let last = until >= duration;
             let chunk = Chunk {
+                known: news.take(),
                 recovered: media.recovered,
                 image,
                 pcm,
@@ -638,6 +739,7 @@ fn produce(
                     break;
                 }
                 let _ = job.output.send(Ok(Chunk {
+                    known: None,
                     recovered: 0,
                     image: None,
                     pcm: vec![],
@@ -729,9 +831,7 @@ fn prepare(mut m: Media, job: &Request) -> OpenResult {
     {
         state.chapters.extend(bear_player::chapters::sidecar(&s));
     }
-    state.chapters.retain(|(t, _)| *t < state.duration);
-    state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
-    state.chapters.dedup_by(|a, b| a.0 == b.0);
+    state.sort_chapters();
     Ok(state)
 }
 fn cover(path: &std::path::Path) -> Option<Art> {

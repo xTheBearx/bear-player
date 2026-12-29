@@ -1,6 +1,6 @@
 # <img src="packaging/icon.png" width="48" alt=""> Bear Player
 
-An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list, or click the timeline to seek.
+An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list (it stays where you leave it), or click the timeline to seek.
 
 All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. It is the only library inside the player that is not written in Rust. On Linux, zbus speaks to the desktop for media keys and the tray. There is no system codec fallback.
 
@@ -18,6 +18,8 @@ A click on a title of the menu bar opens its menu. While one is open, moving the
 - **Details** or **Ctrl+I** describes the current file: container, duration, bit rates, codec with profile and level, picture size, frame rate, sample format, colours, sound, languages, tags, and the encoder and the program that wrote the file as far as the file names them. This also works for files that cannot be played. **Copy** puts the text on the clipboard. `cargo run --example details -- FILE` prints the same.
 - **View** has dark colours, the default, and light ones, and an optional accent colour. Settings are stored in `bear-player/settings.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux. Private sessions keep changes in memory only.
 - **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
+
+Matroska and WebM films of 16 MB and more start before all of the file has been read. The player begins with the first seconds, jumps by the seek table of the file, and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done. Files without a seek table, damaged files and partial downloads are read completely first. `python3 tests/quick.py` compares every picture and the sound with a complete reading.
 
 Use `--portable` to store settings, the recent list if it is on, and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
 

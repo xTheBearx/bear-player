@@ -223,6 +223,7 @@ impl Player {
         self.loader.open(self.list[self.idx].clone(), 0, restore);
     }
     fn poll_open(&mut self) {
+        self.learn();
         let Some((result, track, restore)) = self.loader.poll() else {
             return;
         };

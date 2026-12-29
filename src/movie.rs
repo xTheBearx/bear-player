@@ -22,6 +22,7 @@ use std::{
 const NONE: u32 = u32::MAX;
 /// How often a card may fail before it is left alone.
 const REFUSALS: usize = 3;
+pub(crate) mod quick;
 type Waiting = (Vec<u8>, Option<usize>, Option<Arc<FrameInfo>>);
 struct View {
     track: usize,
@@ -35,6 +36,8 @@ struct View {
     /// Packets being decoded by other threads, from the cursor on.
     flights: VecDeque<Flight>,
     crew: Crew,
+    /// The key packet where decoding began.
+    entry: usize,
     /// The next packet to start with.
     next: usize,
     /// Packets to decode one by one, after damage.
@@ -91,6 +94,10 @@ pub(super) struct Movie {
     tolerant: bool,
     missing: Vec<(f64, f64)>,
     notice: Option<String>,
+    /// The time in the file that counts as the beginning.
+    origin: f64,
+    /// Only a part of the file is known so far.
+    quick: Option<quick::Quick>,
 }
 /// Fill in unknown times from the ones before.
 fn times(t: &Track, fps: f64) -> Vec<f64> {
@@ -244,6 +251,7 @@ impl View {
             cursor: 0,
             flights: Default::default(),
             crew: Crew::new(pool::threads()),
+            entry: 0,
             next: 0,
             careful: 0,
             recovery: false,
@@ -288,6 +296,7 @@ impl View {
     /// Go to a key packet.
     fn begin(&mut self, m: &mut Media, t: &Track, key: usize) {
         self.started = true;
+        self.entry = key;
         self.cursor = key;
         self.next = key;
         self.careful = 0;
@@ -564,7 +573,11 @@ impl View {
                         .insert(rank, (d.pixels, m.first_field, shot.info));
                 }
             } else {
-                self.failed.insert(rank);
+                // One that leads the key picture where decoding began only
+                // lacks what comes before that.
+                if rank >= self.ranks[self.entry] as usize || self.ranks[self.entry] == NONE {
+                    self.failed.insert(rank);
+                }
                 absent |= rank == index
             }
             if absent && last.is_some() {
@@ -590,7 +603,7 @@ impl View {
     }
 }
 impl Ear {
-    fn new(input: &mut Input, t: &Track, track: usize) -> Option<(Self, usize)> {
+    fn new(input: &mut Input, t: &Track, track: usize, open: bool) -> Option<(Self, usize)> {
         let some = t.packets.iter().take(8);
         let first: Vec<Vec<u8>> = some.filter_map(|p| t.data(input, p)).collect();
         let (mut decoder, rate) = Sound::new(t, &first)?;
@@ -626,7 +639,7 @@ impl Ear {
                     length
                 }
                 // The end of the last packet may be padding.
-                _ if i + 1 == t.packets.len() && length > 0 => length.min(unit),
+                _ if i + 1 == t.packets.len() && length > 0 && !open => length.min(unit),
                 _ => unit,
             };
             counts.push(n.min(1 << 20) as u32)
@@ -795,7 +808,7 @@ impl Movie {
         }
         let mut audio = None;
         if let Some(&i) = sounds.get(selected) {
-            match Ear::new(&mut input, &layout.tracks[i], i) {
+            match Ear::new(&mut input, &layout.tracks[i], i, layout.open) {
                 Some((e, rate)) => {
                     m.rate = rate as u32;
                     audio = Some(e)
@@ -888,6 +901,8 @@ impl Movie {
             tolerant,
             missing: vec![],
             notice,
+            origin,
+            quick: None,
         };
         if tolerant {
             movie.missing = movie.gaps(m, origin)
@@ -957,13 +972,16 @@ impl Movie {
         let input = Input::new(source).ok_or("Could not read the file")?;
         let disc = !chapters.is_empty();
         let mut m = Media::default();
-        let Some(mut a) = Self::read(&mut m, input, name, partial, selected)? else {
+        let Some(mut a) = Self::read(&mut m, input, name, None, partial, selected)? else {
             return Ok(None);
         };
         if disc {
             // Chapters of a disc count pictures from the start of the title.
             a.chapters = chapters
         }
+        Self::ready(m, a).map(Some)
+    }
+    fn ready(mut m: Media, mut a: Self) -> Result<Media, String> {
         a.begin(&mut m)?;
         if let Some(v) = &a.video {
             let t = &a.layout.tracks[v.track];
@@ -975,18 +993,20 @@ impl Movie {
             m.pixel = crate::shape::pixel(t, &heads, [m.w, m.h])
         }
         m.movie = Some(Box::new(a));
-        Ok(Some(m))
+        Ok(m)
     }
     fn read(
         m: &mut Media,
         mut input: Input,
         name: &str,
+        origin: Option<f64>,
         partial: bool,
         selected: usize,
     ) -> Result<Option<Self>, String> {
         let Some(mut layout) = demux::open(&mut input, name, partial)? else {
             return Ok(None);
         };
+        layout.origin = origin.or(layout.origin);
         for t in &mut layout.tracks {
             demux::frames::unshown(&mut input, t)
                 .and_then(|_| demux::frames::lead(&mut input, t))
@@ -1058,7 +1078,7 @@ impl Movie {
     /// Decode a whole file from memory.
     pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
         let input = Input::new(Box::new(std::io::Cursor::new(b.to_vec())))?;
-        let mut a = Self::read(m, input, "", false, 0).ok()??;
+        let mut a = Self::read(m, input, "", None, false, 0).ok()??;
         if let Some(e) = &a.audio {
             if e.total > LIMIT / 8 {
                 return None;
@@ -1095,7 +1115,9 @@ impl Movie {
     pub fn duration(&self, m: &Media) -> f64 {
         let sound = self.audio.as_ref().map_or(0., |a| a.total as f64);
         let known = (sound / m.rate as f64).max(m.timeline.duration(self.frame_count(), m.fps));
-        if self.tolerant {
+        if let Some(q) = &self.quick {
+            q.duration(known)
+        } else if self.tolerant {
             known.max(self.layout.duration)
         } else {
             known

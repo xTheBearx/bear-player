@@ -8,6 +8,7 @@ pub struct Tile {
     pub time: f64,
 }
 fn tile(m: &mut Media, t: f64, width: usize, height: usize) -> Result<Vec<u8>, String> {
+    m.reach(t)?;
     let index = m.timeline.frame(t, m.fps);
     m.prepare(index)?;
     let frame = m
@@ -48,7 +49,7 @@ fn save(path: &Path, kind: &str, w: usize, h: usize, data: &[u8]) -> Result<Stri
     Ok(format!("Saved {}", name.display()))
 }
 fn sheet(path: &Path) -> Result<String, String> {
-    let mut m = Media::playback(path)?;
+    let mut m = Media::playback_soon(path, 0)?;
     let mut pixels = vec![0; 1280 * 540 * 3];
     for i in 0..12 {
         let t = m.duration() * (i as f64 + 0.5) / 12.;
@@ -137,7 +138,8 @@ impl Player {
         }
         let m = self.media.as_ref().unwrap();
         let t = (x - left) as f64 / width as f64 * m.duration();
-        let index = m.timeline.frame(t, m.fps);
+        // The timeline may not reach that far yet.
+        let index = (t * m.fps) as usize;
         if cap.requested.is_none_or(|(n, _)| n != index) {
             cap.requested = Some((index, Instant::now()));
             cap.tile = None;
@@ -169,7 +171,7 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         cap.preview = Some(rx);
         std::thread::spawn(move || {
-            let result = Media::playback(&path)
+            let result = Media::playback_soon(&path, 0)
                 .and_then(|mut media| tile(&mut media, t, 224, 126))
                 .map(|data| Tile { time: t, data });
             let _ = tx.send(result);
