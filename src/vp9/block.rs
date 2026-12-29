@@ -1,10 +1,10 @@
 //! Tiles, partitions and block modes (sections 6.4 and 9.3).
 use super::header::Header;
 use super::probs::{Counts, Probs, bit, tree};
+use super::residual::{self, Log};
 use super::tables::*;
-use super::{Frame, Work, inter, residual};
+use crate::pool::Writer;
 use crate::range::Reader;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Mv {
@@ -91,55 +91,45 @@ pub struct Left {
     partition: [u8; 8],
     predicted: [bool; 8],
 }
-pub struct Tile<'a> {
+/// Working memory for parsing a frame.
+pub struct Work {
+    pub above: Above,
+    pub counts: Counts,
+    pub log: Log,
+    /// Classes of the coefficients of a transform block.
+    pub energy: [u8; 1024],
+}
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            above: Default::default(),
+            counts: Default::default(),
+            log: Default::default(),
+            energy: [0; 1024],
+        }
+    }
+}
+/// A row of superblocks in a tile that is being parsed.
+pub struct Tile<'a, 'r> {
     pub h: &'a Header,
-    pub refs: &'a [Option<Arc<Frame>>; 3],
     pub probs: &'a Probs,
-    pub counts: &'a mut Counts,
     pub w: &'a mut Work,
-    pub r: Reader<'a>,
+    pub mi: &'a mut Writer<Mi>,
+    /// Modes of the frame before, or nothing when they cannot predict.
+    pub old_mi: &'a [Mi],
+    /// Segments of earlier frames, or nothing when all are zero.
+    pub segments: &'a [u8],
+    pub r: Reader<'r>,
     pub left: Left,
     /// Columns of this tile.
     pub start: usize,
     pub end: usize,
 }
-/// Decode one tile into the frame being built.
-pub fn decode_tile(
-    h: &Header,
-    refs: &[Option<Arc<Frame>>; 3],
-    probs: &Probs,
-    counts: &mut Counts,
-    w: &mut Work,
-    data: &[u8],
-    [top, bottom, start, end]: [usize; 4],
-) -> Option<()> {
-    let mut r = Reader::new(data);
-    if data.is_empty() || r.flag() {
-        return None;
+impl Tile<'_, '_> {
+    pub fn superblock(&mut self, row: usize, col: usize) -> Option<()> {
+        self.w.log.grow();
+        self.partition(row, col, 3)
     }
-    let mut t = Tile {
-        h,
-        refs,
-        probs,
-        counts,
-        w,
-        r,
-        left: Left::default(),
-        start,
-        end,
-    };
-    for row in (top..bottom).step_by(8) {
-        t.left = Left::default();
-        for col in (start..end).step_by(8) {
-            t.partition(row, col, 3)?;
-        }
-        if !t.r.intact() {
-            return None;
-        }
-    }
-    Some(())
-}
-impl Tile<'_> {
     /// Split an area of 8 << log samples.
     fn partition(&mut self, row: usize, col: usize, log: usize) -> Option<()> {
         let h = self.h;
@@ -169,7 +159,7 @@ impl Tile<'_> {
         };
         if !h.modes.intra {
             for i in 0..=kind.min(2) {
-                self.counts.partition[3 * ctx + i][(i < kind) as usize] += 1;
+                self.w.counts.partition[3 * ctx + i][(i < kind) as usize] += 1;
             }
         }
         // Sizes are listed as square, tall and wide.
@@ -215,7 +205,7 @@ impl Tile<'_> {
         if !present {
             return Near::default();
         }
-        let m = &self.w.mi[at];
+        let m = &self.mi[at];
         Near {
             present,
             refs: m.refs,
@@ -240,7 +230,7 @@ impl Tile<'_> {
         m.segment = self.segment(row, col, [wide, high], [cols, rows]);
         m.skip = h.seg.feature(m.segment, 3).is_some() || {
             let i = a.skip as usize + l.skip as usize;
-            bit(&mut self.r, self.probs.skip[i], &mut self.counts.skip[i])
+            bit(&mut self.r, self.probs.skip[i], &mut self.w.counts.skip[i])
         };
         let inter = !h.modes.intra
             && match h.seg.feature(m.segment, 2) {
@@ -253,7 +243,11 @@ impl Tile<'_> {
                         (false, true) => 2 * l.intra() as usize,
                         _ => 0,
                     };
-                    bit(&mut self.r, self.probs.inter[i], &mut self.counts.inter[i])
+                    bit(
+                        &mut self.r,
+                        self.probs.inter[i],
+                        &mut self.w.counts.inter[i],
+                    )
                 }
             };
         let largest = MAX_TX[size as usize];
@@ -267,15 +261,13 @@ impl Tile<'_> {
         } else {
             self.intra_modes(&mut m, a, l);
         }
-        for line in self.w.mi[at..].chunks_mut(h.cols).take(rows) {
+        for line in self.mi[at..].chunks_mut(h.cols).take(rows) {
             line[..cols].fill(m);
         }
-        if inter {
-            inter::predict(self, &m, row, col)?;
-        }
-        let coded = residual::block(self, &m, row, col);
+        self.w.log.blocks.push([row as u16, col as u16]);
+        let coded = residual::parse(self, &m, row, col);
         if inter && size >= BLOCK_8X8 && !coded && !m.skip {
-            for line in self.w.mi[at..].chunks_mut(h.cols).take(rows) {
+            for line in self.mi[at..].chunks_mut(h.cols).take(rows) {
                 for m in &mut line[..cols] {
                     m.skip = true;
                 }
@@ -297,7 +289,11 @@ impl Tile<'_> {
         }
         let at = row * self.h.cols + col;
         if !seg.update_map {
-            return old_segment(&self.w.segments[at..], self.h.cols, inside);
+            return old_segment(
+                self.segments.get(at..).unwrap_or_default(),
+                self.h.cols,
+                inside,
+            );
         }
         if !seg.temporal {
             return self.r.tree(&SEGMENT_TREE, &seg.tree) as u8;
@@ -309,7 +305,11 @@ impl Tile<'_> {
         above.fill(predicted);
         left.fill(predicted);
         if predicted {
-            old_segment(&self.w.segments[at..], self.h.cols, inside)
+            old_segment(
+                self.segments.get(at..).unwrap_or_default(),
+                self.h.cols,
+                inside,
+            )
         } else {
             self.r.tree(&SEGMENT_TREE, &seg.tree) as u8
         }
@@ -327,7 +327,7 @@ impl Tile<'_> {
         let mut tx = 0;
         while tx < largest {
             let i = at + tx as usize;
-            if !bit(&mut self.r, self.probs.tx[i], &mut self.counts.tx[i]) {
+            if !bit(&mut self.r, self.probs.tx[i], &mut self.w.counts.tx[i]) {
                 break;
             }
             tx += 1;
@@ -355,7 +355,7 @@ impl Tile<'_> {
                 } else {
                     // Blocks are grouped by their smaller side.
                     let at = (m.size as usize / 3).min(3) * 9;
-                    let (p, c) = (&self.probs.y[at..], &mut self.counts.y[at..]);
+                    let (p, c) = (&self.probs.y[at..], &mut self.w.counts.y[at..]);
                     tree(&mut self.r, &INTRA_TREE, p, c)
                 };
                 for b in y..y + h {
@@ -368,7 +368,7 @@ impl Tile<'_> {
         m.uv_mode = if self.h.modes.intra {
             self.r.tree(&INTRA_TREE, &KU[at..])
         } else {
-            let (p, c) = (&self.probs.uv[at..], &mut self.counts.uv[at..]);
+            let (p, c) = (&self.probs.uv[at..], &mut self.w.counts.uv[at..]);
             tree(&mut self.r, &INTRA_TREE, p, c)
         } as u8;
     }
@@ -405,7 +405,7 @@ impl Tile<'_> {
                 _ => 3,
             };
             let at = ctx * 2;
-            let (p, c) = (&self.probs.filter[at..], &mut self.counts.filter[at..]);
+            let (p, c) = (&self.probs.filter[at..], &mut self.w.counts.filter[at..]);
             tree(&mut self.r, &[0, 2, -1, -2], p, c) as u8
         } else {
             h.modes.filter as u8
@@ -444,7 +444,7 @@ impl Tile<'_> {
     }
     fn inter_mode(&mut self, ctx: usize) -> u8 {
         let at = ctx * 3;
-        let (p, c) = (&self.probs.mode[at..], &mut self.counts.mode[at..]);
+        let (p, c) = (&self.probs.mode[at..], &mut self.w.counts.mode[at..]);
         NEAREST + tree(&mut self.r, &[-2, 2, 0, 4, -1, -3], p, c) as u8
     }
     /// Choose the references. Neighbours are ordered by how many they use, as
@@ -479,7 +479,7 @@ impl Tile<'_> {
                 [a, b, ..] if b.dual() => 2 + (a.intra() || a.refs[0] == fixed) as usize,
                 [a, b, ..] => a.has(fixed) ^ b.has(fixed),
             };
-            let (p, c) = (self.probs.comp[ctx], &mut self.counts.comp[ctx]);
+            let (p, c) = (self.probs.comp[ctx], &mut self.w.counts.comp[ctx]);
             compound = bit(&mut self.r, p, c);
         }
         let intra = near.iter().filter(|n| n.intra()).count();
@@ -523,7 +523,7 @@ impl Tile<'_> {
                     }
                 }
             };
-            let (p, c) = (self.probs.comp_ref[ctx], &mut self.counts.comp_ref[ctx]);
+            let (p, c) = (self.probs.comp_ref[ctx], &mut self.w.counts.comp_ref[ctx]);
             let r = if bit(&mut self.r, p, c) {
                 second
             } else {
@@ -571,7 +571,7 @@ impl Tile<'_> {
             bit(
                 &mut self.r,
                 self.probs.single[i],
-                &mut self.counts.single[i],
+                &mut self.w.counts.single[i],
             )
         };
         if !read(2 * one) {
@@ -586,7 +586,7 @@ impl Tile<'_> {
     }
     fn read_mv(&mut self, base: Mv) -> Mv {
         let fine = self.fine(base);
-        let joint = tree(&mut self.r, &FOUR, &self.probs.mv, &mut self.counts.mv);
+        let joint = tree(&mut self.r, &FOUR, &self.probs.mv, &mut self.w.counts.mv);
         let mut mv = base;
         if joint & 2 != 0 {
             mv.y = mv.y.wrapping_add(self.mv_part(0, fine));
@@ -602,7 +602,7 @@ impl Tile<'_> {
             0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
         ];
         let hp = self.h.modes.hp;
-        let (r, p, c) = (&mut self.r, &self.probs.mv, &mut self.counts.mv);
+        let (r, p, c) = (&mut self.r, &self.probs.mv, &mut self.w.counts.mv);
         let at = 3 + part * 22;
         let negative = bit(r, p[at], &mut c[at]);
         let class = tree(r, &CLASSES, &p[at + 1..], &mut c[at + 1..]);
@@ -645,7 +645,7 @@ impl Tile<'_> {
             let (y, x) = (row as isize + y as isize, col as isize + x as isize);
             let inside =
                 y >= 0 && y < h.rows as isize && x >= self.start as isize && x < self.end as isize;
-            inside.then(|| &self.w.mi[y as usize * h.cols + x as usize])
+            inside.then(|| &self.mi[y as usize * h.cols + x as usize])
         };
         let mut weight = 0;
         for &p in &places[..2] {
@@ -674,7 +674,7 @@ impl Tile<'_> {
             18 => 6,
             _ => 5,
         };
-        let old = self.w.old_mi.get(row * h.cols + col);
+        let old = self.old_mi.get(row * h.cols + col);
         let same = |list: &mut List, n: &Mi| {
             if let Some(i) = n.refs.iter().position(|&v| v == r) {
                 list.add(n.mv[i][3]);
@@ -751,6 +751,9 @@ impl Tile<'_> {
 }
 /// Smallest segment of an area in the map of earlier frames.
 fn old_segment(map: &[u8], stride: usize, [w, h]: [usize; 2]) -> u8 {
+    if map.is_empty() {
+        return 0;
+    }
     let lines = map.chunks(stride).take(h).map(|line| &line[..w]);
     lines.flatten().fold(7, |a, &b| a.min(b))
 }

@@ -1,8 +1,12 @@
 //! Motion compensation (section 8.5.2).
-use super::block::{Mi, Mv, Tile};
+use super::Frame;
+use super::block::{Mi, Mv};
+use super::header::Header;
 use super::tables::*;
 use crate::mc::{self, Place, ROW, across, finish};
 use crate::planar::Plane;
+use crate::pool::Writer;
+use std::sync::Arc;
 
 /// Most lines needed when the reference is five times as large.
 const TALL: usize = (63usize * 80).div_ceil(16) + 8;
@@ -49,13 +53,50 @@ struct Range {
     x: [i32; 2],
     y: [i32; 2],
 }
+/// The references of a frame and how to read them.
+pub struct Sources<'a> {
+    pub refs: &'a [Option<Arc<Frame>>; 3],
+    pub scales: [Option<Scale>; 3],
+}
+impl Sources<'_> {
+    /// Wait for the lines of a reference that a block needs. `end` is the
+    /// line after the block in luma samples, `mv` the largest vector.
+    fn wait(&self, r: usize, scale: Scale, end: usize, mv: i32) -> Option<()> {
+        let frame = self.refs[r].as_ref()?;
+        let height = frame.planes[0].h as i64;
+        // Vectors count eighths. Filters reach four lines further, and the
+        // same again covers rounding of chroma.
+        let last = end as i64 + (mv >> 3) as i64 + 1;
+        let last = if scale.same() {
+            last + 12
+        } else {
+            (last * scale.y >> 14) + 24
+        };
+        // Vectors that point far outside are changed to end near the edge.
+        frame.lines.wait(last.max(24).min(height) as usize);
+        Some(())
+    }
+}
 /// Predict all planes of a block.
-pub fn predict(t: &mut Tile, m: &Mi, row: usize, col: usize) -> Option<()> {
-    let h = t.h;
+pub fn predict(
+    h: &Header,
+    planes: &mut [Plane<Writer<u16>>; 3],
+    sources: &Sources,
+    buffers: &mut Buffers,
+    m: &Mi,
+    [row, col]: [usize; 2],
+) -> Option<()> {
     let (wide, high) = (
         WIDE[m.size as usize] as usize,
         HIGH[m.size as usize] as usize,
     );
+    for (i, &r) in m.refs.iter().enumerate() {
+        if r > 0 {
+            let r = r as usize - 1;
+            let mv = m.mv[i].iter().map(|v| v.y as i32).max()?;
+            sources.wait(r, sources.scales[r]?, 8 * (row + high), mv)?;
+        }
+    }
     let filter = &TAPS[(m.filter as usize & 3) * 16..][..16];
     for plane in 0..3 {
         let (sx, sy) = h.format.sub(plane);
@@ -76,8 +117,8 @@ pub fn predict(t: &mut Tile, m: &Mi, row: usize, col: usize) -> Option<()> {
                 break;
             }
             let r = r as usize - 1;
-            let scale = t.w.scales[r]?;
-            let source = &t.refs[r].as_ref()?.planes[plane];
+            let scale = sources.scales[r]?;
+            let source = &sources.refs[r].as_ref()?.planes[plane].view();
             let mut go = |x: usize, y: usize, w: usize, high: usize, mv: Mv| {
                 let mv = [
                     ((mv.x as i32 * 2) >> sx).clamp(range.x[0], range.x[1]),
@@ -89,33 +130,17 @@ pub fn predict(t: &mut Tile, m: &Mi, row: usize, col: usize) -> Option<()> {
                     second: i == 1,
                     max: (1 << h.format.depth) - 1,
                 };
-                let out = &mut t.w.planes[plane];
+                let stride = planes[plane].stride;
+                let out = (planes[plane].from(x, y), stride);
                 if scale.same() {
                     let limits = [source.w, source.h];
                     let filters =
                         mv.map(|v| Some(v as usize & 15).filter(|&v| v > 0).map(|v| &filter[v]));
                     let mv = mv.map(|v| v >> 4);
-                    mc::put(
-                        source,
-                        limits,
-                        out,
-                        place,
-                        mv,
-                        filters,
-                        &mut t.w.buffers.plain,
-                    );
+                    mc::put(source, limits, out, place, mv, filters, &mut buffers.plain);
                 } else {
                     let luma = [x << sx, y << sy];
-                    scaled(
-                        source,
-                        out,
-                        place,
-                        luma,
-                        mv,
-                        scale,
-                        filter,
-                        &mut t.w.buffers,
-                    );
+                    scaled(source, out, place, luma, mv, scale, filter, buffers);
                 }
             };
             let mv = &m.mv[i];
@@ -143,8 +168,8 @@ pub fn predict(t: &mut Tile, m: &Mi, row: usize, col: usize) -> Option<()> {
 /// Predict from a reference of another size.
 #[allow(clippy::too_many_arguments)]
 fn scaled(
-    source: &Plane,
-    out: &mut Plane,
+    source: &Plane<&[u16]>,
+    (out, stride): (&mut [u16], usize),
     p: Place,
     luma: [usize; 2],
     mv: [i32; 2],
@@ -177,8 +202,7 @@ fn scaled(
             finish::<0>(o, sum, p.max);
         }
     }
-    let stride = out.stride;
-    let lines = out.from(p.at[0], p.at[1]).chunks_mut(stride);
+    let lines = out.chunks_mut(stride);
     for (r, o) in lines.take(h).enumerate() {
         let at = (y & 15) + step_y * r as i64;
         let f = &filter[at as usize & 15];
