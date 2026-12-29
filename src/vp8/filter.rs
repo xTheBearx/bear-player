@@ -16,7 +16,7 @@ struct Limits {
     whole: bool,
 }
 /// Filter the edges of a macroblock in every plane.
-pub(super) fn apply(p: &mut [Plane; 3], x: usize, y: usize, m: &Mb, f: &Loop) {
+pub(super) fn apply(p: &mut Canvas, x: usize, y: usize, m: &Mb, f: &Loop) {
     let level = m.level as i16;
     if level == 0 {
         return;
@@ -53,10 +53,10 @@ pub(super) fn apply(p: &mut [Plane; 3], x: usize, y: usize, m: &Mb, f: &Loop) {
                 let at = at + edge * step;
                 let l = limits(edge == 0);
                 match (step == 1, i == 0) {
-                    (true, true) => vertical::<16>(&mut p.data, at, stride, l),
-                    (true, false) => vertical::<8>(&mut p.data, at, stride, l),
-                    (false, true) => horizontal::<16>(&mut p.data, at, stride, l),
-                    (false, false) => horizontal::<8>(&mut p.data, at, stride, l),
+                    (true, true) => vertical::<16>(p.data, at, stride, l),
+                    (true, false) => vertical::<8>(p.data, at, stride, l),
+                    (false, true) => horizontal::<16>(p.data, at, stride, l),
+                    (false, false) => horizontal::<8>(p.data, at, stride, l),
                 }
             }
         }

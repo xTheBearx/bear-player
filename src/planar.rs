@@ -18,26 +18,20 @@ fn strides(w: usize, h: usize) -> (usize, usize) {
     (w.next_multiple_of(128) + 32, h.next_multiple_of(128) + 32)
 }
 impl Plane {
-    /// Change the size, keeping the allocation. Old samples may remain.
-    pub fn resize(&mut self, w: usize, h: usize) {
-        self.w = w;
-        self.h = h;
-        let (stride, lines) = strides(w, h);
-        self.stride = stride;
-        self.data.resize(stride * lines, 0);
-    }
     pub fn row_mut(&mut self, y: usize) -> &mut [u16] {
         &mut self.data[y * self.stride..][..self.stride]
-    }
-    /// Samples from a position to the end of the buffer.
-    pub fn from(&mut self, x: usize, y: usize) -> &mut [u16] {
-        &mut self.data[y * self.stride + x..]
     }
 }
 impl<D: AsRef<[u16]>> Plane<D> {
     #[inline(always)]
     pub fn row(&self, y: usize) -> &[u16] {
         &self.data.as_ref()[y * self.stride..][..self.stride]
+    }
+}
+impl Plane<&mut [u16]> {
+    #[inline(always)]
+    pub fn from(&mut self, x: usize, y: usize) -> &mut [u16] {
+        &mut self.data[y * self.stride + x..]
     }
 }
 /// A plane that other threads read while it is being written.
@@ -62,6 +56,15 @@ impl Plane<Writer<u16>> {
         } else {
             usize::MAX
         })
+    }
+    /// The lines which are not finished.
+    pub fn rest(&mut self) -> Plane<&mut [u16]> {
+        Plane {
+            data: self.data.tail().0,
+            stride: self.stride,
+            w: self.w,
+            h: self.h,
+        }
     }
     pub fn share(&self) -> Plane<Arc<Rows<u16>>> {
         Plane {
