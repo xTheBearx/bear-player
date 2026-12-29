@@ -85,12 +85,15 @@ pub(crate) struct Crew {
     size: usize,
 }
 impl Crew {
-    pub fn new(size: usize) -> Self {
+    /// A crew that keeps some processors busy. It has more threads than that,
+    /// as some usually wait for the lines of others.
+    pub fn new(busy: usize) -> Self {
         Self {
             office: Default::default(),
-            size,
+            size: if busy < 2 { 1 } else { busy + busy.div_ceil(2) },
         }
     }
+    /// The number of threads.
     pub fn size(&self) -> usize {
         self.size
     }

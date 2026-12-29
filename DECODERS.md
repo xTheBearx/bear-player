@@ -30,7 +30,7 @@ H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, h
 - VP9 and AV1 frames that adapt their probabilities are parsed completely first, because the next frame needs the result. Reconstruction follows. HEVC, VP9 and AV1 streams with tiles gain nothing more from them.
 - Pictures passed over on the way to a seek target are decoded side by side as well, but their colours are not converted.
 - The results are the same for any number of threads. A job only deals with intact data. If something is damaged or unusual, playback goes back to the state before that packet and decodes it and the next few one after the other, with concealment as chosen. A panic in a job counts as damage.
-- By default there are as many threads as processors, at most 16. `BEAR_THREADS=1` decodes without further threads. The number of pictures under way is limited by their size to about 320 MiB, but is at least two.
+- By default decoding keeps all processors busy, at most 16. There are half as many threads again, since some of them usually wait for others. `BEAR_THREADS=1` decodes without further threads. The number of pictures under way is limited by their size to about 320 MiB, but is at least two.
 - VC-1, MPEG-4 Part 2 and the older formats use one thread. MPEG-2 frames whose first and second field are in separate packets do too.
 - `python3 tests/threads.py --damage 3 FILE...` plays files and damaged copies with 1, 2, 4 and 7 threads and compares pictures, inspector data and errors. `--build debug` lets threads yield at random moments and checks every arithmetic operation.
 
