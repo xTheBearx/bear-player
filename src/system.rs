@@ -133,3 +133,34 @@ fn texts_have_a_limit() {
     #[cfg(unix)]
     assert!(read_text(Path::new("/dev/zero"), 4).is_err())
 }
+/// Windows looks for a bare name beside the player first, where a download
+/// may lie. Programs that exist on Windows have to go through `program`.
+#[test]
+fn programs_have_a_place() {
+    fn look(folder: &Path, wrong: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                look(&path, wrong);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for rest in text.split(concat!("Command::", "new(\"")).skip(1) {
+                let name = rest.split('"').next().unwrap();
+                // These are for Linux.
+                if !["gio", "kdialog", "update-mime-database", "zenity"].contains(&name) {
+                    wrong.push(format!("{name} in {}", path.display()))
+                }
+            }
+        }
+    }
+    let mut wrong = vec![];
+    look(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut wrong,
+    );
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

@@ -1,7 +1,6 @@
 // UPnP AV control point, IPv4 SSDP + ContentDirectory Browse.
 use std::{
     net::{Ipv4Addr, UdpSocket},
-    process::Command,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
@@ -135,12 +134,7 @@ fn locate(addr: &str) -> Result<Page, String> {
     Ok(out)
 }
 fn request(location: &str, body: Option<String>) -> Result<String, String> {
-    let mut curl = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        curl.creation_flags(0x08000000);
-    }
+    let mut curl = bear_player::system::program("curl");
     curl.args([
         "--disable",
         "--globoff",
