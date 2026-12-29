@@ -2,6 +2,8 @@
 name = "bear-player"
 version = "0.5.2"
 edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/xTheBearx/bear-player"
 rust-version = "1.93"
 
 [features]

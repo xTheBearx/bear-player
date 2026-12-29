@@ -56,9 +56,14 @@ H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, h
 - Planar 8-bit 4:2:0 display conversion dispatches to AVX2 or SSE4.1 on x86-64 and NEON on AArch64, with scalar fallback. Other supported sampling patterns use scalar conversion. SIMD comparison tests exercise the backends available on the test host.
 - Whole-file decoding remains available for existing formats such as AVI, AIFF and Ogg FLAC. Playlist and subtitle files are read in full.
 
-## Numerical data provenance
+## Numerical data and references
 
-The decoding algorithms and parsers were written for Bear Player. Standard numerical data was transcribed and reformatted using the following FFmpeg and x264 table files as machine-readable references. No decoder functions are imported. The [standards index](STANDARDS.md) links to the specifications.
+No code of another decoder is linked, but not everything was written from the standards alone. Two kinds of use are known:
+
+- **Tables.** The numbers listed below were transcribed and reformatted from table files of FFmpeg and x264. Tables of the formats in the next point, such as `src/mpeg4_vlc.txt` and `src/demux/avci.txt`, come at least in part from FFmpeg too.
+- **Source code read as a reference.** These parts were written with the C source of FFmpeg open, to match its results and the faults of old encoders: `src/mpeg4` (MPEG-4 Part 2, MS-MPEG4, Windows Media Video 7 and 8, H.263), `src/vp6`, `src/camera` with the MXF and DV readers (ProRes, DNxHD, DV), `src/dts` and the data partitioning of H.264. They are written anew in Rust with a structure of their own. They were not compared line by line, so parts of them may count as adapted from FFmpeg.
+
+FFmpeg is under the GNU LGPL, version 2.1 or later, and x264 under the GNU GPL, version 2 or later. Bear Player is under the GNU GPL, version 3 or later, which both permit. [THIRD-PARTY.txt](THIRD-PARTY.txt) names their authors. The [standards index](STANDARDS.md) links to the specifications.
 
 | Numerical data | Specification and transcription reference |
 |---|---|

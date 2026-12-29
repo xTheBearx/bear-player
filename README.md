@@ -551,3 +551,11 @@ and threshold crossings, which are checked against decoded reference samples
 and container timestamps. Two tests deliberately advance or delay audio by
 60 ms. The tolerance is one millisecond on the decoded timeline. Device
 latency and physical display timing require separate checks.
+
+## License
+
+Copyright (C) 2026 xTheBearx and contributors
+
+Bear Player is free software: you can redistribute it and change it under the terms of the [GNU General Public License](LICENSE), version 3 or any later version. It comes without any warranty.
+
+It contains tables from FFmpeg and x264, and some decoders were written with the source of FFmpeg as a reference. [DECODERS.md](DECODERS.md#numerical-data-and-references) says which, and [THIRD-PARTY.txt](THIRD-PARTY.txt) holds the notices of the authors and of the libraries in use. `python3 packaging/notices.py` writes that file anew after a change of dependencies. The license does not cover patents that others may hold on video and sound formats.
