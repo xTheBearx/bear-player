@@ -488,6 +488,8 @@ struct Bar<'a> {
     c: &'a mut WindowCanvas,
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,
+    /// Glass that stands on the picture.
+    covers: Vec<Rect>,
     mouse: (i32, i32),
     theme: Theme,
 }
@@ -804,6 +806,10 @@ impl Bar<'_> {
         );
         self.buttons.push((r, Action::Key(K::C)))
     }
+    fn glass(&mut self, r: Rect) {
+        look::glass(self.c, r);
+        self.covers.push(r)
+    }
     /// Title, panel and controls over a picture that fills the screen.
     /// Returns the scroll position of the details.
     fn floating(&mut self, w: i32, h: i32, p: &Player) -> usize {
@@ -820,7 +826,7 @@ impl Bar<'_> {
                 76 + 24 * rows.clamp(3, 40)
             };
             let r = rect(w - 336, 16, 320, height.min(room));
-            look::glass(self.c, r);
+            self.glass(r);
             if facts {
                 scroll = self.details(r.x(), r.y(), 320, r.height() as i32, p)
             } else {
@@ -838,14 +844,14 @@ impl Bar<'_> {
         let n = measure(self.f, &title, 13.).min(room.max(40));
         let gap = if more > 0 { 14 } else { 0 };
         let r = rect(16, 16, 44 + n + gap + more + 16, 40);
-        look::glass(self.c, r);
+        self.glass(r);
         let menu = Action::Menu(super::Menu::Main);
         self.flat(rect(18, 18, 38, 36), Icon::Menu, menu, false);
         label(self.c, self.f, &title, 62, 41, 13., theme.ink, n + 2);
         let x = 62 + n + gap;
         label(self.c, self.f, count, x, 41, TEXT, theme.muted, more + 4);
 
-        look::glass(self.c, bar);
+        self.glass(bar);
         let (x, y, width) = (bar.x(), bar.y(), bar.width() as i32);
         let (now, end) = time(p);
         let side = measure(self.f, &now, 13.).max(measure(self.f, &end, 13.)) + 30;
@@ -1145,7 +1151,8 @@ pub(super) fn present(
     } else {
         bottom - top
     };
-    c.set_viewport(rect(0, top, w - side, vh));
+    let film = rect(0, top, w - side, vh);
+    c.set_viewport(film);
     let bar = floating_bar(w, h);
     let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
     stage(surface, c, f, p, w - side, vh, lift, theme)?;
@@ -1158,8 +1165,10 @@ pub(super) fn present(
         }
         stage(surface, c, f, p, w - side, vh, lift, theme)?
     }
-    let ui = &p.ui;
     c.set_viewport(None);
+    p.ui.film = Some(film);
+    p.ui.covers.clear();
+    let ui = &p.ui;
     if ui.hidden {
         p.ui.buttons.clear();
         c.present();
@@ -1169,6 +1178,7 @@ pub(super) fn present(
         c,
         f,
         buttons: vec![],
+        covers: vec![],
         mouse: ui.mouse,
         theme,
     };
@@ -1983,6 +1993,7 @@ pub(super) fn present(
     p.ui.scroll = scroll;
     p.ui.track = track;
     p.ui.buttons = b.buttons;
+    p.ui.covers = b.covers;
     b.c.present();
     Ok(())
 }

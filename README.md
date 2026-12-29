@@ -215,26 +215,33 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Action | Keys |
 |---|---|
 | Split, Cinema, Compact | 1, 2, 3 |
-| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S |
+| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S or Ctrl+Y |
 | Show queue, remove current, shuffle | Q, Delete, X |
-| File details, open the file again | Ctrl+I, Ctrl+R |
+| File details, open the file again | Ctrl+I or Ctrl+J, Ctrl+R |
 | View menu with colours | Ctrl+K |
-| Audio menu, caption menu | A, T |
+| Audio menu, next audio track, caption menu | A, B, T |
+| Equalizer and effects | Ctrl+E |
+| Network address, with the one that was copied | Ctrl+N, Ctrl+V |
 | Play or pause, stop | Space, S |
-| Pause and step one frame backward or forward | Comma, period |
+| Pause and step one frame backward or forward | Comma or Shift+E, period or E |
 | Mark loop start, end and clear | Left bracket, right bracket, backslash |
 | Toggle playback diagnostics | F3 |
-| Previous, next, cycle repeat | P, N, R |
-| Seek five seconds | Left, Right |
+| Previous, next, cycle repeat | P, N, R or L |
+| Seek 5 seconds | Left, Right |
+| Seek 3 seconds, 10 seconds, 1 minute, 5 minutes | Shift, Alt, Ctrl or Ctrl+Alt with Left, Right |
 | Cycle audio crossfade | Z |
-| Volume, mute | Up, Down, M |
-| Speed 0.25–3× | Minus, Equals |
+| Volume, mute | Up, Down or the mouse wheel on the picture, M |
+| Speed 0.25–3× | Minus, Equals or Plus |
 | Picture options, cycle deinterlacing | V, D |
-| Chapter menu, previous or next chapter | J, Page Up, Page Down |
-| Save PNG frame or contact sheet | F8, F9 |
+| Chapter menu, previous or next chapter | J, Page Up or Shift+P, Page Down or Shift+N |
+| Save PNG frame or contact sheet | F8 or Shift+S, F9 |
 | Picture in picture, pin or unpin window | Y, U |
-| Toggle captions, earlier, later | C, G, H |
-| Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
+| Toggle captions, earlier, later | C or Shift+V, G, H |
+| Toggle fullscreen | F, F11 or a double click on the picture |
+| Close menu / leave fullscreen / quit | Escape |
+| Quit | Ctrl+Q |
+
+Where a key was free, it does the same as in VLC.
 
 In the menus for video and sound, Tab goes from slider to slider and the arrow keys move the chosen one. On the line of the equalizer Left and Right choose the frequency, Up and Down change it. The mouse wheel moves the slider under the mouse, unless the menu is longer than the window and has to scroll. A double click puts a slider or a point back.
 

@@ -79,6 +79,13 @@ impl Player {
             self.msg = msg;
         }
     }
+    /// The picture follows the sound. When the device stops taking any, go on
+    /// without it.
+    fn unstick(&mut self) {
+        self.audio.hush();
+        self.seek(self.pos);
+        self.msg = "The sound device stopped".into()
+    }
     /// Go on behind parts of the file that are missing, unless they have
     /// arrived in the meantime.
     fn pass_gaps(&mut self) {
@@ -254,6 +261,12 @@ impl Player {
             self.audio.pause();
             return Ok(());
         }
+        if self.audio.due() {
+            self.revive();
+            if self.audio.silent() {
+                self.audio.hush()
+            }
+        }
         self.preload();
         self.pass_gaps();
         let queued = self.queued();
@@ -322,6 +335,10 @@ impl Player {
                 self.audio.queue_audio(&data)?
             }
             self.audio.resume();
+            if self.audio.stuck() {
+                self.unstick();
+                return Ok(());
+            }
             if self.head + 1e-9 >= m.duration() && self.next.ready {
                 self.promote();
                 return Ok(());
@@ -476,8 +493,7 @@ impl Player {
                     if self.volume == 0. { 0.8 } else { 0. }
                 } else {
                     (self.volume + if k == K::Up { 0.05 } else { -0.05 }).clamp(0., 1.)
-                };
-                self.seek(self.pos)
+                }
             }
             K::Minus | K::Equals => {
                 self.speed =

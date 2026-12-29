@@ -11,6 +11,7 @@ mod deinterlace;
 mod dials;
 pub mod files;
 mod integration;
+mod keys;
 mod library;
 mod look;
 mod mend;
@@ -147,6 +148,8 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
+    /// Seconds forward, or back.
+    Skip(i32),
     Volume,
     Clear,
     Forget,
@@ -196,6 +199,10 @@ pub struct Desktop {
     page: usize,
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
+    /// Where the picture is, what stands on it, and whether it was pressed.
+    film: Option<Rect>,
+    covers: Vec<Rect>,
+    pressed: bool,
     scrub: bool,
     /// Left end and width of the volume control while it is held.
     dial: Option<(i32, i32)>,
@@ -1062,12 +1069,13 @@ impl Player {
                 self.ui.shuffle = !self.ui.shuffle;
                 self.reset_order()
             }
+            Action::Skip(seconds) => self.seek(self.pos + seconds as f64),
             Action::Key(k) => self.key(k),
             Action::Track(i) => self.load(i),
             _ => (),
         }
         // The sound can be paused or moved while it is compared.
-        if old == Some(Menu::Sound) && matches!(a, Action::Key(_)) {
+        if old == Some(Menu::Sound) && matches!(a, Action::Key(_) | Action::Skip(_)) {
             self.ui.menu = old
         }
         if self.ui.menu != old {
@@ -1228,6 +1236,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let input = video.text_input();
     let mut last = Instant::now();
     let mut activity = last;
+    let copied = || -> Result<Option<String>, String> {
+        let text = ctx.video()?.clipboard().clipboard_text().ok();
+        let text = text.filter(|v| v.len() <= 8192);
+        Ok(text.map(|v| v.trim().to_owned()))
+    };
     let mut checkpoint = last;
     let mut controls = integration::Controls::start(private);
     loop {
@@ -1277,7 +1290,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         for e in events.poll_iter() {
             if matches!(
                 e,
-                Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::KeyDown { .. }
+                Event::MouseMotion { .. }
+                    | Event::MouseButtonDown { .. }
+                    | Event::MouseWheel { .. }
+                    | Event::KeyDown { .. }
             ) {
                 activity = Instant::now();
                 p.ui.hidden = false;
@@ -1314,10 +1330,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                             continue;
                         }
                         K::V if ctrl => {
-                            if let Ok(text) = ctx.video()?.clipboard().clipboard_text() {
-                                if text.len() <= 8192 {
-                                    p.ui.url = text.trim().to_owned()
-                                }
+                            if let Some(text) = copied()? {
+                                p.ui.url = text
                             }
                             continue;
                         }
@@ -1415,8 +1429,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     keymod,
                     ..
                 } => {
-                    let ctrl = keymod
-                        .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
+                    use sdl2::keyboard::Mod;
+                    let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+                    // Together they are AltGr, which types letters.
+                    let only = ctrl && !keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
                     if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
                         binding
                     } else {
@@ -1430,32 +1446,17 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 p.remember();
                                 return Ok(());
                             }
-                            K::K if ctrl => Action::Menu(Menu::View),
-                            K::I if ctrl => Action::Details,
-                            K::R if ctrl => Action::Reload,
-                            K::L if ctrl => Action::Menu(Menu::Library),
-                            K::F if ctrl => Action::Menu(Menu::Search),
-                            K::B if ctrl => Action::Menu(Menu::Bookmark),
-                            K::T if ctrl => Action::Tab(None),
-                            K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => {
-                                Action::Tab(Some(0))
+                            K::Q if only => {
+                                p.remember();
+                                return Ok(());
                             }
-                            K::N if ctrl => Action::Menu(Menu::Network),
-                            K::O if ctrl => Action::Dialog(Dialog::Open),
-                            K::S if ctrl => Action::Dialog(Dialog::Save),
-                            K::D if ctrl => Action::Dialog(Dialog::Folder),
-                            K::A if ctrl => Action::Dialog(Dialog::Add),
-                            K::Num1 => Action::View(Layout::Split),
-                            K::Num2 => Action::View(Layout::Cinema),
-                            K::Num3 => Action::View(Layout::Compact),
-                            K::Q => Action::ToggleQueue,
-                            K::Delete => Action::Remove,
-                            K::F4 => Action::Menu(Menu::Find),
-                            K::V => Action::Menu(Menu::Video),
-                            K::J => Action::Menu(Menu::Chapters),
-                            K::T => Action::Menu(Menu::Subtitles),
-                            K::A => Action::Menu(Menu::Audio),
-                            _ => Action::Key(k),
+                            K::V if only => {
+                                if let Some(text) = copied()?.filter(|v| v.contains("://")) {
+                                    p.ui.url = text
+                                }
+                                Action::Menu(Menu::Network)
+                            }
+                            _ => p.shortcut(k, keymod),
                         }
                     }
                 }
@@ -1469,6 +1470,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() =>
                 {
                     p.ui.bindings.wheel(y).unwrap()
+                }
+                Event::MouseWheel { y, .. } if y != 0 && p.on_film(p.ui.mouse.0, p.ui.mouse.1) => {
+                    Action::Key(if y > 0 { K::Up } else { K::Down })
                 }
                 Event::MouseWheel { y, .. } if p.ui.menu.is_some() && p.roll(y) => continue,
                 Event::MouseWheel { y, .. } => {
@@ -1514,7 +1518,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     clicks,
                     mouse_btn: sdl2::mouse::MouseButton::Left,
                     ..
-                } => match p.hit(x, y) {
+                } => match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
                     Some(Action::Line) => {
                         p.grab_line((x, y), clicks % 2 == 0);
                         continue;
@@ -1897,6 +1901,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     }
     p.ui.menu = None;
     dials::exercise(p, &mut c, &font);
+    keys::exercise(p, &mut c, &font);
     p.action(Action::Menu(Menu::Disc), &mut c).unwrap();
     p.ui.disc_picture = Some(bear_player::dvd::MenuPicture::still(
         160,
