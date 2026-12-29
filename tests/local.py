@@ -55,7 +55,7 @@ STEPS = [
     ("arm", ["cargo", "check", "--locked", "--lib", "--target", ARM],
      None if ARM in TARGETS else f"rustup target add {ARM}", False, {}),
     ("windows build", ["cargo", "build", "--release", "--locked", "--target", WINDOWS], CROSS, False, {}),
-    ("windows plain", ["cargo", "test", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
+    ("windows plain", ["cargo", "test", "--locked", "--target", WINDOWS], WINE, False, wine),
     ("windows tests", ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
 ]
 
