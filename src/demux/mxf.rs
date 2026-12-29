@@ -596,12 +596,13 @@ fn pictures(about: Option<&Set>, b: &[u8]) -> (Codec, Vec<u8>, &'static str) {
             let end = b.windows(4).position(|w| w == [0, 0, 1, 0xb6]);
             let mut head = b[..end.unwrap_or(0)].to_vec();
             let layer = |b: &[u8]| b.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] >> 4 == 2);
-            // Cameras of Sony keep them in the description.
+            // Cameras of Sony keep them in the description. A height of 288 is
+            // a start code as well, but nothing follows it.
             let known = about.into_iter().flat_map(|a| a.values.values());
             if !layer(&head)
                 && let Some(b) = known
                     .into_iter()
-                    .find(|b| b.starts_with(&[0, 0, 1]) && layer(b))
+                    .find(|b| b.len() > 8 && b.starts_with(&[0, 0, 1]) && layer(b))
             {
                 head = b.clone()
             }
@@ -1334,5 +1335,21 @@ fn damage_is_harmless() {
         if let Some(mut input) = Input::new(Box::new(std::io::Cursor::new(b))) {
             let _ = parse(&mut input);
         }
+    }
+}
+#[test]
+fn headers_in_the_description() {
+    let config = vec![0, 0, 1, 4, 0, 0, 1, 0x20, 5, 16, 64, 6];
+    // The order of the properties changes from one map to the next.
+    for _ in 0..32 {
+        let values = HashMap::from([
+            (0x3202, vec![0, 0, 1, 0x20]),
+            (0x3203, vec![0, 0, 1, 0x60]),
+            (0x8201, config.clone()),
+        ]);
+        let about = Set { kind: 0x28, values };
+        let (codec, private, _) = pictures(Some(&about), &[0, 0, 1, 0xb5, 0, 0, 0, 1, 0xb6, 0]);
+        assert_eq!(codec, Codec::Mpeg4(Flavour::Mpeg4([0; 4])));
+        assert_eq!(private, config);
     }
 }
