@@ -1206,31 +1206,50 @@ pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
     }
     Some(())
 }
-/// A temporal unit which repeats the sequence header can be an entry.
+/// A temporal unit with the sequence header and a key picture can be an
+/// entry. Some streams repeat the header before every picture.
 fn av1_key(mut b: &[u8]) -> bool {
+    let mut header = None;
     while b.len() >= 2 {
         let kind = b[0] >> 3 & 15;
-        if kind == 1 {
-            return true;
-        }
-        if b[0] & 2 == 0 {
-            return false;
-        }
-        let at = 1 + (b[0] >> 2 & 1) as usize;
-        let (mut n, mut i) = (0usize, 0);
-        loop {
-            let Some(&v) = b.get(at + i) else {
-                return false;
-            };
-            n |= (v as usize & 127) << (7 * i);
-            i += 1;
-            if v & 128 == 0 || i == 5 {
-                break;
+        let mut at = 1 + (b[0] >> 2 & 1) as usize;
+        let mut n = b.len();
+        if b[0] & 2 != 0 {
+            let mut i = 0;
+            n = 0;
+            loop {
+                let Some(&v) = b.get(at) else {
+                    return false;
+                };
+                n |= (v as usize & 127) << (7 * i);
+                i += 1;
+                at += 1;
+                if v & 128 == 0 || i == 5 {
+                    break;
+                }
             }
         }
-        b = b.get(at + i + n..).unwrap_or_default()
+        let first = b.get(at).copied();
+        match (kind, header) {
+            (1, _) => header = Some(first.is_some_and(|v| v & 8 != 0)),
+            // Without a header it may belong to a picture before.
+            (3 | 6, None) => return false,
+            // Reduced headers leave out the type, which is 0 for key pictures.
+            (3 | 6, Some(reduced)) => return reduced || first.is_none_or(|v| v >> 5 == 0),
+            _ => (),
+        }
+        b = b.get(at + n..).unwrap_or_default()
     }
-    false
+    header.is_some()
+}
+#[test]
+fn repeated_av1_headers_are_no_entries() {
+    let unit = |frame: u8| [0x12, 0, 0x0a, 2, 0, 0, 0x32, 2, frame, 0];
+    assert!(av1_key(&unit(0x10)));
+    assert!(!av1_key(&unit(0x20)));
+    assert!(!av1_key(&unit(0x10)[6..]));
+    let still = [0x0a, 2, 0x18, 0, 0x32, 2, 0xff, 0];
+    assert!(av1_key(&still));
 }
 /// Length of the size before each unit, zero for start codes.
 pub fn nal_size(t: &Track) -> usize {

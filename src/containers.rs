@@ -43,6 +43,15 @@ impl Media {
     pub fn keep_planes(&mut self, card: color::Card) {
         self.card = card
     }
+    /// Let a graphics card decode the video if it can. The processor takes
+    /// over where it cannot.
+    pub fn decode_on_card(&mut self, on: bool) {
+        self.hardware = on
+    }
+    /// The graphics card that decodes the video now, if one does.
+    pub fn decoding_device(&self) -> Option<String> {
+        self.movie.as_ref()?.device()
+    }
     /// Queue a picture whose size may differ from the first one's.
     pub(super) fn picture_sized(
         &mut self,

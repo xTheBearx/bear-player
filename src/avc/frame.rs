@@ -6,6 +6,7 @@ use super::{
     sample::{Planes, Samples},
     slice::Grid,
 };
+use crate::hardware::Surface;
 use crate::pool::{Finish, Progress, Rows, Shelf, Tools, Writer};
 use std::sync::{Arc, OnceLock};
 
@@ -122,6 +123,8 @@ pub struct Picture {
     pub rows: Arc<Progress>,
     /// Finished lines of luma samples, also in the other planes.
     pub lines: Arc<Progress>,
+    /// The picture on a graphics card, if that decodes it.
+    pub surface: OnceLock<Surface>,
 }
 /// The writing side of a frame.
 pub struct Canvas {
@@ -161,6 +164,7 @@ impl Canvas {
             motion: motion.iter().map(Motion::share).collect(),
             rows: Default::default(),
             lines: Default::default(),
+            surface: Default::default(),
         };
         Self {
             _ends: [Finish(pic.rows.clone()), Finish(pic.lines.clone())],

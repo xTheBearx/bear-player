@@ -4,7 +4,9 @@ use crate::{
     Media, aac, ac3, alac, av1, avc,
     camera::{dv, prores, vc3},
     demux::{Codec, Track, frames, raw},
-    dts, ffv1, flac, hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm,
+    dts, ffv1, flac,
+    hardware::Session,
+    hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm,
     pool::{Crew, Ticket},
     short, theora, vorbis, vp6, vp8, vp9, vvc,
     wmv::vc1,
@@ -229,6 +231,18 @@ impl Picture {
             Self::Mpeg(d) => Some(Self::Mpeg(Box::new(d.save()?))),
             _ => None,
         }
+    }
+    /// Let a graphics card decode from the next key picture on, or stop that.
+    /// Returns whether it is a format cards may know.
+    pub fn equip(&mut self, card: Option<Session>) -> bool {
+        *match self {
+            Self::Avc(d, _) => &mut d.card,
+            Self::Hevc(d, _) => &mut d.card,
+            Self::Vp9(d) => &mut d.card,
+            Self::Av1(d) => &mut d.card,
+            _ => return false,
+        } = card;
+        true
     }
     /// Start to decode a packet on another thread. Pictures which are not
     /// `wanted` are kept as they are. When the result is None, or the job

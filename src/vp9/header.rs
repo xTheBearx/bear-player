@@ -10,7 +10,7 @@ pub struct Segments {
     pub enabled: bool,
     pub update_map: bool,
     pub temporal: bool,
-    absolute: bool,
+    pub absolute: bool,
     pub tree: [u8; 7],
     pub predict: [u8; 3],
     /// Quantiser, filter level, reference and skip.
@@ -53,6 +53,14 @@ impl Segments {
         }
         Some(())
     }
+    /// Of the tree and of the prediction of segments.
+    pub fn probabilities(&self) -> [Vec<u8>; 2] {
+        if self.enabled && self.update_map {
+            [self.tree.to_vec(), self.predict.to_vec()]
+        } else {
+            [vec![255; 7], vec![255; 3]]
+        }
+    }
     pub fn feature(&self, segment: u8, i: usize) -> Option<i16> {
         self.data[segment as usize & 7][i].filter(|_| self.enabled)
     }
@@ -87,6 +95,15 @@ pub struct Header {
     /// Reset what earlier frames left behind.
     pub independent: bool,
     pub sharp: i32,
+    /// Values as they were sent, for a card.
+    pub profile: usize,
+    pub level: i32,
+    pub deltas: bool,
+    pub new_deltas: bool,
+    pub lf_ref: [i32; 4],
+    pub lf_mode: [i32; 2],
+    pub q: i32,
+    pub delta_q: [i32; 3],
     pub filtered: bool,
     /// Filter level by segment, reference and whether motion is not zero.
     pub levels: [[[u8; 2]; 4]; 8],
@@ -148,6 +165,7 @@ impl Header {
         }
         let mut h = Self {
             format: d.format,
+            profile,
             ..Self::default()
         };
         h.key = !r.flag()?;
@@ -229,14 +247,18 @@ impl Header {
         let level = r.get(6)? as i32;
         h.filtered = level > 0;
         h.sharp = r.get(3)? as i32;
+        h.level = level;
         let deltas = r.flag()?;
-        if deltas && r.flag()? {
+        h.deltas = deltas;
+        h.new_deltas = deltas && r.flag()?;
+        if h.new_deltas {
             for v in d.lf_ref.iter_mut().chain(&mut d.lf_mode) {
                 if r.flag()? {
                     *v = signed(r, 6)?;
                 }
             }
         }
+        (h.lf_ref, h.lf_mode) = (d.lf_ref, d.lf_mode);
         let q = r.get(8)? as i32;
         let mut delta = [0; 3];
         for v in &mut delta {
@@ -244,6 +266,7 @@ impl Header {
                 *v = signed(r, 4)?;
             }
         }
+        (h.q, h.delta_q) = (q, delta);
         h.modes.lossless = q == 0 && delta == [0; 3];
         d.seg.read(r)?;
         h.seg = d.seg.clone();

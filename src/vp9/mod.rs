@@ -5,6 +5,7 @@
 //! a whole before they reconstruct it, while other jobs parse the next.
 mod block;
 mod deblock;
+mod hardware;
 mod header;
 mod inter;
 mod intra;
@@ -25,7 +26,7 @@ use block::{Left, Mi, Tile, Work};
 use header::{Header, Segments};
 use probs::Probs;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -56,6 +57,8 @@ pub struct Frame {
     planes: [Plane<Arc<Rows<u16>>>; 3],
     /// Finished lines of luma samples, also in the other planes.
     lines: Arc<Progress>,
+    /// The picture on a graphics card, if that decodes it.
+    surface: OnceLock<crate::hardware::Surface>,
 }
 /// Buffers of all frames and working memory of all jobs.
 #[derive(Default)]
@@ -117,6 +120,8 @@ pub(crate) struct Decoder {
     after_key: bool,
     /// Set when the last packet was decoded but shows no picture.
     pub hidden: bool,
+    /// Decodes in place of the processor.
+    pub card: Option<crate::hardware::Session>,
 }
 // Profile 3 inserts a reserved bit immediately before show_existing_frame.
 pub(crate) fn flags(v: u8) -> u8 {
@@ -169,6 +174,9 @@ impl Decoder {
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
+        if let Some(card) = self.card.clone() {
+            return self.send(&card, m, data, crew, wanted);
+        }
         self.hidden = false;
         let mut shown = None;
         let mut before: Vec<Ticket<()>> = vec![];
@@ -304,6 +312,7 @@ impl Decoder {
             format: h.format,
             planes: planes.each_ref().map(Plane::share),
             lines: lines.0.clone(),
+            surface: Default::default(),
         });
         let map = (h.seg.enabled && h.seg.update_map)
             .then(|| FieldWriter::new(self.shop.segments.writer(cells, 0)));
@@ -641,16 +650,21 @@ impl Paint<'_> {
         self.lines.set(lines)
     }
 }
-fn output(m: &mut Media, f: &Frame) -> Option<()> {
+/// The meaning of the samples.
+fn signal(m: &Media, format: &Format) -> crate::color::Signal {
     let mut signal = m.signal;
-    signal.full = f.format.full;
-    signal.matrix = match f.format.space {
+    signal.full = format.full;
+    signal.matrix = match format.space {
         1 | 3 => 6,
         2 => 1,
         4 => 7,
         5 => 9,
         _ => signal.matrix,
     };
+    signal
+}
+fn output(m: &mut Media, f: &Frame) -> Option<()> {
+    let signal = signal(m, &f.format);
     let chroma = match (f.format.sx, f.format.sy) {
         (1, 1) => Chroma::C420,
         (1, _) => Chroma::C422,

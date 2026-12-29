@@ -3,7 +3,7 @@
 // number of passed over packets. tests/threads.py compares the lines of
 // different numbers of threads.
 //
-// trace [--recover] [--native] [--jumps N] [--quiet] FILE
+// trace [--recover] [--native] [--card] [--jumps N] [--quiet] FILE
 use bear_player::Media;
 use sha2::{Digest, Sha256};
 use std::time::Instant;
@@ -18,6 +18,7 @@ fn main() {
         at.map(|i| args.remove(i)).is_some()
     };
     let (recover, native, quiet) = (flag("--recover"), flag("--native"), flag("--quiet"));
+    let card = flag("--card");
     let jumps: usize = match args.iter().position(|a| a == "--jumps") {
         Some(i) => args.drain(i..i + 2).nth(1).unwrap().parse().unwrap(),
         None => 0,
@@ -29,6 +30,7 @@ fn main() {
         Ok(m) => m,
         Err(e) => return println!("error open: {e}"),
     };
+    m.decode_on_card(card);
     if recover {
         m.enable_recovery()
     }

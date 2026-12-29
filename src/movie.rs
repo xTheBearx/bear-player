@@ -6,7 +6,9 @@ use crate::{
     FrameInfo, LIMIT, Media, Timeline,
     codec::{Drawn, Picture, Pixels, Shot, Sound},
     demux::{self, Codec, Holes, Input, Layout, Track},
-    dvd, index, network,
+    dvd,
+    hardware::{self, Session},
+    index, network,
     pool::{self, Crew, Ticket},
     text,
 };
@@ -18,6 +20,8 @@ use std::{
 };
 /// Rank of packets which show nothing at a time of their own.
 const NONE: u32 = u32::MAX;
+/// How often a card may fail before it is left alone.
+const REFUSALS: usize = 3;
 type Waiting = (Vec<u8>, Option<usize>, Option<Arc<FrameInfo>>);
 struct View {
     track: usize,
@@ -42,6 +46,14 @@ struct View {
     started: bool,
     shown: Option<usize>,
     pending: BTreeMap<usize, Waiting>,
+    /// The card that decodes, if it does so now.
+    card: Option<Session>,
+    /// How often it could not.
+    refusals: usize,
+    /// It cannot decode the packet at the cursor.
+    fallen: bool,
+    /// The processor decodes up to the next jump.
+    resting: bool,
     /// Places whose packets gave no picture.
     failed: BTreeSet<usize>,
 }
@@ -239,6 +251,10 @@ impl View {
             started: false,
             shown: None,
             pending: Default::default(),
+            card: None,
+            refusals: 0,
+            fallen: false,
+            resting: false,
             failed: Default::default(),
         };
         Some((view, starts))
@@ -268,6 +284,27 @@ impl View {
             }
         }
         self.applied = n
+    }
+    /// Go to a key packet.
+    fn begin(&mut self, m: &mut Media, t: &Track, key: usize) {
+        self.started = true;
+        self.cursor = key;
+        self.next = key;
+        self.careful = 0;
+        self.flights.clear();
+        self.pending.clear();
+        let old = self.card.take();
+        if m.hardware && self.refusals < REFUSALS && !self.resting {
+            self.card = old.or_else(Session::new);
+            if self.card.is_none() {
+                self.refusals = REFUSALS
+            }
+        }
+        if !self.decoder.equip(self.card.clone()) {
+            self.card = None;
+            self.refusals = REFUSALS
+        }
+        self.restart(m, t, key)
     }
     /// Bring the decoder up to date for a packet.
     fn ready(&mut self, m: &mut Media, t: &Track, i: usize) {
@@ -307,12 +344,14 @@ impl View {
         // memory, so there are only a few at a time.
         let room = (320 << 20) / (m.w * m.h * 6).max(1);
         let alone = self.crew.size() < 2;
-        let limit = if alone {
+        let limit = if self.card.is_some() {
+            hardware::AHEAD
+        } else if alone {
             1
         } else {
             room.clamp(2, self.crew.size() + 1)
         };
-        let end = if on && !alone {
+        let end = if on && (!alone || self.card.is_some()) {
             t.packets.len()
         } else {
             self.places[index] as usize + 1
@@ -369,10 +408,19 @@ impl View {
                 self.flights.pop_front();
                 return Some(shot);
             }
+            if self.card.is_some() {
+                self.fallen = true;
+                return None;
+            }
             // Decode it once more as it always was before there were jobs.
             // Damage seldom comes alone.
             self.recall(m);
             self.careful = 8
+        }
+        if self.card.is_some() {
+            // What it has decoded is not in memory, so nobody else can go on.
+            self.fallen = true;
+            return None;
         }
         self.careful = self.careful.saturating_sub(1);
         let fps = m.fps;
@@ -433,18 +481,15 @@ impl View {
             return Some(());
         }
         let key = self.key(index);
+        let wish = m.hardware && self.refusals < REFUSALS && !self.resting;
         if !self.started
+            || wish != self.card.is_some()
             || self.shown.is_some_and(|s| index < s)
             || key > self.cursor
             || (self.places[index] as usize) < self.cursor
         {
-            self.started = true;
-            self.cursor = key;
-            self.next = key;
-            self.careful = 0;
-            self.flights.clear();
-            self.pending.clear();
-            self.restart(m, t, key)
+            self.resting = false;
+            self.begin(m, t, key)
         }
         self.pending.retain(|&k, _| k >= index);
         let mut absent = false;
@@ -464,6 +509,14 @@ impl View {
             self.hurry(m, input, t, index, on);
             let rank = self.ranks[i] as usize;
             let shot = self.land(m, input, t);
+            if std::mem::take(&mut self.fallen) {
+                // Begin again without the card.
+                self.refusals += 1;
+                self.resting = true;
+                last = None;
+                self.begin(m, t, key);
+                continue;
+            }
             if shot.is_none() {
                 if !m.recovery {
                     return None;
@@ -1031,6 +1084,10 @@ impl Movie {
             m.frames = all
         }
         Some(())
+    }
+    /// The graphics card that decodes the video now, if one does.
+    pub fn device(&self) -> Option<String> {
+        self.video.as_ref()?.card.as_ref()?.device()
     }
     pub fn frame_count(&self) -> usize {
         self.video.as_ref().map_or(0, |v| v.places.len())

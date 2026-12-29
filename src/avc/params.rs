@@ -8,6 +8,7 @@ pub type Lists = ([[u8; 16]; 6], [[u8; 64]; 6]);
 pub struct Sps {
     pub profile: u32,
     pub constraints: u32,
+    pub level: u32,
     /// Chroma format: 0 mono, 1 4:2:0, 2 4:2:2, 3 4:4:4.
     pub format: usize,
     /// Three independently coded colour planes.
@@ -65,7 +66,7 @@ impl Sps {
         let profile = r.get(8);
         let constraints = r.get(8);
         // The level only announces limits.
-        r.get(8);
+        let level = r.get(8);
         let id = r.ue() as usize;
         if id > 31 {
             return None;
@@ -147,6 +148,7 @@ impl Sps {
         let mut sps = Self {
             profile,
             constraints,
+            level,
             format,
             separate,
             depth,
@@ -347,6 +349,8 @@ pub struct Pps {
     pub constrained: bool,
     pub redundant: bool,
     pub transform8: bool,
+    /// Scaling lists in the order of the scan.
+    pub lists: Box<Lists>,
     pub scales: Box<Scales>,
 }
 /// Slice group map description for flexible macroblock ordering.
@@ -557,6 +561,7 @@ impl Pps {
             redundant,
             transform8,
             scales: Scales::new(&lists),
+            lists: Box::new(lists),
         })
     }
 }

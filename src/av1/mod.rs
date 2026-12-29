@@ -9,6 +9,7 @@ mod cdf;
 mod cdf_tables;
 mod deblock;
 mod grain;
+mod hardware;
 mod header;
 mod inter;
 mod intra;
@@ -36,7 +37,7 @@ use mvpred::{Projected, Saved};
 use paint::{Easel, Paint};
 use post::Post;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -195,6 +196,8 @@ pub struct Frame {
     motion: Option<Field<Saved>>,
     segments: Option<Field<u8>>,
     cdf: Later<Box<Cdfs>>,
+    /// The picture on a graphics card, if that decodes it.
+    surface: OnceLock<crate::hardware::Surface>,
 }
 impl Frame {
     /// Stand-in for a reference that never arrived.
@@ -229,6 +232,7 @@ impl Frame {
             motion: None,
             segments: None,
             cdf: Later::known(Cdfs::default_for(0)),
+            surface: Default::default(),
         }
     }
     /// Wait for the lines of a plane before `end`, which may be outside.
@@ -284,6 +288,7 @@ struct Task {
     segments: Option<FieldWriter<u8>>,
     motion: Option<FieldWriter<Saved>>,
     planes: [Plane<Writer<u16>>; 3],
+    order: Option<hardware::Order>,
     /// This must come last, so that it ends when all is written.
     lines: Finish,
 }
@@ -294,6 +299,8 @@ pub(crate) struct Decoder {
     shop: Arc<Shop>,
     /// Set when the last packet was decoded but shows no picture.
     pub hidden: bool,
+    /// Decodes in place of the processor.
+    pub card: Option<crate::hardware::Session>,
 }
 type Shown = Option<(Arc<Frame>, Grain)>;
 /// A frame whose tiles are being collected.
@@ -351,6 +358,9 @@ impl Decoder {
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
+        if let Some(card) = self.card.clone() {
+            return self.send(&card, m, data, crew, wanted);
+        }
         let mut tasks = vec![];
         let shown = self.frames(data, &mut |task| {
             tasks.push(task);
@@ -538,6 +548,7 @@ impl Decoder {
                 None => previous.clone(),
             },
             cdf,
+            surface: Default::default(),
         });
         let refresh = h.refresh;
         (h.tile_cols, h.tile_rows) = (tile_cols, tile_rows);
@@ -554,6 +565,10 @@ impl Decoder {
             segments,
             motion,
             planes,
+            order: self.card.as_ref().map(|_| hardware::Order {
+                frame: f.clone(),
+                refs: self.refs.clone(),
+            }),
             lines,
         })?;
         for (i, slot) in self.refs.iter_mut().enumerate() {
@@ -732,8 +747,8 @@ impl Task {
     }
 }
 /// Queue a finished picture with its film grain.
-fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> {
-    let s = &f.sequence;
+/// The meaning and the layout of the samples.
+fn signal(m: &Media, s: &Sequence) -> (Signal, Chroma) {
     let mut signal = m.signal;
     signal.full = s.full;
     if let Some([primaries, transfer, matrix]) = s.color {
@@ -751,6 +766,11 @@ fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> 
         _ if s.color.is_some_and(|c| c[2] == 0) => Chroma::Rgb,
         _ => Chroma::C444,
     };
+    (signal, chroma)
+}
+fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> {
+    let s = &f.sequence;
+    let (signal, chroma) = signal(m, s);
     let planes = f.planes.each_ref().map(Plane::view);
     if !grain.apply {
         return planar::show(m, &planes[..s.planes()], s.depth, chroma, signal);

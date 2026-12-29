@@ -3,6 +3,7 @@
 mod cabac;
 mod context;
 mod filter;
+mod hardware;
 mod intra;
 mod motion;
 mod params;
@@ -55,6 +56,8 @@ struct Image {
     rows: Arc<Progress>,
     /// Finished luma lines.
     lines: Arc<Progress>,
+    /// The picture on a graphics card, if that decodes it.
+    surface: OnceLock<crate::hardware::Surface>,
 }
 #[derive(Default, Clone, Copy)]
 struct Sao {
@@ -157,6 +160,7 @@ impl Canvas {
             slices: OnceLock::new(),
             rows: Default::default(),
             lines: Default::default(),
+            surface: Default::default(),
         });
         Self {
             planes,
@@ -286,6 +290,10 @@ struct Task {
     /// Index of its slice.
     slice: usize,
     data: Vec<u8>,
+    /// The unit as it was stored, for a card.
+    raw: Vec<u8>,
+    /// Bytes before the data without those that only prevent start codes.
+    start: usize,
 }
 struct Current {
     pic: Canvas,
@@ -302,6 +310,8 @@ struct Current {
     shown: bool,
     ty: usize,
     tasks: Vec<Task>,
+    /// The pictures that are kept, for a card.
+    before: Vec<Reference>,
 }
 struct Buffers {
     predicted: predict::Room,
@@ -359,6 +369,10 @@ pub(crate) struct Decoder {
     pub hidden: bool,
     /// The last picture lacks slices or references.
     pub damaged: bool,
+    /// Decodes in place of the processor.
+    pub card: Option<crate::hardware::Session>,
+    /// The unit being read, for the card.
+    raw: Vec<u8>,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -376,6 +390,8 @@ impl Default for Decoder {
             poc: 0,
             hidden: false,
             damaged: false,
+            card: None,
+            raw: vec![],
         }
     }
 }
@@ -418,6 +434,8 @@ impl Decoder {
             unescaped: vec![],
             current: None,
             mode: Mode::Direct,
+            card: self.card.clone(),
+            raw: vec![],
             ..*self
         }
     }
@@ -442,6 +460,9 @@ impl Decoder {
             return self.hidden.then(|| Ticket::known(Shot::default()));
         };
         let (shop, m) = (self.shop.clone(), m.apart());
+        if let Some(card) = &self.card {
+            return work.send(card, m, crew, wanted);
+        }
         Some(crew.run(move |stop| work.run(m, &shop, stop, wanted)))
     }
     /// Note something that a job cannot deal with.
@@ -583,6 +604,9 @@ impl Decoder {
             }
             0..=9 | 16..=21 => {
                 unescape(&b[2..], &mut body);
+                if self.card.is_some() {
+                    self.raw = crate::hardware::trimmed(b)
+                }
                 result = self.slice(m, ty, b[1] & 7, &body)
             }
             _ => (),
@@ -694,6 +718,8 @@ impl Decoder {
                 refs: (!h.dependent).then(|| std::mem::take(&mut c.refs)),
                 data: body.get(bits.pos / 8..)?.to_vec(),
                 slice,
+                raw: std::mem::take(&mut self.raw),
+                start: 2 + bits.pos / 8,
                 h: h.clone(),
             });
             c.h = h;
@@ -794,6 +820,11 @@ impl Decoder {
             above: None,
             broken: false,
             tasks: vec![],
+            before: if self.card.is_some() {
+                self.refs.clone()
+            } else {
+                vec![]
+            },
             ty,
         });
         Some(())
@@ -1102,7 +1133,9 @@ impl Current {
         let pic = &self.pic;
         let cols = self.s.w.div_ceil(16);
         let rows = self.s.h.div_ceil(16);
-        let blocks = (0..cols * rows)
+        // A card tells nothing about the blocks.
+        let known = if pic.qp.is_empty() { 0 } else { cols * rows };
+        let blocks = (0..known)
             .map(|i| {
                 let (x, y) = (i % cols * 16, i / cols * 16);
                 let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));

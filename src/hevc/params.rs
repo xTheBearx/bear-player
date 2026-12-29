@@ -21,6 +21,8 @@ pub struct Sequence {
     pub min: usize,
     pub depth: [usize; 2],
     pub bits: usize,
+    /// Most pictures in memory at a time.
+    pub buffers: usize,
     pub min_t: usize,
     pub max_t: usize,
     /// Maximum transform hierarchy depth for inter and intra blocks.
@@ -46,7 +48,7 @@ pub struct Pcm {
     pub unfiltered: bool,
 }
 /// Tools from the range extensions, H.265 7.3.2.2.2.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct Range {
     pub rotation: bool,
     pub context: bool,
@@ -208,7 +210,7 @@ impl Sequence {
             return None;
         }
         for _ in if r.flag()? { 0 } else { layers }..=layers {
-            r.ue()?;
+            s.buffers = 1 + r.ue()?;
             r.ue()?;
             r.ue()?;
         }
@@ -521,6 +523,10 @@ pub struct Slice {
     pub tc: i32,
     pub offsets: Vec<usize>,
     pub named: Vec<Named>,
+    /// Bits of the set of short references, and the length of the one it is
+    /// derived from.
+    pub set_bits: usize,
+    pub set_base: usize,
     pub count: [usize; 2],
     pub order: [Option<Vec<usize>>; 2],
     pub temporal: bool,
@@ -639,7 +645,19 @@ impl Slice {
                 return Some(());
             }
             let set = if !r.flag()? {
-                short(r, &s.sets, true)?
+                let from = r.pos;
+                if !s.sets.is_empty() {
+                    let mut r = Bits::new(r.data);
+                    r.pos = from;
+                    if r.flag()? {
+                        let offset = r.ue()?;
+                        let base = s.sets.len().checked_sub(offset + 1)?;
+                        h.set_base = s.sets[base].len()
+                    }
+                }
+                let set = short(r, &s.sets, true)?;
+                h.set_bits = r.pos - from;
+                set
             } else {
                 let i = if s.sets.len() < 2 {
                     0
@@ -867,6 +885,18 @@ impl Tiles {
         }
         t.across = r.flag()?;
         Some(t)
+    }
+    /// Whether the sizes follow from the numbers.
+    pub fn uniform(&self) -> bool {
+        self.widths.is_empty() && self.heights.is_empty()
+    }
+    /// Widths and heights in tree blocks.
+    pub fn sizes(&self, w: usize, h: usize) -> Option<[Vec<usize>; 2]> {
+        let steps = |v: Vec<usize>| v.windows(2).map(|v| v[1] - v[0]).collect();
+        Some([
+            steps(Self::bounds(w, self.cols, &self.widths)?),
+            steps(Self::bounds(h, self.rows, &self.heights)?),
+        ])
     }
     fn bounds(len: usize, n: usize, sizes: &[usize]) -> Option<Vec<usize>> {
         if n > len {

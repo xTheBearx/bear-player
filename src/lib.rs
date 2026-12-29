@@ -31,6 +31,9 @@ pub use pool::decoding_threads;
 pub mod dvd;
 mod ffv1;
 mod flac;
+mod hardware;
+#[doc(hidden)]
+pub use hardware::names as decoding_devices;
 mod hevc;
 mod huffyuv;
 mod idct;
@@ -125,6 +128,8 @@ pub struct Media {
     native: Option<(usize, color::Chroma, color::Signal)>,
     /// Pictures stay unconverted that this graphics card can convert.
     card: color::Card,
+    /// A graphics card may decode.
+    hardware: bool,
     pub samples: Vec<[f32; 2]>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
@@ -209,6 +214,7 @@ impl Default for Media {
             signal: Default::default(),
             native: None,
             card: color::Card::Nothing,
+            hardware: false,
             samples: vec![],
             first_field: None,
             frames: vec![],

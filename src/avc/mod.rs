@@ -5,6 +5,7 @@
 mod arith;
 mod deblock;
 mod frame;
+mod hardware;
 mod header;
 mod inter;
 mod intra;
@@ -25,6 +26,7 @@ mod vlc;
 use super::{Media, bits::Bits, color::Chroma};
 use crate::{
     codec::Shot,
+    hardware::Session,
     pool::{Crew, Ticket, Writer},
 };
 use deblock::Trail;
@@ -79,6 +81,8 @@ struct Task {
     work: Work,
     data: Vec<u8>,
     pos: usize,
+    /// The unit as it was stored, for a card.
+    raw: Vec<u8>,
 }
 /// How packets are treated.
 #[derive(Default)]
@@ -104,6 +108,8 @@ struct Current {
     sps: Arc<Sps>,
     /// Collected slices of each field, or of the frame.
     passes: Vec<Vec<Task>>,
+    /// The references each of them began with, for a card.
+    before: Vec<hardware::Before>,
     /// Header of the first slice.
     h: Header,
     /// Decoded and expected macroblocks.
@@ -158,6 +164,10 @@ pub struct Decoder {
     moved: bool,
     legacy: bool,
     buffer: Vec<u8>,
+    /// Decodes in place of the processor.
+    pub card: Option<Session>,
+    /// The unit being read, for the card.
+    raw: Vec<u8>,
 }
 impl Decoder {
     /// Picture size and rate, once a sequence is known.
@@ -184,6 +194,8 @@ impl Decoder {
             parts: Default::default(),
             gate: self.gate.clone(),
             buffer: vec![],
+            card: self.card.clone(),
+            raw: vec![],
             ..*self
         })
     }
@@ -205,6 +217,9 @@ impl Decoder {
         done?;
         c.canvas.name();
         let (shop, m, size) = (self.shop.clone(), m.apart(), self.size);
+        if let Some(card) = &self.card {
+            return c.send(card, m, size, crew, wanted);
+        }
         Some(crew.run(move |stop| c.run(m, size, &shop, stop, wanted)))
     }
     fn direct(&self) -> bool {
@@ -249,6 +264,9 @@ impl Decoder {
             1 | 5 => {
                 let mut data = std::mem::take(&mut self.buffer);
                 unescape(&nal[1..], &mut data);
+                if self.card.is_some() {
+                    self.raw = crate::hardware::trimmed(nal)
+                }
                 let done = self.slice(m, head, Reader::new(&data), [None; 2]);
                 self.buffer = data;
                 done
@@ -380,8 +398,14 @@ impl Decoder {
             }
             let (data, pos) = (readers[0].data.to_vec(), readers[0].pos);
             let work = self.prepare(&sps, pps, h)?;
+            let raw = std::mem::take(&mut self.raw);
             let c = self.current.as_mut()?;
-            c.passes.last_mut()?.push(Task { work, data, pos });
+            c.passes.last_mut()?.push(Task {
+                work,
+                data,
+                pos,
+                raw,
+            });
             return fine;
         }
         let work = self.prepare(&sps, pps, h)?;
@@ -478,6 +502,10 @@ impl Decoder {
                 c.frame.coded = 3;
                 c.second = true;
                 c.passes.push(vec![]);
+                if self.card.is_some() {
+                    let before = hardware::Before::new(&self.store.frames, Some(&c.frame));
+                    c.before.push(before)
+                }
                 c.done = 0;
                 c.h = h.clone();
                 self.current = Some(c);
@@ -512,12 +540,14 @@ impl Decoder {
         frame.number = h.number;
         frame.coded = h.side;
         frame.paired = h.field();
+        let before = || hardware::Before::new(&self.store.frames, None);
         let total = sps.cols * sps.rows / if h.field() { 2 } else { 1 };
         self.current = Some(Current {
             frame,
             canvas,
             sps: sps.clone(),
             passes: vec![vec![]],
+            before: self.card.iter().map(|_| before()).collect(),
             h: h.clone(),
             done: 0,
             total: total * if sps.separate { 3 } else { 1 },
@@ -562,8 +592,14 @@ impl Decoder {
             let newest = |s: &Store| s.frames.iter().max_by_key(|f| f.id).cloned();
             let before = newest(&self.store);
             self.store.sweep();
-            // The frame looks like the last one.
-            let mut f = match newest(&self.store).or(before) {
+            if !sps.gaps && self.card.is_some() {
+                // Something was lost.
+                self.refuse()
+            }
+            // The frame looks like the last one. A card needs a frame of its
+            // own.
+            let last = newest(&self.store).or(before);
+            let mut f = match last.filter(|_| self.card.is_none()) {
                 Some(last) => Frame::new(last.pic, self.id()),
                 None => self.gray(sps),
             };
@@ -828,12 +864,13 @@ impl Current {
     }
     /// Describe the picture for the inspector.
     fn inspect(&self) -> crate::FrameInfo {
-        let (sps, motion, grid) = (&self.sps, &self.canvas.motion[0], &self.canvas.grids[0]);
+        let (sps, motion) = (&self.sps, &self.canvas.motion[0]);
         let bias = 6 * (sps.depth[0] as i16 - 8);
         // Separate fields and mixed pairs have different spatial grids.
-        let blocks = if self.h.field() || sps.mbaff {
-            vec![]
-        } else {
+        // A card tells nothing about the blocks.
+        let grid = self.canvas.grids.first();
+        let grid = grid.filter(|_| !(self.h.field() || sps.mbaff));
+        let blocks = grid.map_or(vec![], |grid| {
             (0..grid.qp.len())
                 .map(|mb| crate::BlockInfo {
                     qp: grid.qp[mb] as i16 - bias,
@@ -846,7 +883,7 @@ impl Current {
                     large: motion.kind[mb] & frame::LARGE != 0,
                 })
                 .collect()
-        };
+        });
         crate::FrameInfo {
             kind: match self.kinds {
                 _ if self.h.idr => "IDR",
