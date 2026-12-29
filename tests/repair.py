@@ -78,6 +78,11 @@ SEARCH = {
     "hevc-told": ("1280x720", 25, 48000, ["-c:v", "libx265", "-preset", "slow", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error",
                                            "-bsf:v", "dump_extra=freq=keyframe,filter_units=remove_types=32-34", *AAC]),
 }
+XVID = ["-c:v", "libxvid", "-bf", "2", "-g", "30", "-q:v", "4"]
+DIVX3 = ["-c:v", "msmpeg4", "-g", "30", "-q:v", "4"]
+# Such pictures do not say their size, so without the header only another file
+# helps.
+BLIND = {"divx3-mp3.avi"}
 ISLANDS = {
     "avc-aac.mp4": [*X264, "-g", "30", *AAC],
     "avc-pcm.mov": [*X264, "-g", "25", "-c:a", "pcm_s16le"],
@@ -90,6 +95,12 @@ ISLANDS = {
     "vp9-opus.webm": ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "2M", "-g", "30", "-c:a", "libopus"],
     "jpeg-pcm.avi": ["-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"],
     "avc-mp3.avi": [*X264, "-g", "30", "-bf", "0", "-c:a", "libmp3lame"],
+    "xvid-mp3.avi": [*XVID, "-c:a", "libmp3lame"],
+    "xvid-front.avi": [*XVID, "-c:a", "libmp3lame"],
+    "xvid-mp3.ts": [*XVID, "-c:a", "libmp3lame"],
+    "divx3-mp3.avi": [*DIVX3, "-c:a", "libmp3lame"],
+    "divx3-front.avi": [*DIVX3, "-c:a", "libmp3lame"],
+    "divx3-torn.avi": [*DIVX3, "-c:a", "libmp3lame"],
     "avc-aac.flv": [*X264, "-g", "30", *AAC, "-ar", "44100"],
     "avc.h264": [*X264, "-g", "30", "-an"],
     "hevc.h265": [*X265, "-g", "30", "-an"],
@@ -302,6 +313,13 @@ def islands(name, folder):
     parts = [tuple(int(limits[0] + n * v) + rng.randrange(1000) for v in p) for p in parts]
     # The islands lie far apart after long damage.
     damaged = b"" if rng.random() < 0.5 else data[:300]
+    if "-front" in name:
+        damaged = data[:data.index(b"movi") + 4]
+    elif name in BLIND:
+        damaged = b""
+    elif "-torn" in name:
+        # The description of the sound is lost.
+        damaged = data[:300]
     places = []
     for i, (a, b) in enumerate(parts):
         damaged += noise(i % 3, rng.randrange(2, 9) * 1_000_000 + rng.randrange(4096), stale, rng)
@@ -334,6 +352,10 @@ def islands(name, folder):
         bad.unlink()
         label = "given" if healthy else "alone"
         notes.append(f"{label}: {took:.1f} s: {text}")
+        if name in BLIND and not healthy:
+            if not code or "healthy file" not in text:
+                faults.append(f"{label}: {text}")
+            continue
         if code:
             faults.append(f"{label}: {text}")
             continue

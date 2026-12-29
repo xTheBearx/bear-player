@@ -271,6 +271,7 @@ impl Picture {
         match self {
             Self::Avc(d, _) => d.slices,
             Self::Hevc(d, _) => d.slices,
+            Self::Mpeg4(d) => d.pictures,
             _ => [0; 2],
         }
     }

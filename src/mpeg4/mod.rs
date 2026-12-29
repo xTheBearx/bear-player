@@ -191,6 +191,9 @@ pub(crate) struct Decoder {
     left: usize,
     /// A B picture that shared the packet of the picture before it.
     queue: Vec<u8>,
+    /// Pictures decoded, and those of them that were complete and used about
+    /// all of their data. Wrong settings or damage hardly ever do.
+    pub pictures: [usize; 2],
 }
 
 /// Bits that may be read beyond the end before decoding stops.
@@ -243,6 +246,7 @@ impl Decoder {
             parts: vec![],
             left: 0,
             queue: vec![],
+            pictures: [0; 2],
         }
     }
     /// Some formats leave the size of pictures to the container.
@@ -402,6 +406,8 @@ impl Decoder {
         self.mb.interlaced = false;
         self.at = [0; 2];
         let _ = content(self, b);
+        self.pictures[0] += 1;
+        self.pictures[1] += self.whole(b) as usize;
         self.conceal(m);
         self.show(m, &self.now)?;
         if kind != Kind::B && !self.modes.disposable {
@@ -410,6 +416,14 @@ impl Decoder {
             self.next = Some(Arc::new(std::mem::replace(&mut self.now, fresh)));
         }
         Some(true)
+    }
+    /// Whether there was data for every macroblock and little is left. Streams
+    /// of MPEG-4 tell the size themselves, and other units can follow.
+    fn whole(&self, b: &Bits) -> bool {
+        let all = b.data.len() * 8;
+        let left = all as i64 - b.pos as i64;
+        let told = matches!(self.flavour, Flavour::Mpeg4(_));
+        self.done.iter().all(|&d| d) && left >= 0 && (told || left <= (all as i64 / 8).max(137))
     }
     /// Show the last reference once more.
     pub fn show_last(&mut self, m: &mut Media) -> Option<()> {

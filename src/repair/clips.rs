@@ -68,7 +68,8 @@ impl Viewer {
         let old = self.decoder.slices();
         let shown = self.decoder.packet(&mut self.m, data).is_some();
         let new = self.decoder.slices();
-        if new[0] == 0 {
+        // Packets of the MPEG-4 family can repeat a picture.
+        if new[0] == 0 || new[0] == old[0] && matches!(self.codec, Codec::Mpeg4(_)) {
             return shown;
         }
         new[0] > old[0] && new[0] - old[0] == new[1] - old[1]

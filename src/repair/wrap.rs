@@ -13,6 +13,8 @@ use crate::{
     containers::{self, element},
     demux::{Codec, Input, Layout, Packet, Track, avi, flv, frames, mkv, number, raw, ts},
     index, le,
+    mpeg4::{Flavour, Scan},
+    short,
 };
 use std::{
     fs::File,
@@ -71,6 +73,10 @@ struct Front {
     /// The descriptions of the tracks as they are in the file, with the number
     /// of each in a Matroska file.
     raw: Vec<(usize, Vec<u8>)>,
+    /// Pictures per second of the streams of an AVI file.
+    rates: Vec<f64>,
+    /// Some streams have no description.
+    partial: bool,
 }
 /// Matroska: everything up to the first cluster, or the track list alone.
 fn matroska_front(input: &mut Input, pos: u64) -> Option<Front> {
@@ -104,6 +110,7 @@ fn matroska_front(input: &mut Input, pos: u64) -> Option<Front> {
                 return Some(Front {
                     bytes: [matroska::start(web, &info), tracks].concat(),
                     raw,
+                    ..Front::default()
                 });
             }
             0x1f43b675 => return None,
@@ -127,15 +134,24 @@ fn avi_front(input: &mut Input, pos: u64) -> Option<Front> {
     let n = le(input.get(pos, 12)?, 4)?;
     let list = input.get(pos + 8, n)?.to_vec();
     let mut raw = vec![];
+    let mut rates = vec![];
+    let mut count = 0;
     for (kind, data) in crate::chunks(list.get(4..)?, false) {
+        if kind == b"avih" {
+            count = le(data, 24).unwrap_or(0)
+        }
         if kind == b"LIST" && data.starts_with(b"strl") {
-            let about = crate::chunks(&data[4..], false).find(|c| c.0 == b"strf");
-            raw.push((raw.len(), about.map_or(vec![], |c| c.1.to_vec())))
+            let part = |name: &[u8]| crate::chunks(&data[4..], false).find(|c| c.0 == name);
+            raw.push((raw.len(), part(b"strf").map_or(vec![], |c| c.1.to_vec())));
+            let rate = part(b"strh").and_then(|c| Some(le(c.1, 24)? as f64 / le(c.1, 20)? as f64));
+            rates.push(rate.filter(|r| (1. ..=1000.).contains(r)).unwrap_or(0.))
         }
     }
     Some(Front {
         bytes: avi_header(&list),
+        partial: raw.iter().filter(|r| !r.1.is_empty()).count() < count,
         raw,
+        rates,
     })
 }
 const FLASH: &[u8] = b"FLV\x01\x05\0\0\0\x09\0\0\0\0";
@@ -157,7 +173,10 @@ fn flash_front(input: &mut Input, pos: u64) -> Option<Front> {
         }
         at += 15 + n
     }
-    (bytes.len() > FLASH.len()).then(|| Front { bytes, raw: vec![] })
+    (bytes.len() > FLASH.len()).then(|| Front {
+        bytes,
+        ..Front::default()
+    })
 }
 fn front(input: &mut Input, shape: Shape, pos: u64) -> Option<Front> {
     match shape {
@@ -194,15 +213,6 @@ fn parse(input: &mut Input, shape: Shape) -> Option<Layout> {
         }),
     }?;
     for t in &mut l.tracks {
-        // Codecs that are not decoded here say which pictures are whole.
-        if t.codec.name() == "MPEG-4 Part 2" {
-            for i in 0..t.packets.len() {
-                let p = t.packets[i];
-                let b = input.peek(p.pos, (p.size as usize).min(1 << 12));
-                let at = b.windows(4).position(|w| w == [0, 0, 1, 0xb6]);
-                t.packets[i].key = at.and_then(|i| b.get(i + 4)).is_some_and(|v| v >> 6 == 0)
-            }
-        }
         // Packets without a time follow the one before.
         let step = if t.fps > 0. { 1. / t.fps } else { 0. };
         let mut next = 0.;
@@ -387,6 +397,9 @@ fn cut(input: &mut Input, l: &Layout, shape: Shape, last: bool) -> Option<Vec<Cl
                 return Some((sample::size(&t.codec, &t.data(input, p)?)?, vec![]));
             }
             Codec::Mpeg => (),
+            Codec::Mpeg4(Flavour::Mpeg4(_)) if p.key => {
+                return Some((volume(&t.data(input, p)?)?, vec![]));
+            }
             _ if codes => (),
             _ => return None,
         }
@@ -479,6 +492,8 @@ struct Lost {
     track: Track,
     /// How long the packets last, if they tell.
     seconds: f64,
+    /// The description from a damaged header.
+    form: Vec<u8>,
 }
 /// Packets of the streams in a stretch without a header.
 fn streams(input: &mut Input, shape: Shape) -> Option<Vec<Lost>> {
@@ -494,6 +509,7 @@ fn streams(input: &mut Input, shape: Shape) -> Option<Vec<Lost>> {
             times: [time; 2],
             track: Track::new(Codec::Other(String::new()), ""),
             seconds: 0.,
+            form: vec![],
         }),
         None => (),
     };
@@ -659,8 +675,74 @@ fn describe(
     lost.track.rate = rate;
     Some(())
 }
+/// The size that the headers of MPEG-4 Part 2 tell.
+fn volume(b: &[u8]) -> Option<[usize; 2]> {
+    let s = Scan::new(Flavour::Mpeg4([0; 4]), b).stream;
+    s.ready.then_some(s.size)
+}
+/// Describe pictures as a damaged header does, if they fit.
+fn borrow(input: &mut Input, lost: &mut Lost, known: &[Front]) -> Option<()> {
+    for f in known {
+        let form = f.raw.get(lost.id).map_or(&[][..], |r| &r.1);
+        let Some((codec, private)) = avi::picture(form) else {
+            continue;
+        };
+        // These say more themselves.
+        if let Codec::Mpeg4(Flavour::Mpeg4(_)) = codec {
+            continue;
+        }
+        let mut t = Track::new(codec, "");
+        // A negative height means rows from top to bottom.
+        t.size = [le(form, 4)?, (le(form, 8)? as i32).unsigned_abs() as usize];
+        t.bits = short(form, 14)?;
+        t.private = private;
+        t.fps = f.rates[lost.id];
+        let Some(mut v) = clips::Viewer::new(&t) else {
+            continue;
+        };
+        for r in lost.list.iter().take(600) {
+            index::active()?;
+            let b = input.get(r.start, (r.end - r.start) as usize)?;
+            if v.intact(b) {
+                lost.track = t;
+                lost.form = form.to_vec();
+                return Some(());
+            }
+        }
+    }
+    None
+}
+/// In front of every MPEG-4 Part 2 picture.
+const PICTURE: [u8; 4] = [0, 0, 1, 0xb6];
+/// The description of MPEG-4 Part 2 pictures. Key pictures usually repeat the
+/// headers, which tell the size and all settings.
+fn part_2(data: &[Vec<u8>]) -> Option<Track> {
+    let place = |b: &[u8]| b.windows(4).position(|w| w == PICTURE);
+    // Some packets are only a few bytes that repeat a picture.
+    let long = || data.iter().filter(|b| b.len() > 8);
+    let good = |b: &&Vec<u8>| b.starts_with(&[0, 0, 1]) && place(b).is_some();
+    if long().filter(good).count() * 10 <= long().count() * 8 {
+        return None;
+    }
+    let flavour = Flavour::Mpeg4([0; 4]);
+    long()
+        .filter_map(|b| Some((b, place(b)?)))
+        .find_map(|(b, n)| {
+            let head = &b[..n];
+            let scan = Scan::new(flavour, head);
+            let known = scan.stream.ready && scan.stream.size.iter().all(|&v| v > 0);
+            let mut t = Track::new(Codec::Mpeg4(flavour), "");
+            t.size = scan.stream.size;
+            t.fps = scan.fps();
+            t.private = head.to_vec();
+            (known && scan.refused().is_none()).then_some(t)
+        })
+}
 /// The description of pictures made of units.
 fn pictures(data: &[Vec<u8>], notes: &[String], report: &(dyn Fn(String) + Sync)) -> Option<Track> {
+    if let Some(t) = part_2(data) {
+        return Some(t);
+    }
     let most = |test: &dyn Fn(&[u8]) -> bool| {
         data.iter().filter(|b| test(b)).count() * 10 > data.len() * 8
     };
@@ -730,12 +812,15 @@ fn invent(
     input: &mut Input,
     shape: Shape,
     notes: &[String],
+    known: &[Front],
     report: &(dyn Fn(String) + Sync),
 ) -> Option<Front> {
     let mut tracks: Vec<Lost> = vec![];
     for mut s in streams(input, shape)? {
         index::active()?;
-        if describe(input, &mut s, notes, report).is_some() {
+        if borrow(input, &mut s, known).is_some()
+            || describe(input, &mut s, notes, report).is_some()
+        {
             tracks.push(s)
         }
     }
@@ -777,6 +862,7 @@ fn invent(
             Some(Front {
                 bytes: [matroska::start(false, &info), list].concat(),
                 raw,
+                ..Front::default()
             })
         }
         Shape::Flash => {
@@ -796,7 +882,10 @@ fn invent(
                 bytes.extend(&t.private);
                 bytes.extend((11 + n).to_be_bytes())
             }
-            Some(Front { bytes, raw: vec![] })
+            Some(Front {
+                bytes,
+                ..Front::default()
+            })
         }
         _ => {
             pace(&mut tracks);
@@ -822,6 +911,7 @@ fn invent(
             Some(Front {
                 bytes: avi_header(&list),
                 raw,
+                ..Front::default()
             })
         }
     }
@@ -832,7 +922,10 @@ fn pace(tracks: &mut [Lost]) {
     let video = tracks.iter().position(|t| t.track.codec.video());
     let audio = tracks.iter().position(|t| t.track.codec.audio());
     let Some(v) = video else { return };
-    tracks[v].track.fps = 25.;
+    let own = tracks[v].track.fps;
+    if own <= 0. {
+        tracks[v].track.fps = 25.
+    }
     let Some(a) = audio else { return };
     let count = tracks[v].list.len() as f64;
     let s = &tracks[a];
@@ -848,8 +941,12 @@ fn pace(tracks: &mut [Lost]) {
     };
     let mut best = (f64::MAX, 0, 25.);
     for (i, (rate, seconds)) in lengths.into_iter().enumerate() {
-        for (k, fps) in guess::COMMON.into_iter().enumerate() {
-            let off = (count / seconds / fps).ln().abs() + (i * 3 + k) as f64 * 5e-4;
+        // The rate that the pictures tell needs less of a proof.
+        let told = (own > 0.).then_some((own, -0.02));
+        let common = guess::COMMON.into_iter().enumerate();
+        let common = common.map(|(k, fps)| (fps, k as f64 * 5e-4));
+        for (fps, more) in told.into_iter().chain(common) {
+            let off = (count / seconds / fps).ln().abs() + i as f64 * 15e-4 + more;
             if off < best.0 {
                 best = (off, rate, fps)
             }
@@ -874,17 +971,22 @@ fn stream(s: &Lost) -> (Vec<u8>, Vec<u8>) {
     };
     if t.codec.video() {
         let four = match t.codec {
+            _ if s.form.len() >= 40 => s.form[16..20].try_into().unwrap(),
             Codec::Avc => *b"H264",
             Codec::Hevc => *b"HEVC",
             Codec::Mpeg => *b"mpg2",
             Codec::Vp8 => *b"VP80",
             Codec::Vp9 => *b"VP90",
             Codec::Av1 => *b"AV01",
+            Codec::Mpeg4(_) => *b"XVID",
             _ => *b"MJPG",
         };
         let scale = if t.fps.fract() > 0. { 1001 } else { 1000 };
         let rate = (t.fps * scale as f64).round() as usize;
-        let form = matroska::bitmap(four, t.size, 24, &t.private);
+        let form = match s.form.is_empty() {
+            true => matroska::bitmap(four, t.size, 24, &t.private),
+            false => s.form.clone(),
+        };
         return (head(b"vids", four, scale, rate, 0), form);
     }
     let kind = match t.codec {
@@ -998,6 +1100,36 @@ fn data(s: &mut Stretch, i: usize, p: &Packet, form: &Form) -> Option<Vec<u8>> {
         _ => b,
     })
 }
+/// Encoders of the MPEG-4 family pack a B picture behind the reference that
+/// follows it, and an empty picture comes later. At the start of a clip the B
+/// picture needs one that is missing, and at the end the empty one can be
+/// missing. Decoders then show the B picture in place of the next packet.
+/// Returns the packets that should keep only their first picture.
+fn pairs(s: &mut Stretch, i: usize, list: &mut Vec<Packet>) -> Vec<u64> {
+    if !matches!(s.layout.tracks[i].codec, Codec::Mpeg4(Flavour::Mpeg4(_))) {
+        return vec![];
+    }
+    // Hidden ones that are no empty pictures lack a reference as well.
+    list.retain(|p| !p.hidden || p.size < 20);
+    let mut cuts: Vec<u64> = list.first().map(|p| p.pos).into_iter().collect();
+    for k in (list.len().saturating_sub(8)..list.len()).rev() {
+        if list[k].size < 20 {
+            break;
+        }
+        let b = data(s, i, &list[k], &Form::Plain).unwrap_or_default();
+        if second(&b).is_some() {
+            cuts.push(list[k].pos);
+            list.truncate(k + 1);
+            break;
+        }
+    }
+    cuts
+}
+/// Where a second picture begins.
+fn second(b: &[u8]) -> Option<usize> {
+    let mut starts = b.windows(4).enumerate().filter(|w| w.1 == PICTURE);
+    starts.nth(1).map(|w| w.0)
+}
 /// The tracks of a stretch that belong to those of another one.
 fn partners(s: &Stretch, list: &[Target]) -> Vec<Option<usize>> {
     let mut used = vec![];
@@ -1077,9 +1209,14 @@ impl Job<'_> {
         // stretches is enough.
         let enough = |n: usize| n > 0 && n + list.len() / 3 >= list.len();
         let mut best = ((0, 0.), Front::default(), String::new());
+        let mut known = vec![];
         for (_, pos) in self.map.heads.clone().into_iter().filter(|h| h.0 == shape) {
             index::active()?;
             if let Some(f) = front(&mut self.input, shape, pos) {
+                if f.partial {
+                    known.push(f);
+                    continue;
+                }
                 let own = rate(self, &f);
                 if own.1 > best.0.1 {
                     best = (own, f, String::new())
@@ -1107,7 +1244,7 @@ impl Job<'_> {
         for r in list {
             index::active()?;
             let mut input = Joint::open(self.path, &[], r.clone())?;
-            let Some(f) = invent(&mut input, shape, &self.map.notes, self.report) else {
+            let Some(f) = invent(&mut input, shape, &self.map.notes, &known, self.report) else {
                 continue;
             };
             let own = rate(self, &f);
@@ -1228,25 +1365,34 @@ impl Job<'_> {
             (self.report)(format!("Writing the new file… {}%", n * 100 / count));
             let map = partners(s, &targets);
             for k in 0..s.clips.len() {
-                let clip = &mut s.clips[k];
                 let mut list: Vec<(f64, usize, Packet)> = vec![];
+                let mut cuts = vec![];
                 for (j, i) in map.iter().enumerate() {
                     let Some(i) = i else { continue };
-                    let packets = std::mem::take(&mut clip.lists[*i]);
+                    let mut packets = std::mem::take(&mut s.clips[k].lists[*i]);
+                    if shows(&s.layout.tracks[*i]) {
+                        cuts = pairs(s, *i, &mut packets)
+                    }
                     // Pictures are stored before they are shown.
                     let mut times: Vec<f64> = packets.iter().map(|p| p.time).collect();
                     times.sort_by(f64::total_cmp);
                     list.extend(times.into_iter().zip(packets).map(|(t, p)| (t, j, p)))
                 }
-                let length = clip.length;
+                let length = s.clips[k].length;
                 list.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for (_, j, p) in list {
                     index::active().ok_or(STOP)?;
                     let i = map[j].unwrap_or(0);
                     let picture = shows(&s.layout.tracks[i]);
-                    let Some(b) = data(s, i, &p, &targets[j].form) else {
+                    let Some(mut b) = data(s, i, &p, &targets[j].form) else {
                         continue;
                     };
+                    if picture
+                        && cuts.contains(&p.pos)
+                        && let Some(at) = second(&b)
+                    {
+                        b.truncate(at)
+                    }
                     let flags = (p.key as u8) << 7 | (p.hidden as u8) << 3;
                     total.used += b.len() as u64;
                     o.add(j, at + p.time, p.length as f64, flags, &b, picture)

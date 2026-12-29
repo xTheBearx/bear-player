@@ -3,6 +3,7 @@
 use crate::{
     containers::elements,
     demux::{Codec, Track},
+    mpeg4::Flavour,
 };
 use std::{
     fs::File,
@@ -98,6 +99,7 @@ pub fn entry(t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<Vec<u8>> {
             let two = first.windows(4).any(|w| w == [0, 0, 1, 0xb5]);
             if two { "V_MPEG2" } else { "V_MPEG1" }
         }
+        Codec::Mpeg4(Flavour::Mpeg4(_)) if raw.is_none() => "V_MPEG4/ISO/ASP",
         Codec::Jpeg => {
             private.clear();
             "V_MJPEG"
