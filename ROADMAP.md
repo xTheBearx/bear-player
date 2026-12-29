@@ -37,7 +37,7 @@ See [DECODERS.md](DECODERS.md) for format-specific limits. SSE4.1 and AVX2 passe
 - [x] Playlist tabs, search, sorting and filters
 - [x] Named saved and smart playlists
 
-See [captions](README.md#captions) for supported style fields and external bitmap formats. The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
+See [captions](DECODERS.md#caption-styles-and-bitmap-subtitles) for supported style fields and external bitmap formats. The [audio controls](README.md#audio) document the scope of these features. Surround devices use stereo matrix output. Physical device selection and playback still need hardware checks.
 
 ## 0.8 — Formats
 

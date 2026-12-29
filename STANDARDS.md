@@ -1,6 +1,6 @@
 # Format references and open requests
 
-This first survey uses [VLC desktop MIME registrations](https://github.com/videolan/vlc/blob/master/share/vlc.desktop.mimetypes) as a starting point. These describe file associations. VLC builds also have optional modules, platform-specific inputs and profile dependencies. This is not an exhaustive enumeration of VLC. The [playback table](README.md#playback) is authoritative for Bear Player.
+This first survey uses [VLC desktop MIME registrations](https://github.com/videolan/vlc/blob/master/share/vlc.desktop.mimetypes) as a starting point. These describe file associations. VLC builds also have optional modules, platform-specific inputs and profile dependencies. This is not an exhaustive enumeration of VLC. The [playback table](DECODERS.md#playback) is authoritative for Bear Player.
 
 ## Documents wanted
 

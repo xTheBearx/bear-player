@@ -1,6 +1,6 @@
 # Decoder scope and verification
 
-The playback code is Rust. It does not invoke or link FFmpeg, libVLC, an operating system media decoder or a third-party codec crate. SDL receives RGB frames and stereo floating-point samples.
+See the [playback table](#playback) for supported file types and the [user guide](README.md#playback) for opening media. The software decoders are written in Rust. Playback does not require FFmpeg, libVLC or a system codec pack. SDL handles presentation and audio output.
 
 ## Audio
 
@@ -888,3 +888,58 @@ interpolation banks and spectral offsets. Neither the calibration tools nor refe
 needed for playback. The regression compares RMS and autocorrelation
 against the independent decoder and compares seeks against the player's
 own full decode.
+
+## Playback
+
+| Files | Implemented subset |
+|---|---|
+| MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
+| ASF video | WMV1, WMV2 and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
+| ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Voice mono ten- and sixteen-pole comfort noise, fixed-codebook speech and adaptive speech types 2–16 with spectral denoising and pitch enhancement checked against seven Windows encoder profiles. Experimental WMA Lossless literal blocks, independent channel boundaries, joint stereo and one to eight prediction stages with resets and continuations, including unprefixed Windows profile 0x01a1. Experimental WMA Pro one- to eight-channel vector and run/level frames tested at 36 rates from 8 to 192 kHz in WAV and ASF. Low-rate 32 kHz profile 0x20c6 plays base audio only. See [decoder limits](#asf-audio). |
+| AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](#ac-3-and-enhanced-ac-3) |
+| M1V, M2V, MPG, MPEG, VOB | MPEG-1 and MPEG-2 in 4:2:0, 4:2:2 and 4:4:4 with frame and field pictures and every prediction mode. Layer II/III and AC-3 audio in program streams |
+| TS, MTS, M2TS | First program with H.264, H.265, H.266, MPEG-4 Part 2, MPEG-1/2 or VC-1 video and AAC (ADTS or LATM), AC-3, E-AC-3, DTS, Opus or Layer II/III audio |
+| MP3 | MPEG-1/2/2.5 Layer III from 8 to 48 kHz, CBR, VBR and free format, tags, gapless trimming |
+| AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS, LATM in transport streams, or MP4. No SSR, ELD, LD or USAC |
+| H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](#video) |
+| DTS, DTS-HD | Core with extensions up to 7.1 channels and 96 kHz, lossless Master Audio up to 192 kHz and DTS Express, mixed to stereo, as raw streams and in WAV, AVI, Matroska, MP4, MPEG-TS and DVD files. See [checks and limits](#dts-and-dts-hd) |
+| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby Digital or DTS data stored as samples is decoded, other such data is reported instead of played as noise |
+| AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
+| Apple Lossless | 16, 20, 24 and 32 bit, one to eight channels, in MP4, MOV and Matroska |
+| FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
+| AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, OBU, WebM, Matroska and MP4, including fragmented MP4 |
+| VP8 | All profiles in IVF, WebM, Matroska and AVI |
+| VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM, Matroska and MP4 |
+| HEVC / H.265 | Main, Main 10, Main Still Picture and range extension profiles: 8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, with all slice, tile and wavefront layouts. Annex B, MP4, Matroska and MPEG-TS. See [checks and limits](#hevc) |
+| VVC / H.266 | Main 10 and Main 10 4:4:4 with their still picture variants, 8–10 bits tested, with every coding tool. Raw files, MP4, MOV, Matroska, MPEG-TS, FLV and AVI. The lowest layer of layered streams is shown. See [checks and limits](#vvc) |
+| MPEG-4 Part 2 (Xvid, DivX) | Simple and Advanced Simple profiles with B pictures, global motion, quarter samples and interlaced coding in AVI, Matroska, MP4, MOV, 3GP, MPEG-TS and raw files. See [checks and limits](#mpeg-4-and-its-relatives) |
+| MS-MPEG4, WMV1, WMV2 | Versions 1 to 3, known as DIV3, MP42 and MP43, and Windows Media Video 7 and 8 in AVI, Matroska and ASF |
+| H.263, Sorenson Spark, VP6 | H.263 and H.263+ in AVI, 3GP and raw files, Spark and progressive VP6 in FLV and AVI |
+| ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, progressive and interlaced, in MOV, MP4, Matroska and MXF. Alpha is ignored. See [checks and limits](#camera-and-editing-formats) |
+| DNxHD, DNxHR | 8, 10 and 12 bits, 4:2:2 and 4:4:4, in MOV, Matroska, AVI, MXF and raw files |
+| DV, DVCPRO | DV25, DVCPRO50 and DVCPRO HD with their own sound, as raw files and in AVI, MOV, Matroska and MXF |
+| MXF | OP1a, OP1b and OP-Atom with the formats above, MPEG-2 (XDCAM, IMX), H.264 (AVC-Intra) and PCM. Files without index or end play as well |
+| Theora and VP3 | Every pixel format, cropping, several quantizers per picture and repeated pictures in Ogg, Matroska and AVI |
+| FFV1 | Versions 0, 1 and 3 with range and Golomb coding, 8 to 16 bits, gray, YCbCr, RGB and alpha layouts, in AVI, Matroska and MOV |
+| HuffYUV and FFVHUFF | Left, plane and median prediction, interlaced files, 8 to 16 bits, in AVI, Matroska and MOV |
+| Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
+| Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
+| OGV and OGM | Theora or VP8 with Vorbis, Opus or FLAC audio, checked pages, chained files and gaps. OGM files with the codecs of the AVI row and text subtitles |
+| AVI | OpenDML and older files, with or without an index. H.264, H.265, H.266, VP8, VP9, AV1, MPEG-1/2, VC-1, Theora, FFV1, HuffYUV, MPEG-4 Part 2, MS-MPEG4, WMV1/2, H.263, VP6, Motion JPEG and uncompressed video |
+| MOV / MP4 | MPEG-4 Part 2, H.263, H.264, H.265, H.266, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
+| MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
+| FLV | H.264, H.265, H.266, AV1, VP9, VP6 or Sorenson Spark with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
+| JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |
+| PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
+| BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
+| GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
+| Y4M | Planar 420, 422, 440, 444, 411 or mono with 8 to 16 bits |
+| M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested playlist expansion. For supported HLS streams, use a network address |
+| SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
+| SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
+
+Audio is decoded to mono or stereo. Pictures are displayed at 8 bits per channel, with HDR mapped to standard range. The player supports MP4 tx3g and Matroska UTF-8, ASS and SSA text captions. See [DVD folders](README.md#dvd-folders) for disc navigation. Video decoding on the graphics card is optional. Bear Player does not transcode files.
+
+### Caption styles and bitmap subtitles
+
+ASS and SSA support named styles and selected dialogue overrides for font, size, bold, primary color, outline and alignment. Overrides apply to the entire cue. Complex animation, drawing, karaoke, precise script scaling and arbitrary positioning remain unsupported. Matroska can supply up to eight compatible embedded fonts. Bitmap captions use their authored colors and coordinates. Cropped PGS objects, VobSub color changes and embedded bitmap tracks are outside the current subset.
