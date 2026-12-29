@@ -87,7 +87,7 @@ Use 64-bit Rust 1.93 or newer with Cargo.
 
 - Windows: use the MSVC Rust toolchain, Visual Studio C++ Build Tools and CMake 3.31 on PATH. Cargo builds SDL2 from source. File dialogs use Windows PowerShell and Windows Forms. The release executable is in target/release/bear-player.exe.
 - Linux (Debian, Ubuntu or Mint): install build-essential, libsdl2-dev, fonts-dejavu-core and zenity (or kdialog) for file dialogs. The release executable is in target/release/bear-player.
-- A functioning audio device is required. The interface uses Segoe UI on Windows and the first of Inter, Noto Sans and DejaVu Sans on Linux. Set BEAR_FONT to the path of another TrueType font to override this.
+- Without a sound device the player stays silent, and it uses the first one that is connected later. The interface uses Segoe UI on Windows and the first of Inter, Noto Sans and DejaVu Sans on Linux. Set BEAR_FONT to the path of another TrueType font to override this.
 
 ```sh
 cargo build --release --locked

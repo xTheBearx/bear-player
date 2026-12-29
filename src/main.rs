@@ -4,12 +4,12 @@
 mod desktop;
 mod dsp;
 mod engine;
+mod output;
 mod transition;
 use bear_player::font::Font;
 use bear_player::{Card, Media, text::*};
 use engine::Playback;
 use sdl2::{
-    audio::{AudioQueue, AudioSpecDesired},
     event::Event,
     keyboard::Keycode as K,
     pixels::{Color, PixelFormatEnum},
@@ -46,7 +46,7 @@ struct Player {
     pos: f64,
     head: f64,
     msg: String,
-    audio: AudioQueue<f32>,
+    audio: output::Output,
     next: transition::Next,
     fade: u8,
     sound: dsp::Sound,
@@ -58,24 +58,25 @@ impl Player {
         self.audio.size() / (4 * self.audio.spec().channels as u32)
     }
     fn output(&mut self, device: Option<String>, channels: u8) {
-        let desired = AudioSpecDesired {
-            freq: Some(48000),
-            channels: Some(channels),
-            samples: Some(512),
-        };
-        match self
-            .audio
-            .subsystem()
-            .open_queue(device.as_deref(), &desired)
-        {
-            Ok(output) => {
-                self.audio.pause();
-                self.audio = output;
+        match self.audio.switch(device.as_deref(), channels) {
+            Ok(()) => {
                 self.device = device;
                 self.seek(self.pos);
                 self.msg = format!("Output · {} channels", channels);
             }
             Err(e) => self.msg = format!("Could not switch output · {e}"),
+        }
+    }
+    /// Take a device that has just arrived if nothing can be heard so far.
+    fn revive(&mut self) {
+        let channels = self.audio.spec().channels;
+        if self.audio.lost()
+            && (self.audio.switch(self.device.as_deref(), channels).is_ok()
+                || self.device.take().is_some() && self.audio.switch(None, channels).is_ok())
+        {
+            let msg = std::mem::take(&mut self.msg);
+            self.seek(self.pos);
+            self.msg = msg;
         }
     }
     /// Go on behind parts of the file that are missing, unless they have
@@ -611,14 +612,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     }
     let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
     c.set_blend_mode(sdl2::render::BlendMode::Blend);
-    let audio = ctx.audio()?.open_queue(
-        None,
-        &AudioSpecDesired {
-            freq: Some(48000),
-            channels: Some(2),
-            samples: Some(512),
-        },
-    )?;
+    let audio = output::Output::start(&ctx);
     let p = Player {
         ui: Default::default(),
         loader: Default::default(),
@@ -656,18 +650,7 @@ mod tests {
             return;
         }
         let ctx = sdl2::init().unwrap();
-        let audio = ctx
-            .audio()
-            .unwrap()
-            .open_queue(
-                None,
-                &AudioSpecDesired {
-                    freq: Some(48000),
-                    channels: Some(2),
-                    samples: Some(512),
-                },
-            )
-            .unwrap();
+        let audio = output::Output::start(&ctx);
         let mut p = Player {
             ui: Default::default(),
             loader: Default::default(),
@@ -778,5 +761,6 @@ mod tests {
         assert!(p.playing && p.pos > 0.);
         p.key(K::S);
         desktop::exercise(&mut p, &ctx);
+        output::exercise(&mut p, &ctx);
     }
 }

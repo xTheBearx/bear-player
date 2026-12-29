@@ -772,7 +772,10 @@ impl Player {
             Action::Channels(n) => self.output(self.device.clone(), n),
             Action::Device(i) => {
                 let name = i
-                    .map(|n| self.audio.subsystem().audio_playback_device_name(n))
+                    .map(|n| match self.audio.system() {
+                        Some(s) => s.audio_playback_device_name(n),
+                        None => Err("No sound device found".into()),
+                    })
                     .transpose();
                 match name {
                     Ok(name) => self.output(name, self.audio.spec().channels),
@@ -1345,6 +1348,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 Event::Quit { .. } => {
                     p.remember();
                     return Ok(());
+                }
+                Event::AudioDeviceAdded { iscapture, .. } => {
+                    if !iscapture {
+                        p.revive()
+                    }
+                    continue;
                 }
                 Event::DropFile { filename, .. } => {
                     p.ingest(vec![filename.into()], false);

@@ -458,6 +458,8 @@ fn status(p: &Player) -> String {
         notice.clone()
     } else if p.media.is_none() {
         "Ctrl+O opens files, Ctrl+D a folder".into()
+    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.audio) {
+        "Playing without sound · no sound device found".into()
     } else if p.playing {
         "Playing".into()
     } else {
@@ -701,7 +703,7 @@ impl Bar<'_> {
     }
     fn volume(&mut self, x: i32, y: i32, width: i32, p: &Player) {
         let theme = self.theme;
-        let icon = if p.volume == 0. {
+        let icon = if p.volume == 0. || p.audio.silent() {
             Icon::Muted
         } else {
             Icon::Volume
@@ -1621,9 +1623,13 @@ pub(super) fn present(
                     items.push((label.into(), Channels(n), p.audio.spec().channels == n));
                 }
                 items.push(("Default output".into(), Device(None), p.device.is_none()));
-                let audio = p.audio.subsystem();
-                for i in 0..audio.num_audio_playback_devices().unwrap_or(0) {
-                    if let Ok(name) = audio.audio_playback_device_name(i) {
+                let system = p.audio.system();
+                let names = system.iter().flat_map(|s| {
+                    (0..s.num_audio_playback_devices().unwrap_or(0))
+                        .map(|i| (i, s.audio_playback_device_name(i)))
+                });
+                for (i, name) in names {
+                    if let Ok(name) = name {
                         let active = p.device.as_ref() == Some(&name);
                         items.push((name, Device(Some(i)), active));
                     }

@@ -1,0 +1,191 @@
+//! Where the sound goes: a device, or nowhere at the same pace.
+use sdl2::{
+    AudioSubsystem, Sdl,
+    audio::{AudioQueue, AudioSpecDesired, AudioStatus},
+};
+use std::time::Instant;
+
+const RATE: i32 = 48000;
+
+pub struct Spec {
+    pub freq: i32,
+    pub channels: u8,
+}
+pub struct Output {
+    ctx: Sdl,
+    line: Line,
+}
+enum Line {
+    Device(AudioQueue<f32>),
+    Silent(Silent),
+}
+/// Uses up sound like a device, so that the picture keeps its time.
+struct Silent {
+    channels: u8,
+    /// Sample frames that waited when the clock was last read.
+    waiting: f64,
+    /// Since when it runs, unless it pauses.
+    since: Option<Instant>,
+    /// Kept open so that SDL reports a device that arrives.
+    system: Option<AudioSubsystem>,
+}
+impl Silent {
+    fn new(channels: u8, system: Option<AudioSubsystem>) -> Self {
+        Self {
+            channels,
+            waiting: 0.,
+            since: None,
+            system,
+        }
+    }
+    fn left(&self) -> f64 {
+        let used = self.since.map_or(0., |t| t.elapsed().as_secs_f64());
+        (self.waiting - used * RATE as f64).max(0.)
+    }
+    fn set(&mut self, waiting: f64, running: bool) {
+        self.waiting = waiting;
+        self.since = running.then(Instant::now);
+    }
+}
+fn device(system: &AudioSubsystem, name: Option<&str>, channels: u8) -> Result<Line, String> {
+    let desired = AudioSpecDesired {
+        freq: Some(RATE),
+        channels: Some(channels),
+        samples: Some(512),
+    };
+    system.open_queue(name, &desired).map(Line::Device)
+}
+impl Output {
+    /// The default device. Without one, the player stays silent.
+    pub fn start(ctx: &Sdl) -> Self {
+        let system = ctx.audio().ok();
+        let line = system
+            .as_ref()
+            .and_then(|s| device(s, None, 2).ok())
+            .unwrap_or_else(|| Line::Silent(Silent::new(2, system)));
+        Self {
+            ctx: ctx.clone(),
+            line,
+        }
+    }
+    /// Change to a device. The current output stays if that fails.
+    pub fn switch(&mut self, name: Option<&str>, channels: u8) -> Result<(), String> {
+        let system = self.system().map_or_else(|| self.ctx.audio(), Ok)?;
+        let line = device(&system, name, channels)?;
+        self.pause();
+        self.line = line;
+        Ok(())
+    }
+    pub fn silent(&self) -> bool {
+        matches!(self.line, Line::Silent(_))
+    }
+    /// Whether nothing can be heard, also because the device was unplugged.
+    pub fn lost(&self) -> bool {
+        match &self.line {
+            Line::Device(q) => q.status() == AudioStatus::Stopped,
+            Line::Silent(_) => true,
+        }
+    }
+    pub fn system(&self) -> Option<AudioSubsystem> {
+        match &self.line {
+            Line::Device(q) => Some(q.subsystem().clone()),
+            Line::Silent(s) => s.system.clone(),
+        }
+    }
+    pub fn spec(&self) -> Spec {
+        match &self.line {
+            Line::Device(q) => Spec {
+                freq: q.spec().freq,
+                channels: q.spec().channels,
+            },
+            Line::Silent(s) => Spec {
+                freq: RATE,
+                channels: s.channels,
+            },
+        }
+    }
+    /// Bytes that wait to be played.
+    pub fn size(&self) -> u32 {
+        match &self.line {
+            Line::Device(q) => q.size(),
+            Line::Silent(s) => s.left().ceil() as u32 * 4 * s.channels as u32,
+        }
+    }
+    pub fn queue_audio(&mut self, data: &[f32]) -> Result<(), String> {
+        match &mut self.line {
+            Line::Device(q) => q.queue_audio(data),
+            Line::Silent(s) => {
+                let waiting = s.left() + (data.len() / s.channels as usize) as f64;
+                s.set(waiting, s.since.is_some());
+                Ok(())
+            }
+        }
+    }
+    pub fn pause(&mut self) {
+        match &mut self.line {
+            Line::Device(q) => q.pause(),
+            Line::Silent(s) => s.set(s.left(), false),
+        }
+    }
+    pub fn resume(&mut self) {
+        match &mut self.line {
+            Line::Device(q) => q.resume(),
+            Line::Silent(s) => s.set(s.left(), true),
+        }
+    }
+    pub fn clear(&mut self) {
+        match &mut self.line {
+            Line::Device(q) => q.clear(),
+            Line::Silent(s) => s.set(0., s.since.is_some()),
+        }
+    }
+}
+#[cfg(test)]
+pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
+    use sdl2::hint::{Hint, set_with_priority};
+    use std::time::Duration;
+    let driver = |name| assert!(set_with_priority("SDL_AUDIODRIVER", name, &Hint::Override));
+    // SDL looks for a driver only once nobody uses the last one.
+    p.audio.line = Line::Silent(Silent::new(2, None));
+    driver("none-such");
+    p.audio = Output::start(ctx);
+    assert!(p.audio.silent() && p.audio.lost() && p.audio.system().is_none());
+    p.revive();
+    p.output(None, 2);
+    assert!(p.audio.silent() && p.msg.starts_with("Could not switch output"));
+
+    // One second of a tone, as a WAV file.
+    let mut wave = b"RIFF\xa4\xbb\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    wave.extend(24000u32.to_le_bytes());
+    wave.extend(48000u32.to_le_bytes());
+    wave.extend(b"\x02\0\x10\0data\x80\xbb\0\0");
+    wave.extend((0..24000i32).flat_map(|i| ((i % 100 * 100) as i16).to_le_bytes()));
+    p.media = bear_player::Media::decode(&wave).map(|m| crate::Playback::new(m).unwrap());
+    p.speed = 1.;
+    p.repeat = false;
+    p.msg.clear();
+    p.seek(0.);
+    p.wait_ready();
+    p.playing = true;
+    let start = Instant::now();
+    while p.pos < 0.5 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        p.tick(0.01).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(start.elapsed() >= Duration::from_millis(480));
+    p.playing = false;
+    p.tick(0.).unwrap();
+    let left = p.audio.size();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(left > 0 && left == p.audio.size());
+    p.seek(0.3);
+    assert_eq!(p.audio.size(), 0);
+
+    // A device arrives.
+    driver("dummy");
+    p.revive();
+    assert!(!p.audio.silent() && !p.audio.lost());
+    assert_eq!(p.pos, 0.3);
+    p.media = None;
+}
