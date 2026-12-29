@@ -3,39 +3,43 @@ use super::block::{Restore, restore_units};
 use super::header::{Header, NONE, SELF_GUIDED, Sequence, WIENER};
 use super::tables::*;
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
+use std::ops::Range;
 
-/// Stretch the lines of a picture to its full width.
-pub fn upscale(s: &Sequence, h: &Header, planes: &mut [Plane; 3], spare: &mut Plane) {
-    for (plane, p) in planes.iter_mut().enumerate().take(s.planes()) {
-        let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
-        let from = (h.width + sx) >> sx;
-        let to = (h.upscaled + sx) >> sx;
-        let rows = (h.height + sy) >> sy;
-        spare.resize(to, rows);
-        let step = ((from << 14) + to / 2) / to;
-        let error = (to * step) as i32 - ((from << 14) as i32);
-        let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
-        let first = (first & 0x3fff) - (1 << 14);
-        let last = (h.mi_cols * 4 >> sx) as i32 - 1;
-        let max = (1 << s.depth) - 1;
-        // The filter reads 4 samples before and after the line.
-        let mut line = vec![0; last as usize + 1 + 16];
-        for y in 0..rows {
-            line[8..][..last as usize + 1].copy_from_slice(&p.row(y)[..last as usize + 1]);
-            let (a, b) = (line[8], line[8 + last as usize]);
-            line[..8].fill(a);
-            line[9 + last as usize..].fill(b);
-            for (x, o) in spare.row_mut(y)[..to].iter_mut().enumerate() {
-                let at = first + (x * step) as i32;
-                let f = &UPSCALE_FILTER[(at & 0x3fff) as usize >> 8];
-                // The integer part starts one sample early: 3 + 1 before.
-                let near = &line[(((at >> 14) + 8 - 3).clamp(0, last + 9)) as usize..][..8];
-                let sum: i32 = f.iter().zip(near).map(|(&f, &v)| f as i32 * v as i32).sum();
-                *o = ((sum + 64) >> 7).clamp(0, max) as u16;
-            }
+/// Stretch the lines of a plane to its full width.
+pub fn upscale(
+    s: &Sequence,
+    h: &Header,
+    plane: usize,
+    p: &Plane<Writer<u16>>,
+    out: &mut Plane<Writer<u16>>,
+) {
+    let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
+    let from = (h.width + sx) >> sx;
+    let to = (h.upscaled + sx) >> sx;
+    let rows = (h.height + sy) >> sy;
+    let step = ((from << 14) + to / 2) / to;
+    let error = (to * step) as i32 - ((from << 14) as i32);
+    let first = (-(((to - from) << 13) as i32) + (to / 2) as i32) / to as i32 + 128 - error / 2;
+    let first = (first & 0x3fff) - (1 << 14);
+    let last = (h.mi_cols * 4 >> sx) as i32 - 1;
+    let max = (1 << s.depth) - 1;
+    // The filter reads 4 samples before and after the line.
+    let mut line = vec![0; last as usize + 1 + 16];
+    for y in 0..rows {
+        line[8..][..last as usize + 1].copy_from_slice(&p.row(y)[..last as usize + 1]);
+        let (a, b) = (line[8], line[8 + last as usize]);
+        line[..8].fill(a);
+        line[9 + last as usize..].fill(b);
+        for (x, o) in out.from(0, y)[..to].iter_mut().enumerate() {
+            let at = first + (x * step) as i32;
+            let f = &UPSCALE_FILTER[(at & 0x3fff) as usize >> 8];
+            // The integer part starts one sample early: 3 + 1 before.
+            let near = &line[(((at >> 14) + 8 - 3).clamp(0, last + 9)) as usize..][..8];
+            let sum: i32 = f.iter().zip(near).map(|(&f, &v)| f as i32 * v as i32).sum();
+            *o = ((sum + 64) >> 7).clamp(0, max) as u16;
         }
-        std::mem::swap(p, spare);
     }
 }
 
@@ -60,42 +64,44 @@ impl Default for Buffers {
         }
     }
 }
-/// Restore a plane. `before` holds the samples without directional
-/// enhancement, which are used across stripes; `out` starts as `src`.
+/// Restore some lines of a plane. `before` holds the samples without
+/// directional enhancement, which are used across stripes.
 #[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
     plane: usize,
-    before: &Plane,
-    src: &Plane,
-    out: &mut Plane,
+    before: &Plane<Writer<u16>>,
+    src: &Plane<Writer<u16>>,
+    out: &mut Plane<Writer<u16>>,
     units: &[Restore],
     t: &mut Buffers,
+    range: Range<usize>,
 ) {
-    if h.lr_type[plane] == NONE {
-        return;
-    }
     let (sx, sy) = if plane > 0 { (s.sx, s.sy) } else { (0, 0) };
     let (cols, rows) = restore_units(s, h, plane);
     let width = (h.upscaled + sx) >> sx;
     let height = (h.height + sy) >> sy;
     let size = 1 << h.lr_shift[plane];
     let offset = 8 >> sy;
-    let mut y = 0;
-    while y < height {
+    let mut y = range.start;
+    let bottom = range.end.min(height);
+    while y < bottom {
         let stripe = (y + offset) / (64 >> sy);
         let start = (stripe * (64 >> sy)) as isize - offset as isize;
         let end = start + (64 >> sy) as isize;
-        let lines = (end as usize).min(height) - y;
+        let lines = (end as usize).min(bottom) - y;
         let unit_row = ((y + offset) / size).min(rows - 1);
         for col in 0..cols {
             let unit = &units[unit_row * cols + col];
-            if unit.kind == NONE {
-                continue;
-            }
             let x0 = col * size;
             let x1 = if col + 1 == cols { width } else { x0 + size };
+            if unit.kind == NONE {
+                for y in y..y + lines {
+                    out.from(x0, y)[..x1 - x0].copy_from_slice(&src.row(y)[x0..x1])
+                }
+                continue;
+            }
             // Gather the stripe with three samples on every side.
             let w = x1 - x0;
             for (i, line) in t.source.chunks_exact_mut(WIDE).take(lines + 6).enumerate() {

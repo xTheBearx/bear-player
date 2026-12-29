@@ -45,7 +45,7 @@ pub struct Worker<'a> {
     pub slice: u16,
     pub tile: u16,
     pub qp: i32,
-    pub predicted: &'a mut [predict::Samples; 2],
+    pub predicted: &'a mut predict::Room,
     pub block: &'a mut transform::Block,
     pub luma: &'a mut transform::Block,
     pub state: State,
@@ -85,7 +85,7 @@ impl Worker<'_> {
     }
     /// A decoded block of the same slice and tile.
     pub fn reaches(&self, ctb: usize) -> bool {
-        let slice = self.pic.slice[ctb];
+        let slice = self.pic.slice.all()[ctb];
         slice != Canvas::NONE
             && self.pic.tile[ctb] == self.tile
             && self.pic.slices[slice as usize].first == self.h.first
@@ -254,7 +254,8 @@ impl Worker<'_> {
             }
             self.state.split = s.max_split[0] == 0 && mode != 0
         } else {
-            self.pic.fill(x, y, n, |c, i| c.motion[i] = Motion::INTRA);
+            self.pic
+                .fill(x, y, n, |c, i| c.motion.from(i)[0] = Motion::INTRA);
             self.state.small = l == s.min && !self.r.bin(PART);
             if !self.state.small
                 && let Some(pcm) = s.pcm
@@ -286,7 +287,9 @@ impl Worker<'_> {
             let (sx, sy) = if c == 0 { (1, 1) } else { (dx, dy) };
             let depth = pcm.depth[c.min(1)];
             let shift = self.s.depth[c.min(1)] - depth;
-            for row in plane.data[y / sy * plane.stride + x / sx..]
+            for row in plane
+                .data
+                .from(y / sy * plane.stride + x / sx)
                 .chunks_mut(plane.stride)
                 .take(n / sy)
             {
@@ -555,20 +558,15 @@ impl Worker<'_> {
             known[side] &= lx > 0 && ly > 0 && intra(lx - 1, ly - 1)
         }
         let plane = &mut self.pic.planes[c];
-        let at = y * plane.stride + x;
         let depth = s.depth[c.min(1)];
         let stride = plane.stride;
-        let mut line = intra::gather(
-            &plane.data,
-            stride,
-            at,
-            n,
-            unit,
-            &known[..2 * side + 1],
-            depth,
-        );
+        // The line above is not finished yet.
+        let first = y.saturating_sub(1) * stride;
+        let at = y * stride + x - first;
+        let data = plane.data.from(first);
+        let mut line = intra::gather(data, stride, at, n, unit, &known[..2 * side + 1], depth);
         intra::predict(
-            &mut plane.data,
+            data,
             stride,
             at,
             &mut line,
@@ -624,7 +622,7 @@ impl Worker<'_> {
         let plane = &mut self.pic.planes[c];
         let at = y * plane.stride + x;
         transform::add(
-            &mut plane.data[at..],
+            plane.data.from(at),
             plane.stride,
             self.block,
             n,

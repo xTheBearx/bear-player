@@ -70,17 +70,18 @@ impl<P: Sample> Slice<'_, '_, P> {
                 let near = near.inner(left, (x, y), if large { 2 } else { 1 });
                 let at = base + y * 4 * step + x * 4;
                 let mode = modes[y * 4 + x] as u8;
-                let out = &mut self.planes[plane];
+                let (out, start) = self.planes[plane].tail();
+                let from = at - start;
                 if large && plain && mode < 2 {
                     // Old x264 versions left the edge unfiltered here.
                     if mode == 0 && !near.top || mode == 1 && !near.left {
                         return None;
                     }
-                    intra::straight(out, at, step, (8, 8), mode == 0)
+                    intra::straight(out, from, step, (8, 8), mode == 0)
                 } else if large {
-                    intra::eight(out, at, step, mode, near, max)?
+                    intra::eight(out, from, step, mode, near, max)?
                 } else {
-                    intra::four(out, at, step, mode, near, max)?
+                    intra::four(out, from, step, mode, near, max)?
                 }
                 let way = (mode < 2).then_some(mode == 0);
                 self.add(p, k, at, step, large, way)
@@ -94,7 +95,8 @@ impl<P: Sample> Slice<'_, '_, P> {
             let plane = self.luma_plane() + p;
             let max = self.max[(p > 0) as usize];
             let (base, step) = self.place(plane, 16, 16);
-            intra::sixteen(&mut self.planes[plane], base, step, mode, near, max)?;
+            let (out, start) = self.planes[plane].tail();
+            intra::sixteen(out, base - start, step, mode, near, max)?;
             if self.lossless() && mode < 2 {
                 self.long_bypass(p, plane, base, step, (16, 16), mode == 0);
                 continue;
@@ -151,16 +153,9 @@ impl<P: Sample> Slice<'_, '_, P> {
         let (w, h) = self.chroma_size();
         for p in 1..3 {
             let (base, step) = self.place(p, w, h);
-            intra::chroma(
-                &mut self.planes[p],
-                base,
-                step,
-                h,
-                mode,
-                near,
-                left,
-                self.max[1],
-            )?;
+            let (out, start) = self.planes[p].tail();
+            let at = base - start;
+            intra::chroma(out, at, step, h, mode, near, left, self.max[1])?;
             if self.lossless() && matches!(mode, 1 | 2) {
                 self.long_bypass(p, p, base, step, (w, h), mode == 2)
             }

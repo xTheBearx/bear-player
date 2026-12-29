@@ -3,8 +3,11 @@
 use super::{
     header::{Header, Kind, Mark},
     params::Sps,
-    sample::Samples,
+    sample::{Planes, Samples},
+    slice::Grid,
 };
+use crate::pool::{Finish, Progress, Rows, Shelf, Tools, Writer};
+use std::sync::{Arc, OnceLock};
 
 // Macroblock properties.
 pub const NXN: u16 = 1;
@@ -24,34 +27,179 @@ pub const SPLIT: u16 = 512;
 pub const FINE: u16 = 1024;
 
 pub type Vector = [i16; 2];
+/// Codes of the reference pictures of every slice.
+pub type Lists = Vec<[[u32; 32]; 2]>;
 /// Per macroblock data that direct prediction and the loop filter use. Field
 /// pictures store their rows interleaved, like field macroblock pairs.
-#[derive(Default)]
 pub struct Motion {
-    pub kind: Vec<u16>,
+    pub kind: Writer<u16>,
     /// One plus the slice index, zero for a missing macroblock.
-    pub slice: Vec<u32>,
-    pub vectors: [Vec<[Vector; 16]>; 2],
-    pub refs: [Vec<[i8; 4]>; 2],
-    /// Codes of the reference pictures of every slice.
-    pub lists: Vec<[[u32; 32]; 2]>,
+    pub slice: Writer<u32>,
+    pub vectors: [Writer<[Vector; 16]>; 2],
+    pub refs: [Writer<[i8; 4]>; 2],
+    pub lists: Lists,
 }
 impl Motion {
-    fn new(n: usize) -> Self {
+    fn new(n: usize, shop: &Shop) -> Self {
         Self {
-            kind: vec![0; n],
-            slice: vec![0; n],
-            vectors: [vec![[[0; 2]; 16]; n], vec![[[0; 2]; 16]; n]],
-            refs: [vec![[-1; 4]; n], vec![[-1; 4]; n]],
+            kind: shop.kind.writer(n, 0),
+            slice: shop.slice.writer(n, 0),
+            vectors: [(); 2].map(|_| shop.vectors.writer(n, [[0; 2]; 16])),
+            refs: [(); 2].map(|_| shop.refs.writer(n, [-1; 4])),
             lists: vec![],
+        }
+    }
+    fn share(&self) -> Moved {
+        Moved {
+            kind: self.kind.rows().clone(),
+            slice: self.slice.rows().clone(),
+            vectors: self.vectors.each_ref().map(|v| v.rows().clone()),
+            refs: self.refs.each_ref().map(|v| v.rows().clone()),
+            lists: OnceLock::new(),
+        }
+    }
+    /// Let others read the macroblocks before an index.
+    pub fn open(&mut self, to: usize) {
+        self.kind.open(to);
+        self.slice.open(to);
+        self.vectors.iter_mut().for_each(|v| v.open(to));
+        self.refs.iter_mut().for_each(|v| v.open(to))
+    }
+    pub fn past(&self) -> Past<'_> {
+        Past {
+            kind: self.kind.all(),
+            slice: self.slice.all(),
+            vectors: self.vectors.each_ref().map(|v| v.all()),
+            refs: self.refs.each_ref().map(|v| v.all()),
+            lists: &self.lists,
+        }
+    }
+}
+/// Motion of a picture as later ones see it.
+pub struct Moved {
+    kind: Arc<Rows<u16>>,
+    slice: Arc<Rows<u32>>,
+    vectors: [Arc<Rows<[Vector; 16]>>; 2],
+    refs: [Arc<Rows<[i8; 4]>>; 2],
+    pub lists: OnceLock<Lists>,
+}
+impl Moved {
+    pub fn past(&self) -> Past<'_> {
+        Past {
+            kind: self.kind.ready(),
+            slice: self.slice.ready(),
+            vectors: self.vectors.each_ref().map(|v| v.ready()),
+            refs: self.refs.each_ref().map(|v| v.ready()),
+            lists: self.lists.get().map_or(&[], |v| v),
+        }
+    }
+}
+/// Motion data for direct prediction.
+pub struct Past<'a> {
+    pub kind: &'a [u16],
+    pub slice: &'a [u32],
+    pub vectors: [&'a [[Vector; 16]]; 2],
+    pub refs: [&'a [[i8; 4]]; 2],
+    pub lists: &'a [[[u32; 32]; 2]],
+}
+/// Buffers of all pictures and working memory of all jobs.
+#[derive(Default)]
+pub struct Shop {
+    narrow: [Shelf<u8>; 2],
+    wide: [Shelf<u16>; 2],
+    kind: Shelf<u16>,
+    slice: Shelf<u32>,
+    vectors: Shelf<[Vector; 16]>,
+    refs: Shelf<[i8; 4]>,
+    pub tools: Tools,
+}
+/// The parts of a frame that other pictures read, perhaps while it is
+/// still being decoded.
+pub struct Picture {
+    pub samples: Planes,
+    pub motion: Vec<Moved>,
+    /// Macroblock rows with finished motion.
+    pub rows: Arc<Progress>,
+    /// Finished lines of luma samples, also in the other planes.
+    pub lines: Arc<Progress>,
+}
+/// The writing side of a frame.
+pub struct Canvas {
+    pub pic: Arc<Picture>,
+    pub samples: Samples,
+    pub motion: Vec<Motion>,
+    pub grids: Vec<Grid>,
+    _ends: [Finish; 2],
+}
+impl Canvas {
+    pub fn new(sps: &Sps, shop: &Shop) -> Self {
+        let n = sps.cols * sps.rows;
+        let (sx, sy) = sps.shifts();
+        let chroma = if sps.format == 0 {
+            0
+        } else {
+            n * 256 >> (sx + sy)
+        };
+        let sizes = [n * 256, chroma, chroma];
+        let mut k = 0;
+        let samples = if sps.depth == [8, 8] {
+            Samples::Narrow(sizes.map(|n| {
+                k += 1;
+                shop.narrow[(k > 1) as usize].writer(n, 0)
+            }))
+        } else {
+            Samples::Wide(sizes.map(|n| {
+                k += 1;
+                shop.wide[(k > 1) as usize].writer(n, 0)
+            }))
+        };
+        let motion: Vec<_> = (0..if sps.separate { 3 } else { 1 })
+            .map(|_| Motion::new(n, shop))
+            .collect();
+        let pic = Picture {
+            samples: samples.share(),
+            motion: motion.iter().map(Motion::share).collect(),
+            rows: Default::default(),
+            lines: Default::default(),
+        };
+        Self {
+            _ends: [Finish(pic.rows.clone()), Finish(pic.lines.clone())],
+            pic: Arc::new(pic),
+            samples,
+            motion,
+            grids: vec![],
+        }
+    }
+    /// Get ready for decoding.
+    pub fn equip(&mut self, shop: &Shop) {
+        let n = self.motion[0].kind.all().len();
+        self.grids = *shop.tools.take();
+        if self.grids.len() != self.motion.len() || self.grids[0].qp.len() != n {
+            self.grids = self.motion.iter().map(|_| Grid::new(n)).collect()
+        }
+        self.grids.iter_mut().for_each(|g| g.rules.clear());
+        for m in &mut self.motion {
+            m.kind.from(0).fill(0);
+            m.slice.from(0).fill(0)
+        }
+    }
+    /// Finish the picture.
+    pub fn close(mut self, shop: &Shop) {
+        self.name();
+        shop.tools.give(Box::new(std::mem::take(&mut self.grids)))
+    }
+    /// Tell others the reference lists, once all are known.
+    pub fn name(&mut self) {
+        for (m, shared) in self.motion.iter_mut().zip(&self.pic.motion) {
+            let _ = shared.lists.set(m.lists.clone());
         }
     }
 }
 /// A frame, a complementary field pair, or a single field.
 /// Field sets use 1 for the top and 2 for the bottom field.
+#[derive(Clone)]
 pub struct Frame {
-    pub samples: Samples,
-    pub motion: Vec<Motion>,
+    pub pic: Arc<Picture>,
     pub id: u32,
     pub poc: [i32; 2],
     pub number: i32,
@@ -61,33 +209,15 @@ pub struct Frame {
     pub coded: u8,
     /// Coded as two separate fields.
     pub paired: bool,
-    /// Inferred for a gap in the frame numbers.
+    /// Inferred for a gap in the frame numbers. It has no motion.
     pub missing: bool,
     pub damaged: bool,
 }
 impl Frame {
-    pub fn new(sps: &Sps) -> Self {
-        let n = sps.cols * sps.rows;
-        let (sx, sy) = sps.shifts();
-        let chroma = if sps.format == 0 {
-            0
-        } else {
-            n * 256 >> (sx + sy)
-        };
+    pub fn new(pic: Arc<Picture>, id: u32) -> Self {
         Self {
-            samples: Samples::new(n * 256, chroma, sps.depth != [8, 8]),
-            motion: (0..if sps.separate { 3 } else { 1 })
-                .map(|_| Motion::new(n))
-                .collect(),
-            ..Self::empty()
-        }
-    }
-    /// A placeholder without samples.
-    pub fn empty() -> Self {
-        Self {
-            samples: Samples::new(0, 0, false),
-            motion: vec![],
-            id: 0,
+            pic,
+            id,
             poc: [i32::MAX; 2],
             number: 0,
             long_index: 0,
@@ -97,20 +227,6 @@ impl Frame {
             paired: false,
             missing: false,
             damaged: false,
-        }
-    }
-    /// Prepare a used buffer for another picture.
-    pub fn restart(&mut self, id: u32) {
-        for m in &mut self.motion {
-            m.kind.fill(0);
-            m.slice.fill(0);
-            m.lists.clear()
-        }
-        *self = Self {
-            samples: std::mem::replace(&mut self.samples, Samples::new(0, 0, false)),
-            motion: std::mem::take(&mut self.motion),
-            id,
-            ..Self::empty()
         }
     }
     pub fn order(&self) -> i32 {
@@ -244,9 +360,9 @@ impl Order {
 }
 
 /// Frames available for reference.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Store {
-    pub frames: Vec<Box<Frame>>,
+    pub frames: Vec<Frame>,
 }
 impl Store {
     /// Number of a frame relative to the current one, negative after a wrap.
@@ -271,7 +387,7 @@ impl Store {
             self.frames
                 .iter()
                 .enumerate()
-                .map(|(i, f)| (Some(i), &**f))
+                .map(|(i, f)| (Some(i), f))
                 .chain(current.map(|f| (None, f)))
         };
         let field = h.field();
@@ -420,7 +536,7 @@ impl Store {
         if current.is_some_and(ok) {
             return Some(Entry { frame: None, side });
         }
-        let i = self.frames.iter().position(|f| ok(f))?;
+        let i = self.frames.iter().position(ok)?;
         Some(Entry {
             frame: Some(i),
             side,
@@ -432,24 +548,15 @@ impl Store {
         if current.is_some_and(ok) {
             return Some(Entry { frame: None, side });
         }
-        let i = self.frames.iter().position(|f| ok(f))?;
+        let i = self.frames.iter().position(ok)?;
         Some(Entry {
             frame: Some(i),
             side,
         })
     }
     /// Remove frames that no longer serve as references.
-    pub fn sweep(&mut self) -> Vec<Box<Frame>> {
-        let mut out = vec![];
-        let mut i = 0;
-        while i < self.frames.len() {
-            if self.frames[i].used() {
-                i += 1
-            } else {
-                out.push(self.frames.remove(i))
-            }
-        }
-        out
+    pub fn sweep(&mut self) {
+        self.frames.retain(Frame::used)
     }
     /// Make room for one more frame by dropping the oldest short-term one.
     pub fn slide(&mut self, limit: usize, number: i32, size: i32) {
@@ -515,12 +622,7 @@ impl Store {
                     f.long_index = index
                 }
                 Mark::Limit(n) => {
-                    for f in self
-                        .frames
-                        .iter_mut()
-                        .map(|f| &mut **f)
-                        .chain([&mut *current])
-                    {
+                    for f in self.frames.iter_mut().chain([&mut *current]) {
                         if f.long_index >= n {
                             f.long = 0
                         }
@@ -552,7 +654,7 @@ impl Store {
     }
     /// Release a long-term index held by another frame.
     fn free(&mut self, index: i32, keep: Option<u32>, current: &mut Frame) {
-        for f in self.frames.iter_mut().map(|f| &mut **f).chain([current]) {
+        for f in self.frames.iter_mut().chain([current]) {
             if f.long != 0 && f.long_index == index && Some(f.id) != keep {
                 f.long = 0
             }

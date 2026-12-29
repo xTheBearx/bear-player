@@ -23,6 +23,17 @@ H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
 Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
 
 Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert. A tag behind the samples tells them apart from RGB, and `Planes::read` reads it. SDL draws the ones of `Planes::basic`, and `src/desktop/card.rs` draws the rest with its own program, whose numbers come from `Planes::recipe`. The same text runs in OpenGL, Direct3D 9 and Direct3D 11, and a test compares all of them with the processor. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
+### Decoding on several processor cores
+
+H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, however the stream was encoded: neither slices nor tiles are needed. `src/pool.rs` holds the threads and the few types through which they share pictures.
+
+- Each packet is one job, which decodes its picture from top to bottom. A job that predicts from another picture waits until the lines it needs are finished, filters included. Jobs start in decoding order and wait only for earlier ones, so they cannot block each other.
+- VP9 and AV1 frames that adapt their probabilities are parsed completely first, because the next frame needs the result. Reconstruction follows. HEVC, VP9 and AV1 streams with tiles gain nothing more from them.
+- Pictures passed over on the way to a seek target are decoded side by side as well, but their colours are not converted.
+- The results are the same for any number of threads. A job only deals with intact data. If something is damaged or unusual, playback goes back to the state before that packet and decodes it and the next few one after the other, with concealment as chosen. A panic in a job counts as damage.
+- By default decoding keeps all processors busy, at most 16. There are half as many threads again, since some of them usually wait for others. `BEAR_THREADS=1` decodes without further threads. The number of pictures under way is limited by their size to about 320 MiB, but is at least two.
+- VC-1, MPEG-4 Part 2 and the older formats use one thread. MPEG-2 frames whose first and second field are in separate packets do too.
+- `python3 tests/threads.py --damage 3 FILE...` plays files and damaged copies with 1, 2, 4 and 7 threads and compares pictures, inspector data and errors. `--build debug` lets threads yield at random moments and checks every arithmetic operation.
 
 ## File access
 

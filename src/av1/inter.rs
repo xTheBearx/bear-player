@@ -1,13 +1,13 @@
 //! Inter prediction (section 7.11.3 of the specification).
 use super::Frame;
-use super::block::{Compound, Mi, Motion, Tile, modes};
+use super::block::{Compound, Mi, Motion, modes};
 use super::header::{Header, Sequence};
 use super::intra::Place;
+use super::paint::Paint;
 use super::tables::*;
 use super::warp;
-use crate::mc::term8;
 use crate::planar::Plane;
-use crate::simd::vectorized;
+use crate::simd::{Round, signed, signed_mut, vectorized, weigh, weigh8};
 use std::sync::LazyLock;
 
 /// Row length of predictions and masks.
@@ -158,7 +158,7 @@ fn distance_weights(first: i32, second: i32) -> [i32; 2] {
     [w[order] as i32, w[1 - order] as i32]
 }
 
-impl Tile<'_> {
+impl Paint<'_> {
     pub fn predict_inter_block(&mut self) {
         let b = &self.b;
         let size = b.mi.size as usize;
@@ -245,7 +245,7 @@ impl Tile<'_> {
         // Fractional bits left in compound predictions.
         let post = if depth == 12 { 2 } else { 4 };
         let max = (1 << depth) - 1;
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         let p = &mut self.planes[plane];
         let stride = p.stride;
         let out = p.from(x, y);
@@ -331,8 +331,7 @@ impl Tile<'_> {
         let first = if depth == 12 { 5 } else { 3 };
         let round = [first, if compound { 7 } else { 14 - first }];
         let max = (1 << depth) - 1;
-        let src = &frame.planes[a.plane];
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         for y in (0..a.h).step_by(8) {
             for x in (0..a.w).step_by(8) {
                 let px = ((a.x + x + 4) << sx) as i64;
@@ -341,6 +340,8 @@ impl Tile<'_> {
                 let dx = (m[2] * px + m[3] * py + m[0]) >> sx;
                 let dy = (m[4] * px + m[5] * py + m[1]) >> sy;
                 let at = [(dx >> 16) - 7, (dy >> 16) - 7];
+                frame.wait(at[1] + 15, a.plane);
+                let src = frame.planes[a.plane].view();
                 let (view, stride) = window(src, at, [15, 15], &mut t.edge);
                 let mut out = [[0; 8]; 8];
                 let frac = [(dx & 0xffff) as i32, (dy & 0xffff) as i32];
@@ -392,7 +393,7 @@ impl Tile<'_> {
         let x = ((a.x as i64) << 4) + ((2 * mv.x as i64) >> sx);
         let y = ((a.y as i64) << 4) + ((2 * mv.y as i64) >> sy);
         let r = mi.refs[list];
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         let scale = match r {
             ..=0 => None,
             _ => Some(&self.scales[r as usize - 1]).filter(|s| !s.same()),
@@ -412,7 +413,9 @@ impl Tile<'_> {
             let cols = (((w as i64 - 1) * step_x + 1023 + 1023) >> 10) as usize + 8;
             let rows = (((h as i64 - 1) * step_y + 1023) >> 10) as usize + 8;
             let at = [(x >> 10) - 3, (y >> 10) - 3];
-            let (src, stride) = window(&frame.planes[a.plane], at, [cols, rows], &mut t.edge);
+            frame.wait(at[1] + rows as i64, a.plane);
+            let source = frame.planes[a.plane].view();
+            let (src, stride) = window(source, at, [cols, rows], &mut t.edge);
             let from = [x & 1023, y & 1023];
             let second = if matches!(to, To::List(_)) {
                 7
@@ -460,63 +463,56 @@ impl Tile<'_> {
         let need = [w + 7, h + 7];
         let (src, stride) = if r <= 0 {
             // Intra block copy reads the picture being written.
-            let mut p = std::mem::take(&mut self.planes[a.plane]);
-            let size = (p.w, p.h);
-            p.w = self.h.mi_cols * 4 >> sx;
-            p.h = self.h.mi_rows * 4 >> sy;
-            copy_window(&p, at, need, &mut t.edge);
-            (p.w, p.h) = size;
-            self.planes[a.plane] = p;
+            let p = &self.planes[a.plane];
+            let p = Plane {
+                data: &p.data[..],
+                stride: p.stride,
+                w: self.h.mi_cols * 4 >> sx,
+                h: self.h.mi_rows * 4 >> sy,
+            };
+            copy_window(p, at, need, &mut t.edge);
             (&t.edge[..], EDGE)
         } else {
             let Some(frame) = self.refs[r as usize - 1].as_deref() else {
                 return;
             };
-            window(&frame.planes[a.plane], at, need, &mut t.edge)
+            frame.wait(at[1] + need[1] as i64, a.plane);
+            window(frame.planes[a.plane].view(), at, need, &mut t.edge)
         };
-        let (put, prepare) = if self.s.depth == 8 {
-            (put::<1> as Put, prepare::<1> as Prepare)
-        } else {
-            (put::<0> as Put, prepare::<0> as Prepare)
-        };
+        let size = (w, h);
         match to {
             To::List(i) => prepare(
+                depth,
                 src,
                 stride,
                 &mut t.pred[i],
-                w,
-                h,
+                size,
                 filters,
                 &mut t.middle,
-                first,
             ),
             To::Single => put(
+                depth,
                 src,
                 stride,
                 &mut t.single,
                 ROW,
-                w,
-                h,
+                size,
                 filters,
                 &mut t.middle,
-                first,
-                max,
             ),
             To::Picture => {
                 let p = &mut self.planes[a.plane];
                 let stride_out = p.stride;
                 let out = p.from(a.x, a.y);
                 put(
+                    depth,
                     src,
                     stride,
                     out,
                     stride_out,
-                    w,
-                    h,
+                    size,
                     filters,
                     &mut t.middle,
-                    first,
-                    max,
                 );
             }
         }
@@ -591,7 +587,7 @@ impl Tile<'_> {
 
 /// Reference samples starting at a position that may lie outside.
 fn window<'a>(
-    p: &'a Plane,
+    p: Plane<&'a [u16]>,
     at: [i64; 2],
     size: [usize; 2],
     edge: &'a mut [u16; EDGE * EDGE],
@@ -604,7 +600,7 @@ fn window<'a>(
     (&edge[..], EDGE)
 }
 /// Copy reference samples, repeating those at the borders.
-fn copy_window(p: &Plane, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
+fn copy_window(p: Plane<&[u16]>, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
     let left = (-at[0]).clamp(0, w as i64) as usize;
     let have = (p.w as i64 - at[0].max(0)).clamp(0, (w - left) as i64) as usize;
     for (i, line) in edge.chunks_exact_mut(EDGE).take(h).enumerate() {
@@ -620,171 +616,126 @@ fn copy_window(p: &Plane, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDG
 }
 type Filters<'a> = [Option<&'a [i16; 8]>; 2];
 type Middle = [i16; EDGE * ROW];
-type Put = fn(&[u16], usize, &mut [u16], usize, usize, usize, Filters, &mut Middle, u32, i32);
-type Prepare = fn(&[u16], usize, &mut [i16; ROW * ROW], usize, usize, Filters, &mut Middle, u32);
-#[inline(always)]
-fn filter_row<const EIGHT: usize>(src: &[u16], f: &[i16; 8], out: &mut [i16], shift: u32) {
-    let half = 1 << shift >> 1;
-    let n = out.len();
-    let src = &src[..n + 7];
-    if EIGHT == 1 {
-        for (x, o) in out.iter_mut().enumerate() {
-            let s = &src[x..x + 8];
-            let mut sum = half as i16;
-            for i in 0..8 {
-                sum = sum.wrapping_add(term8(s[i], f[i]));
-            }
-            *o = (sum >> shift) + (128 * 128 >> shift) as i16;
-        }
-        return;
-    }
-    for (x, o) in out.iter_mut().enumerate() {
-        let s = &src[x..x + 8];
-        let mut sum = half;
-        for i in 0..8 {
-            sum += f[i] as i32 * s[i] as i32;
-        }
-        *o = (sum >> shift) as i16;
-    }
-}
-/// Weighted sum of 8 rows starting at the first one.
-#[inline(always)]
-fn filter_column<T: Copy + Into<i32>>(
-    src: &[T],
-    stride: usize,
+/// Filter samples of a depth of 8 bits, which fit in smaller sums, or more.
+/// Most filters have only six taps.
+fn sample_filter(
+    depth: usize,
+    src: &[u16],
+    steps: (usize, usize),
     f: &[i16; 8],
-    w: usize,
-    mut out: impl FnMut(usize, i32),
+    (out, stride): (&mut [i16], usize),
+    size: (usize, usize),
+    to: Round,
 ) {
-    let r: [&[T]; 8] = std::array::from_fn(|i| &src[i * stride..][..w]);
-    for x in 0..w {
-        let mut sum = 0;
-        for i in 0..8 {
-            sum += f[i] as i32 * r[i][x].into();
-        }
-        out(x, sum);
+    let [first, six @ .., last] = f;
+    let inner = &src[steps.1..];
+    match (depth == 8, first | last == 0) {
+        (true, true) => weigh8(inner, steps, six, 128, out, stride, size, to),
+        (true, false) => weigh8(src, steps, f, 128, out, stride, size, to),
+        (_, true) => weigh(signed(inner), steps, six, out, stride, size, to),
+        _ => weigh(signed(src), steps, f, out, stride, size, to),
     }
 }
-/// Weighted sum of 8 rows of 8 bit samples, rounded by a shift.
-#[inline(always)]
-fn filter_column8(
+/// The second of two passes, from the lines of the first.
+fn second_filter(
+    middle: &Middle,
+    f: &[i16; 8],
+    (out, stride): (&mut [i16], usize),
+    size: (usize, usize),
+    to: Round,
+) {
+    let [first, six @ .., last] = f;
+    if first | last == 0 {
+        weigh(&middle[ROW..], (ROW, ROW), six, out, stride, size, to)
+    } else {
+        weigh(middle, (ROW, ROW), f, out, stride, size, to)
+    }
+}
+/// Interpolate to samples. `src` starts 3 samples before the block.
+#[allow(clippy::too_many_arguments)]
+fn put(
+    depth: usize,
     src: &[u16],
     stride: usize,
-    f: &[i16; 8],
-    w: usize,
-    shift: u32,
-    mut out: impl FnMut(usize, i16),
+    out: &mut [u16],
+    out_stride: usize,
+    (w, h): (usize, usize),
+    filters: Filters,
+    middle: &mut Middle,
 ) {
-    let r: [&[u16]; 8] = std::array::from_fn(|i| &src[i * stride..][..w]);
-    for x in 0..w {
-        let mut sum = 1i16 << shift >> 1;
-        for i in 0..8 {
-            sum = sum.wrapping_add(term8(r[i][x], f[i]));
+    let first = if depth == 12 { 5 } else { 3 };
+    let max = ((1 << depth) - 1) as i16;
+    let to = |half: i32, shift: u32| Round {
+        range: [0, max],
+        ..Round::by(half, shift)
+    };
+    let inner = &src[3 * stride + 3..];
+    match filters {
+        [None, None] => {
+            for (o, s) in out.chunks_mut(out_stride).zip(inner.chunks(stride)).take(h) {
+                o[..w].copy_from_slice(&s[..w]);
+            }
         }
-        out(x, (sum >> shift) + (128 * 128 >> shift) as i16);
+        [Some(f), None] => {
+            // Both roundings at once.
+            let half = (1 << first >> 1) + 64;
+            let out = (signed_mut(out), out_stride);
+            let src = &src[3 * stride..];
+            sample_filter(depth, src, (stride, 1), f, out, (w, h), to(half, 7))
+        }
+        [None, Some(f)] => {
+            let out = (signed_mut(out), out_stride);
+            let steps = (stride, stride);
+            sample_filter(depth, &src[3..], steps, f, out, (w, h), to(64, 7))
+        }
+        [Some(fx), Some(fy)] => {
+            let round = Round::by(1 << first >> 1, first);
+            let lines = (&mut middle[..], ROW);
+            sample_filter(depth, src, (stride, 1), fx, lines, (w, h + 7), round);
+            let second = 14 - first;
+            let out = (signed_mut(out), out_stride);
+            second_filter(middle, fy, out, (w, h), to(1 << second >> 1, second))
+        }
+    }
+}
+/// Interpolate for a compound prediction, keeping fractional bits.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    depth: usize,
+    src: &[u16],
+    stride: usize,
+    out: &mut [i16; ROW * ROW],
+    (w, h): (usize, usize),
+    filters: Filters,
+    middle: &mut Middle,
+) {
+    let first = if depth == 12 { 5 } else { 3 };
+    let round = Round::by(1 << first >> 1, first);
+    let inner = &src[3 * stride + 3..];
+    match filters {
+        [None, None] => {
+            for (o, s) in out.chunks_mut(ROW).zip(inner.chunks(stride)).take(h) {
+                for (o, v) in o[..w].iter_mut().zip(&s[..w]) {
+                    *o = (*v << (7 - first)) as i16;
+                }
+            }
+        }
+        [Some(f), None] => {
+            let src = &src[3 * stride..];
+            sample_filter(depth, src, (stride, 1), f, (out, ROW), (w, h), round)
+        }
+        [None, Some(f)] => {
+            let steps = (stride, stride);
+            sample_filter(depth, &src[3..], steps, f, (out, ROW), (w, h), round)
+        }
+        [Some(fx), Some(fy)] => {
+            let lines = (&mut middle[..], ROW);
+            sample_filter(depth, src, (stride, 1), fx, lines, (w, h + 7), round);
+            second_filter(middle, fy, (out, ROW), (w, h), Round::by(64, 7))
+        }
     }
 }
 vectorized! {
-    /// Interpolate to samples. `EIGHT` is 1 for a depth of 8 bits. `src` starts 3 samples before the block.
-    fn put<const EIGHT: usize>(
-        src: &[u16], stride: usize, out: &mut [u16], out_stride: usize, w: usize, h: usize,
-        filters: [Option<&[i16; 8]>; 2], middle: &mut [i16; EDGE * ROW], first: u32, max: i32,
-    ) {
-        let inner = &src[3 * stride + 3..];
-        match filters {
-            [None, None] => {
-                for (o, s) in out.chunks_mut(out_stride).zip(inner.chunks(stride)).take(h) {
-                    o[..w].copy_from_slice(&s[..w]);
-                }
-            }
-            [Some(f), None] => {
-                let second = 7 - first;
-                let half = 1 << second >> 1;
-                let mut line = [0i16; ROW];
-                for (o, s) in out.chunks_mut(out_stride).zip(src[3 * stride..].chunks(stride)).take(h) {
-                    filter_row::<EIGHT>(s, f, &mut line[..w], first);
-                    for (o, v) in o[..w].iter_mut().zip(&line[..w]) {
-                        *o = ((*v as i32 + half) >> second).clamp(0, max) as u16;
-                    }
-                }
-            }
-            [None, Some(f)] => {
-                for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
-                    let o = &mut o[..w];
-                    if EIGHT == 1 {
-                        filter_column8(&src[y * stride + 3..], stride, f, w, 7, |x, s| {
-                            o[x] = s.clamp(0, 255) as u16;
-                        });
-                        continue;
-                    }
-                    filter_column(&src[y * stride + 3..], stride, f, w, |x, s| {
-                        o[x] = ((s + 64) >> 7).clamp(0, max) as u16;
-                    });
-                }
-            }
-            [Some(fx), Some(fy)] => {
-                for (o, s) in middle.chunks_mut(ROW).zip(src.chunks(stride)).take(h + 7) {
-                    filter_row::<EIGHT>(s, fx, &mut o[..w], first);
-                }
-                let second = 14 - first;
-                let half = 1 << second >> 1;
-                for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
-                    let o = &mut o[..w];
-                    filter_column(&middle[y * ROW..], ROW, fy, w, |x, s| {
-                        o[x] = ((s + half) >> second).clamp(0, max) as u16;
-                    });
-                }
-            }
-        }
-    }
-    /// Interpolate for a compound prediction, keeping fractional bits.
-    fn prepare<const EIGHT: usize>(
-        src: &[u16], stride: usize, out: &mut [i16; ROW * ROW], w: usize, h: usize,
-        filters: [Option<&[i16; 8]>; 2], middle: &mut [i16; EDGE * ROW], first: u32,
-    ) {
-        let inner = &src[3 * stride + 3..];
-        let up = 7 - first;
-        match filters {
-            [None, None] => {
-                for (o, s) in out.chunks_mut(ROW).zip(inner.chunks(stride)).take(h) {
-                    for (o, v) in o[..w].iter_mut().zip(&s[..w]) {
-                        *o = (*v << up) as i16;
-                    }
-                }
-            }
-            [Some(f), None] => {
-                for (o, s) in out.chunks_mut(ROW).zip(src[3 * stride..].chunks(stride)).take(h) {
-                    filter_row::<EIGHT>(s, f, &mut o[..w], first);
-                }
-            }
-            [None, Some(f)] => {
-                let half = 1 << first >> 1;
-                for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
-                    let o = &mut o[..w];
-                    if EIGHT == 1 {
-                        filter_column8(&src[y * stride + 3..], stride, f, w, first, |x, s| {
-                            o[x] = s;
-                        });
-                        continue;
-                    }
-                    filter_column(&src[y * stride + 3..], stride, f, w, |x, s| {
-                        o[x] = ((s + half) >> first) as i16;
-                    });
-                }
-            }
-            [Some(fx), Some(fy)] => {
-                for (o, s) in middle.chunks_mut(ROW).zip(src.chunks(stride)).take(h + 7) {
-                    filter_row::<EIGHT>(s, fx, &mut o[..w], first);
-                }
-                for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
-                    let o = &mut o[..w];
-                    filter_column(&middle[y * ROW..], ROW, fy, w, |x, s| {
-                        o[x] = ((s + 64) >> 7) as i16;
-                    });
-                }
-            }
-        }
-    }
     fn average(
         out: &mut [u16], stride: usize, w: usize, h: usize,
         a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], weights: [i32; 2], shift: u32, max: i32,

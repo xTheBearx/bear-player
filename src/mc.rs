@@ -1,6 +1,6 @@
 //! Motion compensation with filters of 8 taps, shared by VP8 and VP9.
 use crate::planar::Plane;
-use crate::simd::vectorized;
+use crate::simd::{pieces, sums8, vectorized};
 
 /// Length of lines of intermediate samples.
 pub const ROW: usize = 64;
@@ -28,11 +28,12 @@ pub struct Place {
     pub max: i32,
 }
 /// Predict a block displaced by whole samples and interpolated by `filters`
-/// (across the width and height). The reference has a size of `limits`.
-pub fn put(
-    source: &Plane,
+/// (across the width and height). The reference has a size of `limits`, and
+/// `out` starts at the block.
+pub fn put<D: AsRef<[u16]>>(
+    source: &Plane<D>,
     limits: [usize; 2],
-    out: &mut Plane,
+    (out, stride_out): (&mut [u16], usize),
     p: Place,
     mv: [i32; 2],
     filters: [Option<&[i16; 8]>; 2],
@@ -45,15 +46,13 @@ pub fn put(
         x >= 0 && y >= 0 && x as usize + w + 7 <= limits[0] && y as usize + h + 7 <= limits[1];
     let (src, stride) = if inside {
         (
-            &source.data[y as usize * source.stride + x as usize..],
+            &source.data.as_ref()[y as usize * source.stride + x as usize..],
             source.stride,
         )
     } else {
         copy_window(source, limits, [x, y], [w + 7, h + 7], &mut b.edge);
         (&b.edge[..], EDGE)
     };
-    let stride_out = out.stride;
-    let out = out.from(p.at[0], p.at[1]);
     let middle = &mut b.middle;
     let go = match (p.max == 255, p.second) {
         (false, false) => filter_block::<0>,
@@ -64,8 +63,8 @@ pub fn put(
     go(src, stride, out, stride_out, w, h, filters, middle, p.max);
 }
 /// Copy samples, repeating the outermost ones around the picture.
-fn copy_window(
-    p: &Plane,
+fn copy_window<D: AsRef<[u16]>>(
+    p: &Plane<D>,
     limits: [usize; 2],
     [x, y]: [isize; 2],
     [w, h]: [usize; 2],
@@ -84,13 +83,6 @@ fn copy_window(
             o[before..][..n].copy_from_slice(&line[from..][..n]);
         }
     }
-}
-/// One term of the weighted sum of samples of 8 bits. Taking 128 off each
-/// keeps the whole sum in 16 bits, as the magnitudes of the taps add up to
-/// less than 256.
-#[inline(always)]
-pub fn term8(s: u16, f: i16) -> i16 {
-    (s.wrapping_sub(128) as i16).wrapping_mul(f)
 }
 #[inline(always)]
 fn finish8<const MODE: usize>(o: &mut u16, sum: i16) {
@@ -111,23 +103,7 @@ pub fn finish<const MODE: usize>(o: &mut u16, sum: i32, max: i32) {
 /// Filter along a line of `out.len()` samples.
 #[inline(always)]
 fn along<const MODE: usize>(src: &[u16], f: &[i16; 8], out: &mut [u16], max: i32) {
-    let src = &src[..out.len() + 7];
-    for (o, s) in out.iter_mut().zip(src.windows(8)) {
-        let s: &[u16; 8] = s.try_into().unwrap();
-        if MODE & 2 == 2 {
-            let mut sum = 0i16;
-            for k in 0..8 {
-                sum = sum.wrapping_add(term8(s[k], f[k]));
-            }
-            finish8::<MODE>(o, sum);
-            continue;
-        }
-        let mut sum = 0;
-        for k in 0..8 {
-            sum += s[k] as i16 as i32 * f[k] as i32;
-        }
-        finish::<MODE>(o, sum, max);
-    }
+    across::<MODE>(src, 1, f, out, max)
 }
 /// The first of two passes, which never averages.
 #[inline(always)]
@@ -148,22 +124,30 @@ pub fn across<const MODE: usize>(
     max: i32,
 ) {
     let w = out.len();
-    let s: [&[u16]; 8] = std::array::from_fn(|k| &src[k * stride..][..w]);
-    for (x, o) in out.iter_mut().enumerate() {
-        if MODE & 2 == 2 {
-            let mut sum = 0i16;
-            for k in 0..8 {
-                sum = sum.wrapping_add(term8(s[k][x], f[k]));
-            }
-            finish8::<MODE>(o, sum);
-            continue;
-        }
-        let mut sum = 0;
-        for k in 0..8 {
-            sum += s[k][x] as i16 as i32 * f[k] as i32;
-        }
-        finish::<MODE>(o, sum, max);
+    let mut s: [&[u16]; 8] = [&[]; 8];
+    for (k, s) in s.iter_mut().enumerate() {
+        *s = &src[k * stride..][..w]
     }
+    pieces!(w, |x, N| {
+        let o: &mut [u16; N] = (&mut out[x..][..N]).try_into().unwrap();
+        if MODE & 2 == 2 {
+            let sum = sums8::<N, 8>(&s, f, x, 0);
+            for i in 0..N {
+                finish8::<MODE>(&mut o[i], sum[i])
+            }
+        } else {
+            let mut sum = [0; N];
+            for k in 0..8 {
+                let line: &[u16; N] = s[k][x..][..N].try_into().unwrap();
+                for i in 0..N {
+                    sum[i] += line[i] as i16 as i32 * f[k] as i32
+                }
+            }
+            for i in 0..N {
+                finish::<MODE>(&mut o[i], sum[i], max)
+            }
+        }
+    })
 }
 vectorized! {
     /// Interpolate a block. Bit 0 of the mode averages with the samples

@@ -1,16 +1,17 @@
 //! Transform blocks: coefficient syntax and dequantisation (sections 5.11.34
 //! to 5.11.41 and 7.12.3).
-use super::block::{BLOCK_64X64, TX_64X64, Tile, modes};
-use super::intra::Place;
+use super::block::{BLOCK_64X64, Block, TX_64X64, Tile};
+use super::header::{Header, Sequence};
 use super::tables::*;
-use super::transform::{self, IDTX};
+use super::transform::IDTX;
 use std::sync::LazyLock;
 
 /// Level storage has room for the neighbours of the last row and column.
 const ROW: usize = 36;
 pub struct Coeffs {
     levels: [u8; ROW * ROW + 4],
-    pub values: [i32; 32 * 32],
+    /// Values as they are logged.
+    values: [i32; 32 * 32],
 }
 impl Default for Coeffs {
     fn default() -> Self {
@@ -21,6 +22,16 @@ impl Default for Coeffs {
     }
 }
 
+/// Coefficients of a transform block. The next `count` values of the log are
+/// those that are not zero, above their positions in the lowest 10 bits.
+#[derive(Clone, Copy)]
+pub struct Unit {
+    pub eob: u16,
+    pub count: u16,
+    pub kind: u8,
+    /// Rows up to the last one with a value.
+    pub rows: u8,
+}
 /// A coefficient in coding order with the parts of its contexts that only
 /// depend on the position.
 #[derive(Clone, Copy)]
@@ -131,7 +142,25 @@ fn tx_size(w: usize, h: usize) -> usize {
         .unwrap_or(0)
 }
 
-impl Tile<'_> {
+/// Place of a transform block.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub plane: usize,
+    pub x: usize,
+    pub y: usize,
+    pub tx: usize,
+    /// Whether the block lies at the left and upper edges of the prediction
+    /// block.
+    pub first: [bool; 2],
+}
+/// The transform blocks of a block.
+pub struct Walk<'a> {
+    pub s: &'a Sequence,
+    pub h: &'a Header,
+    pub inter_tx: &'a [u8],
+    pub stride: usize,
+}
+impl Walk<'_> {
     fn sub(&self, plane: usize) -> (usize, usize) {
         if plane > 0 {
             (self.s.sx, self.s.sy)
@@ -140,8 +169,8 @@ impl Tile<'_> {
         }
     }
     /// Transform size of a chroma block.
-    fn chroma_tx(&self) -> usize {
-        let size = SUBSAMPLED_SIZE[self.b.mi.size as usize][self.s.sx][self.s.sy] as usize;
+    fn chroma_tx(&self, size: usize) -> usize {
+        let size = SUBSAMPLED_SIZE[size][self.s.sx][self.s.sy] as usize;
         let tx = MAX_TX[size] as usize;
         match (TX_WIDTH_LOG2[tx], TX_HEIGHT_LOG2[tx]) {
             (4, 6) => 9,
@@ -150,9 +179,9 @@ impl Tile<'_> {
             _ => tx,
         }
     }
-    /// Predict intra blocks and add the residual of all planes.
-    pub fn residual(&mut self) {
-        let b = &self.b;
+    /// Visit those inside the picture in coding order.
+    #[inline(always)]
+    pub fn each(&self, b: &Block, mut f: impl FnMut(Spot)) {
         let size = b.mi.size as usize;
         let (row, col, w4, h4) = (b.row, b.col, b.w4, b.h4);
         let (inter, lossless, chroma) = (b.mi.inter, b.lossless, b.chroma);
@@ -164,9 +193,8 @@ impl Tile<'_> {
         let uv = if lossless || !chroma {
             0
         } else {
-            self.chroma_tx()
+            self.chroma_tx(size)
         };
-        let mut luma = [0; 2];
         for cy in (0..h4).step_by(16) {
             for cx in (0..w4).step_by(16) {
                 for plane in 0..1 + 2 * chroma as usize {
@@ -176,39 +204,47 @@ impl Tile<'_> {
                     let x0 = (col + cx >> sx) * 4;
                     let y0 = (row + cy >> sy) * 4;
                     if inter && !lossless && plane == 0 {
-                        self.transform_tree(x0, y0, w * 4, h * 4);
+                        self.tree(x0, y0, w * 4, h * 4, &mut f);
                         continue;
                     }
                     let tx = match (lossless, plane) {
                         (true, _) => 0,
-                        (_, 0) => self.b.tx,
+                        (_, 0) => b.tx,
                         _ => uv,
                     };
                     let (tw, th) = (1 << TX_WIDTH_LOG2[tx] >> 2, 1 << TX_HEIGHT_LOG2[tx] >> 2);
                     for y in (0..h).step_by(th) {
                         for x in (0..w).step_by(tw) {
-                            let first = [x + (cx >> sx) == 0, y + (cy >> sy) == 0];
-                            self.transform_block(
+                            let spot = Spot {
                                 plane,
-                                x0 + x * 4,
-                                y0 + y * 4,
+                                x: x0 + x * 4,
+                                y: y0 + y * 4,
                                 tx,
-                                first,
-                                &mut luma,
-                            );
+                                first: [x + (cx >> sx) == 0, y + (cy >> sy) == 0],
+                            };
+                            let right = self.h.mi_cols * 4 >> sx;
+                            if spot.x < right && spot.y < self.h.mi_rows * 4 >> sy {
+                                f(spot)
+                            }
                         }
                     }
                 }
             }
         }
     }
-    fn transform_tree(&mut self, x: usize, y: usize, w: usize, h: usize) {
+    fn tree(&self, x: usize, y: usize, w: usize, h: usize, f: &mut impl FnMut(Spot)) {
         if x >= self.h.mi_cols * 4 || y >= self.h.mi_rows * 4 {
             return;
         }
         let tx = self.inter_tx[y / 4 * self.stride + x / 4] as usize;
         if w <= 1 << TX_WIDTH_LOG2[tx] && h <= 1 << TX_HEIGHT_LOG2[tx] {
-            self.transform_block(0, x, y, tx_size(w, h), [false; 2], &mut [0; 2]);
+            f(Spot {
+                plane: 0,
+                x,
+                y,
+                tx: tx_size(w, h),
+                first: [false; 2],
+            });
             return;
         }
         let (pw, ph) = (
@@ -217,67 +253,25 @@ impl Tile<'_> {
         );
         for dy in (0..h).step_by(ph) {
             for dx in (0..w).step_by(pw) {
-                self.transform_tree(x + dx, y + dy, pw, ph);
+                self.tree(x + dx, y + dy, pw, ph, f);
             }
         }
     }
-    /// `first` tells whether the block lies at the left and upper edges of the
-    /// prediction block; `luma` receives the extent of decoded luma samples.
-    fn transform_block(
-        &mut self,
-        plane: usize,
-        x: usize,
-        y: usize,
-        tx: usize,
-        first: [bool; 2],
-        luma: &mut [usize; 2],
-    ) {
-        let (sx, sy) = self.sub(plane);
-        if x >= self.h.mi_cols * 4 >> sx || y >= self.h.mi_rows * 4 >> sy {
-            return;
-        }
-        let (w, h) = (1 << TX_WIDTH_LOG2[tx], 1 << TX_HEIGHT_LOG2[tx]);
-        let b = &self.b;
-        if !b.mi.inter {
-            let place = Place {
-                plane,
-                x,
-                y,
-                w,
-                h,
-                left: !first[0] || if plane == 0 { b.left } else { b.left_uv },
-                above: !first[1] || if plane == 0 { b.up } else { b.up_uv },
-            };
-            if b.palette(plane) {
-                self.predict_palette(place);
-            } else {
-                let mode = if plane == 0 { b.mi.mode } else { b.mi.uv_mode };
-                let from_luma = plane > 0 && mode == modes::CFL;
-                self.predict_intra(place, if from_luma { modes::DC } else { mode });
-                if from_luma {
-                    self.predict_from_luma(place, *luma);
-                }
-            }
-            if plane == 0 {
-                *luma = [x + w, y + h];
-            }
-        }
-        if !self.b.mi.skip {
-            self.coefficients(plane, x, y, tx);
-        }
-        let (x4, y4, w4, h4) = (x / 4, y / 4, w / 4, h / 4);
-        if plane < 2 {
-            let map = &mut self.lf_tx[plane];
-            for line in map[y4 * self.stride..].chunks_mut(self.stride).take(h4) {
-                line[x4..(x4 + w4).min(self.stride)].fill(tx as u8);
-            }
-        }
-        let mask = if self.s.sb128 { 31 } else { 15 };
-        let (row, col) = (y4 & (mask >> sy), x4 & (mask >> sx));
-        let bits = ((1u64 << w4) - 1) << (col + 1);
-        for v in &mut self.t.decoded.0[plane][row + 1..][..h4] {
-            *v |= bits;
-        }
+}
+
+impl Tile<'_, '_> {
+    /// Parse the residual of a block.
+    pub fn residual(&mut self) {
+        let map = std::mem::take(&mut self.m.inter_tx);
+        let walk = Walk {
+            s: self.s,
+            h: self.h,
+            inter_tx: &map,
+            stride: self.m.stride,
+        };
+        let block = self.b;
+        walk.each(&block, |at| self.coefficients(at));
+        self.m.inter_tx = map
     }
     fn tx_set(&self, tx: usize) -> usize {
         let (small, large) = (TX_SQR[tx], TX_SQR_UP[tx]);
@@ -303,7 +297,7 @@ impl Tile<'_> {
             return 0;
         }
         let size = TX_SQR[tx] as usize;
-        let (sym, d) = (&mut self.sym, &mut self.cdf);
+        let (sym, d) = (&mut self.c.sym, &mut self.c.cdf);
         if self.b.mi.inter {
             let v = match set {
                 1 => sym.read(&mut d.inter_tx_type_set1[size.min(1)]),
@@ -338,9 +332,14 @@ impl Tile<'_> {
         };
         if allowed >> kind & 1 == 1 { kind } else { 0 }
     }
-    fn coefficients(&mut self, plane: usize, x: usize, y: usize, tx: usize) {
-        let (x4, y4) = (x / 4, y / 4);
-        let (sx, sy) = self.sub(plane);
+    fn coefficients(&mut self, at: Spot) {
+        let Spot { plane, tx, .. } = at;
+        let (x4, y4) = (at.x / 4, at.y / 4);
+        let (sx, sy) = if plane > 0 {
+            (self.s.sx, self.s.sy)
+        } else {
+            (0, 0)
+        };
         let (w4, h4) = (1 << TX_WIDTH_LOG2[tx] >> 2, 1 << TX_HEIGHT_LOG2[tx] >> 2);
         let size_ctx = (TX_SQR[tx] + TX_SQR_UP[tx]).div_ceil(2) as usize;
         let kind = (plane > 0) as usize;
@@ -383,7 +382,7 @@ impl Tile<'_> {
             -1 => 1,
             v => 2 * v as usize,
         };
-        let zero = self.sym.flag(&mut self.cdf.txb_skip[size_ctx][ctx]);
+        let zero = self.c.sym.flag(&mut self.c.cdf.txb_skip[size_ctx][ctx]);
         let mut tx_type = 0;
         if plane == 0 {
             if !zero && !self.b.lossless {
@@ -396,9 +395,15 @@ impl Tile<'_> {
             tx_type = self.chroma_tx_type(tx, x4, y4);
         }
         let (level, category) = if zero {
+            self.t.log.units.push(Unit {
+                eob: 0,
+                count: 0,
+                kind: 0,
+                rows: 0,
+            });
             (0, 0)
         } else {
-            self.read_levels(plane, x, y, tx, tx_type, [size_ctx, kind, dc_ctx])
+            self.read_levels(plane, tx, tx_type, [size_ctx, kind, dc_ctx])
         };
         self.t.above.level[plane][x4..x4 + w4].fill(level);
         self.t.above.dc[plane][x4..x4 + w4].fill(category);
@@ -408,8 +413,6 @@ impl Tile<'_> {
     fn read_levels(
         &mut self,
         plane: usize,
-        x: usize,
-        y: usize,
         tx: usize,
         tx_type: u8,
         [size_ctx, kind, dc_ctx]: [usize; 3],
@@ -420,7 +423,7 @@ impl Tile<'_> {
             _ => CLASS_2D,
         };
         let scan = &SCANS[class][tx][..];
-        let (sym, d) = (&mut self.sym, &mut self.cdf);
+        let (sym, d) = (&mut self.c.sym, &mut self.c.cdf);
         let flat = (class != CLASS_2D) as usize;
         let point = 1 + match scan.len().ilog2() {
             4 => sym.read(&mut d.eob_pt_16[kind][flat]),
@@ -461,7 +464,7 @@ impl Tile<'_> {
         // Signs, large values and dequantisation.
         let h = self.h;
         let segment = self.b.mi.segment as usize;
-        let q = h.segment_q(segment, self.q);
+        let q = h.segment_q(segment, self.c.q);
         let index = |delta: i32| (q as i32 + delta).clamp(0, 255) as usize;
         let depth = self.s.depth;
         let table = (depth - 8) / 2;
@@ -479,6 +482,7 @@ impl Tile<'_> {
         let mut total = 0u32;
         let mut category = 0;
         let mut row_max = 0;
+        let mut count = 0;
         for (c, e) in scan.iter().enumerate() {
             let mut level = levels[e.level as usize] as u32;
             if level == 0 {
@@ -511,18 +515,20 @@ impl Tile<'_> {
                 q = (q * m[pos] as u32 + 16) >> 5;
             }
             let v = ((level.wrapping_mul(q) & 0xffffff) >> shift) as i32;
-            t.values[pos] = if negative { -v } else { v }.clamp(low, high);
+            let v = if negative { -v } else { v }.clamp(low, high);
+            t.values[count & 1023] = v << 10 | pos as i32;
+            count += 1;
         }
         let rows = row_max as usize / ROW + 1;
         levels[..rows * ROW].fill(0);
-        let p = &mut self.planes[plane];
-        let stride = p.stride;
-        let out = p.from(x, y);
-        if self.b.lossless {
-            transform::walsh(&mut t.values, out, stride, depth);
-        } else {
-            transform::inverse(&mut t.values, tx, tx_type, eob, rows, out, stride, depth);
-        }
+        let log = &mut self.t.log;
+        log.values.extend_from_slice(&t.values[..count]);
+        log.units.push(Unit {
+            eob: eob as u16,
+            count: count as u16,
+            kind: tx_type,
+            rows: rows as u8,
+        });
         (total.min(63) as u8, category)
     }
 }

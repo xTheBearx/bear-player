@@ -1,6 +1,7 @@
 // ITU-T H.264 video. Slices are parsed and reconstructed macroblock by
-// macroblock, the loop filter runs once a picture is complete. Frames stay
-// in planar form until they are shown.
+// macroblock, the loop filter runs once a picture is complete, or some rows
+// behind when a job decodes all of it. Frames stay in planar form until they
+// are shown.
 mod arith;
 mod deblock;
 mod frame;
@@ -22,13 +23,18 @@ mod tests;
 mod transform;
 mod vlc;
 use super::{Media, bits::Bits, color::Chroma};
-use frame::{Frame, INTRA, Order, Store};
+use crate::{
+    codec::Shot,
+    pool::{Crew, Ticket, Writer},
+};
+use deblock::Trail;
+use frame::{Canvas, Frame, INTRA, Order, Shop, Store};
 use header::{Header, Kind};
 use params::{Pps, Sps};
 use read::{Reader, unescape};
-use sample::{Sample, Samples};
-use slice::{Grid, Input, Ref, Rule, Scratch, Slice};
-use std::sync::Arc;
+use sample::{Sample, Samples, View};
+use slice::{Follow, Grid, Input, Ref, Rule, Scratch, Slice};
+use std::sync::{Arc, atomic::AtomicBool};
 /// Shape of the pixels in a sequence parameter set.
 pub(crate) fn shape(nal: &[u8]) -> Option<f64> {
     if nal.first()? & 31 != 7 {
@@ -56,10 +62,48 @@ impl Bits<'_> {
     }
 }
 
+/// A slice that is ready to be decoded.
+struct Work {
+    pps: Arc<Pps>,
+    h: Header,
+    refs: [Vec<Ref>; 2],
+    poc: [i32; 2],
+    /// Which motion and grid it uses.
+    plane: usize,
+    /// One plus its index among the slices of the frame.
+    own: u32,
+    legacy: bool,
+}
+/// A slice for later, with its data and the position after the header.
+struct Task {
+    work: Work,
+    data: Vec<u8>,
+    pos: usize,
+}
+/// How packets are treated.
+#[derive(Default)]
+enum Mode {
+    /// Decode every slice at once.
+    #[default]
+    Direct,
+    /// Only collect the slices of one picture, for a job.
+    Collect(Option<Box<Current>>),
+    /// The packet is not for a job.
+    Refuse,
+}
+/// Working memory of a job.
+#[derive(Default)]
+struct Bench {
+    scratch: Scratch,
+    trail: Trail,
+}
 /// The frame or field being decoded.
 struct Current {
-    frame: Box<Frame>,
+    frame: Frame,
+    canvas: Canvas,
     sps: Arc<Sps>,
+    /// Collected slices of each field, or of the frame.
+    passes: Vec<Vec<Task>>,
     /// Header of the first slice.
     h: Header,
     /// Decoded and expected macroblocks.
@@ -89,7 +133,7 @@ pub struct Decoder {
     pub hidden: bool,
     /// The latest picture used missing references or misses data.
     pub damaged: bool,
-    sets: sets::Sets,
+    sets: Arc<sets::Sets>,
     scan: scan::Scan,
     active: Option<Arc<Sps>>,
     size: (usize, usize),
@@ -99,9 +143,8 @@ pub struct Decoder {
     current: Option<Current>,
     /// First field of a frame waiting for the other one.
     first: Option<Current>,
-    pool: Vec<Box<Frame>>,
-    grids: Vec<Grid>,
-    scratch: Scratch,
+    shop: Arc<Shop>,
+    mode: Mode,
     parts: Parts,
     ids: u32,
     /// Frame number of the previous reference picture.
@@ -115,29 +158,76 @@ pub struct Decoder {
     moved: bool,
     legacy: bool,
     buffer: Vec<u8>,
-    planar: Vec<u8>,
-    /// Output group, and group and order of all delivered pictures.
-    group: u32,
-    ranks: Vec<(u32, i32)>,
 }
 impl Decoder {
     /// Picture size and rate, once a sequence is known.
     pub fn shape(&self) -> Option<([usize; 2], Option<f64>)> {
         self.sets.shape()
     }
+    /// The state between two packets, to go back to. None in the middle of a
+    /// frame.
+    pub fn save(&self) -> Option<Self> {
+        let within = self.current.is_some() || self.first.is_some();
+        if within || self.parts.data.iter().any(|p| p.is_some()) {
+            return None;
+        }
+        Some(Self {
+            sets: self.sets.clone(),
+            scan: Default::default(),
+            active: self.active.clone(),
+            store: self.store.clone(),
+            order: self.order.clone(),
+            current: None,
+            first: None,
+            shop: self.shop.clone(),
+            mode: Mode::Direct,
+            parts: Default::default(),
+            gate: self.gate.clone(),
+            buffer: vec![],
+            ..*self
+        })
+    }
+    /// Start a job that decodes an access unit. None if the unit needs
+    /// `packet`, which the caller must then apply to the state before.
+    pub fn start(
+        &mut self,
+        m: &mut Media,
+        b: &[u8],
+        size: usize,
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        self.mode = Mode::Collect(None);
+        let done = self.packet(m, b, size);
+        let Mode::Collect(Some(mut c)) = std::mem::take(&mut self.mode) else {
+            return None;
+        };
+        done?;
+        c.canvas.name();
+        let (shop, m, size) = (self.shop.clone(), m.apart(), self.size);
+        Some(crew.run(move |stop| c.run(m, size, &shop, stop, wanted)))
+    }
+    fn direct(&self) -> bool {
+        matches!(self.mode, Mode::Direct)
+    }
+    /// Note something that a job cannot deal with.
+    fn refuse(&mut self) {
+        if !self.direct() {
+            self.mode = Mode::Refuse
+        }
+    }
     /// Forget all pictures but keep parameter sets, before a jump.
     pub fn reset(&mut self) {
         self.current = None;
         self.first = None;
         self.parts = Default::default();
-        self.pool.append(&mut self.store.frames);
+        self.store.frames.clear();
         self.order = Default::default();
         self.number = None;
         self.recovery = None;
         self.ready = None;
         self.gate = Default::default();
-        self.moved = true;
-        self.ranks.clear()
+        self.moved = true
     }
     /// Take one unit without its start code. Pictures end with `finish`, or
     /// once all their macroblocks are present.
@@ -146,6 +236,7 @@ impl Decoder {
             return Some(());
         };
         if head & 128 != 0 {
+            self.refuse();
             return m.recovery.then_some(());
         }
         let kind = head & 31;
@@ -163,6 +254,7 @@ impl Decoder {
                 done
             }
             2..=4 => {
+                self.refuse();
                 let mut data = vec![];
                 unescape(&nal[1..], &mut data);
                 if kind == 2 {
@@ -177,7 +269,7 @@ impl Decoder {
             }
             7 | 8 if self.sets.changes(nal) => {
                 let done = self.end(m);
-                self.sets.add(nal).and(done)
+                Arc::make_mut(&mut self.sets).add(nal).and(done)
             }
             9..=11 => self.end(m),
             // Auxiliary pictures, scalable and multiview extensions.
@@ -223,12 +315,17 @@ impl Decoder {
         mut r: Reader,
         rest: [Option<Reader>; 2],
     ) -> Option<()> {
-        let lenient = m.recovery.then_some(());
-        let (sps, pps) = match self.sets.get(Header::set(&r)) {
-            Some(sets) => sets,
-            None => return lenient,
+        // A job takes only what is certainly fine.
+        let lenient = (m.recovery && self.direct()).then_some(());
+        let id = Header::set(&r);
+        let known = self.sets.known(id);
+        let known = known.or_else(|| Arc::make_mut(&mut self.sets).get(id));
+        let Some((sps, pps)) = known else {
+            self.refuse();
+            return lenient;
         };
         let Some(h) = Header::parse(&mut r, head, &sps, &pps, false) else {
+            self.refuse();
             return lenient;
         };
         if h.redundant > 0 {
@@ -264,26 +361,37 @@ impl Decoder {
             return fine.and(lenient);
         };
         if !Arc::ptr_eq(&c.sps, &sps) || h.first >= c.total {
+            self.refuse();
             return lenient;
         }
         if h.active[0] > 0 && self.store.frames.is_empty() && !(c.second && c.frame.used()) {
             // Decoding started in the middle of a stream.
-            let mut gray = self.frame(&sps);
-            gray.samples.fill(levels(&sps));
-            gray.missing = true;
+            let mut gray = self.gray(&sps);
             gray.damaged = true;
             gray.number = h.number;
             gray.coded = 3;
             gray.poc = [0; 2];
             self.store.frames.push(gray)
         }
-        let good = self.decode(Shared {
-            sps: &sps,
-            pps: &pps,
-            h: &h,
-            readers,
-            lost,
-        });
+        if !self.direct() {
+            if sps.separate {
+                self.refuse();
+                return None;
+            }
+            let (data, pos) = (readers[0].data.to_vec(), readers[0].pos);
+            let work = self.prepare(&sps, pps, h)?;
+            let c = self.current.as_mut()?;
+            c.passes.last_mut()?.push(Task { work, data, pos });
+            return fine;
+        }
+        let work = self.prepare(&sps, pps, h)?;
+        let mut bench = self.shop.tools.take::<Bench>();
+        let c = self.current.as_mut()?;
+        let (done, good) =
+            work.decode(&sps, readers, lost, &mut c.canvas, &mut bench.scratch, None);
+        self.shop.tools.give(bench);
+        c.frame.damaged |= !good;
+        c.done += done;
         let c = self.current.as_mut()?;
         c.good &= good;
         if c.done >= c.total {
@@ -293,39 +401,34 @@ impl Decoder {
         }
         fine.or(lenient)
     }
-    /// Decode the macroblocks of a slice.
-    fn decode(&mut self, i: Shared) -> bool {
-        let Some(c) = &mut self.current else {
-            return false;
-        };
-        let (h, sps) = (i.h, i.sps);
+    /// Find the references of a slice.
+    fn prepare(&mut self, sps: &Sps, pps: Arc<Pps>, h: Header) -> Option<Work> {
+        let c = self.current.as_mut()?;
         let order = c.frame.side(h.side);
-        let near = (c.second && c.frame.used()).then_some(&*c.frame);
-        let mut lists = self.store.lists(h, sps, near, order);
+        let near = (c.second && c.frame.used()).then_some(&c.frame);
+        let mut lists = self.store.lists(&h, sps, near, order);
         let mut hurt = false;
         for (k, list) in lists.iter_mut().enumerate() {
-            hurt |= !self.store.modify(h, sps, near, list, k) && h.active[k] > 0
+            hurt |= !self.store.modify(&h, sps, near, list, k) && h.active[k] > 0
         }
-        let mut frame = std::mem::replace(&mut c.frame, Box::new(Frame::empty()));
         let refs: [Vec<Ref>; 2] = lists.each_ref().map(|list| {
             list.iter()
                 .map(|e| {
-                    let f = e.frame.map(|i| &*self.store.frames[i]);
-                    let now = f.unwrap_or(&frame);
+                    let f = e.frame.map(|i| &self.store.frames[i]);
+                    hurt |= f.is_some_and(|f| f.damaged);
+                    let now = f.unwrap_or(&c.frame);
                     Ref {
-                        frame: f,
+                        pic: f.map(|f| f.pic.clone()),
                         side: e.side,
                         poc: now.poc,
                         long: now.long & e.side != 0,
                         code: now.id << 2 | e.side as u32,
+                        paired: now.paired,
+                        missing: now.missing,
                     }
                 })
                 .collect()
         });
-        hurt |= refs
-            .iter()
-            .flatten()
-            .any(|r| r.frame.is_some_and(|f| f.damaged));
         let plane = if sps.separate { h.plane.min(2) } else { 0 };
         let mut codes = [[u32::MAX; 32]; 2];
         for (codes, list) in codes.iter_mut().zip(&refs) {
@@ -333,51 +436,36 @@ impl Decoder {
                 *c = r.code
             }
         }
-        // The slice needs the samples of the first field and writes the
-        // second one, so the frame stays in one piece.
-        let motion = &mut frame.motion[plane];
-        motion.lists.push(codes);
-        let own = motion.lists.len() as u32;
-        let grid = &mut self.grids[plane];
-        grid.rules.push(Rule {
-            mode: h.filter,
-            offsets: h.offsets,
-            chroma: i.pps.chroma,
-            strong: matches!(h.kind, Kind::Sp | Kind::Si),
-        });
-        let groups = i
-            .pps
-            .groups
-            .as_ref()
-            .map(|g| g.map(sps, h.field(), h.cycle));
-        let input = Input {
-            sps,
-            pps: i.pps,
-            header: h,
-            readers: i.readers,
-            lost: i.lost,
-            refs: [&refs[0], &refs[1]],
-            groups: groups.as_deref(),
-            poc: frame.poc,
-            legacy: self.legacy,
-        };
-        let (done, good) = match &mut frame.samples {
-            Samples::Narrow(p) => Slice::new(&input, p, motion, grid, &mut self.scratch, own).run(),
-            Samples::Wide(p) => Slice::new(&input, p, motion, grid, &mut self.scratch, own).run(),
-        };
-        frame.damaged |= hurt || !good;
-        c.frame = frame;
-        c.done += done;
+        let lists = &mut c.canvas.motion[plane].lists;
+        lists.push(codes);
+        c.frame.damaged |= hurt;
         c.kinds[0] |= matches!(h.kind, Kind::P | Kind::Sp);
         c.kinds[1] |= h.kind == Kind::B;
-        good
+        Some(Work {
+            pps,
+            refs,
+            poc: c.frame.poc,
+            plane,
+            own: lists.len() as u32,
+            legacy: self.legacy,
+            h,
+        })
     }
-    /// A frame buffer with the geometry of the active sequence.
-    fn frame(&mut self, sps: &Sps) -> Box<Frame> {
-        let mut f = self.pool.pop().unwrap_or_else(|| Box::new(Frame::new(sps)));
+    /// A frame with the geometry of the active sequence.
+    fn frame(&mut self, sps: &Sps) -> (Frame, Canvas) {
+        let canvas = Canvas::new(sps, &self.shop);
+        (Frame::new(canvas.pic.clone(), self.id()), canvas)
+    }
+    fn id(&mut self) -> u32 {
         self.ids = self.ids.wrapping_add(1) & 0x3fff_ffff;
-        f.restart(self.ids);
-        f
+        self.ids
+    }
+    /// A gray frame in place of one that is unknown.
+    fn gray(&mut self, sps: &Sps) -> Frame {
+        let (mut frame, mut canvas) = self.frame(sps);
+        canvas.samples.fill(levels(sps));
+        frame.missing = true;
+        frame
     }
     /// Prepare for a new picture.
     fn begin(&mut self, m: &mut Media, h: &Header, sps: &Arc<Sps>) -> Option<()> {
@@ -389,6 +477,7 @@ impl Decoder {
                 c.frame.poc[k] = self.order.next(sps, h)[k];
                 c.frame.coded = 3;
                 c.second = true;
+                c.passes.push(vec![]);
                 c.done = 0;
                 c.h = h.clone();
                 self.current = Some(c);
@@ -401,8 +490,7 @@ impl Decoder {
         }
         let size = 1 << sps.frame_bits;
         if h.idr {
-            self.pool.append(&mut self.store.frames);
-            self.group += 1;
+            self.store.frames.clear();
             self.recovery = None;
             self.ready = None
         } else if let Some(old) = self.number
@@ -415,19 +503,21 @@ impl Decoder {
         if let Some(n) = point {
             self.ready = Some((h.number + n) % size)
         }
-        let mut frame = self.frame(sps);
+        let (mut frame, mut canvas) = self.frame(sps);
+        if self.direct() {
+            canvas.equip(&self.shop)
+        }
         frame.poc = self.order.next(sps, h);
         let hidden = self.gate.hides(h, frame.order(), point, size) && !(m.recovery && self.moved);
         frame.number = h.number;
         frame.coded = h.side;
         frame.paired = h.field();
-        for g in &mut self.grids {
-            g.rules.clear()
-        }
         let total = sps.cols * sps.rows / if h.field() { 2 } else { 1 };
         self.current = Some(Current {
             frame,
+            canvas,
             sps: sps.clone(),
+            passes: vec![vec![]],
             h: h.clone(),
             done: 0,
             total: total * if sps.separate { 3 } else { 1 },
@@ -449,12 +539,7 @@ impl Decoder {
                 == (sps.cols, sps.rows, sps.format, sps.depth, sps.separate)
         });
         if !same {
-            self.store.frames.clear();
-            self.pool.clear();
-            let n = sps.cols * sps.rows;
-            self.grids = (0..if sps.separate { 3 } else { 1 })
-                .map(|_| Grid::new(n))
-                .collect()
+            self.store.frames.clear()
         }
         self.size = sps.size();
         // Containers know the visible size when the stream has no cropping.
@@ -474,14 +559,14 @@ impl Decoder {
             let number = (old + 1 + k) % size;
             let poc = self.order.gap(sps, number);
             self.store.slide(sps.refs, number, size);
-            let mut out = self.store.sweep();
-            let mut f = self.frame(sps);
-            let last = self.store.frames.iter().max_by_key(|f| f.id);
-            match last.or_else(|| out.iter().max_by_key(|f| f.id)) {
-                Some(last) => f.samples.copy(&last.samples),
-                None => f.samples.fill(levels(sps)),
-            }
-            self.pool.append(&mut out);
+            let newest = |s: &Store| s.frames.iter().max_by_key(|f| f.id).cloned();
+            let before = newest(&self.store);
+            self.store.sweep();
+            // The frame looks like the last one.
+            let mut f = match newest(&self.store).or(before) {
+                Some(last) => Frame::new(last.pic, self.id()),
+                None => self.gray(sps),
+            };
             f.poc = poc;
             f.number = number;
             f.short = 3;
@@ -498,6 +583,10 @@ impl Decoder {
         let Some(mut c) = self.first.take() else {
             return done;
         };
+        if !self.direct() {
+            self.refuse();
+            return None;
+        }
         let shown = c.shown || self.show(m, &c).is_some();
         c.shown = true;
         self.first = Some(c);
@@ -508,23 +597,25 @@ impl Decoder {
         let Some(mut c) = self.current.take() else {
             return Some(());
         };
-        if c.done < c.total {
-            c.good = false;
-            c.frame.damaged = true;
-            let last = self.store.frames.iter().max_by_key(|f| f.id);
-            conceal(&mut c, last.map(|f| &**f))
-        }
         let (h, sps) = (&c.h, &c.sps);
-        let frame = &mut *c.frame;
-        for (k, grid) in self.grids.iter().enumerate() {
-            match &mut frame.samples {
-                Samples::Narrow(p) => filter(p, &frame.motion[k], grid, h, sps, k),
-                Samples::Wide(p) => filter(p, &frame.motion[k], grid, h, sps, k),
+        if self.direct() {
+            if c.done < c.total {
+                c.good = false;
+                c.frame.damaged = true;
+                let last = self.store.frames.iter().max_by_key(|f| f.id);
+                conceal(&mut c.canvas, h.side, sps, last)
+            }
+            let canvas = &mut c.canvas;
+            for (k, grid) in canvas.grids.iter().enumerate() {
+                match &mut canvas.samples {
+                    Samples::Narrow(p) => filter(p, &canvas.motion[k], grid, h, sps, k),
+                    Samples::Wide(p) => filter(p, &canvas.motion[k], grid, h, sps, k),
+                }
             }
         }
         if self.ready == Some(h.number) {
             self.ready = None;
-            frame.damaged = !c.good
+            c.frame.damaged = !c.good
         }
         if h.reference != 0 {
             self.mark(&mut c)
@@ -540,7 +631,7 @@ impl Decoder {
     }
     /// Reference marking for a decoded picture, section 8.2.5.
     fn mark(&mut self, c: &mut Current) {
-        let (h, sps, frame) = (&c.h, &c.sps, &mut *c.frame);
+        let (h, sps, frame) = (&c.h, &c.sps, &mut c.frame);
         let size = 1 << sps.frame_bits;
         let mut number = h.number;
         // The second field of a reference frame needs no further room.
@@ -567,7 +658,6 @@ impl Decoder {
                 }
                 let top = if h.side == 2 { 0 } else { frame.poc[0] };
                 self.order.reset(top);
-                self.group += 1;
                 self.gate.restart();
                 frame.number = 0;
                 number = 0
@@ -582,10 +672,24 @@ impl Decoder {
             frame.short |= h.side
         }
         self.number = Some(number);
-        self.pool.append(&mut self.store.sweep())
+        self.store.sweep()
     }
     /// Show a complete frame and keep it for reference.
     fn complete(&mut self, m: &mut Media, c: Current) -> Option<()> {
+        if !self.direct() {
+            // One packet has one picture.
+            let one = matches!(self.mode, Mode::Collect(None));
+            if !one || c.frame.coded != 3 || !c.good {
+                self.mode = Mode::Refuse;
+                return None;
+            }
+            self.present(m, &c)?;
+            if c.frame.used() {
+                self.store.frames.push(c.frame.clone())
+            }
+            self.mode = Mode::Collect(Some(Box::new(c)));
+            return Some(());
+        }
         // A lone field was shown before if a packet ended after it.
         let done = if c.shown && !c.second {
             Some(())
@@ -594,23 +698,23 @@ impl Decoder {
         };
         if c.frame.used() {
             self.store.frames.push(c.frame)
-        } else {
-            self.pool.push(c.frame)
         }
+        c.canvas.close(&self.shop);
         done
     }
-    fn show(&mut self, m: &mut Media, c: &Current) -> Option<()> {
-        let (frame, sps) = (&*c.frame, &*c.sps);
-        self.damaged = frame.damaged;
+    /// Note the properties of a picture for output.
+    fn present(&mut self, m: &mut Media, c: &Current) -> Option<()> {
+        self.damaged = c.frame.damaged;
         self.hidden = c.hidden;
-        self.poc = frame.order();
+        self.poc = c.frame.order();
         if self.hidden {
             return Some(());
         }
         let (w, h) = self.size;
         if !self.shown && m.frames.is_empty() {
             let fps = if m.fps == 1. {
-                sps.fps
+                c.sps
+                    .fps
                     .filter(|v| (0.001..=1000.).contains(v))
                     .unwrap_or(25.)
             } else {
@@ -619,81 +723,22 @@ impl Decoder {
             m.dimensions(w, h, fps)?
         }
         self.shown = true;
-        let depth = sps.depth[0].max(sps.depth[1]);
-        let view = View {
-            sps,
-            w,
-            h,
-            side: frame.coded,
-            depth,
-        };
-        self.planar.clear();
-        match &frame.samples {
-            Samples::Narrow(p) => view.write(p, |v, _| [v], &mut self.planar),
-            Samples::Wide(p) => view.write(
-                p,
-                |v, k| (v << (depth - sps.depth[(k > 0) as usize])).to_le_bytes(),
-                &mut self.planar,
-            ),
-        }
-        let signal = sps.signal.unwrap_or(m.signal);
-        let chroma = match sps.format {
-            2 => Chroma::C422,
-            3 if signal.matrix == 0 && sps.signal.is_some() => Chroma::Rgb,
-            3 => Chroma::C444,
-            // Pictures without colour have neutral planes.
-            _ => Chroma::C420,
-        };
-        m.first_field = (!sps.frame_only).then(|| {
-            let [top, bottom] = frame.poc;
-            if frame.paired && top == bottom {
-                // The field decoded first.
-                usize::from(c.h.side == 1)
-            } else {
-                usize::from(bottom < top)
-            }
-        });
-        if m.capture_info {
-            m.info = Some(Arc::new(self.inspect(c)))
-        }
-        m.sized_picture(&self.planar, (w, h), depth, chroma, signal)?;
-        self.ranks.push((self.group, self.poc));
         Some(())
     }
-    /// Describe the picture for the inspector.
-    fn inspect(&self, c: &Current) -> crate::FrameInfo {
-        let (sps, motion, grid) = (&c.sps, &c.frame.motion[0], &self.grids[0]);
-        let bias = 6 * (sps.depth[0] as i16 - 8);
-        // Separate fields and mixed pairs have different spatial grids.
-        let blocks = if c.h.field() || sps.mbaff {
-            vec![]
-        } else {
-            (0..grid.qp.len())
-                .map(|mb| crate::BlockInfo {
-                    qp: grid.qp[mb] as i16 - bias,
-                    // The central block stands for the macroblock.
-                    motion: std::array::from_fn(|l| {
-                        let inter = motion.slice[mb] != 0 && motion.kind[mb] & INTRA == 0;
-                        (inter && motion.refs[l][mb][3] >= 0)
-                            .then(|| motion.vectors[l][mb][10].map(|v| v as i32))
-                    }),
-                    large: motion.kind[mb] & frame::LARGE != 0,
-                })
-                .collect()
-        };
-        crate::FrameInfo {
-            kind: match c.kinds {
-                _ if c.h.idr => "IDR",
-                [_, true] => "B",
-                [true, _] => "P",
-                _ => "I",
-            },
-            bytes: 0,
-            depth: sps.depth[0],
-            cols: sps.cols,
-            crop: [sps.crop[0], sps.crop[2]],
-            blocks,
+    fn show(&mut self, m: &mut Media, c: &Current) -> Option<()> {
+        self.present(m, c)?;
+        if self.hidden {
+            return Some(());
         }
+        m.first_field = c.first_field();
+        if m.capture_info {
+            m.info = Some(Arc::new(c.inspect()))
+        }
+        let mut planar = self.shop.tools.take();
+        let view = c.canvas.samples.view();
+        let done = draw(&c.sps, c.frame.coded, self.size, view, &mut planar, m);
+        self.shop.tools.give(planar);
+        done
     }
     /// Read the configuration record of MP4 and Matroska files. Returns the
     /// size of the length fields.
@@ -756,22 +801,208 @@ impl Decoder {
         // Keep one picture if fields and frames were mixed in one packet.
         let n = m.frames.len();
         if n > before + 1 {
-            let extra = n - before - 1;
             m.frames.drain(before..n - 1);
-            let k = self.ranks.len().saturating_sub(extra + 1);
-            self.ranks.drain(k..k + extra);
         }
         let fine = fine.filter(|_| !cut).or(m.recovery.then_some(()));
-        fine.filter(|_| m.frames.len() == before + 1 || self.hidden)
+        if cut {
+            self.refuse()
+        }
+        fine.filter(|_| {
+            let collected = matches!(self.mode, Mode::Collect(Some(_)));
+            m.frames.len() == before + 1 || self.hidden || collected
+        })
     }
 }
-/// Parts of a decoding call that do not belong to the decoder.
-struct Shared<'a, 'r> {
-    sps: &'a Sps,
-    pps: &'a Pps,
-    h: &'a Header,
-    readers: [Reader<'r>; 3],
-    lost: [bool; 2],
+impl Current {
+    /// The field that is shown first, for interlaced sequences.
+    fn first_field(&self) -> Option<usize> {
+        (!self.sps.frame_only).then(|| {
+            let [top, bottom] = self.frame.poc;
+            if self.frame.paired && top == bottom {
+                // The field decoded first.
+                usize::from(self.h.side == 1)
+            } else {
+                usize::from(bottom < top)
+            }
+        })
+    }
+    /// Describe the picture for the inspector.
+    fn inspect(&self) -> crate::FrameInfo {
+        let (sps, motion, grid) = (&self.sps, &self.canvas.motion[0], &self.canvas.grids[0]);
+        let bias = 6 * (sps.depth[0] as i16 - 8);
+        // Separate fields and mixed pairs have different spatial grids.
+        let blocks = if self.h.field() || sps.mbaff {
+            vec![]
+        } else {
+            (0..grid.qp.len())
+                .map(|mb| crate::BlockInfo {
+                    qp: grid.qp[mb] as i16 - bias,
+                    // The central block stands for the macroblock.
+                    motion: std::array::from_fn(|l| {
+                        let inter = motion.slice[mb] != 0 && motion.kind[mb] & INTRA == 0;
+                        (inter && motion.refs[l][mb][3] >= 0)
+                            .then(|| motion.vectors[l][mb][10].map(|v| v as i32))
+                    }),
+                    large: motion.kind[mb] & frame::LARGE != 0,
+                })
+                .collect()
+        };
+        crate::FrameInfo {
+            kind: match self.kinds {
+                _ if self.h.idr => "IDR",
+                [_, true] => "B",
+                [true, _] => "P",
+                _ => "I",
+            },
+            bytes: 0,
+            depth: sps.depth[0],
+            cols: sps.cols,
+            crop: [sps.crop[0], sps.crop[2]],
+            blocks,
+        }
+    }
+    /// Decode, filter and convert a frame whose slices were collected. Rows
+    /// are published as soon as they are finished.
+    fn run(
+        mut self,
+        mut m: Media,
+        size: (usize, usize),
+        shop: &Arc<Shop>,
+        stop: &AtomicBool,
+        wanted: bool,
+    ) -> Option<Shot> {
+        let mut bench = shop.tools.take::<Bench>();
+        self.canvas.equip(shop);
+        let pic = self.canvas.pic.clone();
+        let passes = std::mem::take(&mut self.passes);
+        let count = passes.len();
+        let mut fine = true;
+        for (k, pass) in passes.into_iter().enumerate() {
+            let trail = &mut bench.trail;
+            trail.start(&self.sps, &pass.first()?.work.h, k + 1 == count);
+            fine =
+                fine && pass.into_iter().all(|t| {
+                    let follow = Follow {
+                        trail,
+                        pic: &pic,
+                        stop,
+                    };
+                    let mut r = Reader::new(&t.data);
+                    r.pos = t.pos;
+                    let (canvas, scratch) = (&mut self.canvas, &mut bench.scratch);
+                    let follow = Some(follow);
+                    let (r, lost) = ([r; 3], [false; 2]);
+                    t.work.decode(&self.sps, r, lost, canvas, scratch, follow).1
+                }) && trail.complete()
+        }
+        if !fine {
+            shop.tools.give(bench);
+            return None;
+        }
+        let mut shot = Shot::default();
+        if !self.hidden {
+            shot.field = self.first_field();
+            if m.capture_info {
+                shot.info = Some(Arc::new(self.inspect()))
+            }
+        }
+        self.canvas.close(shop);
+        shop.tools.give(bench);
+        if self.hidden {
+            return Some(shot);
+        }
+        let (sps, side) = (self.sps, self.frame.coded);
+        let shop = shop.clone();
+        shot.show(wanted, move || {
+            let mut planar = shop.tools.take();
+            let done = draw(&sps, side, size, pic.samples.view(), &mut planar, &mut m);
+            shop.tools.give(planar);
+            done.map(|_| m)
+        })?;
+        Some(shot)
+    }
+}
+impl Work {
+    /// Decode the macroblocks of a slice.
+    fn decode(
+        &self,
+        sps: &Sps,
+        readers: [Reader; 3],
+        lost: [bool; 2],
+        canvas: &mut Canvas,
+        scratch: &mut Scratch,
+        follow: Option<Follow>,
+    ) -> (usize, bool) {
+        let h = &self.h;
+        // The slice may need the samples of the first field and writes the
+        // second one, so the frame stays in one piece.
+        let motion = &mut canvas.motion[self.plane];
+        let grid = &mut canvas.grids[self.plane];
+        grid.rules.push(Rule {
+            mode: h.filter,
+            offsets: h.offsets,
+            chroma: self.pps.chroma,
+            strong: matches!(h.kind, Kind::Sp | Kind::Si),
+        });
+        let groups = self
+            .pps
+            .groups
+            .as_ref()
+            .map(|g| g.map(sps, h.field(), h.cycle));
+        let input = Input {
+            sps,
+            pps: &self.pps,
+            header: h,
+            readers,
+            lost,
+            refs: &self.refs,
+            groups: groups.as_deref(),
+            poc: self.poc,
+            legacy: self.legacy,
+        };
+        let own = self.own;
+        match &mut canvas.samples {
+            Samples::Narrow(p) => Slice::new(&input, p, motion, grid, scratch, own, follow).run(),
+            Samples::Wide(p) => Slice::new(&input, p, motion, grid, scratch, own, follow).run(),
+        }
+    }
+}
+/// Queue the visible part of a frame for display. `side` tells which fields
+/// are present.
+fn draw(
+    sps: &Sps,
+    side: u8,
+    (w, h): (usize, usize),
+    planes: View,
+    planar: &mut Vec<u8>,
+    m: &mut Media,
+) -> Option<()> {
+    let depth = sps.depth[0].max(sps.depth[1]);
+    let out = Output {
+        sps,
+        w,
+        h,
+        side,
+        depth,
+    };
+    planar.clear();
+    match planes {
+        View::Narrow(p) => out.write(p, |v, _| [v], planar),
+        View::Wide(p) => out.write(
+            p,
+            |v, k| (v << (depth - sps.depth[(k > 0) as usize])).to_le_bytes(),
+            planar,
+        ),
+    }
+    let signal = sps.signal.unwrap_or(m.signal);
+    let chroma = match sps.format {
+        2 => Chroma::C422,
+        3 if signal.matrix == 0 && sps.signal.is_some() => Chroma::Rgb,
+        3 => Chroma::C444,
+        // Pictures without colour have neutral planes.
+        _ => Chroma::C420,
+    };
+    m.sized_picture(planar, (w, h), depth, chroma, signal)
 }
 /// Call `f` for every unit of a byte stream.
 fn split(b: &[u8], mut f: impl FnMut(&[u8])) {
@@ -831,7 +1062,7 @@ fn levels(sps: &Sps) -> [usize; 3] {
     [a, b, b]
 }
 fn filter<P: Sample>(
-    planes: &mut [Vec<P>; 3],
+    planes: &mut [Writer<P>; 3],
     motion: &frame::Motion,
     grid: &Grid,
     h: &Header,
@@ -856,11 +1087,12 @@ fn filter<P: Sample>(
     .run()
 }
 /// Fill missing macroblocks from an earlier picture.
-fn conceal(c: &mut Current, last: Option<&Frame>) {
-    let sps = c.sps.clone();
-    let frame = &mut *c.frame;
+fn conceal(canvas: &mut Canvas, side: u8, sps: &Sps, last: Option<&Frame>) {
     let (sx, sy) = sps.shifts();
-    let side = c.h.side;
+    if let Some(f) = last {
+        f.pic.lines.wait(sps.rows * 16)
+    }
+    let last = last.map(|f| &f.pic.samples);
     fn copy<P: Sample>(
         out: &mut [P],
         from: Option<&[P]>,
@@ -878,7 +1110,8 @@ fn conceal(c: &mut Current, last: Option<&Frame>) {
     }
     let count = if sps.format == 0 { 1 } else { 3 };
     for p in 0..count {
-        let motion = &frame.motion[if sps.separate { p } else { 0 }];
+        let sheet = if sps.separate { p } else { 0 };
+        let motion = &canvas.motion[sheet];
         let (w, h) = if p == 0 {
             (16, 16)
         } else {
@@ -890,6 +1123,7 @@ fn conceal(c: &mut Current, last: Option<&Frame>) {
             if motion.slice[mb] != 0 || side != 3 && y % 2 != side as usize - 1 {
                 continue;
             }
+            canvas.grids[sheet].qp[mb] = 0;
             // Follow the other macroblock of a pair.
             let field = side != 3
                 || sps.mbaff && {
@@ -905,22 +1139,22 @@ fn conceal(c: &mut Current, last: Option<&Frame>) {
             } else {
                 (y * h * stride + x * w, stride)
             };
-            let level = levels(&sps)[p];
-            match &mut frame.samples {
+            let level = levels(sps)[p];
+            match &mut canvas.samples {
                 Samples::Narrow(out) => {
-                    let from = last.map(|f| &u8::planes(&f.samples)[p][..]);
-                    copy(&mut out[p], from, place, (w, h), level)
+                    let from = last.map(|f| u8::planes(f)[p].ready());
+                    copy(out[p].from(0), from, place, (w, h), level)
                 }
                 Samples::Wide(out) => {
-                    let from = last.map(|f| &u16::planes(&f.samples)[p][..]);
-                    copy(&mut out[p], from, place, (w, h), level)
+                    let from = last.map(|f| u16::planes(f)[p].ready());
+                    copy(out[p].from(0), from, place, (w, h), level)
                 }
             }
         }
     }
 }
 /// The visible part of a frame.
-struct View<'a> {
+struct Output<'a> {
     sps: &'a Sps,
     w: usize,
     h: usize,
@@ -928,11 +1162,11 @@ struct View<'a> {
     side: u8,
     depth: usize,
 }
-impl View<'_> {
+impl Output<'_> {
     /// Write all planes as bytes.
     fn write<P: Copy, const N: usize>(
         &self,
-        planes: &[Vec<P>; 3],
+        planes: [&[P]; 3],
         bytes: impl Fn(P, usize) -> [u8; N],
         out: &mut Vec<u8>,
     ) {

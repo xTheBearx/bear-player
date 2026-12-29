@@ -3,24 +3,35 @@ use super::block::Mi;
 use super::header::{Header, Sequence};
 use super::tables::{CDEF_DIRECTIONS, CDEF_UV_DIR};
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
+use std::ops::Range;
 
 /// Marks samples that must not be used.
 const OUTSIDE: u16 = u16::MAX;
 const ROW: usize = 16;
 
-/// Filter from `src` to `out`, which starts as a copy of it.
+/// Filter some lines, a multiple of 8, from `src` to `out`, which starts as a
+/// copy of it.
+#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
-    src: &[Plane; 3],
-    out: &mut [Plane; 3],
+    src: &[Plane<Writer<u16>>; 3],
+    out: &mut [&mut Plane<Writer<u16>>],
     mi: &[Mi],
     stride: usize,
     index: &[i8],
+    lines: Range<usize>,
 ) {
     let up = s.depth - 8;
-    for row in (0..h.mi_rows).step_by(2) {
+    for (i, (p, o)) in src.iter().zip(&mut *out).enumerate().take(s.planes()) {
+        let sy = if i > 0 { s.sy } else { 0 };
+        let range = (lines.start >> sy) * p.stride..(lines.end >> sy) * p.stride;
+        let n = range.len();
+        o.data.from(range.start)[..n].copy_from_slice(&p.data[range])
+    }
+    for row in (lines.start / 4..lines.end / 4).step_by(2) {
         for col in (0..h.mi_cols).step_by(2) {
             let i = index[row / 16 * stride.div_ceil(16) + col / 16];
             let at = row * stride + col;
@@ -158,6 +169,33 @@ vectorized! {
         }
     }
 }
+/// Differences of a line from another one, limited by a strength and faded out
+/// where they are large. Also keep track of the range of samples.
+#[inline(always)]
+fn tap<const W: usize>(
+    line: &[u16],
+    centre: &[u16; W],
+    [weight, strength]: [i16; 2],
+    shift: u32,
+    sum: &mut [i16; W],
+    range: &mut [[u16; W]; 2],
+) {
+    let line: &[u16; W] = line[..W].try_into().unwrap();
+    let [low, high] = range;
+    for i in 0..W {
+        let v = if line[i] == OUTSIDE {
+            centre[i]
+        } else {
+            line[i]
+        };
+        low[i] = low[i].min(v);
+        high[i] = high[i].max(v);
+        let diff = v as i16 - centre[i] as i16;
+        let size = diff.abs();
+        let kept = size.min((strength - (size >> shift)).max(0));
+        sum[i] += weight * if diff < 0 { -kept } else { kept };
+    }
+}
 #[inline(always)]
 fn lines<const W: usize>(
     src: &[u16],
@@ -168,41 +206,42 @@ fn lines<const W: usize>(
     f: Filter,
 ) {
     const TAPS: [[i16; 2]; 2] = [[4, 2], [3, 3]];
+    let step = |dir: usize, k: usize| {
+        let [dy, dx] = CDEF_DIRECTIONS[dir & 7][k];
+        dy as isize * stride as isize + dx as isize
+    };
+    // Steps, weight, strength and shift of up to six pairs of taps.
+    let mut taps = [(0, [0; 2], 0); 6];
+    let mut n = 0;
+    for k in 0..2 {
+        if f.pri > 0 {
+            taps[n] = (
+                step(f.dir, k),
+                [TAPS[f.odd][k], f.pri as i16],
+                f.pri_shift & 15,
+            );
+            n += 1;
+        }
+        if f.sec > 0 {
+            for turn in [2, 6] {
+                let weight = [2 - k as i16, f.sec as i16];
+                taps[n] = (step(f.dir + turn, k), weight, f.sec_shift & 15);
+                n += 1;
+            }
+        }
+    }
     for y in 0..h {
         let at = (y + 2) * stride + 2;
         let centre: [u16; W] = src[at..][..W].try_into().unwrap();
         let mut sum = [0i16; W];
-        let (mut low, mut high) = (centre, centre);
-        let mut tap = |dir: usize, k: usize, weight: i16, strength: i32, shift: u32| {
-            let [dy, dx] = CDEF_DIRECTIONS[dir & 7][k];
-            let d = dy as isize * stride as isize + dx as isize;
+        let mut range = [centre; 2];
+        for &(d, weight, shift) in &taps[..n] {
             for d in [d, -d] {
-                let line: &[u16; W] = src[at.wrapping_add_signed(d)..][..W].try_into().unwrap();
-                for i in 0..W {
-                    let v = if line[i] == OUTSIDE {
-                        centre[i]
-                    } else {
-                        line[i]
-                    };
-                    low[i] = low[i].min(v);
-                    high[i] = high[i].max(v);
-                    let diff = v as i16 - centre[i] as i16;
-                    let size = diff.abs();
-                    let kept = size.min((strength as i16 - (size >> shift)).max(0));
-                    sum[i] += weight * if diff < 0 { -kept } else { kept };
-                }
-            }
-        };
-        for k in 0..2 {
-            if f.pri > 0 {
-                tap(f.dir, k, TAPS[f.odd][k], f.pri, f.pri_shift);
-            }
-            if f.sec > 0 {
-                let weight = 2 - k as i16;
-                tap(f.dir + 2, k, weight, f.sec, f.sec_shift);
-                tap(f.dir + 6, k, weight, f.sec, f.sec_shift);
+                let line = &src[at.wrapping_add_signed(d)..];
+                tap(line, &centre, weight, shift, &mut sum, &mut range);
             }
         }
+        let [low, high] = range;
         let out = &mut out[y * out_stride..][..W];
         for i in 0..W {
             let s = sum[i];

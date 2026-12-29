@@ -89,7 +89,7 @@ impl Worker<'_> {
         } else {
             self.known(p.x, p.y, x, y)
         };
-        let m = known.then(|| self.pic.motion[self.pic.cell(ux, uy)])?;
+        let m = known.then(|| self.pic.motion.all()[self.pic.cell(ux, uy)])?;
         m.inter().then_some(m)
     }
     fn temporal(&self, p: &Part, list: usize, index: usize) -> Option<Vector> {
@@ -98,7 +98,12 @@ impl Worker<'_> {
         let current = self.refs[list].get(index)?;
         let read = |x: usize, y: usize| -> Option<Vector> {
             let (x, y) = (x & !15, y & !15);
-            let m = *source.pic.motion.get(source.pic.cell(x, y))?;
+            let cell = source.pic.cell(x, y);
+            if cell >= source.pic.motion.len() {
+                return None;
+            }
+            source.pic.rows.wait((y >> source.pic.ctb) + 1);
+            let m = *source.pic.motion.get(cell);
             if !m.inter() {
                 return None;
             }
@@ -405,13 +410,22 @@ impl Worker<'_> {
         };
         let cols = self.pic.cols;
         for y in p.y / 4..(p.y + p.h) / 4 {
-            self.pic.motion[y * cols + p.x / 4..][..p.w / 4].fill(m)
+            self.pic.motion.from(y * cols + p.x / 4)[..p.w / 4].fill(m)
         }
         self.compensate(p, m)?;
         Some(merged)
     }
     fn compensate(&mut self, p: &Part, m: Motion) -> Option<()> {
         let (dx, dy) = self.s.sub();
+        for i in 0..2 {
+            if m.refs[i] >= 0 {
+                // Filters reach four lines below the block.
+                let reference = self.refs[i].get(m.refs[i] as usize)?;
+                let end = (p.y + p.h) as i32 + (m.v[i].y as i32 >> 2) + 5;
+                let end = end.clamp(1, self.s.h as i32) as usize;
+                reference.pic.lines.wait(end)
+            }
+        }
         for c in 0..self.pic.planes.len() {
             let (sx, sy) = if c == 0 { (1, 1) } else { (dx, dy) };
             let depth = self.s.depth[c.min(1)];
@@ -435,9 +449,9 @@ impl Worker<'_> {
                     depth,
                 };
                 let (vx, vy) = (m.v[i].x as i32, m.v[i].y as i32);
-                let out = &mut self.predicted[i];
+                let room = &mut *self.predicted;
                 if c == 0 {
-                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), out)
+                    source.luma(4 * p.x as i32 + vx, 4 * p.y as i32 + vy, (w, h), room, i)
                 } else {
                     // Vectors are in units of a quarter luma sample.
                     let split = |at: usize, v: i32, sub: usize| {
@@ -445,13 +459,13 @@ impl Worker<'_> {
                         let eighths = if sub == 1 { 2 * (v & 3) } else { v & 7 };
                         ((at / sub) as i32 + (v >> shift), eighths)
                     };
-                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), out)
+                    source.chroma(split(p.x, vx, sx), split(p.y, vy, sy), (w, h), room, i)
                 }
             }
             let plane = &mut self.pic.planes[c];
             let stride = plane.stride;
-            let out = &mut plane.data[p.y / sy * stride + p.x / sx..];
-            let [a, b] = &*self.predicted;
+            let out = plane.data.from(p.y / sy * stride + p.x / sx);
+            let [a, b] = &self.predicted.lists;
             let denom = self.h.denom[c.min(1)];
             let weight = |i: usize| self.h.weights[i].get(m.refs[i] as usize).map(|w| w[c]);
             match (used, self.h.weighted) {

@@ -26,6 +26,8 @@ pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
 mod dts;
+#[doc(hidden)]
+pub use pool::decoding_threads;
 pub mod dvd;
 mod ffv1;
 mod flac;
@@ -57,6 +59,7 @@ mod pcm;
 mod pieces;
 mod planar;
 pub mod png;
+mod pool;
 mod qmf;
 mod repair;
 pub use repair::repair;

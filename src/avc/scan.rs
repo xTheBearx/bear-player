@@ -29,7 +29,7 @@ pub(crate) struct Position {
 }
 /// Hides pictures after a start without an instantaneous refresh, until the
 /// first one that is certainly correct.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Gate {
     open: bool,
     /// Frame number that ends a gradual refresh.
@@ -97,7 +97,7 @@ impl Decoder {
                 return None;
             }
             7 | 8 => {
-                self.sets.add(nal);
+                Arc::make_mut(&mut self.sets).add(nal);
                 return None;
             }
             _ => return None,
@@ -105,7 +105,7 @@ impl Decoder {
         let mut data = vec![];
         unescape(&nal[1..nal.len().min(1024)], &mut data);
         let mut r = Reader::new(&data);
-        let (sps, pps) = self.sets.get(Header::set(&r))?;
+        let (sps, pps) = Arc::make_mut(&mut self.sets).get(Header::set(&r))?;
         let h = Header::parse(&mut r, head, &sps, &pps, true)?;
         let same = h.redundant > 0 || s.last.as_ref().is_some_and(|(p, ..)| !h.starts(p));
         if same {
