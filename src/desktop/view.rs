@@ -5,7 +5,7 @@ mod queue;
 /// Size of ordinary text.
 const TEXT: f32 = 12.;
 /// Menus over the picture and their titles.
-const TITLES: [(super::Menu, &str); 7] = [
+pub(super) const TITLES: [(super::Menu, &str); 7] = [
     (super::Menu::Files, "File"),
     (super::Menu::View, "View"),
     (super::Menu::Play, "Playback"),
@@ -14,6 +14,24 @@ const TITLES: [(super::Menu, &str); 7] = [
     (super::Menu::Video, "Video"),
     (super::Menu::Recent, "Recent"),
 ];
+/// Shown at the right end of the status bar.
+pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+/// The title that a menu belongs to.
+pub(super) fn home(menu: super::Menu) -> super::Menu {
+    use super::Menu as M;
+    match menu {
+        M::Main => M::Main,
+        M::Disc => M::Disc,
+        M::Network | M::Servers | M::Updates | M::Files => M::Files,
+        M::View | M::Color => M::View,
+        M::Chapters | M::Play => M::Play,
+        M::Audio | M::Sound | M::Devices => M::Audio,
+        M::Subtitles | M::Style | M::Secondary | M::Find | M::Align => M::Subtitles,
+        M::Video => M::Video,
+        M::Recent | M::Continue => M::Recent,
+        _ => M::Library,
+    }
+}
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)
 }
@@ -1097,6 +1115,7 @@ pub(super) fn present(
     let ui = &p.ui;
     if ui.hidden {
         p.ui.buttons.clear();
+        p.ui.titles.clear();
         c.present();
         return Ok(());
     }
@@ -1109,7 +1128,7 @@ pub(super) fn present(
         mouse: ui.mouse,
         theme,
     };
-    let mut places = vec![];
+    let (mut places, mut titles) = (vec![], vec![]);
     let mut scroll = ui.scroll;
     let track;
     if full {
@@ -1125,10 +1144,12 @@ pub(super) fn present(
         look::line(b.c, (0, 27), (w, 27), theme.edge);
         look::line(b.c, (0, 55), (w, 55), theme.edge);
         let mut x = 4;
+        let open = ui.menu.map(home);
         for (menu, name) in TITLES {
             let r = rect(x, 1, measure(f, name, TEXT) + 18, 26);
             places.push((menu, x));
-            if ui.menu == Some(menu) {
+            titles.push((r, menu));
+            if open == Some(menu) {
                 fill(b.c, r, theme.selection)
             } else if r.contains_point(ui.mouse) {
                 fill(b.c, r, theme.hover)
@@ -1232,8 +1253,12 @@ pub(super) fn present(
         if p.speed != 1. {
             parts.push(format!("{:.2}×", p.speed))
         }
+        if p.diagnostics {
+            parts.clear()
+        }
+        parts.push(VERSION.into());
         let mut end = w - 8;
-        for part in parts.iter().rev().filter(|_| !p.diagnostics) {
+        for part in parts.iter().rev() {
             let n = measure(f, part, TEXT);
             if end - n < w / 2 {
                 break;
@@ -1414,7 +1439,9 @@ pub(super) fn present(
             }
             super::Menu::Defaults => {
                 b.defaults(w, h, &ui.defaults);
-                p.ui.buttons = b.buttons;
+                // It covers the menu bar.
+                titles.clear();
+                (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
                 b.c.present();
                 return Ok(());
             }
@@ -1573,7 +1600,7 @@ pub(super) fn present(
                 b.sound(x, below, h, p);
                 p.ui.scroll = scroll;
                 p.ui.track = track;
-                p.ui.buttons = b.buttons;
+                (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
                 b.c.present();
                 return Ok(());
             }
@@ -1759,18 +1786,7 @@ pub(super) fn present(
         if full && TITLES.iter().any(|t| t.0 == menu) {
             items.insert(0, ("‹ Menu".into(), Menu(M::Main), false))
         }
-        let home = match menu {
-            M::Main => M::Main,
-            M::Disc => M::Disc,
-            M::Network | M::Servers | M::Updates | M::Files => M::Files,
-            M::View | M::Color => M::View,
-            M::Chapters | M::Play => M::Play,
-            M::Audio | M::Sound | M::Devices => M::Audio,
-            M::Subtitles | M::Style | M::Secondary | M::Find | M::Align => M::Subtitles,
-            M::Video => M::Video,
-            M::Recent | M::Continue => M::Recent,
-            _ => M::Library,
-        };
+        let home = home(menu);
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
         let tallness = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
         let tallness = tallness.sum::<i32>() + 8;
@@ -1956,7 +1972,7 @@ pub(super) fn present(
     }
     p.ui.scroll = scroll;
     p.ui.track = track;
-    p.ui.buttons = b.buttons;
+    (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
     p.ui.covers = b.covers;
     b.c.present();
     Ok(())

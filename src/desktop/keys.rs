@@ -145,6 +145,50 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.menu = None;
     draw(p, c);
     assert!(p.press_film(film.0, film.1, 2).is_none());
+    // An open menu follows the mouse along the menu bar.
+    let title = |p: &Player, m: Menu| {
+        let (r, _) = p.ui.titles.iter().find(|t| t.1 == m).unwrap();
+        (r.center().x, r.center().y)
+    };
+    let (files, video) = (title(p, Menu::Files), title(p, Menu::Video));
+    assert_eq!(p.next_title(video.0, video.1), None);
+    for (open, at, next) in [
+        (Menu::Files, video, Some(Menu::Video)),
+        (Menu::Files, files, None),
+        (Menu::Files, film, None),
+        (Menu::Color, video, Some(Menu::Video)),
+        (Menu::Updates, files, None),
+        // These would lose what was typed, or are no menus of the bar.
+        (Menu::Network, video, None),
+        (Menu::Find, files, None),
+        (Menu::Sound, video, None),
+        (Menu::Library, video, None),
+    ] {
+        p.ui.menu = Some(open);
+        draw(p, c);
+        assert_eq!(p.next_title(at.0, at.1), next, "{open:?}");
+    }
+    // A press goes to the title itself, whatever is open. The own one closes.
+    for (open, menu) in [
+        (Menu::Library, Some(Menu::Video)),
+        (Menu::Sound, Some(Menu::Video)),
+        (Menu::Video, None),
+    ] {
+        p.ui.menu = Some(open);
+        draw(p, c);
+        let action = p.hit(video.0, video.1).unwrap();
+        p.action(action, c).unwrap();
+        assert_eq!(p.ui.menu, menu);
+    }
+    p.ui.menu = Some(Menu::Defaults);
+    draw(p, c);
+    assert!(p.ui.titles.is_empty());
+    p.ui.menu = None;
+    draw(p, c);
+    // Without the release of the button nothing stays held.
+    (p.ui.scrub, p.ui.drag, p.ui.dial) = (true, Some(0), Some((0, 9)));
+    p.let_go();
+    assert!(!p.ui.scrub && p.ui.drag.is_none() && p.ui.dial.is_none());
     // On the full screen the panel and the controls stand on the picture.
     p.ui.full = true;
     p.ui.over = Some(false);

@@ -51,6 +51,7 @@ STEPS = [
     ("synchronization", [PY, "tests/sync.py"], FFMPEG, False, {}),
     ("network", [PY, "tests/network.py"], FFMPEG, False, {}),
     ("stumble", [PY, "tests/stumble.py"], FFMPEG, False, {}),
+    ("restless", [PY, "tests/restless.py"], FFMPEG, False, {}),
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
     ("desktop bus", ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
      None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus", False, {}),
