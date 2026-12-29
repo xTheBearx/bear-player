@@ -16,6 +16,25 @@ mod updates;
 mod upnp;
 mod view;
 use files::{Dialog, History};
+/// The picture of the program.
+#[cfg(not(windows))]
+const ICON: &[u8] = include_bytes!("../../packaging/icon.png");
+/// The icon as red, green and blue with its width, which is also its height.
+#[cfg(not(windows))]
+pub fn icon() -> Option<(Vec<u8>, usize)> {
+    let mut m = Media::decode(ICON)?;
+    Some((m.frames.pop()?, m.w))
+}
+#[cfg(not(windows))]
+#[test]
+fn program_has_icon() {
+    let (rgb, n) = icon().unwrap();
+    assert_eq!((n, rgb.len()), (256, 256 * 256 * 3));
+    // Dark green around a yellow ring.
+    assert!(rgb[0] < 60 && rgb[1] < 90 && rgb[2] < 30);
+    let ring = &rgb[3 * (60 * 256 + 128)..][..3];
+    assert!(ring[0] > 240 && ring[1] > 240 && ring[2] < 30);
+}
 const COLORS: [Color; 6] = [
     GOLD,
     Color::RGB(99, 219, 196),

@@ -172,7 +172,7 @@ impl Player {
 
                 let switching = self.media.is_some();
                 if !switching {
-                    self.ui.picture.turn(media.turns)
+                    self.ui.picture.turn(media.turns, media.pixel)
                 }
                 self.watch_growth(&media);
                 self.media = Some(media);
@@ -576,6 +576,19 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     window
         .set_minimum_size(860, 480)
         .map_err(|e| e.to_string())?;
+    // Windows takes the icon of the program file, which has more sizes.
+    #[cfg(not(windows))]
+    if let Some((mut rgb, n)) = desktop::icon()
+        && let Ok(s) = sdl2::surface::Surface::from_data(
+            &mut rgb,
+            n as u32,
+            n as u32,
+            3 * n as u32,
+            sdl2::pixels::PixelFormatEnum::RGB24,
+        )
+    {
+        window.set_icon(s)
+    }
     let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
     c.set_blend_mode(sdl2::render::BlendMode::Blend);
     let audio = ctx.audio()?.open_queue(

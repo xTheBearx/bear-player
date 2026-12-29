@@ -231,6 +231,8 @@ pub struct Playback {
     pub notice: Option<String>,
     /// Quarter turns to the right that the file asks for.
     pub turns: usize,
+    /// Width of a pixel over its height.
+    pub pixel: f64,
     pub decode_ms: f64,
     pub stalls: u64,
     pub waiting: bool,
@@ -298,6 +300,7 @@ impl Playback {
             missing: media.missing().to_vec(),
             notice: media.notice().map(String::from),
             turns: media.turns(),
+            pixel: media.pixel(),
             decode_ms: 0.,
             stalls: 0,
             waiting: true,

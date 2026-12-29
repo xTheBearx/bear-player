@@ -1,4 +1,4 @@
-# Bear Player
+# <img src="packaging/icon.png" width="48" alt=""> Bear Player
 
 An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list, or click the timeline to seek.
 
@@ -172,7 +172,7 @@ Open a folder or add still images to the queue. Each image displays for five sec
 
 ## Picture and chapters
 
-Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
+Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Discs, tapes and cameras often store pictures narrower than they are meant to look, and the player widens them as the file asks. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
 
 Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
 

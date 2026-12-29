@@ -592,7 +592,20 @@ fn pictures(about: Option<&Set>, b: &[u8]) -> (Codec, Vec<u8>, &'static str) {
     let hevc = container[..4] == [0x0e, 0x15, 0, 4] || raw::is_hevc(b);
     match (coding, first) {
         ([4, 1, 2, 2, 1, 0x20, ..], _) | (_, Some(0xb0 | 0xb5)) => {
-            named(Codec::Other("MPEG-4 Part 2".into()))
+            // The headers stand in front of the first picture.
+            let end = b.windows(4).position(|w| w == [0, 0, 1, 0xb6]);
+            let mut head = b[..end.unwrap_or(0)].to_vec();
+            let layer = |b: &[u8]| b.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] >> 4 == 2);
+            // Cameras of Sony keep them in the description.
+            let known = about.into_iter().flat_map(|a| a.values.values());
+            if !layer(&head)
+                && let Some(b) = known
+                    .into_iter()
+                    .find(|b| b.starts_with(&[0, 0, 1]) && layer(b))
+            {
+                head = b.clone()
+            }
+            (Codec::Mpeg4(Flavour::Mpeg4([0; 4])), head, "")
         }
         ([4, 1, 2, 2, 1, 0x31 | 0x32, ..], _) => named(Codec::Avc),
         (_, Some(0 | 0xb3 | 0xb8)) => named(Codec::Mpeg),
@@ -759,6 +772,11 @@ fn video(input: &mut Input, layout: &mut Layout, f: &Found, e: &Entry) -> Option
     }
     t.size = [w, h];
     t.signal = e.about.and_then(signal);
+    // The shape of the shown picture.
+    let shape = e.about.and_then(|a| a.ratio(0x320e));
+    let shape = shape.filter(|_| w > 0).map(|v| v * h as f64 / w as f64);
+    // Square pixels may only mean that nobody asked the stream.
+    t.shape = shape.filter(|v| (v - 1.).abs() > 0.01);
     let own = e.about.and_then(|a| a.ratio(0x3001));
     let rate = Some(e.rate).filter(|r| (1. ..=1000.).contains(r)).or(own);
     let rate = rate.filter(|r| (1. ..=1000.).contains(r)).unwrap_or(25.);
@@ -779,8 +797,12 @@ fn video(input: &mut Input, layout: &mut Layout, f: &Found, e: &Entry) -> Option
             t.private = intra(class, h, scan != 0)
         }
     }
-    let clip = clipped(e, s);
-    let constant = f.sizes.get(&s.container).copied().filter(|_| clip);
+    // Cameras of Sony put a group of pictures into one unit.
+    let groups =
+        matches!(t.codec, Codec::Mpeg4(_)) && (s.pieces.len() as f64) < e.duration * e.rate * 0.9;
+    let clip = clipped(e, s) || groups;
+    let constant = f.sizes.get(&s.container).copied();
+    let constant = constant.filter(|_| clip && !groups);
     let step = 1. / t.fps;
     let (whole, intra) = (!t.codec.video(), t.codec.intra());
     let mut packets = vec![];
@@ -855,6 +877,9 @@ fn video(input: &mut Input, layout: &mut Layout, f: &Found, e: &Entry) -> Option
     } else if let Some(mut framer) = frames::Framer::new(&t.codec) {
         let mut chunks = vec![];
         let mut base = 0;
+        if groups {
+            base = framer.prime(raw::sets(&t.codec, &t.private))?
+        }
         for p in &s.pieces {
             let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
             while at < stop {

@@ -18,6 +18,8 @@ pub struct Picture {
     aspect: usize,
     tone: [i32; 4],
     last: Option<usize>,
+    /// Width of a pixel over its height, or 0 for square ones.
+    pixel: f64,
     pixels: Vec<u8>,
     width: usize,
     height: usize,
@@ -45,7 +47,12 @@ impl Picture {
             Adjustment::Zoom => self.zoom = (self.zoom + 1) % 5,
             Adjustment::Aspect => self.aspect = (self.aspect + 1) % RATIOS.len(),
             Adjustment::Tone(i, d) => self.tone[i] = (self.tone[i] + d).clamp(-10, 10),
-            Adjustment::Reset => *self = Self::default(),
+            Adjustment::Reset => {
+                *self = Self {
+                    pixel: self.pixel,
+                    ..Self::default()
+                }
+            }
         }
     }
     pub(super) fn menu(&self, items: &mut Vec<(String, Action, bool)>) {
@@ -81,9 +88,13 @@ impl Picture {
         }
         items.push(("Reset picture".into(), Action::Adjust(Reset), false))
     }
-    /// The turn a new file asks for.
-    pub fn turn(&mut self, turns: usize) {
+    fn pixel(&self) -> f64 {
+        if self.pixel > 0. { self.pixel } else { 1. }
+    }
+    /// The turn and the shape of pixels a new file asks for.
+    pub fn turn(&mut self, turns: usize, pixel: f64) {
         self.turns = turns;
+        self.pixel = pixel;
         self.last = None
     }
     pub fn update(&mut self, index: usize, w: usize, h: usize, raw: &[u8]) {
@@ -103,7 +114,7 @@ impl Picture {
         let mut cw = w;
         let mut ch = h;
         if self.crop != 0 {
-            let r = RATIOS[self.crop].1;
+            let r = RATIOS[self.crop].1 / self.pixel();
             cw = cw.min((h as f64 * r).round() as usize);
             ch = ch.min((w as f64 / r).round() as usize);
         }
@@ -151,7 +162,13 @@ impl Picture {
             (raw, w, h)
         };
         let ratio = if self.aspect == 0 {
-            w as f64 / h as f64
+            let pixel = self.pixel();
+            let pixel = if self.turns % 2 == 0 {
+                pixel
+            } else {
+                1. / pixel
+            };
+            w as f64 / h as f64 * pixel
         } else {
             RATIOS[self.aspect].1
         };
@@ -166,6 +183,12 @@ fn rotated_mirrored_and_toned() {
     p.adjust(Rotate);
     p.update(0, 2, 1, &raw);
     assert_eq!(p.image(&raw, 2, 1), (&raw[..], 1, 2, 0.5));
+    p.turn(1, 2.);
+    p.update(0, 2, 1, &raw);
+    assert_eq!(p.image(&raw, 2, 1).3, 0.25);
+    p.turn(0, 2.);
+    assert_eq!(p.image(&raw, 2, 1).3, 4.);
+    p.turn(1, 1.);
     p.adjust(Reset);
     p.adjust(Mirror);
     p.update(0, 2, 1, &raw);

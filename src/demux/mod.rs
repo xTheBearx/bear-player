@@ -454,6 +454,8 @@ pub(crate) struct Track {
     pub language: String,
     pub name: String,
     pub rotation: i32,
+    /// Width of a pixel over its height.
+    pub shape: Option<f64>,
     pub interlaced: bool,
     pub cues: Vec<Cue>,
 }
@@ -486,6 +488,7 @@ impl Track {
             language: String::new(),
             name: String::new(),
             rotation: 0,
+            shape: None,
             interlaced: false,
             cues: vec![],
         }

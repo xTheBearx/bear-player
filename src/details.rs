@@ -499,7 +499,7 @@ fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, usize, Stri
     }
     (name, profile, rate, channels)
 }
-fn read(input: &mut Input, t: &Track, p: &Packet) -> Vec<u8> {
+pub(crate) fn read(input: &mut Input, t: &Track, p: &Packet) -> Vec<u8> {
     let n = (p.size as usize).min(1 << 16);
     let b = match &t.joined {
         Some(j) => j.read(input, p.pos, n).unwrap_or_default(),
@@ -634,6 +634,11 @@ pub(crate) fn layout(
                 if w > 0 {
                     s.row("Picture size", format!("{w} × {h}"));
                 }
+                let pixel = crate::shape::pixel(t, &heads, [w, h]);
+                if pixel != 1. {
+                    let whole = (w as f64 * pixel).round();
+                    s.row("Shown as", format!("{whole} × {h}"));
+                }
                 let fps = m.map_or(t.fps, |m| m.fps);
                 if fps > 0. {
                     s.row("Frame rate", format!("{} fps", trim(fps)));
@@ -717,9 +722,6 @@ pub(crate) fn layout(
         }
         if let Some(v) = part_2(t, &heads) {
             s.row("Encoder", v.encoder.name());
-            if v.aspect.0 != v.aspect.1 {
-                s.row("Pixel shape", format!("{} : {}", v.aspect.0, v.aspect.1));
-            }
         }
         s.row("Code in the file", t.tag.as_str());
         out.sections.push(s)

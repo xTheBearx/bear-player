@@ -16,6 +16,15 @@ use motion::{Motion, Vector};
 use params::*;
 use std::sync::Arc;
 use unit::Worker;
+/// Shape of the pixels in a sequence parameter set of the base layer.
+pub(crate) fn shape(nal: &[u8]) -> Option<f64> {
+    if nal.len() < 3 || nal[0] >> 1 & 63 != 33 || (nal[0] & 1, nal[1] >> 3) != (0, 0) {
+        return None;
+    }
+    let mut data = vec![];
+    unescape(&nal[2..], &mut data);
+    Sequence::parse(&mut Bits::new(&data))?.1.shape
+}
 #[derive(Clone)]
 struct Plane {
     data: Vec<u16>,

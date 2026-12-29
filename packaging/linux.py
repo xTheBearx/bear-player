@@ -12,7 +12,7 @@ arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).stri
 dest = target / f"bear-player_{version}_{arch}.deb"
 with tempfile.TemporaryDirectory() as tmp:
     staging = Path(tmp) / "stage"
-    for name in ("DEBIAN", "usr/bin", "usr/share/applications", "usr/share/doc/bear-player"):
+    for name in ("DEBIAN", "usr/bin", "usr/share/applications", "usr/share/icons/hicolor/256x256/apps", "usr/share/doc/bear-player"):
         (staging / name).mkdir(parents=True)
     (staging / "DEBIAN/control").write_text(f"""Package: bear-player
 Version: {version}
@@ -29,11 +29,12 @@ Type=Application
 Name=Bear Player
 Comment=Play local video, music and slideshows
 Exec=bear-player %F
-Icon=multimedia-player
+Icon=bear-player
 Terminal=false
 Categories=AudioVideo;Player;
 MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mpegurl;
 """)
+    shutil.copy(root / "packaging/icon.png", staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png")
     binary = target / "bear-player"
     shutil.copy2(binary, staging / "usr/bin/bear-player")
     for file in ("README.md", "DECODERS.md", "STANDARDS.md", "ROADMAP.md", "packaging/bindings.txt"):
@@ -43,3 +44,4 @@ MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mp
     subprocess.run(["dpkg-deb", "--extract", dest, check], check=True)
     assert (check / "usr/bin/bear-player").read_bytes() == binary.read_bytes()
     assert (check / "usr/share/applications/bear-player.desktop").exists()
+    assert (check / "usr/share/icons/hicolor/256x256/apps/bear-player.png").exists()

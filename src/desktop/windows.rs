@@ -189,7 +189,10 @@ impl Native {
         unsafe {
             let module = GetModuleHandleW(null_mut());
             let name = wide("BearPlayerTray");
-            let icon = LoadIconW(null_mut(), 32512usize as *const u16);
+            let mut icon = LoadIconW(module, 1usize as *const u16);
+            if icon.is_null() {
+                icon = LoadIconW(null_mut(), 32512usize as *const u16)
+            }
             let class = Class {
                 style: 0,
                 proc: handle,

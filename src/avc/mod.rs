@@ -29,6 +29,15 @@ use read::{Reader, unescape};
 use sample::{Sample, Samples};
 use slice::{Grid, Input, Ref, Rule, Scratch, Slice};
 use std::sync::Arc;
+/// Shape of the pixels in a sequence parameter set.
+pub(crate) fn shape(nal: &[u8]) -> Option<f64> {
+    if nal.first()? & 31 != 7 {
+        return None;
+    }
+    let mut data = vec![];
+    unescape(&nal[1..], &mut data);
+    Sps::parse(&mut Reader::new(&data))?.1.shape
+}
 
 impl Bits<'_> {
     pub(crate) fn ue(&mut self) -> Option<usize> {

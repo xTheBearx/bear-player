@@ -593,6 +593,12 @@ fn guess(b: &[u8]) -> Option<Track> {
     }
     None
 }
+/// Shape of the pixels from the video properties.
+fn shape(b: &[u8]) -> Option<f64> {
+    let (h, w) = (short(b, 20)?, short(b, 22)?);
+    let (cols, rows) = (le(b, 24)?, le(b, 28)?);
+    (w * h * cols * rows > 0).then(|| (w * rows) as f64 / (h * cols) as f64)
+}
 fn describe(b: &[u8]) -> Option<(Track, State)> {
     let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
     let h = find(b"strh")?;
@@ -625,6 +631,7 @@ fn describe(b: &[u8]) -> Option<(Track, State)> {
             }
             let height = le(f, 8)? as u32 as i32;
             t.size = [le(f, 4)?, height.unsigned_abs() as usize];
+            t.shape = find(b"vprp").and_then(shape);
             t.bits = short(f, 14)?;
             t.fps = s.rate / s.scale;
             if !(0.01..=1000.).contains(&t.fps) {

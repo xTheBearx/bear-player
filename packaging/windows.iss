@@ -28,6 +28,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
+SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\bear-player.exe
 WizardStyle=modern
 [Files]

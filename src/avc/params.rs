@@ -35,6 +35,8 @@ pub struct Sps {
     /// Cropping in luma samples: left, right, top and bottom.
     pub crop: [usize; 4],
     pub signal: Option<Signal>,
+    /// Width of a pixel over its height.
+    pub shape: Option<f64>,
     pub fps: Option<f64>,
 }
 impl Sps {
@@ -166,6 +168,7 @@ impl Sps {
             direct8,
             crop,
             signal: None,
+            shape: None,
             fps: None,
         };
         if r.flag() {
@@ -174,8 +177,13 @@ impl Sps {
         Some((id, sps))
     }
     fn vui(&mut self, r: &mut Reader) {
-        if r.flag() && r.get(8) == 255 {
-            r.get(32);
+        if r.flag() {
+            let kind = r.get(8) as usize;
+            let mut own = (0, 0);
+            if kind == 255 {
+                own = (r.get(16) as usize, r.get(16) as usize)
+            }
+            self.shape = crate::shape::listed(kind, own).filter(|_| !r.over())
         }
         if r.flag() {
             r.get(1);

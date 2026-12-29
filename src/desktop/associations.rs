@@ -202,6 +202,9 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
         .ok_or_else(|| std::io::Error::other("Missing user data directory"))?;
     let apps = home.join("applications");
     fs::create_dir_all(&apps)?;
+    let icons = home.join("icons/hicolor/256x256/apps");
+    fs::create_dir_all(&icons)?;
+    fs::write(icons.join("bear-player.png"), super::ICON)?;
     let launcher = "bear-player-local.desktop";
     let path = exe
         .to_str()
@@ -221,7 +224,7 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
     files::atomic(
         &apps.join(launcher),
         &format!(
-            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\nIcon=multimedia-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
+            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\nIcon=bear-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
         ),
     )?;
     // Supply missing raw-stream filename patterns only for requested formats.

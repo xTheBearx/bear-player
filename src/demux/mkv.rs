@@ -123,6 +123,19 @@ struct State {
     gaps: usize,
     styles: std::collections::HashMap<String, String>,
 }
+/// Shape of the pixels from the size the picture is to be shown at.
+fn shape(video: &[u8], size: [usize; 2]) -> Option<f64> {
+    let get = |id| element(video, id).and_then(uint).map(|v| v as f64);
+    let cut = |a, b| get(a).unwrap_or(0.) + get(b).unwrap_or(0.);
+    let w = size[0] as f64 - cut(0x54cc, 0x54dd);
+    let h = size[1] as f64 - cut(0x54bb, 0x54aa);
+    let (a, b) = match (get(0x54b0), get(0x54ba)) {
+        (None, None) => return None,
+        (a, b) => (a.unwrap_or(w), b.unwrap_or(h)),
+    };
+    // Unit 4 is unknown. All others give the ratio.
+    (get(0x54b2) != Some(4.) && w > 0. && h > 0. && a > 0. && b > 0.).then(|| a / b * h / w)
+}
 fn describe(track: &[u8]) -> Option<(Track, State)> {
     let num = |key| element(track, key).and_then(uint);
     let name = string(element(track, 0x86)?);
@@ -240,6 +253,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
     t.prefix = prefix;
     t.size = [value(video, 0xb0), value(video, 0xba)];
     t.interlaced = value(video, 0x9a) == 1;
+    t.shape = shape(video, t.size);
     if state.step > 0. {
         t.fps = 1. / state.step
     }

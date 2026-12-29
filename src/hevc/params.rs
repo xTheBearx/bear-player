@@ -34,6 +34,8 @@ pub struct Sequence {
     pub long: Option<Vec<(i32, bool)>>,
     pub fps: Option<f64>,
     pub signal: Option<crate::color::Signal>,
+    /// Width of a pixel over its height.
+    pub shape: Option<f64>,
     pub range: Range,
 }
 #[derive(Clone, Copy)]
@@ -307,8 +309,13 @@ impl Sequence {
         }
     }
     fn usability(&mut self, r: &mut Bits, layers: usize) -> Option<()> {
-        if r.flag()? && r.get(8)? == 255 {
-            r.skip(32)?
+        if r.flag()? {
+            let kind = r.get(8)?;
+            let mut own = (0, 0);
+            if kind == 255 {
+                own = (r.get(16)?, r.get(16)?)
+            }
+            self.shape = crate::shape::listed(kind, own)
         }
         if r.flag()? {
             r.skip(1)?

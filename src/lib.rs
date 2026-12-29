@@ -58,6 +58,7 @@ mod repair;
 pub use repair::repair;
 mod rtp;
 mod sbr;
+mod shape;
 mod simd;
 mod stream;
 pub mod text;
@@ -120,6 +121,8 @@ pub struct Media {
     pub frames: Vec<Vec<u8>>,
     pub w: usize,
     pub h: usize,
+    /// Width of a pixel over its height, or 0 if unknown.
+    pub(crate) pixel: f64,
     pub fps: f64,
     pub timeline: Timeline,
     recovery: bool,
@@ -201,6 +204,7 @@ impl Default for Media {
             frames: vec![],
             w: 0,
             h: 0,
+            pixel: 0.,
             fps: 1.,
             timeline: Default::default(),
             recovery: false,

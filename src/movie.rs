@@ -732,6 +732,15 @@ impl Movie {
             a.chapters = chapters
         }
         a.begin(&mut m)?;
+        if let Some(v) = &a.video {
+            let t = &a.layout.tracks[v.track];
+            let mut heads = vec![];
+            let key = t.packets.iter().skip(3).find(|p| p.key);
+            for p in t.packets.iter().take(3).chain(key) {
+                heads.push(crate::details::read(&mut a.input, t, p))
+            }
+            m.pixel = crate::shape::pixel(t, &heads, [m.w, m.h])
+        }
         m.movie = Some(Box::new(a));
         Ok(Some(m))
     }
@@ -935,7 +944,10 @@ impl Media {
     pub fn missing(&self) -> &[(f64, f64)] {
         self.movie.as_ref().map_or(&[], |m| m.missing.as_slice())
     }
-    /// Why part of the file does not play, if so.
+    /// Width of a pixel over its height.
+    pub fn pixel(&self) -> f64 {
+        if self.pixel > 0. { self.pixel } else { 1. }
+    }
     /// Quarter turns to the right for display.
     pub fn turns(&self) -> usize {
         let video = self
@@ -945,6 +957,7 @@ impl Media {
         let angle = video.map_or(0, |(a, v)| a.layout.tracks[v.track].rotation);
         (angle.rem_euclid(360) as usize + 45) / 90 % 4
     }
+    /// Why part of the file does not play, if so.
     pub fn notice(&self) -> Option<&str> {
         self.movie.as_ref()?.notice.as_deref()
     }

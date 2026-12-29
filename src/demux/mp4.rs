@@ -265,6 +265,21 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
         .any(|t| !t.packets.is_empty())
         .then_some(layout)
 }
+/// Shape of the pixels from the matrices of a track and of the movie, which
+/// may scale the two directions differently.
+fn stretch(track: &[u8], movie: &[u8]) -> Option<f64> {
+    let matrix = |h: &[u8], at: usize| -> Option<[f64; 4]> {
+        let m = h.get(if h.first()? == &1 { at + 12 } else { at }..)?;
+        let v = |at| be(m, at).map(|v| v as i32 as f64 / 65536.);
+        Some([v(0)?, v(4)?, v(12)?, v(16)?])
+    };
+    let [a, b, c, d] = matrix(track, 40)?;
+    let [e, f, g, h] = matrix(movie, 36).unwrap_or([1., 0., 0., 1.]);
+    let across = (a * e + b * g).hypot(a * f + b * h);
+    let down = (c * e + d * g).hypot(c * f + d * h);
+    let v = across / down;
+    (v.is_finite() && (v - 1.).abs() > 0.01).then_some(v)
+}
 fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: bool) -> Option<()> {
     layout.chapters = chapters::mp4(b).unwrap_or_default();
     let header = atom(b, b"mvhd").unwrap_or_default();
@@ -293,6 +308,9 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             continue;
         };
         s.id = id;
+        if t.shape.is_none() {
+            t.shape = atom(track, b"tkhd").and_then(|h| stretch(h, header))
+        }
         if let Some(e) = atom(b, b"mvex").and_then(|e| {
             atoms(e)
                 .filter(|(k, _)| *k == b"trex")
@@ -639,6 +657,13 @@ pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             matrix: word(c, 8)?,
             full: c.get(10).is_some_and(|v| v & 128 != 0),
         })
+    }
+    if let Some(p) = atom(extra, b"pasp")
+        && let (Some(a), Some(b)) = (be(p, 0), be(p, 4))
+        && a > 0
+        && b > 0
+    {
+        t.shape = Some(a as f64 / b as f64)
     }
     if let Some(range) = atom(extra, b"ACLR").and_then(|c| be(c, 8)) {
         // Avid only tells whether black and white are 0 and 255.
