@@ -646,6 +646,30 @@ the JCT-VC suite 186 of 188 streams are identical. FFmpeg decodes no picture
 of the other two, EXT_A_ericsson_3 and TSUNEQBD_A_MAIN10_Technicolor_2. Their
 pictures match the MD5 sums that the streams carry.
 
+### VVC
+
+The decoder follows [ITU-T H.266](https://www.itu.int/rec/T-REC-H.266) and
+covers the Main 10 and Main 10 4:4:4 profiles with their still picture
+variants: 8–10 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4. Streams with 12 bits
+are accepted, deeper ones are not. All prediction, transform and filter tools
+of these profiles are supported, among them palettes, intra block copy,
+adaptive colour transform, references of another size, subpictures, wavefronts,
+virtual boundaries and gradual refresh. Of multilayer streams the lowest layer
+is shown. Pictures before a recovery point are hidden.
+
+Raw streams, MP4, MOV, Matroska, transport streams, FLV and AVI are read. Raw
+streams without timing information play at 25 fps.
+
+`src/vvc/tests.rs` compares pictures with the checksums inside the streams.
+`BEAR_VVC_STREAMS=directory cargo test --release vvc::tests::checksums -- --ignored --nocapture`
+checks a directory of `.bit` files. `python3 tests/conform.py --ffmpeg program`
+compares with an FFmpeg that knows VVC, version 7 or later.
+
+Of the 33 VVC streams in FFmpeg's test suite and 283 of the JVET suite, which
+overlap, 309 carry checksums that all pictures match. Six have none and equal
+the output of FFmpeg 9. In GDR_D_1 the pictures from the recovery point on
+match. FFmpeg shows only two of them.
+
 ## AV1
 
 The decoder follows the [AV1 specification](https://aomediacodec.github.io/av1-spec/) and covers the Main, High and Professional profiles: 8, 10 and 12 bits per sample, monochrome, 4:2:0, 4:2:2, 4:4:4 and RGB. It includes all block, prediction and transform types, palettes, intra block copy, segmentation, quantization matrices, tiles, super-resolution, references of another size, deblocking, CDEF, loop restoration and film grain. Streams with layers play operating point 0. Pictures can have up to 8192 samples each way. Large scale tile decoding is not supported.
