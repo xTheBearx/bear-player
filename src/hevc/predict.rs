@@ -16,6 +16,7 @@ const CHROMA: [[i32; 4]; 8] = [
     [-2, 16, 54, -4],
     [-2, 10, 58, -2],
 ];
+use crate::pool::Rows;
 pub const ROW: usize = 64;
 pub type Samples = [i16; ROW * ROW];
 #[inline(always)]
@@ -70,7 +71,7 @@ wide! {
 /// A plane of a reference picture.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
-    pub data: &'a [u16],
+    pub data: &'a Rows<u16>,
     pub stride: usize,
     pub w: usize,
     pub h: usize,
@@ -98,14 +99,13 @@ impl Source<'_> {
         let mut edge = [0u16; (ROW + 7) * (ROW + 7)];
         let (src, stride) =
             if x0 >= 0 && y0 >= 0 && x0 as usize + bw <= self.w && y0 as usize + bh <= self.h {
-                (
-                    &self.data[y0 as usize * self.stride + x0 as usize..],
-                    self.stride,
-                )
+                let from = y0 as usize * self.stride + x0 as usize;
+                let to = from + (bh - 1) * self.stride + bw;
+                (self.data.read(from..to), self.stride)
             } else {
                 for (j, row) in edge.chunks_exact_mut(ROW + 7).take(bh).enumerate() {
                     let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
-                    let line = &self.data[line..line + self.w];
+                    let line = self.data.read(line..line + self.w);
                     for (i, v) in row[..bw].iter_mut().enumerate() {
                         *v = line[(x0 + i as i32).clamp(0, self.w as i32 - 1) as usize]
                     }

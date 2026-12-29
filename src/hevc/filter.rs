@@ -1,6 +1,7 @@
 // Deblocking and sample adaptive offset, H.265 8.7. Both run over rows of
 // the finished picture, split between threads.
 use super::*;
+use std::ops::Range;
 const BETA: [u8; 52] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
     20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
@@ -17,7 +18,7 @@ pub struct Map<'a> {
 }
 impl Map<'_> {
     fn slice(&self, x: usize, y: usize) -> &SliceInfo {
-        let i = self.pic.slice[(y >> self.s.ctb) * self.pic.ctbs + (x >> self.s.ctb)];
+        let i = self.pic.slice.all()[(y >> self.s.ctb) * self.pic.ctbs + (x >> self.s.ctb)];
         &self.pic.slices[i as usize]
     }
     /// Boundary strength between a cell and its left or upper neighbour.
@@ -60,7 +61,7 @@ impl Map<'_> {
         if info & unit != 0 && (info | pic.info[p]) & Canvas::CODED != 0 {
             return 1;
         }
-        let (a, b) = (pic.motion[p], pic.motion[q]);
+        let (a, b) = (pic.motion.all()[p], pic.motion.all()[q]);
         let other = self.slice(px, py);
         if a == b && std::ptr::eq(slice, other) {
             return 0;
@@ -270,8 +271,17 @@ impl Map<'_> {
             }
         }
     }
-    /// Apply sample adaptive offset to one row of tree blocks.
-    fn offset(&self, c: usize, row: usize, source: &[u16], out: &mut [u16], stride: usize) {
+    /// Apply sample adaptive offset to some lines of a row of tree blocks.
+    /// `source` and `out` begin at the given lines of the plane.
+    fn offset(
+        &self,
+        c: usize,
+        row: usize,
+        lines: Range<usize>,
+        (source, top): (&[u16], usize),
+        (out, first): (&mut [u16], usize),
+        stride: usize,
+    ) {
         let s = self.s;
         let pic = self.pic;
         let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
@@ -281,6 +291,7 @@ impl Map<'_> {
         let max = ((1u32 << depth) - 1) as i32;
         let y0 = row * sh;
         let height = sh.min(h - y0);
+        let lines = lines.start.max(y0) - y0..lines.end.min(y0 + height) - y0;
         for col in 0..pic.ctbs {
             let k = row * pic.ctbs + col;
             let sao = pic.sao[k][c];
@@ -295,9 +306,9 @@ impl Map<'_> {
                     table[(sao.start as usize + i) % 32] = sao.offset[i] as i32
                 }
                 let shift = depth - 5;
-                for y in 0..height {
-                    let at = y * stride + x0;
-                    let from = &source[(y0 + y) * stride + x0..][..width];
+                for y in lines.clone() {
+                    let at = (y0 + y - first) * stride + x0;
+                    let from = &source[(y0 + y - top) * stride + x0..][..width];
                     for (o, &v) in out[at..at + width].iter_mut().zip(from) {
                         *o = (v as i32 + table[(v >> shift) as usize & 31]).clamp(0, max) as u16
                     }
@@ -317,12 +328,12 @@ impl Map<'_> {
                     sao.offset[3] as i32,
                 ];
                 let mut line = |y: usize, a: usize, b: usize| {
-                    let from = (y0 + y) * stride + x0;
+                    let from = (y0 + y - top) * stride + x0;
                     let side = ay * stride as isize + ax;
                     let mid = &source[from + a..from + b];
                     let p = &source[(from + a).wrapping_add_signed(-side)..][..b - a];
                     let q = &source[(from + a).wrapping_add_signed(side)..][..b - a];
-                    let to = &mut out[y * stride + x0 + a..][..b - a];
+                    let to = &mut out[(y0 + y - first) * stride + x0 + a..][..b - a];
                     for (((o, &v), &p), &q) in to.iter_mut().zip(mid).zip(p).zip(q) {
                         let sum = 2 + (v > p) as usize + (v > q) as usize
                             - (v < p) as usize
@@ -331,7 +342,7 @@ impl Map<'_> {
                         *o = (v as i32 + table[sum]).clamp(0, max) as u16
                     }
                 };
-                for y in 0..height {
+                for y in lines.clone() {
                     let zone = |i: isize, n: usize| {
                         if i < 0 {
                             0
@@ -370,28 +381,35 @@ impl Map<'_> {
                 }
             }
             if self.p.loss || s.pcm.is_some_and(|p| p.unfiltered) {
-                self.restore(source, out, stride, (dx, dy), (x0, y0, width, height))
+                let lines = y0 + lines.start..y0 + lines.end;
+                self.restore(
+                    (source, top),
+                    (out, first),
+                    stride,
+                    (dx, dy),
+                    x0..x0 + width,
+                    lines,
+                )
             }
         }
     }
     /// Put back samples of lossless blocks, which no filter may change.
     fn restore(
         &self,
-        source: &[u16],
-        out: &mut [u16],
+        (source, top): (&[u16], usize),
+        (out, first): (&mut [u16], usize),
         stride: usize,
         (dx, dy): (usize, usize),
-        (x0, y0, width, height): (usize, usize, usize, usize),
+        columns: Range<usize>,
+        lines: Range<usize>,
     ) {
-        let (w, h) = (4 / dx, 4 / dy);
-        for y in (0..height).step_by(h) {
-            for x in (0..width).step_by(w) {
-                let cell = self.pic.cell((x0 + x) * dx, (y0 + y) * dy);
+        let w = 4 / dx;
+        for y in lines {
+            for x in columns.clone().step_by(w) {
+                let cell = self.pic.cell(x * dx, y * dy);
                 if self.pic.info[cell] & Canvas::EXACT != 0 {
-                    for j in y..y + h {
-                        out[j * stride + x0 + x..][..w]
-                            .copy_from_slice(&source[(y0 + j) * stride + x0 + x..][..w])
-                    }
+                    out[(y - first) * stride + x..][..w]
+                        .copy_from_slice(&source[(y - top) * stride + x..][..w])
                 }
             }
         }
@@ -399,7 +417,7 @@ impl Map<'_> {
     /// May block `k` use samples of the block one left of and above (col, row)?
     fn open(&self, k: usize, col: usize, row: usize) -> bool {
         let pic = self.pic;
-        if col == 0 || row == 0 || col > pic.ctbs || row > pic.slice.len() / pic.ctbs {
+        if col == 0 || row == 0 || col > pic.ctbs || row > pic.slice.all().len() / pic.ctbs {
             return false;
         }
         let other = (row - 1) * pic.ctbs + col - 1;
@@ -410,14 +428,14 @@ impl Map<'_> {
             return false;
         }
         let (a, b) = (
-            &pic.slices[pic.slice[k] as usize],
-            &pic.slices[pic.slice[other] as usize],
+            &pic.slices[pic.slice.all()[k] as usize],
+            &pic.slices[pic.slice.all()[other] as usize],
         );
         if a.first == b.first {
             return true;
         }
         // The slice decoded later decides.
-        if pic.slice[k] > pic.slice[other] {
+        if pic.slice.all()[k] > pic.slice.all()[other] {
             a.across
         } else {
             b.across
@@ -463,11 +481,12 @@ fn split(
         }
     })
 }
+/// Filter a whole picture.
 pub fn apply(s: &Sequence, p: &Parameters, pic: &mut Canvas, spare: &mut Vec<Vec<u16>>) {
     let threads = if s.w * s.h < 1 << 18 {
         1
     } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+        crate::pool::threads().min(8)
     };
     let mut planes = std::mem::take(&mut pic.planes);
     let map = Map { s, p, pic };
@@ -477,23 +496,126 @@ pub fn apply(s: &Sequence, p: &Parameters, pic: &mut Canvas, spare: &mut Vec<Vec
         let size = (1 << s.ctb) / dy;
         let stride = plane.stride;
         if deblock {
-            split(&mut plane.data, stride, size, 0, threads, |row, part| {
+            split(plane.data.from(0), stride, size, 0, threads, |row, part| {
                 map.edges(c, false, part, stride, row, part.len() / stride)
             });
             // Horizontal edges change three rows above and below them.
-            split(&mut plane.data, stride, size, 4, threads, |row, part| {
+            split(plane.data.from(0), stride, size, 4, threads, |row, part| {
                 map.edges(c, true, part, stride, row, part.len() / stride)
             })
         }
         if map.pic.sao.iter().any(|v| v[c].kind != 0) {
             let mut copy = spare.pop().unwrap_or_default();
             copy.clear();
-            copy.extend_from_slice(&plane.data);
-            split(&mut plane.data, stride, size, 0, threads, |row, part| {
-                map.offset(c, row / size, &copy, part, stride)
+            copy.extend_from_slice(plane.data.all());
+            split(plane.data.from(0), stride, size, 0, threads, |row, part| {
+                let lines = row..row + size;
+                map.offset(c, row / size, lines, (&copy, 0), (part, row), stride)
             });
             spare.push(copy)
         }
     }
     pic.planes = planes
+}
+
+/// Filters the rows of a picture that are ready while others are decoded, and
+/// hands them over to later pictures. Tree blocks below a row still need its
+/// last line as it was before the filters, so these stay one row behind.
+#[derive(Default)]
+pub struct Trail {
+    /// Blocks to decode in each row.
+    left: Vec<u32>,
+    /// Rows decoded and rows deblocked, from the top without a gap.
+    ready: usize,
+    smooth: usize,
+    deblock: bool,
+    offset: bool,
+    /// Finished lines of each plane.
+    done: [usize; 3],
+    /// Deblocked lines around those that get their offsets, beginning with
+    /// the last finished one.
+    lines: [Vec<u16>; 3],
+}
+impl Trail {
+    pub fn start(&mut self, pic: &Canvas, offset: bool) {
+        self.left.clear();
+        let rows = pic.slice.rows().len() / pic.ctbs;
+        self.left.resize(rows, pic.ctbs as u32);
+        self.ready = 0;
+        self.smooth = 0;
+        self.deblock = pic.slices.iter().any(|h| !h.disabled);
+        self.offset = offset;
+        self.done = [0; 3]
+    }
+    /// Every block has been decoded.
+    pub fn complete(&self) -> bool {
+        self.ready == self.left.len()
+    }
+    /// Note a decoded block. Returns whether rows became ready.
+    pub fn step(&mut self, row: usize) -> bool {
+        self.left[row] -= 1;
+        let before = self.ready;
+        while self.left.get(self.ready) == Some(&0) {
+            self.ready += 1
+        }
+        self.ready > before
+    }
+    /// Filter and publish what the decoded rows allow.
+    pub fn advance(&mut self, s: &Sequence, p: &Parameters, pic: &mut Canvas) {
+        let ready = self.ready;
+        let last = self.complete();
+        let cells = (ready << s.ctb).min(s.h) / 4 * pic.cols;
+        pic.motion.open(cells);
+        pic.slice.open(ready * pic.ctbs);
+        pic.image.rows.set(ready);
+        let mut planes = std::mem::take(&mut pic.planes);
+        let map = Map { s, p, pic };
+        let smooth = if last { ready } else { ready - 1 };
+        let mut lines = s.h;
+        for (c, plane) in planes.iter_mut().enumerate() {
+            let dy = if c == 0 { 1 } else { s.sub().1 };
+            let size = (1 << s.ctb) / dy;
+            let (stride, h) = (plane.stride, plane.h);
+            let mut end = if last { h } else { ready * size };
+            if self.deblock {
+                for row in self.smooth..smooth {
+                    let (a, b) = (row * size, ((row + 1) * size).min(h));
+                    let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
+                    map.edges(c, false, part, stride, a, b - a);
+                    // Horizontal edges change three rows above them.
+                    let a = a.saturating_sub(4);
+                    let b = if b == h { h } else { b - 4 };
+                    let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
+                    map.edges(c, true, part, stride, a, b - a);
+                }
+                if !last {
+                    end = (smooth * size).saturating_sub(4)
+                }
+            }
+            let from = self.done[c];
+            if !last && (self.offset || !self.deblock) {
+                // Offsets depend on the next line.
+                end = end.saturating_sub(1)
+            }
+            if self.offset && end > from {
+                let copy = &mut self.lines[c];
+                let top = from.saturating_sub(1);
+                // The line before is there from the last time.
+                copy.truncate((from - top) * stride);
+                let more = (end + 1).min(h) - from;
+                copy.extend_from_slice(&plane.data.from(from * stride)[..more * stride]);
+                let out = plane.data.from(from * stride);
+                for row in from / size..end.div_ceil(size) {
+                    map.offset(c, row, from..end, (copy, top), (out, from), stride)
+                }
+                copy.copy_within((end - 1 - top) * stride..(end - top) * stride, 0);
+            }
+            self.done[c] = end.max(from);
+            plane.data.open(self.done[c] * stride);
+            lines = lines.min(self.done[c] * dy)
+        }
+        self.smooth = smooth;
+        pic.planes = planes;
+        pic.image.lines.set(lines)
+    }
 }
