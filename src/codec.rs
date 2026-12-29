@@ -337,6 +337,9 @@ impl Picture {
 /// Uncompressed pictures of AVI, QuickTime and Matroska files.
 fn plain(m: &mut Media, four: &[u8; 4], header: &[u8], bits: usize, d: &[u8]) -> Option<()> {
     let (w, h) = (m.w, m.h);
+    if w == 0 || h == 0 {
+        return None;
+    }
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let upper = four.map(|c| c.to_ascii_uppercase());
     let packed = |order: [usize; 4]| -> Option<Vec<u8>> {
@@ -662,6 +665,22 @@ impl Sound {
         match self {
             Self::Mpa(_, d) => d.reset_signal(),
             d => d.reset(),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raw_pictures_without_a_size() {
+        for (w, h) in [(0, 8), (8, 0), (0, 0)] {
+            for four in [
+                b"YUY2", b"UYVY", b"I420", b"YV12", b"NV12", b"Y800", b"RGB ", b"DIB ",
+            ] {
+                let mut m = Media::default();
+                (m.w, m.h) = (w, h);
+                assert!(plain(&mut m, four, &[], 24, &[1; 256]).is_none());
+            }
         }
     }
 }
