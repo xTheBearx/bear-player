@@ -60,7 +60,9 @@ pub fn beat(p: &mut Player) {
         titles: p.ui.titles.clone(),
         pip: p.ui.pip.is_some(),
         playing: p.playing,
-        ready: m.is_some_and(|m| m.video),
+        // A screenshot reopened by the random clicks has a slideshow
+        // clock, but only one frame. Reopen the film before testing motion.
+        ready: m.is_some_and(|m| m.video && !m.still),
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
         about: format!(

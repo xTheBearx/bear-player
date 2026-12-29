@@ -5,6 +5,7 @@ struct Tab {
     name: String,
     paths: Vec<PathBuf>,
     idx: usize,
+    position: Option<f64>,
     query: String,
     filter: usize,
 }
@@ -19,9 +20,58 @@ pub(super) struct Library {
     pub input: String,
     pub saved: Vec<PathBuf>,
     pub smart: bool,
-    pub marks: Vec<(String, PathBuf, f64)>,
+    pub marks: Vec<Bookmark>,
     pub pending: Option<f64>,
 }
+type Bookmark = (String, PathBuf, f64);
+const MAX_BOOKMARKS: usize = 1000;
+
+fn read_bookmarks(file: &Path) -> Result<Vec<Bookmark>, String> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("Cannot read bookmarks · {e}")),
+    };
+    let mut entries = vec![];
+    for (i, line) in text.lines().take(MAX_BOOKMARKS).enumerate() {
+        let mut fields = line.split('\t');
+        let time = fields
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|t| t.is_finite() && *t >= 0.);
+        let name = fields.next().filter(|s| !s.is_empty());
+        let path = fields.next().filter(|s| !s.is_empty());
+        let (Some(t), Some(name), Some(path), None) = (time, name, path, fields.next()) else {
+            return Err(format!("Invalid bookmark on line {}", i + 1));
+        };
+        entries.push((name.into(), path.into(), t));
+    }
+    Ok(entries)
+}
+
+fn add_bookmark(
+    file: &Path,
+    name: String,
+    path: &Path,
+    time: f64,
+) -> Result<Vec<Bookmark>, String> {
+    let path = files::saved_path(path)?;
+    if path.to_str().is_none_or(|v| v.contains(['\r', '\n', '\t'])) {
+        return Err("Invalid bookmark path".into());
+    }
+    // Ctrl+B can be the first command of a new session. The menu's copy may
+    // be empty or another window may have saved a bookmark since it was read.
+    let mut entries = read_bookmarks(file)?;
+    entries.insert(0, (name, path, time));
+    entries.truncate(MAX_BOOKMARKS);
+    let data = entries
+        .iter()
+        .map(|(title, path, t)| format!("{t}\t{title}\t{}\n", path.display()))
+        .collect::<String>();
+    files::atomic(file, &data).map_err(|e| e.to_string())?;
+    Ok(entries)
+}
+
 pub const FILTERS: [&str; 4] = ["All", "Audio", "Video", "Images"];
 fn category(p: &Path) -> usize {
     match extension(p).as_str() {
@@ -108,6 +158,11 @@ impl Player {
             name: lib.title().to_string(),
             paths: std::mem::take(&mut self.list),
             idx: self.idx,
+            // The same file can be open at different positions in two tabs.
+            // Also retain a seek waiting for a background open to complete.
+            position: lib
+                .pending
+                .or_else(|| self.media.as_ref().filter(|m| !m.live).map(|_| self.pos)),
             query: std::mem::take(&mut lib.query),
             filter: lib.filter,
         };
@@ -133,7 +188,11 @@ impl Player {
         lib.filter = tab.filter;
         self.list = tab.paths;
         if !self.list.is_empty() {
-            self.load(tab.idx.min(self.list.len() - 1));
+            let idx = tab.idx.min(self.list.len() - 1);
+            self.load(idx);
+            if self.idx == idx && tab.position.is_some() {
+                self.ui.lib.pending = tab.position;
+            }
         }
     }
     /// Close a queue. Only when it is the shown one does the player change.
@@ -188,18 +247,9 @@ impl Player {
             .take(1000)
             .collect();
         self.ui.lib.saved.sort();
-        if let Ok(s) = fs::read_to_string(dir.join("bookmarks.txt")) {
-            self.ui.lib.marks = s
-                .lines()
-                .filter_map(|line| {
-                    let mut fields = line.splitn(3, '\t');
-                    let t = fields.next()?.parse::<f64>().ok()?;
-                    let title = fields.next()?.to_string();
-                    let path = PathBuf::from(fields.next()?);
-                    (t.is_finite() && t >= 0.).then_some((title, path, t))
-                })
-                .take(1000)
-                .collect();
+        match read_bookmarks(&dir.join("bookmarks.txt")) {
+            Ok(entries) => self.ui.lib.marks = entries,
+            Err(e) => self.msg = e,
         }
     }
     pub(super) fn save_named(&mut self, bookmark: bool) -> Result<(), String> {
@@ -216,20 +266,11 @@ impl Player {
         let dir = self.storage().ok_or("Local history is disabled")?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         if bookmark {
-            let p = std::path::absolute(self.list.get(self.idx).ok_or("Open a track first")?)
-                .map_err(|e| e.to_string())?;
-            if p.to_str().is_none_or(|v| v.contains(['\r', '\n', '\t'])) {
-                return Err("Invalid bookmark path".into());
+            if self.media.as_ref().ok_or("Open a track first")?.live {
+                return Err("Live streams cannot seek to a bookmark".into());
             }
-            let mut entries = self.ui.lib.marks.clone();
-            entries.insert(0, (name, p, self.pos));
-            entries.truncate(1000);
-            let data = entries
-                .iter()
-                .map(|(title, path, t)| format!("{t}\t{title}\t{}\n", path.display()))
-                .collect::<String>();
-            files::atomic(&dir.join("bookmarks.txt"), &data).map_err(|e| e.to_string())?;
-            self.ui.lib.marks = entries;
+            let path = self.list.get(self.idx).ok_or("Open a track first")?;
+            self.ui.lib.marks = add_bookmark(&dir.join("bookmarks.txt"), name, path, self.pos)?;
             return Ok(());
         }
         let smart = self.ui.lib.smart;
@@ -420,6 +461,41 @@ fn episode_names() {
     assert_eq!(episode(Path::new("1920x1080.mkv")), None);
 }
 
+#[test]
+fn bookmarks_survive_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bookmarks.txt");
+    let path = Path::new("movie.mkv");
+    add_bookmark(&file, "First".into(), path, 1.25).unwrap();
+    // No menu discovery, and no in-memory list from the previous session.
+    add_bookmark(&file, "Second".into(), path, 2.5).unwrap();
+    let absolute = std::path::absolute(path).unwrap();
+    assert_eq!(
+        read_bookmarks(&file).unwrap(),
+        vec![
+            ("Second".into(), absolute.clone(), 2.5),
+            ("First".into(), absolute, 1.25),
+        ]
+    );
+    // A failed read must not be treated like an empty first run.
+    let broken = "1\tOne\tmovie.mkv\ninvalid\tTwo\tmovie.mkv\n";
+    fs::write(&file, broken).unwrap();
+    assert!(add_bookmark(&file, "Third".into(), path, 3.).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), broken);
+}
+
+#[test]
+fn network_bookmark_keeps_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bookmarks.txt");
+    let url = "https://example.org/videos/a%20b.mp4?one=1&two=2";
+    add_bookmark(&file, "Scene".into(), Path::new(url), 4.5).unwrap();
+    let marks = read_bookmarks(&file).unwrap();
+    assert_eq!(marks[0].1.to_str(), Some(url));
+    assert!(bear_player::network::remote(&marks[0].1));
+    assert_eq!(marks[0].2, 4.5);
+}
+
 /// The title row of the queue and its menus, as a person uses them.
 #[cfg(test)]
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<PathBuf>) {
@@ -456,6 +532,8 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     press(p, c, &|a| matches!(a, Action::Tab(Some(0))));
     p.wait_ready();
     assert!(p.list == files[1..2] && p.ui.lib.title() == "Queue 1");
+    assert!(p.ui.history.file.is_none());
+    assert_eq!(p.pos, pos, "private queues must resume without history");
     p.action(p.shortcut(K::Tab, sdl2::keyboard::Mod::LCTRLMOD), c)
         .unwrap();
     p.wait_ready();
@@ -507,4 +585,37 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     p.action(Action::Menu(Menu::Network), c).unwrap();
     assert!(!p.ui.append);
     p.action(Action::Hide, c).unwrap();
+
+    // Path-based history must not leak a seek into a different queue.
+    let dir = tempfile::tempdir().unwrap();
+    p.ui.history.file = Some(dir.path().join("history.txt"));
+    p.ingest(vec![files[1].clone()], true);
+    p.wait_ready();
+    p.seek(3.5);
+    // The Ctrl+B shortcut can be used before the bookmarks menu is opened.
+    for name in ["Previous session", "Now"] {
+        p.ui.lib = Library::default();
+        p.action(p.shortcut(K::B, sdl2::keyboard::Mod::LCTRLMOD), c)
+            .unwrap();
+        assert!(p.ui.menu == Some(Menu::Bookmark));
+        p.ui.lib.input = name.into();
+        p.action(Action::Store(true), c).unwrap();
+    }
+    p.discover();
+    assert_eq!(p.ui.lib.marks.len(), 2);
+    assert_eq!(p.ui.lib.marks[1].0, "Previous session");
+    p.switch_tab(None);
+    p.ingest(vec![files[1].clone()], true);
+    p.wait_ready();
+    p.seek(8.25);
+    p.switch_tab(Some(0));
+    p.wait_ready();
+    assert_eq!(p.pos, 3.5);
+    // Switch away and back before the worker's result is applied.
+    p.switch_tab(Some(1));
+    p.switch_tab(Some(0));
+    p.switch_tab(Some(1));
+    p.wait_ready();
+    assert_eq!(p.pos, 8.25);
+    p.ui.history.file = None;
 }

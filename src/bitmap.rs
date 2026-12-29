@@ -1,6 +1,6 @@
 // External bitmap subtitle tracks. Keep the indexed pixels and their palette
 // together so palette changes never recolor earlier display sets.
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{collections::HashMap, io::Read, path::Path, sync::Arc};
 type Palette = [[u8; 4]; 256];
 const MAX: usize = 128 << 20;
 pub struct Bitmap {
@@ -346,13 +346,17 @@ pub fn vobsub(idx: &str, sub: &[u8]) -> Option<Vec<Bitmap>> {
     }
     (!out.is_empty()).then_some(out)
 }
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let file = crate::system::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX as u64 {
+        return None;
+    }
+    // The file may still be growing after the size check.
+    let mut data = vec![];
+    file.take(MAX as u64 + 1).read_to_end(&mut data).ok()?;
+    (data.len() <= MAX).then_some(data)
+}
 pub fn load(path: &Path) -> Option<Vec<Bitmap>> {
-    let read = |path: &Path| {
-        if fs::metadata(path).ok()?.len() > MAX as u64 {
-            return None;
-        }
-        fs::read(path).ok()
-    };
     if crate::text::extension(path) == "sup" {
         pgs(&read(path)?)
     } else {
@@ -362,6 +366,17 @@ pub fn load(path: &Path) -> Option<Vec<Bitmap>> {
             &read(&path.with_extension("sub"))?,
         )
     }
+}
+
+#[test]
+fn bitmap_inputs_must_be_bounded_ordinary_files() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"PG").unwrap();
+    assert_eq!(read(file.path()).unwrap(), b"PG");
+    file.as_file().set_len(MAX as u64 + 1).unwrap();
+    assert!(read(file.path()).is_none());
+    #[cfg(unix)]
+    assert!(read(Path::new("/dev/null")).is_none());
 }
 
 #[test]

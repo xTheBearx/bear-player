@@ -128,6 +128,15 @@ pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// Local files may be opened from another directory later. URLs must stay intact.
+pub(super) fn saved_path(path: &Path) -> Result<PathBuf, String> {
+    if bear_player::network::remote(path) {
+        Ok(path.to_owned())
+    } else {
+        std::path::absolute(path).map_err(|e| e.to_string())
+    }
+}
+
 pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
     let pls = extension(path) == "pls";
     if !pls && !matches!(extension(path).as_str(), "m3u" | "m3u8") {
@@ -139,11 +148,7 @@ pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
         String::from("#EXTM3U\n")
     };
     for (i, p) in paths.iter().enumerate() {
-        let full = if bear_player::network::remote(p) {
-            p.clone()
-        } else {
-            std::path::absolute(p).map_err(|e| e.to_string())?
-        };
+        let full = saved_path(p)?;
         let name = full.to_str().ok_or("Playlist paths must be UTF-8")?;
         if name.contains(['\n', '\r']) || full == path {
             return Err("Invalid playlist destination or path".into());

@@ -20,6 +20,7 @@ pub(super) mod picture;
 #[cfg(test)]
 mod restless;
 use look::Look;
+mod sidecars;
 mod signature;
 mod updates;
 mod upnp;
@@ -163,7 +164,7 @@ enum Action {
     Recent(usize),
     Audio(usize),
     Sound(dsp::Control),
-    Device(Option<u32>),
+    Device(Option<usize>),
     Channels(u8),
     Chapter(usize),
     Subtitle(usize),
@@ -219,6 +220,7 @@ pub struct Desktop {
     /// The playlist that wanted files of other computers.
     distant: Option<PathBuf>,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
+    sidecars: sidecars::Sidecars,
     sub: captions::Captions,
     capture: capture::Capture,
     pub(super) adaptive: deinterlace::Adaptive,
@@ -231,6 +233,7 @@ pub struct Desktop {
     pub captions: Vec<(String, Vec<Cue>)>,
     pub caption: usize,
     pub audio_index: usize,
+    output_devices: Vec<String>,
     pub repeat_all: bool,
     pub shuffle: bool,
     bag: Vec<usize>,
@@ -307,6 +310,7 @@ impl Player {
         Some(d)
     }
     pub(super) fn clear_preview(&mut self) {
+        self.ui.sidecars.cancel();
         self.ui.capture.clear_preview();
         self.ui.bitmaps.clear();
     }
@@ -410,9 +414,16 @@ impl Player {
             }
         }
     }
-    pub(super) fn pending_mark(&mut self) {
-        if let Some(t) = self.ui.lib.pending.take() {
-            self.seek(t);
+    // Snapshot names outside painting. A click must select the device as
+    // displayed even when a hotplug notification precedes it in the batch.
+    fn refresh_devices(&mut self) {
+        self.ui.output_devices.clear();
+        if let Some(system) = self.audio.system() {
+            for i in 0..system.num_audio_playback_devices().unwrap_or(0) {
+                if let Ok(name) = system.audio_playback_device_name(i) {
+                    self.ui.output_devices.push(name)
+                }
+            }
         }
     }
     pub(super) fn discard_mark(&mut self) {
@@ -461,41 +472,9 @@ impl Player {
         self.start(i, true);
         self.reset_order()
     }
-    fn load_caption(&mut self, path: &std::path::Path) -> Result<Vec<Cue>, String> {
-        if matches!(extension(path).as_str(), "idx" | "sup" | "sub") {
-            let frames =
-                bear_player::bitmap::load(path).ok_or("Invalid or unsupported bitmap subtitle")?;
-            let used: usize = self
-                .ui
-                .bitmaps
-                .values()
-                .flatten()
-                .chain(&frames)
-                .map(|v| v.w * v.h)
-                .sum();
-            if used > 128 << 20 {
-                return Err("Bitmap subtitle memory limit reached".into());
-            }
-            let cues = frames
-                .iter()
-                .map(|v| (v.start, v.end, "Bitmap".to_string()))
-                .collect();
-            self.ui.bitmaps.insert(filename(path), frames);
-            Ok(cues)
-        } else {
-            let text = read_text(path, 32 << 20)?;
-            Ok(subtitles(&text))
-        }
-    }
-    pub fn register(&mut self, name: String, cues: Vec<Cue>) {
-        self.cues = cues.clone();
-        self.cc = true;
-        self.ui.caption = self.ui.captions.len();
-        self.ui.captions.push((name, cues));
-    }
     pub fn tracks(&mut self, restore: bool) {
         let path = self.list[self.idx].clone();
-        let abs = std::path::absolute(&path).unwrap_or(path.clone());
+        let abs = files::saved_path(&path).unwrap_or(path);
         let t = self
             .ui
             .history
@@ -523,69 +502,15 @@ impl Player {
                     cues.clone(),
                 ))
             }
-            if restore && t > 0. && t < duration {
+            // An explicit tab, bookmark or disc position takes priority
+            // over history. Seek just once, before saving the new position.
+            if let Some(target) = self.ui.lib.pending.take() {
+                self.seek(target)
+            } else if restore && t > 0. && t < duration {
                 self.seek(t)
             }
         }
-        let stem = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string()
-            + ".";
-        let mut sides = fs::read_dir(abs.parent().unwrap())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(&stem))
-                    && matches!(
-                        extension(p).as_str(),
-                        "srt" | "ass" | "ssa" | "vtt" | "idx" | "sup"
-                    )
-            })
-            .collect::<Vec<_>>();
-        sides.sort_by_key(|p| (p.file_stem() != path.file_stem(), p.clone()));
-        for p in sides.into_iter().take(32) {
-            if let Ok(cues) = self.load_caption(&p) {
-                self.ui.captions.push((filename(&p), cues))
-            }
-        }
-        let lang = std::env::var("BEAR_SUBTITLE_LANG")
-            .or_else(|_| std::env::var("LANG"))
-            .unwrap_or_default()
-            .to_lowercase();
-        let code = lang.split(['_', '-', '.']).next().unwrap_or("");
-        let iso = match code {
-            "en" => "eng",
-            "fr" => "fra",
-            "de" => "deu",
-            "it" => "ita",
-            "es" => "spa",
-            "ja" => "jpn",
-            "pt" => "por",
-            "zh" => "zho",
-            "ko" => "kor",
-            _ => code,
-        };
-        self.ui.caption = self
-            .ui
-            .captions
-            .iter()
-            .position(|(name, _)| {
-                code.len() >= 2
-                    && name
-                        .to_lowercase()
-                        .split(['.', ' ', '-', '_'])
-                        .any(|v| v == code || v == iso)
-            })
-            .unwrap_or(0);
-        if let Some((_, cues)) = self.ui.captions.get(self.ui.caption) {
-            self.cues = cues.clone();
-            self.cc = true
-        }
+        self.discover_captions(abs);
         self.ui.offset = if self.ui.lib.filter == 0 && self.ui.lib.query.is_empty() {
             self.idx.saturating_sub(2)
         } else {
@@ -615,9 +540,11 @@ impl Player {
         self.ui.compare.close();
         self.remember();
         self.stop();
+        self.loader.clear_details();
         self.media = None;
         self.idx = 0;
         self.list.clear();
+        self.clear_preview();
         self.cues.clear();
         self.ui.captions.clear();
         self.ui.offset = 0;
@@ -630,6 +557,11 @@ impl Player {
         for path in paths {
             if bear_player::network::remote(&path) {
                 songs.push(path)
+            } else if matches!(
+                extension(&path).as_str(),
+                "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup"
+            ) {
+                subs.push(path)
             } else if let Some(titles) = disc_entries(&path) {
                 songs.extend(titles)
             } else if path.is_dir() {
@@ -639,7 +571,6 @@ impl Player {
                 }
             } else {
                 match extension(&path).as_str() {
-                    "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" => subs.push(path),
                     "pls" | "m3u" | "m3u8" => match read_text(&path, 16 << 20) {
                         Ok(s) => {
                             let mut list = parse_playlist(&path, &s, true);
@@ -682,10 +613,7 @@ impl Player {
             )
         }
         for p in subs {
-            match self.load_caption(&p) {
-                Ok(cues) => self.register(filename(&p), cues),
-                Err(e) => self.msg = e.to_string(),
-            }
+            self.open_caption(p);
         }
     }
     fn dialog(&mut self, d: Dialog) {
@@ -874,6 +802,9 @@ impl Player {
                 }
             }
             Action::Menu(m) => {
+                if m == Menu::Devices && old != Some(m) {
+                    self.refresh_devices();
+                }
                 if m == Menu::Defaults {
                     self.ui.defaults.selected.clear();
                     self.ui.defaults.group = 0;
@@ -913,16 +844,12 @@ impl Player {
                 self.ui.page = page;
             }
             Action::Channels(n) => self.output(self.device.clone(), n),
-            Action::Device(i) => {
-                let name = i
-                    .map(|n| match self.audio.system() {
-                        Some(s) => s.audio_playback_device_name(n),
-                        None => Err("No sound device found".into()),
-                    })
-                    .transpose();
-                match name {
-                    Ok(name) => self.output(name, self.audio.spec().channels),
-                    Err(e) => self.msg = e,
+            Action::Device(None) => self.output(None, self.audio.spec().channels),
+            Action::Device(Some(i)) => {
+                if let Some(name) = self.ui.output_devices.get(i) {
+                    self.output(Some(name.clone()), self.audio.spec().channels)
+                } else {
+                    self.msg = "No sound device found".into()
                 }
             }
             Action::Adjust(a) => {
@@ -1029,6 +956,7 @@ impl Player {
                 self.ui.menu = Some(Menu::Style);
             }
             Action::Second(n) => {
+                self.keep_caption();
                 self.ui.sub.second = n;
                 self.cc = true;
             }
@@ -1059,7 +987,8 @@ impl Player {
                 if let Some((_, v)) = self.ui.captions.get(i) {
                     self.cc = true;
                     self.ui.caption = i;
-                    self.cues = v.clone()
+                    self.cues = v.clone();
+                    self.keep_caption();
                 }
             }
             Action::Group(group) if old == Some(Menu::Defaults) => {
@@ -1373,7 +1302,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     #[cfg(windows)]
-    let _held = modal::watch(&ctx.event()?);
+    let _timer = modal::Timer::start();
     let video = ctx.video()?;
     let input = video.text_input();
     let mut last = Instant::now();
@@ -1394,6 +1323,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             return Ok(());
         }
         let (w, h) = c.output_size().unwrap_or(c.window().size());
+        p.poll_sidecars();
         p.refresh_folder();
         p.ui.servers.poll();
         if let Some(started) = p.ui.updates.poll() {
@@ -1450,6 +1380,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 surface = view::Surface::new(&creator)
             }
         });
+        let mut outputs_changed = false;
         for e in list {
             if matches!(
                 e,
@@ -1569,8 +1500,15 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
                 Event::AudioDeviceAdded { iscapture, .. } => {
                     if !iscapture {
+                        outputs_changed = true;
                         p.revive()
                     }
+                    continue;
+                }
+                Event::AudioDeviceRemoved {
+                    iscapture: false, ..
+                } => {
+                    outputs_changed = true;
                     continue;
                 }
                 Event::DropFile { filename, .. } => {
@@ -1753,6 +1691,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 activity = last
             }
         }
+        if outputs_changed && p.ui.menu == Some(Menu::Devices) {
+            p.refresh_devices();
+        }
         let now = Instant::now();
         p.ui.hidden = p.ui.pip.is_some()
             || p.ui.full
@@ -1826,9 +1767,11 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     fs::write(dir.join("a.chapters"), "0 Introduction\n00:04 Scene").unwrap();
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
+    modal::exercise(ctx, c.window().id());
     assert_eq!(p.list.len(), 3);
     picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
+    sidecars::exercise(p, &dir, &mut c);
     let reference = dir.join("double.y4m");
     let mut faster = data.clone();
     let k = faster.windows(3).position(|v| v == b"F1:").unwrap();
@@ -2066,6 +2009,36 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
     }
+    let has_marker = |p: &Player, key| {
+        p.ui.buttons
+            .iter()
+            .any(|(_, a)| matches!(a, Action::Key(k) if *k == key))
+    };
+    for live in [false, true] {
+        p.media.as_mut().unwrap().live = live;
+        view::draw(&mut c, &font, p).unwrap();
+        for k in [K::LeftBracket, K::RightBracket] {
+            assert_eq!(has_marker(p, k), !live);
+        }
+    }
+    p.media.as_mut().unwrap().live = false;
+    p.action(Action::Menu(Menu::Devices), &mut c).unwrap();
+    // A redraw must only use the saved list, even if actual devices differ.
+    p.ui.output_devices = vec!["Front".into(), "Rear".into()];
+    p.let_go();
+    view::draw(&mut c, &font, p).unwrap();
+    let buttons: Vec<_> =
+        p.ui.buttons
+            .iter()
+            .filter_map(|(_, action)| {
+                if let Action::Device(i) = action {
+                    Some(*i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+    assert_eq!(buttons, [None, Some(0), Some(1)]);
     p.ui.menu = None;
     dials::exercise(p, &mut c, &font);
     keys::exercise(p, &mut c, &font);
@@ -2242,6 +2215,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.head, 0.)
         }
         p.clear();
+        assert!(p.facts().is_none());
     }
     p.fade = 0;
     if let Some(path) = std::env::var_os("BEAR_TEST_MOVIE") {
