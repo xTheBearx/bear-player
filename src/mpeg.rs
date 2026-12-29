@@ -92,6 +92,7 @@ struct Picture {
 /// Samples to predict from.
 struct Source<'a> {
     planes: [&'a [u8]; 3],
+    strides: [usize; 3],
     /// Lines of each plane, of which some may not be there yet.
     heights: [usize; 3],
 }
@@ -282,6 +283,7 @@ impl Picture {
         self.lines.wait(lines.clamp(1, heights[0].max(1)));
         Source {
             planes: self.planes(),
+            strides: self.strides,
             heights,
         }
     }
@@ -291,6 +293,7 @@ impl Current {
         let planes = self.planes.each_ref().map(|p| p.all());
         Source {
             planes,
+            strides: self.strides,
             heights: std::array::from_fn(|i| planes[i].len() / self.strides[i].max(1)),
         }
     }
@@ -335,10 +338,9 @@ impl Coded<'_> {
                 p.source(if field.is_some() { 2 * last } else { last })
             }
         };
-        let (_, strides) = s.sizes();
         for (i, plane) in source.planes.iter().enumerate() {
             let (sx, sy) = if i == 0 { (0, 0) } else { s.shifts() };
-            let (width, height) = (strides[i], source.heights[i]);
+            let (width, height) = (source.strides[i], source.heights[i]);
             let (plane, stride, height) = match field {
                 None => (*plane, width, height),
                 Some(f) => (&plane[f * width..], 2 * width, height / 2),
