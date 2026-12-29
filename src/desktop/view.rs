@@ -1527,8 +1527,10 @@ pub(super) fn present(
                 item("Previous picture    ,", Key(K::Comma));
                 item("Faster    =", Key(K::Equals));
                 item("Slower    -", Key(K::Minus));
-                item("Loop from here    [", Key(K::LeftBracket));
-                item("Loop until here    ]", Key(K::RightBracket));
+                if !p.media.as_ref().is_some_and(|m| m.live) {
+                    item("Loop from here    [", Key(K::LeftBracket));
+                    item("Loop until here    ]", Key(K::RightBracket));
+                }
                 item("Clear loop    \\", Key(K::Backslash));
                 items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
                 let repeat = if p.repeat {
@@ -1614,16 +1616,9 @@ pub(super) fn present(
                     items.push((label.into(), Channels(n), p.audio.spec().channels == n));
                 }
                 items.push(("Default output".into(), Device(None), p.device.is_none()));
-                let system = p.audio.system();
-                let names = system.iter().flat_map(|s| {
-                    (0..s.num_audio_playback_devices().unwrap_or(0))
-                        .map(|i| (i, s.audio_playback_device_name(i)))
-                });
-                for (i, name) in names {
-                    if let Ok(name) = name {
-                        let active = p.device.as_ref() == Some(&name);
-                        items.push((name, Device(Some(i)), active));
-                    }
+                for (i, name) in ui.output_devices.iter().enumerate() {
+                    let active = p.device.as_ref() == Some(name);
+                    items.push((name.clone(), Device(Some(i)), active));
                 }
                 w - 332
             }

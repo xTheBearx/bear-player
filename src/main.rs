@@ -27,6 +27,7 @@ const WHITE: Color = Color::RGB(241, 245, 251);
 const GRAY: Color = Color::RGB(162, 176, 196);
 const PANEL: Color = Color::RGB(25, 33, 47);
 const BG: Color = Color::RGB(14, 14, 14);
+const QUEUE_FRAMES: u32 = 6144;
 struct Player {
     ui: desktop::Desktop,
     list: Vec<PathBuf>,
@@ -218,6 +219,7 @@ impl Player {
         self.media = None;
         self.stopped = false;
         self.playing = true;
+        self.loader.clear_details();
         self.loader.open(self.list[self.idx].clone(), 0, restore);
     }
     fn poll_open(&mut self) {
@@ -226,6 +228,9 @@ impl Player {
         };
         match result {
             Ok(mut media) => {
+                if media.live {
+                    self.marks = [None; 2];
+                }
                 self.sound.set_track(media.replay);
                 if self.sound.delay != 0 {
                     media.delay = self.sound.delay;
@@ -242,12 +247,7 @@ impl Player {
                     self.ui.audio_index = track;
                     self.seek(self.pos);
                 } else {
-                    let extra = std::mem::take(&mut self.ui.captions);
                     self.tracks(restore);
-                    self.pending_mark();
-                    for (name, cues) in extra {
-                        self.register(name, cues)
-                    }
                 }
             }
             Err(e) => {
@@ -347,7 +347,7 @@ impl Player {
             if let [Some(_), Some(b)] = self.marks {
                 horizon = horizon.min(b)
             }
-            for _ in queued..6144 {
+            for _ in queued..QUEUE_FRAMES {
                 if self.head + 1e-9 >= horizon {
                     self.head = self.head.max(horizon);
                     break;
@@ -472,6 +472,9 @@ impl Player {
                     self.seek(t);
                 }
             }
+            K::LeftBracket | K::RightBracket if self.media.as_ref().is_some_and(|m| m.live) => {
+                self.msg = "Live streams cannot loop".into();
+            }
             K::LeftBracket if self.media.is_some() => {
                 self.marks = [Some(self.pos), None];
                 self.msg = format!("Loop start {:.3}s", self.pos);
@@ -538,7 +541,10 @@ impl Player {
                 self.ui.generation = self.ui.generation.wrapping_add(1);
                 self.msg = format!("Deinterlace · {}", self.ui.adaptive.name());
             }
-            K::C => self.cc = !self.cc,
+            K::C => {
+                self.keep_caption();
+                self.cc = !self.cc;
+            }
             K::G => self.delay -= 0.1,
             K::H => self.delay += 0.1,
             K::Up | K::Down | K::M => {
@@ -829,6 +835,7 @@ mod tests {
         p.tick(0.041).unwrap();
         assert!(p.playing && p.pos > 0.);
         p.key(K::S);
+        transition::exercise(&mut p);
         desktop::exercise(&mut p, &ctx);
         output::exercise(&mut p, &ctx);
         engine::exercise(&mut p);

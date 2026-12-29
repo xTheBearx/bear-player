@@ -182,13 +182,13 @@ Ordered audio-only queues preload the next entry at normal speed with zero audio
 
 ## Playlists and library
 
-The title row above the files has four controls. The name of the queue lists all open queues, each with a cross to close it, and makes new ones. The plus adds files, a folder or a network address to the end of the queue. The magnifier searches. The three dots hold sorting, filters, saved playlists, bookmarks and the ways to remove files. Ctrl+L opens the last menu, Ctrl+T makes a new queue and Ctrl+Tab goes to the next one. The queue that is shown is the one that plays. Switching restores its selection and position. Closing another queue does not disturb playback.
+The title row above the files has four controls. The name of the queue lists all open queues, each with a cross to close it, and makes new ones. The plus adds files, a folder or a network address to the end of the queue. The magnifier searches. The three dots hold sorting, filters, saved playlists, bookmarks and the ways to remove files. Ctrl+L opens the last menu, Ctrl+T makes a new queue and Ctrl+Tab goes to the next one. The queue that is shown is the one that plays. Each queue remembers its selection and playback position in memory, even in private mode. Two queues can resume the same file at different points. Closing another queue does not disturb playback.
 
 Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. **Sort and filter** can also show audio, video or images only. Filters affect visibility and the entries exported by **Save the files shown here**. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
 
 Save a named snapshot or a smart playlist under **Saved playlists**. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened. **Watch this folder for new files** checks every five seconds and appends newly discovered paths without removing existing entries. Monitoring ends when the queue is cleared or switched.
 
-Ctrl+B records a named bookmark. **Recent → Continue watching** lists unfinished tracks. Named lists and bookmarks are local to the active profile and unavailable in private mode.
+Ctrl+B records a named bookmark for a local file or a seekable network address. The bookmark stores the full address, including any query parameters. Live streams do not support bookmarks or A–B loops. **Recent → Continue watching** lists unfinished tracks. Named lists and bookmarks are local to the active profile and unavailable in private mode.
 
 For audio, the player looks for compatible embedded JPEG/PNG images near the beginning of ID3 or FLAC data, then common cover and folder image filenames. For video, hover over the timeline for thumbnails.
 
@@ -206,7 +206,7 @@ Chapters appear on the timeline and in the J menu. The player reads MP4 chpl, to
 
 ## Captions
 
-Press T to load or switch tracks. **Appearance** changes font, size, color, outline, backing and vertical position. **Second track** places a translation opposite the primary text. Preferred language comes from BEAR_SUBTITLE_LANG or LANG, matched against sidecar names such as `movie.en.srt` and Matroska language codes. Set BEAR_SUBTITLE_FONT to a local font to add it to the font selector.
+Press T to load or switch tracks. The player looks for matching captions in the background. A track you select takes priority over late search results. **Appearance** changes font, size, color, outline, backing and vertical position. **Second track** places a translation opposite the primary text. Preferred language comes from BEAR_SUBTITLE_LANG or LANG, matched against sidecar names such as `movie.en.srt` and Matroska language codes. Set BEAR_SUBTITLE_FONT to a local font to add it to the font selector.
 
 Press F4, type a phrase and press Enter or click a result. F5 and F6 jump to adjacent text cues. For drifting subtitles, pause at the first spoken line, choose **Sync cue to current time** and select that line. Repeat at a later line. The first point corrects the offset and the second corrects the rate. Reset timing in Appearance. Both tracks share these corrections.
 
@@ -266,7 +266,9 @@ The first command takes a few minutes and checks the format, the unit tests and 
 
 GitHub workflows only run when a release is published. Nothing starts on a push or a pull request.
 
-The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transport without speakers.
+The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transport without speakers. The transport test covers SDL file and text drops, the output menu, delayed caption reads, bookmarks and queue switching. It also checks the track details and playback clock after every crossfade setting.
+
+On Windows, play a film and open **Audio → Output and channels**. Switch away with Alt+Tab, connect or disconnect an unused audio device and switch back. Check that the menu updates, the window responds and playback continues while moving and resizing it. Drop one file and then several files from Explorer and check the queue for each file.
 
 ```sh
 cargo test --locked

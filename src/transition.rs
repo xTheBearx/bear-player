@@ -86,7 +86,12 @@ impl Player {
             n.media = Some(media);
         }
         if let Some(media) = &mut n.media {
-            n.ready = media.poll(n.mixed).unwrap_or(false);
+            // The mixed tail can still be waiting in SDL at handoff. Keep
+            // one output queue of history, even during long fades.
+            let lead = QUEUE_FRAMES as f64 / self.audio.spec().freq as f64;
+            n.ready = media
+                .poll_retaining(n.mixed, (n.mixed - lead).max(0.))
+                .unwrap_or(false);
         }
     }
     pub fn promote(&mut self) {
@@ -97,11 +102,13 @@ impl Player {
             return;
         };
         self.idx = idx;
-        self.pos = 0.;
         self.head = self.next.mixed;
+        self.pos = (self.head - self.queued() as f64 / self.audio.spec().freq as f64).max(0.);
+        self.loader.adopt_details(&mut self.next.loader);
         self.sound.set_track(media.replay);
         self.media = Some(media);
         self.next.cancel();
+        self.clear_preview();
         self.cues.clear();
         self.ui.captions.clear();
         self.marks = [None; 2];
@@ -109,4 +116,92 @@ impl Player {
         self.tracks(false);
         self.ui.behind = true;
     }
+}
+
+#[cfg(test)]
+pub fn exercise(p: &mut Player) {
+    let dir = tempfile::tempdir().unwrap();
+    let lead = QUEUE_FRAMES as f64 / p.audio.spec().freq as f64;
+    let size = 12 * 48000u32 * 2;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((36 + size).to_le_bytes());
+    wave.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wave.extend(48000u32.to_le_bytes());
+    wave.extend(96000u32.to_le_bytes());
+    wave.extend(b"\x02\0\x10\0data");
+    wave.extend(size.to_le_bytes());
+    wave.resize(44 + size as usize, 17);
+    p.list = vec![dir.path().join("first.wav"), dir.path().join("second.wav")];
+    for path in &p.list {
+        fs::write(path, &wave).unwrap();
+    }
+    // Simulate a drained device between ticks. Leave the final queue intact
+    // at promotion so the audible clock trails the mixed audio.
+    let advance = |p: &mut Player, until: f64| {
+        let start = Instant::now();
+        while p.pos < until {
+            p.audio.clear();
+            p.tick(0.01).unwrap();
+            assert!(p.playing && p.idx == 1);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "stuck at {}",
+                p.pos
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    for fade in [0, 1, 3, 5] {
+        p.fade = fade;
+        p.start(0, false);
+        assert!(p.loader.details().is_none());
+        p.wait_ready();
+        p.seek(12. - fade as f64 - 0.25);
+        p.wait_ready();
+        let start = Instant::now();
+        while p.idx == 0 {
+            p.preload();
+            if let Some(m) = &p.next.media
+                && p.next.ready
+            {
+                let first = ((p.next.mixed - lead).max(0.) * m.rate as f64) as usize;
+                assert!(m.sample(first).is_some());
+                assert!(m.bytes() <= 48000 * 8, "more than a second of PCM retained");
+                // Give the preloader time to keep up with the simulated clock.
+                if m.sample(((p.next.mixed + lead) * m.rate as f64) as usize)
+                    .is_some()
+                {
+                    p.audio.clear();
+                    p.tick(0.01).unwrap();
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "fade {fade}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            p.loader.details().unwrap().get("File", "Name"),
+            Some("second.wav")
+        );
+        assert!((p.head - fade as f64).abs() < 0.001);
+        assert!(p.pos <= p.head && p.head - p.pos <= lead + 1e-9);
+        let m = p.media.as_ref().unwrap();
+        assert!(m.sample((p.pos * m.rate as f64) as usize).is_some());
+        if fade > 0 {
+            assert!(m.origin() > 0, "old PCM should be discarded");
+            assert!(p.head - p.pos + 1e-9 >= p.queued() as f64 / p.audio.spec().freq as f64);
+        }
+        advance(p, fade as f64 + 3.);
+    }
+    // The transport must reject either loop marker before changing state.
+    p.media.as_mut().unwrap().live = true;
+    for key in [K::RightBracket, K::LeftBracket, K::RightBracket] {
+        p.key(key);
+        assert_eq!(p.marks, [None; 2]);
+        advance(p, p.pos + 0.25);
+    }
+    p.stop();
+    p.list.clear();
+    p.idx = 0;
+    p.fade = 0;
+    p.ui = Default::default();
 }

@@ -39,6 +39,12 @@ impl Loader {
     pub fn details(&self) -> Option<&Details> {
         self.details.as_deref()
     }
+    pub fn adopt_details(&mut self, from: &mut Self) {
+        self.details = from.details.take();
+    }
+    pub fn clear_details(&mut self) {
+        self.details = None;
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -374,6 +380,10 @@ impl Playback {
         self.wish.lock().unwrap().device.clone()
     }
     pub fn poll(&mut self, time: f64) -> Result<bool, String> {
+        self.poll_retaining(time, time)
+    }
+    /// Buffer ahead of the mix cursor, keeping PCM back to the audible time.
+    pub fn poll_retaining(&mut self, time: f64, audible: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
         let target = self.timeline.frame(time, self.fps);
         while self.failure.is_none()
@@ -437,7 +447,8 @@ impl Playback {
         self.waiting = !ready;
         // If the sound is not there yet, the caller goes back to the time
         // before and needs what is there from then on.
-        let consumed = played.saturating_sub(self.origin).min(self.samples.len());
+        let first = (audible.min(time) * self.rate as f64) as usize;
+        let consumed = first.saturating_sub(self.origin).min(self.samples.len());
         if ready && consumed >= 4096 {
             self.samples.drain(..consumed);
             self.origin += consumed
