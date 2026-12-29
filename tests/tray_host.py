@@ -69,8 +69,12 @@ def session():
         props = call(sender, "/StatusNotifierItem", PROPERTIES, "GetAll", "(s)", ITEM)[0]
         if (props["Id"], props["Status"], props["Title"]) != ("bear-player", "Active", "Bear Player"):
             raise ValueError(f"unexpected tray metadata {props}")
-        if not props["IconName"]:
-            raise ValueError("missing tray icon name")
+        # Without a name, a tray shows the pictures.
+        sizes = [(w, h, len(data)) for w, h, data in props["IconPixmap"]]
+        if props["IconName"] or sizes != [(n, n, 4*n*n) for n in (32, 64)]:
+            raise ValueError(f"unexpected tray icon {props['IconName']!r} {sizes}")
+        if any(len(set(data)) < 10 or set(data[::4]) != {255} for _, _, data in props["IconPixmap"]):
+            raise ValueError("empty or transparent tray icon")
         item("Activate", "(ii)", 0, 0)
         item("Activate", "(ii)", 0, 0)
         for status in ("Playing", "Paused"):
