@@ -20,9 +20,19 @@ H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
 - `python3 tests/conform.py` compares pictures with FFmpeg bit for bit. Of the 195 JVT streams in FFmpeg's test suite, 189 are identical. FFmpeg does not support the slice groups or SP slices of the other six. For five of them the output equals the reference pictures published with the streams. FM2_SVA_B decodes without errors but has not been compared. Separate colour planes were checked by decoding each plane as a monochrome stream, except in three Sejong University streams.
 - The desktop applies motion-adaptive deinterlacing to the displayed RGB picture. It detects line extrema and temporal change, then chooses vertical or diagonal interpolation. A seek resets temporal history. The first picture uses spatial detection alone. Fine patterns and uncertain field order can still produce artifacts. D switches back to weaving. The raw decoder API retains both original fields for comparison and subsequent prediction.
 
-Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
+Unsupported media can stop partway through playback. There is no guarantee of throughput.
 
 Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert. A tag behind the samples tells them apart from RGB, and `Planes::read` reads it. SDL draws the ones of `Planes::basic`, and `src/desktop/card.rs` draws the rest with its own program, whose numbers come from `Planes::recipe`. The same text runs in OpenGL, Direct3D 9 and Direct3D 11, and a test compares all of them with the processor. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
+### Decoding on the graphics card
+
+`Media::decode_on_card(true)` lets a card decode H.264, HEVC, VP9 and AV1. The parsers stay the ones of this project. In place of its own reconstruction, a decoder then describes the picture to the driver and sends the slices as they are. `src/hardware` holds what the codecs share: the pool of pictures, the copies back to memory, and the two interfaces, `vaapi.rs` for VA-API and `d3d11.rs` for Direct3D 11. Both libraries are loaded when they are first needed, so the program starts without them. `hardware.rs` beside each decoder writes the structures of both interfaces.
+
+- Accepted are H.264 in 8 bits without slice groups, partitions, SP slices or monochrome, HEVC Main and Main 10, VP9 profiles 0 and 2 in 8 and 10 bits, and AV1 Main in 8 and 10 bits with colour. The film grain of AV1 is added by the project's own code, so the pictures are the same as without a card.
+- A card begins at a key picture. If it refuses a picture or fails, the processor decodes again from the key picture before it and continues until the next jump. After three failures the card is no longer asked for this file.
+- On Windows a picture may only refer to those of the same decoder. VP9 that changes to a larger size therefore continues on the processor.
+- What is told to the driver was compared with what FFmpeg tells it, field by field, using a stand-in for the driver library: VA-API with FFmpeg 6.1 and Direct3D 11 with FFmpeg 9.0 for Windows under Wine, on the conformance streams of the four codecs. The remaining differences have no effect on the picture, or are streams that one of the two does not give to a card.
+- `cargo run --release --example hardware -- FILE...` compares the pictures of the card with those of the processor, and `python3 tests/graphics.py` does so for a set of small videos and writes a report. Reports of real cards are in `tests/results/graphics`.
+
 ### Decoding on several processor cores
 
 H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, however the stream was encoded: neither slices nor tiles are needed. `src/pool.rs` holds the threads and the few types through which they share pictures.

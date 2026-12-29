@@ -315,7 +315,7 @@ impl Current {
             (p.hide as usize, 1),
             (p.init as usize, 1),
         ]));
-        let uniform = p.tiles.as_ref().is_some_and(Tiles::uniform);
+        let uniform = p.tiles.as_ref().is_none_or(Tiles::uniform);
         b.d(pack(&[
             (p.constrained as usize, 1),
             (p.skip as usize, 1),
@@ -327,7 +327,7 @@ impl Current {
             (p.tiles.is_some() as usize, 1),
             (p.sync as usize, 1),
             (uniform as usize, 1),
-            (p.tiles.as_ref().is_none_or(|t| t.across) as usize, 1),
+            (p.tiles.as_ref().is_some_and(|t| t.across) as usize, 1),
             (p.across as usize, 1),
             (p.override_filter as usize, 1),
             (p.disable as usize, 1),
@@ -369,7 +369,7 @@ impl Current {
             }
             (0..8).for_each(|i| drop(b.b(list.get(i).copied().unwrap_or(255))))
         }
-        b.w(0).w(0).d(1);
+        b.w(0).w(0).d(crate::hardware::report());
         let mut out = vec![Buffer::one(0, b.done(232))];
         if let Some(lists) = self.matrices(true) {
             out.push(Buffer::one(4, lists))

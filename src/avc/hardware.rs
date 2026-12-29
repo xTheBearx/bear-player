@@ -280,7 +280,7 @@ impl Current {
             ((sps.level >= 31) as usize, 1),
             (intra as usize, 1),
         ]) as i32);
-        b.b(0).b(0).w(3).d(1);
+        b.b(0).b(0).w(3).d(crate::hardware::report());
         let frame_at = |i: usize| before.frames.get(i);
         for i in 0..16 {
             let long = |f: &Frame| ((f.long != 0) as usize) << 7;

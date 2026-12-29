@@ -333,6 +333,11 @@ impl Sheet {
         })
     }
 }
+/// A number that tells the pictures sent through Direct3D apart. Not 0.
+pub(crate) fn report() -> u32 {
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (u32::MAX - 1) + 1
+}
 /// Names of the devices that can decode, for reports.
 pub fn names() -> Vec<String> {
     devices().iter().map(|d| d.name()).collect()

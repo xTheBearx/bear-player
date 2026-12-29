@@ -71,7 +71,7 @@ impl Decoder {
         f.surface.set(target.clone()).ok()?;
         target.submit(&match card.api() {
             Api::Va => self.va(t, data),
-            Api::Dxva => self.dxva(t, f, data),
+            Api::Dxva => self.dxva(t, f, data, known),
         })
     }
     fn va(&self, t: &Task, data: &[u8]) -> Vec<Buffer> {
@@ -135,7 +135,15 @@ impl Decoder {
             Buffer::one(5, data.to_vec()),
         ]
     }
-    fn dxva(&self, t: &Task, f: &Frame, data: &[u8]) -> Vec<Buffer> {
+    /// Some of the pictures that later ones could use may be from another
+    /// decoder.
+    fn dxva(
+        &self,
+        t: &Task,
+        f: &Frame,
+        data: &[u8],
+        known: impl Fn(&Arc<Frame>) -> bool,
+    ) -> Vec<Buffer> {
         let h = &t.h;
         let mut b = Bytes::default();
         b.b(f.name() as usize).b(h.profile);
@@ -156,7 +164,10 @@ impl Decoder {
         b.d(h.width as u32).d(h.height as u32);
         b.b(h.format.depth - 8).b(h.format.depth - 8);
         b.b(h.modes.filter as usize).b(0);
-        let name = |f: &Option<Arc<Frame>>| f.as_ref().map_or(255, |f| f.name() as usize);
+        let name = |f: &Option<Arc<Frame>>| {
+            let f = f.as_ref().filter(|f| known(f));
+            f.map_or(255, |f| f.name() as usize)
+        };
         self.refs.iter().for_each(|f| drop(b.b(name(f))));
         for size in [|f: &Frame| f.planes[0].w, |f: &Frame| f.planes[0].h] {
             for f in &self.refs {
@@ -188,7 +199,10 @@ impl Decoder {
         }
         b.b(h.tile_cols).b(h.tile_rows);
         b.w(h.compressed.start as i32);
-        b.w(h.compressed.len() as i32).w(0).d(0).d(1);
+        b.w(h.compressed.len() as i32)
+            .w(0)
+            .d(0)
+            .d(crate::hardware::report());
         let mut slices = Slices::default();
         slices.push(&[], data);
         let mut out = vec![Buffer::one(0, b.done(208))];

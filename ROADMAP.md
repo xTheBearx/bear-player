@@ -333,5 +333,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] VVC (H.266)
 - [x] Colour conversion, turning and scaling on the graphics card
 - [x] Colour conversion of 10-bit and high dynamic range video on the graphics card
+- [x] Decoding of H.264, HEVC, VP9 and AV1 on the graphics card with VA-API and Direct3D 11, off by default
+- [ ] Reports of `tests/graphics.py` from real Intel, AMD and NVIDIA cards, then on by default
+- [ ] Show pictures of the graphics card without copying them to memory
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

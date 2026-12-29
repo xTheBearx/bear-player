@@ -210,7 +210,11 @@ impl Player {
             && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
         {
             let device = m.device().unwrap_or("Processor".into());
-            s.rows.push(("Decoded by".into(), device))
+            // Before the long rows about the encoder.
+            let names = ["Codec", "Profile"];
+            let at = s.rows.iter().rposition(|r| names.contains(&r.0.as_str()));
+            s.rows
+                .insert(at.map_or(0, |i| i + 1), ("Decoded by".into(), device))
         }
         Some(d)
     }

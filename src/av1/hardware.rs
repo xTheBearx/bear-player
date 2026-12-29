@@ -49,9 +49,10 @@ impl Decoder {
     }
 }
 impl Task {
-    fn send(self, card: &Session) -> Option<()> {
+    fn send(mut self, card: &Session) -> Option<()> {
+        let order = self.order.take();
         let (s, h) = (&*self.s, &self.h);
-        let order = self.order.as_ref()?;
+        let mut order = order?;
         if s.profile != 0 || s.mono || (s.sx, s.sy) != (1, 1) {
             return None;
         }
@@ -67,10 +68,14 @@ impl Task {
         if !self.refs.iter().flatten().all(known) {
             return None;
         }
+        // Later pictures could use these, but not with this decoder.
+        for r in &mut order.refs {
+            r.take_if(|f| !known(f));
+        }
         order.frame.surface.set(target.clone()).ok()?;
         target.submit(&match card.api() {
-            Api::Va => self.va(order),
-            Api::Dxva => self.dxva(order),
+            Api::Va => self.va(&order),
+            Api::Dxva => self.dxva(&order),
         })
     }
     /// Widths and heights of the tiles in superblocks.
@@ -279,7 +284,7 @@ impl Task {
             (s.dual_filter as usize, 1),
             (s.jnt_comp as usize, 1),
             (h.screen as usize, 1),
-            (h.integer_sent as usize, 1),
+            ((h.integer_sent || h.intra) as usize, 1),
             (s.cdef as usize, 1),
             (s.restoration as usize, 1),
             (0, 1),
@@ -356,7 +361,7 @@ impl Task {
         b.skip(3);
         self.features(&mut b, true);
         // No film grain.
-        b.skip(158).d(0).d(1);
+        b.skip(158).d(0).d(crate::hardware::report());
         let picture = b.done(912);
         let (mut data, places) = self.tile_data();
         for (i, (t, at)) in self.tiles.iter().zip(places).enumerate() {
