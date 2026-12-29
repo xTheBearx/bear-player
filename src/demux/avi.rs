@@ -8,7 +8,8 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
     let upper = four.map(|c| c.to_ascii_uppercase());
     let name = |s: &str| Codec::Other(s.into());
     let codec = match &upper {
-        b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" => Codec::Avc,
+        b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" | b"SMV2" | b"Q264" | b"V264" | b"GAVC"
+        | b"UMSV" | b"TSHD" => Codec::Avc,
         b"HEVC" | b"H265" | b"X265" | b"HVC1" | b"HEV1" => Codec::Hevc,
         b"VVC1" | b"H266" => Codec::Vvc,
         b"MJPG" | b"JPEG" | b"AVRN" | b"LJPG" | b"DMB1" | b"IJPG" | b"JPGL" => Codec::Jpeg,
