@@ -737,8 +737,10 @@ impl Framer {
         let hidden = s.empty || !s.reference && m.refs < 2;
         if s.reference {
             m.refs += 1;
-            if let Some(p) = m.pending.replace(index) {
-                self.units[p].order = 2 * index as i64 - 1
+            if let Some(p) = m.pending.replace(index)
+                && let Some(u) = self.units.get_mut(p)
+            {
+                u.order = 2 * index as i64 - 1
             }
         }
         self.add(start, end, s.key, hidden, 2 * index as i64)?;
@@ -824,8 +826,10 @@ impl Framer {
                     if key || m.refs > 0 {
                         m.refs += 1
                     }
-                    if let Some(p) = m.pending.replace(index) {
-                        self.units[p].order = 2 * index as i64 - 1
+                    if let Some(p) = m.pending.replace(index)
+                        && let Some(u) = self.units.get_mut(p)
+                    {
+                        u.order = 2 * index as i64 - 1
                     }
                 }
                 let start = self.open.take().unwrap_or(from);

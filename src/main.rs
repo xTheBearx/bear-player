@@ -4,9 +4,9 @@ mod desktop;
 mod dsp;
 mod engine;
 mod transition;
+use bear_player::font::Font;
 use bear_player::{Card, Media, text::*};
 use engine::Playback;
-use fontdue::Font;
 use sdl2::{
     audio::{AudioQueue, AudioSpecDesired},
     event::Event,
@@ -510,7 +510,8 @@ fn label(
     let mut rgba = vec![0u8; width as usize * height * 4];
     let mut pen = 0;
     for ch in s.chars().take(300) {
-        let (m, mask) = font.rasterize(ch, size);
+        let letter = font.letter(ch, size);
+        let (m, mask) = &*letter;
         if pen + m.width as i32 > width {
             break;
         }
@@ -532,7 +533,7 @@ fn label(
         creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
     {
         tex.set_blend_mode(sdl2::render::BlendMode::Blend);
-        if tex.update(None, &rgba, width as usize * 4).is_ok() {
+        if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
             let _ = c.copy(
                 &tex,
                 None,
@@ -540,6 +541,16 @@ fn label(
             );
         }
     }
+}
+/// Give a whole picture to the graphics card. SDL reads as much as the size of
+/// the texture says, so the data must not be shorter.
+fn upload(tex: &mut sdl2::render::Texture, data: &[u8], line: usize) -> Result<(), String> {
+    let q = tex.query();
+    let bytes = q.width as usize * q.format.byte_size_per_pixel();
+    if line < bytes || data.len() < line * q.height as usize {
+        return Err("The picture does not have its size".into());
+    }
+    tex.update(None, data, line).map_err(|e| e.to_string())
 }
 fn clock(t: f64) -> String {
     let n = t as usize;
@@ -550,6 +561,7 @@ fn clock(t: f64) -> String {
     }
 }
 fn main() -> Result<(), String> {
+    bear_player::system::harden();
     let (p, c, ctx, font) = initialize()?;
     let result = desktop::run(p, c, ctx, font);
     engine::settle();
@@ -570,7 +582,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
             ]
             .map(String::from),
         )
-        .find_map(|p| Font::from_bytes(fs::read(p).ok()?, Default::default()).ok())
+        .find_map(|p| Font::from_bytes(fs::read(p).ok()?))
         .ok_or("Set BEAR_FONT to a TrueType font")?;
     let ctx = sdl2::init()?;
     let mut window = ctx

@@ -1087,7 +1087,9 @@ impl Decoder {
                     }
                 }
                 _ => {
-                    if id == 0
+                    // Other headers may change the size or the structure of
+                    // the picture, which its remaining slices would not fit.
+                    if !matches!(id, 178 | 183)
                         && let Some(c) = current.take()
                     {
                         self.finish(c);

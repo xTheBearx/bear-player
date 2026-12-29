@@ -77,13 +77,7 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     }))
 }
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
+    let mut child = bear_player::system::program("curl")
         .args([
             "--disable",
             "--proto",

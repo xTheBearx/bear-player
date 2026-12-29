@@ -31,6 +31,7 @@ pub use pool::decoding_threads;
 pub mod dvd;
 mod ffv1;
 mod flac;
+pub mod font;
 mod hardware;
 #[doc(hidden)]
 pub use hardware::names as decoding_devices;
@@ -71,6 +72,7 @@ mod sbr;
 mod shape;
 mod simd;
 mod stream;
+pub mod system;
 pub mod text;
 mod theora;
 mod timing;

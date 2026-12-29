@@ -1,4 +1,5 @@
 use super::*;
+use bear_player::system::{needs_consent, read_text};
 mod associations;
 mod bindings;
 mod captions;
@@ -156,6 +157,8 @@ pub struct Desktop {
     bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
+    /// The playlist that wanted files of other computers.
+    distant: Option<PathBuf>,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
     sub: captions::Captions,
     capture: capture::Capture,
@@ -385,7 +388,7 @@ impl Player {
             self.ui.bitmaps.insert(filename(path), frames);
             Ok(cues)
         } else {
-            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let text = read_text(path, 32 << 20)?;
             Ok(subtitles(&text))
         }
     }
@@ -528,6 +531,7 @@ impl Player {
     fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
         let mut songs = vec![];
         let mut subs = vec![];
+        let mut held = 0;
         for path in paths {
             if bear_player::network::remote(&path) {
                 songs.push(path)
@@ -541,9 +545,21 @@ impl Player {
             } else {
                 match extension(&path).as_str() {
                     "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" => subs.push(path),
-                    "pls" | "m3u" | "m3u8" => match fs::read_to_string(&path) {
-                        Ok(s) => songs.extend(parse_playlist(&path, &s, true)),
-                        Err(e) => self.msg = e.to_string(),
+                    "pls" | "m3u" | "m3u8" => match read_text(&path, 16 << 20) {
+                        Ok(s) => {
+                            let mut list = parse_playlist(&path, &s, true);
+                            // Who opens it once more agrees.
+                            if self.ui.distant.take().as_ref() != Some(&path) {
+                                let all = list.len();
+                                list.retain(|e| !needs_consent(e, &path));
+                                if list.len() < all {
+                                    held += all - list.len();
+                                    self.ui.distant = Some(path)
+                                }
+                            }
+                            songs.extend(list)
+                        }
+                        Err(e) => self.msg = e,
                     },
                     _ => songs.push(path),
                 }
@@ -564,6 +580,11 @@ impl Player {
             }
         } else if subs.is_empty() {
             self.msg = "No playable entries found".into()
+        }
+        if held > 0 {
+            self.msg = format!(
+                "Left out {held} entries on other computers. Open the playlist again to add them"
+            )
         }
         for p in subs {
             match self.load_caption(&p) {
@@ -1563,7 +1584,6 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         })
         .unwrap(),
-        Default::default(),
     )
     .unwrap();
     let path = dir.join("a.y4m");

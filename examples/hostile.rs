@@ -1,0 +1,358 @@
+// Play files that were damaged at random, as the player does it, and report
+// what must never happen: a crash, a panic, an endless loop, too much memory
+// or a picture of the wrong size. tests/hostile.py runs this.
+//
+//     hostile FOLDER FIRST COUNT [FILES…]
+//
+// Every number stands for the same damage each time. The case that ends the
+// program is the last one on the standard output.
+use bear_player::{Details, Media, Planes, bitmap, dvd, font::Font, text};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+/// Counts what is in use, and ends the program where a computer would swap.
+struct Meter;
+static USED: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+const MOST: usize = 3 << 30;
+fn count(more: usize) {
+    let now = USED.fetch_add(more, Relaxed) + more;
+    PEAK.fetch_max(now, Relaxed);
+    if now > MOST {
+        // Without allocating: the message is a literal.
+        let _ = std::io::stderr().write_all(b"MEMORY\n");
+        std::process::abort()
+    }
+}
+// SAFETY: this only counts what the allocator of the system does.
+unsafe impl GlobalAlloc for Meter {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        count(l.size());
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        count(l.size());
+        unsafe { System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        USED.fetch_sub(l.size(), Relaxed);
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        count(n);
+        USED.fetch_sub(l.size(), Relaxed);
+        unsafe { System.realloc(p, l, n) }
+    }
+}
+#[global_allocator]
+static METER: Meter = Meter;
+
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0.wrapping_mul(0x2545f4914f6cdd1d) >> 16) as usize
+    }
+    fn below(&mut self, n: usize) -> usize {
+        self.next() % n.max(1)
+    }
+}
+/// Values at which counters and sizes go wrong.
+const EDGES: [u64; 14] = [
+    0,
+    1,
+    2,
+    0x7f,
+    0x80,
+    0xff,
+    0x7fff,
+    0x8000,
+    0xffff,
+    0x7fff_ffff,
+    0x8000_0000,
+    0xffff_ffff,
+    0x7fff_ffff_ffff_ffff,
+    u64::MAX,
+];
+fn damage(d: &mut Dice, b: &mut Vec<u8>, other: &[u8]) {
+    let changes = [1, 1, 2, 3, 6, 20][d.below(6)];
+    for _ in 0..changes {
+        if b.is_empty() {
+            return;
+        }
+        let n = b.len();
+        // Headers decide more than data does.
+        let at = match d.below(8) {
+            0..3 => d.below(n.min(256)),
+            3..5 => d.below(n.min(4096)),
+            5 => n - 1 - d.below(n.min(4096)),
+            _ => d.below(n),
+        };
+        match d.below(12) {
+            0..3 => b[at] ^= 1 << d.below(8),
+            3 => b[at] = d.next() as u8,
+            4..8 => {
+                let size = [1, 2, 4, 8, 3][d.below(5)];
+                let v = EDGES[d.below(EDGES.len())];
+                let bytes = if d.below(2) == 0 {
+                    v.to_be_bytes()[8 - size..].to_vec()
+                } else {
+                    v.to_le_bytes()[..size].to_vec()
+                };
+                for (o, v) in b[at..].iter_mut().zip(bytes) {
+                    *o = v
+                }
+            }
+            8 => {
+                let end = (at + 1 + d.below(300)).min(n);
+                b.drain(at..end);
+            }
+            9 => {
+                let end = (at + 1 + d.below(2000)).min(n);
+                let piece = b[at..end].to_vec();
+                let to = d.below(n);
+                for _ in 0..1 + d.below(4) {
+                    b.splice(to..to, piece.iter().copied());
+                }
+            }
+            10 => {
+                let from = d.below(other.len());
+                let end = (from + 1 + d.below(3000)).min(other.len());
+                let to = (at + end - from).min(n);
+                b.splice(at..to, other[from..end].iter().copied());
+            }
+            _ => {
+                if d.below(3) == 0 {
+                    b.truncate(at.max(n / 8))
+                } else {
+                    let end = (at + d.below(64)).min(n);
+                    for v in &mut b[at..end] {
+                        *v = d.next() as u8
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// When the case began, in milliseconds, or 0 between cases.
+static START: AtomicU64 = AtomicU64::new(0);
+static FAULTS: Mutex<Vec<String>> = Mutex::new(vec![]);
+const PATIENCE: u64 = 20_000;
+
+fn fault(text: String) {
+    FAULTS.lock().unwrap_or_else(|e| e.into_inner()).push(text)
+}
+fn letters(font: &Font, text: &str) -> usize {
+    for size in [13., 21., 64.] {
+        for ch in text.chars() {
+            let letter = font.letter(ch, size);
+            if letter.1.len() != letter.0.width * letter.0.height {
+                fault("SIZE of a letter".into())
+            }
+        }
+    }
+    text.len()
+}
+/// Repair a file with the undamaged one as the example.
+fn mend(path: &Path, healthy: &Path) {
+    let out = path.with_extension("mended.mp4");
+    if bear_player::repair(path, healthy, &out, Default::default()).is_ok() {
+        let _ = Media::playback_track(&out, 0);
+    }
+    let _ = std::fs::remove_file(out);
+}
+/// A place for a file that needs those that lie beside it.
+fn beside(folder: &Path, file: &Path) -> PathBuf {
+    let folder = folder.join("disc");
+    if std::fs::create_dir(&folder).is_ok() {
+        for f in std::fs::read_dir(file.parent().unwrap()).unwrap().flatten() {
+            let _ = std::fs::copy(f.path(), folder.join(f.file_name()));
+        }
+    }
+    folder.join(file.file_name().unwrap())
+}
+/// Plays some of a file and returns how many pictures and samples there were.
+fn play(path: &Path) -> Result<(usize, usize), String> {
+    let (mut pictures, mut samples) = (0, 0);
+    let end = text::extension(path);
+    match end.as_str() {
+        "ttf" | "otf" | "ttc" => {
+            let font = Font::from_bytes(std::fs::read(path).unwrap()).ok_or("No font")?;
+            return Ok((letters(&font, "Hello, World! 123 éß @&%"), 0));
+        }
+        "srt" | "vtt" | "ass" | "ssa" => {
+            let text = bear_player::system::read_text(path, 32 << 20)?;
+            return Ok((text::subtitles(&text).len(), 0));
+        }
+        "m3u" | "m3u8" | "pls" => {
+            let text = bear_player::system::read_text(path, 16 << 20)?;
+            return Ok((text::parse_playlist(path, &text, true).len(), 0));
+        }
+        "chapters" => {
+            let text = bear_player::system::read_text(path, 1 << 20)?;
+            return Ok((bear_player::chapters::sidecar(&text).len(), 0));
+        }
+        "sup" | "idx" => {
+            let list = bitmap::load(path).ok_or("No captions")?;
+            for b in &list {
+                if b.rgba().len() != b.w * b.h * 4 {
+                    fault(format!("SIZE of a caption of {}x{}", b.w, b.h))
+                }
+            }
+            return Ok((list.len(), 0));
+        }
+        "ifo" => {
+            for title in dvd::titles(path).ok_or("No disc")?.iter().take(4) {
+                let _ = dvd::menu(title);
+                let (_, menu) = dvd::presentation(title, 1.);
+                if let Some(m) = menu
+                    && m.composite(None).len() != m.width * m.height * 3
+                {
+                    fault(format!("SIZE of a menu of {}x{}", m.width, m.height))
+                }
+                if let Ok(mut m) = Media::playback_track(title, 0) {
+                    pictures += m.prepare(0).is_ok() as usize
+                }
+            }
+            return Ok((pictures, 0));
+        }
+        _ => (),
+    }
+    let mut m = Media::playback_track(path, 0)?;
+    let _: Details = bear_player::details(path, Some(&mut m));
+    m.enable_recovery();
+    for font in m.take_fonts().into_iter().filter_map(Font::from_bytes) {
+        letters(&font, "Bear");
+    }
+    let (w, h) = (m.w, m.h);
+    let duration = m.duration();
+    if !m.frames.is_empty() {
+        m.keep_planes(bear_player::Card::Any);
+        let last = m.timeline.frame(duration, m.fps);
+        let mid = m.timeline.frame(duration / 2., m.fps);
+        for i in (0..5).chain([mid, mid + 1, last, 0]) {
+            m.prepare(i)?;
+            pictures += 1;
+            let k = i.saturating_sub(m.origin()).min(m.frames.len() - 1);
+            let f = &m.frames[k];
+            // The program gives this to the graphics card without looking.
+            if f.len() != w * h * 3 && Planes::read(f, w, h).is_none() {
+                fault(format!("SIZE {} for {w}x{h}", f.len()));
+                break;
+            }
+        }
+    }
+    if !m.samples.is_empty() {
+        let n = (duration * m.rate as f64) as usize;
+        for start in [0, n / 2, n.saturating_sub(3000)] {
+            for i in start..(start + 6000).min(n) {
+                m.sample(i)?;
+                samples += 1
+            }
+        }
+    }
+    Ok((pictures, samples))
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let folder = PathBuf::from(args.next().expect("folder"));
+    let first: u64 = args.next().and_then(|v| v.parse().ok()).expect("number");
+    let count: u64 = args.next().and_then(|v| v.parse().ok()).expect("count");
+    let files: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    assert!(!files.is_empty(), "files");
+    // Most small films need two threads to have races.
+    bear_player::decoding_threads(2);
+    std::panic::set_hook(Box::new(|i| {
+        let place = i
+            .location()
+            .map_or(String::new(), |l| format!("{}:{}", l.file(), l.line()));
+        let text = i.to_string();
+        let text = text.lines().nth(1).unwrap_or_default();
+        FAULTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(format!("PANIC {place} {text}"));
+        if std::env::var_os("HOSTILE_TRACE").is_some() {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture())
+        }
+    }));
+    let begin = Instant::now();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let start = START.load(Relaxed);
+            if start > 0 && begin.elapsed().as_millis() as u64 > start + PATIENCE {
+                eprintln!("HANG");
+                std::process::abort()
+            }
+        }
+    });
+    let data: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    for case in first..first + count {
+        let mut d = Dice(case.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+        for _ in 0..4 {
+            d.next();
+        }
+        let i = d.below(files.len());
+        let mut b = data[i].clone();
+        let other = &data[d.below(data.len())];
+        if case >= files.len() as u64 {
+            damage(&mut d, &mut b, other)
+        }
+        let end = files[i].extension().unwrap_or_default().to_string_lossy();
+        let path = if matches!(&*end, "IFO" | "idx") {
+            beside(&folder, &files[i])
+        } else {
+            folder.join(format!("case-{case}.{end}"))
+        };
+        println!("{case} {}", files[i].display());
+        std::fs::write(&path, &b).unwrap();
+        let before = USED.load(Relaxed);
+        PEAK.store(before, Relaxed);
+        let start = begin.elapsed().as_millis() as u64;
+        START.store(start.max(1), Relaxed);
+        let result = std::panic::catch_unwind(|| {
+            let result = play(&path);
+            if matches!(&*end, "mp4" | "mov") && case % 3 == 0 {
+                mend(&path, &files[i])
+            }
+            result
+        });
+        START.store(0, Relaxed);
+        let time = begin.elapsed().as_millis() as u64 - start;
+        let peak = PEAK.load(Relaxed).saturating_sub(before) >> 20;
+        for f in std::mem::take(&mut *FAULTS.lock().unwrap_or_else(|e| e.into_inner())) {
+            let caught = if result.is_err() { "" } else { " (caught)" };
+            println!("! {f}{caught}")
+        }
+        if time > 4000 {
+            println!("! SLOW {time} ms")
+        }
+        if peak > 1000 {
+            println!("! LARGE {peak} MiB")
+        }
+        if path.parent() == Some(&folder) {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let _ = std::fs::write(&path, &data[i]);
+        }
+        // How far it came.
+        match result {
+            Ok(Ok((pictures, samples))) => println!("= {pictures} {samples}"),
+            Ok(Err(e)) => println!("- {}", e.lines().next().unwrap_or_default()),
+            Err(_) => (),
+        }
+    }
+}

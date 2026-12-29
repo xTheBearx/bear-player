@@ -2536,6 +2536,10 @@ impl Work<'_> {
         const BASE: [i32; 6] = [0, 1, 3, 7, 15, 31];
         let half = usize::from(self.p.halfpel);
         let mut d = [0; 2];
+        // The last code says that a block has no vector.
+        if code > 35 {
+            return None;
+        }
         for (i, d) in d.iter_mut().enumerate() {
             let part = if i == 0 { code % 6 } else { code / 6 };
             let value = if code == 35 {

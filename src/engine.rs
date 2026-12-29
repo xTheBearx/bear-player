@@ -63,61 +63,10 @@ impl Loader {
                             let facts = bear_player::details(&job.path, opened.as_mut().ok());
                             *report.lock().unwrap() = Some(Arc::new(facts))
                         }
-                        opened
+                        prepare(opened?, &job)
                     })
                     .map_err(|_| "Indexer failed".to_string())
-                    .and_then(|r| r)
-                    .and_then(|mut m| {
-                        let still = matches!(
-                            extension(&job.path).as_str(),
-                            "bmp" | "gif" | "png" | "jpg" | "jpeg"
-                        ) && m.frames.len() == 1
-                            && !m.is_streaming();
-                        if still {
-                            m.timeline = Default::default();
-                            m.fps = 1. / job.slide;
-                        }
-                        let mut state = Playback::new(m)?;
-                        state.still = still;
-                        if state.audio && !state.video {
-                            state.art =
-                                std::panic::catch_unwind(|| cover(&job.path)).ok().flatten();
-                        }
-                        state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
-                        static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> =
-                            std::sync::OnceLock::new();
-                        if let Some(f) = FALLBACK.get_or_init(|| {
-                            for path in std::env::var_os("BEAR_SUBTITLE_FONT")
-                                .map(PathBuf::from)
-                                .into_iter()
-                                .chain([
-                                    PathBuf::from("C:/Windows/Fonts/arial.ttf"),
-                                    PathBuf::from(
-                                        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-                                    ),
-                                ])
-                            {
-                                if let Ok(raw) = fs::read(path)
-                                    && let Ok(font) = Font::from_bytes(raw, Default::default())
-                                {
-                                    return Some(Arc::new(font));
-                                }
-                            }
-                            None
-                        }) {
-                            state.fonts.push(f.clone());
-                        }
-                        let path = job.path.with_extension("chapters");
-                        if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
-                            && let Ok(s) = fs::read_to_string(path)
-                        {
-                            state.chapters.extend(bear_player::chapters::sidecar(&s));
-                        }
-                        state.chapters.retain(|(t, _)| *t < state.duration);
-                        state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
-                        state.chapters.dedup_by(|a, b| a.0 == b.0);
-                        Ok(state)
-                    });
+                    .and_then(|r| r);
                     let _ = job.reply.send(result);
                 }
             });
@@ -256,8 +205,8 @@ pub struct Playback {
 impl Playback {
     pub fn new(mut media: Media) -> OpenResult {
         media.enable_recovery();
-        let size = media.w * media.h * 3;
-        let capacity = (48 * 1024 * 1024 / size.max(1)).clamp(1, 6);
+        let size = (media.w, media.h);
+        let capacity = (48 * 1024 * 1024 / (size.0 * size.1 * 3).max(1)).clamp(1, 6);
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
         let mut state = Self {
@@ -301,11 +250,7 @@ impl Playback {
             fonts: media
                 .take_fonts()
                 .into_iter()
-                .filter_map(|v| {
-                    std::panic::catch_unwind(|| Font::from_bytes(v, Default::default()))
-                        .ok()?
-                        .ok()
-                })
+                .filter_map(Font::from_bytes)
                 .map(Arc::new)
                 .collect(),
             first_field: None,
@@ -338,7 +283,11 @@ impl Playback {
                         job = newer
                     }
                     let has = (video, audio);
-                    if let Err(e) = produce(&mut media, &job, has, duration, &stop, &wish) {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        produce(&mut media, &job, (has, size), duration, &stop, &wish)
+                    }));
+                    let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
+                    if let Err(e) = result {
                         let _ = job.output.send(Err(e));
                     }
                 }
@@ -492,10 +441,19 @@ impl Playback {
         Ok(ready)
     }
 }
+/// The colours of a picture, unless it is RGB. What follows relies on the size
+/// of the picture, and the graphics card reads it without looking.
+fn planes(pixels: &[u8], (w, h): (usize, usize)) -> Result<Option<Planes>, String> {
+    let planes = Planes::read(pixels, w, h);
+    if planes.is_none() && pixels.len() != w * h * 3 {
+        return Err("A picture does not have the size of the video".into());
+    }
+    Ok(planes)
+}
 fn produce(
     media: &mut Media,
     job: &Seek,
-    (video, audio): (bool, bool),
+    ((video, audio), size): ((bool, bool), (usize, usize)),
     duration: f64,
     stop: &Arc<AtomicBool>,
     wish: &Mutex<Wish>,
@@ -504,13 +462,16 @@ fn produce(
         for index in 0.. {
             let start = Instant::now();
             media.keep_planes(wish.lock().unwrap().card);
-            let image = media.next_rtp_frame()?.map(|pixels| Image {
-                index,
-                info: media.info.clone(),
-                field: media.first_field,
-                planes: Planes::read(&pixels, media.w, media.h),
-                pixels,
-            });
+            let image = match media.next_rtp_frame()? {
+                Some(pixels) => Some(Image {
+                    index,
+                    info: media.info.clone(),
+                    field: media.first_field,
+                    planes: planes(&pixels, size)?,
+                    pixels,
+                }),
+                None => None,
+            };
             let last = image.is_none();
             let pcm = if audio && !last {
                 let boundary =
@@ -599,7 +560,7 @@ fn produce(
                     index: base + frame,
                     info: media.info.clone(),
                     field: media.first_field,
-                    planes: Planes::read(&media.frames[index], media.w, media.h),
+                    planes: planes(&media.frames[index], size)?,
                     // Fixed-stride Y4M can always reload the same frame on a seek.
                     pixels: if media.is_streaming()
                         && media.frames.len() == 1
@@ -709,6 +670,54 @@ pub struct Art {
     pub data: Vec<u8>,
     pub w: usize,
     pub h: usize,
+}
+/// Everything else that a player needs of an open file.
+fn prepare(mut m: Media, job: &Request) -> OpenResult {
+    let still = matches!(
+        extension(&job.path).as_str(),
+        "bmp" | "gif" | "png" | "jpg" | "jpeg"
+    ) && m.frames.len() == 1
+        && !m.is_streaming();
+    if still {
+        m.timeline = Default::default();
+        m.fps = 1. / job.slide;
+    }
+    let mut state = Playback::new(m)?;
+    state.still = still;
+    if state.audio && !state.video {
+        state.art = cover(&job.path);
+    }
+    state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
+    static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> = std::sync::OnceLock::new();
+    if let Some(f) = FALLBACK.get_or_init(|| {
+        for path in std::env::var_os("BEAR_SUBTITLE_FONT")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([
+                PathBuf::from("C:/Windows/Fonts/arial.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            ])
+        {
+            if let Ok(raw) = fs::read(path)
+                && let Some(font) = Font::from_bytes(raw)
+            {
+                return Some(Arc::new(font));
+            }
+        }
+        None
+    }) {
+        state.fonts.push(f.clone());
+    }
+    let path = job.path.with_extension("chapters");
+    if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
+        && let Ok(s) = fs::read_to_string(path)
+    {
+        state.chapters.extend(bear_player::chapters::sidecar(&s));
+    }
+    state.chapters.retain(|(t, _)| *t < state.duration);
+    state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+    state.chapters.dedup_by(|a, b| a.0 == b.0);
+    Ok(state)
 }
 fn cover(path: &std::path::Path) -> Option<Art> {
     use std::io::Read;

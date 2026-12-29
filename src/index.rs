@@ -123,7 +123,14 @@ pub fn open_interruptible(
     track: usize,
     cancel: Arc<AtomicBool>,
 ) -> Result<crate::Media, String> {
-    interruptible(cancel, || crate::Media::playback_track(path, track))
+    interruptible(cancel, || {
+        if !crate::network::remote(path) {
+            // A title of a disc seems to lie in the file of its tables.
+            let table = path.parent().filter(|p| p.is_file());
+            crate::system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
+        }
+        crate::Media::playback_track(path, track)
+    })
 }
 pub(crate) fn interruptible<T>(
     cancel: Arc<AtomicBool>,

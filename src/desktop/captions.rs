@@ -197,7 +197,7 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
                     if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
                         dest.set_bottom(h - 4)
                     }
-                    if tex.update(None, &f.rgba(), f.w * 4).is_ok() {
+                    if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
                         let _ = c.copy(&tex, None, dest);
                     }
                 }

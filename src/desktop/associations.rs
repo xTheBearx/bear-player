@@ -143,7 +143,7 @@ impl Picker {
 #[cfg(any(windows, test))]
 fn windows_command(exe: &Path, items: &[Format]) -> Command {
     // Never interpolate the installation path into PowerShell source.
-    let mut command = Command::new("powershell.exe");
+    let mut command = bear_player::system::program("powershell");
     command
         .env("BEAR_EXE", exe)
         .env(
@@ -183,9 +183,7 @@ Start-Process 'ms-settings:defaultapps?registeredAppUser=Bear%20Player'
 #[cfg(windows)]
 fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
     use std::os::windows::process::CommandExt;
-    let output = windows_command(exe, items)
-        .creation_flags(0x08000000)
-        .output()?;
+    let output = windows_command(exe, items).output()?;
     if !output.status.success() {
         return Err(std::io::Error::other(
             String::from_utf8_lossy(&output.stderr).to_string(),

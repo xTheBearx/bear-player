@@ -120,7 +120,7 @@ fn stage(
                         art.h as u32,
                     ) {
                         let scale = size as f64 / art.w.max(art.h) as f64;
-                        if tex.update(None, &art.data, art.w * 3).is_ok() {
+                        if upload(&mut tex, &art.data, art.w * 3).is_ok() {
                             let _ = c.copy(
                                 &tex,
                                 None,
@@ -298,8 +298,7 @@ fn stage(
                             }
                         })?;
                     } else {
-                        tex.update(None, data, width * 3)
-                            .map_err(|e| e.to_string())?;
+                        upload(tex, data, width * 3)?;
                     }
                     surface.uploaded = Some(key);
                 }
@@ -337,8 +336,7 @@ fn stage(
                         );
                     }
                     let tex = surface.second.as_mut().unwrap();
-                    tex.update(None, pixels, r.w * 3)
-                        .map_err(|e| e.to_string())?;
+                    upload(tex, pixels, r.w * 3)?;
                     c.copy(
                         &*tex,
                         None,
@@ -1301,8 +1299,7 @@ pub(super) fn present(
         let mut tex = creator
             .create_texture_streaming(PixelFormatEnum::RGB24, 224, 126)
             .map_err(|e| e.to_string())?;
-        tex.update(None, &tile.data, 224 * 3)
-            .map_err(|e| e.to_string())?;
+        upload(&mut tex, &tile.data, 224 * 3)?;
         fill(b.c, rect(x - 3, floor - 160, 230, 156), theme.panel);
         look::frame(b.c, rect(x - 4, floor - 161, 232, 158), theme.edge);
         b.c.copy(&tex, None, rect(x, floor - 157, 224, 126))?;
@@ -1830,19 +1827,14 @@ pub(super) fn present(
                     PixelFormatEnum::RGB24,
                     pic.width as u32,
                     pic.height as u32,
-                ) && tex
-                    .update(None, &pic.composite(selected), pic.width * 3)
-                    .is_ok()
+                ) && upload(&mut tex, &pic.composite(selected), pic.width * 3).is_ok()
                 {
                     surface.disc = Some((ui.disc_revision, selected, tex));
                 }
             } else if let Some((_, old, tex)) = &mut surface.disc
                 && (menu_changed || *old != selected)
             {
-                if tex
-                    .update(None, &pic.composite(selected), pic.width * 3)
-                    .is_ok()
-                {
+                if upload(tex, &pic.composite(selected), pic.width * 3).is_ok() {
                     *old = selected;
                 } else {
                     surface.disc = None;

@@ -15,6 +15,9 @@ fn main() {
     if var("CARGO_CFG_TARGET_ENV") == "msvc" {
         // The linker of Microsoft reads resource files.
         println!("cargo:rustc-link-arg-bins={}", res.display());
+        // Libraries come from the folder of Windows only, even those that it
+        // loads before the program can ask for this. See src/system.rs.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         return;
     }
     // That of GNU wants an object, which a tool next to it makes.

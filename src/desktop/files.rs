@@ -17,7 +17,6 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
     let many = matches!(d, Dialog::Open | Dialog::Add);
     #[cfg(target_os = "windows")]
     let output = {
-        use std::os::windows::process::CommandExt;
         let spec = match d {
             Dialog::Folder => "$d=New-Object System.Windows.Forms.FolderBrowserDialog",
             Dialog::Save => {
@@ -44,8 +43,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
         let script = format!(
             "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{spec};if($d.ShowDialog() -eq 'OK'){{$d.{field}}}"
         );
-        Command::new("powershell.exe")
-            .creation_flags(0x08000000)
+        bear_player::system::program("powershell")
             .args(["-NoProfile", "-STA", "-Command", &script])
             .output()
     };

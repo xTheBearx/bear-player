@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
@@ -58,13 +58,7 @@ impl Drop for Transfer {
 impl Transfer {
     fn start(url: &str) -> Result<Self, String> {
         check(url)?;
-        let mut command = Command::new("curl");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
+        let mut child = crate::system::program("curl")
             .args([
                 "--disable",
                 "--globoff",
