@@ -1,7 +1,7 @@
 name: Two hour playback
-on:
-  release:
-    types: [published]
+# Only by hand: Actions, Two hour playback, Run workflow. It takes more than two
+# hours of workflow time.
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:

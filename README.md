@@ -489,7 +489,7 @@ Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the 
 
 Use dummy SDL drivers and run `cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture` to exercise 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps. Each short raw Y4M source has 12 different frames. The test verifies presentation order and pixel values while reporting actual speed. A successful order check does not imply real-time performance.
 
-The Desktop, Two hour playback and Large media workflows run only when a tagged GitHub release is published. Branch pushes, pull requests and tag pushes alone do not trigger them.
+The Desktop and Large media workflows run only when a tagged GitHub release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. The Two hour playback workflow never starts by itself: choose it under Actions on GitHub and press Run workflow.
 
 The Large media workflow tests one fully allocated 1080p50 Y4M file at a time. To run locally, set BEAR_DENSE_GB to 10 or 25 and run `cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture`. Provide free space in your temporary directory for the requested file plus overhead. Set the variable to 0 for a 128 MB smoke test. The test checks every frame number, a mid-playback pause, five paused seeks and final resume. The separate 4 GiB MP4 test covers AVC with audio.
 
