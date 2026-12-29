@@ -9,7 +9,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The Linux package needs a C library as new as the one of this system.
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
@@ -31,9 +30,14 @@ jobs:
         run: python3 tests/network.py
       - if: runner.os == 'Linux'
         run: python3 tests/codecs.py
-      - run: cargo build --release --locked
+      - if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      # For systems as old as Debian 8. The test installs the package on some.
       - if: runner.os == 'Linux'
-        run: python3 packaging/linux.py
+        # Both files that are uploaded have to be in one folder.
+        run: packaging/linux-old.sh && cp target/old/release/bear-player target/release/
+      - if: runner.os == 'Linux'
+        run: python3 tests/distros.py --jobs 2 debian:8 ubuntu:16.04 ubuntu:22.04 debian:12
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -53,11 +57,12 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev ffmpeg
       - run: rustup toolchain install 1.93.0 --profile minimal
       - run: cargo +1.93.0 test --locked --lib
-      - run: cargo +1.93.0 build --release --locked --bin bear-player
-      - run: python3 packaging/linux.py
+      - run: packaging/linux-old.sh
+      # There is no image of Debian 8 for ARM64.
+      - run: python3 tests/distros.py --jobs 2 debian:9 ubuntu:16.04 ubuntu:22.04 debian:12
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bear-player-arm64
@@ -164,9 +169,9 @@ jobs:
               start, "## Download Bear Player", "",
               "| System | Installer |", "|---|---|",
               "| Windows x64 | " + link("Windows setup (.exe)", "bear-player-setup.exe") + " |",
-              "| Debian, Ubuntu or Mint · Intel/AMD 64-bit | " +
+              "| Debian 8, Ubuntu 16.04, Mint 18 or newer · Intel/AMD 64-bit | " +
                   link("Linux amd64 (.deb)", f"bear-player_{version}_amd64.deb") + " |",
-              "| Debian or Ubuntu · ARM64 | " +
+              "| Debian 9, Ubuntu 16.04 or newer · ARM64 | " +
                   link("Linux ARM64 (.deb)", f"bear-player_{version}_arm64.deb") + " |",
               "", link("Standalone Windows player", "bear-player.exe") + " · " +
                   link("Public signing certificate", "Bear-Player.cer"),

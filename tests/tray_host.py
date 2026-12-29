@@ -73,8 +73,12 @@ def session():
         sizes = [(w, h, len(data)) for w, h, data in props["IconPixmap"]]
         if props["IconName"] or sizes != [(n, n, 4*n*n) for n in (32, 64)]:
             raise ValueError(f"unexpected tray icon {props['IconName']!r} {sizes}")
-        if any(len(set(data)) < 10 or set(data[::4]) != {255} for _, _, data in props["IconPixmap"]):
-            raise ValueError("empty or transparent tray icon")
+        for n, _, data in props["IconPixmap"]:
+            # Only the round corners are transparent.
+            solid = [v == 255 for v in data[::4]]
+            corners = [solid[0], solid[n-1], solid[-n], solid[-1]]
+            if len(set(data)) < 10 or any(corners) or sum(solid) < 0.9*n*n:
+                raise ValueError("empty or transparent tray icon")
         item("Activate", "(ii)", 0, 0)
         item("Activate", "(ii)", 0, 0)
         for status in ("Playing", "Paused"):

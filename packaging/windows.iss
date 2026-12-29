@@ -1,5 +1,5 @@
 #ifndef Version
-  #define Version "0.6.1"
+  #define Version "0.6.2"
 #endif
 [Setup]
 #ifdef SignedBuild

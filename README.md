@@ -57,7 +57,7 @@ Films, captions, fonts, playlists and repairs all take their data from files tha
 
 ## Installation and updates
 
-Download the installer for your platform from [GitHub Releases](https://github.com/xTheBearx/bear-player/releases). Run `bear-player-setup.exe` on 64-bit Windows. The wizard installs for your account, offers a desktop shortcut and can launch the player. On Debian, Ubuntu or Mint, open the matching amd64 or arm64 `.deb` with a graphical package installer. Installing Bear Player leaves existing file defaults alone.
+Download the installer for your platform from [GitHub Releases](https://github.com/xTheBearx/bear-player/releases). Run `bear-player-setup.exe` on 64-bit Windows. The wizard installs for your account, offers a desktop shortcut and can launch the player. On Linux, open the matching amd64 or arm64 `.deb` with a graphical package installer. It works on Debian 8 (9 on ARM64), Ubuntu 16.04, Linux Mint 18 and everything newer that is based on them. Installing Bear Player leaves existing file defaults alone.
 
 Choose **File → Check for updates** to compare your installed version with the latest stable GitHub release. Checks run on demand, including in private mode. **Open installer and quit** downloads the matching installer, checks who signed it and verifies its length and SHA-256, then opens it and closes the player. Confirm the upgrade in the installer. On Linux, configure a package installer as the handler for `.deb` files. If a download or verification fails the player stays open. If a release has just appeared, wait for the installers to be published and check again.
 
@@ -65,7 +65,7 @@ The updater uses curl and needs public HTTPS access to GitHub. Every release has
 
 ## Packages
 
-The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. The packager checks the extracted executable against the release binary. Build from the repository root after the release build with `python3 packaging/linux.py` on Linux (Python 3.11+ and dpkg) or `.\packaging\windows.ps1` in PowerShell on Windows (Inno Setup 6 or 7). The Windows packaging script tests installation and removal in a fresh temporary directory unless the account already has Bear Player installed.
+The Windows installer is a per-user Inno Setup package with a Start menu entry and an uninstaller. The Linux package targets Debian-based desktops. `packaging/linux-old.sh` builds it in a container with Ubuntu 14.04, so that the player needs no newer C library than glibc 2.18, and with SDL inside, as old systems have one that is too old. It needs Docker, Rust 1.93, Python 3.11+ and dpkg. `python3 tests/distros.py` then installs the package on Debian 8 to 13 and Ubuntu 16.04 to 26.04 and plays a film on each. Ubuntu 14.04 itself is left out because its touch library stops every program of this kind. After an ordinary release build, `python3 packaging/linux.py` makes a package for systems as new as yours. The packager checks the extracted executable against the release binary. On Windows, build with `.\packaging\windows.ps1` in PowerShell (Inno Setup 6 or 7). The Windows packaging script tests installation and removal in a fresh temporary directory unless the account already has Bear Player installed.
 
 ### Self-signing on Windows
 
@@ -489,7 +489,7 @@ Set BEAR_SOAK to the same dense test movie and use the same SDL settings as the 
 
 Use dummy SDL drivers and run `cargo test --release --locked --bin bear-player display_matrix -- --ignored --nocapture` to exercise 720p, 1080p and 4K at 24, 25, 30, 50, 60 and 120 fps. Each short raw Y4M source has 12 different frames. The test verifies presentation order and pixel values while reporting actual speed. A successful order check does not imply real-time performance.
 
-The Desktop, Two hour playback and Large media workflows run only when a tagged GitHub release is published. Branch pushes, pull requests and tag pushes alone do not trigger them.
+The Desktop and Large media workflows run only when a tagged GitHub release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. The Two hour playback workflow never starts by itself: choose it under Actions on GitHub and press Run workflow.
 
 The Large media workflow tests one fully allocated 1080p50 Y4M file at a time. To run locally, set BEAR_DENSE_GB to 10 or 25 and run `cargo test --release --locked --bin bear-player dense_movie -- --ignored --nocapture`. Provide free space in your temporary directory for the requested file plus overhead. Set the variable to 0 for a 128 MB smoke test. The test checks every frame number, a mid-playback pause, five paused seeks and final resume. The separate 4 GiB MP4 test covers AVC with audio.
 

@@ -112,7 +112,7 @@ for name, version in sorted(used):
     else:
         out += "\nPart of the project of sdl2, whose license stands above.\n"
         for part, file in [
-            ("SDL, included in the Windows version", "LICENSE.txt"),
+            ("SDL, included in the Windows version and the Linux packages", "LICENSE.txt"),
             ("HIDAPI, part of SDL", "src/hidapi/LICENSE-bsd.txt"),
             ("Conversion of YUV pictures, part of SDL", "src/video/yuv2rgb/LICENSE"),
         ]:
