@@ -45,6 +45,9 @@ macro_rules! word {
 }
 word!(i32);
 word!(i64);
+// The larger functions below are inlined for the processor's vectors. Without
+// optimization that would put the values of all sizes on the stack at once.
+
 /// Eight independent transforms side by side.
 #[derive(Clone, Copy, Default)]
 #[repr(align(32))]
@@ -115,7 +118,7 @@ fn butterfly_if<T: Word>(t: &mut Lanes<T>, a: usize, b: usize, flip: bool) {
 }
 /// The part of a cosine transform of 1 << N values that follows the one of
 /// half the size.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct_step<T: Word, const N: usize>(t: &mut Lanes<T>) {
     let (n0, n1, n2, n3) = (1 << N, 1 << (N - 1), 1 << (N - 2), 1 << N >> 3);
     if N == 2 {
@@ -169,7 +172,7 @@ fn dct_step<T: Word, const N: usize>(t: &mut Lanes<T>) {
         butterfly(t, i, n0 - 1 - i);
     }
 }
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct<T: Word, const N: u32>(t: &mut Lanes<T>) {
     let t = &mut t[..1 << N];
     for i in 0..1 << N {
@@ -189,7 +192,7 @@ fn dct<T: Word, const N: u32>(t: &mut Lanes<T>) {
         dct_step::<T, 5>(t);
     }
 }
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn adst4<T: Word>(t: &mut Lanes<T>) {
     let [a, b, c, d] = [t[0], t[1], t[2], t[3]];
     let zero = V::default();
@@ -206,7 +209,7 @@ fn adst4<T: Word>(t: &mut Lanes<T>) {
     t[3] = x0.zip(x1, T::plus).zip(x3, |a, b| a.minus(b).round(14));
 }
 /// Rotate two pairs, then add and subtract them before rounding.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn join<T: Word>(
     t: &mut Lanes<T>,
     [a, b]: [usize; 2],
@@ -227,7 +230,7 @@ fn join<T: Word>(
     }
 }
 /// Transforms of 8 (N = 3) and 16 values.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
     let n = 1usize << N;
     let t = &mut t[..n];
@@ -301,7 +304,7 @@ fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
 }
 /// Transform lines of `1 << log` values. (A closure would be compiled without
 /// the wider instructions of the function around it.)
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn line<T: Word>(t: &mut Lanes<T>, log: u32, sine: bool) {
     match (log, sine) {
         (2, false) => dct::<T, 2>(t),
@@ -314,7 +317,7 @@ fn line<T: Word>(t: &mut Lanes<T>, log: u32, sine: bool) {
     }
 }
 /// The whole transform of a block of N values squared.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn square<T: Word, const N: usize>(
     values: &mut [i32; 1024],
     kind: usize,
