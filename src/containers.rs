@@ -38,16 +38,10 @@ impl Media {
     ) -> Option<()> {
         self.picture_sized(data, depth, chroma, signal, (self.w, self.h))
     }
-    /// Whether pictures may stay as they were stored, see `planes`.
-    pub fn keep_planes(&mut self, on: bool) {
-        self.planar = on
-    }
-    /// The colours of the picture just decoded, unless it is RGB.
-    pub fn planes(&self, picture: &[u8]) -> Option<color::Planes> {
-        let (depth, chroma, signal) = self.native?;
-        (picture.len() != self.w * self.h * 3)
-            .then(|| signal.planes(depth, chroma))
-            .flatten()
+    /// Leave pictures unconverted that this card can convert. `Planes::read`
+    /// tells how they are stored.
+    pub fn keep_planes(&mut self, card: color::Card) {
+        self.card = card
     }
     /// Queue a picture whose size may differ from the first one's.
     pub(super) fn picture_sized(
@@ -64,14 +58,12 @@ impl Media {
             self.frames.push(data.to_vec());
             return Some(());
         }
-        // A single pixel would be as long as its colours.
-        if self.planar
-            && (w, h) == (self.w, self.h)
-            && w * h > 1
-            && data.len() == chroma.samples(w, h)
-            && signal.planes(depth, chroma).is_some()
+        let planes = color::Planes::new(depth, chroma, signal, (w, h));
+        if (w, h) == (self.w, self.h)
+            && planes.fits(self.card)
+            && let Some(picture) = planes.pack(data, w, h)
         {
-            self.frames.push(data.to_vec());
+            self.frames.push(picture);
             return Some(());
         }
         let mut rgb = signal.convert(data, w, h, depth, chroma)?;
@@ -221,37 +213,90 @@ pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
 }
 #[test]
 fn planes_stay_only_where_they_can_be_drawn() {
-    use color::{Chroma, Planes, Signal};
-    let mut m = Media {
-        w: 5,
-        h: 3,
-        ..Media::default()
-    };
-    let data: Vec<u8> = (0..5 * 3 + 2 * 3 * 2).map(|i| 40 + 5 * i).collect();
+    use color::{Basic, Card, Chroma, Planes, Signal};
     let signal = |matrix, full, transfer| Signal {
         matrix,
         full,
         transfer,
         ..Signal::default()
     };
-    for (signal, wanted) in [
-        (signal(6, false, 6), Some(Planes::Standard)),
-        (signal(2, false, 2), Some(Planes::Standard)),
-        (signal(1, false, 1), Some(Planes::High)),
-        (signal(5, true, 1), Some(Planes::Full)),
-        (signal(1, true, 1), None),
-        (signal(9, false, 14), None),
-        (signal(1, false, 16), None),
-    ] {
-        for on in [false, true] {
+    let cases = [
+        (8, Chroma::C420, signal(6, false, 6), Some(Basic::Standard)),
+        (8, Chroma::C420, signal(2, false, 2), Some(Basic::Standard)),
+        (8, Chroma::C420, signal(1, false, 1), Some(Basic::High)),
+        (8, Chroma::C420, signal(5, true, 1), Some(Basic::Full)),
+        (8, Chroma::C420, signal(1, true, 1), None),
+        (8, Chroma::C420, signal(1, false, 16), None),
+        // These are as long as RGB without the tag.
+        (8, Chroma::C444, signal(1, false, 1), None),
+        (10, Chroma::C420, signal(9, false, 16), None),
+        (10, Chroma::Mono, signal(9, false, 18), None),
+        (12, Chroma::C422, signal(1, false, 1), None),
+        (16, Chroma::Rgb, signal(0, true, 1), None),
+    ];
+    let sizes = [(6, 4), (5, 4), (6, 3), (5, 3)];
+    let all = sizes
+        .iter()
+        .flat_map(|s| cases.iter().map(move |c| (*s, *c)));
+    for ((w, h), (depth, chroma, signal, basic)) in all {
+        // SDL has no odd sizes.
+        let basic = basic.filter(|_| (w, h) == (6, 4));
+        let mut m = Media {
+            w,
+            h,
+            ..Media::default()
+        };
+        let n = chroma.samples(w, h);
+        let data: Vec<u8> = (0..n * if depth == 8 { 1 } else { 2 })
+            .map(|i| {
+                if depth == 8 || i % 2 == 0 {
+                    40 + (3 * i % 150) as u8
+                } else {
+                    i as u8 % 3
+                }
+            })
+            .collect();
+        let rgb = signal.convert(&data, w, h, depth, chroma).unwrap();
+        for card in [Card::Nothing, Card::Fixed, Card::Any] {
             m.frames.clear();
-            m.keep_planes(on);
-            m.picture(&data, 8, Chroma::C420, signal).unwrap();
-            let planes = m.planes(&m.frames[0]);
-            assert_eq!(planes, wanted.filter(|_| on), "{signal:?}");
-            let rgb = signal.convert(&data, 5, 3, 8, Chroma::C420).unwrap();
-            let shown = planes.map_or(m.frames[0].clone(), |p| p.rgb(&data, 5, 3).unwrap());
-            assert_eq!(shown, rgb)
+            m.keep_planes(card);
+            m.picture(&data, depth, chroma, signal).unwrap();
+            let planes = Planes::read(&m.frames[0], w, h);
+            let kept = card == Card::Any || card == Card::Fixed && basic.is_some();
+            assert_eq!(planes.is_some(), kept, "{signal:?}");
+            let shown = planes.map_or(m.frames[0].clone(), |p| {
+                assert_eq!(
+                    (p.basic(), p),
+                    (basic, Planes::new(depth, chroma, signal, (w, h)))
+                );
+                p.rgb(&m.frames[0], w, h).unwrap()
+            });
+            assert_eq!(shown, rgb);
+            let Some(p) = planes.filter(|_| signal.transfer < 16) else {
+                continue;
+            };
+            // The numbers for a program give the same.
+            let recipe = p.recipe();
+            let list = p.list(w, h);
+            for i in 0..w * h {
+                let s: Vec<f32> = (0..3)
+                    .map(|k| {
+                        let (at, line, _) = *list.get(k).unwrap_or(&list[0]);
+                        let (x, y) = if k == 0 { (1, 1) } else { p.factors() };
+                        let at = at + (i / w / y * line + i % w / x) * p.sample();
+                        if depth == 8 {
+                            data[at] as f32 / 255.
+                        } else {
+                            u16::from_le_bytes([data[at], data[at + 1]]) as f32 / 65535.
+                        }
+                    })
+                    .collect();
+                for (k, r) in recipe.rows.iter().enumerate() {
+                    let v = r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + r[3];
+                    let v = v.clamp(0., 1.) * 255.;
+                    assert!((v - rgb[3 * i + k] as f32).abs() < 1.6, "{p:?} {i} {k} {v}")
+                }
+            }
         }
     }
 }

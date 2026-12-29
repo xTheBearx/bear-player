@@ -198,7 +198,7 @@ fn compare_rows() {
 
 // Colour description indices use H.273. Unspecified streams keep the
 // historical limited-range BT.601 path, including SIMD rounding.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Signal {
     pub full: bool,
     pub primaries: usize,
@@ -239,9 +239,19 @@ impl Chroma {
                 .map_or(0, |(x, y)| 2 * w.div_ceil(x) * h.div_ceil(y))
     }
 }
-/// Colours of 4:2:0 pictures with 8 bits that graphics cards can convert.
+/// What a graphics card can do with colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Card {
+    #[default]
+    Nothing,
+    /// Ordinary video, see `Basic`.
+    Fixed,
+    /// Everything, with a program.
+    Any,
+}
+/// Colours of 4:2:0 pictures with 8 bits that every card can convert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Planes {
+pub enum Basic {
     /// BT.601 with limited range.
     Standard,
     /// BT.709 with limited range.
@@ -249,28 +259,220 @@ pub enum Planes {
     /// BT.601 with full range.
     Full,
 }
-impl Planes {
-    /// Convert a picture as if it had been decoded to RGB.
-    pub fn rgb(self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
-        let signal = Signal {
-            matrix: if self == Self::High { 1 } else { 6 },
-            full: self == Self::Full,
-            ..Signal::default()
-        };
-        signal.convert(data, w, h, 8, Chroma::C420)
-    }
+/// How a picture is stored that is not converted to RGB. A tag behind the
+/// samples tells it apart from RGB and keeps this together with the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Planes {
+    depth: usize,
+    chroma: Chroma,
+    signal: Signal,
+    /// Width and height are even.
+    even: bool,
 }
-impl Signal {
-    /// How a card can convert such pictures, if it can.
-    pub(crate) fn planes(self, depth: usize, chroma: Chroma) -> Option<Planes> {
-        if depth != 8 || chroma != Chroma::C420 || matches!(self.transfer, 16 | 18) {
+/// Length of the tag.
+const TAG: usize = 8;
+/// What a program needs to know to show planes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recipe {
+    /// Red, green and blue, each as weights of the three planes and a
+    /// constant. Samples and colours reach from 0 to 1.
+    pub rows: [[f32; 4]; 3],
+    /// 0 for standard range, 1 for PQ and 2 for HLG.
+    pub transfer: f32,
+    /// Primaries of BT.2020 become those of BT.709.
+    pub wide: bool,
+    /// Weights of the colours in the luma.
+    pub luma: [f32; 3],
+}
+impl Planes {
+    pub(crate) fn new(
+        depth: usize,
+        chroma: Chroma,
+        signal: Signal,
+        (w, h): (usize, usize),
+    ) -> Self {
+        Self {
+            depth,
+            chroma,
+            signal,
+            even: w % 2 == 0 && h % 2 == 0,
+        }
+    }
+    /// Whether a card of this kind can show it.
+    pub(crate) fn fits(self, card: Card) -> bool {
+        match card {
+            Card::Nothing => false,
+            Card::Fixed => self.basic().is_some(),
+            Card::Any => (8..=16).contains(&self.depth),
+        }
+    }
+    /// The picture with its tag, unless that could be taken for RGB.
+    pub(crate) fn pack(self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+        let s = self.signal;
+        let tag = [
+            self.depth,
+            self.chroma as usize,
+            s.full as usize,
+            s.primaries,
+            s.transfer,
+            s.matrix,
+            0,
+            0,
+        ];
+        let tag = tag.map(|v| u8::try_from(v).ok());
+        let size = data.len() + TAG;
+        if data.len() != self.bytes(w, h) || size == w * h * 3 || tag.contains(&None) {
             return None;
         }
-        match (self.matrix, self.full) {
+        let mut out = Vec::with_capacity(size);
+        out.extend_from_slice(data);
+        out.extend(tag.iter().flatten());
+        Some(out)
+    }
+    /// How a picture is stored, or None for RGB.
+    pub fn read(picture: &[u8], w: usize, h: usize) -> Option<Self> {
+        if picture.len() == w * h * 3 {
+            return None;
+        }
+        let tag = picture.last_chunk::<TAG>()?.map(usize::from);
+        use Chroma::*;
+        let list = [Mono, C420, C422, C440, C411, C410, C444, Rgb];
+        let own = Self {
+            depth: tag[0],
+            chroma: *list.get(tag[1])?,
+            signal: Signal {
+                full: tag[2] == 1,
+                primaries: tag[3],
+                transfer: tag[4],
+                matrix: tag[5],
+            },
+            even: w % 2 == 0 && h % 2 == 0,
+        };
+        (picture.len() == own.bytes(w, h) + TAG).then_some(own)
+    }
+    fn bytes(self, w: usize, h: usize) -> usize {
+        self.chroma.samples(w, h) * self.sample()
+    }
+    /// Bytes of a sample. Two are in little-endian order.
+    pub fn sample(self) -> usize {
+        if self.depth == 8 { 1 } else { 2 }
+    }
+    /// Place, width and height of each plane. There is only one without
+    /// colours.
+    pub fn list(self, w: usize, h: usize) -> Vec<(usize, usize, usize)> {
+        let mut out = vec![(0, w, h)];
+        if let Some((x, y)) = self.chroma.factors() {
+            let (cw, ch) = (w.div_ceil(x), h.div_ceil(y));
+            let n = self.sample();
+            out.extend([w * h, w * h + cw * ch].map(|at| (at * n, cw, ch)))
+        }
+        out
+    }
+    /// Pixels a sample of the colours covers, across and down.
+    pub fn factors(self) -> (usize, usize) {
+        self.chroma.factors().unwrap_or((1, 1))
+    }
+    /// Convert a picture as if it had been decoded to RGB.
+    pub fn rgb(self, picture: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+        let data = picture.get(..self.bytes(w, h))?;
+        self.signal.convert(data, w, h, self.depth, self.chroma)
+    }
+    /// The colours, if every card can convert them. SDL has no odd sizes.
+    pub fn basic(self) -> Option<Basic> {
+        let s = self.signal;
+        let plain = self.depth == 8 && self.chroma == Chroma::C420 && self.even;
+        if !plain || matches!(s.transfer, 16 | 18) {
+            return None;
+        }
+        match (s.matrix, s.full) {
             (4 | 7..=10, _) | (1, true) => None,
-            (1, false) => Some(Planes::High),
-            (_, false) => Some(Planes::Standard),
-            (_, true) => Some(Planes::Full),
+            (1, false) => Some(Basic::High),
+            (_, false) => Some(Basic::Standard),
+            (_, true) => Some(Basic::Full),
+        }
+    }
+    pub fn recipe(self) -> Recipe {
+        let s = self.signal;
+        let m = s.mixing(self.depth);
+        // Samples as the card sees them, and colours up to 1 in place of 255.
+        let unit = if self.depth == 8 { 255. } else { 65535. } / 255.;
+        let gain = m.gain * unit;
+        let rows = if self.chroma == Chroma::Rgb {
+            // The planes are green, blue and red.
+            let low = -m.black * m.gain / 255.;
+            [
+                [0., 0., gain, low],
+                [gain, 0., 0., low],
+                [0., gain, 0., low],
+            ]
+        } else {
+            let colours = self.chroma != Chroma::Mono;
+            m.weights.map(|[u, v]| {
+                let [u, v] = if colours { [u, v] } else { [0.; 2] };
+                let low = -(m.black * m.gain + m.half * (u + v)) / 255.;
+                [gain, u * unit, v * unit, low]
+            })
+        };
+        Recipe {
+            rows,
+            transfer: match s.transfer {
+                16 => 1.,
+                18 => 2.,
+                _ => 0.,
+            },
+            wide: s.wide(),
+            luma: m.luma,
+        }
+    }
+}
+/// Numbers for the conversion of samples to colours up to 255.
+struct Mixing {
+    black: f32,
+    half: f32,
+    gain: f32,
+    /// Weights of Cb and Cr in each output channel.
+    weights: [[f32; 2]; 3],
+    /// Shares of the colours in the luma.
+    luma: [f32; 3],
+}
+impl Signal {
+    fn wide(self) -> bool {
+        self.primaries == 9 || self.matrix == 9
+    }
+    #[inline(always)]
+    fn mixing(self, depth: usize) -> Mixing {
+        let scale = (1u32 << (depth - 8)) as f32;
+        let top = ((1u32 << depth) - 1) as f32;
+        let (kr, kb) = match self.matrix {
+            1 => (0.2126, 0.0722),
+            4 => (0.30, 0.11),
+            7 => (0.212, 0.087),
+            9 | 10 => (0.2627, 0.0593),
+            _ => (0.299, 0.114),
+        };
+        let kg = 1. - kr - kb;
+        let (black, yr, cr) = if self.full {
+            (0., top, top)
+        } else {
+            (16. * scale, 219. * scale, 224. * scale)
+        };
+        let (gain, tint) = (255. / yr, 255. / cr);
+        let weights = if self.matrix == 8 {
+            [[-1., 1.], [1., 0.], [-1., -1.]]
+        } else {
+            [
+                [0., 2. * (1. - kr)],
+                [-2. * kb * (1. - kb) / kg, -2. * kr * (1. - kr) / kg],
+                [2. * (1. - kb), 0.],
+            ]
+        }
+        .map(|v: [f32; 2]| v.map(|x| x * tint));
+        Mixing {
+            black,
+            half: 128. * scale,
+            gain,
+            weights,
+            luma: [kr, kg, kb],
         }
     }
     pub(crate) fn custom(self) -> bool {
@@ -362,34 +564,13 @@ impl Signal {
     ) {
         let bytes = if depth == 8 { 1 } else { 2 };
         let factors = chroma.factors();
-        let scale = (1u32 << (depth - 8)) as f32;
-        let top = ((1u32 << depth) - 1) as f32;
-        let (kr, kb) = match self.matrix {
-            1 => (0.2126, 0.0722),
-            4 => (0.30, 0.11),
-            7 => (0.212, 0.087),
-            9 | 10 => (0.2627, 0.0593),
-            _ => (0.299, 0.114),
-        };
-        let kg = 1. - kr - kb;
-        let (black, yr, cr) = if self.full {
-            (0., top, top)
-        } else {
-            (16. * scale, 219. * scale, 224. * scale)
-        };
-        let (gain, tint) = (255. / yr, 255. / cr);
-        let half = 128. * scale;
-        // Weights of Cb and Cr in each output channel.
-        let weights = if self.matrix == 8 {
-            [[-1., 1.], [1., 0.], [-1., -1.]]
-        } else {
-            [
-                [0., 2. * (1. - kr)],
-                [-2. * kb * (1. - kb) / kg, -2. * kr * (1. - kr) / kg],
-                [2. * (1. - kb), 0.],
-            ]
-        }
-        .map(|v: [f32; 2]| v.map(|x| x * tint));
+        let Mixing {
+            black,
+            half,
+            gain,
+            weights,
+            luma,
+        } = self.mixing(depth);
         let load = |at: usize, step: usize, line: &mut [f32], bias: f32| {
             let words = data[bytes * at..].as_chunks::<2>().0;
             let words = words.iter().map(|&b| u16::from_le_bytes(b) as f32 - bias);
@@ -435,7 +616,7 @@ impl Signal {
                 }
             }
             if hdr {
-                self.tone(&mut lines, [kr, kg, kb]);
+                self.tone(&mut lines, luma);
             }
             for (o, v) in levels.iter_mut().zip(&lines) {
                 for (o, v) in o.iter_mut().zip(v) {
@@ -458,7 +639,7 @@ impl Signal {
     }
     fn tone(self, lines: &mut [Vec<f32>; 3], weights: [f32; 3]) {
         let lut = if self.transfer == 16 { &*PQ } else { &*HLG };
-        let wide = self.primaries == 9 || self.matrix == 9;
+        let wide = self.wide();
         let [a, b, c] = lines;
         for ((a, b), c) in a.iter_mut().zip(b).zip(c) {
             let mut linear =

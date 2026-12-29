@@ -3,6 +3,7 @@ mod associations;
 mod bindings;
 mod captions;
 mod capture;
+mod card;
 mod compare;
 mod deinterlace;
 pub mod files;
@@ -160,8 +161,8 @@ pub struct Desktop {
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
     pub(super) picture: picture::Picture,
-    /// The graphics card can convert colours.
-    pub(super) card: bool,
+    /// The colours that the graphics card can convert.
+    pub(super) card: bear_player::Card,
     pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,

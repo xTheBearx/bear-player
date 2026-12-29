@@ -20,28 +20,37 @@ pub(super) struct Surface<'a> {
     cached: Option<(
         usize,
         usize,
-        Option<bear_player::Planes>,
+        Option<bear_player::Basic>,
         sdl2::render::Texture<'a>,
     )>,
-    uploaded: Option<(u64, usize)>,
-    /// File and place of the last picture.
-    last: Option<(std::path::PathBuf, Rect, picture::Place)>,
+    uploaded: Option<(u64, usize, Option<bear_player::Planes>)>,
+    /// File and place of the last picture, and whether a program drew it.
+    last: Option<(std::path::PathBuf, Rect, picture::Place, bool)>,
+    /// The program for colours that SDL cannot convert.
+    program: Option<card::Card>,
+    failed: bool,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
 }
-/// Whether the graphics card can convert colours.
-pub(super) fn capable(c: &WindowCanvas) -> bool {
+/// The colours that the graphics card can convert.
+pub(super) fn capable(c: &WindowCanvas) -> bear_player::Card {
     let info = c.info();
-    info.name != "software" && info.texture_formats.contains(&PixelFormatEnum::IYUV)
+    if info.name == "software" || !info.texture_formats.contains(&PixelFormatEnum::IYUV) {
+        bear_player::Card::Nothing
+    } else if card::Card::likely(c) {
+        bear_player::Card::Any
+    } else {
+        bear_player::Card::Fixed
+    }
 }
 /// Tell SDL how the colours of planes are stored. OpenGL looks at it when a
 /// texture is made, and others when it is drawn.
-pub(super) fn colours(planes: bear_player::Planes) {
+pub(super) fn colours(planes: bear_player::Basic) {
     use sdl2::sys::{SDL_SetYUVConversionMode, SDL_YUV_CONVERSION_MODE::*};
     let mode = match planes {
-        bear_player::Planes::Standard => SDL_YUV_CONVERSION_BT601,
-        bear_player::Planes::High => SDL_YUV_CONVERSION_BT709,
-        bear_player::Planes::Full => SDL_YUV_CONVERSION_JPEG,
+        bear_player::Basic::Standard => SDL_YUV_CONVERSION_BT601,
+        bear_player::Basic::High => SDL_YUV_CONVERSION_BT709,
+        bear_player::Basic::Full => SDL_YUV_CONVERSION_JPEG,
     };
     // SAFETY: this only stores the value. Drawing is on this thread as well.
     unsafe { SDL_SetYUVConversionMode(mode) }
@@ -55,6 +64,8 @@ impl<'a> Surface<'a> {
             cached: None,
             uploaded: None,
             last: None,
+            program: None,
+            failed: false,
             disc: None,
             second: None,
         }
@@ -74,13 +85,16 @@ fn stage(
     if let Some(m) = &p.media {
         if m.frames.is_empty() && m.video {
             // Keep the picture until the one at the new position is ready.
-            if let (Some((_, _, _, tex)), Some((path, area, place))) =
-                (&surface.cached, &surface.last)
+            if let Some((path, area, place, program)) = &surface.last
                 && p.list.get(p.idx) == Some(path)
                 && area.right() <= w
                 && area.bottom() <= h
             {
-                place.draw(c, tex, *area)?
+                match (&surface.cached, &surface.program) {
+                    (_, Some(card)) if *program => card.draw(c, *place, *area)?,
+                    (Some((_, _, _, tex)), _) if !program => place.draw(c, tex, *area)?,
+                    _ => (),
+                }
             }
         } else if m.frames.is_empty() {
             fill(c, rect(0, 0, w, h), theme.window);
@@ -208,68 +222,91 @@ fn stage(
             } else {
                 (width, height)
             };
-            let format = if m.planes.is_some() {
-                PixelFormatEnum::IYUV
-            } else {
-                PixelFormatEnum::RGB24
-            };
-            if let Some(planes) = m.planes {
-                colours(planes)
-            }
-            if surface
-                .cached
-                .as_ref()
-                .is_none_or(|(w, h, f, _)| (*w, *h, *f) != (width, height, m.planes))
-            {
-                let mut tex = surface
-                    .creator
-                    .create_texture_streaming(format, width as u32, height as u32)
-                    .map_err(|e| e.to_string())?;
-                if capable(c) {
-                    tex.set_scale_mode(sdl2::render::ScaleMode::Linear)
-                }
-                surface.cached = Some((width, height, m.planes, tex));
-                surface.uploaded = None;
-            }
-            let tex = &mut surface.cached.as_mut().unwrap().3;
-            let key = (p.ui.generation, m.shown.unwrap_or_default());
-            if surface.uploaded != Some(key) {
-                if m.planes.is_some() {
-                    let half = width.div_ceil(2);
-                    let (y, rest) = data.split_at(width * height);
-                    let (u, v) = rest.split_at(half * height.div_ceil(2));
-                    tex.update_yuv(None, y, width, u, half, v, half)
-                        .map_err(|e| e.to_string())?
-                } else if shrink {
-                    tex.with_lock(None, |bytes, pitch| {
-                        let columns: Vec<_> = (0..width)
-                            .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
-                            .collect();
-                        for y in 0..height {
-                            let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
-                            let row = &data[base..base + 3 * source_w];
-                            for (pixel, &offset) in bytes[y * pitch..][..width * 3]
-                                .chunks_exact_mut(3)
-                                .zip(&columns)
-                            {
-                                pixel.copy_from_slice(&row[offset..offset + 3]);
-                            }
-                        }
-                    })?;
-                } else {
-                    tex.update(None, data, width * 3)
-                        .map_err(|e| e.to_string())?;
-                }
-                surface.uploaded = Some(key);
-            }
             let area = Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32);
-            place.draw(c, tex, area)?;
+            let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
+            let program = m.planes.filter(|p| p.basic().is_none());
+            if let Some(planes) = program {
+                // The processor takes over if the card does not do it.
+                let mut show = || {
+                    if surface.program.is_none() {
+                        surface.program = Some(card::Card::new(c)?)
+                    }
+                    let card = surface.program.as_mut().unwrap();
+                    if surface.uploaded != Some(key) {
+                        card.load(c, data, planes, (width, height))?;
+                        surface.uploaded = Some(key)
+                    }
+                    card.draw(c, place, area)
+                };
+                if let Err(e) = show() {
+                    eprintln!("{e}");
+                    surface.failed = true;
+                    surface.uploaded = None
+                }
+            } else {
+                let basic = m.planes.and_then(|p| p.basic());
+                let format = if basic.is_some() {
+                    PixelFormatEnum::IYUV
+                } else {
+                    PixelFormatEnum::RGB24
+                };
+                if let Some(planes) = basic {
+                    colours(planes)
+                }
+                if surface
+                    .cached
+                    .as_ref()
+                    .is_none_or(|(w, h, f, _)| (*w, *h, *f) != (width, height, basic))
+                {
+                    let mut tex = surface
+                        .creator
+                        .create_texture_streaming(format, width as u32, height as u32)
+                        .map_err(|e| e.to_string())?;
+                    if p.ui.card != bear_player::Card::Nothing {
+                        tex.set_scale_mode(sdl2::render::ScaleMode::Linear)
+                    }
+                    surface.cached = Some((width, height, basic, tex));
+                    surface.uploaded = None;
+                }
+                let tex = &mut surface.cached.as_mut().unwrap().3;
+                if surface.uploaded != Some(key) {
+                    if basic.is_some() {
+                        let half = width.div_ceil(2);
+                        let (y, rest) = data.split_at(width * height);
+                        let size = half * height.div_ceil(2);
+                        let (u, v) = (&rest[..size], &rest[size..2 * size]);
+                        tex.update_yuv(None, y, width, u, half, v, half)
+                            .map_err(|e| e.to_string())?
+                    } else if shrink {
+                        tex.with_lock(None, |bytes, pitch| {
+                            let columns: Vec<_> = (0..width)
+                                .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
+                                .collect();
+                            for y in 0..height {
+                                let base = 3 * source_w * ((2 * y + 1) * source_h / (2 * height));
+                                let row = &data[base..base + 3 * source_w];
+                                for (pixel, &offset) in bytes[y * pitch..][..width * 3]
+                                    .chunks_exact_mut(3)
+                                    .zip(&columns)
+                                {
+                                    pixel.copy_from_slice(&row[offset..offset + 3]);
+                                }
+                            }
+                        })?;
+                    } else {
+                        tex.update(None, data, width * 3)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    surface.uploaded = Some(key);
+                }
+                place.draw(c, tex, area)?;
+            }
             if surface
                 .last
                 .as_ref()
                 .is_none_or(|l| l.1 != area || l.0 != p.list[p.idx])
             {
-                surface.last = Some((p.list[p.idx].clone(), area, place))
+                surface.last = Some((p.list[p.idx].clone(), area, place, program.is_some()))
             }
             inspect(c, f, p, m, rect((w - a) / 2, (h - b) / 2, a, b));
             if let Some(r) = reference {
@@ -1057,6 +1094,16 @@ pub(super) fn present(
     let bar = floating_bar(w, h);
     let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
     stage(surface, c, f, p, w - side, vh, lift, theme)?;
+    if std::mem::take(&mut surface.failed) {
+        // The program does not work here. SDL can still do its part.
+        p.ui.card = bear_player::Card::Fixed;
+        surface.program = None;
+        if let Some(m) = &mut p.media {
+            m.keep_planes(p.ui.card)
+        }
+        stage(surface, c, f, p, w - side, vh, lift, theme)?
+    }
+    let ui = &p.ui;
     c.set_viewport(None);
     if ui.hidden {
         p.ui.buttons.clear();
@@ -1701,7 +1748,7 @@ pub(super) fn present(
                     &format!("Deinterlace    {}    D", ui.adaptive.name()),
                     Key(K::D),
                 );
-                if ui.card {
+                if ui.card != bear_player::Card::Nothing {
                     items.push(("Use the graphics card".into(), Card, ui.history.card))
                 }
                 ui.picture.menu(&mut items);

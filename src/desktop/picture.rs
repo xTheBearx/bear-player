@@ -41,6 +41,31 @@ pub struct Place {
     flip: (bool, bool),
 }
 impl Place {
+    /// Corners of an area on the screen and what they show of a picture, both
+    /// across and down, for a strip of triangles.
+    pub fn corners(self, (w, h): (usize, usize), area: Rect) -> [[f32; 4]; 4] {
+        let part = self.part.unwrap_or(Rect::new(0, 0, w as u32, h as u32));
+        [(0., 0.), (1., 0.), (0., 1.), (1., 1.)].map(|(x, y): (f32, f32)| {
+            let (mut u, mut v) = match self.turns {
+                0 => (x, y),
+                1 => (y, 1. - x),
+                2 => (1. - x, 1. - y),
+                _ => (1. - y, x),
+            };
+            if self.flip.0 {
+                u = 1. - u
+            }
+            if self.flip.1 {
+                v = 1. - v
+            }
+            [
+                area.x() as f32 + x * area.width() as f32,
+                area.y() as f32 + y * area.height() as f32,
+                (part.x() as f32 + u * part.width() as f32) / w as f32,
+                (part.y() as f32 + v * part.height() as f32) / h as f32,
+            ]
+        })
+    }
     /// Draw into an area that has the size after turning.
     pub fn draw(
         self,
@@ -276,21 +301,44 @@ fn rotated_mirrored_and_toned() {
     p.update(1, 2, 1, &raw);
     assert_eq!(p.pixels.len(), 3);
 }
+/// A picture of flat blocks, stored as `tag` says: depth, layout, full range,
+/// primaries, transfer and matrix.
+#[cfg(test)]
+fn blocks(tag: [u8; 6], w: usize, h: usize) -> (bear_player::Planes, Vec<u8>) {
+    let (dx, dy) = [
+        (1, 1),
+        (2, 2),
+        (2, 1),
+        (1, 2),
+        (4, 1),
+        (4, 4),
+        (1, 1),
+        (1, 1),
+    ][tag[1] as usize];
+    let mut out = vec![];
+    for plane in 0..if tag[1] == 0 { 1 } else { 3 } {
+        let (dx, dy) = if plane == 0 { (1, 1) } else { (dx, dy) };
+        for y in 0..h.div_ceil(dy) {
+            for x in 0..w.div_ceil(dx) {
+                let i = x * dx / 16 * 37 + y * dy / 16 * 91 + plane * 50;
+                let v = i % 3 * (i % 160) / 2 + 40;
+                if tag[0] == 8 {
+                    out.push(v as u8)
+                } else {
+                    let v = ((v << 8 | i * 7 % 256) >> (16 - tag[0])) as u16;
+                    out.extend(v.to_le_bytes())
+                }
+            }
+        }
+    }
+    out.extend(tag);
+    out.extend([0; 2]);
+    (bear_player::Planes::read(&out, w, h).unwrap(), out)
+}
 /// What the card draws equals what the processor makes, for colours that are
 /// flat in blocks.
 #[cfg(test)]
 pub fn card_draws_the_same(video: &sdl2::VideoSubsystem) {
-    use bear_player::Planes;
-    let (w, h) = (96, 64);
-    let block = |x: usize, y: usize| (x / 8 * 37 + y / 8 * 91) % 160;
-    let mut yuv = vec![];
-    for (div, a, b) in [(1, 1, 40), (2, 3, 48), (2, 7, 48)] {
-        for y in 0..h / div {
-            for x in 0..w / div {
-                yuv.push((block(x * div, y * div) * a % 160 + b) as u8)
-            }
-        }
-    }
     for software in [true, false] {
         let window = video.window("Card", 200, 200).build().unwrap();
         let builder = window.into_canvas();
@@ -300,60 +348,127 @@ pub fn card_draws_the_same(video: &sdl2::VideoSubsystem) {
             builder
         };
         let mut c = builder.build().unwrap();
-        println!("{}", c.info().name);
         let software = c.info().name == "software";
+        let card = view::capable(&c);
+        println!("{} {card:?}", c.info().name);
         let creator = c.texture_creator();
-        for planes in [Planes::Standard, Planes::High, Planes::Full] {
-            let rgb = planes.rgb(&yuv, w, h).unwrap();
-            view::colours(planes);
-            let mut tex = creator
-                .create_texture_streaming(PixelFormatEnum::IYUV, w as u32, h as u32)
-                .unwrap();
-            let (y, rest) = yuv.split_at(w * h);
-            let (u, v) = rest.split_at(w * h / 4);
-            tex.update_yuv(None, y, w, u, w / 2, v, w / 2).unwrap();
-            for case in 0..4 * 2 * 5 * 3 {
-                let mut p = Picture {
-                    card: true,
-                    turns: case % 4,
-                    mirror: case / 4 % 2 == 1,
-                    crop: case / 8 % 5,
-                    zoom: case / 40 * 2,
-                    pixel: 1.,
-                    ..Picture::default()
-                };
-                p.update(0, w, h, &rgb);
-                let (want, dw, dh) = p.still(w, h, &rgb);
-                let ratio = p.image(&rgb, w, h).3;
-                assert!((ratio - dw as f64 / dh as f64).abs() < 1e-9);
-                c.set_draw_color(Color::RGB(1, 2, 3));
-                c.clear();
-                let area = Rect::new(20, 30, dw as u32, dh as u32);
-                p.place(w, h).draw(&mut c, &tex, area).unwrap();
-                let have = c.read_pixels(area, PixelFormatEnum::RGB24).unwrap();
-                // Edges of blocks may be filtered or lie between two pixels.
-                let near = |i: usize| {
-                    let [x, y] = [i % dw, i / dw];
-                    // The software renderer rounds places.
-                    if software && (x < 2 || y < 2 || x + 2 >= dw || y + 2 >= dh) {
-                        return false;
-                    }
-                    let around = |x: usize, y: usize| &want[3 * (y * dw + x)..][..3];
-                    let own = around(x, y);
-                    (x.saturating_sub(2)..(x + 3).min(dw)).all(|x| {
-                        (y.saturating_sub(2)..(y + 3).min(dh)).all(|y| around(x, y) == own)
-                    })
-                };
-                let mut seen = 0;
-                for i in (0..dw * dh).filter(|&i| near(i)) {
-                    seen += 1;
-                    for k in 3 * i..3 * i + 3 {
-                        let off = want[k].abs_diff(have[k]);
-                        assert!(off < 4, "{planes:?} {case} {dw}x{dh} {i} {k} {off}")
-                    }
+        let mut program = (card == bear_player::Card::Any).then(|| card::Card::new(&c).unwrap());
+        // Turned, mirrored and cropped in every way.
+        let mut list: Vec<([u8; 6], usize, usize, usize)> = vec![];
+        for tag in [
+            [8, 1, 0, 6, 6, 6],
+            [8, 1, 0, 1, 1, 1],
+            [8, 1, 1, 6, 6, 5],
+            [10, 1, 0, 9, 16, 9],
+        ] {
+            list.extend((0..4 * 2 * 5 * 3).map(|case| (tag, 96, 64, case)))
+        }
+        // Stored in every way.
+        for layout in 0..8 {
+            for depth in [8, 10, 12, 16] {
+                for (full, light, matrix) in [
+                    (0, 1, 1),
+                    (1, 1, 1),
+                    (0, 1, 4),
+                    (0, 1, 7),
+                    (1, 1, 8),
+                    (0, 14, 9),
+                    (0, 16, 9),
+                    (1, 16, 9),
+                    (0, 18, 9),
+                    (0, 18, 1),
+                ] {
+                    let matrix = if layout == 7 { 0 } else { matrix };
+                    let first = if matrix == 1 { 1 } else { 9 };
+                    let tag = [depth, layout, full, first, light, matrix];
+                    list.push((tag, 95, 63, 0))
                 }
-                assert!(seen > dw * dh / 8, "{case} {seen}")
             }
         }
+        let mut most = 0;
+        for (tag, w, h, case) in list {
+            let (planes, data) = blocks(tag, w, h);
+            let rgb = planes.rgb(&data, w, h).unwrap();
+            let mut p = Picture {
+                card: true,
+                turns: case % 4,
+                mirror: case / 4 % 2 == 1,
+                crop: case / 8 % 5,
+                zoom: case / 40 * 2,
+                pixel: 1.,
+                ..Picture::default()
+            };
+            p.update(0, w, h, &rgb);
+            let (want, dw, dh) = p.still(w, h, &rgb);
+            let ratio = p.image(&rgb, w, h).3;
+            assert!((ratio - dw as f64 / dh as f64).abs() < 1e-9);
+            c.set_draw_color(Color::RGB(1, 2, 3));
+            c.clear();
+            // As below the menus of the window.
+            let corner = (7, 11);
+            c.set_viewport(Rect::new(corner.0, corner.1, 180, 180));
+            let area = Rect::new(20, 30, dw as u32, dh as u32);
+            if let Some(basic) = planes.basic() {
+                view::colours(basic);
+                let mut tex = creator
+                    .create_texture_streaming(PixelFormatEnum::IYUV, w as u32, h as u32)
+                    .unwrap();
+                let (y, rest) = data.split_at(w * h);
+                let (u, v) = rest.split_at(w * h / 4);
+                let v = &v[..w * h / 4];
+                tex.update_yuv(None, y, w, u, w / 2, v, w / 2).unwrap();
+                p.place(w, h).draw(&mut c, &tex, area).unwrap()
+            } else if planes.sample() == 1 && tag[1] == 1 && case > 0 {
+                panic!("{tag:?} needs no program")
+            } else if let Some(program) = &mut program {
+                program.load(&c, &data, planes, (w, h)).unwrap();
+                program.draw(&c, p.place(w, h), area).unwrap()
+            } else {
+                continue;
+            }
+            // SDL goes on as if nothing had happened.
+            c.set_draw_color(Color::RGB(200, 100, 50));
+            c.fill_rect(Rect::new(2, 3, 9, 9)).unwrap();
+            c.set_viewport(None);
+            let around = |x: i32, y: i32| {
+                let at = Rect::new(corner.0 + x, corner.1 + y, 1, 1);
+                c.read_pixels(at, PixelFormatEnum::RGB24).unwrap()
+            };
+            assert_eq!(around(4, 5), [200, 100, 50]);
+            assert_eq!(around(18, 28), [1, 2, 3]);
+            let place = Rect::new(27, 41, dw as u32, dh as u32);
+            let have = c.read_pixels(place, PixelFormatEnum::RGB24).unwrap();
+            // Edges of blocks may be filtered or lie between two pixels. What
+            // is outside of a cropped picture counts as well.
+            let far = if matches!(tag[1], 4 | 5) { 4 } else { 2 };
+            let near = |i: usize| {
+                let [x, y] = [i % dw, i / dw];
+                // The software renderer rounds places.
+                if (software || case >= 8) && (x < 2 || y < 2 || x + 2 >= dw || y + 2 >= dh) {
+                    return false;
+                }
+                let around = |x: usize, y: usize| &want[3 * (y * dw + x)..][..3];
+                let own = around(x, y);
+                (x.saturating_sub(far)..(x + far + 1).min(dw)).all(|x| {
+                    (y.saturating_sub(far)..(y + far + 1).min(dh)).all(|y| around(x, y) == own)
+                })
+            };
+            let mut seen = 0;
+            for i in (0..dw * dh).filter(|&i| near(i)) {
+                seen += 1;
+                for k in 3 * i..3 * i + 3 {
+                    let off = want[k].abs_diff(have[k]);
+                    most = most.max(off);
+                    assert!(
+                        off < 4,
+                        "{tag:?} {case} {dw}x{dh} {i}: {:?} {:?}",
+                        &want[3 * i..][..3],
+                        &have[3 * i..][..3]
+                    )
+                }
+            }
+            assert!(seen > dw * dh / 8, "{tag:?} {case} {seen}")
+        }
+        println!("largest difference {most}")
     }
 }

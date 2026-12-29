@@ -332,6 +332,6 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
 - [x] VVC (H.266)
 - [x] Colour conversion, turning and scaling on the graphics card
-- [ ] Colour conversion of 10-bit and high dynamic range video on the graphics card
+- [x] Colour conversion of 10-bit and high dynamic range video on the graphics card
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

@@ -4,7 +4,7 @@ mod desktop;
 mod dsp;
 mod engine;
 mod transition;
-use bear_player::{Media, text::*};
+use bear_player::{Card, Media, text::*};
 use engine::Playback;
 use fontdue::Font;
 use sdl2::{
@@ -213,14 +213,16 @@ impl Player {
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
-        let card = self.ui.card && self.ui.history.card;
-        self.ui.picture.card = card;
-        let plain = card && !self.ui.picture.toned() && !self.ui.compare.active();
+        let card = Some(self.ui.card).filter(|_| self.ui.history.card);
+        self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
+        let plain = !self.ui.picture.toned() && !self.ui.compare.active();
+        let card = card.filter(|_| plain);
         if let Some(m) = self.media.as_mut()
             && m.poll(self.pos)?
             && !m.frames.is_empty()
         {
-            m.keep_planes(plain && !self.ui.adaptive.wanted(m.first_field));
+            let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
+            m.keep_planes(card.unwrap_or_default());
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];

@@ -1,7 +1,7 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
-use bear_player::{Details, Planes};
+use bear_player::{Card, Details, Planes};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
@@ -229,7 +229,7 @@ pub struct Playback {
     pub frames: Vec<Vec<u8>>,
     /// The colours of the picture, unless it is RGB.
     pub planes: Option<Planes>,
-    planar: Arc<AtomicBool>,
+    card: Arc<Mutex<Card>>,
     pub samples: Vec<[f32; 2]>,
     /// Stretches of time without data in the file.
     pub missing: Vec<(f64, f64)>,
@@ -303,7 +303,7 @@ impl Playback {
             samples: vec![],
             frames: vec![],
             planes: None,
-            planar: Arc::default(),
+            card: Arc::default(),
             missing: media.missing().to_vec(),
             notice: media.notice().map(String::from),
             turns: media.turns(),
@@ -315,7 +315,7 @@ impl Playback {
             streamed: media.is_streaming(),
         };
         let (video, audio, duration) = (state.video, state.audio, state.duration);
-        let planar = state.planar.clone();
+        let card = state.card.clone();
         let working = Working::new();
         std::thread::Builder::new()
             .name("bear-decode".into())
@@ -329,7 +329,7 @@ impl Playback {
                         job = newer
                     }
                     let has = (video, audio);
-                    if let Err(e) = produce(&mut media, &job, has, duration, &stop, &planar) {
+                    if let Err(e) = produce(&mut media, &job, has, duration, &stop, &card) {
                         let _ = job.output.send(Err(e));
                     }
                 }
@@ -391,12 +391,16 @@ impl Playback {
     pub fn sample(&self, index: usize) -> Option<[f32; 2]> {
         self.samples.get(index.checked_sub(self.origin)?).copied()
     }
-    /// Whether pictures may come with the colours they were stored in, for a
-    /// graphics card to convert. Those that are ready are converted if not.
-    pub fn keep_planes(&mut self, on: bool) {
-        self.planar.store(on, Ordering::Relaxed);
-        if !on
-            && let Some(planes) = self.planes.take()
+    /// Pictures may come with the colours they were stored in, for this card
+    /// to convert. One that is there already is converted if it is not able.
+    pub fn keep_planes(&mut self, card: Card) {
+        *self.card.lock().unwrap() = card;
+        let able = |p: &mut Planes| match card {
+            Card::Nothing => false,
+            Card::Fixed => p.basic().is_some(),
+            Card::Any => true,
+        };
+        if let Some(planes) = self.planes.take_if(|p| !able(p))
             && let Some(data) = self.frames.first_mut()
             && let Some(rgb) = planes.rgb(data, self.w, self.h)
         {
@@ -477,17 +481,17 @@ fn produce(
     (video, audio): (bool, bool),
     duration: f64,
     stop: &Arc<AtomicBool>,
-    planar: &AtomicBool,
+    card: &Mutex<Card>,
 ) -> Result<(), String> {
     if media.is_radio() && video {
         for index in 0.. {
             let start = Instant::now();
-            media.keep_planes(planar.load(Ordering::Relaxed));
+            media.keep_planes(*card.lock().unwrap());
             let image = media.next_rtp_frame()?.map(|pixels| Image {
                 index,
                 info: media.info.clone(),
                 field: media.first_field,
-                planes: media.planes(&pixels),
+                planes: Planes::read(&pixels, media.w, media.h),
                 pixels,
             });
             let last = image.is_none();
@@ -561,7 +565,7 @@ fn produce(
         loop {
             let start = Instant::now();
             let image = if need_image {
-                media.keep_planes(planar.load(Ordering::Relaxed));
+                media.keep_planes(*card.lock().unwrap());
                 media.prepare(frame)?;
                 let index = frame.saturating_sub(media.origin()).min(
                     media
@@ -574,7 +578,7 @@ fn produce(
                     index: base + frame,
                     info: media.info.clone(),
                     field: media.first_field,
-                    planes: media.planes(&media.frames[index]),
+                    planes: Planes::read(&media.frames[index], media.w, media.h),
                     // Fixed-stride Y4M can always reload the same frame on a seek.
                     pixels: if media.is_streaming()
                         && media.frames.len() == 1
