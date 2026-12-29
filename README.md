@@ -63,7 +63,7 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ### Tagged Windows releases
 
-Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
+Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. The release page then offers the installers together with the license and the notices of others. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
 
 The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The updater verifies the GitHub asset digest and does not pin this certificate.
 
