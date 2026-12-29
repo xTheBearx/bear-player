@@ -1,7 +1,7 @@
 // Switches and sliders, and the panel for the sound.
 use super::*;
 use dials::{Dial, Pill, across};
-use dsp::Control;
+use dsp::{BANDS, Control, FLOOR};
 /// Width of what the panel for the sound holds.
 const WIDE: i32 = 444;
 /// A number with its sign.
@@ -96,29 +96,37 @@ impl Bar<'_> {
         self.buttons.push((r, Action::Slide(dial)))
     }
     /// The equalizer as a line across the frequencies, with a point for every
-    /// band.
+    /// band. Behind it stands the sound, before and after.
     fn line(&mut self, r: Rect, p: &Player) {
         let (theme, sound) = (self.theme, &p.sound);
         let (width, height) = (r.width() as f32, r.height() as f32);
-        let right = r.right();
-        fill(self.c, r, theme.window);
+        // The first and the last bar need more room than their points.
+        let plate = rect(r.x() - 6, r.y(), r.width() as i32 + 12, r.height() as i32);
+        fill(self.c, plate, theme.window);
         let level = |db: f32| r.y() as f32 + height * (12. - db) / 24.;
         for db in [12, 6, 0, -6, -12] {
             let y = level(db as f32).round() as i32;
             let color = if db == 0 { theme.outline } else { theme.edge };
-            fill(self.c, rect(r.x(), y, r.width() as i32, 1), color);
+            fill(self.c, rect(plate.x(), y, plate.width() as i32, 1), color);
             let s = signed(db);
             let n = measure(self.f, &s, 11.);
             label(
                 self.c,
                 self.f,
                 &s,
-                r.x() - 8 - n,
+                plate.x() - 6 - n,
                 y + 4,
                 11.,
                 theme.muted,
                 n + 4,
             )
+        }
+        let loud = |db: f32| r.y() as f32 + height * (db / FLOOR).clamp(0., 1.);
+        for db in [0, -20, -40, -60] {
+            let s = signed(db);
+            let n = measure(self.f, &s, 11.);
+            let (x, y) = (r.x() - 36 + WIDE - n, loud(db as f32).round() as i32 + 4);
+            label(self.c, self.f, &s, x, y, 11., theme.muted, n + 4)
         }
         for (hz, s) in [
             (20., "20"),
@@ -143,38 +151,60 @@ impl Bar<'_> {
             (x, level(sound.band(i) as f32))
         });
         let points = points.collect::<Vec<_>>();
-        // Column by column, with soft edges.
-        let soft = |part: f32| {
-            let c = theme.accent;
-            Color::RGBA(c.r, c.g, c.b, (255. * part.clamp(0., 1.)) as u8)
-        };
-        let zero = level(0.);
-        for x in r.x()..=right {
-            let i = points.partition_point(|v| v.0 <= x as f32);
-            let (y, slope) = match (i.checked_sub(1).map(|i| points[i]), points.get(i)) {
-                (Some(a), Some(b)) => {
-                    let slope = (b.1 - a.1) / (b.0 - a.0);
-                    (a.1 + slope * (x as f32 - a.0), slope)
+        let rate = p.audio.spec().freq as f32;
+        let live = !sound.ear.quiet();
+        for (i, &hz) in BANDS.iter().enumerate().filter(|_| live) {
+            let before = sound.ear.level(i);
+            let after = before + sound.response(hz, rate);
+            let (a, b) = (loud(before).round() as i32, loud(after).round() as i32);
+            let x = r.x() + (width * across(hz)).round() as i32 - 4;
+            let mut bar = |from: i32, to: i32, color| {
+                if to > from {
+                    fill(self.c, rect(x, from, 9, to - from), color)
                 }
-                (Some(a), None) => (a.1, 0.),
-                (None, b) => (b.map_or(zero, |b| b.1), 0.),
             };
-            let (a, b) = (y.min(zero).round() as i32, y.max(zero).round() as i32);
-            if b > a {
-                fill(self.c, rect(x, a, 1, b - a), soft(0.16))
+            bar(a.max(b), r.bottom(), theme.level);
+            bar(b, a, theme.warn);
+            if b > a + 1 {
+                look::frame(self.c, rect(x, a, 9, b - a), theme.muted)
             }
-            let half = (1. + slope * slope).sqrt();
-            let (a, b) = (y + 0.5 - half, y + 0.5 + half);
-            let (first, last) = (a.floor() as i32, b.ceil() as i32);
-            for y in first..last {
-                let part = b.min(y as f32 + 1.) - a.max(y as f32);
-                fill(self.c, rect(x, y, 1, 1), soft(part))
+        }
+        // Column by column, with soft edges, on a wider dark one.
+        for (wide, color) in [(3., theme.window), (1., theme.accent)] {
+            for x in plate.x()..plate.right() {
+                let i = points.partition_point(|v| v.0 <= x as f32);
+                let (y, slope) = match (i.checked_sub(1).map(|i| points[i]), points.get(i)) {
+                    (Some(a), Some(b)) => {
+                        let slope = (b.1 - a.1) / (b.0 - a.0);
+                        (a.1 + slope * (x as f32 - a.0), slope)
+                    }
+                    (Some(a), None) => (a.1, 0.),
+                    (None, b) => (b.map_or(r.y() as f32, |b| b.1), 0.),
+                };
+                let half = wide * (1. + slope * slope).sqrt();
+                let (mut a, mut b) = (y + 0.5 - half, y + 0.5 + half);
+                if wide > 1. {
+                    a = a.max(plate.y() as f32);
+                    b = b.min(plate.bottom() as f32)
+                }
+                let (first, last) = (a.ceil() as i32, b.floor() as i32);
+                fill(self.c, rect(x, first, 1, last - first), color);
+                for (y, part) in [(first - 1, first as f32 - a), (last, b - last as f32)] {
+                    let part = (255. * part) as u8;
+                    if part > 0 {
+                        let color = Color::RGBA(color.r, color.g, color.b, part);
+                        fill(self.c, rect(x, y, 1, 1), color)
+                    }
+                }
             }
         }
         let spot = |v: (f32, f32)| (v.0.round() as i32, v.1.round() as i32);
         let size = if sound.fine { 2 } else { 4 };
         for &v in &points {
             let (x, y) = spot(v);
+            if !sound.fine {
+                look::round(self.c, rect(x - 6, y - 6, 13, 13), 6, theme.window)
+            }
             let r = rect(x - size, y - size, 2 * size + 1, 2 * size + 1);
             look::round(self.c, r, size, theme.accent)
         }
@@ -188,10 +218,35 @@ impl Bar<'_> {
         look::round(self.c, rect(x - 7, y - 7, 15, 15), 7, color);
         look::round(self.c, rect(x - 5, y - 5, 11, 11), 5, theme.accent);
         let y = r.bottom() + 38;
-        let hint = "Drag a point, or draw across the frequencies";
-        label(self.c, self.f, hint, r.x() - 36, y, TEXT, theme.muted, 320);
         let (hz, db) = (sound.frequency(band), sound.band(band) as i32);
-        let s = format!("{}   {} dB", hertz(hz), signed(db));
+        let mut s = format!("{}   {} dB", hertz(hz), signed(db));
+        let mut x = r.x() - 36;
+        if live {
+            for (name, color, open) in [
+                ("Sound", theme.level, false),
+                ("Added", theme.warn, false),
+                ("Removed", theme.muted, true),
+            ] {
+                let mark = rect(x, y - 10, 9, 12);
+                if open {
+                    look::frame(self.c, mark, color)
+                } else {
+                    fill(self.c, mark, color)
+                }
+                let n = measure(self.f, name, TEXT);
+                label(self.c, self.f, name, x + 15, y, TEXT, theme.muted, n + 4);
+                x += n + 29
+            }
+            let i = if sound.fine { band } else { 3 * band + 2 };
+            let told = p.ui.told.map_or(FLOOR, |v| v.1[i]);
+            let level = told + sound.response(hz, rate);
+            if told > FLOOR && level > FLOOR {
+                s += &format!(", level {} dB", signed(level.round() as i32))
+            }
+        } else {
+            let hint = "Drag a point, or draw across the frequencies";
+            label(self.c, self.f, hint, x, y, TEXT, theme.muted, 320)
+        }
         let n = measure(self.f, &s, TEXT);
         let x = r.x() - 36 + WIDE - n;
         label(self.c, self.f, &s, x, y, TEXT, theme.ink, n + 4);
@@ -283,7 +338,7 @@ impl Bar<'_> {
             (None, "31 bands", bands(true)),
         ];
         self.switch((right - 162, top, 24), &options, Some(80), &p.ui.pills[1]);
-        self.line(rect(x + 36, top + 36, WIDE - 46, tall), p);
+        self.line(rect(x + 36, top + 36, WIDE - 76, tall), p);
         let top = top + tall + 86;
         rule(self, top);
         label(

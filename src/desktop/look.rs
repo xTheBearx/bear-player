@@ -26,6 +26,8 @@ pub(super) struct Theme {
     pub outline: Color,
     pub name: Color,
     pub warn: Color,
+    /// Sound behind the line of the equalizer.
+    pub level: Color,
     /// The chosen place of a switch: its edge, its plate and its words.
     pub lock: Color,
     pub lock_fill: Color,
@@ -103,6 +105,7 @@ impl Look {
             outline: c(0x9a9a9a, 0x5a5a5a),
             name: c(0xa44a18, 0xe0a070),
             warn: c(0xb35c00, 0xe0a040),
+            level: c(0xb2b2b2, 0x6a6a6a),
             lock: c(0xb35c00, 0xe0a040),
             lock_fill: c(0xfff3e0, 0x3a2f1a),
             on_lock: c(0x7a3e00, 0xffd18a),

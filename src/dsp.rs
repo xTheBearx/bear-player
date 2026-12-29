@@ -1,6 +1,8 @@
 // Two-channel processing at the SDL output rate. Keep all filter history
 // independent between channels and reset it on transport discontinuities.
-const BANDS: [f32; 31] = [
+mod ear;
+pub use ear::{Ear, FLOOR};
+pub const BANDS: [f32; 31] = [
     20., 25., 31.5, 40., 50., 63., 80., 100., 125., 160., 200., 250., 315., 400., 500., 630., 800.,
     1000., 1250., 1600., 2000., 2500., 3150., 4000., 5000., 6300., 8000., 10000., 12500., 16000.,
     20000.,
@@ -42,6 +44,16 @@ impl Section {
             ..Self::default()
         }
     }
+    /// What it does to a frequency, as a factor of the power.
+    fn response(&self, hz: f32, rate: f32) -> f32 {
+        let theta = std::f32::consts::TAU * hz.min(rate / 2.) / rate;
+        let power = |v: [f32; 3]| {
+            let across = v[0] + v[1] * theta.cos() + v[2] * (2. * theta).cos();
+            let up = v[1] * theta.sin() + v[2] * (2. * theta).sin();
+            across * across + up * up
+        };
+        power(self.b) / power([1., self.a[0], self.a[1]])
+    }
     fn apply(&mut self, x: Pair) -> Pair {
         std::array::from_fn(|i| {
             let v = self.b[0] * x[i] + self.z[0][i];
@@ -69,6 +81,8 @@ pub struct Sound {
     pub spectrum: bool,
     buffer: Vec<f32>,
     pub bars: [f32; 31],
+    /// Hears the sound before the filters.
+    pub ear: Ear,
 }
 impl Sound {
     pub fn frequency(&self, i: usize) -> f32 {
@@ -79,6 +93,11 @@ impl Sound {
     }
     pub fn band(&self, i: usize) -> i8 {
         self.settings[self.fine as usize][i]
+    }
+    /// What the filters add at a frequency, in dB.
+    pub fn response(&self, hz: f32, rate: f32) -> f32 {
+        let all = self.sections.iter().map(|s| s.response(hz, rate));
+        10. * all.product::<f32>().max(1e-9).log10()
     }
     pub fn set_track(&mut self, db: f32) {
         self.tag_gain = 10f32.powf(db.clamp(-24., 24.) / 20.)
@@ -135,12 +154,16 @@ impl Sound {
                 *self = Self {
                     gain: 1.,
                     tag_gain: gain,
+                    ear: std::mem::take(&mut self.ear),
                     ..Self::default()
                 }
             }
         }
     }
     pub fn process(&mut self, mut x: Pair, rate: f32) -> Pair {
+        if self.ear.on {
+            self.ear.hear(x, rate)
+        }
         for f in &mut self.sections {
             x = f.apply(x)
         }
@@ -253,6 +276,31 @@ fn tuning_leaves_no_gap() {
         step < 0.4 * std::f32::consts::TAU * 90. / 48000. * 1.5,
         "{step}"
     );
+}
+#[test]
+fn response_is_what_the_filters_do() {
+    let mut dsp = Sound::default();
+    dsp.adjust(Control::Bands(true));
+    for (i, v) in [(10, 9), (11, 6), (17, -8), (25, 12)] {
+        dsp.adjust(Control::Gain(i, v))
+    }
+    dsp.adjust(Control::Bass(-5));
+    dsp.adjust(Control::Treble(4));
+    for hz in [60., 200., 230., 900., 1000., 6300., 15000.] {
+        dsp.reset(48000.);
+        let (mut before, mut after) = (0., 0.);
+        for i in 0..96000 {
+            let x = (std::f32::consts::TAU * (hz * i as f32 / 48000.).fract()).sin() * 0.1;
+            let y = dsp.process([x, x], 48000.)[0];
+            if i >= 48000 {
+                before += (x * x) as f64;
+                after += (y * y) as f64
+            }
+        }
+        let real = 10. * (after / before).log10() as f32;
+        let said = dsp.response(hz, 48000.);
+        assert!((real - said).abs() < 0.1, "{hz} {real} {said}");
+    }
 }
 // Read a bounded prefix of tagged audio. Handle UTF-8 FLAC/Vorbis comments
 // and ID3 user-text frames in Latin-1, UTF-8 and ASCII-range UTF-16.
