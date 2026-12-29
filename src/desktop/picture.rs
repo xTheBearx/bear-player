@@ -422,7 +422,7 @@ pub fn card_draws_the_same(video: &sdl2::VideoSubsystem) {
                 panic!("{tag:?} needs no program")
             } else if let Some(program) = &mut program {
                 program.load(&c, &data, planes, (w, h)).unwrap();
-                program.draw(&c, p.place(w, h), area).unwrap()
+                program.draw(&mut c, p.place(w, h), area).unwrap()
             } else {
                 continue;
             }

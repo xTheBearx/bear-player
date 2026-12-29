@@ -15,6 +15,8 @@ mod codec;
 mod codec_tests;
 mod coeff;
 mod color;
+#[cfg(windows)]
+pub mod com;
 mod containers;
 mod demux;
 mod details;

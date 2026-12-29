@@ -22,7 +22,7 @@ H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
 
 Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
 
-Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert. A tag behind the samples tells them apart from RGB, and `Planes::read` reads it. SDL draws the ones of `Planes::basic`, and `src/desktop/card.rs` draws the rest with its own program, whose numbers come from `Planes::recipe`. The same text runs in OpenGL and Direct3D 9, and a test compares both with the processor. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
+Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert. A tag behind the samples tells them apart from RGB, and `Planes::read` reads it. SDL draws the ones of `Planes::basic`, and `src/desktop/card.rs` draws the rest with its own program, whose numbers come from `Planes::recipe`. The same text runs in OpenGL, Direct3D 9 and Direct3D 11, and a test compares all of them with the processor. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
 
 ## File access
 

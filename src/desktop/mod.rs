@@ -1656,7 +1656,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert!(p.ui.facts && !tracks(p));
             assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
             press(p, &mut c, &|a| matches!(a, Action::Details));
-            if v == Layout::Split {
+            // Direct3D 9 forgets the picture once it is shown.
+            if v == Layout::Split && c.info().name != "direct3d" {
                 view::present(&mut surface, &mut c, &font, p).unwrap();
                 let pixel = c
                     .read_pixels(Rect::new(845, 300, 1, 1), PixelFormatEnum::RGB24)

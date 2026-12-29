@@ -228,6 +228,10 @@ fn stage(
             if let Some(planes) = program {
                 // The processor takes over if the card does not do it.
                 let mut show = || {
+                    if surface.program.as_ref().is_some_and(|p| p.lost(c)) {
+                        surface.program = None;
+                        surface.uploaded = None
+                    }
                     if surface.program.is_none() {
                         surface.program = Some(card::Card::new(c)?)
                     }
