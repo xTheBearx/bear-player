@@ -296,8 +296,13 @@ impl View {
         // Samples of two bytes and colours of one. Large pictures need much
         // memory, so there are only a few at a time.
         let room = (320 << 20) / (m.w * m.h * 6).max(1);
-        let limit = room.clamp(2, self.crew.size() + 1);
-        let end = if on {
+        let alone = self.crew.size() < 2;
+        let limit = if alone {
+            1
+        } else {
+            room.clamp(2, self.crew.size() + 1)
+        };
+        let end = if on && !alone {
             t.packets.len()
         } else {
             self.places[index] as usize + 1
