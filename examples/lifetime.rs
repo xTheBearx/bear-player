@@ -5,6 +5,7 @@ use std::{
     alloc::{GlobalAlloc, Layout, System},
     path::Path,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::{Duration, Instant},
 };
 
 struct Meter;
@@ -50,16 +51,33 @@ fn cycle(path: &Path) {
     }
 }
 
+/// Threads that decoded end soon after the media is dropped, which does not
+/// wait for them.
+fn settled(want: Option<(usize, usize)>) -> (usize, usize) {
+    let start = Instant::now();
+    let mut last = snapshot();
+    loop {
+        std::thread::sleep(Duration::from_millis(10));
+        let now = snapshot();
+        let calm = want.map_or(now == last && start.elapsed() > PATIENCE / 20, |w| w == now);
+        if calm || start.elapsed() > PATIENCE {
+            return now;
+        }
+        last = now
+    }
+}
+const PATIENCE: Duration = Duration::from_secs(4);
+
 fn main() {
     for name in std::env::args_os().skip(1) {
         let path = Path::new(&name);
         cycle(path);
-        let before = snapshot();
+        let before = settled(None);
         PEAK.store(before.0, Relaxed);
         for n in 1..=8 {
             cycle(path);
             assert_eq!(
-                snapshot(),
+                settled(Some(before)),
                 before,
                 "Rust allocations after cycle {n} of {name:?}"
             );

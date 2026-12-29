@@ -184,7 +184,7 @@ impl Decoder {
                 Next::Repeat(f) => shown = Some(f),
                 Next::Decode(h) => {
                     let (show, adapts) = (h.show, !h.error_resilient && !h.parallel);
-                    let (task, outcome, after) = self.prepare(h)?;
+                    let (task, outcome, after) = self.prepare(*h)?;
                     let order = if adapts && crew.size() > 1 {
                         Order::Split
                     } else {
@@ -229,7 +229,7 @@ impl Decoder {
             match self.next(data)? {
                 Next::Repeat(f) => shown = Some(f),
                 Next::Decode(h) => {
-                    let (task, outcome, after) = self.prepare(h)?;
+                    let (task, outcome, after) = self.prepare(*h)?;
                     let h = task.h.clone();
                     task.run(data, &self.shop, Order::Tiles, after, None)?;
                     if h.show {
@@ -272,7 +272,7 @@ impl Decoder {
             h.context = 0;
         }
         self.format = h.format;
-        Some(Next::Decode(h))
+        Some(Next::Decode(Box::new(h)))
     }
     /// Gather what a frame needs, and what it will give to others.
     fn prepare(&mut self, h: Header) -> Option<(Task, Outcome, Promise<Probs>)> {
@@ -364,7 +364,7 @@ fn scales(h: &Header, refs: &[Option<Arc<Frame>>; 3]) -> Option<[Option<inter::S
 enum Next {
     /// Show an earlier frame.
     Repeat(Arc<Frame>),
-    Decode(Header),
+    Decode(Box<Header>),
 }
 /// Split a packet into frames.
 fn frames(mut data: &[u8]) -> Option<Vec<&[u8]>> {

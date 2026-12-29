@@ -95,17 +95,18 @@ fn lanes_any<P: Sample, const N: usize, const CHROMA: bool>(
     let taps = if chroma { 2..6 } else { 0..8 };
     // Samples p3 to q3, one array for each distance from the edge.
     let mut t = [[zero; N]; 8];
-    let start = at - 4 * across;
+    // Chroma may have fewer lines than four in front of an edge.
+    let line = |j: usize| at + j * across - 4 * across;
     if across == 1 {
         for i in 0..N {
-            let row: &[P; 8] = p[start + i * along..][..8].try_into().unwrap();
+            let row: &[P; 8] = p[line(0) + i * along..][..8].try_into().unwrap();
             for j in taps.clone() {
                 t[j][i] = row[j].mid()
             }
         }
     } else {
         for j in taps.clone() {
-            let row: &[P; N] = p[start + j * across..][..N].try_into().unwrap();
+            let row: &[P; N] = p[line(j)..][..N].try_into().unwrap();
             for (t, s) in t[j].iter_mut().zip(row) {
                 *t = s.mid()
             }
@@ -174,7 +175,7 @@ fn lanes_any<P: Sample, const N: usize, const CHROMA: bool>(
     if across == 1 {
         for i in 0..N {
             if on[i] {
-                let row: &mut [P; 8] = (&mut p[start + i * along..][..8]).try_into().unwrap();
+                let row: &mut [P; 8] = (&mut p[line(0) + i * along..][..8]).try_into().unwrap();
                 for j in if chroma { 3..5 } else { 1..7 } {
                     row[j] = P::clip_mid(o[j][i], max)
                 }
@@ -182,7 +183,7 @@ fn lanes_any<P: Sample, const N: usize, const CHROMA: bool>(
         }
     } else {
         for j in if chroma { 3..5 } else { 1..7 } {
-            let row: &mut [P; N] = (&mut p[start + j * across..][..N]).try_into().unwrap();
+            let row: &mut [P; N] = (&mut p[line(j)..][..N]).try_into().unwrap();
             for (t, s) in o[j].iter().zip(row) {
                 *s = P::clip_mid(*t, max)
             }
@@ -259,7 +260,7 @@ fn line<P: Sample>(
         let base = bounds[s as usize & 3];
         for i in 0..run {
             let q = at + (k * run + i) * along;
-            let g = |i: usize| p[q - 4 * across + i * across].int();
+            let g = |i: usize| p[q + i * across - 4 * across].int();
             let (p1, p0, q0, q1) = (g(2), g(3), g(4), g(5));
             if (p0 - q0).abs() >= alpha || (p1 - p0).abs() >= beta || (q1 - q0).abs() >= beta {
                 continue;

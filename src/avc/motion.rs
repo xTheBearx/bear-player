@@ -559,7 +559,7 @@ impl<P: Sample> Slice<'_, '_, P> {
         let (source, row) = if side == 3 {
             (
                 inter::Source {
-                    data: &plane[..],
+                    data: plane,
                     stride,
                     w: stride,
                     h: rows,

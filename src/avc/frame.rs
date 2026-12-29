@@ -536,7 +536,7 @@ impl Store {
         if current.is_some_and(ok) {
             return Some(Entry { frame: None, side });
         }
-        let i = self.frames.iter().position(|f| ok(f))?;
+        let i = self.frames.iter().position(ok)?;
         Some(Entry {
             frame: Some(i),
             side,
@@ -548,7 +548,7 @@ impl Store {
         if current.is_some_and(ok) {
             return Some(Entry { frame: None, side });
         }
-        let i = self.frames.iter().position(|f| ok(f))?;
+        let i = self.frames.iter().position(ok)?;
         Some(Entry {
             frame: Some(i),
             side,
