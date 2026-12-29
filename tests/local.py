@@ -36,6 +36,9 @@ wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINE
 # Name, command, what is missing, part of the quick run, further environment.
 STEPS = [
     ("format", ["cargo", "fmt", "--check"], None, True, {}),
+    # Without optimization as in the release workflow, where functions need
+    # far more of the stack.
+    ("plain tests", ["cargo", *([OLD] if OLD else []), "test", "--locked"], None, True, {}),
     ("tests", ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"], None, True, {}),
     ("release build", ["cargo", "build", "--release", "--locked", "--bins", "--examples"], None, True, {}),
     ("codec survey", [PY, "tests/compat.py"], FFMPEG, False, {}),
@@ -52,6 +55,7 @@ STEPS = [
     ("arm", ["cargo", "check", "--locked", "--lib", "--target", ARM],
      None if ARM in TARGETS else f"rustup target add {ARM}", False, {}),
     ("windows build", ["cargo", "build", "--release", "--locked", "--target", WINDOWS], CROSS, False, {}),
+    ("windows plain", ["cargo", "test", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
     ("windows tests", ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
 ]
 

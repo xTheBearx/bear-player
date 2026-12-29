@@ -275,7 +275,8 @@ impl Shop {
 struct Work {
     maps: Maps,
     scratch: Scratch,
-    easel: Easel,
+    /// Large, so that a new one is not copied over the stack several times.
+    easel: Box<Easel>,
     field: Vec<Projected>,
 }
 /// All that a job needs to decode a frame.
