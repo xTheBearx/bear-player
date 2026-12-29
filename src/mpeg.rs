@@ -1645,18 +1645,7 @@ mod tests {
     // Five interlaced 4:2:2 pictures with B pictures, alternate scan, the
     // non-linear quantiser and the second intra table.
     fn sample() -> Vec<u8> {
-        let text = include_str!("../tests/fixtures/interlaced.m2v.b64");
-        let (mut value, mut bits, mut out) = (0u32, 0, vec![]);
-        for c in text.bytes().filter(|c| !matches!(c, b'\n' | b'=')) {
-            let set = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            value = value << 6 | set.iter().position(|&v| v == c).unwrap() as u32;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((value >> bits) as u8)
-            }
-        }
-        out
+        crate::codec_tests::fixture(include_str!("../tests/fixtures/interlaced.m2v.b64"))
     }
     fn units(data: &[u8]) -> Vec<&[u8]> {
         let mut cuts = vec![0];

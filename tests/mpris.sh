@@ -45,8 +45,16 @@ call_player "$player.Next"
 wait_property Metadata "/track/1'"
 call_player "$player.Pause"
 wait_property PlaybackStatus Paused
-if /usr/bin/python3 -c 'from gi.repository import Gio' 2>/dev/null; then
-    /usr/bin/python3 tests/tray_host.py
+# The module belongs to the Python of the system, which can be an older or newer
+# one than python3.
+tray=""
+for python in /usr/bin/python3 /usr/bin/python3.??; do
+    if [[ -z "$tray" ]] && "$python" -c 'from gi.repository import Gio' 2>/dev/null; then
+        tray=$python
+    fi
+done
+if [[ -n "$tray" ]]; then
+    "$tray" tests/tray_host.py
 else
     echo "Tray host replacement test skipped (install python3-gi)" >&2
 fi
