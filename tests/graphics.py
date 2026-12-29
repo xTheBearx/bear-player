@@ -235,7 +235,7 @@ def main():
         result["decoding"].append({"device": device, "videos": videos})
     RESULTS.mkdir(parents=True, exist_ok=True)
     cards = devices or result["system"].get("cards") or ["unknown"]
-    name = re.sub(r"[^a-z0-9]+", "-", f"{'windows' if WINDOWS else 'linux'} {cards[0]}".lower()).strip("-")[:70].strip("-")
+    name = re.sub(r"[^a-z0-9]+", "-", f"{'windows' if WINDOWS else 'linux'} {' '.join(c.split(': ')[-1] for c in cards)}".lower()).strip("-")[:90].strip("-")
     for ending, content in (("json", json.dumps(result, indent=1, ensure_ascii=False) + "\n"), ("md", report(result))):
         (RESULTS / f"{name}.{ending}").write_text(clean(content), encoding="utf-8", newline="\n")
         print(f"Saved {(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}")
