@@ -511,7 +511,7 @@ impl Decoder {
         });
         let luma = luma.collect::<Option<_>>()?;
         let info = SliceInfo {
-            deblock: sh.deblock.clone(),
+            deblock: sh.deblock,
             mapped: sh.lmcs,
             kind: sh.kind,
             refs: Default::default(),

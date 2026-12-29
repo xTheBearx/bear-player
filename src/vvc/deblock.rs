@@ -333,14 +333,7 @@ impl Frame<'_> {
             self.chroma(cell, other, [x, y], down, slice)
         }
     }
-    fn luma(
-        &mut self,
-        cell: usize,
-        other: usize,
-        [x, y]: [usize; 2],
-        down: bool,
-        slice: u16,
-    ) {
+    fn luma(&mut self, cell: usize, other: usize, [x, y]: [usize; 2], down: bool, slice: u16) {
         let side = self.side;
         let (q, p) = (side.owner[0][cell], side.owner[0][other]);
         if p == Side::NONE {
@@ -488,7 +481,7 @@ impl Frame<'_> {
             } else {
                 (plane.stride, 1)
             };
-            let at = (4 * y >> self.dy) * plane.stride + (4 * x >> self.dx);
+            let at = ((4 * y) >> self.dy) * plane.stride + ((4 * x) >> self.dx);
             Edge {
                 d: &mut plane.data,
                 at,

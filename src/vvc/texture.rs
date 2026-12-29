@@ -363,9 +363,8 @@ impl Worker<'_> {
                 self.chroma_residuals(u, &p)
             }
             let scale = colour || u.act;
-            let factor = (scale && self.curve.is_some() && self.h.chroma_scale && self.sh.lmcs)
-                .then(|| area[2] * area[3] > 4)
-                .unwrap_or(false)
+            let scale = scale && self.curve.is_some() && self.h.chroma_scale && self.sh.lmcs;
+            let factor = (scale && area[2] * area[3] > 4)
                 .then(|| self.luma_factor(area[0] << self.dx, area[1] << self.dy));
             for c in 1..3 {
                 if intra {
@@ -481,7 +480,7 @@ impl Worker<'_> {
             if let Some(down) = u.delta[(c > 0) as usize] {
                 accumulate(levels, w, down)
             }
-            let f = 16 * SCALE[0][(qp % 6) as usize] << (qp / 6);
+            let f = (16 * SCALE[0][(qp % 6) as usize]) << (qp / 6);
             scale(levels, out, w, (w, h), f, 10);
             return;
         }

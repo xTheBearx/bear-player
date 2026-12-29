@@ -134,6 +134,7 @@ impl Frame<'_> {
         };
         let (y0, y1) = self.lines(row, 0);
         let size = 1 << self.s.ctb;
+        let map = &curve.inverse[..];
         for x in 0..self.pic.ctbs {
             let slice = self.pic.slice[row * self.pic.ctbs + x];
             if slice == Canvas::NONE || !self.pic.slices[slice as usize].mapped {
@@ -143,7 +144,7 @@ impl Frame<'_> {
             for y in y0..y1 {
                 let end = ((x + 1) * size).min(p.w);
                 for v in &mut p.data[y * p.stride + x * size..y * p.stride + end] {
-                    *v = curve.inverse[*v as usize]
+                    *v = map[*v as usize]
                 }
             }
         }

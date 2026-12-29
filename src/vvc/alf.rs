@@ -295,7 +295,7 @@ impl Frame<'_> {
                 continue;
             }
             let (w, h) = (area.x[1] - area.x[0], area.y[1] - area.y[0]);
-            let top = row * size >> dy;
+            let top = (row * size) >> dy;
             // Rows of tree blocks are separated by a line inside.
             let last = self.pic.planes[0].h - row * size;
             if v.on[c] {

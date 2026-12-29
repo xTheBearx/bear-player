@@ -224,7 +224,8 @@ fn pictures_equal_their_checksums() {
         d.finish(&mut m);
         assert_eq!(d.results.len(), count);
         for r in &d.results {
-            assert!(!r.broken && r.equal.as_ref().is_some_and(|v| !v.contains(&false)))
+            let equal = r.equal.as_ref().is_some_and(|v| !v.contains(&false));
+            assert!(!r.broken && equal, "picture {}", r.poc)
         }
         assert_eq!(m.frames.len(), count)
     }

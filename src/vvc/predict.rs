@@ -333,7 +333,7 @@ impl Worker<'_> {
         for c in 0..last {
             let [x, y, w, h] = self.scale(c, u.area());
             let (dx, dy) = if c == 0 { (0, 0) } else { (self.dx, self.dy) };
-            let part = 64.min(1 << self.s.ctb) as i32;
+            let part = 64.min(1 << self.s.ctb);
             let (across, down) = (part >> dx, part >> dy);
             let from = [
                 (u.x as i32 + (v.x >> 4)) >> dx,

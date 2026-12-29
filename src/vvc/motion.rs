@@ -48,7 +48,7 @@ impl Vector {
     }
     /// Keep 18 bits of a sum.
     pub fn wrap(self) -> Self {
-        self.map(|v| (v + FAR & (2 * FAR - 1)) - FAR)
+        self.map(|v| ((v + FAR) & (2 * FAR - 1)) - FAR)
     }
     pub fn clip(self) -> Self {
         self.map(|v| v.clamp(-FAR, FAR - 1))
