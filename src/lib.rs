@@ -19,6 +19,7 @@ mod containers;
 mod demux;
 mod details;
 #[doc(hidden)]
+pub use color::Planes;
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
@@ -117,6 +118,8 @@ pub struct Media {
     signal: color::Signal,
     /// Depth, sample layout and colours of the last picture.
     native: Option<(usize, color::Chroma, color::Signal)>,
+    /// Leave pictures unconverted that a graphics card can convert.
+    planar: bool,
     pub samples: Vec<[f32; 2]>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
@@ -200,6 +203,7 @@ impl Default for Media {
             rate: 48000,
             signal: Default::default(),
             native: None,
+            planar: false,
             samples: vec![],
             first_field: None,
             frames: vec![],

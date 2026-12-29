@@ -213,10 +213,14 @@ impl Player {
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
+        let card = self.ui.card && self.ui.history.card;
+        self.ui.picture.card = card;
+        let plain = card && !self.ui.picture.toned() && !self.ui.compare.active();
         if let Some(m) = self.media.as_mut()
             && m.poll(self.pos)?
             && !m.frames.is_empty()
         {
+            m.keep_planes(plain && !self.ui.adaptive.wanted(m.first_field));
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];

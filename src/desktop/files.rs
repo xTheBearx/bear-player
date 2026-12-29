@@ -171,6 +171,8 @@ pub struct History {
     pub(super) keep: bool,
     /// Playback jumps over parts that are missing in the file.
     pub skip: bool,
+    /// The graphics card may convert colours.
+    pub card: bool,
     /// A list from before it became optional still exists.
     pub(super) leftover: bool,
     pub file: Option<PathBuf>,
@@ -183,6 +185,7 @@ impl Default for History {
             look: Look::default(),
             keep: false,
             skip: true,
+            card: true,
             leftover: false,
             file: None,
         }
@@ -232,6 +235,7 @@ impl History {
                 ("accent", v) => self.accent = v.parse().ok().filter(|&i: &usize| i < COLORS.len()),
                 ("recent", v) => self.keep = v == "on",
                 ("skip", v) => self.skip = v != "off",
+                ("card", v) => self.card = v != "off",
                 _ => (),
             }
         }
@@ -281,10 +285,11 @@ impl History {
         fs::create_dir_all(path.parent().unwrap())?;
         let on = |v| if v { "on" } else { "off" };
         let mut s = format!(
-            "look={}\nrecent={}\nskip={}\n",
+            "look={}\nrecent={}\nskip={}\ncard={}\n",
             self.look.name(),
             on(self.keep),
-            on(self.skip)
+            on(self.skip),
+            on(self.card)
         );
         if let Some(i) = self.accent {
             s.push_str(&format!("accent={i}\n"))

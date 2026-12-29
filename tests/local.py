@@ -31,7 +31,8 @@ OLD = f"+{MSRV}" if MSRV in output("rustup", "toolchain", "list") else None
 FFMPEG = None if shutil.which("ffmpeg") else "FFmpeg"
 CROSS = None if WINDOWS in TARGETS and shutil.which("x86_64-w64-mingw32-gcc") else f"mingw-w64 or rustup target add {WINDOWS}"
 WINE = CROSS or (None if shutil.which("wine") else "Wine")
-wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "wine", "WINEDEBUG": "-all"}
+# Some builds of Wine crash when TMPDIR is set.
+wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINEDEBUG": "-all"}
 # Name, command, what is missing, part of the quick run, further environment.
 STEPS = [
     ("format", ["cargo", "fmt", "--check"], None, True, {}),

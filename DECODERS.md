@@ -22,6 +22,8 @@ H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
 
 Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
 
+Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert, and SDL draws them. `Planes` lists them. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
+
 ## File access
 
 - WAV, RF64, BW64 and AU seek by byte stride. Fixed Y4M frames use a six-byte FRAME header including LF. Native FLAC builds a progressive offset index and can decode intervening frames on a first forward seek.

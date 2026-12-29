@@ -15,6 +15,10 @@ impl Adaptive {
         self.mode = (self.mode + 1) % 4;
         self.reset();
     }
+    /// Whether a picture is changed, by the field that comes first.
+    pub fn wanted(&self, order: Option<usize>) -> bool {
+        order.is_some() && self.mode != 1
+    }
     pub fn reset(&mut self) {
         self.last = None;
     }

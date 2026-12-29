@@ -239,7 +239,40 @@ impl Chroma {
                 .map_or(0, |(x, y)| 2 * w.div_ceil(x) * h.div_ceil(y))
     }
 }
+/// Colours of 4:2:0 pictures with 8 bits that graphics cards can convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planes {
+    /// BT.601 with limited range.
+    Standard,
+    /// BT.709 with limited range.
+    High,
+    /// BT.601 with full range.
+    Full,
+}
+impl Planes {
+    /// Convert a picture as if it had been decoded to RGB.
+    pub fn rgb(self, data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+        let signal = Signal {
+            matrix: if self == Self::High { 1 } else { 6 },
+            full: self == Self::Full,
+            ..Signal::default()
+        };
+        signal.convert(data, w, h, 8, Chroma::C420)
+    }
+}
 impl Signal {
+    /// How a card can convert such pictures, if it can.
+    pub(crate) fn planes(self, depth: usize, chroma: Chroma) -> Option<Planes> {
+        if depth != 8 || chroma != Chroma::C420 || matches!(self.transfer, 16 | 18) {
+            return None;
+        }
+        match (self.matrix, self.full) {
+            (4 | 7..=10, _) | (1, true) => None,
+            (1, false) => Some(Planes::High),
+            (_, false) => Some(Planes::Standard),
+            (_, true) => Some(Planes::Full),
+        }
+    }
     pub(crate) fn custom(self) -> bool {
         self.full
             || matches!(self.matrix, 1 | 4 | 7 | 8 | 9 | 10)

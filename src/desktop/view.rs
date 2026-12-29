@@ -17,12 +17,34 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
 }
 pub(super) struct Surface<'a> {
     creator: &'a sdl2::render::TextureCreator<sdl2::video::WindowContext>,
-    cached: Option<(usize, usize, sdl2::render::Texture<'a>)>,
+    cached: Option<(
+        usize,
+        usize,
+        Option<bear_player::Planes>,
+        sdl2::render::Texture<'a>,
+    )>,
     uploaded: Option<(u64, usize)>,
     /// File and place of the last picture.
-    last: Option<(std::path::PathBuf, Rect)>,
+    last: Option<(std::path::PathBuf, Rect, picture::Place)>,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
+}
+/// Whether the graphics card can convert colours.
+pub(super) fn capable(c: &WindowCanvas) -> bool {
+    let info = c.info();
+    info.name != "software" && info.texture_formats.contains(&PixelFormatEnum::IYUV)
+}
+/// Tell SDL how the colours of planes are stored. OpenGL looks at it when a
+/// texture is made, and others when it is drawn.
+pub(super) fn colours(planes: bear_player::Planes) {
+    use sdl2::sys::{SDL_SetYUVConversionMode, SDL_YUV_CONVERSION_MODE::*};
+    let mode = match planes {
+        bear_player::Planes::Standard => SDL_YUV_CONVERSION_BT601,
+        bear_player::Planes::High => SDL_YUV_CONVERSION_BT709,
+        bear_player::Planes::Full => SDL_YUV_CONVERSION_JPEG,
+    };
+    // SAFETY: this only stores the value. Drawing is on this thread as well.
+    unsafe { SDL_SetYUVConversionMode(mode) }
 }
 impl<'a> Surface<'a> {
     pub(super) fn new(
@@ -52,12 +74,13 @@ fn stage(
     if let Some(m) = &p.media {
         if m.frames.is_empty() && m.video {
             // Keep the picture until the one at the new position is ready.
-            if let (Some((_, _, tex)), Some((path, area))) = (&surface.cached, &surface.last)
+            if let (Some((_, _, _, tex)), Some((path, area, place))) =
+                (&surface.cached, &surface.last)
                 && p.list.get(p.idx) == Some(path)
                 && area.right() <= w
                 && area.bottom() <= h
             {
-                c.copy(tex, None, *area)?
+                place.draw(c, tex, *area)?
             }
         } else if m.frames.is_empty() {
             fill(c, rect(0, 0, w, h), theme.window);
@@ -174,6 +197,7 @@ fn stage(
                     .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
             let a = w.min((h as f64 * ratio).round() as i32).max(1);
             let b = h.min((w as f64 / ratio).round() as i32).max(1);
+            let place = p.ui.picture.place(m.w, m.h);
             // Software renderers otherwise convert the entire source texture
             // before shrinking it to the viewport. Sample only visible pixels.
             let (source_w, source_h) = (width, height);
@@ -184,22 +208,39 @@ fn stage(
             } else {
                 (width, height)
             };
+            let format = if m.planes.is_some() {
+                PixelFormatEnum::IYUV
+            } else {
+                PixelFormatEnum::RGB24
+            };
+            if let Some(planes) = m.planes {
+                colours(planes)
+            }
             if surface
                 .cached
                 .as_ref()
-                .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
+                .is_none_or(|(w, h, f, _)| (*w, *h, *f) != (width, height, m.planes))
             {
-                let tex = surface
+                let mut tex = surface
                     .creator
-                    .create_texture_streaming(PixelFormatEnum::RGB24, width as u32, height as u32)
+                    .create_texture_streaming(format, width as u32, height as u32)
                     .map_err(|e| e.to_string())?;
-                surface.cached = Some((width, height, tex));
+                if capable(c) {
+                    tex.set_scale_mode(sdl2::render::ScaleMode::Linear)
+                }
+                surface.cached = Some((width, height, m.planes, tex));
                 surface.uploaded = None;
             }
-            let tex = &mut surface.cached.as_mut().unwrap().2;
+            let tex = &mut surface.cached.as_mut().unwrap().3;
             let key = (p.ui.generation, m.shown.unwrap_or_default());
             if surface.uploaded != Some(key) {
-                if shrink {
+                if m.planes.is_some() {
+                    let half = width.div_ceil(2);
+                    let (y, rest) = data.split_at(width * height);
+                    let (u, v) = rest.split_at(half * height.div_ceil(2));
+                    tex.update_yuv(None, y, width, u, half, v, half)
+                        .map_err(|e| e.to_string())?
+                } else if shrink {
                     tex.with_lock(None, |bytes, pitch| {
                         let columns: Vec<_> = (0..width)
                             .map(|x| 3 * ((2 * x + 1) * source_w / (2 * width)))
@@ -222,13 +263,13 @@ fn stage(
                 surface.uploaded = Some(key);
             }
             let area = Rect::new((w - a) / 2, (h - b) / 2, a as u32, b as u32);
-            c.copy(&*tex, None, area)?;
+            place.draw(c, tex, area)?;
             if surface
                 .last
                 .as_ref()
                 .is_none_or(|l| l.1 != area || l.0 != p.list[p.idx])
             {
-                surface.last = Some((p.list[p.idx].clone(), area))
+                surface.last = Some((p.list[p.idx].clone(), area, place))
             }
             inspect(c, f, p, m, rect((w - a) / 2, (h - b) / 2, a, b));
             if let Some(r) = reference {
@@ -1660,6 +1701,9 @@ pub(super) fn present(
                     &format!("Deinterlace    {}    D", ui.adaptive.name()),
                     Key(K::D),
                 );
+                if ui.card {
+                    items.push(("Use the graphics card".into(), Card, ui.history.card))
+                }
                 ui.picture.menu(&mut items);
                 w - 332
             }

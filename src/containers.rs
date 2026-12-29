@@ -38,6 +38,17 @@ impl Media {
     ) -> Option<()> {
         self.picture_sized(data, depth, chroma, signal, (self.w, self.h))
     }
+    /// Whether pictures may stay as they were stored, see `planes`.
+    pub fn keep_planes(&mut self, on: bool) {
+        self.planar = on
+    }
+    /// The colours of the picture just decoded, unless it is RGB.
+    pub fn planes(&self, picture: &[u8]) -> Option<color::Planes> {
+        let (depth, chroma, signal) = self.native?;
+        (picture.len() != self.w * self.h * 3)
+            .then(|| signal.planes(depth, chroma))
+            .flatten()
+    }
     /// Queue a picture whose size may differ from the first one's.
     pub(super) fn picture_sized(
         &mut self,
@@ -50,6 +61,16 @@ impl Media {
         self.native = Some((depth, chroma, signal));
         self.room()?;
         if native() {
+            self.frames.push(data.to_vec());
+            return Some(());
+        }
+        // A single pixel would be as long as its colours.
+        if self.planar
+            && (w, h) == (self.w, self.h)
+            && w * h > 1
+            && data.len() == chroma.samples(w, h)
+            && signal.planes(depth, chroma).is_some()
+        {
             self.frames.push(data.to_vec());
             return Some(());
         }
@@ -197,4 +218,40 @@ pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
         }
     };
     (8..=16).contains(&depth).then_some((chroma, depth))
+}
+#[test]
+fn planes_stay_only_where_they_can_be_drawn() {
+    use color::{Chroma, Planes, Signal};
+    let mut m = Media {
+        w: 5,
+        h: 3,
+        ..Media::default()
+    };
+    let data: Vec<u8> = (0..5 * 3 + 2 * 3 * 2).map(|i| 40 + 5 * i).collect();
+    let signal = |matrix, full, transfer| Signal {
+        matrix,
+        full,
+        transfer,
+        ..Signal::default()
+    };
+    for (signal, wanted) in [
+        (signal(6, false, 6), Some(Planes::Standard)),
+        (signal(2, false, 2), Some(Planes::Standard)),
+        (signal(1, false, 1), Some(Planes::High)),
+        (signal(5, true, 1), Some(Planes::Full)),
+        (signal(1, true, 1), None),
+        (signal(9, false, 14), None),
+        (signal(1, false, 16), None),
+    ] {
+        for on in [false, true] {
+            m.frames.clear();
+            m.keep_planes(on);
+            m.picture(&data, 8, Chroma::C420, signal).unwrap();
+            let planes = m.planes(&m.frames[0]);
+            assert_eq!(planes, wanted.filter(|_| on), "{signal:?}");
+            let rgb = signal.convert(&data, 5, 3, 8, Chroma::C420).unwrap();
+            let shown = planes.map_or(m.frames[0].clone(), |p| p.rgb(&data, 5, 3).unwrap());
+            assert_eq!(shown, rgb)
+        }
+    }
 }

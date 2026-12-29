@@ -88,11 +88,13 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         self.ui.capture.export = Some(rx);
         let snapshot = (!contact).then(|| {
-            let (pixels, w, h, _) =
-                self.ui
-                    .picture
-                    .image(self.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
-            (pixels.to_vec(), w, h)
+            let raw = &m.frames[0];
+            let rgb = m.planes.and_then(|p| p.rgb(raw, m.w, m.h));
+            let raw = match &rgb {
+                Some(rgb) => rgb,
+                None => self.ui.adaptive.pixels(raw),
+            };
+            self.ui.picture.still(m.w, m.h, raw)
         });
         self.msg = "Saving PNG…".into();
         std::thread::spawn(move || {

@@ -120,6 +120,7 @@ enum Action {
     Copy,
     Reload,
     Remember(bool),
+    Card,
     SkipMissing,
     Group(usize),
     FileType(usize),
@@ -159,6 +160,8 @@ pub struct Desktop {
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
     pub(super) picture: picture::Picture,
+    /// The graphics card can convert colours.
+    pub(super) card: bool,
     pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
@@ -911,6 +914,14 @@ impl Player {
                 self.ui.history.skip = !self.ui.history.skip;
                 self.store()
             }
+            Action::Card => {
+                self.ui.history.card = !self.ui.history.card;
+                self.ui.picture.reset_frame();
+                self.ui.generation = self.ui.generation.wrapping_add(1);
+                self.ui.page = page;
+                self.ui.menu = Some(Menu::Video);
+                self.store()
+            }
             Action::Remember(on) => {
                 if let Err(e) = self.ui.history.remember(on) {
                     self.msg = format!("Settings error · {e}")
@@ -1115,6 +1126,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.ingest(args, true)
     }
     let creator = c.texture_creator();
+    p.ui.card = view::capable(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     let video = ctx.video()?;
@@ -1539,6 +1551,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
+    picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
     let reference = dir.join("double.y4m");
     let mut faster = data.clone();

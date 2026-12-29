@@ -133,6 +133,8 @@ cargo run --release -- "clip.avi" "album.m3u8"
 
 Decoded audio is mono or stereo. Decoded pictures are shown with 8 bits per channel. High dynamic range video is tone mapped. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
 
+The graphics card converts the colours of ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709, and turns, mirrors, crops and scales the picture. The processor still decodes everything. It also converts the remaining video: 10-bit, high dynamic range, BT.2020, 4:2:2 and 4:4:4, interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Use the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
+
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
 ## Large local files
