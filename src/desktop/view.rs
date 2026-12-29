@@ -1,5 +1,6 @@
 use super::*;
 use look::{Icon, Theme};
+mod panel;
 /// Size of ordinary text.
 const TEXT: f32 = 12.;
 /// Menus over the picture and their titles.
@@ -490,7 +491,68 @@ struct Bar<'a> {
     mouse: (i32, i32),
     theme: Theme,
 }
+/// Height of a row in a menu.
+fn tall(row: &(String, Action, bool), first: bool) -> i32 {
+    match row.1 {
+        Action::Keep if row.0.is_empty() => 9,
+        Action::Keep if first => 24,
+        Action::Keep => 31,
+        Action::Slide(_) => 28,
+        _ => 26,
+    }
+}
 impl Bar<'_> {
+    /// A menu with these rows at a place of a given width. Returns its area.
+    fn sheet(
+        &mut self,
+        (x, y, width): (i32, i32, i32),
+        items: &[(String, Action, bool)],
+        top: bool,
+        p: &Player,
+    ) -> Rect {
+        let theme = self.theme;
+        let heights = items
+            .iter()
+            .enumerate()
+            .map(|(i, row)| tall(row, top && i == 0));
+        let heights = heights.collect::<Vec<_>>();
+        let area = rect(x, y, width, heights.iter().sum::<i32>() + 8);
+        fill(self.c, area, theme.panel);
+        look::frame(self.c, area, theme.outline);
+        self.buttons.push((area, Action::Keep));
+        let mut y = y + 4;
+        for ((name, a, active), h) in items.iter().zip(heights) {
+            let r = rect(x + 1, y, width - 2, h);
+            match *a {
+                Action::Keep => {
+                    if h != 24 {
+                        let (a, b) = ((x + 1, y + 4), (r.right() - 1, y + 4));
+                        look::line(self.c, a, b, theme.edge)
+                    }
+                    let width = width - 40;
+                    label(
+                        self.c,
+                        self.f,
+                        name,
+                        x + 27,
+                        y + h - 7,
+                        11.,
+                        theme.muted,
+                        width,
+                    )
+                }
+                Action::Slide(dial) => self.dial(rect(x + 27, y, width - 40, h), name, 82, dial, p),
+                a => {
+                    if matches!(a, Action::Beside(s) if p.ui.beside.open == Some(s)) {
+                        fill(self.c, r, theme.selection)
+                    }
+                    self.entry(r, name, a, *active)
+                }
+            }
+            y += h
+        }
+        area
+    }
     fn defaults(&mut self, w: i32, h: i32, picker: &associations::Picker) {
         let x = (w - 800) / 2;
         let y = (h - 444) / 2;
@@ -837,22 +899,7 @@ impl Bar<'_> {
             fill(self.c, r, theme.selection)
         }
         if active {
-            for i in 0..3 {
-                look::line(
-                    self.c,
-                    (r.x() + 9 + i, r.center().y + i),
-                    (r.x() + 9 + i, r.center().y + 1 + i),
-                    theme.accent,
-                )
-            }
-            for i in 0..6 {
-                look::line(
-                    self.c,
-                    (r.x() + 12 + i, r.center().y + 2 - i),
-                    (r.x() + 12 + i, r.center().y + 3 - i),
-                    theme.accent,
-                )
-            }
+            look::tick(self.c, r.x() + 9, r.center().y, theme.accent)
         }
         let width = r.width() as i32;
         let y = r.center().y + 4;
@@ -1071,6 +1118,9 @@ pub(super) fn present(
     c.clear();
     let menu_changed = p.ui.menu == Some(super::Menu::Disc)
         && p.ui.disc_picture.as_mut().is_some_and(|pic| pic.tick());
+    p.ui.pills[0].aim(p.ui.layout as usize);
+    p.ui.pills[1].aim(p.sound.fine as usize);
+    p.ui.pills[2].aim(p.sound.dynamics);
     let ui = &p.ui;
     let full = ui.full;
     // Controls over a picture are dark in either look.
@@ -1155,31 +1205,16 @@ pub(super) fn present(
             let n = measure(f, &name, TEXT).min(w - x - 40);
             label(b.c, f, &name, w - n - 12, 18, TEXT, theme.name, n + 4)
         }
-        let mut x = 0;
-        for (icon, name, a, active) in [
+        let views = [
+            (Some(Icon::Split), "Split", Action::View(Layout::Split)),
+            (Some(Icon::Cinema), "Cinema", Action::View(Layout::Cinema)),
             (
-                Icon::Split,
-                "Split",
-                Action::View(Layout::Split),
-                ui.layout == Layout::Split,
-            ),
-            (
-                Icon::Cinema,
-                "Cinema",
-                Action::View(Layout::Cinema),
-                ui.layout == Layout::Cinema,
-            ),
-            (
-                Icon::Compact,
+                Some(Icon::Compact),
                 "Compact",
                 Action::View(Layout::Compact),
-                ui.layout == Layout::Compact,
             ),
-        ] {
-            x += b.tab(x, 28, icon, name, a, active);
-            look::line(b.c, (x, 28), (x, 54), theme.edge);
-            x += 1
-        }
+        ];
+        b.switch((6, 29, 25), &views, None, &ui.pills[0]);
         let n = measure(f, "Details", TEXT) + 40;
         b.tab(
             w - n,
@@ -1319,6 +1354,7 @@ pub(super) fn present(
     }
     if let Some(menu) = ui.menu {
         use Action::*;
+        use dials::{Dial, Side};
         use files::Dialog as D;
         let mut items = Vec::<(String, Action, bool)>::new();
         let mut item = |s: &str, a| items.push((s.into(), a, false));
@@ -1457,30 +1493,14 @@ pub(super) fn present(
                 94
             }
             super::Menu::Files => {
-                for (s, d) in [
-                    ("Open files…    Ctrl+O", D::Open),
-                    ("Open folder…    Ctrl+D", D::Folder),
-                    ("Add files…    Ctrl+A", D::Add),
-                ] {
-                    item(s, Dialog(d))
-                }
-                item(
-                    "Open network address…    Ctrl+N",
-                    Menu(super::Menu::Network),
-                );
-                item("Local media servers…", Browse(None));
-                item("Reload this file    Ctrl+R", Reload);
-                item("Repair this file", Repair);
-                item("Repair with a healthy file…", Dialog(D::Healthy));
-                item("File details    Ctrl+I", Details);
-                item("Open playlist…", Dialog(D::Playlist));
-                item("Save playlist…    Ctrl+S", Dialog(D::Save));
-                item(
-                    "Playlists and bookmarks…    Ctrl+L",
-                    Menu(super::Menu::Library),
-                );
-                item("Load subtitles…", Dialog(D::Subtitle));
-                item("Clear queue", Clear);
+                item("Open files…    Ctrl+O", Dialog(D::Open));
+                item("Open folder…    Ctrl+D", Dialog(D::Folder));
+                item("Add files to the queue…    Ctrl+A", Dialog(D::Add));
+                item("Open from    ›", Beside(Side::From));
+                item("", Keep);
+                item("This file    ›", Beside(Side::This));
+                item("Queue and playlists    ›", Beside(Side::Lists));
+                item("", Keep);
                 item("Default apps…", Menu(super::Menu::Defaults));
                 item("Check for updates…", CheckUpdate);
                 0
@@ -1608,10 +1628,15 @@ pub(super) fn present(
                 0
             }
             super::Menu::Sound => {
-                for (name, control, active) in p.sound.choices() {
-                    items.push((name, Sound(control), active));
-                }
-                w - 332
+                let x = places.iter().find(|p| p.0 == super::Menu::Audio);
+                let x = x.map_or(0, |p| p.1).min(w - 488);
+                b.buttons.push((rect(0, 0, w, h), Hide));
+                b.sound(x, below, h, p);
+                p.ui.scroll = scroll;
+                p.ui.track = track;
+                p.ui.buttons = b.buttons;
+                b.c.present();
+                return Ok(());
             }
             super::Menu::Devices => {
                 for (n, label) in [
@@ -1738,10 +1763,7 @@ pub(super) fn present(
                 {
                     item("DVD menu…", Menu(super::Menu::Disc))
                 }
-                item(
-                    &format!("Slideshow    {} s    I", p.loader.seconds()),
-                    Key(K::I),
-                );
+                item("Tools", Keep);
                 item(
                     if ui.compare.active() {
                         "Close comparison    F7"
@@ -1754,10 +1776,26 @@ pub(super) fn present(
                 item("Save frame PNG    F8", Key(K::F8));
                 item("Save contact sheet    F9", Key(K::F9));
                 item(
+                    &format!("Slideshow    {} s    I", p.loader.seconds()),
+                    Key(K::I),
+                );
+                item("Picture", Keep);
+                items.extend(ui.picture.menu());
+                let mut item = |s: &str, a| items.push((s.into(), a, false));
+                item(
                     &format!("Deinterlace    {}    D", ui.adaptive.name()),
                     Key(K::D),
                 );
+                item("Zoom", Slide(Dial::Zoom));
+                for (i, name) in ["Brightness", "Contrast", "Saturation", "Gamma"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    item(name, Slide(Dial::Tone(i)))
+                }
+                item("Reset picture", Adjust(picture::Adjustment::Reset));
                 if ui.card != bear_player::Card::Nothing {
+                    item("Graphics card", Keep);
                     items.push(("Colours on the graphics card".into(), Card, ui.history.card));
                     items.push((
                         "Decode on the graphics card".into(),
@@ -1765,7 +1803,6 @@ pub(super) fn present(
                         ui.history.decode,
                     ))
                 }
-                ui.picture.menu(&mut items);
                 w - 332
             }
             super::Menu::Color => {
@@ -1801,8 +1838,32 @@ pub(super) fn present(
             None if menu == M::Disc => (x, 54),
             None => (w - 326, 90),
         };
-        let rows = ((h - y - 14) / 26).max(1) as usize;
-        let page = ui.page.min(items.len().saturating_sub(rows));
+        let room = h - y - 14;
+        // How many rows from there on have a place.
+        let fit = |from: usize| {
+            let mut left = room;
+            let rows = items.iter().enumerate().skip(from).take_while(|(i, row)| {
+                left -= tall(row, *i == 0);
+                left >= 0
+            });
+            rows.count().max(1)
+        };
+        let mut page = ui.page.min(items.len().saturating_sub(1));
+        while page > 0 && page - 1 + fit(page - 1) >= items.len() {
+            page -= 1
+        }
+        if ui.reveal
+            && let Some(focus) = ui.focus
+            && let Some(i) = items
+                .iter()
+                .position(|v| matches!(v.1, Slide(d) if d == focus))
+        {
+            page = page.min(i);
+            while page + fit(page) <= i {
+                page += 1
+            }
+        }
+        let rows = fit(page);
         b.buttons.push((rect(0, 0, w, h), Hide));
         if menu == super::Menu::Disc
             && x >= 200
@@ -1868,16 +1929,54 @@ pub(super) fn present(
                 }
             }
         }
-        let area = rect(x, y, 318, (rows.min(items.len()) * 26 + 8) as i32);
-        fill(b.c, area, theme.panel);
-        look::frame(b.c, area, theme.outline);
         let all = items.len();
-        for (i, (name, a, active)) in items.into_iter().skip(page).take(rows).enumerate() {
-            let y = y + 4 + i as i32 * 26;
-            b.entry(rect(x + 1, y, 316, 26), &name, a, active)
+        let wide = if menu == M::Files { 298 } else { 318 };
+        let mut parent = None;
+        let area = b.sheet(
+            (x, y, wide),
+            &items[page..(page + rows).min(all)],
+            page == 0,
+            p,
+        );
+        if menu == M::Files
+            && let Some(side) = ui.beside.open
+        {
+            let row = b.buttons.iter().rev();
+            parent = row
+                .clone()
+                .find(|v| matches!(v.1, Beside(s) if s == side))
+                .map(|v| v.0)
         }
-        let bar = rect(x + 311, y + 4, 5, area.height() as i32 - 8);
+        let bar = rect(area.right() - 7, y + 4, 5, area.height() as i32 - 8);
         b.scrollbar(bar, page, rows, all);
+        let beside = parent.zip(ui.beside.open).map(|(row, side)| {
+            let list: &[(&str, Action)] = match side {
+                Side::From => &[
+                    ("Network address…    Ctrl+N", Menu(M::Network)),
+                    ("Local media servers…", Browse(None)),
+                ],
+                Side::This => &[
+                    ("File details    Ctrl+I", Details),
+                    ("Reload    Ctrl+R", Reload),
+                    ("Repair", Repair),
+                    ("Repair with a healthy file…", Dialog(D::Healthy)),
+                    ("Load subtitles…", Dialog(D::Subtitle)),
+                ],
+                Side::Lists => &[
+                    ("Open playlist…", Dialog(D::Playlist)),
+                    ("Save playlist…    Ctrl+S", Dialog(D::Save)),
+                    ("Playlists and bookmarks…    Ctrl+L", Menu(M::Library)),
+                    ("Clear queue", Clear),
+                ],
+            };
+            let items = list.iter().map(|(s, a)| (s.to_string(), *a, false));
+            let items = items.collect::<Vec<_>>();
+            let y = (row.y() - 5).min(h - 6 - 8 - 26 * items.len() as i32);
+            b.sheet((area.right() - 1, y, 290), &items, true, p)
+        });
+        p.ui.beside.areas = Some((area, beside));
+        p.ui.long = rows < all;
+        p.ui.reveal = false;
         p.ui.page = page;
     }
     p.ui.scroll = scroll;

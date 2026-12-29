@@ -8,19 +8,22 @@ const BANDS: [f32; 31] = [
 type Pair = [f32; 2];
 #[derive(Clone, Copy)]
 pub enum Control {
-    Bands,
+    /// Third octaves, or else octaves.
+    Bands(bool),
     Gain(usize, i8),
     Bass(i8),
     Treble(i8),
     Level,
     Replay,
-    Dynamics,
+    /// Off, for a small range, or for the night.
+    Dynamics(usize),
     Reset,
     Delay(i32),
     Spectrum,
 }
 #[derive(Default)]
 struct Section {
+    hz: f32,
     b: [f32; 3],
     a: [f32; 2],
     z: [Pair; 2],
@@ -33,6 +36,7 @@ impl Section {
         let middle = -2. * theta.cos();
         let norm = 1. + alpha / gain;
         Self {
+            hz,
             b: [1. + alpha * gain, middle, 1. - alpha * gain].map(|v| v / norm),
             a: [middle / norm, (1. - alpha / gain) / norm],
             ..Self::default()
@@ -49,17 +53,17 @@ impl Section {
 }
 #[derive(Default)]
 pub struct Sound {
-    fine: bool,
+    pub fine: bool,
     settings: [[i8; 31]; 2],
-    bass: i8,
-    treble: i8,
+    pub bass: i8,
+    pub treble: i8,
     sections: Vec<Section>,
     power: f32,
     gain: f32,
     peak: f32,
-    level: bool,
-    dynamics: usize,
-    replay: bool,
+    pub level: bool,
+    pub dynamics: usize,
+    pub replay: bool,
     tag_gain: f32,
     pub delay: i32,
     pub spectrum: bool,
@@ -67,16 +71,23 @@ pub struct Sound {
     pub bars: [f32; 31],
 }
 impl Sound {
-    fn frequency(&self, i: usize) -> f32 {
+    pub fn frequency(&self, i: usize) -> f32 {
         BANDS[if self.fine { i } else { 2 + 3 * i }]
+    }
+    pub fn bands(&self) -> usize {
+        if self.fine { 31 } else { 10 }
+    }
+    pub fn band(&self, i: usize) -> i8 {
+        self.settings[self.fine as usize][i]
     }
     pub fn set_track(&mut self, db: f32) {
         self.tag_gain = 10f32.powf(db.clamp(-24., 24.) / 20.)
     }
-    pub fn reset(&mut self, rate: f32) {
-        self.sections.clear();
-        for i in 0..if self.fine { 31 } else { 10 } {
-            let db = self.settings[self.fine as usize][i];
+    /// Take over the settings while the sound goes on.
+    pub fn tune(&mut self, rate: f32) {
+        let old = std::mem::take(&mut self.sections);
+        for i in 0..self.bands() {
+            let db = self.band(i);
             if db != 0 {
                 self.sections.push(Section::peak(
                     self.frequency(i),
@@ -91,6 +102,16 @@ impl Sound {
                 self.sections.push(Section::peak(f, db, 0.55, rate))
             }
         }
+        // A filter that was there before goes on from where it is.
+        for s in &mut self.sections {
+            if let Some(v) = old.iter().find(|v| v.hz == s.hz) {
+                s.z = v.z
+            }
+        }
+    }
+    pub fn reset(&mut self, rate: f32) {
+        self.sections.clear();
+        self.tune(rate);
         self.gain = 1.;
         self.power = 0.;
         self.peak = 0.;
@@ -100,72 +121,24 @@ impl Sound {
     pub fn adjust(&mut self, c: Control) {
         use Control::*;
         match c {
-            Bands => self.fine = !self.fine,
-            Gain(i, d) => {
-                let v = &mut self.settings[self.fine as usize][i];
-                *v = (*v + d).clamp(-12, 12)
-            }
-            Bass(d) => self.bass = (self.bass + d).clamp(-12, 12),
-            Treble(d) => self.treble = (self.treble + d).clamp(-12, 12),
+            Bands(fine) => self.fine = fine,
+            Gain(i, v) => self.settings[self.fine as usize][i] = v.clamp(-12, 12),
+            Bass(v) => self.bass = v.clamp(-12, 12),
+            Treble(v) => self.treble = v.clamp(-12, 12),
             Level => self.level = !self.level,
             Replay => self.replay = !self.replay,
-            Dynamics => self.dynamics = (self.dynamics + 1) % 3,
-            Delay(d) => self.delay = (self.delay + d).clamp(-5000, 5000),
+            Dynamics(n) => self.dynamics = n % 3,
+            Delay(v) => self.delay = v.clamp(-5000, 5000),
             Spectrum => self.spectrum = !self.spectrum,
             Reset => {
                 let gain = self.tag_gain;
-                *self = Self::default();
-                self.tag_gain = gain;
+                *self = Self {
+                    gain: 1.,
+                    tag_gain: gain,
+                    ..Self::default()
+                }
             }
         }
-    }
-    pub fn choices(&self) -> Vec<(String, Control, bool)> {
-        use Control::*;
-        let mut v = vec![
-            ("Reset sound".into(), Reset, false),
-            ("Normalize loudness".into(), Level, self.level),
-            ("ReplayGain track".into(), Replay, self.replay),
-            (
-                format!(
-                    "Dynamics    {}",
-                    ["Off", "Compress", "Night"][self.dynamics]
-                ),
-                Dynamics,
-                self.dynamics > 0,
-            ),
-            ("Show spectrum".into(), Spectrum, self.spectrum),
-            (format!("Earlier    {:+} ms", self.delay), Delay(-50), false),
-            (format!("Later    {:+} ms", self.delay), Delay(50), false),
-            (
-                format!("Equalizer    {} bands", if self.fine { 31 } else { 10 }),
-                Bands,
-                self.fine,
-            ),
-        ];
-        for d in [-1, 1] {
-            let s = if d == 1 { "+" } else { "−" };
-            v.push((format!("{s}  Bass    {:+} dB", self.bass), Bass(d), false));
-            v.push((
-                format!("{s}  Treble    {:+} dB", self.treble),
-                Treble(d),
-                false,
-            ));
-        }
-        for i in 0..if self.fine { 31 } else { 10 } {
-            for d in [-1, 1] {
-                let db = self.settings[self.fine as usize][i];
-                v.push((
-                    format!(
-                        "{}  {} Hz    {db:+} dB",
-                        if d == 1 { "+" } else { "−" },
-                        self.frequency(i)
-                    ),
-                    Gain(i, d),
-                    db != 0,
-                ));
-            }
-        }
-        v
     }
     pub fn process(&mut self, mut x: Pair, rate: f32) -> Pair {
         for f in &mut self.sections {
@@ -231,7 +204,7 @@ pub fn route([l, r]: Pair, n: u8, data: &mut Vec<f32>) {
 #[test]
 fn audio_modes() {
     let mut dsp = Sound::default();
-    dsp.adjust(Control::Bands);
+    dsp.adjust(Control::Bands(true));
     dsp.adjust(Control::Gain(17, 6));
     dsp.adjust(Control::Spectrum);
     dsp.reset(48000.);
@@ -250,14 +223,36 @@ fn audio_modes() {
     }
     dsp.adjust(Control::Reset);
     dsp.adjust(Control::Level);
-    dsp.adjust(Control::Dynamics);
-    dsp.adjust(Control::Dynamics);
+    dsp.adjust(Control::Dynamics(2));
     dsp.reset(48000.);
     let mut y = [0.; 2];
     for _ in 0..48000 {
         y = dsp.process([1.; 2], 48000.);
     }
     assert!(y[0] > 0. && y[0] < 0.4);
+}
+#[test]
+fn tuning_leaves_no_gap() {
+    let mut dsp = Sound::default();
+    dsp.adjust(Control::Bass(6));
+    dsp.reset(48000.);
+    let mut last = 0f32;
+    let mut step = 0f32;
+    for i in 0..48000 {
+        if i % 4800 == 0 {
+            dsp.adjust(Control::Bass(6 - (i / 4800) as i8));
+            dsp.tune(48000.)
+        }
+        let x = (std::f32::consts::TAU * 90. * i as f32 / 48000.).sin() * 0.2;
+        let y = dsp.process([x, x], 48000.)[0];
+        step = step.max((y - last).abs());
+        last = y
+    }
+    // As steep as the loudest wave itself, and no more.
+    assert!(
+        step < 0.4 * std::f32::consts::TAU * 90. / 48000. * 1.5,
+        "{step}"
+    );
 }
 // Read a bounded prefix of tagged audio. Handle UTF-8 FLAC/Vorbis comments
 // and ID3 user-text frames in Latin-1, UTF-8 and ASCII-range UTF-16.

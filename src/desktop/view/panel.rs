@@ -1,0 +1,320 @@
+// Switches and sliders, and the panel for the sound.
+use super::*;
+use dials::{Dial, Pill, across};
+use dsp::Control;
+/// Width of what the panel for the sound holds.
+const WIDE: i32 = 444;
+/// A number with its sign.
+fn signed(v: i32) -> String {
+    let sign = match v {
+        0 => "",
+        _ if v < 0 => "−",
+        _ => "+",
+    };
+    format!("{sign}{}", v.abs())
+}
+fn hertz(f: f32) -> String {
+    if f < 1000. {
+        format!("{f} Hz")
+    } else {
+        format!("{} kHz", f / 1000.)
+    }
+}
+impl Bar<'_> {
+    /// Options on a track with a pill on the chosen one. They are as wide as
+    /// their words, or else as given. Returns the width of it all.
+    pub(super) fn switch(
+        &mut self,
+        (x, y, height): (i32, i32, i32),
+        options: &[(Option<Icon>, &str, Action)],
+        each: Option<i32>,
+        pill: &Pill,
+    ) -> i32 {
+        let theme = self.theme;
+        let mut left = x + 1;
+        let spots = options.iter().map(|(icon, s, _)| {
+            let n = measure(self.f, s, TEXT) + if icon.is_some() { 42 } else { 24 };
+            let r = rect(left, y + 1, each.unwrap_or(n), height - 2);
+            left = r.right();
+            r
+        });
+        let spots = spots.collect::<Vec<_>>();
+        let width = left + 1 - x;
+        look::round(self.c, rect(x, y, width, height), 3, theme.edge);
+        let inside = rect(x + 1, y + 1, width - 2, height - 2);
+        look::round(self.c, inside, 2, theme.window);
+        for (i, r) in spots.iter().enumerate() {
+            if i != pill.chosen() && r.contains_point(self.mouse) {
+                look::round(self.c, *r, 2, theme.hover)
+            }
+        }
+        let at = pill.at().clamp(0., spots.len() as f32 - 1.);
+        let (a, b) = (spots[at.floor() as usize], spots[at.ceil() as usize]);
+        let between = |a: i32, b: i32| a + ((b - a) as f32 * at.fract()).round() as i32;
+        let (l, r) = (between(a.x(), b.x()), between(a.right(), b.right()));
+        let r = rect(l + 1, y + 2, r - l - 2, height - 4);
+        look::round(self.c, r, 2, theme.lock);
+        let r = rect(r.x() + 1, r.y() + 1, r.width() as i32 - 2, height - 6);
+        look::round(self.c, r, 1, theme.lock_fill);
+        for (i, ((icon, s, a), r)) in options.iter().zip(&spots).enumerate() {
+            let color = if i == pill.chosen() {
+                theme.on_lock
+            } else {
+                theme.ink
+            };
+            let n = measure(self.f, s, TEXT);
+            let mut x = r.center().x - n / 2;
+            if let Some(icon) = icon {
+                theme.icon(self.c, *icon, r.x() + 18, r.center().y, color);
+                x = r.x() + 31
+            }
+            let y = r.center().y + 4;
+            label(self.c, self.f, s, x, y, TEXT, color, n + 4);
+            self.buttons.push((*r, *a))
+        }
+        width
+    }
+    /// A slider. The track is given by its left end, its middle and its length.
+    fn track(&mut self, dial: Dial, (x, y, size): (i32, i32, i32), p: &Player) {
+        let theme = self.theme;
+        let level = p.level(dial);
+        let place = |v| (size as f32 * level.part(v)).round() as i32;
+        let (at, zero) = (place(level.value), place(level.zero));
+        fill(self.c, rect(x, y - 1, size, 3), theme.outline);
+        if level.low < level.zero {
+            fill(self.c, rect(x + zero, y - 4, 1, 9), theme.outline)
+        }
+        if at != zero {
+            let r = rect(x + at.min(zero), y - 1, (at - zero).abs(), 3);
+            fill(self.c, r, theme.accent)
+        }
+        if p.ui.focus == Some(dial) {
+            look::round(self.c, rect(x + at - 8, y - 8, 17, 17), 8, theme.ink)
+        }
+        theme.thumb(self.c, x + at, y, 6);
+        let r = rect(x - 8, y - 12, size + 16, 24);
+        self.buttons.push((r, Action::Slide(dial)))
+    }
+    /// The equalizer as a line across the frequencies, with a point for every
+    /// band.
+    fn line(&mut self, r: Rect, p: &Player) {
+        let (theme, sound) = (self.theme, &p.sound);
+        let (width, height) = (r.width() as f32, r.height() as f32);
+        let right = r.right();
+        fill(self.c, r, theme.window);
+        let level = |db: f32| r.y() as f32 + height * (12. - db) / 24.;
+        for db in [12, 6, 0, -6, -12] {
+            let y = level(db as f32).round() as i32;
+            let color = if db == 0 { theme.outline } else { theme.edge };
+            fill(self.c, rect(r.x(), y, r.width() as i32, 1), color);
+            let s = signed(db);
+            let n = measure(self.f, &s, 11.);
+            label(
+                self.c,
+                self.f,
+                &s,
+                r.x() - 8 - n,
+                y + 4,
+                11.,
+                theme.muted,
+                n + 4,
+            )
+        }
+        for (hz, s) in [
+            (20., "20"),
+            (50., "50"),
+            (100., "100"),
+            (200., "200"),
+            (500., "500"),
+            (1000., "1k"),
+            (2000., "2k"),
+            (5000., "5k"),
+            (10000., "10k"),
+            (20000., "20k"),
+        ] {
+            let x = r.x() + (width * across(hz)).round() as i32;
+            fill(self.c, rect(x, r.y(), 1, r.height() as i32), theme.edge);
+            let n = measure(self.f, s, 11.);
+            let y = r.bottom() + 16;
+            label(self.c, self.f, s, x - n / 2, y, 11., theme.muted, n + 4)
+        }
+        let points = (0..sound.bands()).map(|i| {
+            let x = r.x() as f32 + width * across(sound.frequency(i));
+            (x, level(sound.band(i) as f32))
+        });
+        let points = points.collect::<Vec<_>>();
+        // Column by column, with soft edges.
+        let soft = |part: f32| {
+            let c = theme.accent;
+            Color::RGBA(c.r, c.g, c.b, (255. * part.clamp(0., 1.)) as u8)
+        };
+        let zero = level(0.);
+        for x in r.x()..=right {
+            let i = points.partition_point(|v| v.0 <= x as f32);
+            let (y, slope) = match (i.checked_sub(1).map(|i| points[i]), points.get(i)) {
+                (Some(a), Some(b)) => {
+                    let slope = (b.1 - a.1) / (b.0 - a.0);
+                    (a.1 + slope * (x as f32 - a.0), slope)
+                }
+                (Some(a), None) => (a.1, 0.),
+                (None, b) => (b.map_or(zero, |b| b.1), 0.),
+            };
+            let (a, b) = (y.min(zero).round() as i32, y.max(zero).round() as i32);
+            if b > a {
+                fill(self.c, rect(x, a, 1, b - a), soft(0.16))
+            }
+            let half = (1. + slope * slope).sqrt();
+            let (a, b) = (y + 0.5 - half, y + 0.5 + half);
+            let (first, last) = (a.floor() as i32, b.ceil() as i32);
+            for y in first..last {
+                let part = b.min(y as f32 + 1.) - a.max(y as f32);
+                fill(self.c, rect(x, y, 1, 1), soft(part))
+            }
+        }
+        let spot = |v: (f32, f32)| (v.0.round() as i32, v.1.round() as i32);
+        let size = if sound.fine { 2 } else { 4 };
+        for &v in &points {
+            let (x, y) = spot(v);
+            let r = rect(x - size, y - size, 2 * size + 1, 2 * size + 1);
+            look::round(self.c, r, size, theme.accent)
+        }
+        let band = p.band();
+        let (x, y) = spot(points[band]);
+        for y in (r.y()..r.bottom()).step_by(4) {
+            fill(self.c, rect(x, y, 1, 2), theme.muted)
+        }
+        let focus = p.ui.focus == Some(Dial::Band(band));
+        let color = if focus { theme.ink } else { theme.muted };
+        look::round(self.c, rect(x - 7, y - 7, 15, 15), 7, color);
+        look::round(self.c, rect(x - 5, y - 5, 11, 11), 5, theme.accent);
+        let y = r.bottom() + 38;
+        let hint = "Drag a point, or draw across the frequencies";
+        label(self.c, self.f, hint, r.x() - 36, y, TEXT, theme.muted, 320);
+        let (hz, db) = (sound.frequency(band), sound.band(band) as i32);
+        let s = format!("{}   {} dB", hertz(hz), signed(db));
+        let n = measure(self.f, &s, TEXT);
+        let x = r.x() - 36 + WIDE - n;
+        label(self.c, self.f, &s, x, y, TEXT, theme.ink, n + 4);
+        let r = rect(
+            r.x() - 8,
+            r.y() - 8,
+            r.width() as i32 + 16,
+            r.height() as i32 + 16,
+        );
+        self.buttons.push((r, Action::Line))
+    }
+    /// A slider with its name before it and its value after it.
+    pub(super) fn dial(&mut self, r: Rect, name: &str, room: i32, dial: Dial, p: &Player) {
+        let theme = self.theme;
+        let v = p.level(dial).value;
+        let value = match dial {
+            Dial::Zoom => format!("{v}%"),
+            Dial::Delay => signed(v) + " ms",
+            Dial::Bass | Dial::Treble => signed(v) + " dB",
+            _ => signed(v),
+        };
+        let y = r.center().y;
+        label(self.c, self.f, name, r.x(), y + 4, TEXT, theme.ink, room);
+        let n = measure(self.f, &value, TEXT);
+        let x = r.right() - n;
+        label(self.c, self.f, &value, x, y + 4, TEXT, theme.ink, n + 4);
+        let size = r.width() as i32 - room - 72;
+        self.track(dial, (r.x() + room, y, size), p)
+    }
+    fn tick(&mut self, x: i32, y: i32, s: &str, a: Action, active: bool) -> i32 {
+        let theme = self.theme;
+        let n = measure(self.f, s, TEXT);
+        let r = rect(x, y, n + 22, 24);
+        let square = rect(x, y + 5, 14, 14);
+        if r.contains_point(self.mouse) {
+            fill(self.c, square, theme.hover)
+        }
+        look::frame(self.c, square, theme.outline);
+        if active {
+            look::tick(self.c, x + 3, y + 12, theme.accent)
+        }
+        label(self.c, self.f, s, x + 22, y + 16, TEXT, theme.ink, n + 4);
+        self.buttons.push((r, a));
+        r.width() as i32
+    }
+    /// Everything that changes the sound.
+    pub(super) fn sound(&mut self, x: i32, y: i32, h: i32, p: &Player) {
+        let theme = self.theme;
+        let sound = &p.sound;
+        // The line takes what a low window leaves.
+        let tall = (h - y - 316).clamp(60, 150);
+        let area = rect(x, y, WIDE + 36, 308 + tall);
+        fill(self.c, area, theme.panel);
+        look::frame(self.c, area, theme.outline);
+        self.buttons.push((area, Action::Keep));
+        let (x, right) = (x + 18, x + 18 + WIDE);
+        let title = "Equalizer and effects";
+        label(self.c, self.f, title, x, y + 27, 13., theme.ink, 300);
+        let n = measure(self.f, "Reset sound", TEXT) + 24;
+        let reset = Action::Sound(Control::Reset);
+        self.button(rect(right - n, y + 10, n, 25), "Reset sound", reset, false);
+        for (i, (name, dial)) in [
+            ("Bass", Dial::Bass),
+            ("Treble", Dial::Treble),
+            ("Sound delay", Dial::Delay),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = rect(x, y + 44 + 28 * i as i32, WIDE, 28);
+            self.dial(r, name, 88, dial, p)
+        }
+        let rule = |b: &mut Self, y| look::line(b.c, (x, y), (right - 1, y), theme.edge);
+        rule(self, y + 136);
+        let top = y + 147;
+        label(
+            self.c,
+            self.f,
+            "Equalizer, dB",
+            x,
+            top + 16,
+            TEXT,
+            theme.ink,
+            200,
+        );
+        let bands = |fine| Action::Sound(Control::Bands(fine));
+        let options = [
+            (None, "10 bands", bands(false)),
+            (None, "31 bands", bands(true)),
+        ];
+        self.switch((right - 162, top, 24), &options, Some(80), &p.ui.pills[1]);
+        self.line(rect(x + 36, top + 36, WIDE - 46, tall), p);
+        let top = top + tall + 86;
+        rule(self, top);
+        label(
+            self.c,
+            self.f,
+            "Dynamics",
+            x,
+            top + 26,
+            TEXT,
+            theme.ink,
+            200,
+        );
+        let kind = |i| Action::Sound(Control::Dynamics(i));
+        let options = [
+            (None, "Off", kind(0)),
+            (None, "Compress", kind(1)),
+            (None, "Night", kind(2)),
+        ];
+        self.switch(
+            (right - 242, top + 10, 24),
+            &options,
+            Some(80),
+            &p.ui.pills[2],
+        );
+        let mut x = x;
+        for (name, control, active) in [
+            ("Normalize loudness", Control::Level, sound.level),
+            ("ReplayGain track", Control::Replay, sound.replay),
+            ("Show spectrum", Control::Spectrum, sound.spectrum),
+        ] {
+            x += self.tick(x, top + 40, name, Action::Sound(control), active) + 20
+        }
+    }
+}
