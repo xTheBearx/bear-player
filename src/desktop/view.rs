@@ -447,12 +447,15 @@ impl Bar<'_> {
                 picker.group == i,
             )
         }
-        for (j, (i, item)) in associations::TYPES
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.group == picker.group)
-            .enumerate()
-        {
+        let types = || {
+            associations::TYPES
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.group == picker.group)
+        };
+        // Six rows fit at full height. More of them get lower.
+        let row = 222 / types().count().div_ceil(4).max(6) as i32;
+        for (j, (i, item)) in types().enumerate() {
             let selected = picker.selected.contains(&i);
             let text = format!(
                 "{}  {}",
@@ -462,9 +465,9 @@ impl Bar<'_> {
             self.button(
                 rect(
                     x + 22 + (j % 4) as i32 * 190,
-                    y + 122 + (j / 4) as i32 * 37,
+                    y + 122 + (j / 4) as i32 * row,
                     184,
-                    33,
+                    row - 4,
                 ),
                 &text,
                 Action::FileType(i),
