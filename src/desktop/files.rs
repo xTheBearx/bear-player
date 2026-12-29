@@ -1,5 +1,7 @@
 use super::*;
-use std::{io::Write, path::Path, process::Command};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::{io::Write, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Dialog {

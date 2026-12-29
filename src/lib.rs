@@ -1,3 +1,6 @@
+// Whoever reads files must not be able to overwrite memory. Only the modules
+// marked below may do without the checks of the compiler.
+#![deny(unsafe_code)]
 #[macro_use]
 mod wide;
 mod aac;
@@ -14,8 +17,10 @@ mod codec;
 #[cfg(test)]
 mod codec_tests;
 mod coeff;
+#[allow(unsafe_code)]
 mod color;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod com;
 mod containers;
 mod demux;
@@ -32,6 +37,7 @@ pub mod dvd;
 mod ffv1;
 mod flac;
 pub mod font;
+#[allow(unsafe_code)]
 mod hardware;
 #[doc(hidden)]
 pub use hardware::names as decoding_devices;
@@ -63,6 +69,7 @@ mod pcm;
 mod pieces;
 mod planar;
 pub mod png;
+#[allow(unsafe_code)]
 mod pool;
 mod qmf;
 mod repair;
@@ -70,8 +77,10 @@ pub use repair::repair;
 mod rtp;
 mod sbr;
 mod shape;
+#[allow(unsafe_code)]
 mod simd;
 mod stream;
+#[allow(unsafe_code)]
 pub mod system;
 pub mod text;
 mod theora;

@@ -218,7 +218,7 @@ impl Sequence {
         s.ctb = s.min.checked_add(r.ue()?)?;
         s.min_t = 2 + r.ue()?;
         s.max_t = s.min_t.checked_add(r.ue()?)?;
-        if s.ctb > 6
+        if !(4..=6).contains(&s.ctb)
             || s.min_t >= s.min
             || s.max_t > 5
             || s.max_t > s.ctb

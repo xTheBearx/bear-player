@@ -19,7 +19,9 @@ macro_rules! wide {
                 }
                 if is_x86_feature_detected!("avx2") {
                     // The feature was detected and the body is safe code.
-                    return unsafe { avx2 $(::<$($g),*>)? ($($a),*) };
+                    #[allow(unsafe_code, clippy::let_unit_value)]
+                    let done = unsafe { avx2 $(::<$($g),*>)? ($($a),*) };
+                    return done;
                 }
             }
             plain $(::<$($g),*>)? ($($a),*)

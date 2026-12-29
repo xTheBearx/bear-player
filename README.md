@@ -43,6 +43,18 @@ Open **File → Default apps**. Select individual types across Audio, Video, Ima
 - On Linux, choose **Apply selected**. The desktop uses MIME types, so aliases such as JPG and JPEG share one choice. Some desktops also recognize other extensions for the same type. Bear Player creates a per-user launcher and adds missing raw media patterns under XDG_DATA_HOME. This requires GIO and shared-mime-info.
 - These explicit changes affect the operating system even in private mode. Keep the executable in its installed location. To undo a choice, select another application in system settings.
 
+## Files from strangers
+
+Films, captions, fonts, playlists and repairs all take their data from files that may have been made to do harm.
+
+- All of these are read by the player's own code in Rust, which checks every access to memory. The compiler rejects unchecked access everywhere except in the modules that [src/lib.rs](src/lib.rs) and its neighbours mark: arithmetic on whole rows of samples, buffers shared by threads, graphics and the operating system.
+- A damaged file ends with a message. A fault in a decoder stops that file and not the player.
+- Nothing that a file says is ever run. The player starts only `curl`, file dialogs and the installer of an update that you asked for. On Windows these and all libraries come from the folder of the system, so that a program or a DLL that lies beside a film or in the download folder is not used.
+- A playlist can lead to addresses on the Internet, which are opened when their turn comes. On Windows, entries on other computers of the network are left out until you open the playlist a second time, because Windows signs in to such a computer by itself.
+- Hardware decoding hands the video to the driver of the graphics card, which is not part of this project. It is off by default.
+
+`python3 tests/hostile.py` damages small files of every kind at random and plays or repairs them. It reports crashes, faults, endless loops, excessive memory and pictures of the wrong size. Give it `--cases` and `--jobs` for a longer run.
+
 ## Installation and updates
 
 Download the installer for your platform from [GitHub Releases](https://github.com/xTheBearx/bear-player/releases). Run `bear-player-setup.exe` on 64-bit Windows. The wizard installs for your account, offers a desktop shortcut and can launch the player. On Debian, Ubuntu or Mint, open the matching amd64 or arm64 `.deb` with a graphical package installer. Installing Bear Player leaves existing file defaults alone.

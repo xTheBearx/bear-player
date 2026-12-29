@@ -19,7 +19,9 @@ macro_rules! vectorized {
                 }
                 if std::arch::is_x86_feature_detected!("avx2") {
                     // SAFETY: the processor supports AVX2.
-                    return unsafe { wide $(::<$g>)? ($($arg),*) };
+                    #[allow(unsafe_code, clippy::let_unit_value)]
+                    let done = unsafe { wide $(::<$g>)? ($($arg),*) };
+                    return done;
                 }
             }
             body $(::<$g>)? ($($arg),*)

@@ -449,7 +449,9 @@ impl Decoder {
                 [self.cols, self.rows] = [cols, rows];
                 self.motion = vec![(INTRA, [0; 2]); cols * rows];
                 self.above = vec![[NOTHING; 4]; cols];
-                self.spare = None
+                // Pictures of the old size must not be written again.
+                self.spare = None;
+                self.reset()
             }
             b = b.get(4..)?
         }
@@ -1007,6 +1009,18 @@ mod tests {
                 d.reset();
                 assert!(d.packet(&mut m, &[128; 90]).is_none());
             }
+        }
+    }
+    #[test]
+    fn size_changes_between_key_pictures() {
+        let mut d = Decoder::new(Form::Flash, [40, 30], &[]);
+        let mut m = Media::default();
+        for (rows, cols) in [(2, 3), (5, 7), (5, 7), (1, 1), (9, 2), (9, 2)] {
+            let mut data = vec![20, 8 << 3 | 2, rows, cols, rows, cols];
+            data.extend((0..400).map(|i| (i * 37 % 251) as u8));
+            let _ = d.packet(&mut m, &data);
+            data[0] |= 128;
+            let _ = d.packet(&mut m, &data);
         }
     }
     #[test]

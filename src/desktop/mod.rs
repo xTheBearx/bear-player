@@ -4,6 +4,7 @@ mod associations;
 mod bindings;
 mod captions;
 mod capture;
+#[allow(unsafe_code)]
 mod card;
 mod compare;
 mod deinterlace;

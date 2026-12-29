@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 mod desktop;
 mod dsp;

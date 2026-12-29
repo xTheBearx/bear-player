@@ -45,6 +45,7 @@ pub(super) fn capable(c: &WindowCanvas) -> bear_player::Card {
 }
 /// Tell SDL how the colours of planes are stored. OpenGL looks at it when a
 /// texture is made, and others when it is drawn.
+#[allow(unsafe_code)]
 pub(super) fn colours(planes: bear_player::Basic) {
     use sdl2::sys::{SDL_SetYUVConversionMode, SDL_YUV_CONVERSION_MODE::*};
     let mode = match planes {

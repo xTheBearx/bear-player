@@ -10,10 +10,12 @@ use bear_player::{Details, Media, Planes, bitmap, dvd, font::Font, text};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     io::Write,
+    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        mpsc::RecvTimeoutError,
     },
     time::{Duration, Instant},
 };
@@ -164,13 +166,26 @@ fn letters(font: &Font, text: &str) -> usize {
     }
     text.len()
 }
-/// Repair a file with the undamaged one as the example.
-fn mend(path: &Path, healthy: &Path) {
+/// Repair a file, with the undamaged one as the example or without. A long
+/// search is cancelled, which must work at any time.
+fn mend(path: &Path, healthy: Option<&Path>) {
     let out = path.with_extension("mended.mp4");
-    if bear_player::repair(path, healthy, &out, Default::default()).is_ok() {
-        let _ = Media::playback_track(&out, 0);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let flag = cancel.clone();
+    let watch = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_millis(1500)) == Err(RecvTimeoutError::Timeout) {
+            flag.store(true, Relaxed)
+        }
+    });
+    let run = AssertUnwindSafe(|| bear_player::repair(path, healthy, &out, cancel, &|_| ()));
+    let result = std::panic::catch_unwind(run);
+    drop(done);
+    let _ = watch.join();
+    if let Ok(Ok((file, _))) = result {
+        let _ = Media::playback_track(&file, 0);
+        let _ = std::fs::remove_file(file);
     }
-    let _ = std::fs::remove_file(out);
 }
 /// A place for a file that needs those that lie beside it.
 fn beside(folder: &Path, file: &Path) -> PathBuf {
@@ -325,8 +340,8 @@ fn main() {
         START.store(start.max(1), Relaxed);
         let result = std::panic::catch_unwind(|| {
             let result = play(&path);
-            if matches!(&*end, "mp4" | "mov") && case % 3 == 0 {
-                mend(&path, &files[i])
+            if case % 12 == 0 && path.parent() == Some(&folder) {
+                mend(&path, (case % 24 == 0).then_some(&files[i]))
             }
             result
         });

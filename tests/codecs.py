@@ -1297,7 +1297,8 @@ with tempfile.TemporaryDirectory() as temp:
         example("seek",name)
     # Two passes let libvpx insert hidden alternate reference frames.
     for step in ("1","2"):
-        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","60",
+        # Some versions of FFmpeg lose the end of the first pass with -frames:v.
+        ff("-f","lavfi","-i","testsrc2=s=160x120:r=25:d=2.4",
            "-c:v","libvpx-vp9","-threads","1","-b:v","250k","-g","60",
            "-auto-alt-ref","1","-lag-in-frames","25","-pass",step,
            "-passlogfile","compound-pass",*(["-f","null","-"] if step=="1" else ["compound.ivf"]))

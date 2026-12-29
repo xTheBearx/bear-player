@@ -182,7 +182,6 @@ Start-Process 'ms-settings:defaultapps?registeredAppUser=Bear%20Player'
 }
 #[cfg(windows)]
 fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
-    use std::os::windows::process::CommandExt;
     let output = windows_command(exe, items).output()?;
     if !output.status.success() {
         return Err(std::io::Error::other(

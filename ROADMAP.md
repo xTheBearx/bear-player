@@ -325,7 +325,8 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
 - [x] MS-MPEG4, WMV1/2 outside ASF, H.263, Sorenson Spark and VP6
 - [x] Fullscreen picture with floating controls that hide
-- [x] Repair MP4 and MOV files without an index after the pattern of a healthy file (`tests/repair.py`)
+- [x] Repair MP4 and MOV files without an index, and other files with long damage, without a healthy file (`tests/repair.py`)
+- [x] Own font reader, unchecked memory access only in marked modules, damaged files of every kind (`tests/hostile.py`)
 - [x] Apple Lossless
 - [x] DTS and DTS-HD
 - [x] ProRes, DNxHD, DV and MXF files

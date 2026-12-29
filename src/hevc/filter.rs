@@ -19,7 +19,9 @@ pub struct Map<'a> {
 impl Map<'_> {
     fn slice(&self, x: usize, y: usize) -> &SliceInfo {
         let i = self.pic.slice.all()[(y >> self.s.ctb) * self.pic.ctbs + (x >> self.s.ctb)];
-        &self.pic.slices[i as usize]
+        // Blocks missing from a damaged picture belong to no slice.
+        let slices = &self.pic.slices;
+        slices.get(i as usize).unwrap_or(&slices[0])
     }
     /// Boundary strength between a cell and its left or upper neighbour.
     fn strength(&self, x: usize, y: usize, down: bool) -> usize {
@@ -414,10 +416,10 @@ impl Map<'_> {
         if pic.tile[k] != pic.tile[other] && !self.p.tiles.as_ref().is_some_and(|t| t.across) {
             return false;
         }
-        let (a, b) = (
-            &pic.slices[pic.slice.all()[k] as usize],
-            &pic.slices[pic.slice.all()[other] as usize],
-        );
+        let slice = |k: usize| pic.slices.get(pic.slice.all()[k] as usize);
+        let (Some(a), Some(b)) = (slice(k), slice(other)) else {
+            return false;
+        };
         if a.first == b.first {
             return true;
         }

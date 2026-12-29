@@ -440,6 +440,13 @@ def main():
     groups = [w for w in words if w in GROUPS] or [g for g in GROUPS if g != "large"]
     words = [w for w in words if w not in GROUPS]
     jobs = [(g, n) for g in groups for n in GROUPS[g][0] if not words or any(w in n for w in words)]
+    # Few builds of FFmpeg have every encoder.
+    known = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout.split()
+    for encoder in ("libopenh264", "libkvazaar"):
+        lost = [j for j in jobs if encoder[3:] in j[1] and encoder not in known]
+        if lost:
+            jobs = [j for j in jobs if j not in lost]
+            print(f"skip  {len(lost)} files, as FFmpeg has no {encoder}")
     folder = pathlib.Path(tempfile.mkdtemp())
     failed = 0
 

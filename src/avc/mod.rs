@@ -3,10 +3,12 @@
 // behind when a job decodes all of it. Frames stay in planar form until they
 // are shown.
 mod arith;
+#[allow(unsafe_code)]
 mod deblock;
 mod frame;
 mod hardware;
 mod header;
+#[allow(unsafe_code)]
 mod inter;
 mod intra;
 mod motion;

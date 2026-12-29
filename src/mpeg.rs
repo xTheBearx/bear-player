@@ -1007,10 +1007,11 @@ impl Decoder {
                     }
                     p.full = [false; 2];
                     p.precision = b.get(2)?;
-                    p.structure = b.get(2)?;
-                    if p.structure == 0 {
+                    let structure = b.get(2)?;
+                    if structure == 0 {
                         return None;
                     }
+                    p.structure = structure;
                     p.top_first = b.flag()?;
                     p.simple = b.flag()?;
                     p.conceal = b.flag()?;
@@ -1178,7 +1179,7 @@ impl Decoder {
         while pos < data.len() {
             let end = start_code(data, pos + 3).unwrap_or(data.len());
             let id = *data.get(pos + 3)?;
-            let mut b = Bits::new(&data[pos + 4..end]);
+            let mut b = Bits::new(data.get(pos + 4..end).unwrap_or_default());
             if let 1..=175 = id {
                 if !open {
                     // The second field continues the frame of the first one.
@@ -1717,6 +1718,42 @@ mod tests {
         for i in [4, 1, 3, 0, 2] {
             s.load(&mut r, &mut one, i).unwrap();
             assert_eq!(one.frames[0], whole.frames[i]);
+        }
+    }
+    /// Headers may come again after some slices, with other contents.
+    #[test]
+    fn headers_between_slices() {
+        let data = sample();
+        let units = units(&data);
+        let first = |code: &[u8]| {
+            let at = data.windows(code.len()).position(|w| w == code).unwrap();
+            let end = start_code(&data, at + 3).unwrap();
+            data[at..end].to_vec()
+        };
+        // The size, and the coding extension of a picture.
+        let mut size = first(&[0, 0, 1, 179]);
+        size[4] ^= 9;
+        let coding = first(&[0, 0, 1, 181, 0x8f]);
+        for unit in &units {
+            let slices: Vec<_> = (0..unit.len() - 4)
+                .filter(|&i| unit[i..].starts_with(&[0, 0, 1]) && (1..175).contains(&unit[i + 3]))
+                .collect();
+            for &at in &slices {
+                let mut heads = vec![size.clone()];
+                for structure in 0..4 {
+                    let mut c = coding.clone();
+                    c[6] = c[6] & !3 | structure;
+                    heads.push(c)
+                }
+                for head in heads {
+                    let bad = [&unit[..at], &head, &unit[at..]].concat();
+                    let mut d = Decoder::default();
+                    let mut m = Media::default();
+                    let _ = d.picture(&mut m, units[0]);
+                    let _ = d.picture(&mut m, &bad);
+                    let _ = d.picture(&mut m, units[1]);
+                }
+            }
         }
     }
     #[test]
