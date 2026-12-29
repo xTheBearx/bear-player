@@ -8,11 +8,16 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
     let upper = four.map(|c| c.to_ascii_uppercase());
     let name = |s: &str| Codec::Other(s.into());
     let codec = match &upper {
-        b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" => Codec::Avc,
+        b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" | b"SMV2" | b"Q264" | b"V264" | b"GAVC"
+        | b"UMSV" | b"TSHD" => Codec::Avc,
         b"HEVC" | b"H265" | b"X265" | b"HVC1" | b"HEV1" => Codec::Hevc,
+        b"VVC1" | b"H266" => Codec::Vvc,
         b"MJPG" | b"JPEG" | b"AVRN" | b"LJPG" | b"DMB1" | b"IJPG" | b"JPGL" => Codec::Jpeg,
         b"MPG1" | b"MPG2" | b"MPEG" | b"MPG4" if &upper != b"MPG4" => Codec::Mpeg,
         [1..=2, 0, 0, 0x10] => Codec::Mpeg,
+        b"VP60" | b"VP61" | b"VP62" => Codec::Vp6(Form::Upturned),
+        b"VP6F" | b"FLV4" => Codec::Vp6(Form::Flash),
+        b"VP6A" => Codec::Vp6(Form::Alpha),
         b"VP80" => Codec::Vp8,
         b"VP90" => Codec::Vp9,
         b"AV01" => Codec::Av1,
@@ -23,27 +28,71 @@ pub fn picture(f: &[u8]) -> Option<(Codec, Vec<u8>)> {
         | b"P010" | b"P210" | b"Y8  " => Codec::Raw(upper),
         [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         [3, 0, 0, 0] => Codec::Raw([0; 4]),
-        b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"3IV2" | b"RMP4" | b"M4S2" => {
-            name("MPEG-4 Part 2")
-        }
-        b"DIV3" | b"DIV4" | b"MP43" | b"MP42" | b"MPG3" | b"MPG4" | b"DIV5" | b"AP41" => {
-            name("MS MPEG-4")
-        }
-        b"HFYU" | b"FFVH" => name("HuffYUV"),
-        b"FFV1" => name("FFV1"),
+        b"XVID"
+        | b"DIVX"
+        | b"DX50"
+        | b"FMP4"
+        | b"MP4V"
+        | b"MP4S"
+        | b"3IV2"
+        | b"RMP4"
+        | b"M4S2"
+        | b"XVIX"
+        | b"UMP4"
+        | b"SIPP"
+        | b"ZMP4"
+        | b"SMP4"
+        | b"SEDG"
+        | b"DM4V"
+        | b"DIGI"
+        | b"INMC"
+        | b"BLZ0"
+        | b"DXGM"
+        | b"EPHV"
+        | b"EM4A"
+        | b"M4CC"
+        | b"MVXM"
+        | b"PM4V"
+        | b"NDIG"
+        | b"FFDS"
+        | b"FVFW"
+        | b"WAWV"
+        | b"DYM4"
+        | b"FMVD"
+        | b"HDX4"
+        | b"LMP4"
+        | b"VSPX"
+        | b"WV1F"
+        | [4, 0, 0, 0] => Codec::Mpeg4(Flavour::Mpeg4(upper)),
+        b"H263" | b"S263" | b"U263" | b"M263" | b"L263" | b"LSVX" | b"T263" | b"VX1K" | b"ZYGO"
+        | b"ILVR" | b"X263" => Codec::Mpeg4(Flavour::H263(upper)),
+        b"I263" => Codec::Mpeg4(Flavour::Intel),
+        b"FLV1" => Codec::Mpeg4(Flavour::Flash),
+        b"MPG4" | b"MP41" => Codec::Mpeg4(Flavour::Microsoft(1)),
+        b"MP42" | b"DIV2" => Codec::Mpeg4(Flavour::Microsoft(2)),
+        b"MP43" | b"MPG3" | b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"DVX1" | b"DVX3" | b"AP41"
+        | b"AP40" | b"COL0" | b"COL1" => Codec::Mpeg4(Flavour::Microsoft(3)),
+        b"HFYU" | b"FFVH" => Codec::Huff,
+        b"FFV1" => Codec::Ffv1,
         b"ULRG" | b"ULRA" | b"ULY0" | b"ULY2" | b"ULY4" | b"ULH0" | b"ULH2" => name("Ut Video"),
-        b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVSL" => name("DV"),
+        b"DVSD" | b"DVCP" | b"DV25" | b"DV50" | b"DVHD" | b"DVH1" | b"DVC " | b"DVCS" | b"DVIS"
+        | b"CDVC" | b"CDVH" | b"CDV5" | b"PDVC" | b"SL25" | b"AVD1" | b"DVPP" => Codec::Dv,
+        b"DVSL" | b"SLDV" => name("DV with long play compression"),
+        b"AVDN" | b"AVDH" => Codec::Dnx,
+        b"APCN" | b"APCH" | b"APCS" | b"APCO" | b"AP4H" | b"AP4X" => {
+            return Some((Codec::Prores, four.to_ascii_lowercase().to_vec()));
+        }
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
-        b"WMV1" | b"WMV2" => name("Windows Media Video"),
-        b"FLV1" | b"H263" | b"S263" => name("H.263"),
-        b"AVDN" => name("Avid DNxHD"),
+        b"WMV1" => Codec::Mpeg4(Flavour::Microsoft(4)),
+        b"WMV2" => Codec::Mpeg4(Flavour::Microsoft(5)),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
         b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),
         b"MAGY" | b"M8RG" | b"M8Y0" => name("MagicYUV"),
         b"LAGS" => name("Lagarith"),
         b"TSCC" | b"TSC2" => name("TechSmith"),
-        b"THEO" => name("Theora"),
+        b"THEO" => Codec::Theora,
+        b"VP30" | b"VP31" => return Some((Codec::Theora, b"VP3".to_vec())),
         b"PNG1" | b"MPNG" => name("PNG"),
         _ => name("Unknown video"),
     };
@@ -69,7 +118,7 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
         0xff | 0x1600 | 0x706d | 0xa106 | 0x4143 => Codec::Aac,
         0xf1ac => Codec::Flac,
         0x6c61 => Codec::Alac,
-        0x2001 => name("DTS"),
+        0x2001 => Codec::Dts,
         0x160..=0x163 | 10 => name("Windows Media Audio"),
         0x674f..=0x6771 => name("Vorbis in AVI"),
         _ => name("Unknown audio"),
@@ -330,7 +379,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             id[..2].iter().all(u8::is_ascii_digit)
                 && matches!(
                     &id[2..4],
-                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"AC"
+                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"__" | b"AC"
                 )
         };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
@@ -448,7 +497,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         layout.truncated(end, expected)
     }
     for ((t, s), chunks) in layout.tracks.iter_mut().zip(&states).zip(chunks) {
-        let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby)
+        let framed = matches!(t.codec, Codec::Mpa | Codec::Dolby | Codec::Dts)
             || t.codec == Codec::Aac && t.private.len() < 2;
         if framed {
             t.joined = Some(Joined::Chunks(chunks));
@@ -458,15 +507,21 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             t.codec,
             Codec::Avc
                 | Codec::Hevc
+                | Codec::Vvc
                 | Codec::Mpeg
                 | Codec::Vp8
+                | Codec::Vp6(_)
                 | Codec::Vp9
                 | Codec::Av1
                 | Codec::Vc1
+                | Codec::Mpeg4(_)
         ) {
             frames::order(input, t)?
         }
     }
+    let tapes = layout.tracks.iter().filter(|t| t.tag == "iavs");
+    let sound: Option<Vec<_>> = tapes.map(|t| dv::voices(input, t)).collect();
+    layout.tracks.extend(sound?.into_iter().flatten());
     layout.origin = layout.damaged.then_some(0.);
     layout
         .tracks
@@ -524,21 +579,39 @@ fn spread(layout: &mut Layout, lost: &[(u64, u64)], end: u64) {
     }
 }
 fn guess(b: &[u8]) -> Option<Track> {
+    if let Some(codec) = crate::camera::guess(b) {
+        return Some(Track::new(codec, "recovered"));
+    }
     if b.starts_with(&[0xff, 0xd8]) {
         return Some(Track::new(Codec::Jpeg, "recovered"));
     }
     if b.starts_with(&[0, 0, 1, 0xb3]) {
         return Some(Track::new(Codec::Mpeg, "recovered"));
     }
+    // The code of a picture cannot begin a unit of the codecs below.
+    if b.starts_with(&[0, 0, 1, 0xb6]) || b.starts_with(&[0, 0, 1]) && raw::is_part_2(b) {
+        return Some(Track::new(
+            Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
+            "recovered",
+        ));
+    }
     if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) {
         let codec = if raw::is_hevc(b) {
             Codec::Hevc
+        } else if raw::is_vvc(b) {
+            Codec::Vvc
         } else {
             Codec::Avc
         };
         return Some(Track::new(codec, "recovered"));
     }
     None
+}
+/// Shape of the pixels from the video properties.
+fn shape(b: &[u8]) -> Option<f64> {
+    let (h, w) = (short(b, 20)?, short(b, 22)?);
+    let (cols, rows) = (le(b, 24)?, le(b, 28)?);
+    (w * h * cols * rows > 0).then(|| (w * rows) as f64 / (h * cols) as f64)
 }
 fn describe(b: &[u8]) -> Option<(Track, State)> {
     let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
@@ -572,12 +645,19 @@ fn describe(b: &[u8]) -> Option<(Track, State)> {
             }
             let height = le(f, 8)? as u32 as i32;
             t.size = [le(f, 4)?, height.unsigned_abs() as usize];
+            t.shape = find(b"vprp").and_then(shape);
             t.bits = short(f, 14)?;
             t.fps = s.rate / s.scale;
             if !(0.01..=1000.).contains(&t.fps) {
                 t.fps = 25.;
                 (s.rate, s.scale) = (25., 1.)
             }
+            t
+        }
+        // Frames of a tape with their sound.
+        b"iavs" => {
+            let mut t = Track::new(Codec::Dv, "iavs");
+            t.fps = s.rate / s.scale;
             t
         }
         b"auds" => {

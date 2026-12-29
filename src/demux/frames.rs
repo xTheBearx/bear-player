@@ -1,7 +1,8 @@
 // Find packets inside elementary streams, and put pictures that only have
 // decoding times into display order.
 use super::*;
-use crate::{aac, ac3, alac, avc, hevc, mp2, mp3, opus, vp9};
+use crate::mpeg4::{Scan, Shot};
+use crate::{aac, ac3, alac, avc, dts, ffv1, hevc, mp2, mp3, opus, theora, vp9, vvc};
 /// Duration in seconds of a sound packet of `n` bytes from its first bytes.
 /// Codecs whose packets all have one length are left to the decoder.
 pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
@@ -29,6 +30,10 @@ pub fn length(t: &Track, b: &[u8]) -> Option<f64> {
                 number(alac::cookie(&t.private)?.get(..4)?) as usize
             };
             Some(n as f64 / t.rate.max(1) as f64)
+        }
+        Codec::Dts => {
+            let i = dts::sync(b).filter(|i| i.rate > 0)?;
+            Some(i.samples as f64 / i.rate as f64)
         }
         Codec::Flac => {
             let code = *b.get(2)? >> 4;
@@ -116,6 +121,7 @@ pub fn sync(
             let (rate, len) = ac3::header(b)?;
             Some((rate, len, ac3::unit(b)?))
         }
+        Codec::Dts => dts::sync(b).map(|i| (i.rate, i.size, i.samples)),
         _ => None,
     }
 }
@@ -137,6 +143,8 @@ pub struct Splitter {
     broken: bool,
     /// Frames since the last gap.
     run: usize,
+    /// Bytes that belong to no frame since the last one.
+    stray: usize,
 }
 impl Splitter {
     pub fn new(codec: &Codec, constant: bool) -> Self {
@@ -153,6 +161,7 @@ impl Splitter {
             trim: 0,
             broken: false,
             run: 0,
+            stray: 0,
         }
     }
     /// Applies to the first frame that starts in the data after it.
@@ -175,12 +184,19 @@ impl Splitter {
     }
     fn split(&mut self, last: bool) {
         let mut at = 0;
+        let padded = matches!(self.codec, Codec::Dts | Codec::Dolby);
+        // Bytes that identify the next frame.
+        let look = if self.codec == Codec::Dts {
+            dts::HEAD
+        } else {
+            8
+        };
         while let Some(b) = self.buffer.get(at..)
-            && b.len() >= 8
+            && b.len() >= if last { 8 } else { look }
         {
             let frame = sync(&self.codec, &mut self.latm, b).filter(|f| f.1 > 0);
             if let Some((_, n, _)) = frame
-                && b.len() < n + 8
+                && b.len() < n + look
                 && !last
             {
                 break;
@@ -189,15 +205,45 @@ impl Splitter {
             let frame = frame.filter(|f| {
                 let same = self.format == Some((f.0, f.2));
                 let sure = self.run > 4 && same;
-                sure || b
-                    .get(f.1..)
-                    .is_none_or(|n| n.len() < 8 || sync(&self.codec, &mut self.latm, n).is_some())
+                let mut next = |at: usize| {
+                    b.get(at..).is_none_or(|n| {
+                        n.len() < look || sync(&self.codec, &mut self.latm, n).is_some()
+                    })
+                };
+                // Extensions of DTS are aligned. Padding follows both kinds in
+                // the place of samples.
+                sure || next(f.1)
+                    || self.codec == Codec::Dts && next(f.1.next_multiple_of(4))
+                    || padded && b[f.1..f.1 + 8] == [0; 8]
+            });
+            // Not every frame of DTS without a core describes the stream.
+            let frame = frame.and_then(|f| match f.0 {
+                0 => self.format.map(|(rate, unit)| (rate, f.1, unit)),
+                _ => Some(f),
             });
             let Some((rate, mut size, unit)) = frame else {
                 at += 1;
-                self.broken = true;
+                // Headers and padding between bursts are no damage.
+                self.stray += usize::from(b[0] != 0);
+                self.broken |= !padded || self.stray > 8;
                 continue;
             };
+            self.stray = 0;
+            if self.codec == Codec::Dts && !dts::cored(b) && b.get(size..).is_some_and(dts::cored) {
+                // What is left of a frame whose core is missing.
+                at += size;
+                self.broken = true;
+                continue;
+            }
+            if self.codec == Codec::Dts {
+                let core = size;
+                size = dts::whole(b).unwrap_or(core);
+                if last && b.len() < size {
+                    size = core
+                } else if b.len() < size + look && !last {
+                    break;
+                }
+            }
             if self.codec == Codec::Dolby {
                 let mut id = 0;
                 while let Some(n) = b
@@ -267,6 +313,7 @@ impl Splitter {
 }
 fn channels(codec: &Codec, b: &[u8]) -> usize {
     match codec {
+        Codec::Dts => dts::about(b).map_or(0, |a| a.channels),
         Codec::Mpa if b[3] >> 6 == 3 => 1,
         Codec::Mpa => 2,
         Codec::Aac => match (b[2] & 1) << 2 | b[3] >> 6 {
@@ -331,7 +378,9 @@ struct Unit {
 enum Scanner {
     Avc(Box<avc::Decoder>),
     Hevc(Box<hevc::Decoder>),
+    Vvc(Box<vvc::Decoder>),
     Mpeg,
+    Part2(Box<Scan>),
 }
 /// Splits a byte stream into pictures while it passes by. Positions refer to
 /// the joined stream. Only the beginning of each unit is kept.
@@ -375,7 +424,9 @@ impl Framer {
             scanner: match codec {
                 Codec::Avc => Scanner::Avc(Box::default()),
                 Codec::Hevc => Scanner::Hevc(Box::default()),
+                Codec::Vvc => Scanner::Vvc(Box::default()),
                 Codec::Mpeg => Scanner::Mpeg,
+                Codec::Mpeg4(f @ Flavour::Mpeg4(_)) => Scanner::Part2(Box::new(Scan::new(*f, &[]))),
                 _ => return None,
             },
             pos: 0,
@@ -477,6 +528,13 @@ impl Framer {
         let set = match (&self.scanner, b.first()) {
             (Scanner::Avc(_), Some(v)) => matches!(v & 31, 7 | 8 | 13 | 15),
             (Scanner::Hevc(_), Some(v)) => matches!(v >> 1 & 63, 32..=34),
+            // Descriptions may contain matrices.
+            (Scanner::Part2(_), Some(v)) => matches!(v, 0x20..=0x2f),
+            // The type is in the second byte, and headers can be longer.
+            (Scanner::Vvc(_), _) => match b.get(1) {
+                Some(v) if !matches!(v >> 3, 14..=16) => return 1024,
+                v => v.is_some() || return 2,
+            },
             _ => false,
         };
         if set { 1 << 16 } else { 128 }
@@ -546,13 +604,43 @@ impl Framer {
                     _ => (),
                 }
             }
+            Scanner::Vvc(d) => {
+                if head.len() < 2 || head[0] != 0 {
+                    self.extend(end);
+                    return Some(());
+                }
+                match head[1] >> 3 {
+                    14..=16 => {
+                        d.scan(&head);
+                        set = true
+                    }
+                    12 | 13 | 17 | 20 | 23 | 26 | 28 | 29 => header = true,
+                    19 => {
+                        d.scan(&head);
+                        header = true
+                    }
+                    21 | 22 => {
+                        d.scan(&head);
+                    }
+                    0..=10 => {
+                        slice = true;
+                        picture = d
+                            .scan(&head)
+                            .filter(|p| p.start)
+                            .map(|p| (p.key, p.fresh, p.poc as i64, p.hidden))
+                    }
+                    _ => (),
+                }
+            }
             Scanner::Mpeg => return self.mpeg(from, end, &head),
+            Scanner::Part2(_) => return self.part_2(from, end, &head),
         }
         if self.size[0] == 0 {
             let shape = match &self.scanner {
                 Scanner::Avc(d) => d.shape(),
                 Scanner::Hevc(d) => d.shape(),
-                Scanner::Mpeg => None,
+                Scanner::Vvc(d) => d.shape(),
+                Scanner::Mpeg | Scanner::Part2(_) => None,
             };
             if let Some((size, fps)) = shape {
                 self.size = size;
@@ -620,6 +708,44 @@ impl Framer {
                 self.marks.pop_front();
             }
         }
+    }
+    fn part_2(&mut self, from: u64, end: u64, b: &[u8]) -> Option<()> {
+        let Scanner::Part2(scan) = &mut self.scanner else {
+            return None;
+        };
+        let shot = scan.read(&[&[0, 0, 1], b].concat());
+        if b[0] != 0xb6 {
+            if matches!(b[0], 0..=0x2f | 0xb0 | 0xb2 | 0xb3 | 0xb5) {
+                self.open.get_or_insert(from);
+                self.size = scan.stream.size;
+                self.fps = scan.fps();
+                self.interlaced |= scan.stream.interlaced;
+            }
+            return Some(());
+        }
+        let index = self.units.len();
+        let start = self.open.take().unwrap_or(from);
+        let s = shot.unwrap_or(Shot {
+            key: false,
+            reference: false,
+            empty: true,
+        });
+        let m = &mut self.mpeg;
+        if self.broken || self.marks.iter().any(|m| m.2) {
+            m.refs = 0
+        }
+        let hidden = s.empty || !s.reference && m.refs < 2;
+        if s.reference {
+            m.refs += 1;
+            if let Some(p) = m.pending.replace(index) {
+                self.units[p].order = 2 * index as i64 - 1
+            }
+        }
+        self.add(start, end, s.key, hidden, 2 * index as i64)?;
+        if s.reference {
+            self.units[index].order = i64::MAX
+        }
+        Some(())
     }
     fn mpeg(&mut self, from: u64, end: u64, b: &[u8]) -> Option<()> {
         match b[0] {
@@ -727,6 +853,9 @@ impl Framer {
             t.size = self.size
         }
         t.interlaced |= self.interlaced;
+        if let Scanner::Part2(s) = &self.scanner {
+            refuse(t, s)
+        }
         settle(&mut self.units, t.fps);
         // Repeated parameter sets need no change.
         let mut latest: Vec<(u8, Vec<u8>)> = vec![];
@@ -849,7 +978,7 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     if n == 0
         || t.joined.is_some()
         || !t.prefix.is_empty()
-        || !matches!(t.codec, Codec::Avc | Codec::Hevc)
+        || !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc)
     {
         return Some(());
     }
@@ -864,8 +993,91 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     }
     Some(())
 }
+/// Tell which kind of MPEG-4 cannot be decoded.
+fn refuse(t: &mut Track, scan: &Scan) {
+    if let Some(name) = scan.refused() {
+        t.codec = Codec::Other(name.into());
+        // A size marks the track as one with pictures.
+        t.size = t.size.map(|v| v.max(1))
+    }
+}
+/// The same for MPEG-4 Part 2 and its relatives. A B picture may share the
+/// packet of the reference before it, and then an empty picture follows.
+fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()> {
+    let mut scan = Scan::new(flavour, &t.private);
+    let read = |input: &mut Input, p: &Packet, n: usize| match &t.joined {
+        Some(j) => j.read(input, p.pos, n).unwrap_or_default(),
+        None => [&t.prefix, input.peek(p.pos, n)].concat(),
+    };
+    let total: u64 = t.packets.iter().map(|p| p.size as u64).sum();
+    let mut shots: Vec<Shot> = vec![];
+    // A picture was in the packet of another one.
+    let mut owed = false;
+    for (i, p) in t.packets.iter().enumerate() {
+        if i % 256 == 0 {
+            index::active()?
+        }
+        let size = p.size as usize;
+        let head = read(input, p, size.min(1024));
+        let mut shot = scan.read(&head);
+        if shot.is_none() && size > 1024 {
+            shot = scan.read(&read(input, p, size.min(1 << 16)))
+        }
+        let mut shot = shot.unwrap_or(Shot {
+            key: false,
+            reference: size > 0,
+            empty: size == 0,
+        });
+        // Looking for a second picture takes long in a large file.
+        if shot.reference && scan.stream.encoder.packed {
+            owed = total > 64 << 20 || Scan::pair(&read(input, p, size))
+        }
+        if shot.empty && std::mem::take(&mut owed) {
+            shot.empty = false
+        }
+        shots.push(shot)
+    }
+    if let Some(s) = scan.stream.ready.then_some(&scan.stream) {
+        t.interlaced |= s.interlaced
+    }
+    refuse(t, &scan);
+    let times: Vec<f64> = t.packets.iter().map(|p| p.time).collect();
+    let mut order = vec![];
+    let mut waiting = None;
+    let mut refs = 0;
+    let last = shots.len().saturating_sub(1);
+    t.ordered = true;
+    for (i, (p, s)) in t.packets.iter_mut().zip(&shots).enumerate() {
+        p.key = s.key;
+        if p.broken {
+            refs = 0
+        }
+        p.hidden = s.empty && i < last || !s.empty && !s.reference && refs < 2;
+        if s.reference {
+            refs += 1;
+            order.extend(waiting.replace(i))
+        } else {
+            order.push(i)
+        }
+    }
+    order.extend(waiting);
+    if shots.iter().any(|s| !s.reference && !s.empty) {
+        for (&i, time) in order.iter().zip(times) {
+            t.packets[i].time = time
+        }
+    }
+    if !t.packets.iter().any(|p| p.key)
+        && let Some(p) = t.packets.first_mut()
+    {
+        p.key = true
+    }
+    Some(())
+}
 /// Display order and key pictures of packets that have decoding times only.
 pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
+    if let Codec::Mpeg4(f) = t.codec {
+        return order_mpeg4(input, t, f);
+    }
     let nal = nal_size(t);
     let Some(mut framer) = Framer::new(&t.codec) else {
         for i in 0..t.packets.len() {
@@ -877,8 +1089,11 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
             };
             let key = match t.codec {
                 Codec::Vp8 => b.first().map(|v| v & 1 == 0),
+                Codec::Vp6(form) => form.key(&b),
                 Codec::Vp9 => vp9::key(&b),
                 Codec::Av1 => Some(av1_key(&b)),
+                Codec::Theora => Some(theora::key(&b, t.private.starts_with(b"VP3"))),
+                Codec::Ffv1 => Some(ffv1::key(&b)),
                 _ => Some(true),
             };
             p.key = key.unwrap_or(false);
@@ -886,7 +1101,8 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
         }
         return Some(());
     };
-    if let (Scanner::Avc(_) | Scanner::Hevc(_), true) = (&framer.scanner, t.private.len() > 6) {
+    let sets = !matches!(framer.scanner, Scanner::Mpeg | Scanner::Part2(_));
+    if sets && t.private.len() > 6 {
         framer.prime(raw::sets(&t.codec, &t.private))?;
     }
     let mut units: Vec<Unit> = vec![];
@@ -937,8 +1153,31 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
     t.packets = units.into_iter().map(|u| u.packet).collect();
     Some(())
 }
-/// Mark VP8 and VP9 packets which only prepare references.
+/// Mark VP8 and VP9 packets which only prepare references, and MPEG-4 ones
+/// without a picture.
 pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
+    if let (Codec::Mpeg4(f), None, false) = (&t.codec, &t.joined, t.ordered) {
+        if t.packets.windows(2).all(|p| p[0].time <= p[1].time) {
+            // Decoding times, or no B pictures.
+            return order_mpeg4(input, t, *f);
+        }
+        let mut scan = Scan::new(*f, &t.private);
+        let prefix = t.prefix.clone();
+        let read = |input: &mut Input, p: &Packet, n: usize| {
+            [&prefix, input.peek(p.pos, n.min(p.size as usize))].concat()
+        };
+        let first = t.packets[0];
+        scan.read(&read(input, &first, 1 << 12));
+        refuse(t, &scan);
+        let last = t.packets.len() - 1;
+        for i in 0..last {
+            let p = t.packets[i];
+            if p.size < 20 && scan.empty(&read(input, &p, 20)) {
+                t.packets[i].hidden = true
+            }
+        }
+        return Some(());
+    }
     let vp8 = t.codec == Codec::Vp8;
     if !vp8 && t.codec != Codec::Vp9 || t.joined.is_some() || !t.prefix.is_empty() {
         return Some(());
@@ -972,31 +1211,50 @@ pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
     }
     Some(())
 }
-/// A temporal unit which repeats the sequence header can be an entry.
+/// A temporal unit with the sequence header and a key picture can be an
+/// entry. Some streams repeat the header before every picture.
 fn av1_key(mut b: &[u8]) -> bool {
+    let mut header = None;
     while b.len() >= 2 {
         let kind = b[0] >> 3 & 15;
-        if kind == 1 {
-            return true;
-        }
-        if b[0] & 2 == 0 {
-            return false;
-        }
-        let at = 1 + (b[0] >> 2 & 1) as usize;
-        let (mut n, mut i) = (0usize, 0);
-        loop {
-            let Some(&v) = b.get(at + i) else {
-                return false;
-            };
-            n |= (v as usize & 127) << (7 * i);
-            i += 1;
-            if v & 128 == 0 || i == 5 {
-                break;
+        let mut at = 1 + (b[0] >> 2 & 1) as usize;
+        let mut n = b.len();
+        if b[0] & 2 != 0 {
+            let mut i = 0;
+            n = 0;
+            loop {
+                let Some(&v) = b.get(at) else {
+                    return false;
+                };
+                n |= (v as usize & 127) << (7 * i);
+                i += 1;
+                at += 1;
+                if v & 128 == 0 || i == 5 {
+                    break;
+                }
             }
         }
-        b = b.get(at + i + n..).unwrap_or_default()
+        let first = b.get(at).copied();
+        match (kind, header) {
+            (1, _) => header = Some(first.is_some_and(|v| v & 8 != 0)),
+            // Without a header it may belong to a picture before.
+            (3 | 6, None) => return false,
+            // Reduced headers leave out the type, which is 0 for key pictures.
+            (3 | 6, Some(reduced)) => return reduced || first.is_none_or(|v| v >> 5 == 0),
+            _ => (),
+        }
+        b = b.get(at + n..).unwrap_or_default()
     }
-    false
+    header.is_some()
+}
+#[test]
+fn repeated_av1_headers_are_no_entries() {
+    let unit = |frame: u8| [0x12, 0, 0x0a, 2, 0, 0, 0x32, 2, frame, 0];
+    assert!(av1_key(&unit(0x10)));
+    assert!(!av1_key(&unit(0x20)));
+    assert!(!av1_key(&unit(0x10)[6..]));
+    let still = [0x0a, 2, 0x18, 0, 0x32, 2, 0xff, 0];
+    assert!(av1_key(&still));
 }
 /// Length of the size before each unit, zero for start codes.
 pub fn nal_size(t: &Track) -> usize {
@@ -1005,6 +1263,7 @@ pub fn nal_size(t: &Track) -> usize {
         (Codec::Hevc, Some(0 | 1)) if !t.private.starts_with(&[0, 0]) && t.private.len() > 22 => {
             (t.private[21] & 3) as usize + 1
         }
+        (Codec::Vvc, Some(v)) if v >> 3 == 31 => (v >> 1 & 3) as usize + 1,
         _ => t.nal,
     }
 }
@@ -1034,6 +1293,7 @@ pub fn plausible(codec: &Codec, b: &[u8]) -> bool {
                         (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0)
                     )
             }
+            Codec::Vvc => b[4] == 0 && b[5] & 7 > 0 && matches!(b[5] >> 3, 0..=10 | 12..=25),
             _ => {
                 // The second layer is another eye. 62 holds Dolby Vision data.
                 b[4] & 129 == 0
@@ -1063,6 +1323,7 @@ pub fn slice(codec: &Codec, b: &[u8]) -> bool {
                     v >> (8 - n) == k
                 })
         }
+        Codec::Vvc => b[4] == 0 && b[5] >> 3 < 11 && b.get(6).is_some_and(|v| v & 128 != 0),
         _ => b[4] >> 1 < 22 && b[5] == 1 && b.get(6).is_some_and(|v| v & 128 != 0),
     };
     first
@@ -1073,7 +1334,7 @@ pub fn slice(codec: &Codec, b: &[u8]) -> bool {
 }
 /// A length-prefixed packet which carries parameter sets of its own.
 pub fn parameters(b: &[u8]) -> Option<Track> {
-    for codec in [Codec::Avc, Codec::Hevc] {
+    for codec in [Codec::Avc, Codec::Hevc, Codec::Vvc] {
         let mut s = b;
         let mut found = false;
         let mut whole = true;
@@ -1084,6 +1345,7 @@ pub fn parameters(b: &[u8]) -> Option<Track> {
             }
             found |= match codec {
                 Codec::Avc => s[4] & 31 == 7,
+                Codec::Vvc => s[5] >> 3 == 15,
                 _ => s[4] >> 1 == 33,
             };
             s = s.get(4 + number(&s[..4]) as usize..).unwrap_or_default()
@@ -1108,13 +1370,14 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
                         && b.get(5)
                             .is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244))
                 }
+                Codec::Vvc => b[4] == 0 && b[5] == 15 << 3 | 1 && number(&b[..4]) < 1024,
                 _ => b[4] == 66 && b[5] == 1 && number(&b[..4]) < 1024,
             }
             && b.get(4 + number(&b[..4]) as usize..)
                 .is_some_and(|n| n.len() < 6 || plausible(codec, n))
     };
     let mut choice = None;
-    for codec in [Codec::Avc, Codec::Hevc] {
+    for codec in [Codec::Avc, Codec::Hevc, Codec::Vvc] {
         let limit = end.min(start + (64 << 20));
         if let Some(p) = input.find(start, limit, 2048, |b| set(&codec, b))
             && choice.as_ref().is_none_or(|(q, _)| p < *q)

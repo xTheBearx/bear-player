@@ -6,6 +6,22 @@ pub fn is_hevc(b: &[u8]) -> bool {
         .take(1 << 16)
         .any(|x| x[0..3] == [0, 0, 1] && matches!(x[3], 64 | 66 | 68) && x[4] == 1)
 }
+/// Look for the headers of MPEG-4 Part 2.
+pub fn is_part_2(b: &[u8]) -> bool {
+    let codes = || {
+        let codes = b.windows(4).take(1 << 16).filter(|w| w[..3] == [0, 0, 1]);
+        codes.map(|w| w[3])
+    };
+    codes().next() != Some(0xb3)
+        && codes().any(|c| c == 0xb6)
+        && codes().any(|c| matches!(c, 0x20..=0x2f))
+}
+/// Look for a sequence parameter set of H.266 near the start.
+pub fn is_vvc(b: &[u8]) -> bool {
+    b.windows(5)
+        .take(1 << 16)
+        .any(|x| x == [0, 0, 1, 0, 15 << 3 | 1])
+}
 /// Parameter sets of a configuration record or byte stream.
 pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![];
@@ -16,6 +32,10 @@ pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
                 .map(<[u8]>::to_vec),
         );
         return out;
+    }
+    if *codec == Codec::Vvc {
+        let list = crate::vvc::record(b).map_or(vec![], |r| r.1);
+        return list.into_iter().map(<[u8]>::to_vec).collect();
     }
     let mut list = |mut s: &[u8], count: usize| -> Option<usize> {
         let whole = s.len();
@@ -42,13 +62,47 @@ pub fn sets(codec: &Codec, b: &[u8]) -> Vec<Vec<u8>> {
     run();
     out
 }
+/// H.263 has start codes of its own.
+fn h263(input: &mut Input) -> Option<Layout> {
+    let codec = Codec::Mpeg4(Flavour::H263([0; 4]));
+    let start = |b: &[u8]| b.starts_with(&[0, 0]) && b.get(2).is_some_and(|v| v & 0xfc == 0x80);
+    let first = input.find(0, input.len, 3, start)?;
+    let mut t = Track::new(codec, "");
+    let mut places = vec![first];
+    while let Some(p) = input.find(places[places.len() - 1] + 3, input.len, 3, start) {
+        if places.len() >= COUNT {
+            return None;
+        }
+        places.push(p)
+    }
+    places.push(input.len);
+    let mut scan = crate::mpeg4::Scan::new(Flavour::H263([0; 4]), &[]);
+    scan.read(input.peek(first, 1 << 12))?;
+    t.size = scan.stream.size;
+    t.fps = Some(scan.fps()).filter(|&f| f > 0.).unwrap_or(25.);
+    for (i, w) in places.windows(2).enumerate() {
+        let size = usize::try_from(w[1] - w[0]).ok()?;
+        t.packets.push(Packet::new(w[0], size, i as f64 / t.fps))
+    }
+    frames::order(input, &mut t)?;
+    let mut layout = Layout::new("Elementary stream");
+    layout.tracks.push(t);
+    Some(layout)
+}
 pub fn elementary(input: &mut Input, head: &[u8]) -> Option<Layout> {
+    if head.len() > 3 && head[..2] == [0, 0] && head[2] & 0xfc == 0x80 {
+        return h263(input);
+    }
     let start = input.find(0, 1 << 20, 4, |b| b.starts_with(&[0, 0, 1]))?;
     let b = input.peek(start, 1 << 16);
     let codec = if b.get(3) == Some(&0xb3) {
         Codec::Mpeg
+    } else if is_part_2(b) {
+        Codec::Mpeg4(Flavour::Mpeg4([0; 4]))
     } else if is_hevc(b) {
         Codec::Hevc
+    } else if is_vvc(b) {
+        Codec::Vvc
     } else if start < 8
         || b.windows(4)
             .any(|w| w[..3] == [0, 0, 1] && w[3] & 0x9f == 7)
@@ -158,37 +212,129 @@ pub fn sound(input: &mut Input) -> Option<Layout> {
         let _ = s.finish(&mut t);
         t.packets.iter().map(|p| p.size as usize).sum::<usize>()
     };
-    let list = [Codec::Mpa, Codec::Aac, Codec::Dolby].map(|c| (weigh(&c), c));
+    let list = [Codec::Mpa, Codec::Aac, Codec::Dolby, Codec::Dts].map(|c| (weigh(&c), c));
     let (n, codec) = list.into_iter().max_by_key(|c| c.0)?;
     if n * 2 < head.len() {
         return None;
     }
+    let whole = 0..input.len;
+    let (mut t, gaps) = split(input, codec, whole, false)?;
+    let mut layout = Layout::new("Sound stream");
+    spread(&mut layout, &mut t, &gaps, input.len);
+    layout.tracks.push(t);
+    Some(layout)
+}
+/// The frames in a part of a file and its empty parts. `words`: as samples,
+/// whose frames may have padding between them.
+fn split(
+    input: &mut Input,
+    codec: Codec,
+    part: Range<u64>,
+    words: bool,
+) -> Option<(Track, Vec<Range<u64>>)> {
     let mut t = Track::new(codec, "");
     let mut splitter = frames::Splitter::new(&t.codec, false);
-    let (mut pos, mut gap, mut gaps) = (0, false, vec![]);
-    while pos < input.len {
+    let (mut pos, mut gap, mut gaps) = (part.start, false, vec![]);
+    while pos < part.end {
         index::active()?;
-        let n = (input.len - pos).min(4096);
-        let block = input.peek(pos, 4096);
-        let empty = block.iter().all(|&b| b == 0);
+        // Missing parts begin at round positions.
+        let step = if words { 4096 } else { 4096 - pos % 4096 };
+        let n = (part.end - pos).min(step);
+        let block = input.peek(pos, n as usize);
+        if block.is_empty() {
+            break;
+        }
+        let empty = !words && block.iter().all(|&b| b == 0);
         if gap && !empty {
             splitter.mark(f64::NAN, true)
         }
         widen(&mut gaps, gap, empty, pos, n);
         gap = empty;
-        splitter.push(block)?;
+        if words && t.codec == Codec::Dolby {
+            let block: Vec<u8> = block
+                .chunks(2)
+                .flat_map(|w| w.iter().rev())
+                .copied()
+                .collect();
+            splitter.push(&block)?
+        } else {
+            splitter.push(block)?
+        }
         pos += n
     }
     splitter.finish(&mut t)?;
     let mut time = 0.;
     for p in &mut t.packets {
+        p.pos += part.start;
         p.time = time;
         time += p.length as f64
     }
-    let mut layout = Layout::new("Sound stream");
-    spread(&mut layout, &mut t, &gaps, input.len);
+    Some((t, gaps))
+}
+/// DTS in a file of its own or in the chunks of DTS-HD, and any sound for a
+/// digital output in a WAVE file.
+pub fn digital(input: &mut Input, head: &[u8], named: bool) -> Option<Layout> {
+    if let Some(h) = input.hidden() {
+        let end = h.pos + h.len;
+        let (mut t, gaps) = split(input, h.codec, h.pos..end, h.pace.is_some())?;
+        let mut layout = Layout::new("WAVE");
+        match h.pace {
+            Some(pace) => place(&mut t, h.pos, pace),
+            None => spread(&mut layout, &mut t, &gaps, end),
+        }
+        layout.tracks.push(t);
+        return Some(layout);
+    }
+    let mut part = 0..input.len;
+    let mut name = "DTS stream";
+    if head.starts_with(b"DTSHDHDR") {
+        name = "DTS-HD";
+        let mut pos = 0;
+        while let Some(h) = input.get(pos, 16) {
+            let n = number(&h[8..]);
+            part.start = pos + 16;
+            if h.starts_with(b"STRMDATA") {
+                part.end = part.start.saturating_add(n);
+                break;
+            }
+            pos = part.start.checked_add(n)?
+        }
+    } else {
+        let first = head.iter().position(|&v| v != 0)?;
+        let near = |b: &[u8]| crate::dts::sync(b).is_some();
+        if !near(&head[first..]) && !(named && input.find(0, 1 << 20, 64, near).is_some()) {
+            return None;
+        }
+    }
+    let whole = part.end;
+    part.end = part.end.min(input.len);
+    let end = part.end;
+    let (mut t, gaps) = split(input, Codec::Dts, part, false)?;
+    let mut layout = Layout::new(name);
+    spread(&mut layout, &mut t, &gaps, end);
+    if whole > end {
+        layout.truncated(end, whole)
+    }
     layout.tracks.push(t);
     Some(layout)
+}
+/// Sound in the place of samples has their time, even after missing parts.
+fn place(t: &mut Track, start: u64, pace: f64) {
+    let mut steps: Vec<f64> = t
+        .packets
+        .windows(2)
+        .map(|w| (w[1].pos - w[0].pos) as f64 / pace / w[0].length as f64)
+        .collect();
+    steps.sort_by(f64::total_cmp);
+    if !(0.99..1.01).contains(steps.get(steps.len() / 2).unwrap_or(&0.)) {
+        return;
+    }
+    let mut last = 0.;
+    for p in &mut t.packets {
+        p.time = (p.pos - start) as f64 / pace;
+        p.broken |= p.time > last + 0.1;
+        last = p.time + p.length as f64
+    }
 }
 pub fn ivf(input: &mut Input) -> Option<Layout> {
     let head = input.get(0, 32)?.to_vec();

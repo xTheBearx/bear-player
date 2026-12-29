@@ -322,13 +322,20 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] HEVC Main, Main 10 and range extensions, H.264 in every profile up to High 4:4:4 Predictive, and all of VC-1
 - [x] One light and dark interface in place of the skins, with file details and a status bar
 - [x] Recently played files off by default
-- [ ] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [x] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [x] MS-MPEG4, WMV1/2 outside ASF, H.263, Sorenson Spark and VP6
 - [x] Fullscreen picture with floating controls that hide
 - [x] Repair MP4 and MOV files without an index after the pattern of a healthy file (`tests/repair.py`)
 - [x] Apple Lossless
-- [ ] DTS
-- [ ] ProRes and DNxHD
-- [ ] Theora, Sorenson H.263, FFV1 and HuffYUV
-- [ ] VVC
+- [x] DTS and DTS-HD
+- [x] ProRes, DNxHD, DV and MXF files
+- [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
+- [x] VVC (H.266)
+- [x] Colour conversion, turning and scaling on the graphics card
+- [x] Colour conversion of 10-bit and high dynamic range video on the graphics card
+- [x] Decoding of H.264, HEVC, VP9 and AV1 on the graphics card with VA-API and Direct3D 11, off by default
+- [x] Test on real AMD and NVIDIA cards with Windows
+- [ ] Test on Intel cards, on Linux, and with AV1, then on by default
+- [ ] Show pictures of the graphics card without copying them to memory
 - [ ] AVIF, WebP and JPEG XL still images
 - [ ] Frame-parallel or slice-parallel decoding for 4K

@@ -4,11 +4,19 @@
 use crate::{
     Media, Timeline,
     bits::{Bits, Lookup},
+    codec::Shot,
     color::Chroma,
     idct,
     jpeg::Z,
+    pool::{Crew, Finish, Progress, Rows, Shelf, Ticket, Writer},
 };
-use std::sync::{Arc, LazyLock};
+use std::{
+    ops::Range,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 const ALT: [usize; 64] = [
     0, 8, 16, 24, 1, 9, 2, 10, 17, 25, 32, 40, 48, 56, 57, 49, 41, 33, 26, 18, 3, 11, 4, 12, 19,
     27, 34, 42, 50, 58, 35, 43, 51, 59, 20, 28, 5, 13, 6, 14, 21, 29, 36, 44, 52, 60, 37, 45, 53,
@@ -75,18 +83,46 @@ impl Default for Params {
         }
     }
 }
-#[derive(Clone, Default)]
 struct Picture {
-    planes: [Vec<u8>; 3],
+    planes: [Arc<Rows<u8>>; 3],
     strides: [usize; 3],
+    /// Finished lines of luma samples, also in the other planes.
+    lines: Arc<Progress>,
+}
+/// Samples to predict from.
+struct Source<'a> {
+    planes: [&'a [u8]; 3],
+    strides: [usize; 3],
+    /// Lines of each plane, of which some may not be there yet.
+    heights: [usize; 3],
 }
 struct Current {
-    picture: Picture,
+    planes: [Writer<u8>; 3],
+    strides: [usize; 3],
     reference: bool,
     /// Decoded fields.
     fields: usize,
     /// Macroblocks of the field or frame being decoded.
     filled: Vec<bool>,
+    /// The first ones, which other threads can read already.
+    open: usize,
+    /// This must come last, so that it ends when all is written.
+    lines: Finish,
+}
+/// What the headers say about a picture, and its references.
+struct Coded<'a> {
+    p: &'a Params,
+    s: &'a Sequence,
+    matrix: &'a [[i32; 64]; 4],
+    refs: [Option<&'a Picture>; 2],
+}
+/// The slices of a field or frame for a job.
+struct Part {
+    p: Params,
+    s: Sequence,
+    matrix: Box<[[i32; 64]; 4]>,
+    /// Rows of macroblocks and places in the packet.
+    slices: Vec<(usize, Range<usize>)>,
 }
 /// Predictions of one macroblock, every plane with 16 samples per line.
 type Block = [[u8; 256]; 3];
@@ -105,6 +141,7 @@ pub(super) struct Decoder {
     refs: [Option<Arc<Picture>>; 2],
     current: Option<Current>,
     last: Option<Arc<Picture>>,
+    shelves: Arc<[Shelf<u8>; 2]>,
     closed: bool,
     /// The size of the pictures is final.
     sized: bool,
@@ -160,7 +197,7 @@ fn fetch(
         (&source[y as usize * stride + x as usize..], stride)
     } else {
         // Damaged vectors may point anywhere.
-        for (j, row) in copy.chunks_exact_mut(17).enumerate() {
+        for (j, row) in copy.chunks_exact_mut(17).take(bh + hy).enumerate() {
             let line = (y.saturating_add(j as i32)).clamp(0, h as i32 - 1) as usize * stride;
             for (i, v) in row.iter_mut().enumerate() {
                 *v = source[line + (x.saturating_add(i as i32)).clamp(0, w as i32 - 1) as usize]
@@ -209,20 +246,82 @@ struct Lines {
     step: usize,
     count: usize,
 }
+impl Sequence {
+    /// Row of a slice, which tall pictures code in two parts.
+    fn row(&self, id: u8, b: &mut Bits) -> usize {
+        let more = if self.h > 2800 {
+            b.get(3).unwrap_or(0) * 128
+        } else {
+            0
+        };
+        id as usize - 1 + more
+    }
+    /// Sizes and line lengths of the planes.
+    fn sizes(&self) -> ([usize; 3], [usize; 3]) {
+        let (w, h) = (16 * self.columns, 16 * self.rows);
+        let (sx, sy) = self.shifts();
+        let chroma = (w >> sx) * (h >> sy);
+        ([w * h, chroma, chroma], [w, w >> sx, w >> sx])
+    }
+    fn planes(&self, shelves: &[Shelf<u8>; 2]) -> [Writer<u8>; 3] {
+        let mut i = 0;
+        self.sizes().0.map(|n| {
+            let mut plane = shelves[usize::from(i > 0)].writer(n, 128);
+            plane.from(0).fill(128);
+            i += 1;
+            plane
+        })
+    }
+}
 impl Picture {
-    fn new(s: &Sequence) -> Self {
-        let (w, h) = (16 * s.columns, 16 * s.rows);
-        let (sx, sy) = s.shifts();
-        let chroma = vec![128; (w >> sx) * (h >> sy)];
-        Self {
-            planes: [vec![128; w * h], chroma.clone(), chroma],
-            strides: [w, w >> sx, w >> sx],
+    fn planes(&self) -> [&[u8]; 3] {
+        self.planes.each_ref().map(|p| p.ready())
+    }
+    /// The picture once some lines of it are finished.
+    fn source(&self, lines: usize) -> Source<'_> {
+        let heights = std::array::from_fn(|i| self.planes[i].len() / self.strides[i].max(1));
+        self.lines.wait(lines.clamp(1, heights[0].max(1)));
+        Source {
+            planes: self.planes(),
+            strides: self.strides,
+            heights,
         }
     }
+}
+impl Current {
+    fn source(&self) -> Source<'_> {
+        let planes = self.planes.each_ref().map(|p| p.all());
+        Source {
+            planes,
+            strides: self.strides,
+            heights: std::array::from_fn(|i| planes[i].len() / self.strides[i].max(1)),
+        }
+    }
+    fn share(&self) -> Picture {
+        Picture {
+            planes: self.planes.each_ref().map(|p| p.rows().clone()),
+            strides: self.strides,
+            lines: self.lines.0.clone(),
+        }
+    }
+    /// Let other threads read all rows before the first gap.
+    fn publish(&mut self, s: &Sequence) {
+        let more = self.filled[self.open..].iter().take_while(|v| **v).count();
+        let rows = (self.open + more) / s.columns;
+        self.open = rows * s.columns;
+        let (_, sy) = s.shifts();
+        for (i, p) in self.planes.iter_mut().enumerate() {
+            let lines = if i == 0 { 16 * rows } else { 16 * rows >> sy };
+            p.open(lines * self.strides[i])
+        }
+        self.lines.0.set(16 * rows)
+    }
+}
+impl Coded<'_> {
     /// Predict lines from a frame or from one field of it.
     fn predict(
         &self,
-        s: &Sequence,
+        source: From<'_>,
         field: Option<usize>,
         (x, y): (usize, usize),
         v: Vector,
@@ -230,13 +329,21 @@ impl Picture {
         out: &mut Block,
         average: bool,
     ) {
-        for (i, plane) in self.planes.iter().enumerate() {
+        let s = self.s;
+        let source = match source {
+            From::Now(c) => c.source(),
+            From::Old(p) => {
+                // The last line, with a reserve for blocks and rounding.
+                let last = (y as i64 + v[1] as i64 / 2 + 24).max(0) as usize;
+                p.source(if field.is_some() { 2 * last } else { last })
+            }
+        };
+        for (i, plane) in source.planes.iter().enumerate() {
             let (sx, sy) = if i == 0 { (0, 0) } else { s.shifts() };
-            let stride = self.strides[i];
-            let height = plane.len() / stride;
-            let (source, stride, height) = match field {
-                None => (&plane[..], stride, height),
-                Some(f) => (&plane[f * stride..], 2 * stride, height / 2),
+            let (width, height) = (source.strides[i], source.heights[i]);
+            let (plane, stride, height) = match field {
+                None => (*plane, width, height),
+                Some(f) => (&plane[f * width..], 2 * width, height / 2),
             };
             let first = if lines.step == 2 {
                 lines.first
@@ -244,9 +351,9 @@ impl Picture {
                 lines.first >> sy
             };
             fetch(
-                source,
+                plane,
                 stride,
-                (self.strides[i], height),
+                (width, height),
                 (
                     2 * (x >> sx) as i32 + v[0] / (1 << sx),
                     2 * (y >> sy) as i32 + v[1] / (1 << sy),
@@ -259,6 +366,13 @@ impl Picture {
         }
     }
 }
+/// Where a prediction comes from.
+#[derive(Clone, Copy)]
+enum From<'a> {
+    Old(&'a Picture),
+    /// The first field of the same frame.
+    Now(&'a Current),
+}
 /// State of one slice.
 struct Slice {
     q: i32,
@@ -266,7 +380,7 @@ struct Slice {
     /// Predictors by vector, direction and axis.
     mv: [[Vector; 2]; 2],
 }
-impl Decoder {
+impl Coded<'_> {
     fn block(
         &self,
         b: &mut Bits,
@@ -277,8 +391,7 @@ impl Decoder {
     ) -> Option<()> {
         *coef = [0; 64];
         let mut pos = 0;
-        let p = &self.p;
-        let s = self.sequence.as_ref()?;
+        let (p, s) = (self.p, self.s);
         if intra {
             let n = LOOKUP[4 + usize::from(component != 0)].read(b)?;
             let dc = &mut slice.dc[component];
@@ -294,7 +407,7 @@ impl Decoder {
             pos = 1;
         }
         let chroma = component > 0 && s.chroma > 1;
-        let matrix = &self.matrix.as_ref()?[usize::from(!intra) + 2 * usize::from(chroma)];
+        let matrix = &self.matrix[usize::from(!intra) + 2 * usize::from(chroma)];
         let scan = if p.alternate { &ALT } else { &Z };
         let book = &LOOKUP[usize::from(intra && p.table)];
         let mut parity = coef[0];
@@ -343,7 +456,6 @@ impl Decoder {
     // Motion of all predictions in one direction.
     fn motion(
         &self,
-        s: &Sequence,
         current: &Current,
         place: (usize, usize),
         kind: usize,
@@ -352,8 +464,8 @@ impl Decoder {
         out: &mut Block,
         average: bool,
     ) -> Option<()> {
-        let p = &self.p;
-        let old = self.refs[if p.kind == 3 { d } else { 1 }].as_deref();
+        let p = self.p;
+        let old = self.refs[if p.kind == 3 { d } else { 1 }].map(From::Old);
         let (x, y) = (16 * place.0, 16 * place.1);
         let all = Lines {
             first: 0,
@@ -363,7 +475,7 @@ impl Decoder {
         if p.structure == FRAME {
             let old = old?;
             if kind == 2 {
-                old.predict(s, None, (x, y), m.vectors[0][d], all, out, average);
+                self.predict(old, None, (x, y), m.vectors[0][d], all, out, average);
                 return Some(());
             }
             for r in 0..2 {
@@ -374,15 +486,15 @@ impl Decoder {
                 };
                 if kind == 1 {
                     let f = Some(m.select[r][d]);
-                    old.predict(s, f, (x, y / 2), m.vectors[r][d], lines, out, average);
+                    self.predict(old, f, (x, y / 2), m.vectors[r][d], lines, out, average);
                     continue;
                 }
                 // Dual prime: the same field first, then the opposite one.
                 let base = m.vectors[0][d];
-                old.predict(s, Some(r), (x, y / 2), base, lines, out, false);
+                self.predict(old, Some(r), (x, y / 2), base, lines, out, false);
                 let far = if p.top_first == (r == 0) { 1 } else { 3 };
                 let v = other(base, m.vectors[1][d], far, r);
-                old.predict(s, Some(1 - r), (x, y / 2), v, lines, out, true);
+                self.predict(old, Some(1 - r), (x, y / 2), v, lines, out, true);
             }
             return Some(());
         }
@@ -390,7 +502,7 @@ impl Decoder {
         // The second field of a frame may refer to the first one.
         let source = |field: usize| {
             if p.kind != 3 && current.fields != 0 && field != own {
-                Some(&current.picture)
+                Some(From::Now(current))
             } else {
                 old
             }
@@ -398,7 +510,15 @@ impl Decoder {
         match kind {
             1 => {
                 let f = m.select[0][d];
-                source(f)?.predict(s, Some(f), (x, y), m.vectors[0][d], all, out, average);
+                self.predict(
+                    source(f)?,
+                    Some(f),
+                    (x, y),
+                    m.vectors[0][d],
+                    all,
+                    out,
+                    average,
+                );
             }
             2 => {
                 for r in 0..2 {
@@ -409,37 +529,47 @@ impl Decoder {
                         count: 8,
                     };
                     let at = (x, y + 8 * r);
-                    source(f)?.predict(s, Some(f), at, m.vectors[r][d], lines, out, average);
+                    self.predict(
+                        source(f)?,
+                        Some(f),
+                        at,
+                        m.vectors[r][d],
+                        lines,
+                        out,
+                        average,
+                    );
                 }
             }
             _ => {
                 let base = m.vectors[0][d];
-                source(own)?.predict(s, Some(own), (x, y), base, all, out, false);
+                self.predict(source(own)?, Some(own), (x, y), base, all, out, false);
                 let v = other(base, m.vectors[1][d], 1, own);
-                source(1 - own)?.predict(s, Some(1 - own), (x, y), v, all, out, true);
+                self.predict(source(1 - own)?, Some(1 - own), (x, y), v, all, out, true);
             }
         }
         Some(())
     }
     // Copy a prediction, or gray where there is none, into the picture.
-    fn put(&self, s: &Sequence, current: &mut Current, place: (usize, usize), block: &Block) {
+    fn put(&self, current: &mut Current, place: (usize, usize), block: &Block) {
+        let s = self.s;
         let field = self.p.structure != FRAME;
-        for (i, plane) in current.picture.planes.iter_mut().enumerate() {
+        for (i, plane) in current.planes.iter_mut().enumerate() {
             let (sx, sy) = if i == 0 { (0, 0) } else { s.shifts() };
-            let stride = current.picture.strides[i];
+            let stride = current.strides[i];
             let (first, step) = if field {
                 ((self.p.structure - TOP) * stride, 2 * stride)
             } else {
                 (0, stride)
             };
             let at = first + (place.1 * 16 >> sy) * step + (place.0 * 16 >> sx);
+            let plane = plane.from(at);
             for (j, row) in block[i].chunks_exact(16).take(16 >> sy).enumerate() {
-                plane[at + j * step..][..16 >> sx].copy_from_slice(&row[..16 >> sx])
+                plane[j * step..][..16 >> sx].copy_from_slice(&row[..16 >> sx])
             }
         }
     }
-    fn slice(&self, s: &Sequence, current: &mut Current, b: &mut Bits, row: usize) -> Option<()> {
-        let p = &self.p;
+    fn slice(&self, current: &mut Current, b: &mut Bits, row: usize) -> Option<()> {
+        let (p, s) = (self.p, self.s);
         let q = p.scale(b)?;
         while b.flag()? {
             b.skip(8)?
@@ -479,7 +609,7 @@ impl Decoder {
                     slice.mv = Default::default()
                 }
                 let mode = if p.kind == 2 { 8 } else { last? & 12 };
-                if mode == 0 || cursor + gap > current.filled.len() {
+                if mode == 0 || cursor < current.open || cursor + gap > current.filled.len() {
                     return None;
                 }
                 let m = Motion {
@@ -488,13 +618,13 @@ impl Decoder {
                 };
                 for _ in 0..gap {
                     let place = (cursor % s.columns, cursor / s.columns);
-                    self.mix(s, current, place, mode, still, &m, &mut out)?;
-                    self.put(s, current, place, &out);
+                    self.mix(current, place, mode, still, &m, &mut out)?;
+                    self.put(current, place, &out);
                     current.filled[cursor] = true;
                     cursor += 1;
                 }
             }
-            if cursor >= current.filled.len() {
+            if cursor >= current.filled.len() || cursor < current.open {
                 return None;
             }
             let place = (cursor % s.columns, cursor / s.columns);
@@ -534,8 +664,8 @@ impl Decoder {
                     kind = still;
                     mode |= 8
                 }
-                self.mix(s, current, place, mode, kind, &m, &mut out)?;
-                self.put(s, current, place, &out);
+                self.mix(current, place, mode, kind, &m, &mut out)?;
+                self.put(current, place, &out);
             }
             let blocks = [6, 8, 12][s.chroma - 1];
             let pattern = if mode & 2 != 0 {
@@ -563,7 +693,7 @@ impl Decoder {
                 } else {
                     (j >> 3, j >> 1 & 1)
                 };
-                let stride = current.picture.strides[component];
+                let stride = current.strides[component];
                 let (mut first, mut step) = if field {
                     (own * stride, 2 * stride)
                 } else {
@@ -576,7 +706,7 @@ impl Decoder {
                 } else {
                     first += 8 * by * step
                 }
-                let plane = &mut current.picture.planes[component][first..];
+                let plane = &mut current.planes[component][first..];
                 for (j, c) in coef.chunks_exact(8).enumerate() {
                     for (v, &c) in plane[j * step..][..8].iter_mut().zip(c) {
                         *v = (c + if intra { 0 } else { *v as i32 }).clamp(0, 255) as u8
@@ -633,7 +763,6 @@ impl Decoder {
     }
     fn mix(
         &self,
-        s: &Sequence,
         current: &Current,
         place: (usize, usize),
         mode: usize,
@@ -642,15 +771,17 @@ impl Decoder {
         out: &mut Block,
     ) -> Option<()> {
         if mode & 8 != 0 {
-            self.motion(s, current, place, kind, 0, m, out, false)?
+            self.motion(current, place, kind, 0, m, out, false)?
         }
         if mode & 4 != 0 {
-            self.motion(s, current, place, kind, 1, m, out, mode & 8 != 0)?
+            self.motion(current, place, kind, 1, m, out, mode & 8 != 0)?
         }
         Some(())
     }
     // Replace missing macroblocks with the same place in a reference.
-    fn conceal(&mut self, s: &Sequence, current: &mut Current) {
+    // Returns how many there are.
+    fn conceal(&self, current: &mut Current) -> usize {
+        let mut count = 0;
         let still = if self.p.structure == FRAME { 2 } else { 1 };
         let own = if self.p.structure == FRAME {
             0
@@ -663,14 +794,25 @@ impl Decoder {
         };
         for i in 0..current.filled.len() {
             if !current.filled[i] {
-                let place = (i % s.columns, i / s.columns);
+                let place = (i % self.s.columns, i / self.s.columns);
                 let mut out: Block = [[128; 256]; 3];
                 let d = usize::from(self.p.kind == 3 && self.refs[0].is_none());
-                let _ = self.motion(s, current, place, still, d, &m, &mut out, false);
-                self.put(s, current, place, &out);
-                self.concealed += 1;
+                let _ = self.motion(current, place, still, d, &m, &mut out, false);
+                self.put(current, place, &out);
+                count += 1;
             }
         }
+        count
+    }
+}
+impl Decoder {
+    fn coded(&self) -> Option<Coded<'_>> {
+        Some(Coded {
+            p: &self.p,
+            s: self.sequence.as_ref()?,
+            matrix: self.matrix.as_ref()?,
+            refs: self.refs.each_ref().map(|r| r.as_deref()),
+        })
     }
     fn matrices(&mut self, b: &mut Bits, chroma: bool) -> Option<()> {
         let all = self.matrix.as_mut()?;
@@ -689,6 +831,7 @@ impl Decoder {
     }
     // Allocate a frame, or continue one with its other field.
     fn begin(&mut self) -> Option<Current> {
+        self.refit()?;
         let s = self.sequence.as_ref()?;
         let p = &self.p;
         let field = p.structure != FRAME;
@@ -718,38 +861,56 @@ impl Decoder {
             }
         }
         Some(Current {
-            picture: Picture::new(s),
+            planes: s.planes(&self.shelves),
+            strides: s.sizes().1,
             reference: p.kind != 3,
             fields: 0,
             filled,
+            open: 0,
+            lines: Finish(Default::default()),
         })
     }
     // Finish a field or frame. The first field alone is shown twice.
     fn finish(&mut self, mut c: Current) {
         self.sized = true;
-        let Some(s) = self.sequence.clone() else {
+        let Some(coded) = self.coded() else {
             return;
         };
-        self.conceal(&s, &mut c);
+        let count = coded.conceal(&mut c);
+        let mut double = (c.fields | self.p.structure != FRAME).then(|| {
+            let planes = coded.s.planes(&self.shelves);
+            Current {
+                planes,
+                strides: c.strides,
+                reference: false,
+                fields: 0,
+                filled: vec![],
+                open: 0,
+                lines: Finish(Default::default()),
+            }
+        });
+        self.concealed += count;
         c.fields |= self.p.structure;
-        if c.fields != FRAME {
-            let mut picture = c.picture.clone();
+        if let Some(double) = &mut double {
             let own = c.fields - TOP;
-            for (plane, &stride) in picture.planes.iter_mut().zip(&picture.strides) {
-                for pair in plane.chunks_exact_mut(2 * stride) {
-                    let (a, b) = pair.split_at_mut(stride);
-                    if own == 0 {
-                        b.copy_from_slice(a)
-                    } else {
-                        a.copy_from_slice(b)
-                    }
+            for (i, plane) in double.planes.iter_mut().enumerate() {
+                let stride = c.strides[i];
+                let lines = plane.from(0).chunks_exact_mut(2 * stride);
+                for (to, from) in lines.zip(c.planes[i].all().chunks_exact(2 * stride)) {
+                    let from = &from[own * stride..][..stride];
+                    to[..stride].copy_from_slice(from);
+                    to[stride..].copy_from_slice(from)
                 }
             }
-            self.last = Some(Arc::new(picture));
+            self.last = Some(Arc::new(double.share()));
             self.current = Some(c);
             return;
         }
-        let done = Arc::new(c.picture);
+        self.complete(&c)
+    }
+    /// Take the picture of a complete frame.
+    fn complete(&mut self, c: &Current) {
+        let done = Arc::new(c.share());
         if c.reference {
             self.refs.swap(0, 1);
             self.refs[1] = Some(done.clone());
@@ -873,15 +1034,33 @@ impl Decoder {
         if m.w == 0 || !self.sized {
             m.dimensions(s.w, s.h, s.fps)?
         }
-        let size = Picture::new(s).planes.map(|p| p.len());
-        if self
-            .refs
-            .iter()
-            .flatten()
-            .any(|r| r.planes.each_ref().map(Vec::len) != size || r.strides[0] != 16 * s.columns)
-        {
+        Some(())
+    }
+    /// Drop references of another size. A sequence header alone does not tell
+    /// the colour layout yet, so only a picture can decide.
+    fn refit(&mut self) -> Option<()> {
+        let s = self.sequence.as_ref()?;
+        let chroma = [s.shifts().0, s.shifts().1];
+        let stride = 16 * s.columns;
+        let size = [stride, 16 * s.rows];
+        let fits = |strides: [usize; 3], [y, u, _]: [usize; 3]| {
+            strides[0] == stride
+                && y == size[0] * size[1]
+                && strides[1] == stride >> chroma[0]
+                && u == (size[0] >> chroma[0]) * (size[1] >> chroma[1])
+        };
+        let mut refs = self.refs.iter().flatten();
+        if refs.any(|r| !fits(r.strides, r.planes.each_ref().map(|p| p.len()))) {
             self.refs = Default::default();
-            self.current = None;
+            self.current = None
+        }
+        let sizes = |c: &Current| c.planes.each_ref().map(|p| p.rows().len());
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|c| !fits(c.strides, sizes(c)))
+        {
+            self.current = None
         }
         Some(())
     }
@@ -901,16 +1080,11 @@ impl Decoder {
                         current = Some(self.begin()?)
                     }
                     let c = current.as_mut()?;
-                    let s = self.sequence.clone()?;
-                    let row = id as usize - 1
-                        + if s.h > 2800 {
-                            b.get(3).unwrap_or(0) * 128
-                        } else {
-                            0
-                        };
-                    if row * s.columns < c.filled.len() {
+                    let coded = self.coded()?;
+                    let row = coded.s.row(id, &mut b);
+                    if row * coded.s.columns < c.filled.len() {
                         // The rest of a damaged slice is concealed.
-                        let _ = self.slice(&s, c, &mut b, row);
+                        let _ = coded.slice(c, &mut b, row);
                     }
                 }
                 _ => {
@@ -946,7 +1120,8 @@ impl Decoder {
     }
     fn visible(s: &Sequence, p: &Picture) -> Vec<u8> {
         let mut data = Vec::with_capacity(s.w * s.h * 3);
-        for (i, plane) in p.planes.iter().enumerate() {
+        p.lines.wait(usize::MAX);
+        for (i, plane) in p.planes().iter().enumerate() {
             let (sx, sy) = if i == 0 { (0, 0) } else { s.shifts() };
             let (w, h) = ((s.w + sx) >> sx, (s.h + sy) >> sy);
             for row in plane.chunks_exact(p.strides[i]).take(h) {
@@ -967,12 +1142,148 @@ impl Decoder {
         let last = self.last.clone()?;
         self.present(m, &last)
     }
+    /// The state between two packets, to go back to. None between two fields.
+    pub(super) fn save(&self) -> Option<Self> {
+        self.current.is_none().then(|| Self {
+            sequence: self.sequence.clone(),
+            p: self.p.clone(),
+            matrix: self.matrix.clone(),
+            refs: self.refs.clone(),
+            current: None,
+            last: self.last.clone(),
+            shelves: self.shelves.clone(),
+            closed: self.closed,
+            sized: self.sized,
+            concealed: self.concealed,
+        })
+    }
+    /// Start a job that decodes one frame or both of its fields. None if the
+    /// unit needs `picture`, which the caller must then apply to the state
+    /// before.
+    pub(super) fn start(
+        &mut self,
+        m: &mut Media,
+        data: &[u8],
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        let mut refs = Default::default();
+        let mut parts: Vec<Part> = vec![];
+        let mut frame: Option<Current> = None;
+        // Whether slices may follow.
+        let mut open = false;
+        let mut pos = start_code(data, 0)?;
+        while pos < data.len() {
+            let end = start_code(data, pos + 3).unwrap_or(data.len());
+            let id = *data.get(pos + 3)?;
+            let mut b = Bits::new(&data[pos + 4..end]);
+            if let 1..=175 = id {
+                if !open {
+                    // The second field continues the frame of the first one.
+                    self.current = frame.take();
+                    let more = self.current.is_some();
+                    let c = self.begin()?;
+                    refs = self.refs.clone();
+                    if more != (c.fields != 0) {
+                        return None;
+                    }
+                    frame = Some(c);
+                    parts.push(Part {
+                        p: self.p.clone(),
+                        s: self.sequence.clone()?,
+                        matrix: self.matrix.clone()?,
+                        slices: vec![],
+                    });
+                    open = true
+                }
+                let row = self.sequence.as_ref()?.row(id, &mut b);
+                parts.last_mut()?.slices.push((row, pos + 4..end))
+            } else {
+                if open && !matches!(id, 0 | 178 | 183) {
+                    return None;
+                }
+                if id == 0
+                    && let Some(c) = &mut frame
+                {
+                    c.fields |= parts.last()?.p.structure;
+                    if c.fields == FRAME {
+                        return None;
+                    }
+                    self.sized = true;
+                    open = false
+                }
+                self.header(m, id, &mut b)?
+            }
+            pos = end
+        }
+        let c = frame?;
+        let s = self.sequence.clone()?;
+        if c.fields | parts.last()?.p.structure != FRAME || (m.w, m.h) != (s.w, s.h) {
+            return None;
+        }
+        self.sized = true;
+        self.complete(&c);
+        let picture = self.last.clone()?;
+        let (data, mut m) = (data.to_vec(), m.apart());
+        Some(crew.run(move |stop| {
+            Part::run(&parts, &data, c, &refs, stop)?;
+            let mut shot = Shot::default();
+            shot.show(wanted, move || {
+                m.picture(&Self::visible(&s, &picture), 8, s.layout(), m.signal)?;
+                Some(m)
+            })?;
+            Some(shot)
+        }))
+    }
     /// Forget all pictures but not the sequence parameters.
     pub(super) fn reset(&mut self) {
         self.refs = Default::default();
         self.current = None;
         self.last = None;
         self.closed = false;
+    }
+}
+impl Part {
+    /// Decode all fields of a frame. None if anything is damaged.
+    fn run(
+        parts: &[Self],
+        data: &[u8],
+        mut c: Current,
+        refs: &[Option<Arc<Picture>>; 2],
+        stop: &AtomicBool,
+    ) -> Option<()> {
+        c.fields = 0;
+        for part in parts {
+            let coded = Coded {
+                p: &part.p,
+                s: &part.s,
+                matrix: &part.matrix,
+                refs: refs.each_ref().map(|r| r.as_deref()),
+            };
+            let rows = part.s.rows / if part.p.structure == FRAME { 1 } else { 2 };
+            c.filled.clear();
+            c.filled.resize(part.s.columns * rows, false);
+            for (row, place) in &part.slices {
+                if stop.load(Relaxed) {
+                    return None;
+                }
+                let mut b = Bits::new(&data[place.clone()]);
+                coded.s.row(1, &mut b);
+                if row * coded.s.columns >= c.filled.len() {
+                    return None;
+                }
+                coded.slice(&mut c, &mut b, *row)?;
+                // The lines of the first field lie between those of the other.
+                if part.p.structure == FRAME {
+                    c.publish(coded.s)
+                }
+            }
+            if c.filled.contains(&false) {
+                return None;
+            }
+            c.fields |= part.p.structure
+        }
+        Some(())
     }
 }
 // Vector for the field of opposite parity in dual prime prediction.

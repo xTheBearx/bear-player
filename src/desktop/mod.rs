@@ -3,6 +3,7 @@ mod associations;
 mod bindings;
 mod captions;
 mod capture;
+mod card;
 mod compare;
 mod deinterlace;
 pub mod files;
@@ -16,6 +17,25 @@ mod updates;
 mod upnp;
 mod view;
 use files::{Dialog, History};
+/// The picture of the program.
+#[cfg(not(windows))]
+const ICON: &[u8] = include_bytes!("../../packaging/icon.png");
+/// The icon as red, green and blue with its width, which is also its height.
+#[cfg(not(windows))]
+pub fn icon() -> Option<(Vec<u8>, usize)> {
+    let mut m = Media::decode(ICON)?;
+    Some((m.frames.pop()?, m.w))
+}
+#[cfg(not(windows))]
+#[test]
+fn program_has_icon() {
+    let (rgb, n) = icon().unwrap();
+    assert_eq!((n, rgb.len()), (256, 256 * 256 * 3));
+    // Dark green around a yellow ring.
+    assert!(rgb[0] < 60 && rgb[1] < 90 && rgb[2] < 30);
+    let ring = &rgb[3 * (60 * 256 + 128)..][..3];
+    assert!(ring[0] > 240 && ring[1] > 240 && ring[2] < 30);
+}
 const COLORS: [Color; 6] = [
     GOLD,
     Color::RGB(99, 219, 196),
@@ -103,6 +123,8 @@ enum Action {
     /// Write a playable copy of the damaged file.
     Repair,
     Remember(bool),
+    Card,
+    Decode,
     SkipMissing,
     Group(usize),
     FileType(usize),
@@ -142,6 +164,8 @@ pub struct Desktop {
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
     pub(super) picture: picture::Picture,
+    /// The colours that the graphics card can convert.
+    pub(super) card: bear_player::Card,
     pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
@@ -179,6 +203,23 @@ pub struct Desktop {
     hidden: bool,
 }
 impl Player {
+    /// The details of the file, and what decodes its video.
+    fn facts(&self) -> Option<bear_player::Details> {
+        let mut d = self.loader.details()?.clone();
+        let m = self.media.as_ref().filter(|m| m.video);
+        if self.ui.history.decode
+            && let Some(m) = m
+            && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
+        {
+            let device = m.device().unwrap_or("Processor".into());
+            // Before the long rows about the encoder.
+            let names = ["Codec", "Profile"];
+            let at = s.rows.iter().rposition(|r| names.contains(&r.0.as_str()));
+            s.rows
+                .insert(at.map_or(0, |i| i + 1), ("Decoded by".into(), device))
+        }
+        Some(d)
+    }
     pub(super) fn clear_preview(&mut self) {
         self.ui.capture.clear_preview();
         self.ui.bitmaps.clear();
@@ -894,6 +935,27 @@ impl Player {
                 self.ui.history.skip = !self.ui.history.skip;
                 self.store()
             }
+            Action::Card => {
+                self.ui.history.card = !self.ui.history.card;
+                self.ui.picture.reset_frame();
+                self.ui.generation = self.ui.generation.wrapping_add(1);
+                self.ui.page = page;
+                self.ui.menu = Some(Menu::Video);
+                self.store()
+            }
+            Action::Decode => {
+                self.ui.history.decode = !self.ui.history.decode;
+                self.ui.menu = Some(Menu::Video);
+                self.ui.page = page;
+                if let Some(m) = &mut self.media {
+                    m.decode_on_card(self.ui.history.decode)
+                }
+                if self.media.as_ref().is_some_and(|m| m.video && !m.live) {
+                    // What is there was still decoded the other way.
+                    self.seek(self.pos)
+                }
+                self.store()
+            }
             Action::Remember(on) => {
                 if let Err(e) = self.ui.history.remember(on) {
                     self.msg = format!("Settings error · {e}")
@@ -907,7 +969,7 @@ impl Player {
                 self.ui.scroll = 0
             }
             Action::Copy => {
-                if let Some(d) = self.loader.details() {
+                if let Some(d) = self.facts() {
                     let clipboard = c.window().subsystem().clipboard();
                     self.msg = match clipboard.set_clipboard_text(&d.text()) {
                         Ok(()) => "Details copied".into(),
@@ -1099,6 +1161,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.ingest(args, true)
     }
     let creator = c.texture_creator();
+    p.ui.card = view::capable(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     let video = ctx.video()?;
@@ -1523,6 +1586,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
+    picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
     let reference = dir.join("double.y4m");
     let mut faster = data.clone();
@@ -1626,7 +1690,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert!(p.ui.facts && !tracks(p));
             assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
             press(p, &mut c, &|a| matches!(a, Action::Details));
-            if v == Layout::Split {
+            // Direct3D gives the picture away once it is shown.
+            if v == Layout::Split && !c.info().name.starts_with("direct3d") {
                 view::present(&mut surface, &mut c, &font, p).unwrap();
                 let pixel = c
                     .read_pixels(Rect::new(845, 300, 1, 1), PixelFormatEnum::RGB24)
@@ -1648,6 +1713,15 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     );
     press(p, &mut c, &|a| matches!(a, Action::Details));
     view::present(&mut surface, &mut c, &font, p).unwrap();
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    // Such video is not for a card, if there is one.
+    let facts = p.facts().unwrap();
+    assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    p.action(Action::Hide, &mut c).unwrap();
+    assert_eq!(p.facts().unwrap().get("Video", "Decoded by"), None);
     assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
     press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
     view::present(&mut surface, &mut c, &font, p).unwrap();

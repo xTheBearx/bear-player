@@ -374,14 +374,11 @@ impl Bench {
             ctb: 4,
             ..Sequence::default()
         };
+        let mut pic = Canvas::new(&s, 0, &Shop::default());
+        pic.equip(Side::default());
         Self {
-            pic: Canvas::new(&s, None),
-            buffers: Box::new(Buffers {
-                predicted: [[0; predict::ROW * predict::ROW]; 2],
-                block: [0; 1024],
-                luma: [0; 1024],
-                copies: vec![],
-            }),
+            pic,
+            buffers: Box::default(),
         }
     }
     /// Samples of a plane of the picture decoded last.
@@ -403,7 +400,7 @@ impl Bench {
             used: 0.,
         };
         let pic = &mut self.pic;
-        let room = pic.planes[0].data.len();
+        let room = pic.planes[0].data.all().len();
         if h.kind != 2 || s.w.next_multiple_of(64) * s.h.next_multiple_of(64) > room {
             return out;
         }
@@ -413,8 +410,7 @@ impl Bench {
         }
         pic.cols = s.w.div_ceil(4);
         pic.ctbs = cols;
-        pic.ctb = s.ctb;
-        pic.slice[..all].fill(Canvas::NONE);
+        pic.slice.from(0)[..all].fill(Canvas::NONE);
         pic.tile[..all].fill(0);
         pic.slices.clear();
         pic.slices.push(SliceInfo {
@@ -463,7 +459,7 @@ impl Bench {
                     w.r.contexts = v.contexts
                 }
             }
-            w.pic.slice[at] = 0;
+            w.pic.slice.from(at)[0] = 0;
             w.offsets(col, row);
             let l = s.ctb;
             if w.tree(col << l, row << l, l).is_none() || w.r.exhausted() {

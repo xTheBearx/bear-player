@@ -34,16 +34,16 @@ pub struct Sequence {
     pub profile: usize,
     pub still: bool,
     pub reduced: bool,
-    equal_interval: bool,
+    pub equal_interval: bool,
     /// Lengths of buffer delay, removal time and presentation time.
-    model: Option<[usize; 3]>,
+    pub model: Option<[usize; 3]>,
     /// Layers of every operating point and whether it has decoder model data.
     pub points: Vec<(usize, bool)>,
-    size_bits: [usize; 2],
+    pub size_bits: [usize; 2],
     pub width: usize,
     pub height: usize,
     /// Lengths of the frame id difference and the frame id.
-    ids: Option<[usize; 2]>,
+    pub ids: Option<[usize; 2]>,
     pub sb128: bool,
     pub filter_intra: bool,
     pub intra_edge: bool,
@@ -53,13 +53,13 @@ pub struct Sequence {
     pub dual_filter: bool,
     pub order_bits: usize,
     pub jnt_comp: bool,
-    ref_mvs: bool,
+    pub ref_mvs: bool,
     /// Forced values, or 2 when each frame chooses.
-    screen: usize,
-    integer_mv: usize,
-    superres: bool,
-    cdef: bool,
-    restoration: bool,
+    pub screen: usize,
+    pub integer_mv: usize,
+    pub superres: bool,
+    pub cdef: bool,
+    pub restoration: bool,
     pub depth: usize,
     pub mono: bool,
     /// Primaries, transfer and matrix.
@@ -67,8 +67,8 @@ pub struct Sequence {
     pub full: bool,
     pub sx: usize,
     pub sy: usize,
-    separate_uv: bool,
-    grain: bool,
+    pub separate_uv: bool,
+    pub grain: bool,
 }
 impl Sequence {
     pub fn parse(data: &[u8]) -> Option<Self> {
@@ -248,6 +248,8 @@ pub struct Header {
     pub disable_cdf_update: bool,
     pub screen: bool,
     pub integer_mv: bool,
+    /// The same as it was sent.
+    pub integer_sent: bool,
     pub id: usize,
     pub order: usize,
     pub primary: Option<usize>,
@@ -276,6 +278,8 @@ pub struct Header {
     pub tile_cols: Vec<usize>,
     pub tile_rows: Vec<usize>,
     pub tile_bits: usize,
+    /// The tiles have equal sizes.
+    pub tile_even: bool,
     pub context_tile: usize,
     pub tile_size_bytes: usize,
     pub q: usize,
@@ -285,6 +289,8 @@ pub struct Header {
     pub seg_enabled: bool,
     pub seg_update_map: bool,
     pub seg_temporal: bool,
+    /// The features are new.
+    pub seg_data: bool,
     pub seg: [[Option<i16>; 8]; 8],
     pub seg_pre_skip: bool,
     pub last_segment: usize,
@@ -296,6 +302,8 @@ pub struct Header {
     pub lf_level: [usize; 4],
     pub lf_sharp: usize,
     pub lf_delta: bool,
+    /// The changes of the level are new.
+    pub lf_update: bool,
     pub lf_ref: [i8; 8],
     pub lf_mode: [i8; 2],
     pub cdef: bool,
@@ -418,6 +426,7 @@ impl Header {
                 s.integer_mv == 1
             };
         }
+        h.integer_sent = h.integer_mv;
         h.integer_mv |= h.intra;
         if let Some([_, n]) = s.ids {
             h.id = b.get(n)?;
@@ -590,7 +599,8 @@ impl Header {
         let min_cols = log2(widest, cols);
         let min_tiles = min_cols.max(log2(area, rows * cols));
         let mut bits = [0; 2];
-        if b.flag()? {
+        self.tile_even = b.flag()?;
+        if self.tile_even {
             let mut grow = |mut k: usize, max: usize| {
                 while k < max && b.flag()? {
                     k += 1;
@@ -667,6 +677,7 @@ impl Header {
                 self.seg_temporal = self.seg_update_map && b.flag()?;
                 data = b.flag()?;
             }
+            self.seg_data = data;
             if data {
                 for segment in &mut self.seg {
                     for (j, v) in segment.iter_mut().enumerate() {
@@ -717,7 +728,8 @@ impl Header {
         }
         self.lf_sharp = b.get(3)?;
         self.lf_delta = b.flag()?;
-        if self.lf_delta && b.flag()? {
+        self.lf_update = self.lf_delta && b.flag()?;
+        if self.lf_update {
             for v in self.lf_ref.iter_mut().chain(&mut self.lf_mode) {
                 if b.flag()? {
                     *v = su(b, 7)? as i8;

@@ -3,6 +3,7 @@
 // predictors do not distinguish frame, field and mixed pictures.
 use super::{
     arith::{CODED_BASE, Engine, models},
+    deblock::{Filter, Trail},
     frame::*,
     header::{Header, Kind},
     intra::Near,
@@ -11,6 +12,11 @@ use super::{
     sample::Sample,
     tables::*,
     vlc,
+};
+use crate::pool::Writer;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 /// Loop filter settings of a slice.
@@ -56,14 +62,17 @@ impl Grid {
     }
 }
 /// A reference picture as seen by a slice.
-#[derive(Clone, Copy)]
-pub struct Ref<'a> {
+#[derive(Clone)]
+pub struct Ref {
     /// None for the first field of the frame being decoded.
-    pub frame: Option<&'a Frame>,
+    pub pic: Option<Arc<Picture>>,
     pub side: u8,
     pub poc: [i32; 2],
     pub long: bool,
     pub code: u32,
+    pub paired: bool,
+    /// It has no motion.
+    pub missing: bool,
 }
 /// How the left macroblock pair relates to the current macroblock.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -129,7 +138,7 @@ pub struct Input<'a> {
     pub readers: [Reader<'a>; 3],
     /// Partitions of the slice data that are missing: intra and inter.
     pub lost: [bool; 2],
-    pub refs: [&'a [Ref<'a>]; 2],
+    pub refs: &'a [Vec<Ref>; 2],
     /// Slice group of every macroblock address.
     pub groups: Option<&'a [u8]>,
     pub poc: [i32; 2],
@@ -138,7 +147,7 @@ pub struct Input<'a> {
 }
 pub struct Slice<'a, 'b, P: Sample> {
     pub i: &'b Input<'a>,
-    pub planes: &'b mut [Vec<P>; 3],
+    pub planes: &'b mut [Writer<P>; 3],
     pub motion: &'b mut Motion,
     pub grid: &'b mut Grid,
     pub coeffs: &'b mut [i32; 768],
@@ -162,16 +171,25 @@ pub struct Slice<'a, 'b, P: Sample> {
     ctx: [u8; 1024],
     delta: bool,
     pub good: bool,
+    /// Filters what is finished, for jobs.
+    follow: Option<Follow<'b>>,
+}
+/// What a job needs to finish rows while the picture is being decoded.
+pub struct Follow<'a> {
+    pub trail: &'a mut Trail,
+    pub pic: &'a Picture,
+    pub stop: &'a AtomicBool,
 }
 type Fault = Option<()>;
 impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
     pub fn new(
         i: &'b Input<'a>,
-        planes: &'b mut [Vec<P>; 3],
+        planes: &'b mut [Writer<P>; 3],
         motion: &'b mut Motion,
         grid: &'b mut Grid,
         scratch: &'b mut Scratch,
         own: u32,
+        follow: Option<Follow<'b>>,
     ) -> Self {
         let bias = i.sps.depth.map(|d| 6 * (d as i32 - 8));
         let mut s = Self {
@@ -204,6 +222,7 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             ctx: [0; 1024],
             delta: false,
             good: true,
+            follow,
         };
         if i.header.kind == Kind::B {
             s.distances()
@@ -252,7 +271,10 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             // The motion data of a field pair can be read by the other field.
             if self.motion.slice[self.s.at] != 0 {
                 // A repeated macroblock means damage or a redundant copy.
-                self.good = false
+                self.good = false;
+                if self.follow.is_some() {
+                    return (done, false);
+                }
             }
             let mut skip = false;
             if !intra {
@@ -318,6 +340,27 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
                 return (done, false);
             }
             done += 1;
+            if let Some(f) = &mut self.follow
+                && f.trail.step(y)
+            {
+                f.trail.publish(self.motion, self.cols, f.pic);
+                let filter = Filter {
+                    planes: self.planes,
+                    motion: self.motion,
+                    grid: self.grid,
+                    cols: self.cols,
+                    rows: self.i.sps.rows,
+                    side: h.side,
+                    mbaff: self.mbaff,
+                    format: self.format,
+                    luma: 0,
+                    depth: self.i.sps.depth,
+                };
+                f.trail.advance(filter, f.pic);
+                if f.stop.load(Ordering::Relaxed) {
+                    return (done, false);
+                }
+            }
             let ended = if cabac {
                 (!self.mbaff || !first) && self.e.terminate()
             } else {

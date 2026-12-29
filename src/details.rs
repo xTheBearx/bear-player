@@ -2,9 +2,10 @@
 // container. Encoders also leave their name in the streams themselves.
 use crate::{
     Media, aac, ac3, alac,
+    camera::{dv, prores, vc3},
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
-    le, short,
+    dts, le, mpeg4, short,
 };
 use std::{fs::File, path::Path};
 /// Titled groups of names and values.
@@ -171,9 +172,21 @@ fn samples(chroma: Chroma) -> &'static str {
         Chroma::C422 => "4:2:2",
         Chroma::C440 => "4:4:0",
         Chroma::C411 => "4:1:1",
+        Chroma::C410 => "4:1:0",
         Chroma::C444 => "4:4:4",
         Chroma::Rgb => "RGB",
     }
+}
+/// Headers of an MPEG-4 Part 2 stream.
+fn part_2(t: &Track, heads: &[Vec<u8>]) -> Option<mpeg4::Stream> {
+    let Codec::Mpeg4(f @ mpeg4::Flavour::Mpeg4(_)) = t.codec else {
+        return None;
+    };
+    let mut scan = mpeg4::Scan::new(f, &t.private);
+    for b in heads {
+        scan.read(b);
+    }
+    Some(scan.stream)
 }
 /// Name, profile and level of a video stream.
 fn video(t: &Track, first: &[u8]) -> (String, String) {
@@ -240,6 +253,29 @@ fn video(t: &Track, first: &[u8]) -> (String, String) {
                 profile = format!("{kind}, level {level}{tier}")
             }
         }
+        Codec::Vvc => {
+            // The profile follows when a flag before it says so.
+            let list = sets();
+            let set = list
+                .iter()
+                .find(|s| s.len() > 6 && s[1] >> 3 == 15 && s[3] & 1 == 1);
+            if let Some(s) = set {
+                let kind = match s[4] >> 1 {
+                    1 => "Main 10",
+                    2 => "Main 12",
+                    17 => "Multilayer Main 10",
+                    33 => "Main 10 4:4:4",
+                    34 => "Main 12 4:4:4",
+                    49 => "Multilayer Main 10 4:4:4",
+                    65 => "Main 10 Still Picture",
+                    97 => "Main 10 4:4:4 Still Picture",
+                    _ => "Unknown",
+                };
+                let tier = if s[4] & 1 != 0 { ", High tier" } else { "" };
+                let level = format!("{}.{}", s[5] >> 4, (s[5] & 15) / 3);
+                profile = format!("{kind}, level {level}{tier}")
+            }
+        }
         Codec::Vp9 => {
             if let Some(v) = first.first() {
                 profile = format!("Profile {}", v >> 5 & 1 | v >> 3 & 2)
@@ -297,6 +333,49 @@ fn video(t: &Track, first: &[u8]) -> (String, String) {
             } else if let Some(v) = t.private.first() {
                 name = "Windows Media Video 9 (VC-1)".into();
                 profile = if v >> 6 == 0 { "Simple" } else { "Main" }.into()
+            }
+        }
+        Codec::Mpeg4(_) => {
+            if let Some(s) = part_2(t, &[first.to_vec()]) {
+                profile = s.profile_name()
+            }
+        }
+        Codec::Prores => {
+            let kind = match &t.private[..] {
+                b"apco" => " 422 Proxy",
+                b"apcs" => " 422 LT",
+                b"apcn" => " 422",
+                b"apch" => " 422 HQ",
+                b"ap4h" => " 4444",
+                b"ap4x" => " 4444 XQ",
+                _ => "",
+            };
+            name += kind;
+            if let Some(f) = prores::header(first) {
+                profile = match f.interlaced {
+                    0 => "Progressive",
+                    1 => "Interlaced, upper field first",
+                    _ => "Interlaced, lower field first",
+                }
+                .into();
+                if f.alpha > 0 {
+                    profile += ", with alpha"
+                }
+            }
+        }
+        Codec::Dnx => {
+            if let Some(h) = vc3::header(first) {
+                name = vc3::name(h.id).into();
+                profile = format!("VC-3, compression ID {}", h.id)
+            }
+        }
+        Codec::Dv => {
+            if let Some(s) = dv::system(first, None) {
+                name = s.name().into();
+                profile = if s.fifty { "625/50" } else { "525/60" }.into();
+                if dv::wide(first) {
+                    profile += ", 16:9"
+                }
             }
         }
         Codec::Raw(four) if four != [0; 4] => {
@@ -393,6 +472,20 @@ fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, usize, Stri
                 }
             }
         }
+        Codec::Dts => {
+            if let Some(a) = dts::about(first) {
+                name = a.name.into();
+                rate = a.rate;
+                channels = if a.low && a.channels > 1 {
+                    format!("{}.1", a.channels - 1)
+                } else {
+                    speakers(a.channels)
+                };
+                if a.depth > 0 {
+                    profile = format!("{} bits", a.depth)
+                }
+            }
+        }
         Codec::Opus => {
             rate = 48000;
             if let Some(&n) = t.private.get(9).filter(|_| t.private.starts_with(b"Opus")) {
@@ -429,7 +522,7 @@ fn sound(t: &Track, first: &[u8], output: usize) -> (String, String, usize, Stri
     }
     (name, profile, rate, channels)
 }
-fn read(input: &mut Input, t: &Track, p: &Packet) -> Vec<u8> {
+pub(crate) fn read(input: &mut Input, t: &Track, p: &Packet) -> Vec<u8> {
     let n = (p.size as usize).min(1 << 16);
     let b = match &t.joined {
         Some(j) => j.read(input, p.pos, n).unwrap_or_default(),
@@ -554,9 +647,20 @@ pub(crate) fn layout(
                 let m = m.filter(|_| main);
                 s.row("Codec", name.clone() + note);
                 s.row("Profile", profile);
+                if t.codec == Codec::Prores
+                    && let Some(f) = prores::header(first)
+                {
+                    let name = String::from_utf8_lossy(&f.vendor);
+                    s.row("Encoder", name.trim_matches(['\0', ' ']));
+                }
                 let [w, h] = m.map_or(t.size, |m| [m.w, m.h]);
                 if w > 0 {
                     s.row("Picture size", format!("{w} × {h}"));
+                }
+                let pixel = crate::shape::pixel(t, &heads, [w, h]);
+                if pixel != 1. {
+                    let whole = (w as f64 * pixel).round();
+                    s.row("Shown as", format!("{whole} × {h}"));
                 }
                 let fps = m.map_or(t.fps, |m| m.fps);
                 if fps > 0. {
@@ -639,6 +743,9 @@ pub(crate) fn layout(
         for text in &names {
             encoder(&mut s, text)
         }
+        if let Some(v) = part_2(t, &heads) {
+            s.row("Encoder", v.encoder.name());
+        }
         s.row("Code in the file", t.tag.as_str());
         out.sections.push(s)
     }
@@ -703,7 +810,7 @@ fn id3(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<usize> {
     Some(end)
 }
 /// Vendor and fields of a Vorbis comment.
-fn comment(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<()> {
+pub(crate) fn comment(b: &[u8], tags: &mut Vec<(String, String)>) -> Option<()> {
     let text = |at: usize| {
         let n = le(b, at)?;
         let v = b.get(at + 4..at + 4 + n)?;
@@ -753,6 +860,7 @@ fn wave(b: &[u8]) -> Option<(String, Vec<(String, String)>, usize)> {
         if &b[at..at + 4] == b"data"
             && let Some(kind) = crate::pcm::disguised(&body[..body.len().min(1 << 16)])
         {
+            // The other kinds are described by their own stream.
             name = format!("{kind} for a digital output (cannot be played)")
         }
         if &b[at..at + 4] == b"LIST" && body.starts_with(b"INFO") {
@@ -912,9 +1020,6 @@ fn loose(out: &mut Details, input: &mut Input, m: Option<&Media>) {
                 "Vorbis"
             } else if find(b"\x7fFLAC").is_some() {
                 "FLAC"
-            } else if find(b"\x80theora").is_some() {
-                kind = "Video";
-                "Theora (cannot be played)"
             } else {
                 "Unknown"
             };

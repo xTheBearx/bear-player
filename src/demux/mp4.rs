@@ -177,7 +177,6 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
     for r in layout.holes.ranges() {
         holes.add(r.clone())
     }
-    layout.damaged |= holes.any();
     layout.holes = holes;
     let mut states = vec![];
     if let Some(head) = boxes.iter().find(|b| &b.kind == b"ftyp") {
@@ -227,6 +226,18 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
             t.skip = -s.shift
         }
     }
+    // Parameter sets of the stream itself come before those of the class.
+    for t in &mut layout.tracks {
+        if t.codec == Codec::Avc
+            && t.private.starts_with(&[0, 0, 1])
+            && let Some(p) = t.packets.first()
+            && mxf::equipped(input.peek(p.pos, (p.size as usize).min(1 << 12)))
+        {
+            t.private.clear()
+        }
+    }
+    layout.settle();
+    layout.damaged |= layout.holes.any();
     // Packets may lie in parts which have not arrived.
     let end = layout
         .tracks
@@ -253,6 +264,21 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
         .iter()
         .any(|t| !t.packets.is_empty())
         .then_some(layout)
+}
+/// Shape of the pixels from the matrices of a track and of the movie, which
+/// may scale the two directions differently.
+fn stretch(track: &[u8], movie: &[u8]) -> Option<f64> {
+    let matrix = |h: &[u8], at: usize| -> Option<[f64; 4]> {
+        let m = h.get(if h.first()? == &1 { at + 12 } else { at }..)?;
+        let v = |at| be(m, at).map(|v| v as i32 as f64 / 65536.);
+        Some([v(0)?, v(4)?, v(12)?, v(16)?])
+    };
+    let [a, b, c, d] = matrix(track, 40)?;
+    let [e, f, g, h] = matrix(movie, 36).unwrap_or([1., 0., 0., 1.]);
+    let across = (a * e + b * g).hypot(a * f + b * h);
+    let down = (c * e + d * g).hypot(c * f + d * h);
+    let v = across / down;
+    (v.is_finite() && (v - 1.).abs() > 0.01).then_some(v)
 }
 fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: bool) -> Option<()> {
     layout.chapters = chapters::mp4(b).unwrap_or_default();
@@ -282,6 +308,9 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
             continue;
         };
         s.id = id;
+        if t.shape.is_none() {
+            t.shape = atom(track, b"tkhd").and_then(|h| stretch(h, header))
+        }
         if let Some(e) = atom(b, b"mvex").and_then(|e| {
             atoms(e)
                 .filter(|(k, _)| *k == b"trex")
@@ -534,7 +563,8 @@ fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
     };
     Some((t, state))
 }
-fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
+/// Codec and size from a description of pictures.
+pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     let extra = entry.get(78..).unwrap_or_default();
     let mut name = name;
     // Protected media keeps the original name in a description.
@@ -546,10 +576,19 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         ));
     }
     let (codec, private): (_, Option<&[u8]>) = match name {
-        b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"dva1" | b"dvav" | b"ai5p" | b"ai55" => {
-            (Codec::Avc, atom(extra, b"avcC"))
-        }
+        b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"dva1" | b"dvav" | b"ai5p" | b"ai5q" | b"ai52"
+        | b"ai53" | b"ai55" | b"ai56" | b"ai1p" | b"ai1q" | b"ai12" | b"ai13" | b"ai15"
+        | b"ai16" | b"xalg" => (Codec::Avc, atom(extra, b"avcC")),
+        b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => (Codec::Prores, Some(name)),
+        b"AVdn" | b"AVdh" | b"AVDN" | b"AVDH" => (Codec::Dnx, None),
+        b"dvh1" if atom(extra, b"hvcC").is_none() => (Codec::Dv, None),
+        b"dvc " | b"dvcp" | b"dvcs" | b"dvpp" | b"dvlp" | b"dvl " | b"dv5n" | b"dv5p" | b"dvhq"
+        | b"dvhp" | b"dvh2" | b"dvh3" | b"dvh4" | b"dvh5" | b"dvh6" | b"AVdv" | b"AVd1"
+        | b"dvsd" | b"dv25" | b"dv50" | b"DV10" => (Codec::Dv, None),
         b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"hvc2" => (Codec::Hevc, atom(extra, b"hvcC")),
+        b"VP6F" | b"FLV4" => (Codec::Vp6(Form::Flash), None),
+        b"VP6A" => (Codec::Vp6(Form::Alpha), None),
+        b"vvc1" | b"vvi1" => (Codec::Vvc, atom(extra, b"vvcC").and_then(|c| c.get(4..))),
         b"vp08" => (Codec::Vp8, None),
         b"vp09" => (Codec::Vp9, None),
         b"av01" | b"dav1" => (Codec::Av1, atom(extra, b"av1C").and_then(|c| c.get(4..))),
@@ -558,8 +597,13 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             Some((0x60..=0x65 | 0x6a, _)) => (Codec::Mpeg, None),
             Some((0x6c, _)) => (Codec::Jpeg, None),
             Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
-            _ => (Codec::Other("MPEG-4 Part 2".into()), None),
+            _ => (Codec::Mpeg4(Flavour::Mpeg4(*b"MP4V")), None),
         },
+        b"DIVX" | b"DX50" | b"XVID" | b"3IV2" | b"FMP4" => {
+            (Codec::Mpeg4(Flavour::Mpeg4(name.try_into().unwrap())), None)
+        }
+        b"DIV3" | b"3IVD" => (Codec::Mpeg4(Flavour::Microsoft(3)), None),
+        b"s263" | b"h263" | b"H263" => (Codec::Mpeg4(Flavour::H263(*b"S263")), None),
         b"mp2v" | b"mpg2" | b"mp1v" | b"m2v1" | b"mx5n" | b"mx5p" | b"mx4n" | b"mx4p" | b"mx3n"
         | b"mx3p" => (Codec::Mpeg, None),
         _ if name.starts_with(b"xdv") || name.starts_with(b"xd5") || name.starts_with(b"hdv") => {
@@ -568,19 +612,17 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
         b"2vuy" | b"UYVY" | b"yuv2" | b"yuvs" | b"YUY2" | b"yv12" | b"YV12" | b"I420" | b"j420"
         | b"v210" => (Codec::Raw(name.try_into().unwrap()), None),
+        b"FFV1" => (Codec::Ffv1, atom(extra, b"glbl")),
+        b"HFYU" | b"FFVH" => (Codec::Huff, atom(extra, b"glbl")),
         b"raw " => (Codec::Raw(*b"raw "), None),
         _ => {
             let title = match name {
-                b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "Apple ProRes",
-                b"AVdn" | b"AVdh" => "Avid DNxHD",
-                b"s263" | b"h263" | b"H263" => "H.263",
+                b"aprn" | b"aprh" => "Apple ProRes RAW",
                 b"SVQ1" | b"SVQ3" => "Sorenson Video",
                 b"cvid" => "Cinepak",
                 b"rle " => "QuickTime Animation",
                 b"png " => "PNG",
                 b"vvc1" | b"vvi1" => "H.266 / VVC",
-                b"dvc " | b"dvcp" | b"dvpp" | b"dv5n" | b"dv5p" | b"dvhq" | b"dvh6" => "DV",
-                b"FFV1" => "FFV1",
                 b"CFHD" => "GoPro CineForm",
                 b"mp4a" => "Audio",
                 _ => "Unknown video",
@@ -590,6 +632,15 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     };
     let mut t = Track::new(codec, text(name));
     t.private = private.unwrap_or_default().to_vec();
+    if let (Codec::Mpeg4(Flavour::Mpeg4(_)), Some((_, config))) = (&t.codec, esds(extra)) {
+        t.private = config
+    }
+    if t.codec == Codec::Avc && t.private.is_empty() && name.starts_with(b"ai") {
+        // AVC-Intra of class 50 or 100 without its parameter sets.
+        let class = if name[2] == b'5' { 50 } else { 100 };
+        let fields = matches!(name[3], b'5' | b'6');
+        t.private = mxf::intra(class, word(entry, 26).unwrap_or(0), fields)
+    }
     // Without a configuration the packets carry their own parameters.
     t.size = [word(entry, 24).unwrap_or(0), word(entry, 26).unwrap_or(0)];
     t.bits = word(entry, 74).unwrap_or(0);
@@ -607,6 +658,17 @@ fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
             matrix: word(c, 8)?,
             full: c.get(10).is_some_and(|v| v & 128 != 0),
         })
+    }
+    if let Some(p) = atom(extra, b"pasp")
+        && let (Some(a), Some(b)) = (be(p, 0), be(p, 4))
+        && a > 0
+        && b > 0
+    {
+        t.shape = Some(a as f64 / b as f64)
+    }
+    if let Some(range) = atom(extra, b"ACLR").and_then(|c| be(c, 8)) {
+        // Avid only tells whether black and white are 0 and 255.
+        t.signal.get_or_insert_default().full = range == 2
     }
     t.interlaced = atom(extra, b"fiel").and_then(|f| f.first()) == Some(&2);
     Some(t)
@@ -699,7 +761,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
             }
             Some((0x69 | 0x6b, _)) => Codec::Mpa,
             Some((0xa5 | 0xa6, _)) => Codec::Dolby,
-            Some((0xa9..=0xac, _)) => Codec::Other("DTS".into()),
+            Some((0xa9..=0xac, _)) => Codec::Dts,
             Some((0xdd, _)) => Codec::Other("Vorbis in MP4".into()),
             _ => Codec::Other("MPEG-4 audio".into()),
         },
@@ -725,7 +787,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
             t.private = atom(extra, b"alac")?.to_vec();
             Codec::Alac
         }
-        b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Other("DTS".into()),
+        b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Dts,
         b"mlpa" => Codec::Other("Dolby TrueHD".into()),
         b"samr" | b"sawb" => Codec::Other("AMR".into()),
         b"QDM2" | b"QDMC" => Codec::Other("QDesign Music".into()),
@@ -759,6 +821,7 @@ fn sound(name: &[u8], entry: &[u8]) -> Option<Track> {
         _ => match (tag, wave.and_then(|w| atom(w, name))) {
             (Some(0x55 | 0x50), _) => Codec::Mpa,
             (Some(0x2000), _) => Codec::Dolby,
+            (Some(0x2001), _) => Codec::Dts,
             (Some(_), Some(f)) => {
                 t.pcm = wave_format(f).and_then(|_| pcm::Format::wave(f));
                 Codec::Pcm

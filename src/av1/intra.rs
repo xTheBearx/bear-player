@@ -1,5 +1,6 @@
 //! Intra prediction (sections 7.11.2, 7.11.4 and 7.11.5 of the specification).
-use super::block::{Tile, modes};
+use super::block::modes;
+use super::paint::Paint;
 use super::tables::*;
 use crate::simd::vectorized;
 
@@ -21,7 +22,7 @@ pub struct Place {
     pub above: bool,
 }
 
-impl Tile<'_> {
+impl Paint<'_> {
     pub fn predict_intra(&mut self, p: Place, mode: u8) {
         let Place {
             plane,

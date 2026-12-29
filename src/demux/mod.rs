@@ -2,13 +2,16 @@
 // is tolerant. Damaged or missing parts of a file are passed over, so that
 // partly downloaded files play as far as their data allows.
 pub(crate) mod avi;
+pub(crate) mod dv;
 pub(crate) mod flv;
 pub(crate) mod frames;
 pub(crate) mod mkv;
 pub(crate) mod mp4;
+pub(crate) mod mxf;
+pub(crate) mod ogg;
 pub(crate) mod raw;
 pub(crate) mod ts;
-use crate::{color::Signal, index, pcm, text::Cue};
+use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue, vp6::Form};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 
@@ -31,6 +34,10 @@ impl Input {
             window: vec![],
             start: 0,
         })
+    }
+    /// Sound that a WAVE file holds for a digital output.
+    pub fn hidden(&mut self) -> Option<pcm::Hidden> {
+        pcm::Hidden::open(&mut self.source)
     }
     fn load(&mut self, pos: u64, n: usize) -> Option<()> {
         self.source.seek(SeekFrom::Start(pos)).ok()?;
@@ -212,13 +219,25 @@ impl Holes {
 pub(crate) enum Codec {
     Avc,
     Hevc,
+    Vvc,
     Vp8,
     Vp9,
     Av1,
     /// MPEG-1 and MPEG-2 video.
     Mpeg,
+    /// MPEG-4 Part 2, H.263 and their relatives.
+    Mpeg4(Flavour),
+    Vp6(Form),
     Jpeg,
+    Theora,
+    Ffv1,
+    /// HuffYUV and FFVHUFF.
+    Huff,
     Vc1,
+    Prores,
+    /// VC-3, known as DNxHD and DNxHR.
+    Dnx,
+    Dv,
     /// Raw pictures and their FourCC, zero for RGB from an AVI file.
     Raw([u8; 4]),
     Aac,
@@ -226,12 +245,16 @@ pub(crate) enum Codec {
     Mpa,
     /// Dolby Digital and Dolby Digital Plus.
     Dolby,
+    /// DTS and DTS-HD.
+    Dts,
     Opus,
     Vorbis,
     Flac,
     /// Apple Lossless.
     Alac,
     Pcm,
+    /// Sound inside the frames of a DV video.
+    DvSound,
     /// Subtitle text, and the same with leading fields of a script line.
     Text,
     Script,
@@ -244,12 +267,21 @@ impl Codec {
             self,
             Self::Avc
                 | Self::Hevc
+                | Self::Vvc
                 | Self::Vp8
                 | Self::Vp9
                 | Self::Av1
                 | Self::Mpeg
+                | Self::Mpeg4(_)
+                | Self::Vp6(_)
                 | Self::Jpeg
+                | Self::Theora
+                | Self::Ffv1
+                | Self::Huff
                 | Self::Vc1
+                | Self::Prores
+                | Self::Dnx
+                | Self::Dv
                 | Self::Raw(_)
         )
     }
@@ -259,11 +291,13 @@ impl Codec {
             Self::Aac
                 | Self::Mpa
                 | Self::Dolby
+                | Self::Dts
                 | Self::Opus
                 | Self::Vorbis
                 | Self::Flac
                 | Self::Alac
                 | Self::Pcm
+                | Self::DvSound
         )
     }
     pub fn text(&self) -> bool {
@@ -271,27 +305,41 @@ impl Codec {
     }
     /// Pictures that do not refer to others.
     pub fn intra(&self) -> bool {
-        matches!(self, Self::Jpeg | Self::Raw(_))
+        matches!(
+            self,
+            Self::Jpeg | Self::Raw(_) | Self::Huff | Self::Prores | Self::Dnx | Self::Dv
+        )
     }
     pub fn name(&self) -> &str {
         match self {
             Self::Avc => "H.264 / AVC",
             Self::Hevc => "H.265 / HEVC",
+            Self::Vvc => "H.266 / VVC",
             Self::Vp8 => "VP8",
             Self::Vp9 => "VP9",
             Self::Av1 => "AV1",
             Self::Mpeg => "MPEG-1/2 video",
+            Self::Mpeg4(f) => f.name(),
+            Self::Vp6(_) => "On2 VP6",
             Self::Jpeg => "Motion JPEG",
+            Self::Theora => "Theora",
+            Self::Ffv1 => "FFV1",
+            Self::Huff => "HuffYUV",
             Self::Vc1 => "VC-1",
+            Self::Prores => "Apple ProRes",
+            Self::Dnx => "Avid DNxHD (VC-3)",
+            Self::Dv => "DV",
             Self::Raw(_) => "Uncompressed video",
             Self::Aac => "AAC",
             Self::Mpa => "MPEG audio",
             Self::Dolby => "Dolby Digital",
+            Self::Dts => "DTS",
             Self::Opus => "Opus",
             Self::Vorbis => "Vorbis",
             Self::Flac => "FLAC",
             Self::Alac => "Apple Lossless",
             Self::Pcm => "PCM",
+            Self::DvSound => "DV audio",
             Self::Text => "Text",
             Self::Script => "SubStation Alpha",
             Self::Other(name) => name,
@@ -389,6 +437,8 @@ pub(crate) struct Track {
     pub changes: Vec<(usize, Vec<u8>)>,
     /// Bytes removed from the front of every packet by the container.
     pub prefix: Vec<u8>,
+    /// Times are known to be those of display.
+    pub ordered: bool,
     /// Length of the size before each unit when no configuration tells.
     pub nal: usize,
     pub packets: Vec<Packet>,
@@ -407,10 +457,17 @@ pub(crate) struct Track {
     pub language: String,
     pub name: String,
     pub rotation: i32,
+    /// Width of a pixel over its height.
+    pub shape: Option<f64>,
     pub interlaced: bool,
     pub cues: Vec<Cue>,
 }
 impl Track {
+    /// Whether all pictures have the same size, so that some are stuffed.
+    fn steady(&self) -> bool {
+        let mut pairs = self.packets.windows(2);
+        self.packets.len() > 1 && pairs.all(|p| p[0].size == p[1].size)
+    }
     pub fn new(codec: Codec, tag: impl Into<String>) -> Self {
         Self {
             codec,
@@ -418,6 +475,7 @@ impl Track {
             private: vec![],
             changes: vec![],
             prefix: vec![],
+            ordered: false,
             nal: 0,
             packets: vec![],
             joined: None,
@@ -433,6 +491,7 @@ impl Track {
             language: String::new(),
             name: String::new(),
             rotation: 0,
+            shape: None,
             interlaced: false,
             cues: vec![],
         }
@@ -487,6 +546,8 @@ pub(crate) struct Layout {
     pub lead: bool,
     /// Something was passed over.
     pub damaged: bool,
+    /// Parts of the file that hold nothing by design.
+    pub padding: Vec<Range<u64>>,
 }
 impl Layout {
     pub fn new(format: &'static str) -> Self {
@@ -505,6 +566,30 @@ impl Layout {
         {
             self.tags.push((key.into(), value.into()))
         }
+    }
+    /// Whether an empty part of the file is ordinary padding: the end of a
+    /// picture of constant size, silence or blackness.
+    fn padded(&self, r: &Range<u64>) -> bool {
+        let inside = |p: Range<u64>| p.start <= r.start && r.end <= p.end;
+        let i = self.padding.partition_point(|p| p.start <= r.start);
+        if i > 0 && inside(self.padding[i - 1].clone()) {
+            return true;
+        }
+        self.tracks.iter().filter(|t| t.joined.is_none()).any(|t| {
+            let blank = matches!(t.codec, Codec::Pcm | Codec::Raw(_));
+            let constant = matches!(t.codec, Codec::Prores | Codec::Dnx | Codec::Dv)
+                || t.codec.video() && t.steady();
+            let i = t.packets.partition_point(|p| p.pos <= r.start);
+            i > 0
+                && (blank || constant && t.packets[i - 1].pos < r.start)
+                && inside(t.packets[i - 1].range())
+        })
+    }
+    /// Forget holes that are none, once the packets are known.
+    pub fn settle(&mut self) {
+        let mut holes = std::mem::take(&mut self.holes);
+        holes.0.retain(|r| !self.padded(r));
+        self.holes = holes
     }
     /// Note where the file ends early, given its true size.
     pub fn truncated(&mut self, len: u64, expected: u64) {
@@ -537,10 +622,14 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
     let layout =
         if head.starts_with(&[26, 69, 223, 163]) || blank && is(&["mkv", "webm", "mka", "mk3d"]) {
             mkv::parse(input)
+        } else if let Some(layout) = raw::digital(input, &head, is(&["dts", "dtshd", "cpt"])) {
+            Some(layout)
         } else if head.starts_with(b"FLV") || blank && is(&["flv"]) {
             flv::parse(input)
         } else if head.starts_with(b"DKIF") {
             raw::ivf(input)
+        } else if head.starts_with(b"OggS") {
+            ogg::parse(input)
         } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ")
             || blank && is(&["avi", "divx"])
         {
@@ -559,6 +648,12 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
             || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
         {
             ts::program(input)
+        } else if mxf::start(input.peek(0, 1 << 16)).is_some() || is(&["mxf"]) {
+            mxf::parse(input)
+        } else if dv::tape(&head).is_some() || is(&["dv", "dif"]) {
+            dv::parse(input)
+        } else if dv::avid(&head).is_some() || is(&["dnxhd", "dnxhr"]) {
+            dv::dnx(input)
         } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
             raw::obu(input)
         } else {
@@ -596,7 +691,7 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
     let tail = holes.0.last().filter(|r| r.end >= input.len);
     let tail = tail.map_or(input.len, |r| r.start);
     if (lead > 0 || tail < input.len)
-        && !layout.lead
+        && (!layout.lead || matches!(layout.format, "Ogg" | "OGM"))
         && let Some(t) = layout.tracks.iter().find(|t| !t.packets.is_empty())
     {
         let times = || t.packets.iter().map(|p| p.time).filter(|t| t.is_finite());
@@ -613,8 +708,10 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
         }
     }
     for r in holes.0 {
-        layout.damaged = true;
-        layout.holes.add(r)
+        if !layout.padded(&r) {
+            layout.damaged = true;
+            layout.holes.add(r)
+        }
     }
     Ok(Some(layout))
 }

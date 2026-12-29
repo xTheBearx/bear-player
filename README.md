@@ -1,4 +1,4 @@
-# Bear Player
+# <img src="packaging/icon.png" width="48" alt=""> Bear Player
 
 An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list, or click the timeline to seek.
 
@@ -33,7 +33,7 @@ Some formats describe their contents in one place only. An MP4 or MOV file needs
 
 **File → Repair this file** rescues damaged recordings, for example after the battery of a camera ran out before it wrote the index of its MP4 or MOV file, or when most of a file was overwritten. The player searches the complete file for stretches of intact data, however far they lie behind damage, and finds out what they contain. It writes a copy named “(repaired)” beside the file, in which the good stretches follow each other with their sound in step, and plays that. The damaged file is not changed. The settings of the pictures come from the file itself, from other recordings in the same folder, from the usual settings of Apple devices or from trying what fits, and the result says which. Guessed settings can change colours slightly. **File → Repair with a healthy file…** takes them from an intact recording of the same camera or program instead, which is the surest way. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound in MP4 and MOV files, and for the contents of MPEG-TS, MPEG-PS, Matroska, WebM, AVI and FLV files, whose copies become Matroska files. Opus sound cannot be recovered from an MP4 file without an index. `python3 tests/repair.py` checks it.
 
-`python3 tests/partial.py` damages 21 kinds of files in six ways each and compares what is left with the whole file.
+`python3 tests/partial.py` damages 41 kinds of files in six ways each and compares what is left with the whole file.
 
 ## Default applications
 
@@ -87,15 +87,16 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
-| ASF video | WMV1, WMV2 without J-frames, and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
+| ASF video | WMV1, WMV2 and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
 | ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Voice mono ten- and sixteen-pole comfort noise, fixed-codebook speech and adaptive speech types 2–16 with spectral denoising and pitch enhancement checked against seven Windows encoder profiles. Experimental WMA Lossless literal blocks, independent channel boundaries, joint stereo and one to eight prediction stages with resets and continuations, including unprefixed Windows profile 0x01a1. Experimental WMA Pro one- to eight-channel vector and run/level frames tested at 36 rates from 8 to 192 kHz in WAV and ASF. Low-rate 32 kHz profile 0x20c6 plays base audio only. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
 | M1V, M2V, MPG, MPEG, VOB | MPEG-1 and MPEG-2 in 4:2:0, 4:2:2 and 4:4:4 with frame and field pictures and every prediction mode. Layer II/III and AC-3 audio in program streams |
-| TS, MTS, M2TS | First program with H.264, H.265, MPEG-1/2 or VC-1 video and AAC (ADTS or LATM), AC-3, E-AC-3, Opus or Layer II/III audio |
+| TS, MTS, M2TS | First program with H.264, H.265, H.266, MPEG-4 Part 2, MPEG-1/2 or VC-1 video and AAC (ADTS or LATM), AC-3, E-AC-3, DTS, Opus or Layer II/III audio |
 | MP3 | MPEG-1/2/2.5 Layer III from 8 to 48 kHz, CBR, VBR and free format, tags, gapless trimming |
 | AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS, LATM in transport streams, or MP4. No SSR, ELD, LD or USAC |
 | H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
-| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby or DTS data stored as samples is reported instead of played as noise |
+| DTS, DTS-HD | Core with extensions up to 7.1 channels and 96 kHz, lossless Master Audio up to 192 kHz and DTS Express, mixed to stereo, as raw streams and in WAV, AVI, Matroska, MP4, MPEG-TS and DVD files. See [checks and limits](DECODERS.md) |
+| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby Digital or DTS data stored as samples is decoded, other such data is reported instead of played as noise |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
 | Apple Lossless | 16, 20, 24 and 32 bit, one to eight channels, in MP4, MOV and Matroska |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
@@ -103,12 +104,24 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | VP8 | All profiles in IVF, WebM, Matroska and AVI |
 | VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM, Matroska and MP4 |
 | HEVC / H.265 | Main, Main 10, Main Still Picture and range extension profiles: 8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, with all slice, tile and wavefront layouts. Annex B, MP4, Matroska and MPEG-TS. See [checks and limits](DECODERS.md) |
+| VVC / H.266 | Main 10 and Main 10 4:4:4 with their still picture variants, 8–10 bits tested, with every coding tool. Raw files, MP4, MOV, Matroska, MPEG-TS, FLV and AVI. The lowest layer of layered streams is shown. See [checks and limits](DECODERS.md) |
+| MPEG-4 Part 2 (Xvid, DivX) | Simple and Advanced Simple profiles with B pictures, global motion, quarter samples and interlaced coding in AVI, Matroska, MP4, MOV, 3GP, MPEG-TS and raw files. See [checks and limits](DECODERS.md) |
+| MS-MPEG4, WMV1, WMV2 | Versions 1 to 3, known as DIV3, MP42 and MP43, and Windows Media Video 7 and 8 in AVI, Matroska and ASF |
+| H.263, Sorenson Spark, VP6 | H.263 and H.263+ in AVI, 3GP and raw files, Spark and progressive VP6 in FLV and AVI |
+| ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, progressive and interlaced, in MOV, MP4, Matroska and MXF. Alpha is ignored. See [checks and limits](DECODERS.md) |
+| DNxHD, DNxHR | 8, 10 and 12 bits, 4:2:2 and 4:4:4, in MOV, Matroska, AVI, MXF and raw files |
+| DV, DVCPRO | DV25, DVCPRO50 and DVCPRO HD with their own sound, as raw files and in AVI, MOV, Matroska and MXF |
+| MXF | OP1a, OP1b and OP-Atom with the formats above, MPEG-2 (XDCAM, IMX), H.264 (AVC-Intra) and PCM. Files without index or end play as well |
+| Theora and VP3 | Every pixel format, cropping, several quantizers per picture and repeated pictures in Ogg, Matroska and AVI |
+| FFV1 | Versions 0, 1 and 3 with range and Golomb coding, 8 to 16 bits, gray, YCbCr, RGB and alpha layouts, in AVI, Matroska and MOV |
+| HuffYUV and FFVHUFF | Left, plane and median prediction, interlaced files, 8 to 16 bits, in AVI, Matroska and MOV |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
 | Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
-| AVI | OpenDML and older files, with or without an index. H.264, H.265, VP8, VP9, AV1, MPEG-1/2, VC-1, Motion JPEG and uncompressed video |
-| MOV / MP4 | H.264, H.265, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
+| OGV and OGM | Theora or VP8 with Vorbis, Opus or FLAC audio, checked pages, chained files and gaps. OGM files with the codecs of the AVI row and text subtitles |
+| AVI | OpenDML and older files, with or without an index. H.264, H.265, H.266, VP8, VP9, AV1, MPEG-1/2, VC-1, Theora, FFV1, HuffYUV, MPEG-4 Part 2, MS-MPEG4, WMV1/2, H.263, VP6, Motion JPEG and uncompressed video |
+| MOV / MP4 | MPEG-4 Part 2, H.263, H.264, H.265, H.266, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
 | MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
-| FLV | H.264, H.265, AV1 or VP9 with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
+| FLV | H.264, H.265, H.266, AV1, VP9, VP6 or Sorenson Spark with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
 | JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |
 | PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
 | BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
@@ -119,6 +132,17 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
 Decoded audio is mono or stereo. Decoded pictures are shown with 8 bits per channel. High dynamic range video is tone mapped. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
+
+The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, which SDL chooses by default on Windows, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
+
+**Video → Decode on the graphics card** leaves the decoding of H.264, HEVC, VP9 and AV1 to the card as well. This is off at first. On Windows an AMD Radeon and a GeForce RTX 2060 gave exactly the pictures of the processor in H.264, HEVC and VP9. Intel cards, Linux drivers and AV1 have not been tried on real cards yet. It works with 8-bit 4:2:0 video, and with 10-bit video in HEVC, VP9 and AV1, as far as the card supports the codec. The processor decodes everything else, and takes over by itself when a card refuses a video. The details of the file show under **Decoded by** what is in use.
+
+- Windows uses Direct3D 11 and the driver that is installed.
+- Linux uses VA-API. Install `intel-media-va-driver`, or `mesa-va-drivers` for AMD. NVIDIA cards need the separate `nvidia-vaapi-driver`. Your user needs access to `/dev/dri/renderD128`, which usually means membership in the group `render`.
+- With several cards the first one that can decode a video is used. `BEAR_CARD=2` takes the second.
+- The pictures are copied back to memory, so that everything else works as before. The frame inspector shows no blocks for them.
+
+`python3 tests/graphics.py` tests the card of a computer and saves a report in `tests/results/graphics`. It builds the player, draws in small windows with every renderer, and compares the pictures that the card decodes from the videos in `tests/graphics` with those of the processor. It downloads nothing besides what Cargo needs, and the report names the system, processor, cards and drivers, but no user, computer or folder.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -160,7 +184,7 @@ Open a folder or add still images to the queue. Each image displays for five sec
 
 ## Picture and chapters
 
-Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
+Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Discs, tapes and cameras often store pictures narrower than they are meant to look, and the player widens them as the file asks. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
 
 Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
 
@@ -208,7 +232,18 @@ Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `vo
 
 ## Verification
 
-Set SDL_AUDIODRIVER=dummy to exercise transport without speakers. Run these commands from the repository root.
+All checks run on your own computer:
+
+```sh
+python3 tests/local.py --quick
+python3 tests/local.py
+```
+
+The first command takes a few minutes and checks the format, the unit tests and the release build. The second adds the comparisons with FFmpeg, a check for 64-bit ARM, the Windows build with mingw-w64 and the unit tests of that build under Wine. Steps whose tools are missing are listed as skipped. Give a word to run single steps, as in `python3 tests/local.py windows`, and `--list` to see them all. The output of each step is kept in target/local.
+
+GitHub workflows only run when a release is published. Nothing starts on a push or a pull request.
+
+The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transport without speakers.
 
 ```sh
 cargo test --locked
@@ -216,7 +251,7 @@ python tests/matrix.py
 python tests/codecs.py
 ```
 
-Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
+Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 

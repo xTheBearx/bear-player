@@ -299,6 +299,20 @@ fn adst<T: Word, const N: u32>(t: &mut Lanes<T>) {
         };
     }
 }
+/// Transform lines of `1 << log` values. (A closure would be compiled without
+/// the wider instructions of the function around it.)
+#[inline(always)]
+fn line<T: Word>(t: &mut Lanes<T>, log: u32, sine: bool) {
+    match (log, sine) {
+        (2, false) => dct::<T, 2>(t),
+        (3, false) => dct::<T, 3>(t),
+        (4, false) => dct::<T, 4>(t),
+        (_, false) => dct::<T, 5>(t),
+        (2, _) => adst4(t),
+        (3, _) => adst::<T, 3>(t),
+        _ => adst::<T, 4>(t),
+    }
+}
 /// The whole transform of a block of N values squared.
 #[inline(always)]
 fn square<T: Word, const N: usize>(
@@ -310,15 +324,6 @@ fn square<T: Word, const N: usize>(
     depth: usize,
 ) {
     let (n, log) = (N, N.ilog2());
-    let line = |t: &mut Lanes<T>, sine: bool| match (log, sine) {
-        (2, false) => dct::<T, 2>(t),
-        (3, false) => dct::<T, 3>(t),
-        (4, false) => dct::<T, 4>(t),
-        (_, false) => dct::<T, 5>(t),
-        (2, _) => adst4(t),
-        (3, _) => adst::<T, 3>(t),
-        _ => adst::<T, 4>(t),
-    };
     let mut middle = [[V::<T>::default(); N]; 4];
     for (from, middle) in (0..rows).step_by(8).zip(&mut middle) {
         let lines = values[from * n..]
@@ -329,7 +334,7 @@ fn square<T: Word, const N: usize>(
                 t.0[lane] = T::from(std::mem::take(v));
             }
         }
-        line(&mut middle[..], kind & 2 != 0);
+        line(&mut middle[..], log, kind & 2 != 0);
     }
     let shift = (log + 2).min(6);
     let max = (1 << depth) - 1;
@@ -342,7 +347,7 @@ fn square<T: Word, const N: usize>(
                 }
             }
         }
-        line(&mut t, kind & 1 != 0);
+        line(&mut t, log, kind & 1 != 0);
         let w = n.min(8);
         for (o, v) in out[x..].chunks_mut(stride).zip(&t[..n]) {
             let mut sum = [0; 8];

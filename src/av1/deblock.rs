@@ -3,6 +3,7 @@ use super::block::{Mi, modes};
 use super::header::{Header, SEG_LF, Sequence};
 use super::tables::*;
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
 
 /// Filter levels for a direction or plane.
@@ -48,19 +49,25 @@ fn level(h: &Header, index: usize, segment: usize, r: usize, mode: usize, delta:
     v as u8
 }
 
-/// Filter the edges of all transform blocks of a frame.
+/// Filter the edges of transform blocks that start in some lines. `done` holds
+/// the rows of 4x4 samples of each plane that are finished. The last one of
+/// those before `end`, a multiple of 64 lines or the end of the frame, is left
+/// out: intra prediction still needs it.
+#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
-    planes: &mut [Plane; 3],
+    planes: &mut [Plane<Writer<u16>>; 3],
     mi: &[Mi],
     lf_tx: &[Vec<u8>; 2],
     stride: usize,
+    done: &mut [usize; 3],
+    end: usize,
 ) {
     if h.lf_level[0] == 0 && h.lf_level[1] == 0 {
         return;
     }
-    for (plane, p) in planes.iter_mut().enumerate().take(s.planes()) {
+    for (plane, (p, done)) in planes.iter_mut().zip(done).enumerate().take(s.planes()) {
         if plane > 0 && h.lf_level[1 + plane] == 0 {
             continue;
         }
@@ -68,10 +75,13 @@ pub fn filter(
         let tx_map = &lf_tx[(plane > 0) as usize];
         // Units of 4x4 samples with a sample inside the picture.
         let cols = h.width.div_ceil(4).div_ceil(1 << sx);
-        let rows = h.height.div_ceil(4).div_ceil(1 << sy);
+        let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
+        if end < h.mi_rows * 4 {
+            rows = (end / 4 >> sy) - 1
+        }
         for pass in 0..2 {
             let levels = Levels::new(h, if plane == 0 { pass } else { plane + 1 });
-            for y in 0..rows {
+            for y in *done..rows {
                 if pass == 1 && y == 0 {
                     continue;
                 }
@@ -119,13 +129,15 @@ pub fn filter(
                             } else {
                                 [p.stride, 1]
                             };
-                            smooth(&mut p.data, at, step, taps, edge);
+                            let (data, start) = p.data.tail();
+                            smooth(data, at - start, step, taps, edge);
                         }
                     }
                     x += step;
                 }
             }
         }
+        *done = rows
     }
 }
 /// Limits deciding how an edge is filtered.
@@ -167,6 +179,50 @@ fn select(mask: L, a: L, b: L) -> L {
 #[inline(always)]
 fn spread(a: L, b: L, high: L) -> L {
     std::array::from_fn(|i| (a[i] - b[i]).abs().max(high[i]))
+}
+/// Average each of the `n` lines on both sides of an edge with those around
+/// it, the `2 * twice + 1` nearest of which count twice.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn average(
+    p: &[L; 7],
+    q: &[L; 7],
+    np: &mut [L; 7],
+    nq: &mut [L; 7],
+    n: i32,
+    twice: i32,
+    shift: u32,
+    mask: L,
+) {
+    // Lines in order from the far left to the far right.
+    let line = |i: i32| {
+        let i = i.clamp(-n - 1, n);
+        if i < 0 {
+            p[(-1 - i) as usize]
+        } else {
+            q[i as usize]
+        }
+    };
+    // Sum of the 2 * n + 1 nearest lines, starting left of the first.
+    let mut near = [1 << shift >> 1; 4];
+    for j in -2 * n - 1..0 {
+        near = map2(near, line(j), |s, v| s + v);
+    }
+    for i in -n..n {
+        near = map2(near, line(i + n), |s, v| s + v);
+        near = map2(near, line(i - n - 1), |s, v| s - v);
+        let mut sum = near;
+        for j in -twice..=twice {
+            sum = map2(sum, line(i + j), |s, v| s + v);
+        }
+        let v = sum.map(|v| v >> shift);
+        let o = if i < 0 {
+            &mut np[(-1 - i) as usize]
+        } else {
+            &mut nq[i as usize]
+        };
+        *o = select(mask, v, *o);
+    }
 }
 vectorized! {
     /// Filter four lines across an edge. `step` holds the distances between
@@ -215,8 +271,7 @@ vectorized! {
             }
             flat2 = map2(d, flat, |d, on| (d <= one) as i32 & on);
         }
-        let (np, nq) = (p, q);
-        let (mut np, mut nq) = (np, nq);
+        let (mut np, mut nq) = (p, q);
         if flat != [1; 4] {
             let low = -(1 << (e.depth - 1));
             let clamp = |v: i32| v.clamp(low, -low - 1);
@@ -237,36 +292,15 @@ vectorized! {
                 nq[i] = select(on, nq[i], q[i]);
             }
         }
-        // Lines in order from the far left to the far right.
-        let line = |i: i32| if i < 0 { p[(-1 - i) as usize] } else { q[i as usize] };
-        let mut wide = |n: i32, twice: i32, shift: u32, mask: L| {
-            let line = |i: i32| line(i.clamp(-n - 1, n));
-            // Sum of the 2 * n + 1 nearest lines, starting left of the first.
-            let mut near = [1 << shift >> 1; 4];
-            for j in -2 * n - 1..0 {
-                near = map2(near, line(j), |s, v| s + v);
-            }
-            for i in -n..n {
-                near = map2(near, line(i + n), |s, v| s + v);
-                near = map2(near, line(i - n - 1), |s, v| s - v);
-                let mut sum = near;
-                for j in -twice..=twice {
-                    sum = map2(sum, line(i + j), |s, v| s + v);
-                }
-                let v = sum.map(|v| v >> shift);
-                let o = if i < 0 { &mut np[(-1 - i) as usize] } else { &mut nq[i as usize] };
-                *o = select(mask, v, *o);
-            }
-        };
         if flat != [0; 4] {
             if taps == 6 {
-                wide(2, 1, 3, flat);
+                average(&p, &q, &mut np, &mut nq, 2, 1, 3, flat);
             } else {
-                wide(3, 0, 3, flat);
+                average(&p, &q, &mut np, &mut nq, 3, 0, 3, flat);
             }
         }
         if flat2 != [0; 4] {
-            wide(6, 1, 4, flat2);
+            average(&p, &q, &mut np, &mut nq, 6, 1, 4, flat2);
         }
         let n = if flat2 != [0; 4] { 6 } else if flat != [0; 4] { reach.min(4) - 1 } else { 2 };
         for i in 0..n {

@@ -4,7 +4,7 @@ mod desktop;
 mod dsp;
 mod engine;
 mod transition;
-use bear_player::{Media, text::*};
+use bear_player::{Card, Media, text::*};
 use engine::Playback;
 use fontdue::Font;
 use sdl2::{
@@ -172,7 +172,7 @@ impl Player {
 
                 let switching = self.media.is_some();
                 if !switching {
-                    self.ui.picture.turn(media.turns)
+                    self.ui.picture.turn(media.turns, media.pixel)
                 }
                 self.watch_growth(&media);
                 self.media = Some(media);
@@ -213,10 +213,17 @@ impl Player {
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
+        let card = Some(self.ui.card).filter(|_| self.ui.history.card);
+        self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
+        let plain = !self.ui.picture.toned() && !self.ui.compare.active();
+        let card = card.filter(|_| plain);
         if let Some(m) = self.media.as_mut()
             && m.poll(self.pos)?
             && !m.frames.is_empty()
         {
+            let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
+            m.keep_planes(card.unwrap_or_default());
+            m.decode_on_card(self.ui.history.decode);
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
@@ -576,6 +583,19 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     window
         .set_minimum_size(860, 480)
         .map_err(|e| e.to_string())?;
+    // Windows takes the icon of the program file, which has more sizes.
+    #[cfg(not(windows))]
+    if let Some((mut rgb, n)) = desktop::icon()
+        && let Ok(s) = sdl2::surface::Surface::from_data(
+            &mut rgb,
+            n as u32,
+            n as u32,
+            3 * n as u32,
+            sdl2::pixels::PixelFormatEnum::RGB24,
+        )
+    {
+        window.set_icon(s)
+    }
     let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
     c.set_blend_mode(sdl2::render::BlendMode::Blend);
     let audio = ctx.audio()?.open_queue(

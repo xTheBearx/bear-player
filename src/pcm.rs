@@ -16,11 +16,15 @@ pub(super) struct Format {
     /// Bytes and sample frames read at once.
     pub stride: usize,
     pub unit: usize,
+    /// The first half of a packet is the left channel.
+    split: bool,
 }
 const MS: usize = 2;
 const IMA: usize = 17;
 /// QuickTime's IMA variant, one 34-byte packet per channel.
 const QT: usize = 0x10011;
+/// Samples of 24 bits with four flags on both sides.
+const AES: usize = 0x10012;
 impl Format {
     pub fn new(
         rate: usize,
@@ -48,7 +52,38 @@ impl Format {
             weights: mix::weights(speakers),
             stride: bits / 8 * channels,
             unit: 1,
+            split: false,
         })
+    }
+    /// Two of several interleaved channels.
+    pub fn pair(
+        rate: usize,
+        bits: usize,
+        tag: usize,
+        big: bool,
+        channels: usize,
+        first: usize,
+    ) -> Option<Self> {
+        let mut f = Self::new(rate, bits, tag, big, &mix::mask_order(0, channels))?;
+        f.weights = vec![[0.; 2]; channels];
+        f.weights.get_mut(first)?[0] = 1.;
+        match f.weights.get_mut(first + 1) {
+            Some(w) => w[1] = 1.,
+            None => f.weights[first][1] = 1.,
+        }
+        Some(f)
+    }
+    /// Two of the eight channels in the words of AES3, SMPTE ST 331.
+    pub fn digital(rate: usize, first: usize) -> Option<Self> {
+        let mut f = Self::pair(rate, 32, 1, false, 8, first)?;
+        f.tag = AES;
+        Some(f)
+    }
+    /// Packets hold the left and then the right channel.
+    pub fn split(mut self) -> Self {
+        self.split = true;
+        self.stride *= 2;
+        self
     }
     fn adpcm(rate: usize, tag: usize, stride: usize, speakers: &[Speaker]) -> Option<Self> {
         let c = speakers.len();
@@ -101,6 +136,18 @@ impl Format {
         if out.len() + data.len() / self.stride * self.unit > LIMIT / 8 {
             return None;
         }
+        if self.split {
+            let (mut left, mut right) = (vec![], vec![]);
+            let (a, b) = data.split_at(data.len() / 2);
+            let one = Self {
+                split: false,
+                ..self.clone()
+            };
+            one.decode(a, &mut left)?;
+            one.decode(b, &mut right)?;
+            out.extend(left.iter().zip(&right).map(|(l, r)| [l[0], r[0]]));
+            return Some(());
+        }
         if self.unit > 1 {
             for block in data.chunks(self.stride) {
                 self.block(block, out);
@@ -148,6 +195,9 @@ impl Format {
             (_, 2) => run(self, data, out, |b| i16::from_le_bytes(b) as f32 / 32768.),
             (_, 3) => run(self, data, out, |[a, b, c]| {
                 i32::from_le_bytes([0, a, b, c]) as f32 / 2147483648.
+            }),
+            (AES, _) => run(self, data, out, |b| {
+                (i32::from_le_bytes(b) << 4 & !255) as f32 / 2147483648.
             }),
             (_, 4) => run(self, data, out, |b| {
                 i32::from_le_bytes(b) as f32 / 2147483648.
@@ -317,13 +367,57 @@ pub(super) fn disguised(b: &[u8]) -> Option<&'static str> {
             _ => "Compressed sound",
         });
     }
-    let dts: [&[u8]; 2] = [b"\xff\x1f\x00\xe8", b"\xfe\x7f\x01\x80"];
-    dts.iter().find_map(|k| repeated(k)).map(|_| "DTS")
+    // Two frames of DTS whose sync words are not just loud samples.
+    let mut at = 0;
+    for _ in 0..2 {
+        let next = (at..b.len()).find_map(|i| Some(i + crate::dts::header(&b[i..])?.size))?;
+        at = next
+    }
+    Some("DTS")
+}
+/// Sound for a digital output, or DTS that says so.
+pub(super) struct Hidden {
+    pub codec: crate::demux::Codec,
+    pub pos: u64,
+    pub len: u64,
+    /// Bytes per second if they are samples in disguise.
+    pub pace: Option<f64>,
+}
+impl Hidden {
+    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        use crate::demux::Codec as Kind;
+        let s = Source::find(r)?;
+        let (codec, pace) = match &s.codec {
+            Codec::Wave(f) if short(f, 0)? == 0x2001 => (Kind::Dts, None),
+            Codec::Wave(_) => return None,
+            Codec::Samples(f) => {
+                let codec = match disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?)? {
+                    "DTS" => Kind::Dts,
+                    "Dolby Digital" => Kind::Dolby,
+                    _ => return None,
+                };
+                (codec, Some((f.rate * f.stride) as f64 / f.unit as f64))
+            }
+        };
+        Some(Self {
+            codec,
+            pos: s.pos,
+            len: s.len,
+            pace,
+        })
+    }
 }
 impl Source {
+    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+        let s = Self::find(r)?;
+        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
+            return None;
+        }
+        (s.len > 0).then_some(s)
+    }
     /// Lengths beyond the end of the file belong to interrupted recordings
     /// and downloads. Play what is there.
-    pub fn open<R: Read + Seek>(r: &mut R) -> Option<Self> {
+    fn find<R: Read + Seek>(r: &mut R) -> Option<Self> {
         let end = r.seek(SeekFrom::End(0)).ok()?;
         let h = read(r, 0, 12)?;
         let mut s = match &h[..4] {
@@ -350,10 +444,7 @@ impl Source {
                 s.count = Some(s.count.filter(|n| *n > 0).unwrap_or(all).min(all));
             }
         }
-        if disguised(&read(r, s.pos, s.len.min(1 << 16) as usize)?).is_some() {
-            return None;
-        }
-        (s.len > 0).then_some(s)
+        Some(s)
     }
     fn riff<R: Read + Seek>(r: &mut R, end: u64) -> Option<Self> {
         let (mut p, mut fmt, mut data, mut long, mut fact) = (12, None, None, None, None);

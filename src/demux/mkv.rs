@@ -123,6 +123,19 @@ struct State {
     gaps: usize,
     styles: std::collections::HashMap<String, String>,
 }
+/// Shape of the pixels from the size the picture is to be shown at.
+fn shape(video: &[u8], size: [usize; 2]) -> Option<f64> {
+    let get = |id| element(video, id).and_then(uint).map(|v| v as f64);
+    let cut = |a, b| get(a).unwrap_or(0.) + get(b).unwrap_or(0.);
+    let w = size[0] as f64 - cut(0x54cc, 0x54dd);
+    let h = size[1] as f64 - cut(0x54bb, 0x54aa);
+    let (a, b) = match (get(0x54b0), get(0x54ba)) {
+        (None, None) => return None,
+        (a, b) => (a.unwrap_or(w), b.unwrap_or(h)),
+    };
+    // Unit 4 is unknown. All others give the ratio.
+    (get(0x54b2) != Some(4.) && w > 0. && h > 0. && a > 0. && b > 0.).then(|| a / b * h / w)
+}
 fn describe(track: &[u8]) -> Option<(Track, State)> {
     let num = |key| element(track, key).and_then(uint);
     let name = string(element(track, 0x86)?);
@@ -135,6 +148,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
     let mut codec = match name.as_str() {
         "V_MPEG4/ISO/AVC" => Codec::Avc,
         "V_MPEGH/ISO/HEVC" => Codec::Hevc,
+        "V_MPEGI/ISO/VVC" => Codec::Vvc,
         "V_VP8" => Codec::Vp8,
         "V_VP9" => Codec::Vp9,
         "V_AV1" => {
@@ -142,7 +156,15 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
             Codec::Av1
         }
         "V_MPEG1" | "V_MPEG2" => Codec::Mpeg,
+        "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => {
+            Codec::Mpeg4(Flavour::Mpeg4([0; 4]))
+        }
+        "V_MPEG4/MS/V3" => Codec::Mpeg4(Flavour::Microsoft(3)),
         "V_MJPEG" => Codec::Jpeg,
+        "V_THEORA" => Codec::Theora,
+        "V_FFV1" => Codec::Ffv1,
+        // The private data is the name of the flavour.
+        "V_PRORES" => Codec::Prores,
         "V_UNCOMPRESSED" => Codec::Raw(element(video, 0x2eb524).and_then(|c| c.try_into().ok())?),
         "A_OPUS" => Codec::Opus,
         "A_VORBIS" => Codec::Vorbis,
@@ -152,6 +174,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         "A_ALAC" => Codec::Alac,
         "A_AC3" | "A_EAC3" | "A_AC3/BSID9" | "A_AC3/BSID10" => Codec::Dolby,
+        n if n.starts_with("A_DTS") => Codec::Dts,
         "A_MPEG/L1" | "A_MPEG/L2" | "A_MPEG/L3" => Codec::Mpa,
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => Codec::Pcm,
         "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" => Codec::Text,
@@ -161,7 +184,16 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
             data = tail;
             c
         }
-        "V_QUICKTIME" => Codec::Other("QuickTime video".into()),
+        "V_QUICKTIME" => {
+            let entry = private.get(8..).unwrap_or_default();
+            match private.get(4..8).and_then(|n| mp4::picture(n, entry)) {
+                Some(t) => {
+                    data = t.private;
+                    t.codec
+                }
+                None => Codec::Other("QuickTime video".into()),
+            }
+        }
         "A_MS/ACM" => {
             let (c, tail, f) = avi::sound(private)?;
             data = tail;
@@ -181,13 +213,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
         }
         n => Codec::Other(
             match n {
-                "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => "MPEG-4 Part 2",
-                "V_THEORA" => "Theora",
-                "V_PRORES" => "Apple ProRes",
-                "V_FFV1" => "FFV1",
-                "A_DTS" | "A_DTS/EXPRESS" | "A_DTS/LOSSLESS" => "DTS",
                 "A_TRUEHD" => "Dolby TrueHD",
-                "A_ALAC" => "Apple Lossless",
                 "A_WAVPACK4" => "WavPack",
                 "A_TTA1" => "TTA",
                 "S_VOBSUB" => "DVD subtitles",
@@ -228,6 +254,7 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
     t.prefix = prefix;
     t.size = [value(video, 0xb0), value(video, 0xba)];
     t.interlaced = value(video, 0x9a) == 1;
+    t.shape = shape(video, t.size);
     if state.step > 0. {
         t.fps = 1. / state.step
     }
@@ -283,8 +310,12 @@ pub fn guess(b: &[u8]) -> Option<Track> {
         Codec::Vp8
     } else if b.first()? >> 6 == 2 && b.windows(3).take(4).any(|w| w == [0x49, 0x83, 0x42]) {
         Codec::Vp9
+    } else if let Some(codec) = crate::camera::guess(b) {
+        codec
     } else if crate::ac3::header(b).is_some() {
         Codec::Dolby
+    } else if crate::dts::sync(b).is_some() {
+        Codec::Dts
     } else if crate::mp3::header(b).is_some() || crate::mp2::header(b).is_some() {
         Codec::Mpa
     } else if b.starts_with(&[0xff, 0xd8, 0xff]) {

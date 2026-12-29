@@ -168,6 +168,28 @@ pub(super) fn raw(m: &mut Media, tag: &[u8], data: &[u8]) -> Option<()> {
         }
         return m.picture(&planes.concat(), 10, C422, m.signal);
     }
+    // Positions of red, green and blue in whole pixels.
+    let whole = match tag {
+        b"RGB3" => Some((3, [0, 1, 2])),
+        b"BGR3" => Some((3, [2, 1, 0])),
+        b"RGBA" => Some((4, [0, 1, 2])),
+        b"BGRA" => Some((4, [2, 1, 0])),
+        b"ARGB" => Some((4, [1, 2, 3])),
+        b"ABGR" => Some((4, [3, 2, 1])),
+        _ => None,
+    };
+    if let Some((n, [r, g, b])) = whole {
+        let stride = (data.len() / h.max(1)).max(w * n);
+        let mut planes = [vec![], vec![], vec![]];
+        for row in data.get(..stride * h)?.chunks_exact(stride) {
+            for (plane, at) in planes.iter_mut().zip([g, b, r]) {
+                plane.extend(row[..w * n].chunks_exact(n).map(|p| p[at]))
+            }
+        }
+        let mut signal = m.signal;
+        signal.full = true;
+        return m.picture(&planes.concat(), 8, Rgb, signal);
+    }
     // The planes, whether red comes first and samples alternate.
     let (chroma, swapped, paired, depth) = match &tag.to_ascii_uppercase()[..] {
         b"I420" | b"IYUV" | b"YV12" => (C420, tag[1] == b'V', false, 8),

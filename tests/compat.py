@@ -42,6 +42,11 @@ def x265(params="", *more, pix="yuv420p"):
 
 
 AAC = ["-c:a", "aac"]
+MP3 = ["-c:a", "libmp3lame"]
+XVID = ["-c:v", "libxvid", "-b:v", "1M"]
+PART2 = ["-c:v", "mpeg4", "-b:v", "1M"]
+DTS = ["-strict", "-2", "-c:a", "dca"]
+PCM16, PCM24 = ["-c:a", "pcm_s16le"], ["-c:a", "pcm_s24le"]
 CASES = [
     # H.264 as written by x264, phones, screen recorders and editors
     case("h264-default.mp4", v=x264(), a=AAC),
@@ -185,6 +190,26 @@ CASES = [
     case("mpeg2.mkv", v=["-c:v", "mpeg2video", "-b:v", "2M"], a=["-c:a", "ac3"], tol="idct"),
     case("mpeg1-default.mpg", v=["-c:v", "mpeg1video", "-b:v", "1.2M"], a=["-c:a", "mp2"], tol="idct"),
     case("mpeg1.m1v", v=["-c:v", "mpeg1video", "-b:v", "1.2M", "-bf", "2"], tol="idct"),
+    # MPEG-4 Part 2, H.263 and their relatives in the files of their time
+    case("mpeg4-xvid.avi", v=[*XVID, "-bf", "2"], a=MP3, tol="idct"),
+    case("mpeg4-packed.avi", v=[*XVID, "-bf", "2", "-flags", "+qpel", "-gmc", "1", "-trellis", "1"], a=MP3, tol="idct"),
+    case("mpeg4-xvid.mkv", v=[*XVID, "-bf", "3"], a=MP3, tol="idct"),
+    case("mpeg4-odd.avi", v=XVID, a=MP3, s="338x190", tol="idct"),
+    case("mpeg4-default.mp4", v=PART2, a=AAC, tol="idct"),
+    case("mpeg4-asp.mp4", v=[*PART2, "-bf", "2", "-flags", "+qpel+mv4+aic", "-mpeg_quant", "1"], a=AAC, tol="idct"),
+    case("mpeg4-interlaced.mkv", v=[*PART2, "-bf", "2", "-flags", "+ildct+ilme", "-top", "1"], a=AAC, tol="idct"),
+    case("mpeg4-packets.ts", v=[*PART2, "-ps", "400", "-data_partitioning", "1"], a=["-c:a", "mp2"], tol="idct"),
+    case("mpeg4.mov", v=PART2, a=AAC, tol="idct"),
+    case("mpeg4.m4v", v=[*PART2, "-bf", "1"], tol="idct"),
+    case("mpeg4-phone.3gp", v=PART2, a=AAC, s="176x144", r=15, tol="idct"),
+    case("div3.avi", v=["-c:v", "msmpeg4", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("div3.mkv", v=["-c:v", "msmpeg4", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("mp42.avi", v=["-c:v", "msmpeg4v2", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("wmv1.avi", v=["-c:v", "wmv1", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("wmv2.mkv", v=["-c:v", "wmv2", "-b:v", "1M"], a=MP3, tol="idct"),
+    case("h263.3gp", v=["-c:v", "h263", "-b:v", "200k"], a=AAC, s="176x144", r=15, tol="idct"),
+    case("h263p.avi", v=["-c:v", "h263p", "-b:v", "1M", "-umv", "1", "-flags", "+mv4+loop"], a=MP3, tol="idct"),
+    case("spark.flv", v=["-c:v", "flv", "-b:v", "1M"], a=MP3, rate=44100, tol="idct"),
     # Windows Media video
     case("wmv1.wmv", v=["-c:v", "wmv1", "-b:v", "1M"], a=["-c:a", "wmav2"], tol="idct"),
     case("wmv2.wmv", v=["-c:v", "wmv2", "-b:v", "1M"], a=["-c:a", "wmav2"], tol="idct"),
@@ -195,6 +220,48 @@ CASES = [
     case("mjpeg-444.mov", v=["-c:v", "mjpeg", "-pix_fmt", "yuvj444p", "-q:v", "3"], a=["-c:a", "pcm_s16le"], tol="idct"),
     case("mjpeg.mkv", v=["-c:v", "mjpeg", "-q:v", "3"], a=["-c:a", "aac"], tol="idct"),
     case("mjpeg-optimal.avi", v=["-c:v", "mjpeg", "-huffman", "optimal", "-q:v", "3"], a=["-c:a", "libmp3lame"], tol="idct"),
+    # Ogg, and lossless pictures
+    case("theora.ogv", v=["-c:v", "libtheora", "-q:v", "6"], a=["-c:a", "libvorbis"]),
+    case("theora-default.ogv", v=["-c:v", "libtheora"], a=["-c:a", "libvorbis"], s="350x246"),
+    case("theora-low.ogv", v=["-c:v", "libtheora", "-b:v", "90k", "-g", "250"], a=["-c:a", "libopus"], d=4),
+    case("theora-422.ogv", v=["-c:v", "libtheora", "-pix_fmt", "yuv422p", "-q:v", "8"], a=["-c:a", "flac"]),
+    case("theora-444.ogv", v=["-c:v", "libtheora", "-pix_fmt", "yuv444p", "-q:v", "10"]),
+    case("theora.mkv", v=["-c:v", "libtheora", "-q:v", "6"], a=["-c:a", "libvorbis"]), case("theora.avi", v=["-c:v", "libtheora", "-q:v", "6"]),
+    case("vp8.ogv", v=["-c:v", "libvpx", "-pix_fmt", "yuv420p", "-b:v", "1M", "-auto-alt-ref", "1", "-lag-in-frames", "16"], a=["-c:a", "libvorbis"]),
+    case("ffv1.mkv", v=["-c:v", "ffv1", "-level", "3"], a=["-c:a", "flac"]), case("ffv1-10.mkv", v=["-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv422p10le"]),
+    case("ffv1-1.avi", v=["-c:v", "ffv1", "-level", "1"], a=["-c:a", "pcm_s16le"]), case("ffv1-rgb.mkv", v=["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"]),
+    case("huffyuv.avi", v=["-c:v", "huffyuv"], a=["-c:a", "pcm_s16le"]), case("huffyuv-rgb.avi", v=["-c:v", "huffyuv", "-pix_fmt", "bgr24"]),
+    case("ffvhuff.avi", v=["-c:v", "ffvhuff", "-pix_fmt", "yuv420p"], a=["-c:a", "pcm_s16le"]), case("ffvhuff.mkv", v=["-c:v", "ffvhuff", "-pix_fmt", "yuv444p"]),
+    # Cameras and editing systems
+    *(case(f"prores-{n}.mov", v=["-c:v", "prores_ks", "-profile:v", str(i), "-pix_fmt", pix], a=PCM16)
+      for i, (n, pix) in enumerate([("proxy", "yuv422p10le"), ("lt", "yuv422p10le"), ("422", "yuv422p10le"),
+                                    ("hq", "yuv422p10le"), ("4444", "yuv444p10le"), ("xq", "yuv444p10le")])),
+    case("prores-alpha.mov", v=["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"], tol="alpha"),
+    case("prores-interlaced.mov", v=["-vf", "setfield=tff", "-flags", "+ildct", "-c:v", "prores_ks"], a=PCM16, s="720x576"),
+    case("prores-odd.mkv", v=["-c:v", "prores_ks", "-profile:v", "3"], a=PCM16, s="426x238"),
+    case("prores-small-slices.mov", v=["-c:v", "prores_ks", "-mbs_per_slice", "1"], a=PCM16),
+    case("prores.mxf", v=["-c:v", "prores_ks", "-profile:v", "3"], a=PCM24, s="1280x720", d=1),
+    *(case(f"dnxhr-{n}.{ext}", v=["-c:v", "dnxhd", "-profile:v", "dnxhr_" + n, "-pix_fmt", pix], a=PCM16, s="640x360")
+      for n, ext, pix in [("lb", "mov", "yuv422p"), ("sq", "mxf", "yuv422p"), ("hq", "mkv", "yuv422p"), ("444", "mov", "yuv444p10le")]),
+    case("dnxhd-120.mov", v=["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], a=PCM16, s="1920x1080", d=1),
+    case("dnxhd-185x.mxf", v=["-c:v", "dnxhd", "-b:v", "185M", "-pix_fmt", "yuv422p10le"], a=PCM24, s="1920x1080", d=1),
+    case("dnxhd-interlaced.mov", v=["-vf", "setfield=tff", "-flags", "+ildct", "-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], a=PCM16, s="1920x1080", d=1),
+    case("dnxhd-720.dnxhd", v=["-c:v", "dnxhd", "-b:v", "90M", "-pix_fmt", "yuv422p"], s="1280x720", r=50, d=1),
+    case("dv-pal.dv", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dv-ntsc.dv", v=["-c:v", "dvvideo", "-pix_fmt", "yuv411p"], a=PCM16, s="720x480", r="30000/1001"),
+    case("dv50.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="720x576"),
+    case("dv-type2.avi", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dv.mxf", v=["-c:v", "dvvideo", "-pix_fmt", "yuv420p"], a=PCM16, s="720x576"),
+    case("dvcprohd-1080.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="1440x1080", d=1, tol="709"),
+    case("dvcprohd-720.mov", v=["-c:v", "dvvideo", "-pix_fmt", "yuv422p"], a=PCM16, s="960x720", r="60000/1001", d=1, tol="709"),
+    case("mpeg2-long.mxf", v=["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "20M", "-bf", "2", "-g", "12"], a=PCM24, s="1280x720", tol="idct"),
+    case("h264.mxf", v=["-c:v", "libx264", "-pix_fmt", "yuv422p10le", "-bf", "2"], a=PCM24, s="1280x720"),
+    case("imx50.mxf", "-f", "mxf_d10", v=["-vf", "setfield=tff", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
+         "-bufsize", "2000000", "-rc_init_occupancy", "2000000", "-g", "0", "-flags", "+ildct+low_delay", "-dc", "10", "-non_linear_quant", "1", "-intra_vlc", "1", "-ps", "1",
+         "-qmin", "1", "-qmax", "12"], a=PCM16, s="720x608", tol="idct"),
+    case("opatom-dnxhd.mxf", "-f", "mxf_opatom", v=["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"], s="1920x1080", d=1),
+    case("opatom-mpeg2.mxf", "-f", "mxf_opatom", v=["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "50M", "-g", "1"], s="1280x720", tol="idct"),
+    case("opatom-sound.mxf", "-f", "mxf_opatom", "-ac", "1", a=PCM16),
     # Audio only
     case("aac.m4a", a=AAC), case("aac-44.m4a", a=AAC, rate=44100), case("aac.aac", a=AAC),
     case("aac-mono.m4a", "-ac", "1", a=AAC), case("aac-51.m4a", a=AAC, ch="5.1"), case("aac-71.m4a", a=AAC, ch="7.1"),
@@ -228,6 +295,15 @@ CASES = [
     case("ac3.ac3", a=["-c:a", "ac3"]), case("ac3-51.ac3", a=["-c:a", "ac3", "-b:a", "448k"], ch="5.1"),
     case("ac3-low.ac3", a=["-c:a", "ac3", "-b:a", "96k"]),
     case("eac3.eac3", a=["-c:a", "eac3"]), case("eac3-51.eac3", a=["-c:a", "eac3", "-b:a", "384k"], ch="5.1"),
+    case("dts.dts", a=DTS), case("dts-51.dts", a=DTS, ch="5.1(side)"), case("dts-50.dts", a=DTS, ch="5.0(side)"),
+    case("dts-quad.dts", a=DTS, ch="quad(side)"), case("dts-mono.dts", "-ac", "1", a=DTS), case("dts-44.dts", a=DTS, rate=44100),
+    case("dts-32.dts", a=DTS, rate=32000), case("dts-22.dts", a=[*DTS, "-b:a", "320k"], rate=22050), case("dts-8.dts", a=[*DTS, "-b:a", "128k"], rate=8000),
+    case("dts-low.dts", a=[*DTS, "-b:a", "768k"], ch="5.1(side)"), case("dts-high.dts", a=[*DTS, "-b:a", "3840k"], ch="5.1(side)"),
+    case("dts.mka", a=DTS), case("dts-51.mka", a=DTS, ch="5.1(side)"), case("dts-51.m4a", "-f", "mp4", a=DTS, ch="5.1(side)"), case("dts.mov", a=DTS),
+    case("dts.wav", a=DTS), case("dts-51.wav", a=DTS, ch="5.1(side)"), case("dts-51.ts", a=DTS, ch="5.1(side)"),
+    case("h264-dts.mkv", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.mp4", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.ts", v=x264(), a=DTS),
+    case("h264-dts.m2ts", v=x264(), a=DTS, ch="5.1(side)"), case("h264-dts.avi", v=x264("bframes=0"), a=DTS),
+    case("mpeg2-dts.vob", "-f", "vob", v=["-c:v", "mpeg2video", "-b:v", "3M", "-g", "15", "-bf", "2"], a=DTS, s="720x480", r="30000/1001", d=1, tol="idct", ch="5.1(side)"),
     case("wmav1.wma", a=["-c:a", "wmav1"]), case("wmav2.wma", a=["-c:a", "wmav2"]), case("wmav2-44.wma", a=["-c:a", "wmav2", "-b:a", "192k"], rate=44100),
     case("wav16.wav", a=["-c:a", "pcm_s16le"]), case("wav24.wav", a=["-c:a", "pcm_s24le"]), case("wav32f.wav", a=["-c:a", "pcm_f32le"]),
     case("wav8.wav", a=["-c:a", "pcm_u8"]), case("wav-51.wav", a=["-c:a", "pcm_s16le"], ch="5.1"), case("wav-alaw.wav", a=["-c:a", "pcm_alaw"]),
@@ -272,7 +348,7 @@ def generate(c, path):
     if c["a"]:
         src = SOUND.format(rate=c["rate"], d=c["d"])
         if c["ch"]:
-            channels = {"5.1": 6, "7.1": 8}[c["ch"]]
+            channels = {"quad": 4, "5.0": 5, "5.1": 6, "7.1": 8}[c["ch"].split("(")[0]]
             tones = "|".join(f"0.2*sin(2*PI*{300 + 170 * i}*t)" for i in range(channels))
             src = f"aevalsrc='{tones}':c={c['ch']}:s={c['rate']}:d={c['d']}"
         cmd += ["-f", "lavfi", "-i", src]
@@ -285,16 +361,18 @@ def generate(c, path):
     return None if p.returncode == 0 else p.stderr.decode(errors="replace").strip()[-300:]
 
 
-def reference(path, info, tmp):
+def reference(path, info, tmp, matrix="auto"):
     """Decode with FFmpeg into the player's output format."""
     out = {}
     if info.get("w"):
         q = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=pix_fmt,color_range,color_space,width,height", "-of", "json", str(path)]).stdout)
+                            "stream=codec_name,pix_fmt,color_range,color_space,width,height", "-of", "json", str(path)]).stdout)
         s = (q.get("streams") or [{}])[0]
         out["pix"] = s.get("pix_fmt", "")
-        filters = "scale=flags=neighbor+accurate_rnd+full_chroma_int:in_color_matrix=auto,format=rgb24"
-        p = run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
+        filters = "scale=flags=neighbor+accurate_rnd+full_chroma_int:in_color_matrix=" + matrix + ",format=rgb24"
+        # Several threads give FFmpeg wrong B pictures of interlaced MPEG-4.
+        alone = ["-threads", "1"] if s.get("codec_name") == "mpeg4" else []
+        p = run(["ffmpeg", "-nostdin", "-v", "error", *alone, "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough",
                  "-vf", filters, "-f", "rawvideo", str(tmp)])
         out["video_error"] = p.stderr.decode(errors="replace")[-200:]
     return out
@@ -322,7 +400,8 @@ def compare(c, folder):
         if not info["w"]:
             problems.append("no picture")
         else:
-            reference(path, info, ref)
+            # DV of high definition has no mark of its colours, which SMPTE ST 370 sets.
+            reference(path, info, ref, "bt709" if c["tol"] == "709" else "auto")
             size = info["w"] * info["h"] * 3
             a = np.fromfile(rgb, np.uint8)
             b = np.fromfile(ref, np.uint8)
@@ -406,7 +485,7 @@ def main():
     args = [a for a in args if not Path(a).is_file()]
     cases = [c for c in CASES if any(w in c["name"] for w in args) or not (args or files)]
     cases += [dict(case(f.name, tol="idct") | kinds(f), path=f.resolve()) for f in files]
-    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(int(os.environ.get("JOBS") or os.cpu_count())) as pool:
         results = list(pool.map(lambda c: compare(c, Path(folder)), cases))
     for r in results:
         state = "skip" if r.get("skipped") else "ok  " if r["ok"] else "FAIL"

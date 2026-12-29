@@ -8,30 +8,44 @@ pub mod av1;
 mod avc;
 pub mod bitmap;
 mod bits;
+mod camera;
 pub mod chapters;
 mod codec;
 #[cfg(test)]
 mod codec_tests;
 mod coeff;
 mod color;
+#[cfg(windows)]
+pub mod com;
 mod containers;
 mod demux;
 mod details;
 #[doc(hidden)]
+pub use color::{Basic, Card, Planes, Recipe};
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
+mod dts;
+#[doc(hidden)]
+pub use pool::decoding_threads;
 pub mod dvd;
+mod ffv1;
 mod flac;
+mod hardware;
+#[doc(hidden)]
+pub use hardware::names as decoding_devices;
 mod hevc;
+mod huffyuv;
 mod idct;
 mod images;
 mod index;
 mod inflate;
 mod jpeg;
 mod range;
+mod vp6;
 mod vp8;
 mod vp9;
+mod vvc;
 pub use index::{open_interruptible, set_index_directory};
 mod mc;
 mod mdct;
@@ -40,6 +54,7 @@ mod movie;
 mod mp2;
 mod mp3;
 mod mpeg;
+mod mpeg4;
 pub mod network;
 mod opus;
 mod packets;
@@ -47,14 +62,17 @@ mod pcm;
 mod pieces;
 mod planar;
 pub mod png;
+mod pool;
 mod qmf;
 mod repair;
 pub use repair::repair;
 mod rtp;
 mod sbr;
+mod shape;
 mod simd;
 mod stream;
 pub mod text;
+mod theora;
 mod timing;
 mod vorbis;
 mod wma;
@@ -108,11 +126,17 @@ pub struct Media {
     signal: color::Signal,
     /// Depth, sample layout and colours of the last picture.
     native: Option<(usize, color::Chroma, color::Signal)>,
+    /// Pictures stay unconverted that this graphics card can convert.
+    card: color::Card,
+    /// A graphics card may decode.
+    hardware: bool,
     pub samples: Vec<[f32; 2]>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     pub w: usize,
     pub h: usize,
+    /// Width of a pixel over its height, or 0 if unknown.
+    pub(crate) pixel: f64,
     pub fps: f64,
     pub timeline: Timeline,
     recovery: bool,
@@ -189,11 +213,14 @@ impl Default for Media {
             rate: 48000,
             signal: Default::default(),
             native: None,
+            card: color::Card::Nothing,
+            hardware: false,
             samples: vec![],
             first_field: None,
             frames: vec![],
             w: 0,
             h: 0,
+            pixel: 0.,
             fps: 1.,
             timeline: Default::default(),
             recovery: false,
@@ -294,6 +321,9 @@ impl Media {
                 }
             }
             b"fLaC" => flac::decode(&mut m, b)?,
+            _ if pcm::Hidden::open(&mut std::io::Cursor::new(b)).is_some() => {
+                movie::Movie::decode(&mut m, b)?
+            }
             b".snd" | b"FORM" | b"RF64" | b"BW64" | b"riff" => pcm::decode(&mut m, b)?,
             b"RIFF" if b.get(8..12)? == b"WAVE" => pcm::decode(&mut m, b)?,
             b"YUV4" => m.y4m(b)?,

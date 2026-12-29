@@ -176,6 +176,34 @@ fn map(items: &[(&CStr, P)]) -> P {
         result
     }
 }
+/// The icon in two sizes as rows of alpha, red, green and blue.
+fn picture() -> P {
+    unsafe {
+        let list = g_variant_builder_new(c"a(iiay)".as_ptr());
+        let Some((rgb, n)) = super::icon() else {
+            let empty = g_variant_builder_end(list);
+            g_variant_builder_unref(list);
+            return empty;
+        };
+        for size in [32, 64] {
+            let k = n / size;
+            let bytes = g_variant_builder_new(c"ay".as_ptr());
+            for i in 0..size * size {
+                g_variant_builder_add(bytes, c"y".as_ptr(), 255i32);
+                for c in 0..3 {
+                    let at = |j| 3 * ((i / size * k + j / k) * n + i % size * k + j % k) + c;
+                    let sum: usize = (0..k * k).map(|j| rgb[at(j)] as usize).sum();
+                    g_variant_builder_add(bytes, c"y".as_ptr(), (sum / (k * k)) as i32)
+                }
+            }
+            g_variant_builder_add(list, c"(iiay)".as_ptr(), size as i32, size as i32, bytes);
+            g_variant_builder_unref(bytes)
+        }
+        let result = g_variant_builder_end(list);
+        g_variant_builder_unref(list);
+        result
+    }
+}
 fn property(s: &State, name: &str) -> P {
     unsafe {
         match name {
@@ -183,7 +211,10 @@ fn property(s: &State, name: &str) -> P {
             "DesktopEntry" | "Id" => text("bear-player"),
             "Category" => text("ApplicationStatus"),
             "Status" => text("Active"),
-            "IconName" => text("multimedia-player"),
+            // The program may run without being installed, so that no icon has
+            // its name. An empty name asks for the picture.
+            "IconName" => text(""),
+            "IconPixmap" => picture(),
             "WindowId" => g_variant_new(c"u".as_ptr(), 0u32),
             "SupportedUriSchemes" => names(&[c"file", c"http", c"https", c"rtsp", c"rtp"]),
             "SupportedMimeTypes" => names(&[

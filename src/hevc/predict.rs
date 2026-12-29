@@ -1,12 +1,12 @@
 // Inter sample prediction, H.265 8.5.3.3. Predicted samples keep 14 bits
 // until both directions are combined.
-const LUMA: [[i32; 8]; 4] = [
+const LUMA: [[i16; 8]; 4] = [
     [0, 0, 0, 64, 0, 0, 0, 0],
     [-1, 4, -10, 58, 17, -5, 1, 0],
     [-1, 4, -11, 40, 40, -11, 4, -1],
     [0, 1, -5, 17, 58, -10, 4, -1],
 ];
-const CHROMA: [[i32; 4]; 8] = [
+const CHROMA: [[i16; 4]; 8] = [
     [0, 64, 0, 0],
     [-2, 58, 10, -2],
     [-4, 54, 16, -2],
@@ -16,27 +16,24 @@ const CHROMA: [[i32; 4]; 8] = [
     [-2, 16, 54, -4],
     [-2, 10, 58, -2],
 ];
+use crate::pool::Rows;
+use crate::simd::{Round, signed, weigh, weigh8};
 pub const ROW: usize = 64;
 pub type Samples = [i16; ROW * ROW];
-#[inline(always)]
-fn rows<const T: usize, S: Copy + Into<i32>>(
-    src: &[S],
-    stride: usize,
-    step: usize,
-    out: &mut [i16],
-    (w, h): (usize, usize),
-    taps: &[i32; T],
-    shift: u32,
-) {
-    for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
-        let from = &src[y * stride..];
-        let lines: [&[S]; T] = std::array::from_fn(|t| &from[t * step..][..w]);
-        for (x, o) in o[..w].iter_mut().enumerate() {
-            let mut sum = 0;
-            for t in 0..T {
-                sum += taps[t] * lines[t][x].into()
-            }
-            *o = (sum >> shift) as i16
+/// Working memory for predictions.
+pub struct Room {
+    /// The predictions from both lists.
+    pub lists: [Samples; 2],
+    /// Rows that are filtered across only.
+    temp: [i16; ROW * (ROW + 7)],
+    edge: [u16; (ROW + 7) * (ROW + 7)],
+}
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            lists: [[0; ROW * ROW]; 2],
+            temp: [0; ROW * (ROW + 7)],
+            edge: [0; (ROW + 7) * (ROW + 7)],
         }
     }
 }
@@ -49,28 +46,10 @@ wide! {
         }
     }
 }
-wide! {
-    fn along<const T: usize>(
-        src: &[u16], stride: usize, step: usize, out: &mut [i16], w: usize, h: usize,
-        taps: &[i32; T], shift: u32,
-    ) {
-        rows(src, stride, step, out, (w, h), taps, shift)
-    }
-}
-wide! {
-    fn both<const T: usize>(
-        src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize,
-        across: &[i32; T], down: &[i32; T], shift: u32,
-    ) {
-        let mut temp = [0i16; ROW * (ROW + 7)];
-        rows(src, stride, 1, &mut temp, (w, h + T - 1), across, shift);
-        rows(&temp, ROW, ROW, out, (w, h), down, 6)
-    }
-}
 /// A plane of a reference picture.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
-    pub data: &'a [u16],
+    pub data: &'a Rows<u16>,
     pub stride: usize,
     pub w: usize,
     pub h: usize,
@@ -81,8 +60,9 @@ impl Source<'_> {
         &self,
         (x, y): (i32, i32),
         (w, h): (usize, usize),
-        taps: [Option<&[i32; T]>; 2],
-        out: &mut Samples,
+        taps: [Option<&[i16; T]>; 2],
+        room: &mut Room,
+        list: usize,
     ) {
         let before = T as i32 / 2 - 1;
         let (left, up) = (
@@ -95,40 +75,64 @@ impl Source<'_> {
         );
         let (x0, y0) = (x - left, y - up);
         // Blocks that reach outside the picture read repeated edge samples.
-        let mut edge = [0u16; (ROW + 7) * (ROW + 7)];
+        let Room { lists, temp, edge } = room;
+        let out = &mut lists[list];
         let (src, stride) =
             if x0 >= 0 && y0 >= 0 && x0 as usize + bw <= self.w && y0 as usize + bh <= self.h {
-                (
-                    &self.data[y0 as usize * self.stride + x0 as usize..],
-                    self.stride,
-                )
+                let from = y0 as usize * self.stride + x0 as usize;
+                let to = from + (bh - 1) * self.stride + bw;
+                (self.data.read(from..to), self.stride)
             } else {
                 for (j, row) in edge.chunks_exact_mut(ROW + 7).take(bh).enumerate() {
                     let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
-                    let line = &self.data[line..line + self.w];
+                    let line = self.data.read(line..line + self.w);
                     for (i, v) in row[..bw].iter_mut().enumerate() {
                         *v = line[(x0 + i as i32).clamp(0, self.w as i32 - 1) as usize]
                     }
                 }
                 (&edge[..], ROW + 7)
             };
-        let shift = (self.depth as u32 - 8).min(4);
         match taps {
             [None, None] => copy(src, stride, out, w, h, 14 - self.depth as u32),
-            [Some(a), None] => along(src, stride, 1, out, w, h, a, shift),
-            [None, Some(b)] => along(src, stride, stride, out, w, h, b, shift),
-            [Some(a), Some(b)] => both(src, stride, out, w, h, a, b, shift),
+            [Some(a), None] => self.first(src, (stride, 1), a, out, (w, h)),
+            [None, Some(b)] => self.first(src, (stride, stride), b, out, (w, h)),
+            [Some(a), Some(b)] => {
+                self.first(src, (stride, 1), a, temp, (w, h + T - 1));
+                weigh(temp, (ROW, ROW), b, out, ROW, (w, h), Round::by(0, 6))
+            }
         }
     }
+    /// The first filter of a sample, which has at most 12 bits.
+    fn first<const T: usize>(
+        &self,
+        src: &[u16],
+        steps: (usize, usize),
+        taps: &[i16; T],
+        out: &mut [i16],
+        size: (usize, usize),
+    ) {
+        if self.depth == 8 {
+            return weigh8(src, steps, taps, 64, out, ROW, size, Round::by(0, 0));
+        }
+        let to = Round::by(0, (self.depth as u32 - 8).min(4));
+        weigh(signed(src), steps, taps, out, ROW, size, to)
+    }
     /// Quarter sample position.
-    pub fn luma(&self, x: i32, y: i32, size: (usize, usize), out: &mut Samples) {
+    pub fn luma(&self, x: i32, y: i32, size: (usize, usize), room: &mut Room, list: usize) {
         let taps = [x & 3, y & 3].map(|f| (f != 0).then(|| &LUMA[f as usize]));
-        self.filter((x >> 2, y >> 2), size, taps, out)
+        self.filter((x >> 2, y >> 2), size, taps, room, list)
     }
     /// Position as whole samples and eighths.
-    pub fn chroma(&self, x: (i32, i32), y: (i32, i32), size: (usize, usize), out: &mut Samples) {
+    pub fn chroma(
+        &self,
+        x: (i32, i32),
+        y: (i32, i32),
+        size: (usize, usize),
+        room: &mut Room,
+        list: usize,
+    ) {
         let taps = [x.1, y.1].map(|f| (f != 0).then(|| &CHROMA[f as usize]));
-        self.filter((x.0, y.0), size, taps, out)
+        self.filter((x.0, y.0), size, taps, room, list)
     }
 }
 wide! {

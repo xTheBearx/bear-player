@@ -963,6 +963,13 @@ static CRC: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
         })
     })
 });
+/// Checksum of a page, whose own field counts as zero.
+pub(super) fn sum(page: &[u8]) -> u32 {
+    page.iter().enumerate().fold(0u32, |c, (i, &v)| {
+        let v = if (22..26).contains(&i) { 0 } else { v };
+        c << 8 ^ CRC[((c >> 24) as u8 ^ v) as usize]
+    })
+}
 // Visit the packets of the first logical stream and of any streams chained
 // after it. Other multiplexed streams and damaged pages are passed over and a
 // missing end of stream is accepted, so partial downloads stay playable.
@@ -1010,11 +1017,7 @@ pub(super) fn scan_ogg<R: Read + Seek>(
         if r.read_exact(&mut page[offset..]).is_err() {
             break;
         }
-        let crc = page.iter().enumerate().fold(0u32, |c, (i, &v)| {
-            let v = if (22..26).contains(&i) { 0 } else { v };
-            c << 8 ^ CRC[((c >> 24) as u8 ^ v) as usize]
-        });
-        if crc != le(&page, 22)? as u32 {
+        if sum(&page) != le(&page, 22)? as u32 {
             pos += 4;
             continue;
         }

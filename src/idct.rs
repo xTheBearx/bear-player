@@ -40,21 +40,28 @@ pub(super) fn flat(dc: i32) -> i32 {
 }
 fn both<const ROW: u32, const COLUMN: u32>(c: &mut [i32; 64]) {
     for row in c.as_chunks_mut::<8>().0 {
-        if row[1..].iter().all(|&v| v == 0) {
-            *row = [row[0].wrapping_mul(1 << (14 - ROW)); 8];
-        } else {
-            let base = W[4].wrapping_mul(row[0]).wrapping_add(1 << (ROW - 1));
-            *row = pass(*row, base, ROW)
-        }
+        line::<ROW>(row)
     }
     for k in 0..8 {
         let x: [i32; 8] = std::array::from_fn(|i| c[i * 8 + k]);
-        let round = 1 << (COLUMN - 15);
-        let y = pass(x, W[4].wrapping_mul(x[0].wrapping_add(round)), COLUMN);
-        for (i, v) in y.into_iter().enumerate() {
+        for (i, v) in column::<COLUMN>(x).into_iter().enumerate() {
             c[i * 8 + k] = v
         }
     }
+}
+/// The first pass, over one row.
+pub(super) fn line<const ROW: u32>(row: &mut [i32; 8]) {
+    if row[1..].iter().all(|&v| v == 0) {
+        *row = [row[0].wrapping_mul(1 << (14 - ROW)); 8];
+    } else {
+        let base = W[4].wrapping_mul(row[0]).wrapping_add(1 << (ROW - 1));
+        *row = pass(*row, base, ROW)
+    }
+}
+/// The second pass, over one column.
+pub(super) fn column<const COLUMN: u32>(x: [i32; 8]) -> [i32; 8] {
+    let round = 1 << (COLUMN - 15);
+    pass(x, W[4].wrapping_mul(x[0].wrapping_add(round)), COLUMN)
 }
 #[test]
 fn accuracy() {

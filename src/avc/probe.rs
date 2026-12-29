@@ -266,7 +266,7 @@ pub struct Start {
 }
 /// Buffers for trials, which only decode as far as the data makes sense.
 pub struct Bench {
-    frame: Box<Frame>,
+    canvas: Canvas,
     grid: Grid,
     scratch: Scratch,
     /// Macroblocks touched by earlier trials.
@@ -283,7 +283,7 @@ impl Bench {
         };
         let (sps, _) = shape.parsed().unwrap();
         Self {
-            frame: Box::new(Frame::new(&sps)),
+            canvas: Canvas::new(&sps, &Shop::default()),
             grid: Grid::new(sps.cols * sps.rows),
             scratch: Scratch::default(),
             used: 0,
@@ -299,7 +299,7 @@ impl Bench {
             exact,
         };
         let total = sps.cols * sps.rows;
-        let Samples::Narrow(planes) = &mut self.frame.samples else {
+        let Samples::Narrow(planes) = &mut self.canvas.samples else {
             return outcome(0, false);
         };
         if total > self.room
@@ -308,20 +308,28 @@ impl Bench {
         {
             return outcome(0, false);
         }
-        let motion = &mut self.frame.motion[0];
-        motion.slice[..self.used].fill(0);
+        let motion = &mut self.canvas.motion[0];
+        motion.slice.from(0)[..self.used].fill(0);
         let input = Input {
             sps,
             pps,
             header: h,
             readers: [r; 3],
             lost: [false; 2],
-            refs: [&[], &[]],
+            refs: &[vec![], vec![]],
             groups: None,
             poc: [0; 2],
             legacy: false,
         };
-        let mut s = Slice::new(&input, planes, motion, &mut self.grid, &mut self.scratch, 1);
+        let mut s = Slice::new(
+            &input,
+            planes,
+            motion,
+            &mut self.grid,
+            &mut self.scratch,
+            1,
+            None,
+        );
         let (done, good) = s.run();
         let exact = good && s.exact();
         let first = h.first << (sps.mbaff && !h.field()) as usize;
@@ -331,7 +339,7 @@ impl Bench {
     }
     /// Samples of a plane, for pictures of this many macroblocks.
     pub fn plane(&self, i: usize, cols: usize, rows: usize) -> &[u8] {
-        let Samples::Narrow(p) = &self.frame.samples else {
+        let Samples::Narrow(p) = &self.canvas.samples else {
             return &[];
         };
         &p[i][..cols * rows * if i == 0 { 256 } else { 64 }]

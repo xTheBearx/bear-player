@@ -91,6 +91,33 @@ impl Context {
         }
         mv
     }
+    /// Modes of a macroblock that is predicted from the frame itself.
+    /// `above` and `left` hold the modes of 4x4 blocks around it.
+    pub fn intra(&self, r: &mut Reader, mb: &mut Mb, key: bool, above: &mut [u8], left: &mut [u8]) {
+        mb.mode = if key {
+            r.tree(&[-4, 2, 4, 6, 0, -2, -3, -1], &[145, 156, 163, 128])
+        } else {
+            r.tree(&[0, 2, 4, 6, -2, -3, -1, -4], &self.y)
+        } as u8;
+        if mb.mode == B_PRED {
+            for (i, b) in mb.small.iter_mut().enumerate() {
+                let (a, l) = (&mut above[i % 4], &mut left[i / 4]);
+                let start = (*a as usize * 10 + *l as usize) * 9;
+                let probs = if key {
+                    &KF[start..]
+                } else {
+                    &[120, 90, 79, 133, 87, 85, 80, 111, 151]
+                };
+                *b = r.tree(&SMALL, probs) as u8;
+                (*a, *l) = (*b, *b);
+            }
+        } else {
+            above.fill(mb.mode);
+            left.fill(mb.mode);
+        }
+        let probs = if key { &[142, 114, 183] } else { &self.uv };
+        mb.uv = r.tree(&[0, 2, -2, 4, -3, -1], probs) as u8;
+    }
     pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], cols: usize, rows: usize) {
         let idx = before.len();
         let x = idx % cols;
@@ -236,11 +263,10 @@ pub(super) static LINEAR: [[i16; 8]; 8] = {
     }
     t
 };
-/// Predict the macroblock at column x and row y. The reference has a size of
-/// `size` luma samples.
+/// Predict the macroblock at column x and row y. `out` starts at row `first`. The reference has a size of `size` luma samples.
 pub(super) fn inter(
-    out: &mut [Plane; 3],
-    from: &[Plane; 3],
+    (out, first): (&mut Canvas, usize),
+    from: &Frame,
     size: [usize; 2],
     x: usize,
     y: usize,
@@ -248,6 +274,11 @@ pub(super) fn inter(
     version: u32,
     b: &mut mc::Buffers,
 ) {
+    // The filters and those of chroma samples need some more lines.
+    let lowest = m.mv.iter().fold(i16::MIN, |a, mv| a.max(mv[0])) as isize >> 3;
+    let lines = (16 * y as isize + lowest + 32).max(1) as usize;
+    from.lines.wait(lines.min(from.planes[0].h));
+    let sources = from.planes.each_ref().map(Plane::view);
     let taps = if version == 0 { &SIX } else { &LINEAR };
     let mut put = |plane: usize, at: [usize; 2], n: usize, [dy, dx]: Mv| {
         let place = Place {
@@ -257,14 +288,17 @@ pub(super) fn inter(
             max: 255,
         };
         let filter = |v: i16| (v & 7 != 0).then(|| &taps[v as usize & 7]);
+        let stride = out[plane].stride;
+        let before = first * if plane == 0 { 16 } else { 8 };
+        let to = out[plane].from(at[0], at[1] - before);
         mc::put(
-            &from[plane],
+            &sources[plane],
             if plane == 0 {
                 size
             } else {
                 size.map(|v| v / 2)
             },
-            &mut out[plane],
+            (to, stride),
             place,
             [dx as i32 >> 3, dy as i32 >> 3],
             [filter(dx), filter(dy)],

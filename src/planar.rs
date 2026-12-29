@@ -1,41 +1,97 @@
 //! Decoded pictures held as planes of 16 bit samples, and their delivery.
 use super::Media;
 use super::color::{Chroma, Signal};
+use super::pool::{Rows, Shelf, Writer};
+use std::sync::Arc;
 
 /// One colour plane. The buffer is larger than the picture so that blocks
 /// crossing the right and bottom edges can be written whole.
 #[derive(Clone, Default)]
-pub(crate) struct Plane {
-    pub data: Vec<u16>,
+pub(crate) struct Plane<D = Vec<u16>> {
+    pub data: D,
     pub stride: usize,
     pub w: usize,
     pub h: usize,
 }
+/// Lines of a plane, and lines in its buffer.
+fn strides(w: usize, h: usize) -> (usize, usize) {
+    (w.next_multiple_of(128) + 32, h.next_multiple_of(128) + 32)
+}
 impl Plane {
-    /// Change the size, keeping the allocation. Old samples may remain.
-    pub fn resize(&mut self, w: usize, h: usize) {
-        self.w = w;
-        self.h = h;
-        self.stride = w.next_multiple_of(128) + 32;
-        self.data
-            .resize(self.stride * (h.next_multiple_of(128) + 32), 0);
-    }
-    pub fn row(&self, y: usize) -> &[u16] {
-        &self.data[y * self.stride..][..self.stride]
-    }
     pub fn row_mut(&mut self, y: usize) -> &mut [u16] {
         &mut self.data[y * self.stride..][..self.stride]
     }
-    /// Samples from a position to the end of the buffer.
+}
+impl<D: AsRef<[u16]>> Plane<D> {
+    #[inline(always)]
+    pub fn row(&self, y: usize) -> &[u16] {
+        &self.data.as_ref()[y * self.stride..][..self.stride]
+    }
+}
+impl Plane<&mut [u16]> {
+    #[inline(always)]
     pub fn from(&mut self, x: usize, y: usize) -> &mut [u16] {
         &mut self.data[y * self.stride + x..]
     }
 }
+/// A plane that other threads read while it is being written.
+impl Plane<Writer<u16>> {
+    pub fn new(w: usize, h: usize, shelf: &Shelf<u16>) -> Self {
+        let (stride, lines) = strides(w, h);
+        Self {
+            data: shelf.writer(stride * lines, 0),
+            stride,
+            w,
+            h,
+        }
+    }
+    #[inline(always)]
+    pub fn from(&mut self, x: usize, y: usize) -> &mut [u16] {
+        self.data.from(y * self.stride + x)
+    }
+    /// Finish all lines before one.
+    pub fn open(&mut self, y: usize) {
+        self.data.open(if y < self.h {
+            y * self.stride
+        } else {
+            usize::MAX
+        })
+    }
+    /// The lines which are not finished.
+    pub fn rest(&mut self) -> Plane<&mut [u16]> {
+        Plane {
+            data: self.data.tail().0,
+            stride: self.stride,
+            w: self.w,
+            h: self.h,
+        }
+    }
+    pub fn share(&self) -> Plane<Arc<Rows<u16>>> {
+        Plane {
+            data: self.data.rows().clone(),
+            stride: self.stride,
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
+impl Plane<Arc<Rows<u16>>> {
+    /// The finished lines.
+    #[inline(always)]
+    pub fn view(&self) -> Plane<&[u16]> {
+        Plane {
+            data: self.data.ready(),
+            stride: self.stride,
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
 /// Queue a picture. Streams may change the picture size, while the size of
 /// the media is fixed: other sizes are scaled for display.
-pub(crate) fn show(
+pub(crate) fn show<D: AsRef<[u16]>>(
     m: &mut Media,
-    planes: &[Plane],
+    planes: &[Plane<D>],
     depth: usize,
     chroma: Chroma,
     signal: Signal,
@@ -53,17 +109,22 @@ pub(crate) fn show(
     let mut out = Vec::with_capacity(m.w * m.h * 3 * if depth == 8 { 1 } else { 2 });
     for (i, p) in planes.iter().enumerate() {
         let scaled;
-        let mut p = p;
+        let mut p = Plane {
+            data: p.data.as_ref(),
+            stride: p.stride,
+            w: p.w,
+            h: p.h,
+        };
         if scale {
             let (fx, fy) = if i > 0 { factors } else { (1, 1) };
             let (w, h) = (m.w.div_ceil(fx), m.h.div_ceil(fy));
-            scaled = Plane {
-                data: resize(p, w, h),
+            scaled = resize(&p, w, h);
+            p = Plane {
+                data: &scaled[..],
                 stride: w,
                 w,
                 h,
             };
-            p = &scaled;
         }
         for row in p.data.chunks(p.stride).take(p.h) {
             if depth == 8 {
@@ -76,7 +137,7 @@ pub(crate) fn show(
     m.picture(&out, depth, chroma, signal)
 }
 /// Bilinear scaling between sample centres.
-fn resize(p: &Plane, w: usize, h: usize) -> Vec<u16> {
+fn resize<D: AsRef<[u16]>>(p: &Plane<D>, w: usize, h: usize) -> Vec<u16> {
     // Position and weight, in 1/256 samples, of the two nearest samples.
     let near = |i: usize, from: usize, to: usize| {
         let at = ((2 * i + 1) * from * 128 / to).saturating_sub(128);
@@ -87,7 +148,7 @@ fn resize(p: &Plane, w: usize, h: usize) -> Vec<u16> {
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         let (a, b, fy) = near(y, p.h, h);
-        let (a, b) = (&p.data[a * p.stride..], &p.data[b * p.stride..]);
+        let (a, b) = (p.row(a), p.row(b));
         out.extend(columns.iter().map(|&(l, r, fx)| {
             let mix = |row: &[u16]| row[l] as u32 * (256 - fx) + row[r] as u32 * fx;
             ((mix(a) * (256 - fy) + mix(b) * fy + (1 << 15)) >> 16) as u16

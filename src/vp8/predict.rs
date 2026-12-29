@@ -3,11 +3,11 @@ use super::*;
 use crate::simd::vectorized;
 
 /// Predict N x N samples of a macroblock from the ones around it.
-pub(super) fn whole(p: &mut Plane, x: usize, y: usize, n: usize, mode: u8) {
+pub(super) fn whole(p: &mut Plane<&mut [u16]>, x: usize, y: usize, n: usize, mode: u8) {
     if n == 16 {
-        fill::<16>(&mut p.data, p.stride, x, y, mode);
+        fill::<16>(p.data, p.stride, x, y, mode);
     } else {
-        fill::<8>(&mut p.data, p.stride, x, y, mode);
+        fill::<8>(p.data, p.stride, x, y, mode);
     }
 }
 vectorized! {
@@ -99,8 +99,8 @@ static SOURCES: [[u8; 16]; 10] = {
     t
 };
 /// Predict a 4x4 block of a picture that is `width` samples wide.
-pub(super) fn small(p: &mut Plane, x: usize, y: usize, width: usize, mode: u8) {
-    let (stride, data) = (p.stride, &mut p.data);
+pub(super) fn small(p: &mut Plane<&mut [u16]>, x: usize, y: usize, width: usize, mode: u8) {
+    let (stride, data) = (p.stride, &mut *p.data);
     let at = y * stride + x;
     // From the lowest sample on the left to the last one above, with both
     // ends repeated.
