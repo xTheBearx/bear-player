@@ -1630,7 +1630,8 @@ pub(super) fn present(
             super::Menu::Sound => {
                 let x = places.iter().find(|p| p.0 == super::Menu::Audio);
                 let x = x.map_or(0, |p| p.1).min(w - 488);
-                b.buttons.push((rect(0, 0, w, h), Hide));
+                // The controls below stay in use.
+                b.buttons.push((rect(0, 0, w, floor), Hide));
                 b.sound(x, below, h, p);
                 p.ui.scroll = scroll;
                 p.ui.track = track;

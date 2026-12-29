@@ -225,6 +225,9 @@ pub struct Desktop {
     /// Switches for the view, the bands and the dynamics.
     pills: [dials::Pill; 3],
     beside: dials::Beside,
+    /// When the levels last fell, and those that stand in the text.
+    heard: Option<Instant>,
+    told: Option<(Instant, [f32; 31])>,
 }
 impl Player {
     /// The details of the file, and what decodes its video.
@@ -1063,6 +1066,10 @@ impl Player {
             Action::Track(i) => self.load(i),
             _ => (),
         }
+        // The sound can be paused or moved while it is compared.
+        if old == Some(Menu::Sound) && matches!(a, Action::Key(_)) {
+            self.ui.menu = old
+        }
         if self.ui.menu != old {
             self.ui.focus = None
         }
@@ -1265,6 +1272,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             p.ui.over = None
         }
         p.point(cycle);
+        p.listen(cycle);
         view::present(&mut surface, &mut c, &f, &mut p)?;
         for e in events.poll_iter() {
             if matches!(

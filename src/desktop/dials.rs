@@ -359,6 +359,24 @@ impl Player {
         self.ui.reveal = true;
         true
     }
+    /// Levels are measured only while they are shown.
+    pub(super) fn listen(&mut self, now: Instant) {
+        let on = self.ui.menu == Some(Menu::Sound);
+        self.sound.ear.listen(on);
+        if !on {
+            (self.ui.heard, self.ui.told) = (None, None);
+            return;
+        }
+        if let Some(last) = self.ui.heard.replace(now) {
+            self.sound.ear.fall((now - last).as_secs_f32())
+        }
+        // Numbers that change with every picture cannot be read.
+        let late = |t: Instant| now - t > Duration::from_millis(250);
+        if self.ui.told.is_none_or(|v| late(v.0)) {
+            let levels = std::array::from_fn(|i| self.sound.ear.level(i));
+            self.ui.told = Some((now, levels))
+        }
+    }
     /// Open and close the menus beside the File menu.
     pub(super) fn point(&mut self, now: Instant) {
         if self.ui.menu != Some(Menu::Files) {
@@ -503,6 +521,39 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         }
         draw(p, c);
     }
+    // The sound stands behind the line while the panel is open, and is gone a
+    // moment after it stops.
+    let now = Instant::now();
+    p.listen(now);
+    let rate = p.audio.spec().freq as f32;
+    for i in 0..20000 {
+        let v = (std::f32::consts::TAU * (1000. * i as f32 / rate).fract()).sin();
+        p.sound.process([v * 0.1; 2], rate);
+    }
+    let level = p.sound.ear.level(17);
+    assert!((level + 20.).abs() < 1., "{level}");
+    p.listen(now + Duration::from_millis(300));
+    draw(p, c);
+    assert!(p.ui.told.unwrap().1[17] < level);
+    p.listen(now + Duration::from_secs(3));
+    assert!(p.sound.ear.quiet());
+    draw(p, c);
+    let playing = p.playing;
+    c.window_mut().set_size(1100, 680).unwrap();
+    for full in [false, true] {
+        p.ui.full = full;
+        draw(p, c);
+        let all = p.ui.buttons.iter();
+        let mut all = all.filter(|b| matches!(b.1, Action::Key(K::Space)));
+        let at = all.next().unwrap().0.center();
+        p.action(p.hit(at.x, at.y).unwrap(), c).unwrap();
+        assert!(p.playing != playing || full);
+        assert!(p.ui.menu == Some(Menu::Sound))
+    }
+    assert_eq!(p.playing, playing);
+    p.ui.full = false;
+    c.window_mut().set_size(860, 480).unwrap();
+    draw(p, c);
     // It stays near the same frequency.
     assert_eq!(p.sound.frequency(p.band()), 20000.);
     p.action(Action::Sound(Control::Bands(false)), c).unwrap();
@@ -525,6 +576,8 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     assert!(matches!(p.hit(at.x(), at.y() - 40), Some(Action::Keep)));
     p.action(Action::Hide, c).unwrap();
     assert!(p.ui.menu.is_none() && p.ui.focus.is_none());
+    p.listen(Instant::now());
+    assert!(!p.sound.ear.on);
     p.ui.mouse = (0, 0);
     c.window_mut().set_size(size.0, size.1).unwrap();
     p.wait_ready()
