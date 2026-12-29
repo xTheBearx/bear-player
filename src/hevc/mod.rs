@@ -327,7 +327,7 @@ enum Mode {
     #[default]
     Direct,
     /// By a job, as long as nothing is unusual.
-    Collect(Option<Current>),
+    Collect(Option<Box<Current>>),
     /// Something is unusual.
     Refuse,
 }
@@ -808,7 +808,7 @@ impl Decoder {
                     pic: c.pic.image.clone(),
                     long: false,
                 });
-                *work = Some(c);
+                *work = Some(Box::new(c));
                 return Some(());
             }
             mode => {

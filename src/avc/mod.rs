@@ -78,7 +78,7 @@ enum Mode {
     #[default]
     Direct,
     /// Only collect the slices of one picture, for a job.
-    Collect(Option<Current>),
+    Collect(Option<Box<Current>>),
     /// The packet is not for a job.
     Refuse,
 }
@@ -678,7 +678,7 @@ impl Decoder {
             if c.frame.used() {
                 self.store.frames.push(c.frame.clone())
             }
-            self.mode = Mode::Collect(Some(c));
+            self.mode = Mode::Collect(Some(Box::new(c)));
             return Some(());
         }
         // A lone field was shown before if a packet ended after it.

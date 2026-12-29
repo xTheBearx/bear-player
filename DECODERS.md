@@ -22,6 +22,18 @@ H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4
 
 Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
 
+### Decoding on several processor cores
+
+H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, however the stream was encoded: neither slices nor tiles are needed. `src/pool.rs` holds the threads and the few types through which they share pictures.
+
+- Each packet is one job, which decodes its picture from top to bottom. A job that predicts from another picture waits until the lines it needs are finished, filters included. Jobs start in decoding order and wait only for earlier ones, so they cannot block each other.
+- VP9 and AV1 frames that adapt their probabilities are parsed completely first, because the next frame needs the result. Reconstruction follows. HEVC, VP9 and AV1 streams with tiles gain nothing more from them.
+- Pictures passed over on the way to a seek target are decoded side by side as well, but their colours are not converted.
+- The results are the same for any number of threads. A job only deals with intact data. If something is damaged or unusual, playback goes back to the state before that packet and decodes it and the next few one after the other, with concealment as chosen. A panic in a job counts as damage.
+- By default there are as many threads as processors, at most 16. `BEAR_THREADS=1` decodes without further threads. The number of pictures under way is limited by their size to about 320 MiB, but is at least two.
+- VC-1, MPEG-4 Part 2 and the older formats use one thread. MPEG-2 frames whose first and second field are in separate packets do too.
+- `python3 tests/threads.py --damage 3 FILE...` plays files and damaged copies with 1, 2, 4 and 7 threads and compares pictures, inspector data and errors. `--build debug` lets threads yield at random moments and checks every arithmetic operation.
+
 ## File access
 
 - WAV, RF64, BW64 and AU seek by byte stride. Fixed Y4M frames use a six-byte FRAME header including LF. Native FLAC builds a progressive offset index and can decode intervening frames on a first forward seek.

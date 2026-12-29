@@ -73,6 +73,9 @@ struct Scratch {
     coeffs: residual::Coeffs,
     buffers: crate::mc::Buffers,
 }
+/// Macroblocks of a frame.
+#[derive(Default)]
+struct Modes(Vec<Mb>);
 /// All that a job needs to decode a frame whose modes are known.
 struct Task {
     version: u32,
@@ -81,7 +84,7 @@ struct Task {
     /// Rows with modes, which end at damage.
     rows: usize,
     damaged: bool,
-    blocks: Box<Vec<Mb>>,
+    blocks: Box<Modes>,
     refs: [Option<Arc<Frame>>; 3],
     planes: [Plane<Writer<u16>>; 3],
     parts: Vec<Range<usize>>,
@@ -380,7 +383,8 @@ impl Decoder {
         let levels: [_; 4] = std::array::from_fn(|i| param(level, 1, i).clamp(0, 63));
         let map = if update { self.map.clone() } else { vec![] };
         let mut above = vec![0; cols * 4];
-        let mut blocks: Box<Vec<Mb>> = self.shop.tools.take();
+        let mut modes: Box<Modes> = self.shop.tools.take();
+        let blocks = &mut modes.0;
         blocks.clear();
         blocks.resize(cols * rows, Mb::default());
         let mut complete = 0;
@@ -433,7 +437,7 @@ impl Decoder {
             size: [cols, rows],
             rows: complete,
             damaged: !r.intact(),
-            blocks,
+            blocks: modes,
             refs: self.refs.clone(),
             planes,
             parts,
@@ -498,7 +502,7 @@ impl Task {
         }
         let (mut pic, first) = Self::canvas(&mut self.planes, y + 1);
         let cols = self.size[0];
-        for (x, mb) in self.blocks[y * cols..][..cols].iter().enumerate() {
+        for (x, mb) in self.blocks.0[y * cols..][..cols].iter().enumerate() {
             filter::apply(&mut pic, x, y - first, mb, &self.filter)
         }
     }
@@ -508,7 +512,7 @@ impl Task {
         let (mut pic, first) = Self::canvas(&mut self.planes, y);
         let line = y - first;
         let mut edge = residual::Edge::default();
-        for (x, mb) in self.blocks[y * cols..][..cols].iter_mut().enumerate() {
+        for (x, mb) in self.blocks.0[y * cols..][..cols].iter_mut().enumerate() {
             let steps = &self.steps[mb.segment as usize];
             let any = t
                 .coeffs
