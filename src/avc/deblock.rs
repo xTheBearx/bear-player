@@ -1,11 +1,15 @@
 // Deblocking filter, ITU-T H.264 section 8.7. It runs once all slices of a
-// picture are present, because slices may arrive in any order.
+// picture are present, or behind the slices when a job decodes them all.
 use super::{
     frame::*,
+    header::Header,
+    params::Sps,
     sample::{Mid, Sample},
     slice::Grid,
     tables::chroma_qp,
 };
+use crate::pool::Writer;
+use std::ops::Range;
 // H.264 tables 8-16 and 8-17.
 const ALPHA: [i32; 52] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 17, 20,
@@ -313,7 +317,7 @@ fn line<P: Sample>(
 
 /// The picture being filtered.
 pub struct Filter<'a, P: Sample> {
-    pub planes: &'a mut [Vec<P>; 3],
+    pub planes: &'a mut [Writer<P>; 3],
     pub motion: &'a Motion,
     pub grid: &'a Grid,
     pub cols: usize,
@@ -330,20 +334,25 @@ pub struct Filter<'a, P: Sample> {
 type Cell = ([u32; 2], [Vector; 2]);
 
 impl<P: Sample> Filter<'_, P> {
+    /// Rows of macroblocks that are filtered together.
+    fn unit(&self) -> usize {
+        if self.side == 3 && !self.mbaff { 1 } else { 2 }
+    }
     pub fn run(&mut self) {
-        let step = if self.side == 3 { 1 } else { 2 };
-        if self.mbaff {
-            for y in (0..self.rows).step_by(2) {
-                for x in 0..self.cols {
-                    self.macroblock(x, y);
-                    self.macroblock(x, y + 1)
-                }
-            }
-            return;
-        }
-        for y in ((self.side == 2) as usize..self.rows).step_by(step) {
+        self.units(0..self.rows / self.unit())
+    }
+    /// Filter some rows, rows of pairs, or rows of one field.
+    fn units(&mut self, units: Range<usize>) {
+        for u in units {
             for x in 0..self.cols {
-                self.macroblock(x, y)
+                if self.mbaff {
+                    self.macroblock(x, u * 2);
+                    self.macroblock(x, u * 2 + 1)
+                } else if self.side == 3 {
+                    self.macroblock(x, u)
+                } else {
+                    self.macroblock(x, u * 2 + (self.side == 2) as usize)
+                }
             }
         }
     }
@@ -594,10 +603,10 @@ impl<P: Sample> Filter<'_, P> {
         let q = self.quantizers(y * self.cols + x, other, rule);
         let levels = |p: usize| (q[p] + rule.offsets[0], q[p] + rule.offsets[1]);
         let (base, step) = self.place(x, y, 16, 16);
-        let plane = &mut self.planes[self.luma];
+        let (plane, start) = self.planes[self.luma].tail();
         edge(
             plane,
-            base + e * 4,
+            base + e * 4 - start,
             1,
             step,
             4,
@@ -608,10 +617,10 @@ impl<P: Sample> Filter<'_, P> {
         );
         for p in 1..if self.format == 0 { 1 } else { 3 } {
             if self.format == 3 {
-                let plane = &mut self.planes[p];
+                let (plane, start) = self.planes[p].tail();
                 edge(
                     plane,
-                    base + e * 4,
+                    base + e * 4 - start,
                     1,
                     step,
                     4,
@@ -623,10 +632,10 @@ impl<P: Sample> Filter<'_, P> {
             } else if e % 2 == 0 {
                 let h = 8 * self.format;
                 let (base, step) = self.place(x, y, 8, h);
-                let plane = &mut self.planes[p];
+                let (plane, start) = self.planes[p].tail();
                 edge(
                     plane,
-                    base + e * 2,
+                    base + e * 2 - start,
                     1,
                     step,
                     h / 4,
@@ -662,11 +671,11 @@ impl<P: Sample> Filter<'_, P> {
         let (base, step) = shift(self.place(x, y, 16, 16));
         if !(large && e % 2 == 1) {
             for p in 0..if self.format == 3 { 3 } else { 1 } {
-                let plane = &mut self.planes[self.luma + p];
+                let (plane, start) = self.planes[self.luma + p].tail();
                 let depth = self.depth[(p > 0) as usize];
                 edge(
                     plane,
-                    base + e * 4 * step,
+                    base + e * 4 * step - start,
                     step,
                     1,
                     4,
@@ -682,10 +691,10 @@ impl<P: Sample> Filter<'_, P> {
             let (base, step) = shift(self.place(x, y, 8, h));
             let line = if self.format == 2 { e * 4 } else { e * 2 };
             for p in 1..3 {
-                let plane = &mut self.planes[p];
+                let (plane, start) = self.planes[p].tail();
                 edge(
                     plane,
-                    base + line * step,
+                    base + line * step - start,
                     step,
                     1,
                     2,
@@ -733,16 +742,16 @@ impl<P: Sample> Filter<'_, P> {
             let (base, step) = self.place(x, y, 16, 16);
             let gap = lines[1] - lines[0];
             for k in 0..if self.format == 3 { 3 } else { 1 } {
-                let plane = &mut self.planes[self.luma + k];
+                let (plane, start) = self.planes[self.luma + k].tail();
                 let depth = self.depth[(k > 0) as usize];
-                let from = base + lines[0] * step;
+                let from = base + lines[0] * step - start;
                 edge(plane, from, 1, gap * step, 2, bs, levels(k), false, depth)
             }
             if self.format == 1 || self.format == 2 {
                 let h = 8 * self.format;
                 let (base, step) = self.place(x, y, 8, h);
                 for k in 1..3 {
-                    let plane = &mut self.planes[k];
+                    let (plane, start) = self.planes[k].tail();
                     let depth = self.depth[1];
                     let (from, gap, run) = if self.format == 2 {
                         (lines[0], gap, 2)
@@ -753,7 +762,7 @@ impl<P: Sample> Filter<'_, P> {
                     };
                     edge(
                         plane,
-                        base + from * step,
+                        base + from * step - start,
                         1,
                         gap * step,
                         run,
@@ -765,6 +774,71 @@ impl<P: Sample> Filter<'_, P> {
                 }
             }
         }
+    }
+}
+
+/// Filters a picture behind the macroblocks that are being decoded, and
+/// publishes what is finished. Prediction needs the unfiltered row above.
+#[derive(Default)]
+pub struct Trail {
+    /// Macroblocks that each unit still misses.
+    left: Vec<usize>,
+    /// Rows in a unit.
+    unit: usize,
+    /// Units with all their macroblocks, and filtered ones.
+    ready: usize,
+    done: usize,
+    /// Nothing follows after this field or frame.
+    last: bool,
+}
+impl Trail {
+    pub fn start(&mut self, sps: &Sps, h: &Header, last: bool) {
+        let mbaff = sps.mbaff && !h.field();
+        self.unit = if h.field() || mbaff { 2 } else { 1 };
+        self.left.clear();
+        self.left
+            .resize(sps.rows / self.unit, sps.cols << mbaff as usize);
+        (self.ready, self.done, self.last) = (0, 0, last)
+    }
+    /// Count a macroblock in a row. Returns whether a unit became ready.
+    pub fn step(&mut self, row: usize) -> bool {
+        let unit = row / self.unit;
+        self.left[unit] -= 1;
+        self.left[unit] == 0 && unit == self.ready
+    }
+    pub fn complete(&self) -> bool {
+        self.done == self.left.len()
+    }
+    /// Publish the motion of all ready units.
+    pub fn publish(&mut self, motion: &mut Motion, cols: usize, pic: &Picture) {
+        while self.left.get(self.ready) == Some(&0) {
+            self.ready += 1
+        }
+        if self.last {
+            let rows = self.ready * self.unit;
+            motion.open(rows * cols);
+            pic.rows.set(rows)
+        }
+    }
+    /// Filter what no prediction needs any more, and publish it.
+    pub fn advance<P: Sample>(&mut self, mut f: Filter<P>, pic: &Picture) {
+        let whole = self.ready == self.left.len();
+        let to = if whole { self.ready } else { self.ready - 1 };
+        f.units(self.done..to);
+        self.done = to;
+        if !self.last {
+            return;
+        }
+        // The next unit changes three lines above it, in each field.
+        let lines = if whole {
+            f.rows * 16
+        } else {
+            (to * self.unit * 16).saturating_sub(4 * self.unit)
+        };
+        for p in f.planes.iter_mut() {
+            p.open(p.all().len() / (f.rows * 16) * lines)
+        }
+        pic.lines.set(lines)
     }
 }
 

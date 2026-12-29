@@ -4,9 +4,11 @@ use super::{
     frame::*,
     inter,
     sample::Sample,
-    slice::{Mix, Slice, cell},
+    slice::{Mix, Ref, Slice, cell},
 };
 
+/// Motion of the first picture of list 1, and whether it is a field pair.
+type Beside<'a> = Option<(Past<'a>, bool)>;
 /// Colocated block: reference index, vector and picture code.
 type Colocated = Option<(i8, Vector, u32)>;
 
@@ -45,7 +47,7 @@ impl<P: Sample> Slice<'_, '_, P> {
         }
         for mode in 0..modes {
             let lists: [Vec<(i32, bool)>; 2] = std::array::from_fn(|l| {
-                let list = self.i.refs[l];
+                let list = &self.i.refs[l];
                 if mode == 0 {
                     return list
                         .iter()
@@ -251,11 +253,9 @@ impl<P: Sample> Slice<'_, '_, P> {
         self.part_count = 1
     }
     /// Block of the first list 1 picture at the same place, section 8.4.1.2.1.
-    fn colocated(&self, x: usize, y: usize) -> Colocated {
+    fn colocated(&self, (motion, paired): &(Past, bool), x: usize, y: usize) -> Colocated {
         let first = &self.i.refs[1][0];
-        let plane = self.i.header.plane.min(2) * self.i.sps.separate as usize;
-        let motion = first.frame.map_or(&*self.motion, |f| &f.motion[plane]);
-        let paired = first.frame.is_none_or(|f| f.paired);
+        let paired = *paired;
         let s = &self.s;
         let w = self.cols;
         let fields = motion.kind[s.at] & FIELD != 0;
@@ -293,6 +293,25 @@ impl<P: Sample> Slice<'_, '_, P> {
             list[r as usize]
         };
         Some((r, motion.vectors[l][mb][y * 4 + x], code))
+    }
+    /// Motion of the first list 1 picture, once it is known at this place.
+    fn beside<'a>(first: &'a Ref, own: &'a Motion, plane: usize, row: usize) -> Beside<'a> {
+        match &first.pic {
+            None => Some((own.past(), true)),
+            Some(_) if first.missing => None,
+            Some(pic) => {
+                pic.rows.wait(row + 1);
+                Some((pic.motion[plane].past(), first.paired))
+            }
+        }
+    }
+    /// Which motion belongs to this colour plane.
+    fn sheet(&self) -> usize {
+        self.i.header.plane.min(2) * self.i.sps.separate as usize
+    }
+    /// The last row whose motion counts here.
+    fn low(&self) -> usize {
+        self.s.y | !self.i.sps.frame_only as usize
     }
     /// Derive the motion of the 8x8 blocks in `mask` without coded data.
     pub fn direct(&mut self, mask: u8) {
@@ -375,10 +394,16 @@ impl<P: Sample> Slice<'_, '_, P> {
             self.whole(refs, vectors);
             return;
         }
-        for (x, y, s) in self.units(mask) {
+        let first = &self.i.refs[1][0];
+        let mut found = [None; 16];
+        if still && let Some(past) = Self::beside(first, self.motion, self.sheet(), self.low()) {
+            for (k, (x, y, _)) in self.units(mask).enumerate() {
+                found[k] = self.colocated(&past, x, y)
+            }
+        }
+        for (k, (_, _, s)) in self.units(mask).enumerate() {
             let mut v = vectors;
-            if still
-                && let Some((0, [dx, dy], _)) = self.colocated(x, y)
+            if let Some((0, [dx, dy], _)) = found[k]
                 && (-1..=1).contains(&dx)
                 && (-1..=1).contains(&dy)
             {
@@ -397,16 +422,22 @@ impl<P: Sample> Slice<'_, '_, P> {
         } else {
             self.i.header.side
         };
-        let frame = self.i.refs[1][0].frame;
-        let plane = self.i.header.plane.min(2) * self.i.sps.separate as usize;
-        let kind = frame.map_or(FIELD, |f| f.motion[plane].kind[self.s.at]);
-        let fields = kind & FIELD != 0;
-        for (x, y, s) in self.units(mask) {
+        let first = &self.i.refs[1][0];
+        let past = Self::beside(first, self.motion, self.sheet(), self.low());
+        let mut fields = first.pic.is_none();
+        let mut met = [None; 16];
+        if let Some(past) = past {
+            fields |= past.0.kind[self.s.at] & FIELD != 0;
+            for (k, (x, y, _)) in self.units(mask).enumerate() {
+                met[k] = self.colocated(&past, x, y)
+            }
+        }
+        for (k, (_, _, s)) in self.units(mask).enumerate() {
             let mut r = 0;
             let mut v = [0; 2];
-            if let Some((_, vector, code)) = self.colocated(x, y) {
+            if let Some((_, vector, code)) = met[k] {
                 v = vector;
-                let list = self.i.refs[0];
+                let list = &self.i.refs[0];
                 let id = code >> 2;
                 let found = if !self.s.field {
                     if fields {
@@ -445,6 +476,11 @@ impl<P: Sample> Slice<'_, '_, P> {
             let at = cell(x, y);
             let refs = [self.c.refs[0][at], self.c.refs[1][at]];
             let vectors = [self.c.vectors[0][at], self.c.vectors[1][at]];
+            for l in 0..2 {
+                if refs[l] >= 0 {
+                    self.await_lines(l, refs[l], vectors[l][1] as i32, (y + h) * 4)
+                }
+            }
             for p in 0..planes {
                 let full = p == 0 || self.format == 3;
                 // Position and size of the partition in this plane.
@@ -485,6 +521,23 @@ impl<P: Sample> Slice<'_, '_, P> {
             }
         }
     }
+    /// Wait for the lines of a reference that a partition ending at line
+    /// `end` of the macroblock needs.
+    fn await_lines(&self, l: usize, r: i8, dy: i32, end: usize) {
+        let (i, side) = self.picture(l, r);
+        let Some(pic) = &self.i.refs[l][i].pic else {
+            return;
+        };
+        let height = self.i.sps.rows * 16;
+        // The filters reach three lines further, chroma fields a bit more.
+        let low = |row: usize| (row * 16 + end) as i32 + (dy >> 2) + 6;
+        let last = if side == 3 {
+            low(self.s.y)
+        } else {
+            low(self.s.y / 2) * 2
+        };
+        pic.lines.wait(last.clamp(1, height as i32) as usize)
+    }
     #[inline(always)]
     fn fetch(
         &self,
@@ -497,9 +550,9 @@ impl<P: Sample> Slice<'_, '_, P> {
     ) {
         let (i, side) = self.picture(l, r);
         let e = &self.i.refs[l][i];
-        let plane = match e.frame {
-            Some(f) => &P::planes(&f.samples)[p],
-            None => &self.planes[p],
+        let plane = match &e.pic {
+            Some(f) => P::planes(&f.samples)[p].ready(),
+            None => self.planes[p].all(),
         };
         let stride = self.cols * mw;
         let rows = self.i.sps.rows * mh;

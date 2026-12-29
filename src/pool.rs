@@ -8,7 +8,7 @@ use std::{
     any::Any,
     cell::UnsafeCell,
     collections::VecDeque,
-    ops::Range,
+    ops::{Index, IndexMut, Range, RangeFrom},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::*},
@@ -320,6 +320,11 @@ impl<T> Rows<T> {
     pub fn len(&self) -> usize {
         self.cells.len()
     }
+    /// Everything that is finished by now.
+    #[inline(always)]
+    pub fn ready(&self) -> &[T] {
+        self.read(0..self.open.load(Acquire))
+    }
 }
 /// The only one who may change the unfinished part of some `Rows`.
 pub(crate) struct Writer<T> {
@@ -328,11 +333,6 @@ pub(crate) struct Writer<T> {
     base: usize,
 }
 impl<T> Writer<T> {
-    /// Index of the first unfinished value.
-    #[inline(always)]
-    pub fn base(&self) -> usize {
-        self.base
-    }
     /// All values from an index on, which must not be finished.
     #[inline(always)]
     pub fn from(&mut self, at: usize) -> &mut [T] {
@@ -354,6 +354,12 @@ impl<T> Writer<T> {
             std::slice::from_raw_parts(self.rows.cells.as_ptr().cast::<T>(), self.rows.cells.len())
         }
     }
+    /// The unfinished values and the index of the first one.
+    #[inline(always)]
+    pub fn tail(&mut self) -> (&mut [T], usize) {
+        let base = self.base;
+        (self.from(base), base)
+    }
     /// Finish everything before an index and let other threads read it.
     pub fn open(&mut self, to: usize) {
         self.base = self.base.max(to.min(self.rows.cells.len()));
@@ -366,6 +372,34 @@ impl<T> Writer<T> {
 impl<T> Drop for Writer<T> {
     fn drop(&mut self) {
         self.open(usize::MAX)
+    }
+}
+
+// A writer reads everything and changes what is unfinished.
+impl<T> Index<usize> for Writer<T> {
+    type Output = T;
+    #[inline(always)]
+    fn index(&self, i: usize) -> &T {
+        &self.all()[i]
+    }
+}
+impl<T> IndexMut<usize> for Writer<T> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        &mut self.from(i)[0]
+    }
+}
+impl<T> Index<RangeFrom<usize>> for Writer<T> {
+    type Output = [T];
+    #[inline(always)]
+    fn index(&self, r: RangeFrom<usize>) -> &[T] {
+        &self.all()[r]
+    }
+}
+impl<T> IndexMut<RangeFrom<usize>> for Writer<T> {
+    #[inline(always)]
+    fn index_mut(&mut self, r: RangeFrom<usize>) -> &mut [T] {
+        self.from(r.start)
     }
 }
 
@@ -397,10 +431,6 @@ impl<T: Clone> Shelf<T> {
             rows
         });
         Writer { rows, base: 0 }
-    }
-    /// Let go of all buffers.
-    pub fn clear(&self) {
-        lock(&self.0).clear()
     }
 }
 /// Large working memory of jobs, one piece for each that runs at a time.
