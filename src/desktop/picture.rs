@@ -4,7 +4,8 @@ pub enum Adjustment {
     Rotate,
     Mirror,
     Crop,
-    Zoom,
+    /// In percent.
+    Zoom(i32),
     Aspect,
     Tone(usize, i32),
     Reset,
@@ -98,9 +99,9 @@ impl Picture {
             Adjustment::Rotate => self.turns = (self.turns + 1) % 4,
             Adjustment::Mirror => self.mirror = !self.mirror,
             Adjustment::Crop => self.crop = (self.crop + 1) % RATIOS.len(),
-            Adjustment::Zoom => self.zoom = (self.zoom + 1) % 5,
+            Adjustment::Zoom(v) => self.zoom = ((v - 100) / 25).clamp(0, 4) as usize,
             Adjustment::Aspect => self.aspect = (self.aspect + 1) % RATIOS.len(),
-            Adjustment::Tone(i, d) => self.tone[i] = (self.tone[i] + d).clamp(-10, 10),
+            Adjustment::Tone(i, v) => self.tone[i] = v.clamp(-10, 10),
             Adjustment::Reset => {
                 *self = Self {
                     card: self.card,
@@ -110,38 +111,24 @@ impl Picture {
             }
         }
     }
-    pub(super) fn menu(&self, items: &mut Vec<(String, Action, bool)>) {
+    pub(super) fn menu(&self) -> Vec<(String, Action, bool)> {
         use Adjustment::*;
-        for (label, a) in [
+        let mirror = if self.mirror { "On" } else { "Off" };
+        [
             (format!("Rotate    {}°", 90 * self.turns), Rotate),
-            (
-                format!("Mirror    {}", if self.mirror { "On" } else { "Off" }),
-                Mirror,
-            ),
+            (format!("Mirror    {mirror}"), Mirror),
             (format!("Crop    {}", RATIOS[self.crop].0), Crop),
-            (format!("Zoom    {}%", 100 + self.zoom * 25), Zoom),
             (format!("Aspect    {}", RATIOS[self.aspect].0), Aspect),
-        ] {
-            items.push((label, Action::Adjust(a), false))
-        }
-        for (i, name) in ["Brightness", "Contrast", "Saturation", "Gamma"]
-            .iter()
-            .enumerate()
-        {
-            for d in [-1, 1] {
-                items.push((
-                    format!(
-                        "{}    {}    {:+}",
-                        if d < 0 { "−" } else { "+" },
-                        name,
-                        self.tone[i]
-                    ),
-                    Action::Adjust(Tone(i, d)),
-                    false,
-                ));
-            }
-        }
-        items.push(("Reset picture".into(), Action::Adjust(Reset), false))
+        ]
+        .map(|(label, a)| (label, Action::Adjust(a), false))
+        .into()
+    }
+    pub fn tone(&self, i: usize) -> i32 {
+        self.tone[i]
+    }
+    /// In percent.
+    pub fn zoom(&self) -> i32 {
+        100 + 25 * self.zoom as i32
     }
     fn pixel(&self) -> f64 {
         if self.pixel > 0. { self.pixel } else { 1. }
@@ -296,7 +283,7 @@ fn rotated_mirrored_and_toned() {
     p.adjust(Tone(0, 10));
     p.update(0, 2, 1, &raw);
     assert!(p.pixels[0] > 130);
-    p.adjust(Zoom);
+    p.adjust(Zoom(125));
     p.adjust(Crop);
     p.update(1, 2, 1, &raw);
     assert_eq!(p.pixels.len(), 3);

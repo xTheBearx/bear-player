@@ -26,6 +26,10 @@ pub(super) struct Theme {
     pub outline: Color,
     pub name: Color,
     pub warn: Color,
+    /// The chosen place of a switch: its edge, its plate and its words.
+    pub lock: Color,
+    pub lock_fill: Color,
+    pub on_lock: Color,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Icon {
@@ -99,6 +103,9 @@ impl Look {
             outline: c(0x9a9a9a, 0x5a5a5a),
             name: c(0xa44a18, 0xe0a070),
             warn: c(0xb35c00, 0xe0a040),
+            lock: c(0xb35c00, 0xe0a040),
+            lock_fill: c(0xfff3e0, 0x3a2f1a),
+            on_lock: c(0x7a3e00, 0xffd18a),
         }
     }
 }
@@ -126,7 +133,7 @@ pub(super) fn frame(c: &mut WindowCanvas, r: Rect, color: Color) {
     c.set_draw_color(color);
     let _ = c.draw_rect(r);
 }
-fn round(c: &mut WindowCanvas, r: Rect, radius: i32, color: Color) {
+pub(super) fn round(c: &mut WindowCanvas, r: Rect, radius: i32, color: Color) {
     let d = radius.min(r.width() as i32 / 2).min(r.height() as i32 / 2);
     for y in 0..r.height() as i32 {
         let from = d - y.min(r.height() as i32 - 1 - y);
@@ -142,6 +149,15 @@ fn round(c: &mut WindowCanvas, r: Rect, radius: i32, color: Color) {
             (r.right() - 1 - inset, r.top() + y),
             color,
         );
+    }
+}
+/// The mark of what is on. The place is its left end.
+pub(super) fn tick(c: &mut WindowCanvas, x: i32, y: i32, color: Color) {
+    for i in 0..3 {
+        line(c, (x + i, y + i), (x + i, y + 1 + i), color)
+    }
+    for i in 0..6 {
+        line(c, (x + 3 + i, y + 2 - i), (x + 3 + i, y + 3 - i), color)
     }
 }
 impl Theme {

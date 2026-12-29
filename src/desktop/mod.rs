@@ -8,6 +8,7 @@ mod capture;
 mod card;
 mod compare;
 mod deinterlace;
+mod dials;
 pub mod files;
 mod integration;
 mod library;
@@ -88,6 +89,12 @@ enum Menu {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    /// Leaves the menu as it is. In a menu, a heading or a line.
+    Keep,
+    Slide(dials::Dial),
+    /// The line of the equalizer.
+    Line,
+    Beside(dials::Side),
     DiscButton(usize),
     Browse(Option<usize>),
     Back,
@@ -206,6 +213,18 @@ pub struct Desktop {
     stamp: Option<(u64, Option<std::time::SystemTime>)>,
     tried: Option<(f64, Instant)>,
     hidden: bool,
+    held: Option<dials::Held>,
+    /// The slider that the keys move.
+    focus: Option<dials::Dial>,
+    /// The menu has to show that slider.
+    reveal: bool,
+    /// The last band that was moved.
+    band: Option<usize>,
+    /// The menu is longer than its place.
+    long: bool,
+    /// Switches for the view, the bands and the dynamics.
+    pills: [dials::Pill; 3],
+    beside: dials::Beside,
 }
 impl Player {
     /// The details of the file, and what decodes its video.
@@ -654,6 +673,13 @@ impl Player {
         let old = self.ui.menu.take();
         self.ui.page = 0;
         match a {
+            Action::Keep | Action::Slide(_) | Action::Line | Action::Beside(_) => {
+                if let Action::Beside(side) = a {
+                    self.ui.beside.open = Some(side)
+                }
+                self.ui.menu = old;
+                self.ui.page = page
+            }
             Action::Tab(i) => self.switch_tab(i, false),
             Action::CloseTab => {
                 if self.ui.lib.tabs().next().is_some() {
@@ -764,8 +790,7 @@ impl Player {
                 }
             }
             Action::Sound(control) => {
-                self.sound.adjust(control);
-                self.seek(self.pos);
+                self.retune(control);
                 self.ui.menu = Some(Menu::Sound);
                 self.ui.page = page;
             }
@@ -783,8 +808,7 @@ impl Player {
                 }
             }
             Action::Adjust(a) => {
-                self.ui.picture.adjust(a);
-                self.ui.generation = self.ui.generation.wrapping_add(1);
+                self.repaint(a);
                 self.ui.page = page;
                 self.ui.menu = Some(Menu::Video);
             }
@@ -1039,6 +1063,9 @@ impl Player {
             Action::Track(i) => self.load(i),
             _ => (),
         }
+        if self.ui.menu != old {
+            self.ui.focus = None
+        }
         Ok(())
     }
     fn hit(&self, x: i32, y: i32) -> Option<Action> {
@@ -1237,6 +1264,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             p.ui.full = full;
             p.ui.over = None
         }
+        p.point(cycle);
         view::present(&mut surface, &mut c, &f, &mut p)?;
         for e in events.poll_iter() {
             if matches!(
@@ -1363,6 +1391,21 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     keycode: Some(k),
                     keymod,
                     ..
+                } if !keymod
+                    .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD)
+                    && p.dial_key(
+                        k,
+                        keymod.intersects(
+                            sdl2::keyboard::Mod::LSHIFTMOD | sdl2::keyboard::Mod::RSHIFTMOD,
+                        ),
+                    ) =>
+                {
+                    continue;
+                }
+                Event::KeyDown {
+                    keycode: Some(k),
+                    keymod,
+                    ..
                 } => {
                     let ctrl = keymod
                         .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
@@ -1419,34 +1462,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 {
                     p.ui.bindings.wheel(y).unwrap()
                 }
+                Event::MouseWheel { y, .. } if p.ui.menu.is_some() && p.roll(y) => continue,
                 Event::MouseWheel { y, .. } => {
                     if p.ui.menu.is_some() {
-                        let n =
-                            p.ui.buttons
-                                .iter()
-                                .filter(|(_, a)| {
-                                    matches!(
-                                        a,
-                                        Action::Saved(_)
-                                            | Action::Mark(_)
-                                            | Action::Tab(_)
-                                            | Action::Sort(_)
-                                            | Action::Jump(_)
-                                            | Action::Sync(_)
-                                            | Action::Second(_)
-                                            | Action::Sound(_)
-                                            | Action::Device(_)
-                                            | Action::Chapter(_)
-                                            | Action::Adjust(_)
-                                            | Action::Recent(_)
-                                            | Action::Audio(_)
-                                            | Action::Subtitle(_)
-                                    )
-                                })
-                                .count();
-                        if y > 0 || n > 0 {
-                            p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(4096)
-                        }
+                        // The view limits this to the length of the menu.
+                        p.ui.page = p.ui.page.saturating_add_signed(-(y as isize))
                     } else if p.ui.over.unwrap_or(p.ui.facts && !p.ui.full) {
                         // The view limits this to the length of the text.
                         p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
@@ -1465,8 +1485,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     if mousestate.left() {
                         p.slide(x)
                     } else {
-                        p.ui.dial = None
+                        p.ui.dial = None;
+                        p.release()
                     }
+                    p.pull(x, y);
                     if p.ui.scrub {
                         p.scrub(x)
                     }
@@ -1481,9 +1503,18 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 Event::MouseButtonDown {
                     x,
                     y,
+                    clicks,
                     mouse_btn: sdl2::mouse::MouseButton::Left,
                     ..
                 } => match p.hit(x, y) {
+                    Some(Action::Line) => {
+                        p.grab_line((x, y), clicks % 2 == 0);
+                        continue;
+                    }
+                    Some(Action::Slide(dial)) => {
+                        p.grab(dial, (x, y), clicks % 2 == 0);
+                        continue;
+                    }
                     Some(Action::Track(i)) => {
                         p.ui.drag = Some(i);
                         p.ui.hover = Some(i);
@@ -1505,6 +1536,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 },
                 Event::MouseButtonUp { x, y, .. } => {
                     p.ui.dial = None;
+                    p.release();
                     p.ui.scrub = false;
                     p.ui.hover = None;
                     if let Some(i) = p.ui.drag.take()
@@ -1855,6 +1887,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
     }
+    p.ui.menu = None;
+    dials::exercise(p, &mut c, &font);
     p.action(Action::Menu(Menu::Disc), &mut c).unwrap();
     p.ui.disc_picture = Some(bear_player::dvd::MenuPicture::still(
         160,
