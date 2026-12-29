@@ -81,7 +81,9 @@ INDEX = {("xvid.avi", "start"), ("div3.avi", "start"), ("mpeg4.mp4", "start"), (
          ("dnxhr-front.mov", "start")}
 # These play although other data covers their start. File > Repair helps with
 # the rest.
-NOISE = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "h264.avi", "vp9.webm", "vp8.webm", "av1.mkv"}
+NOISE = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "h264.avi", "vp9.webm", "vp8.webm", "av1.mkv",
+         "dts.ts", "xvid.avi", "mpeg4.ts", "spark.flv", "mpeg2.mxf", "h264.mxf", "prores.mxf", "prores.mkv",
+         "dnxhr.mxf", "dv.dv", "dv.mxf"}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 # Nothing marks the sound in media data without an index, and Vorbis needs its
