@@ -463,6 +463,10 @@ impl<T: Clone> Shelf<T> {
         // Buffers of another size belong to pictures of the past.
         shelf.retain(|r| r.len() == n || Arc::strong_count(r) > 1);
         let found = shelf.iter_mut().find_map(|r| {
+            // One of another size may have come back just now.
+            if r.len() != n {
+                return None;
+            }
             // Nobody else holds it, so nothing refers to its values.
             *Arc::get_mut(r)?.open.get_mut() = 0;
             Some(r.clone())
@@ -608,6 +612,18 @@ mod tests {
         let mut w = Shelf::default().writer(8, 0u8);
         w.open(4);
         w[3] = 1
+    }
+    #[test]
+    fn buffers_have_the_size_asked_for() {
+        // Others release buffers of both sizes meanwhile.
+        let shelf = Arc::new(Shelf::default());
+        let crew = Crew::new(3);
+        for i in 0..5000 {
+            let n = 8 + i / 3 % 2;
+            let w = shelf.writer(n, 0u8);
+            assert_eq!(w.all().len(), n);
+            drop(crew.run(move |_| Some(drop(w))))
+        }
     }
     #[test]
     fn buffers_return_when_nobody_reads_them() {
