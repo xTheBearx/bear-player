@@ -3,6 +3,7 @@ use super::Frame;
 use super::block::{Mi, Tile, modes};
 use super::header::{ALTREF, ALTREF2, BWDREF, GOLDEN, Header, LAST, Sequence};
 use super::tables::*;
+use crate::pool::Field;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -28,6 +29,23 @@ pub struct Saved {
     pub reference: u8,
     pub mv: Mv,
 }
+impl Saved {
+    /// The motion of a block to keep; `past` tells which references come
+    /// before the frame.
+    pub fn of(m: &Mi, past: &[bool; 8]) -> Self {
+        let mut v = Self::default();
+        for (r, mv) in m.refs.into_iter().zip(m.mv) {
+            let small = mv.y.unsigned_abs() <= 4095 && mv.x.unsigned_abs() <= 4095;
+            if r > 0 && past[r as usize & 7] && small {
+                v = Self {
+                    reference: r as u8,
+                    mv,
+                };
+            }
+        }
+        v
+    }
+}
 /// Motion crossing an 8x8 block of the current frame and the number of
 /// frames it spans; zero means none.
 #[derive(Clone, Copy, Default)]
@@ -49,46 +67,34 @@ fn project(mv: Mv, distance: i32, span: u8) -> Mv {
         x: f(mv.x),
     }
 }
-/// Estimate the motion field of a frame from the motion of its references.
-pub fn motion_field(
-    s: &Sequence,
-    h: &Header,
-    refs: &[Option<Arc<Frame>>; 7],
-    field: &mut Vec<Projected>,
-) -> Option<()> {
-    let (w8, h8) = (h.mi_cols / 2, h.mi_rows / 2);
-    field.clear();
-    field.resize(w8 * h8, Projected::default());
+/// A reference whose motion is carried over to the current frame.
+pub struct Source {
+    motion: Field<Saved>,
+    /// Backward references move the other way.
+    sign: i32,
+    /// Frames from the reference to the current frame, and from each of its
+    /// own references to it.
+    distance: i32,
+    spans: [i32; 8],
+}
+/// Find the references that tell about the motion of a frame, in the order in
+/// which they count.
+pub fn sources(s: &Sequence, h: &Header, refs: &[Option<Arc<Frame>>; 7]) -> Option<Vec<Source>> {
+    let mut out = vec![];
     let mut add = |src: usize, sign: i32| -> Option<bool> {
         let r = refs[src - 1].as_ref()?;
-        if (r.header.mi_rows, r.header.mi_cols) != (h.mi_rows, h.mi_cols) || r.header.intra {
+        let same = (r.header.mi_rows, r.header.mi_cols) == (h.mi_rows, h.mi_cols);
+        let Some(motion) = r.motion.clone().filter(|_| same) else {
             return Some(false);
-        }
-        let to_cur = s.distance(h.hints[src], h.order);
-        if to_cur.abs() > MAX_DISTANCE {
-            return Some(true);
-        }
-        let spans: [i32; 8] = std::array::from_fn(|i| s.distance(h.hints[src], r.header.hints[i]));
-        for (y, row) in r.motion.chunks_exact(w8).enumerate() {
-            for (x, v) in row.iter().enumerate() {
-                let span = spans[v.reference as usize];
-                if v.reference == 0 || !(1..=MAX_DISTANCE).contains(&span) {
-                    continue;
-                }
-                let p = project(v.mv, to_cur * sign, span as u8);
-                let place = |at: usize, delta: i16, max: usize, off: i32| {
-                    let base = (at & !7) as i32;
-                    let v = at as i32 + sign * (delta as i32 / 64);
-                    (v >= 0 && v < max as i32 && v >= base - off && v < base + 8 + off)
-                        .then_some(v as usize)
-                };
-                if let (Some(py), Some(px)) = (place(y, p.y, h8, 0), place(x, p.x, w8, 8)) {
-                    field[py * w8 + px] = Projected {
-                        span: span as u8,
-                        mv: v.mv,
-                    };
-                }
-            }
+        };
+        let distance = s.distance(h.hints[src], h.order);
+        if distance.abs() <= MAX_DISTANCE {
+            out.push(Source {
+                motion,
+                sign,
+                distance,
+                spans: std::array::from_fn(|i| s.distance(h.hints[src], r.header.hints[i])),
+            });
         }
         Some(true)
     };
@@ -105,7 +111,38 @@ pub fn motion_field(
     if left >= 0 {
         add(LAST + 1, -1)?;
     }
-    Some(())
+    Some(out)
+}
+/// Estimate the motion field for 8 rows of 8x8 blocks, which motion never
+/// leaves up or down. The field holds the rows of the whole frame.
+pub fn motion_rows(sources: &[Source], h: &Header, top: usize, field: &mut [Projected]) {
+    let (w8, h8) = (h.mi_cols / 2, h.mi_rows / 2);
+    let end = (top + 8).min(h8);
+    field[top * w8..end * w8].fill(Projected::default());
+    for r in sources {
+        let motion = r.motion.get(end);
+        for (y, row) in motion.chunks_exact(w8).enumerate().take(end).skip(top) {
+            for (x, v) in row.iter().enumerate() {
+                let span = r.spans[v.reference as usize];
+                if v.reference == 0 || !(1..=MAX_DISTANCE).contains(&span) {
+                    continue;
+                }
+                let p = project(v.mv, r.distance * r.sign, span as u8);
+                let place = |at: usize, delta: i16, max: usize, off: i32| {
+                    let base = (at & !7) as i32;
+                    let v = at as i32 + r.sign * (delta as i32 / 64);
+                    (v >= 0 && v < max as i32 && v >= base - off && v < base + 8 + off)
+                        .then_some(v as usize)
+                };
+                if let (Some(py), Some(px)) = (place(y, p.y, h8, 0), place(x, p.x, w8, 8)) {
+                    field[py * w8 + px] = Projected {
+                        span: span as u8,
+                        mv: v.mv,
+                    };
+                }
+            }
+        }
+    }
 }
 
 /// Candidate vectors of a block with the contexts derived from them.
@@ -163,16 +200,16 @@ fn has_new(mode: u8) -> bool {
     )
 }
 
-impl Tile<'_> {
+impl Tile<'_, '_> {
     pub fn inside(&self, row: isize, col: isize) -> bool {
-        let r = &self.area;
+        let r = &self.c.area;
         row >= r.top as isize
             && row < r.bottom as isize
             && col >= r.left as isize
             && col < r.right as isize
     }
     pub fn at(&self, row: usize, col: usize) -> &Mi {
-        &self.mi[row * self.stride + col]
+        &self.m.mi[row * self.m.stride + col]
     }
     fn lower(&self, mv: Mv) -> Mv {
         if self.h.high_precision {

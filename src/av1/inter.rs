@@ -1,8 +1,9 @@
 //! Inter prediction (section 7.11.3 of the specification).
 use super::Frame;
-use super::block::{Compound, Mi, Motion, Tile, modes};
+use super::block::{Compound, Mi, Motion, modes};
 use super::header::{Header, Sequence};
 use super::intra::Place;
+use super::paint::Paint;
 use super::tables::*;
 use super::warp;
 use crate::mc::term8;
@@ -158,7 +159,7 @@ fn distance_weights(first: i32, second: i32) -> [i32; 2] {
     [w[order] as i32, w[1 - order] as i32]
 }
 
-impl Tile<'_> {
+impl Paint<'_> {
     pub fn predict_inter_block(&mut self) {
         let b = &self.b;
         let size = b.mi.size as usize;
@@ -245,7 +246,7 @@ impl Tile<'_> {
         // Fractional bits left in compound predictions.
         let post = if depth == 12 { 2 } else { 4 };
         let max = (1 << depth) - 1;
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         let p = &mut self.planes[plane];
         let stride = p.stride;
         let out = p.from(x, y);
@@ -331,8 +332,7 @@ impl Tile<'_> {
         let first = if depth == 12 { 5 } else { 3 };
         let round = [first, if compound { 7 } else { 14 - first }];
         let max = (1 << depth) - 1;
-        let src = &frame.planes[a.plane];
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         for y in (0..a.h).step_by(8) {
             for x in (0..a.w).step_by(8) {
                 let px = ((a.x + x + 4) << sx) as i64;
@@ -341,6 +341,8 @@ impl Tile<'_> {
                 let dx = (m[2] * px + m[3] * py + m[0]) >> sx;
                 let dy = (m[4] * px + m[5] * py + m[1]) >> sy;
                 let at = [(dx >> 16) - 7, (dy >> 16) - 7];
+                frame.wait(at[1] + 15, a.plane);
+                let src = frame.planes[a.plane].view();
                 let (view, stride) = window(src, at, [15, 15], &mut t.edge);
                 let mut out = [[0; 8]; 8];
                 let frac = [(dx & 0xffff) as i32, (dy & 0xffff) as i32];
@@ -392,7 +394,7 @@ impl Tile<'_> {
         let x = ((a.x as i64) << 4) + ((2 * mv.x as i64) >> sx);
         let y = ((a.y as i64) << 4) + ((2 * mv.y as i64) >> sy);
         let r = mi.refs[list];
-        let t = &mut *self.t.inter;
+        let t = &mut self.t.inter;
         let scale = match r {
             ..=0 => None,
             _ => Some(&self.scales[r as usize - 1]).filter(|s| !s.same()),
@@ -412,7 +414,9 @@ impl Tile<'_> {
             let cols = (((w as i64 - 1) * step_x + 1023 + 1023) >> 10) as usize + 8;
             let rows = (((h as i64 - 1) * step_y + 1023) >> 10) as usize + 8;
             let at = [(x >> 10) - 3, (y >> 10) - 3];
-            let (src, stride) = window(&frame.planes[a.plane], at, [cols, rows], &mut t.edge);
+            frame.wait(at[1] + rows as i64, a.plane);
+            let source = frame.planes[a.plane].view();
+            let (src, stride) = window(source, at, [cols, rows], &mut t.edge);
             let from = [x & 1023, y & 1023];
             let second = if matches!(to, To::List(_)) {
                 7
@@ -460,19 +464,21 @@ impl Tile<'_> {
         let need = [w + 7, h + 7];
         let (src, stride) = if r <= 0 {
             // Intra block copy reads the picture being written.
-            let mut p = std::mem::take(&mut self.planes[a.plane]);
-            let size = (p.w, p.h);
-            p.w = self.h.mi_cols * 4 >> sx;
-            p.h = self.h.mi_rows * 4 >> sy;
-            copy_window(&p, at, need, &mut t.edge);
-            (p.w, p.h) = size;
-            self.planes[a.plane] = p;
+            let p = &self.planes[a.plane];
+            let p = Plane {
+                data: &p.data[..],
+                stride: p.stride,
+                w: self.h.mi_cols * 4 >> sx,
+                h: self.h.mi_rows * 4 >> sy,
+            };
+            copy_window(p, at, need, &mut t.edge);
             (&t.edge[..], EDGE)
         } else {
             let Some(frame) = self.refs[r as usize - 1].as_deref() else {
                 return;
             };
-            window(&frame.planes[a.plane], at, need, &mut t.edge)
+            frame.wait(at[1] + need[1] as i64, a.plane);
+            window(frame.planes[a.plane].view(), at, need, &mut t.edge)
         };
         let (put, prepare) = if self.s.depth == 8 {
             (put::<1> as Put, prepare::<1> as Prepare)
@@ -591,7 +597,7 @@ impl Tile<'_> {
 
 /// Reference samples starting at a position that may lie outside.
 fn window<'a>(
-    p: &'a Plane,
+    p: Plane<&'a [u16]>,
     at: [i64; 2],
     size: [usize; 2],
     edge: &'a mut [u16; EDGE * EDGE],
@@ -604,7 +610,7 @@ fn window<'a>(
     (&edge[..], EDGE)
 }
 /// Copy reference samples, repeating those at the borders.
-fn copy_window(p: &Plane, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
+fn copy_window(p: Plane<&[u16]>, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
     let left = (-at[0]).clamp(0, w as i64) as usize;
     let have = (p.w as i64 - at[0].max(0)).clamp(0, (w - left) as i64) as usize;
     for (i, line) in edge.chunks_exact_mut(EDGE).take(h).enumerate() {

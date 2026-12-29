@@ -1,4 +1,8 @@
 //! AV1 decoder written from the AV1 bitstream specification.
+//!
+//! Most frames continue with the probabilities that an earlier one ends with.
+//! Jobs that run side by side therefore parse such a frame as a whole before
+//! they reconstruct it, while other jobs parse the next.
 mod block;
 mod cdef;
 mod cdf;
@@ -9,20 +13,32 @@ mod header;
 mod inter;
 mod intra;
 mod mvpred;
+mod paint;
+mod post;
 mod residual;
 mod restore;
 mod symbol;
 mod tables;
 mod transform;
 mod warp;
+use crate::codec::Shot;
 use crate::color::{Chroma, Signal};
 use crate::planar::{self, Plane};
+use crate::pool::{
+    Crew, Field, FieldWriter, Finish, Later, Progress, Promise, Rows, Shelf, Ticket, Tools, Writer,
+    promise,
+};
 use crate::{Media, bits::Bits};
-use block::{Area, Mi, Restore, Scratch};
+use block::{Area, Cursor, Maps, Scratch, Tile};
 use cdf::Cdfs;
 use header::{Grain, Header, INTRA_ONLY, KEY, Refs, Sequence};
 use mvpred::{Projected, Saved};
-use std::sync::Arc;
+use paint::{Easel, Paint};
+use post::Post;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Obu<'a> {
@@ -168,29 +184,27 @@ pub fn key(data: &[u8]) -> Option<bool> {
     Some(false)
 }
 
-/// A decoded picture and the state later frames may continue from.
+/// A picture, which a job may still be decoding, and the state later frames
+/// may continue from.
 pub struct Frame {
     header: Header,
     sequence: Arc<Sequence>,
-    planes: [Plane; 3],
-    motion: Vec<Saved>,
-    segments: Vec<u8>,
-    cdf: Box<Cdfs>,
+    planes: [Plane<Arc<Rows<u16>>>; 3],
+    /// Finished lines of luma samples, also in the other planes.
+    lines: Arc<Progress>,
+    motion: Option<Field<Saved>>,
+    segments: Option<Field<u8>>,
+    cdf: Later<Box<Cdfs>>,
 }
 impl Frame {
     /// Stand-in for a reference that never arrived.
-    fn grey(sequence: &Arc<Sequence>, order: usize) -> Self {
+    fn grey(sequence: &Arc<Sequence>, order: usize, shop: &Shop) -> Self {
         let (w, h) = (sequence.width, sequence.height);
-        let mut planes: [Plane; 3] = Default::default();
-        for (i, p) in planes.iter_mut().enumerate().take(sequence.planes()) {
-            let (sx, sy) = if i > 0 {
-                (sequence.sx, sequence.sy)
-            } else {
-                (0, 0)
-            };
-            p.resize((w + sx) >> sx, (h + sy) >> sy);
-            p.data.fill(1 << (sequence.depth - 1));
-        }
+        let planes = std::array::from_fn(|i| {
+            let mut p = shop.plane(sequence, i, w, h);
+            p.from(0, 0).fill(1 << (sequence.depth - 1));
+            p.share()
+        });
         let header = Header {
             order,
             kind: INTRA_ONLY,
@@ -205,44 +219,83 @@ impl Frame {
             gm: [(0, header::IDENTITY); 8],
             ..Header::default()
         };
+        let lines = Arc::new(Progress::default());
+        lines.finish();
         Self {
             header,
             sequence: sequence.clone(),
             planes,
-            motion: vec![],
-            segments: vec![],
-            cdf: Cdfs::default_for(0),
+            lines,
+            motion: None,
+            segments: None,
+            cdf: Later::known(Cdfs::default_for(0)),
         }
     }
+    /// Wait for the lines of a plane before `end`, which may be outside.
+    #[inline(always)]
+    fn wait(&self, end: i64, plane: usize) {
+        let sy = if plane > 0 { self.sequence.sy } else { 0 };
+        let lines = end.clamp(1, self.planes[plane].h as i64) as usize;
+        self.lines.wait((lines << sy).min(self.planes[0].h))
+    }
 }
-/// Storage used while decoding a frame, kept for the next one.
+/// Buffers of all frames and working memory of all jobs.
+#[derive(Default)]
+struct Shop {
+    samples: [Shelf<u16>; 2],
+    motion: Shelf<Saved>,
+    segments: Shelf<u8>,
+    tools: Tools,
+}
+impl Shop {
+    /// A plane of a frame, given the size of luma. Its samples are old ones.
+    fn plane(&self, s: &Sequence, i: usize, w: usize, h: usize) -> Plane<Writer<u16>> {
+        let (sx, sy) = if i > 0 { (s.sx, s.sy) } else { (0, 0) };
+        let (w, h) = if i < s.planes() {
+            ((w + sx) >> sx, (h + sy) >> sy)
+        } else {
+            (0, 0)
+        };
+        Plane::new(w, h, &self.samples[(i > 0) as usize])
+    }
+}
+/// Working memory of a job.
 #[derive(Default)]
 struct Work {
-    planes: [Plane; 3],
-    spare: Plane,
-    mi: Vec<Mi>,
-    /// Length of rows of `mi` and of the other maps in 4x4 units.
-    stride: usize,
-    inter_tx: Vec<u8>,
-    lf_tx: [Vec<u8>; 2],
-    cdef: Vec<i8>,
-    restore: [Vec<Restore>; 3],
-    previous: Option<Arc<Frame>>,
+    maps: Maps,
     scratch: Scratch,
-    scales: [inter::Scale; 7],
+    easel: Easel,
     field: Vec<Projected>,
-    restoration: Box<restore::Buffers>,
 }
-#[derive(Default)]
+/// All that a job needs to decode a frame.
+struct Task {
+    s: Arc<Sequence>,
+    h: Header,
+    tiles: Vec<Vec<u8>>,
+    refs: [Option<Arc<Frame>>; 7],
+    scales: [inter::Scale; 7],
+    /// Where motion vectors are predicted from.
+    sources: Vec<mvpred::Source>,
+    /// Probabilities to start with, unless they are the usual ones.
+    cdf: Option<Later<Box<Cdfs>>>,
+    after: Promise<Box<Cdfs>>,
+    /// Segments of an earlier frame, if they can predict.
+    previous: Option<Field<u8>>,
+    segments: Option<FieldWriter<u8>>,
+    motion: Option<FieldWriter<Saved>>,
+    planes: [Plane<Writer<u16>>; 3],
+    /// This must come last, so that it ends when all is written.
+    lines: Finish,
+}
+#[derive(Default, Clone)]
 pub(crate) struct Decoder {
     sequence: Option<Arc<Sequence>>,
     refs: Refs,
-    work: Work,
-    /// Planes of frames no longer needed.
-    free: Vec<[Plane; 3]>,
+    shop: Arc<Shop>,
     /// Set when the last packet was decoded but shows no picture.
     pub hidden: bool,
 }
+type Shown = Option<(Arc<Frame>, Grain)>;
 /// A frame whose tiles are being collected.
 struct Pending<'a> {
     header: Header,
@@ -284,12 +337,72 @@ impl Decoder {
         self.refs = Default::default();
         self.hidden = false;
     }
+    /// The state between two packets, to go back to.
+    pub(crate) fn save(&self) -> Self {
+        self.clone()
+    }
+    /// Start jobs that decode the frames of a packet. The result is that of
+    /// the last one. None if the packet needs `packet`, which the caller must
+    /// then apply to the state before.
+    pub(crate) fn start(
+        &mut self,
+        m: &mut Media,
+        data: &[u8],
+        crew: &Crew,
+        wanted: bool,
+    ) -> Option<Ticket<Shot>> {
+        let mut tasks = vec![];
+        let shown = self.frames(data, &mut |task| {
+            tasks.push(task);
+            Some(())
+        })?;
+        match &shown {
+            None => self.hidden = true,
+            Some((f, _)) if m.w == 0 => (m.w, m.h) = (f.planes[0].w, f.planes[0].h),
+            _ => (),
+        }
+        let (mut m, shop, many) = (m.apart(), self.shop.clone(), crew.size() > 1);
+        let last = tasks.pop();
+        let run = |task: Task| {
+            let shop = shop.clone();
+            crew.run(move |stop| task.run(&shop, many, Some(stop)))
+        };
+        let before: Vec<_> = tasks.into_iter().map(run).collect();
+        let shop = shop.clone();
+        Some(crew.run(move |stop| {
+            if let Some(task) = last {
+                task.run(&shop, many, Some(stop))?
+            }
+            for t in before {
+                t.wait()?
+            }
+            let mut shot = Shot::default();
+            if let Some((f, grain)) = shown {
+                f.lines.wait(usize::MAX);
+                shot.show(wanted, move || {
+                    output(&mut m, &f, &grain, &shop.tools).map(|_| m)
+                })?
+            }
+            Some(shot)
+        }))
+    }
     /// Decode a temporal unit and queue the last picture it shows, which is
     /// the one of the highest spatial layer.
     pub(crate) fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<()> {
+        let shop = self.shop.clone();
+        let shown = self.frames(data, &mut |task| task.run(&shop, false, None))?;
+        let Some((frame, grain)) = shown else {
+            self.hidden = true;
+            return Some(());
+        };
+        output(m, &frame, &grain, &shop.tools)
+    }
+    /// Give the tasks of a temporal unit to `run`, and find the last picture
+    /// it shows.
+    fn frames(&mut self, data: &[u8], run: &mut dyn FnMut(Task) -> Option<()>) -> Option<Shown> {
         self.hidden = false;
         let mut pending: Option<Pending> = None;
-        let mut shown: Option<(Arc<Frame>, Grain)> = None;
+        let mut shown: Shown = None;
         for obu in split(data)? {
             let layers = self.sequence.as_ref().map_or(0, |s| s.points[0].0);
             let extended = obu.temporal_id != 0 || obu.spatial_id != 0;
@@ -327,7 +440,7 @@ impl Decoder {
                     if obu.kind == 6 {
                         let rest = obu.payload.get(b.pos.div_ceil(8)..)?;
                         if p.group(rest)? {
-                            let f = self.finish(p)?;
+                            let f = self.finish(p, run)?;
                             if f.header.show {
                                 let grain = f.header.grain.clone();
                                 shown = Some((f, grain));
@@ -339,7 +452,7 @@ impl Decoder {
                 }
                 4 => {
                     if pending.as_mut()?.group(obu.payload)? {
-                        let f = self.finish(pending.take()?)?;
+                        let f = self.finish(pending.take()?, run)?;
                         if f.header.show {
                             let grain = f.header.grain.clone();
                             shown = Some((f, grain));
@@ -352,43 +465,7 @@ impl Decoder {
         if pending.is_some() {
             return None;
         }
-        let Some((frame, grain)) = shown else {
-            self.hidden = true;
-            return Some(());
-        };
-        self.output(m, &frame, &grain)
-    }
-    fn output(&mut self, m: &mut Media, f: &Frame, grain: &Grain) -> Option<()> {
-        let s = &f.sequence;
-        let (w, h) = (f.header.upscaled, f.header.height);
-        let mut noisy;
-        let mut planes = &f.planes;
-        if grain.apply {
-            noisy = self.free.pop().unwrap_or_default();
-            for (o, p) in noisy.iter_mut().zip(planes) {
-                o.clone_from(p);
-            }
-            grain::apply(grain, s, &mut noisy, w, h);
-            planes = &noisy;
-        }
-        let mut signal = m.signal;
-        signal.full = s.full;
-        if let Some([primaries, transfer, matrix]) = s.color {
-            signal = Signal {
-                full: s.full,
-                primaries: primaries as usize,
-                transfer: transfer as usize,
-                matrix: matrix as usize,
-            };
-        }
-        let chroma = match (s.mono, s.sx, s.sy) {
-            (true, ..) => Chroma::Mono,
-            (_, 1, 1) => Chroma::C420,
-            (_, 1, _) => Chroma::C422,
-            _ if s.color.is_some_and(|c| c[2] == 0) => Chroma::Rgb,
-            _ => Chroma::C444,
-        };
-        planar::show(m, &planes[..s.planes()], s.depth, chroma, signal)
+        Some(shown)
     }
     /// References announced with another order hint were lost.
     fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) -> Option<()> {
@@ -400,16 +477,19 @@ impl Decoder {
                 if s.width.max(s.height) > header::MAX_SIZE {
                     return None;
                 }
-                *slot = Some(Arc::new(Frame::grey(s, order)));
+                *slot = Some(Arc::new(Frame::grey(s, order, &self.shop)));
             }
         }
         Some(())
     }
-    /// Decode all tiles of a frame, filter it and update the references.
-    fn finish(&mut self, p: Pending) -> Option<Arc<Frame>> {
+    /// Let `run` decode a frame and update the references.
+    fn finish(
+        &mut self,
+        p: Pending,
+        run: &mut dyn FnMut(Task) -> Option<()>,
+    ) -> Option<Arc<Frame>> {
         let s = self.sequence.clone()?;
         let mut h = p.header;
-        let w = &mut self.work;
         let refs: [Option<Arc<Frame>>; 7] = std::array::from_fn(|i| {
             if h.intra {
                 None
@@ -417,191 +497,274 @@ impl Decoder {
                 self.refs[h.ref_idx[i]].clone()
             }
         });
-        w.prepare(&s, &h, &refs)?;
-        let primary = h.primary.and_then(|i| self.refs[h.ref_idx[i]].clone());
-        w.previous = primary.clone().filter(|f| {
-            h.seg_enabled
-                && (f.header.mi_cols, f.header.mi_rows) == (h.mi_cols, h.mi_rows)
-                && !f.segments.is_empty()
-        });
-        let start = match &primary {
-            Some(f) => f.cdf.restart(),
-            None if h.primary.is_none() => Cdfs::default_for(h.q),
-            None => return None,
-        };
-        let mut saved = None;
-        let columns = h.tile_cols.len() - 1;
-        for (i, data) in p.tiles.iter().enumerate() {
-            let (row, col) = (i / columns, i % columns);
-            let area = Area {
-                top: h.tile_rows[row],
-                bottom: h.tile_rows[row + 1],
-                left: h.tile_cols[col],
-                right: h.tile_cols[col + 1],
-            };
-            let cdf = block::decode_tile(&s, &h, &refs, w, start.clone(), area, data)?;
-            if h.frame_end_update && i == h.context_tile {
-                saved = Some(cdf);
+        let mut scales: [inter::Scale; 7] = Default::default();
+        let mut sources = vec![];
+        if !h.intra {
+            for (scale, r) in scales.iter_mut().zip(&refs) {
+                *scale = inter::usable(&s, &h, r.as_ref()?)?;
+            }
+            if h.ref_mvs {
+                sources = mvpred::sources(&s, &h, &refs)?;
             }
         }
-        let cdf = saved.unwrap_or(start);
-        let planes = w.post_filter(&s, &h, &mut self.free);
-        let motion = w.motion(&s, &h);
-        let segments = w.segments(&h);
-        w.previous = None;
-        // Later frames only need the geometry of the tiles while decoding.
-        h.tile_cols = vec![];
-        h.tile_rows = vec![];
-        let refresh = h.refresh;
+        let primary = match h.primary {
+            Some(i) => Some(self.refs[h.ref_idx[i]].clone()?),
+            None => None,
+        };
+        let previous = primary.as_ref().filter(|f| {
+            h.seg_enabled && (f.header.mi_cols, f.header.mi_rows) == (h.mi_cols, h.mi_rows)
+        });
+        let previous = previous.and_then(|f| f.segments.clone());
+        let segments = (h.seg_enabled && h.seg_update_map)
+            .then(|| FieldWriter::new(self.shop.segments.writer(h.mi_rows * h.mi_cols, 0)));
+        let motion = (!h.intra).then(|| {
+            let cells = h.mi_rows * h.mi_cols / 4;
+            FieldWriter::new(self.shop.motion.writer(cells, Saved::default()))
+        });
+        let planes = std::array::from_fn(|i| self.shop.plane(&s, i, h.upscaled, h.height));
+        let lines = Finish(Default::default());
+        let (after, cdf) = promise();
+        let tile_cols = std::mem::take(&mut h.tile_cols);
+        let tile_rows = std::mem::take(&mut h.tile_rows);
         let f = Arc::new(Frame {
-            header: h,
-            sequence: s,
-            planes,
-            motion,
-            segments,
+            // Later frames do not need the geometry of the tiles.
+            header: h.clone(),
+            sequence: s.clone(),
+            planes: planes.each_ref().map(Plane::share),
+            lines: lines.0.clone(),
+            motion: motion.as_ref().map(FieldWriter::field),
+            segments: match &segments {
+                Some(w) => Some(w.field()),
+                None => previous.clone(),
+            },
             cdf,
         });
-        // Replaced references can be used again once nothing else holds them.
-        drop((refs, primary));
+        let refresh = h.refresh;
+        (h.tile_cols, h.tile_rows) = (tile_cols, tile_rows);
+        run(Task {
+            s,
+            h,
+            tiles: p.tiles.into_iter().map(<[u8]>::to_vec).collect(),
+            refs,
+            scales,
+            sources,
+            cdf: primary.map(|f| f.cdf.clone()),
+            after,
+            previous,
+            segments,
+            motion,
+            planes,
+            lines,
+        })?;
         for (i, slot) in self.refs.iter_mut().enumerate() {
-            if refresh >> i & 1 == 1
-                && let Some(old) = slot.replace(f.clone())
-                && let Some(old) = Arc::into_inner(old)
-                && self.free.len() < 4
-            {
-                self.free.push(old.planes);
+            if refresh >> i & 1 == 1 {
+                *slot = Some(f.clone())
             }
         }
         Some(f)
     }
 }
-impl Work {
-    fn prepare(&mut self, s: &Sequence, h: &Header, refs: &[Option<Arc<Frame>>; 7]) -> Option<()> {
-        self.stride = h.mi_cols.next_multiple_of(32);
-        let rows = h.mi_rows.next_multiple_of(32);
-        let cells = self.stride * rows;
-        for (i, p) in self.planes.iter_mut().enumerate() {
-            let (sx, sy) = if i > 0 { (s.sx, s.sy) } else { (0, 0) };
-            if i < s.planes() {
-                p.resize((h.width + sx) >> sx, (h.height + sy) >> sy);
-            } else {
-                *p = Plane::default();
-            }
-        }
-        self.mi.clear();
-        self.mi.resize(cells, Mi::EMPTY);
-        self.inter_tx.resize(cells, 0);
-        for v in &mut self.lf_tx {
-            v.resize(cells, 0);
-        }
-        self.cdef.clear();
-        self.cdef.resize(cells / 256, -1);
-        for (i, v) in self.restore.iter_mut().enumerate() {
-            v.clear();
-            if i < s.planes() && h.lr_type[i] != header::NONE {
-                let (a, b) = block::restore_units(s, h, i);
-                v.resize(a * b, Restore::default());
-            }
-        }
-        self.field.clear();
-        if !h.intra {
-            for (scale, r) in self.scales.iter_mut().zip(refs) {
-                *scale = inter::usable(s, h, r.as_ref()?)?;
-            }
-            if h.ref_mvs {
-                mvpred::motion_field(s, h, refs, &mut self.field)?;
-            }
-        }
-        Some(())
+/// Blocks of a row of superblocks in a tile.
+struct Part {
+    /// Number of blocks up to its end.
+    blocks: usize,
+    area: Area,
+    /// Lines above the end of the row, if it is the last tile there.
+    lines: Option<usize>,
+}
+impl Task {
+    /// Decode a frame. None if it is damaged. If there are `many` jobs at a
+    /// time, others should not wait long for the results.
+    fn run(self, shop: &Shop, many: bool, stop: Option<&Arc<AtomicBool>>) -> Option<()> {
+        let mut work = shop.tools.take::<Work>();
+        let done = self.decode(shop, many, stop, &mut work);
+        work.scratch.log.clear();
+        shop.tools.give(work);
+        done
     }
-    /// Apply the filters of a frame and hand over its planes.
-    fn post_filter(&mut self, s: &Sequence, h: &Header, free: &mut Vec<[Plane; 3]>) -> [Plane; 3] {
-        let stride = self.stride;
-        deblock::filter(s, h, &mut self.planes, &self.mi, &self.lf_tx, stride);
-        let restored = h.lr_type != [header::NONE; 3];
-        let mut out = free.pop().unwrap_or_default();
-        if h.cdef {
-            for (o, p) in out.iter_mut().zip(&self.planes) {
-                o.clone_from(p);
-            }
-            cdef::filter(s, h, &self.planes, &mut out, &self.mi, stride, &self.cdef);
-        } else if restored {
-            for (o, p) in out.iter_mut().zip(&self.planes) {
-                o.clone_from(p);
-            }
-        } else {
-            std::mem::swap(&mut out, &mut self.planes);
+    fn decode(
+        mut self,
+        shop: &Shop,
+        many: bool,
+        stop: Option<&Arc<AtomicBool>>,
+        work: &mut Work,
+    ) -> Option<()> {
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
+        let (s, h) = (&*self.s, &self.h);
+        let Work {
+            maps,
+            scratch,
+            easel,
+            field,
+        } = work;
+        maps.prepare(s, h);
+        for v in &mut easel.lf_tx {
+            v.resize(maps.mi.len(), 0);
         }
-        if h.upscaled != h.width {
-            restore::upscale(s, h, &mut out, &mut self.spare);
-            if restored {
-                restore::upscale(s, h, &mut self.planes, &mut self.spare);
-            }
+        field.clear();
+        if h.ref_mvs && !h.intra {
+            field.resize(h.mi_rows * h.mi_cols / 4, Projected::default())
         }
-        if restored {
-            let mut done = free.pop().unwrap_or_default();
-            for i in 0..3 {
-                done[i].clone_from(&out[i]);
-                let (before, units) = (&self.planes[i], &self.restore[i]);
-                restore::filter(
-                    s,
-                    h,
-                    i,
-                    before,
-                    &out[i],
-                    &mut done[i],
-                    units,
-                    &mut self.restoration,
-                );
-            }
-            free.push(std::mem::replace(&mut out, done));
-        }
-        out
-    }
-    /// Motion kept for later frames, one vector for each 8x8 block.
-    fn motion(&self, s: &Sequence, h: &Header) -> Vec<Saved> {
-        if h.intra {
-            return vec![];
+        let start = match &self.cdf {
+            Some(cdf) => cdf.get()?.restart(),
+            None => Cdfs::default_for(h.q),
+        };
+        let mut after = Some(self.after);
+        let split = many && h.frame_end_update;
+        if !h.frame_end_update {
+            after.take()?.keep(start.clone())
         }
         let past: [bool; 8] = std::array::from_fn(|i| s.distance(h.hints[i], h.order) < 0);
-        let mut out = Vec::with_capacity(h.mi_rows * h.mi_cols / 4);
-        for row in self
-            .mi
-            .chunks_exact(self.stride)
-            .take(h.mi_rows)
-            .skip(1)
-            .step_by(2)
-        {
-            out.extend(row[..h.mi_cols].iter().skip(1).step_by(2).map(|m| {
-                let mut v = Saved::default();
-                for (r, mv) in m.refs.into_iter().zip(m.mv) {
-                    let small = mv.y.unsigned_abs() <= 4095 && mv.x.unsigned_abs() <= 4095;
-                    if r > 0 && past[r as usize] && small {
-                        v = Saved {
-                            reference: r as u8,
-                            mv,
-                        };
+        let mut post = Post::new(s, h, &mut self.planes, &self.lines.0, shop, many);
+        let mut parts: Vec<Part> = vec![];
+        let columns = h.tile_cols.len() - 1;
+        let n = if s.sb128 { 32 } else { 16 };
+        for (k, rows) in h.tile_rows.windows(2).enumerate() {
+            scratch.above.reset(maps.stride);
+            let mut tiles: Vec<_> = (h.tile_cols.windows(2).enumerate())
+                .map(|(i, cols)| {
+                    let area = Area {
+                        top: rows[0],
+                        bottom: rows[1],
+                        left: cols[0],
+                        right: cols[1],
+                    };
+                    let data = &self.tiles[k * columns + i];
+                    Cursor::new(h, area, start.clone(), data)
+                })
+                .collect();
+            for row in (rows[0]..rows[1]).step_by(n) {
+                let end = (row + n).min(h.mi_rows);
+                if !field.is_empty() {
+                    for top in (row / 2..end / 2).step_by(8) {
+                        mvpred::motion_rows(&self.sources, h, top, field)
                     }
                 }
-                v
-            }));
+                let previous = self.previous.as_ref().map(|f| f.get(end));
+                for (i, cursor) in tiles.iter_mut().enumerate() {
+                    let area = cursor.area;
+                    let mut t =
+                        Tile::new(s, h, cursor, maps, previous, &self.scales, field, scratch);
+                    for col in (area.left..area.right).step_by(n) {
+                        t.superblock(row, col)?;
+                        if split {
+                            continue;
+                        }
+                        let log = &mut t.t.log;
+                        let (mi, inter_tx) = (&t.m.mi, &t.m.inter_tx);
+                        let (planes, refs) = (&mut *post.canvas, &self.refs);
+                        Paint::new(s, h, area, planes, mi, inter_tx, refs, &self.scales, easel)
+                            .blocks(log, &mut Default::default(), log.len());
+                        log.clear()
+                    }
+                    if !t.intact() {
+                        return None;
+                    }
+                    let lines = (i + 1 == columns).then_some(4 * (row + n));
+                    if split {
+                        parts.push(Part {
+                            blocks: scratch.log.len(),
+                            area,
+                            lines,
+                        })
+                    } else if let Some(end) = lines {
+                        post.step(maps, &easel.lf_tx, end, shop)
+                    }
+                }
+                if let Some(to) = &mut self.segments {
+                    for r in row..end {
+                        let from = &maps.mi[r * maps.stride..][..h.mi_cols];
+                        for (to, m) in to.cells.from(r * h.mi_cols).iter_mut().zip(from) {
+                            *to = m.segment
+                        }
+                    }
+                    to.finish(end, h.mi_cols)
+                }
+                if let Some(to) = &mut self.motion {
+                    for r in (row..end).step_by(2) {
+                        // The last of each group of four blocks counts.
+                        let from = &maps.mi[(r + 1) * maps.stride..][..h.mi_cols];
+                        let to = &mut to.cells.from(r / 2 * h.mi_cols / 2)[..h.mi_cols / 2];
+                        for (to, m) in to.iter_mut().zip(from.iter().skip(1).step_by(2)) {
+                            *to = Saved::of(m, &past)
+                        }
+                    }
+                    to.finish(end / 2, h.mi_cols / 2)
+                }
+                if stopped() {
+                    return None;
+                }
+            }
+            if (k * columns..(k + 1) * columns).contains(&h.context_tile)
+                && let Some(after) = after.take()
+            {
+                after.keep(tiles.swap_remove(h.context_tile % columns).cdf)
+            }
         }
-        out
+        if let Some(after) = after {
+            after.keep(start)
+        }
+        let mut at = Default::default();
+        for part in parts {
+            let planes = &mut *post.canvas;
+            let (mi, inter_tx) = (&maps.mi, &maps.inter_tx);
+            Paint::new(
+                s,
+                h,
+                part.area,
+                planes,
+                mi,
+                inter_tx,
+                &self.refs,
+                &self.scales,
+                easel,
+            )
+            .blocks(&scratch.log, &mut at, part.blocks);
+            if let Some(end) = part.lines {
+                post.step(maps, &easel.lf_tx, end, shop);
+                if stopped() {
+                    return None;
+                }
+            }
+        }
+        post.close(shop);
+        Some(())
     }
-    fn segments(&self, h: &Header) -> Vec<u8> {
-        if !h.seg_enabled {
-            return vec![];
-        }
-        if !h.seg_update_map {
-            return self
-                .previous
-                .as_ref()
-                .map_or(vec![], |f| f.segments.clone());
-        }
-        let rows = self.mi.chunks_exact(self.stride).take(h.mi_rows);
-        rows.flat_map(|row| row[..h.mi_cols].iter().map(|m| m.segment))
-            .collect()
+}
+/// Queue a finished picture with its film grain.
+fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> {
+    let s = &f.sequence;
+    let mut signal = m.signal;
+    signal.full = s.full;
+    if let Some([primaries, transfer, matrix]) = s.color {
+        signal = Signal {
+            full: s.full,
+            primaries: primaries as usize,
+            transfer: transfer as usize,
+            matrix: matrix as usize,
+        };
     }
+    let chroma = match (s.mono, s.sx, s.sy) {
+        (true, ..) => Chroma::Mono,
+        (_, 1, 1) => Chroma::C420,
+        (_, 1, _) => Chroma::C422,
+        _ if s.color.is_some_and(|c| c[2] == 0) => Chroma::Rgb,
+        _ => Chroma::C444,
+    };
+    let planes = f.planes.each_ref().map(Plane::view);
+    if !grain.apply {
+        return planar::show(m, &planes[..s.planes()], s.depth, chroma, signal);
+    }
+    let mut noisy = tools.take::<[Plane; 3]>();
+    for (o, p) in noisy.iter_mut().zip(&planes) {
+        o.data.clear();
+        o.data.extend_from_slice(p.data);
+        (o.stride, o.w, o.h) = (p.stride, p.w, p.h);
+    }
+    grain::apply(grain, s, &mut noisy, f.header.upscaled, f.header.height);
+    let done = planar::show(m, &noisy[..s.planes()], s.depth, chroma, signal);
+    tools.give(noisy);
+    done
 }
 #[cfg(test)]
 pub(crate) fn taps() -> impl Iterator<Item = &'static [i16; 8]> {
@@ -615,7 +778,8 @@ mod tests {
         let f = d.refs[0].as_ref().unwrap();
         let (w, h) = (f.header.mi_cols * 4, f.header.mi_rows * 4);
         let mut out = vec![];
-        for (p, s) in f.planes.iter().zip([1, 2, 2]) {
+        let planes = f.planes.each_ref().map(Plane::view);
+        for (p, s) in planes.iter().zip([1, 2, 2]) {
             for y in 0..h / s {
                 out.extend(&p.row(y)[..w / s]);
             }

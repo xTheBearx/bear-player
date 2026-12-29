@@ -1,0 +1,189 @@
+//! The filters that follow the reconstruction of a frame. They work on rows
+//! of superblocks, a few lines behind, so that other frames can soon refer to
+//! the finished lines.
+use super::block::Maps;
+use super::header::{Header, NONE, Sequence};
+use super::{Shop, cdef, deblock, restore};
+use crate::planar::Plane;
+use crate::pool::{Progress, Writer};
+
+type Planes = [Plane<Writer<u16>>; 3];
+/// Lines at the end of what is reconstructed that later blocks change, in
+/// luma samples: deblocking reaches 6 lines up from the edge below and waits
+/// for intra prediction with 4 more lines, of chroma as well.
+const LAG: usize = 16;
+
+pub struct Post<'a> {
+    s: &'a Sequence,
+    h: &'a Header,
+    lines: &'a Progress,
+    /// The planes to reconstruct into, which are also deblocked.
+    pub canvas: &'a mut Planes,
+    /// What directional enhancement makes of them, if more follows.
+    enhanced: [Option<Plane<Writer<u16>>>; 3],
+    /// The finished planes, unless the canvas becomes that.
+    out: [Option<Plane<Writer<u16>>>; 3],
+    buffers: Box<restore::Buffers>,
+    deblocked: [usize; 3],
+    enhanced_to: usize,
+    restored: usize,
+    /// Give out lines early although that makes more work.
+    eager: bool,
+}
+/// Exchange the finished planes for others where filters follow, and return
+/// them.
+fn detach(
+    s: &Sequence,
+    h: &Header,
+    planes: &mut Planes,
+    shop: &Shop,
+) -> [Option<Plane<Writer<u16>>>; 3] {
+    let wide = h.upscaled != h.width;
+    std::array::from_fn(|i| {
+        let more = h.cdef || wide || h.lr_type[i] != NONE;
+        (more && i < s.planes()).then(|| {
+            let canvas = shop.plane(s, i, h.width, h.height);
+            std::mem::replace(&mut planes[i], canvas)
+        })
+    })
+}
+impl<'a> Post<'a> {
+    pub fn new(
+        s: &'a Sequence,
+        h: &'a Header,
+        planes: &'a mut Planes,
+        lines: &'a Progress,
+        shop: &Shop,
+        eager: bool,
+    ) -> Self {
+        let out = detach(s, h, planes, shop);
+        let wide = h.upscaled != h.width;
+        let enhanced = std::array::from_fn(|i| {
+            let more = h.cdef && (wide || h.lr_type[i] != NONE);
+            (more && i < s.planes()).then(|| shop.plane(s, i, h.width, h.height))
+        });
+        Self {
+            s,
+            h,
+            lines,
+            canvas: planes,
+            enhanced,
+            out,
+            buffers: shop.tools.take(),
+            deblocked: [0; 3],
+            enhanced_to: 0,
+            restored: 0,
+            eager,
+        }
+    }
+    /// Give back what others can use.
+    pub fn close(self, shop: &Shop) {
+        shop.tools.give(self.buffers)
+    }
+    /// Continue after everything above a line is reconstructed.
+    pub fn step(&mut self, m: &Maps, lf_tx: &[Vec<u8>; 2], end: usize, shop: &Shop) {
+        let (s, h) = (self.s, self.h);
+        let all = h.mi_rows * 4;
+        let last = end >= all;
+        deblock::filter(
+            s,
+            h,
+            self.canvas,
+            &m.mi,
+            lf_tx,
+            m.stride,
+            &mut self.deblocked,
+            end,
+        );
+        let mut done = if last { all } else { end - LAG };
+        if h.cdef {
+            let mut out: Vec<_> = (self.enhanced.iter_mut().zip(&mut self.out))
+                .filter_map(|(a, b)| a.as_mut().or(b.as_mut()))
+                .collect();
+            let range = self.enhanced_to..done;
+            cdef::filter(s, h, self.canvas, &mut out, &m.mi, m.stride, &m.cdef, range);
+            self.enhanced_to = done
+        }
+        if h.upscaled != h.width {
+            if last {
+                self.widen(m, shop);
+                self.publish(usize::MAX)
+            }
+            return;
+        }
+        if h.lr_type != [NONE; 3] {
+            // Restoration works on 64 lines that begin 8 lines earlier, and
+            // needs 3 lines below those it changes.
+            if last {
+            } else if self.eager {
+                done -= 8
+            } else {
+                done = end.saturating_sub(64 + 8)
+            }
+            for i in 0..s.planes() {
+                if h.lr_type[i] == NONE {
+                    continue;
+                }
+                let sy = if i > 0 { s.sy } else { 0 };
+                let before = &self.canvas[i];
+                let Some(out) = &mut self.out[i] else {
+                    continue;
+                };
+                restore::filter(
+                    s,
+                    h,
+                    i,
+                    before,
+                    self.enhanced[i].as_ref().unwrap_or(before),
+                    out,
+                    &m.restore[i],
+                    &mut self.buffers,
+                    self.restored >> sy..done >> sy,
+                )
+            }
+            self.restored = done
+        }
+        self.publish(if last { usize::MAX } else { done })
+    }
+    fn publish(&mut self, lines: usize) {
+        for (i, (out, canvas)) in self.out.iter_mut().zip(&mut *self.canvas).enumerate() {
+            let sy = if i > 0 { self.s.sy } else { 0 };
+            out.as_mut().unwrap_or(canvas).open(lines >> sy)
+        }
+        self.lines.set(lines)
+    }
+    /// Super resolution, and restoration after it, of the whole frame.
+    fn widen(&mut self, m: &Maps, shop: &Shop) {
+        let (s, h) = (self.s, self.h);
+        for i in 0..s.planes() {
+            let before = &self.canvas[i];
+            let source = self.enhanced[i].as_ref().unwrap_or(before);
+            let Some(out) = &mut self.out[i] else {
+                continue;
+            };
+            if h.lr_type[i] == NONE {
+                restore::upscale(s, h, i, source, out);
+                continue;
+            }
+            let wide = |p| {
+                let mut out = shop.plane(s, i, h.upscaled, h.height);
+                restore::upscale(s, h, i, p, &mut out);
+                out
+            };
+            let (before, source) = (wide(before), wide(source));
+            let buffers = &mut self.buffers;
+            let range = 0..source.h;
+            restore::filter(
+                s,
+                h,
+                i,
+                &before,
+                &source,
+                out,
+                &m.restore[i],
+                buffers,
+                range,
+            )
+        }
+    }
+}

@@ -3,6 +3,7 @@ use super::block::{Mi, modes};
 use super::header::{Header, SEG_LF, Sequence};
 use super::tables::*;
 use crate::planar::Plane;
+use crate::pool::Writer;
 use crate::simd::vectorized;
 
 /// Filter levels for a direction or plane.
@@ -48,19 +49,25 @@ fn level(h: &Header, index: usize, segment: usize, r: usize, mode: usize, delta:
     v as u8
 }
 
-/// Filter the edges of all transform blocks of a frame.
+/// Filter the edges of transform blocks that start in some lines. `done` holds
+/// the rows of 4x4 samples of each plane that are finished. The last one of
+/// those before `end`, a multiple of 64 lines or the end of the frame, is left
+/// out: intra prediction still needs it.
+#[allow(clippy::too_many_arguments)]
 pub fn filter(
     s: &Sequence,
     h: &Header,
-    planes: &mut [Plane; 3],
+    planes: &mut [Plane<Writer<u16>>; 3],
     mi: &[Mi],
     lf_tx: &[Vec<u8>; 2],
     stride: usize,
+    done: &mut [usize; 3],
+    end: usize,
 ) {
     if h.lf_level[0] == 0 && h.lf_level[1] == 0 {
         return;
     }
-    for (plane, p) in planes.iter_mut().enumerate().take(s.planes()) {
+    for (plane, (p, done)) in planes.iter_mut().zip(done).enumerate().take(s.planes()) {
         if plane > 0 && h.lf_level[1 + plane] == 0 {
             continue;
         }
@@ -68,10 +75,13 @@ pub fn filter(
         let tx_map = &lf_tx[(plane > 0) as usize];
         // Units of 4x4 samples with a sample inside the picture.
         let cols = h.width.div_ceil(4).div_ceil(1 << sx);
-        let rows = h.height.div_ceil(4).div_ceil(1 << sy);
+        let mut rows = h.height.div_ceil(4).div_ceil(1 << sy);
+        if end < h.mi_rows * 4 {
+            rows = (end / 4 >> sy) - 1
+        }
         for pass in 0..2 {
             let levels = Levels::new(h, if plane == 0 { pass } else { plane + 1 });
-            for y in 0..rows {
+            for y in *done..rows {
                 if pass == 1 && y == 0 {
                     continue;
                 }
@@ -119,13 +129,15 @@ pub fn filter(
                             } else {
                                 [p.stride, 1]
                             };
-                            smooth(&mut p.data, at, step, taps, edge);
+                            let (data, start) = p.data.tail();
+                            smooth(data, at - start, step, taps, edge);
                         }
                     }
                     x += step;
                 }
             }
         }
+        *done = rows
     }
 }
 /// Limits deciding how an edge is filtered.
