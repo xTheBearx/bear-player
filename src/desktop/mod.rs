@@ -100,6 +100,8 @@ enum Action {
     Details,
     Copy,
     Reload,
+    /// Write a playable copy of the damaged file.
+    Repair,
     Remember(bool),
     SkipMissing,
     Group(usize),
@@ -548,7 +550,7 @@ impl Player {
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
-            Ok(mut v) if d == Dialog::Healthy => self.mend(v.remove(0)),
+            Ok(mut v) if d == Dialog::Healthy => self.mend(Some(v.remove(0))),
             Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
             Err(e) => self.msg = e,
         }
@@ -914,6 +916,7 @@ impl Player {
                 }
             }
             Action::Reload => self.reload(),
+            Action::Repair => self.mend(None),
             Action::Clear => self.clear(),
             Action::Forget => {
                 if let Err(e) = self.ui.history.forget() {

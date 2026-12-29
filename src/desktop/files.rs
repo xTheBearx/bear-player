@@ -27,7 +27,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
             }
             Dialog::Healthy => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp'"
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp;*.mkv;*.webm;*.avi;*.flv'"
             }
             Dialog::Subtitle => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
@@ -69,7 +69,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             Dialog::Healthy => {
                 z.args([
                     "--title=Choose a healthy file from the same camera or program",
-                    "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.MP4 *.MOV",
+                    "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.mkv *.webm *.avi *.flv *.MP4 *.MOV *.AVI",
                 ]);
             }
             Dialog::Subtitle => {

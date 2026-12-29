@@ -1,0 +1,290 @@
+// A few pictures of a stretch, on which settings are tried.
+use super::clips::Viewer;
+use crate::{
+    bits::Bits,
+    demux::{Codec, Input, Track, frames, number},
+    index,
+};
+use std::ops::Range;
+/// A unit without its length, and its place in the file.
+pub struct Unit {
+    pub data: Vec<u8>,
+}
+#[derive(Default)]
+pub struct Sample {
+    /// Slices in the order of the file.
+    pub units: Vec<Unit>,
+    /// Parameter sets among them.
+    pub sets: Vec<Vec<u8>>,
+    /// What the encoder wrote about itself.
+    pub notes: Vec<String>,
+    /// Pieces between the units, where sound may be.
+    pub between: Vec<Range<u64>>,
+}
+/// What kind of unit this is, for both codecs.
+#[derive(PartialEq, Clone, Copy)]
+pub enum Role {
+    /// A slice of a picture that needs no other.
+    Key,
+    Slice,
+    Set,
+    Other,
+}
+pub fn role(codec: &Codec, b: &[u8]) -> Role {
+    let Some(&first) = b.first() else {
+        return Role::Other;
+    };
+    if *codec == Codec::Avc {
+        match first & 31 {
+            5 => Role::Key,
+            1 => Role::Slice,
+            7 | 8 | 13 => Role::Set,
+            _ => Role::Other,
+        }
+    } else {
+        match first >> 1 & 63 {
+            _ if b.get(1).is_some_and(|v| v >> 3 > 0) => Role::Other,
+            16..=21 => Role::Key,
+            0..=9 => Role::Slice,
+            32..=34 => Role::Set,
+            _ => Role::Other,
+        }
+    }
+}
+/// Size of the pictures if this unit is a sequence parameter set.
+pub fn area(codec: &Codec, b: &[u8]) -> Option<[usize; 2]> {
+    let first = *b.first()?;
+    if *codec == Codec::Mpeg {
+        let size = number(b.get(1..4).filter(|_| first == 0xb3)?) as usize;
+        return Some([size >> 12, size & 4095]);
+    }
+    if *codec == Codec::Avc {
+        return (first & 31 == 7).then(|| crate::avc::probe::area(b))?;
+    }
+    let mut data = vec![];
+    (first >> 1 == 33).then(|| {
+        super::plain(b, &mut data);
+        crate::hevc::probe::area(&data)
+    })?
+}
+/// Size of a key picture of codecs that have it in every one.
+pub fn size(codec: &Codec, b: &[u8]) -> Option<[usize; 2]> {
+    match codec {
+        Codec::Vp8 => {
+            let size = b.get(6..10).filter(|_| b[3..6] == [0x9d, 1, 0x2a])?;
+            let half = |i: usize| u16::from_le_bytes([size[i], size[i + 1]]) as usize & 0x3fff;
+            Some([half(0), half(2)])
+        }
+        Codec::Vp9 => {
+            let mut r = Bits::new(b);
+            r.skip(2)?;
+            let profile = r.get(1)? + 2 * r.get(1)?;
+            r.skip(if profile == 3 { 1 } else { 0 })?;
+            // Not a repeated picture, but a key picture.
+            if r.get(2)? != 0 || r.get(26)? & 0xffffff != 0x498342 {
+                return None;
+            }
+            r.skip(if profile > 1 { 1 } else { 0 })?;
+            let plain = r.get(3)? != 7;
+            r.skip(match (plain, profile & 1) {
+                (true, n) => 1 + 3 * n,
+                (false, n) => n,
+            })?;
+            Some([r.get(16)? + 1, r.get(16)? + 1])
+        }
+        Codec::Av1 => crate::av1::size(b),
+        Codec::Jpeg => {
+            let mut at = 2;
+            loop {
+                let head = b.get(at..at + 9).filter(|h| h[0] == 255)?;
+                let half = |i: usize| number(&head[i..i + 2]) as usize;
+                match head[1] {
+                    0xc4 | 0xcc => (),
+                    0xc0..=0xcf => return Some([half(7), half(5)]),
+                    0xda => return None,
+                    _ => (),
+                }
+                at += 2 + half(2)
+            }
+        }
+        _ => None,
+    }
+}
+/// Whether a slice is the first of its picture.
+pub fn leads(codec: &Codec, b: &[u8]) -> bool {
+    let at = if *codec == Codec::Avc { 1 } else { 2 };
+    b.get(at).is_some_and(|v| v & 128 != 0)
+}
+/// A short unit that only occurs behind a picture.
+fn trailer(codec: &Codec, b: &[u8]) -> bool {
+    *codec == Codec::Hevc && b[..3] == [0; 3] && matches!(b[4] >> 1, 36 | 37 | 40) && b[5] == 1
+}
+/// The options that x264 and x265 leave in a unit of their own.
+fn note(data: &[u8]) -> Option<String> {
+    let find = |name: &[u8]| data.windows(name.len()).position(|w| w == name);
+    let at = find(b"x264 - core ").or_else(|| find(b"x265 (build "))?;
+    let text = data[at..].iter().take_while(|v| (32..127).contains(*v));
+    Some(text.map(|&v| v as char).take(4096).collect())
+}
+impl Sample {
+    /// A sample from units that were found in another way.
+    pub fn of(codec: &Codec, units: impl Iterator<Item = Vec<u8>>) -> Self {
+        let mut s = Self::default();
+        for data in units.take(1200) {
+            match role(codec, &data) {
+                Role::Set if !s.sets.contains(&data) => s.sets.push(data),
+                Role::Key | Role::Slice => s.units.push(Unit { data }),
+                _ if s.notes.is_empty() => s.notes.extend(note(&data)),
+                _ => (),
+            }
+        }
+        s
+    }
+    /// Read units from the pieces of a stretch until there are plenty.
+    pub fn read(input: &mut Input, codec: &Codec, pieces: &[Range<u64>]) -> Option<Self> {
+        let mut s = Self::default();
+        let mut room = 48usize << 20;
+        let mut keys = 0;
+        let mut pos = pieces.first()?.start;
+        for (i, piece) in pieces.iter().enumerate() {
+            index::active()?;
+            if piece.start > pos && piece.start - pos < 1 << 21 {
+                s.between.push(pos..piece.start)
+            }
+            pos = pos.max(piece.start);
+            // The last unit of a row is not part of the piece.
+            let next = pieces.get(i + 1).map_or(input.len, |p| p.start);
+            let more = s.walk(
+                input,
+                codec,
+                piece.end..next,
+                &mut pos,
+                (&mut room, &mut keys),
+            );
+            if !more || s.units.len() > 1200 {
+                break;
+            }
+        }
+        Some(s)
+    }
+    /// Read the units of a piece and the one behind it, which ends before the
+    /// next piece. `edge` has the places of both. Returns whether there is
+    /// room for more.
+    fn walk(
+        &mut self,
+        input: &mut Input,
+        codec: &Codec,
+        edge: Range<u64>,
+        pos: &mut u64,
+        (room, keys): (&mut usize, &mut usize),
+    ) -> bool {
+        let s = self;
+        let mut last = None;
+        while *pos <= edge.start {
+            let head = input.peek(*pos, 16).to_vec();
+            if !frames::plausible(codec, &head) {
+                break;
+            }
+            let n = number(&head[..4]) as usize;
+            let end = *pos + 4 + n as u64;
+            // Further slices of a picture are of the same kind.
+            let known =
+                last == Some(head[4]) || frames::slice(codec, &head) || trailer(codec, &head);
+            if end > edge.end || end > edge.start && !known {
+                break;
+            }
+            last = Some(head[4]);
+            let kind = role(codec, &head[4..]);
+            if *keys > 3 && kind == Role::Key && s.units.len() > 100 || n > *room {
+                return false;
+            }
+            let Some(data) = input.get(*pos + 4, n) else {
+                return false;
+            };
+            match kind {
+                Role::Set if s.sets.len() < 64 => {
+                    if !s.sets.iter().any(|v| v == data) {
+                        s.sets.push(data.to_vec())
+                    }
+                }
+                Role::Key | Role::Slice => {
+                    *room -= n;
+                    let data = data.to_vec();
+                    *keys += (kind == Role::Key && leads(codec, &data)) as usize;
+                    s.units.push(Unit { data })
+                }
+                _ if s.notes.is_empty() => s.notes.extend(note(data)),
+                _ => (),
+            }
+            *pos += 4 + n as u64
+        }
+        true
+    }
+    /// Pictures from the first key picture on, with the lengths in front.
+    pub fn pictures(&self, codec: &Codec, count: usize) -> Vec<Vec<u8>> {
+        let key = |u: &Unit| role(codec, &u.data) == Role::Key && leads(codec, &u.data);
+        let first = self.units.iter().position(key);
+        // Some streams refresh gradually or mark intra pictures otherwise.
+        let first = first.unwrap_or(0);
+        let mut out: Vec<Vec<u8>> = vec![];
+        for u in self.units.iter().skip(first) {
+            if leads(codec, &u.data) {
+                if out.len() == count {
+                    break;
+                }
+                out.push(vec![])
+            }
+            let Some(p) = out.last_mut() else { continue };
+            p.extend((u.data.len() as u32).to_be_bytes());
+            p.extend(&u.data)
+        }
+        out
+    }
+    /// The most pictures in a row that these settings decode without a fault.
+    pub fn longest(&self, track: &Track) -> usize {
+        let Some(mut v) = Viewer::new(track) else {
+            return 0;
+        };
+        let (mut most, mut now) = (0, 0);
+        for p in self.pictures(&track.codec, 300) {
+            if index::active().is_none() {
+                break;
+            }
+            now = if v.intact(&p) { now + 1 } else { 0 };
+            most = most.max(now)
+        }
+        most
+    }
+    /// Whether these settings decode the pictures without a fault. `track`
+    /// needs only its codec and private data.
+    pub fn fits(&self, track: &Track) -> bool {
+        let list = self.pictures(&track.codec, 8);
+        if list.is_empty() {
+            return false;
+        }
+        let Some(mut v) = Viewer::new(track) else {
+            return false;
+        };
+        let mut good = 0;
+        for (i, p) in list.iter().enumerate() {
+            if index::active().is_none() {
+                return false;
+            }
+            let fine = v.intact(p);
+            if i == 0 && !fine {
+                return false;
+            }
+            good += fine as usize
+        }
+        good * 4 >= list.len() * 3
+    }
+}
+#[test]
+fn key_pictures_tell_their_size() {
+    let vp8 = [0x10, 2, 0, 0x9d, 1, 0x2a, 0x80, 2, 0x68, 1];
+    assert_eq!(size(&Codec::Vp8, &vp8), Some([640, 360]));
+    // Profile 0: colours of BT.601, then the size less one.
+    let vp9 = [0x82, 0x49, 0x83, 0x42, 0x20, 0x27, 0xf0, 0x16, 0x70];
+    assert_eq!(size(&Codec::Vp9, &vp9), Some([640, 360]));
+    assert_eq!(size(&Codec::Vp9, &vp9[..6]), None);
+}

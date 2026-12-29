@@ -1374,6 +1374,7 @@ pub(super) fn present(
                 );
                 item("Local media servers…", Browse(None));
                 item("Reload this file    Ctrl+R", Reload);
+                item("Repair this file", Repair);
                 item("Repair with a healthy file…", Dialog(D::Healthy));
                 item("File details    Ctrl+I", Details);
                 item("Open playlist…", Dialog(D::Playlist));

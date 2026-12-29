@@ -1,467 +1,109 @@
-// Give a movie file whose index was never written a new one. The packets are
-// found by their own structure. A healthy file from the same camera or program
-// supplies what the media data does not tell: codecs, their parameters and the
-// length of a sample. The damaged file is only read.
+// Give a movie file whose index was never written a new one, and collect what
+// is left of a file that was damaged in other ways. The complete file is
+// searched for stretches of media data. Their settings come from the file
+// itself, from a healthy file of the same camera or program, or from trying
+// what fits. The damaged file is only read.
+mod avc;
+mod boxes;
+mod clips;
+mod guess;
+mod hevc;
+mod matroska;
+mod measure;
+mod near;
+mod parts;
+mod reel;
+mod sample;
+mod scan;
+mod sound;
+mod wrap;
 use crate::{
-    Media, aac, alac, be,
-    codec::Picture,
-    containers::{atom, atoms},
-    demux::{Codec, Input, Packet, Track, frames, mp4, number, raw},
+    be,
+    containers::atom,
+    demux::{Codec, Input, Packet, Track, mp4, number},
     index,
 };
+use parts::{Kind, Part};
+use sample::Sample;
+use scan::{Map, Shape};
 use std::{
     fs::File,
     io::{BufWriter, Write},
-    path::Path,
+    ops::Range,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
-/// How the packets of a track are recognised.
-enum Kind {
-    /// Pictures of units with their length in front.
-    Units(Box<frames::Framer>, Vec<(u64, u64, u32)>, u64),
-    Aac(Box<aac::Decoder>, (usize, usize)),
-    Alac(alac::Info),
-    /// Sound with a header at every frame.
-    Frames,
-    /// Samples without structure, up to the next picture.
-    /// Bytes and samples of a frame, and what the length of a run divides by.
-    Pcm(usize, usize, usize),
-    ProRes,
-    Jpeg,
-    /// Telemetry of action cameras.
-    Telemetry,
-    /// Packets that all have one size.
-    Fixed(usize),
-}
-struct Part {
-    kind: Kind,
-    track: Track,
-    /// Description of the track in the healthy file.
-    model: Vec<u8>,
-    /// Usual length of a packet in seconds, and whether it varies.
-    step: f64,
-    uneven: bool,
-}
-fn divisor(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { divisor(b, a % b) }
-}
-/// Bytes looked at to recognise a packet.
-const HEAD: usize = 1 << 14;
-fn part(t: Track, model: &[u8]) -> Option<Part> {
-    let sizes = || t.packets.iter().map(|p| p.size as usize);
-    let kind = match t.codec {
-        Codec::Avc | Codec::Hevc => {
-            if frames::nal_size(&t) != 4 {
-                return None;
-            }
-            let mut f = frames::Framer::new(&t.codec)?;
-            let base = f.prime(raw::sets(&t.codec, &t.private))?;
-            Kind::Units(Box::new(f), vec![], base)
-        }
-        Codec::Aac => Kind::Aac(Box::default(), aac::config(&t.private)?),
-        Codec::Alac => Kind::Alac(alac::Info::new(&t.private)?),
-        Codec::Mpa | Codec::Dolby => Kind::Frames,
-        Codec::Pcm => {
-            let f = t.pcm.as_ref()?;
-            // The last run is cut short.
-            let mut runs: Vec<(u64, u64)> = vec![];
-            for p in &t.packets {
-                match runs.last_mut() {
-                    Some((end, n)) if *end == p.pos => {
-                        *end += p.size as u64;
-                        *n += p.size as u64
-                    }
-                    _ => runs.push((p.pos + p.size as u64, p.size as u64)),
-                }
-            }
-            runs.pop();
-            let grid = runs.iter().fold(0, |a, r| divisor(a, r.1)) as usize;
-            Kind::Pcm(f.stride, f.unit, grid.max(f.stride))
-        }
-        Codec::Jpeg => Kind::Jpeg,
-        _ if t.tag.starts_with("ap4") || t.tag.starts_with("apc") => Kind::ProRes,
-        _ if t.tag == "gpmd" => Kind::Telemetry,
-        _ => {
-            let n = sizes().next().filter(|&n| (1..=1 << 16).contains(&n))?;
-            sizes().all(|v| v == n).then_some(Kind::Fixed(n))?
-        }
-    };
-    let mut steps: Vec<f32> = t.packets.iter().map(|p| p.length).collect();
-    steps.sort_by(f32::total_cmp);
-    let step = *steps.get(steps.len() / 2)? as f64;
-    let same = |v: &&f32| (**v as f64 - step).abs() < step * 0.02;
-    let uneven = steps.iter().filter(same).count() * 10 < steps.len() * 9;
-    let mut track = t;
-    track.packets.clear();
-    track.changes.clear();
-    Some(Part {
-        kind,
-        track,
-        model: model.to_vec(),
-        step,
-        uneven,
-    })
-}
-impl Part {
-    /// Bytes of the packet at `b`, which may show only its beginning.
-    fn measure(&mut self, b: &[u8]) -> Option<u64> {
-        let n = match &mut self.kind {
-            Kind::Units(..) => {
-                if !frames::plausible(&self.track.codec, b) {
-                    return None;
-                }
-                4 + number(&b[..4])
-            }
-            Kind::Aac(d, config) => d.extent(b, *config)? as u64,
-            Kind::Alac(d) => d.extent(b)? as u64,
-            Kind::Frames => {
-                let (rate, n, _) = frames::sync(&self.track.codec, &mut None, b)?;
-                if rate != self.track.rate {
-                    return None;
-                }
-                n as u64
-            }
-            Kind::ProRes => {
-                if b.get(4..8)? != b"icpf" {
-                    return None;
-                }
-                number(&b[..4])
-            }
-            Kind::Telemetry => {
-                if !b.starts_with(b"DEVC") {
-                    return None;
-                }
-                8 + (b[5] as u64 * number(b.get(6..8)?)).next_multiple_of(4)
-            }
-            Kind::Fixed(n) => *n as u64,
-            // These end where something else begins.
-            Kind::Pcm(..) | Kind::Jpeg => return None,
-        };
-        (n > 0).then_some(n)
-    }
-    /// Whether nothing else is likely to look like the start of a packet.
-    fn distinct(&self) -> bool {
-        !matches!(self.kind, Kind::Fixed(_) | Kind::Pcm(..))
-    }
-    fn add(&mut self, pos: u64, n: u64, head: &[u8]) -> Option<()> {
-        if let Kind::Units(framer, chunks, base) = &mut self.kind {
-            let size = (n - 4) as usize;
-            framer.unit(&head[4..head.len().min(4 + size)], n - 4)?;
-            chunks.push((*base, pos, n as u32));
-            *base += n;
-            return Some(());
-        }
-        let mut p = Packet::new(pos, n as usize, 0.);
-        p.key = true;
-        self.track.packets.push(p);
-        Some(())
-    }
-    fn finish(&mut self) -> Option<()> {
-        let kind = std::mem::replace(&mut self.kind, Kind::Jpeg);
-        if let Kind::Units(framer, chunks, _) = kind {
-            self.track.fps = 1. / self.step;
-            framer.finish(&mut self.track, 25.)?;
-            self.track.join(chunks);
-        } else {
-            let mut time = 0.;
-            for p in &mut self.track.packets {
-                p.time = time;
-                let length = match kind {
-                    Kind::Pcm(stride, unit, _) => {
-                        (p.size as usize / stride * unit) as f64 / self.track.rate as f64
-                    }
-                    _ => self.step,
-                };
-                time += length;
-                p.length = length as f32
-            }
-        }
-        (!self.track.packets.is_empty()).then_some(())
-    }
-    fn seconds(&self) -> f64 {
-        let ends = self.track.packets.iter();
-        ends.map(|p| p.time + p.length as f64).fold(0., f64::max)
-    }
-}
-/// A run of units that other data does not contain by chance.
-fn certain(codec: &Codec, b: &[u8]) -> bool {
-    frames::plausible(codec, b)
-        && (b
-            .get(4 + number(&b[..4]) as usize..)
-            .is_some_and(|next| frames::plausible(codec, next))
-            || frames::slice(codec, b))
-}
-/// The end of a JPEG picture, whose coded data never contains a marker.
-fn picture(input: &mut Input, start: u64, end: u64) -> Option<u64> {
-    let mut pos = start + 2;
-    loop {
-        let b = input.get(pos, 4)?;
-        if b[0] != 255 {
-            return None;
-        }
-        let (mark, n) = (b[1], number(&b[2..4]));
-        match mark {
-            0xd9 => return Some(pos + 2),
-            0xda => {
-                let test = |b: &[u8]| {
-                    b.len() > 1 && b[0] == 255 && b[1] != 0 && b[1] != 255 && b[1] >> 3 != 26
-                };
-                pos = input.find(pos + 2 + n, end, 2, test)?
-            }
-            0xc0..=0xfe => pos += 2 + n,
-            _ => return None,
-        }
-    }
-}
-/// Assign the media data to tracks. Returns how much remained unexplained.
-fn collect(input: &mut Input, parts: &mut [Part], mut pos: u64, end: u64) -> Option<u64> {
-    let mut skipped = 0;
-    let units = parts.iter().position(|p| matches!(p.kind, Kind::Units(..)));
-    let codec = units.map(|i| parts[i].track.codec.clone());
-    let mut count = 0u64;
-    'data: while pos < end {
-        count += 1;
-        if count % 1024 == 0 {
-            index::active()?
-        }
-        let head = input.peek(pos, HEAD).to_vec();
-        let mut choice = None;
-        for i in 0..parts.len() {
-            if matches!(parts[i].kind, Kind::Jpeg) && head.starts_with(&[255, 216, 255]) {
-                if let Some(e) = picture(input, pos, end) {
-                    choice = Some((i, e - pos));
-                    break;
-                }
-                continue;
-            }
-            let Some(n) = parts[i].measure(&head).filter(|n| pos + n <= end) else {
-                continue;
-            };
-            // What follows must make sense as well.
-            let next = match head.get(n as usize..) {
-                Some(b) if b.len() > HEAD / 2 => b.to_vec(),
-                _ => input.peek(pos + n, HEAD).to_vec(),
-            };
-            let marked = matches!(parts[i].kind, Kind::ProRes | Kind::Telemetry);
-            let known = marked
-                || next.len() < 8
-                || next[..8] == [0; 8]
-                || parts
-                    .iter_mut()
-                    .any(|p| p.distinct() && p.measure(&next).is_some())
-                || next.starts_with(&[255, 216, 255]);
-            if known {
-                choice = Some((i, n));
-                break;
-            }
-            if Some(i) == units && frames::slice(&parts[i].track.codec, &head) && choice.is_none() {
-                choice = Some((i, n))
-            }
-        }
-        if let Some((i, n)) = choice {
-            parts[i].add(pos, n, &head)?;
-            pos += n;
+/// The new file and what it contains.
+type Done = Result<(PathBuf, String), String>;
+const STOP: &str = "Repair cancelled";
+const NOTHING: &str = "No settings were found that fit. \
+                       Choose a healthy file from the same camera or program";
+
+/// The bytes of a unit without those that only keep start codes apart.
+fn plain(b: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut zeros = 0;
+    for &v in b {
+        if zeros >= 2 && v == 3 {
+            zeros = 0;
             continue;
         }
-        // The rest up to the next picture may be plain samples.
-        let grid = parts.iter().find_map(|p| match p.kind {
-            Kind::Pcm(_, _, grid) => Some(grid as u64),
-            _ => None,
-        });
-        let next = match (&codec, grid) {
-            (Some(c), Some(grid)) if head.iter().any(|&v| v != 0) => {
-                let mut at = pos + grid;
-                loop {
-                    if at >= end || at - pos > 1 << 26 {
-                        break None;
-                    }
-                    if at % 4096 < grid {
-                        index::active()?
-                    }
-                    let b = input.peek(at, HEAD);
-                    if certain(c, b) {
-                        break Some(at);
-                    }
-                    at += grid
-                }
-            }
-            (Some(c), _) => input.find(pos + 1, end, HEAD, |b| certain(c, b)),
-            (None, _) => {
-                let prores = parts.iter().any(|p| matches!(p.kind, Kind::ProRes));
-                input.find(pos + 1, end, 16, |b| {
-                    if prores {
-                        b.get(4..8) == Some(b"icpf")
-                    } else {
-                        b.starts_with(&[255, 216, 255])
-                    }
-                })
-            }
-        };
-        index::active()?;
-        let next = next.unwrap_or(end);
-        for p in parts.iter_mut() {
-            if let Kind::Pcm(stride, ..) = p.kind
-                && head.iter().any(|&v| v != 0)
-            {
-                // Padding would follow whole samples.
-                let mut at = pos;
-                while next - at >= stride as u64 {
-                    let n = ((next - at) / stride as u64).min((1 << 16) / stride as u64);
-                    p.add(at, n * stride as u64, &head)?;
-                    at += n * stride as u64
-                }
-                pos = next;
-                continue 'data;
-            }
+        zeros = if v == 0 { zeros + 1 } else { 0 };
+        out.push(v)
+    }
+}
+/// Units of a packet with lengths of `nal` bytes, or with start codes if that
+/// is zero.
+fn units(b: &[u8], nal: usize) -> impl Iterator<Item = &[u8]> {
+    let mut codes = (nal == 0).then(|| crate::hevc::units(b));
+    let mut rest = b;
+    std::iter::from_fn(move || {
+        if let Some(c) = &mut codes {
+            return c.find(|u| !u.is_empty());
         }
-        skipped += next - pos;
-        pos = next
-    }
-    Some(skipped)
-}
-fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
-    let body: usize = parts.iter().map(|p| p.len()).sum();
-    let mut out = ((8 + body) as u32).to_be_bytes().to_vec();
-    out.extend(kind);
-    for p in parts {
-        out.extend(*p)
-    }
-    out
-}
-fn list(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
-    values.into_iter().flat_map(u32::to_be_bytes).collect()
-}
-/// Equal neighbours as counts and values.
-fn runs(values: impl Iterator<Item = i64>) -> Vec<u8> {
-    let mut runs: Vec<(u32, i64)> = vec![];
-    for v in values {
-        match runs.last_mut() {
-            Some((n, last)) if *last == v => *n += 1,
-            _ => runs.push((1, v)),
-        }
-    }
-    let pairs = runs.iter().flat_map(|&(n, v)| [n, v as u32]);
-    [list([0, runs.len() as u32]), list(pairs)].concat()
-}
-/// Replace the length in a header box, of either version. Dates belong to the
-/// healthy file and are removed.
-fn header(b: &[u8], field: usize, ticks: u64) -> Option<Vec<u8>> {
-    let mut b = b.to_vec();
-    let wide = *b.first()? == 1;
-    // Behind the flags, two dates, and the numbers in between.
-    let (dates, width) = if wide { (16, 8) } else { (8, 4) };
-    b.get_mut(4..4 + dates)?.fill(0);
-    let at = 4 + dates + field;
-    let value = if wide {
-        ticks
-    } else {
-        ticks.min(u32::MAX as u64 - 1)
-    };
-    b.get_mut(at..at + width)?
-        .copy_from_slice(&value.to_be_bytes()[8 - width..]);
-    Some(b)
-}
-/// The track description with new tables. `places` has the packets in decoding
-/// order with their new positions.
-fn describe(part: &Part, places: &[(u64, u32)], movie: u64) -> Option<Vec<u8>> {
-    let model = &part.model;
-    let media = atom(model, b"mdia")?;
-    let info = atom(media, b"minf")?;
-    let head = atom(media, b"mdhd")?;
-    let scale = be(head, if *head.first()? == 1 { 20 } else { 12 })? as f64;
-    let packets = &part.track.packets;
-    let ticks = |t: f64| (t * scale).round() as i64;
-    let pcm = match part.kind {
-        Kind::Pcm(stride, unit, _) => Some((stride, unit)),
-        _ => part.track.pcm.as_ref().map(|f| (f.stride, f.unit)),
-    };
-    // Decoding times are the display times in ascending order.
-    let mut decode: Vec<i64> = packets.iter().map(|p| ticks(p.time)).collect();
-    decode.sort();
-    let end = ticks(part.seconds()).max(decode.last()? + 1);
-    let shift: Vec<i64> = packets
-        .iter()
-        .zip(&decode)
-        .map(|(p, d)| ticks(p.time) - d)
-        .collect();
-    let early = -shift.iter().min()?;
-    let count = packets.len() as u32;
-    let mut tables = boxed(b"stsd", &[atom(atom(info, b"stbl")?, b"stsd")?]);
-    if let Some((stride, unit)) = pcm {
-        // Every sample frame counts as one packet.
-        let frames = |n: u32| n / stride as u32 * unit as u32;
-        let total: u32 = places.iter().map(|p| frames(p.1)).sum();
-        let step = scale as i64 / part.track.rate.max(1) as i64;
-        tables.extend(boxed(b"stts", &[&list([0, 1, total, step.max(1) as u32])]));
-        let old = atom(atom(info, b"stbl")?, b"stsz")?;
-        let size = be(old, 4).filter(|&n| n > 0).unwrap_or(stride / unit);
-        tables.extend(boxed(b"stsz", &[&list([0, size as u32, total])]));
-        let chunks: Vec<u32> = places
-            .iter()
-            .enumerate()
-            .flat_map(|(i, p)| [i as u32 + 1, frames(p.1), 1])
-            .collect();
-        tables.extend(boxed(
-            b"stsc",
-            &[&list([0, places.len() as u32]), &list(chunks)],
-        ))
-    } else {
-        let next = decode.iter().skip(1).chain([&end]);
-        let steps = decode.iter().zip(next).map(|(a, b)| (b - a).max(0));
-        tables.extend(boxed(b"stts", &[&runs(steps)]));
-        if shift.iter().any(|&s| s != 0) {
-            tables.extend(boxed(b"ctts", &[&runs(shift.iter().map(|s| s + early))]))
-        }
-        if part.track.codec.video() && packets.iter().any(|p| !p.key) {
-            let keys: Vec<u32> = (1..)
-                .zip(packets)
-                .filter(|p| p.1.key)
-                .map(|p| p.0)
-                .collect();
-            tables.extend(boxed(
-                b"stss",
-                &[&list([0, keys.len() as u32]), &list(keys)],
-            ))
-        }
-        tables.extend(boxed(
-            b"stsz",
-            &[&list([0, 0, count]), &list(places.iter().map(|p| p.1))],
-        ));
-        tables.extend(boxed(b"stsc", &[&list([0, 1, 1, 1, 1])]))
-    }
-    let offsets: Vec<u8> = places.iter().flat_map(|p| p.0.to_be_bytes()).collect();
-    tables.extend(boxed(b"co64", &[&list([0, places.len() as u32]), &offsets]));
-    // Everything apart from the tables stays as it is in the model.
-    let mut inner = vec![];
-    for (kind, data) in atoms(info).filter(|(k, _)| *k != b"stbl") {
-        inner.extend(boxed(kind.try_into().ok()?, &[data]))
-    }
-    inner.extend(boxed(b"stbl", &[&tables]));
-    let mut body = boxed(b"mdhd", &[&header(head, 4, end as u64)?]);
-    for (kind, data) in atoms(media).filter(|(k, _)| !matches!(*k, b"mdhd" | b"minf")) {
-        body.extend(boxed(kind.try_into().ok()?, &[data]))
-    }
-    body.extend(boxed(b"minf", &[&inner]));
-    let length = (part.seconds() * movie as f64) as u64;
-    let mut out = boxed(b"tkhd", &[&header(atom(model, b"tkhd")?, 8, length)?]);
-    if early > 0 {
-        let edit = list([0, 1, length as u32, early as u32, 0x10000]);
-        out.extend(boxed(b"edts", &[&boxed(b"elst", &[&edit])]))
-    }
-    out.extend(boxed(b"mdia", &[&body]));
-    Some(boxed(b"trak", &[&out]))
+        let n = number(rest.get(..nal)?) as usize;
+        let unit = rest.get(nal..)?.get(..n).filter(|u| !u.is_empty())?;
+        rest = &rest[nal + n..];
+        Some(unit)
+    })
 }
 fn open(path: &Path) -> Result<Input, String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Input::new(Box::new(file)).ok_or_else(|| format!("{} cannot be read", path.display()))
 }
-/// The tracks of the healthy file and the box that describes them all.
-fn learn(input: &mut Input) -> Result<(Vec<u8>, Vec<Part>), String> {
+/// What is needed to describe the packets of a movie.
+struct Source {
+    /// Boxes for all tracks.
+    moov: Vec<u8>,
+    parts: Vec<Part>,
+    /// What `clips::lag` says about sound that is in step.
+    bias: Option<f64>,
+    /// Where the settings come from, for the result.
+    origin: String,
+}
+/// The tracks of a healthy file and the box that describes them all.
+fn learn(input: &mut Input) -> Result<Source, String> {
     const NO: &str = "The healthy file must be an MP4 or MOV file that plays";
     let (moov, tracks) = mp4::model(input).ok_or(NO)?;
+    source(moov, tracks)
+}
+fn source(moov: Vec<u8>, tracks: Vec<(Track, Vec<u8>)>) -> Result<Source, String> {
+    let placed = |t: &Track| -> Vec<(u64, Packet)> {
+        let list = t.packets.iter().take(4000);
+        let mut list: Vec<_> = list.map(|p| (p.pos, *p)).collect();
+        list.sort_by_key(|p| p.0);
+        list
+    };
+    let video = tracks.iter().find(|t| t.0.codec.video());
+    let audio = tracks.iter().find(|t| t.0.codec.audio());
+    let bias = video.zip(audio).and_then(|(v, a)| {
+        let (v, a) = (placed(&v.0), placed(&a.0));
+        let first = v.iter().map(|p| p.1.time).fold(f64::MAX, f64::min);
+        Some(clips::lag(&v, &a)?.0 - (a.first()?.1.time - first))
+    });
     let mut parts = vec![];
     for (t, model) in tracks {
-        parts.extend(part(t, &model))
+        parts.extend(parts::part(t, &model))
     }
     if !parts
         .iter()
@@ -469,105 +111,410 @@ fn learn(input: &mut Input) -> Result<(Vec<u8>, Vec<Part>), String> {
     {
         return Err("Files with these codecs cannot be repaired yet".into());
     }
-    // Pictures are the easiest to recognise, plain numbers the hardest.
+    sort(&mut parts);
+    Ok(Source {
+        moov,
+        parts,
+        bias: bias.filter(|v| v.abs() < 5.),
+        origin: String::new(),
+    })
+}
+/// Pictures are the easiest to recognise, plain numbers the hardest.
+fn sort(parts: &mut [Part]) {
     parts.sort_by_key(|p| match p.kind {
         Kind::Units(..) | Kind::ProRes | Kind::Jpeg | Kind::Telemetry => 0,
         Kind::Fixed(_) => 2,
         _ => 1,
-    });
-    Ok((moov, parts))
+    })
 }
-/// Write a playable copy of `damaged` to `out` and describe the result.
+fn clock(seconds: f64) -> String {
+    let n = seconds.round() as u64;
+    format!("{}:{:02}", n / 60, n % 60)
+}
+/// What a new file contains, for the result.
+#[derive(Default)]
+struct Total {
+    seconds: f64,
+    parts: usize,
+    /// Codec and size of the pictures, and the codec of the sound.
+    video: Option<(String, [usize; 2])>,
+    sound: Option<String>,
+    /// Bytes of the damaged file that were of use.
+    used: u64,
+}
+/// The work on one file.
+struct Job<'a> {
+    path: &'a Path,
+    out: &'a Path,
+    input: Input,
+    map: Map,
+    /// Takes a line about what is being done.
+    report: &'a (dyn Fn(String) + Sync),
+}
+/// Write a playable copy of what is left of `damaged` and describe the
+/// result. Without a healthy file the settings are searched for. The copy is
+/// `out`, with another extension if the kind of file does not match it.
+/// `report` hears about the progress.
 pub fn repair(
     damaged: &Path,
-    healthy: &Path,
+    healthy: Option<&Path>,
     out: &Path,
     cancel: Arc<AtomicBool>,
-) -> Result<String, String> {
-    const STOP: &str = "Repair cancelled";
+    report: &(dyn Fn(String) + Sync),
+) -> Done {
     if out.exists() {
         return Err(format!("{} exists already", out.display()));
     }
     index::interruptible(cancel, || {
-        let (moov, mut parts) = learn(&mut open(healthy)?)?;
-        let mut input = open(damaged)?;
-        let (start, end) = mp4::media(&mut input);
-        let lost = collect(&mut input, &mut parts, start, end).ok_or(STOP)?;
-        parts.retain_mut(|p| p.finish().is_some());
-        parts.retain(|p| p.track.size[0] > 0 || p.track.codec.audio());
-        let sound = parts.iter().filter(|p| p.track.codec.audio());
-        let sound = sound.map(|p| p.seconds()).fold(0., f64::max);
-        let shown = |p: &Part| p.track.packets.iter().filter(|p| !p.hidden).count();
-        let pictures = parts
-            .iter()
-            .find(|p| !p.track.codec.audio())
-            .map_or(0, shown);
-        if pictures == 0 && sound == 0. {
-            return Err("No pictures or sound that match the healthy file were found".into());
-        }
-        // Phones vary the rate of their pictures. The sound knows the pace.
-        for p in parts
-            .iter_mut()
-            .filter(|p| p.uneven && !p.track.codec.audio())
-        {
-            let factor = sound / p.seconds();
-            if (0.25..4.).contains(&factor) {
-                for q in &mut p.track.packets {
-                    q.time *= factor;
-                    q.length *= factor as f32
-                }
+        let input = open(damaged)?;
+        // Files of other kinds have their settings elsewhere.
+        let model = healthy.map(|p| learn(&mut open(p)?)).transpose();
+        let told = std::sync::atomic::AtomicU64::new(u64::MAX);
+        let map = scan::scan(damaged, &|done, all| {
+            let part = done * 100 / all.max(1);
+            if told.swap(part, std::sync::atomic::Ordering::Relaxed) != part {
+                report(format!("Searching the file… {part}%"))
             }
-        }
-        for p in parts.iter().filter(|p| p.track.codec.video()) {
-            const NO: &str = "The healthy file was made with other settings than the damaged one";
-            check(&mut input, &p.track).ok_or(NO)?
-        }
-        let folder = out.parent().filter(|p| !p.as_os_str().is_empty());
-        let file = tempfile::NamedTempFile::new_in(folder.unwrap_or(Path::new(".")))
-            .map_err(|e| e.to_string())?;
-        write(&mut input, &moov, &parts, file.as_file())?;
+        });
+        let mut job = Job {
+            path: damaged,
+            out,
+            input,
+            map: map.ok_or(STOP)?,
+            report,
+        };
+        let result = job.run(healthy, model);
         index::active().ok_or(STOP)?;
-        file.persist_noclobber(out).map_err(|e| e.to_string())?;
-        let seconds = parts.iter().map(Part::seconds).fold(0., f64::max).round();
-        let mut text = format!(
-            "Repaired {}:{:02} with {pictures} pictures",
-            seconds as u64 / 60,
-            seconds as u64 % 60
-        );
-        if sound == 0. {
-            text += " and no sound"
-        }
-        if lost > (end - start) / 100 {
-            text += &format!(", {}% was unreadable", lost * 100 / (end - start).max(1))
-        }
-        Ok(text)
+        result
     })
 }
-/// Whether the parameters of the healthy file fit the pictures found.
-fn check(input: &mut Input, t: &Track) -> Option<()> {
-    let mut m = Media {
-        w: t.size[0],
-        h: t.size[1],
-        ..Default::default()
-    };
-    let Some(mut d) = Picture::new(&mut m, t) else {
-        // Not every format that can be repaired can be played.
-        return Some(());
-    };
-    let first = t.packets.iter().position(|p| p.key)?;
-    let packets = &t.packets[first..(first + 24).min(t.packets.len())];
-    let mut good = 0;
-    for p in packets {
-        m.frames.clear();
-        let data = t.data(input, p)?;
-        good += d.packet(&mut m, &data).is_some() as usize
+impl Job<'_> {
+    /// The kinds of data in the file, those that explain most first.
+    fn shapes(&self) -> Vec<Shape> {
+        let mut sums: Vec<(u64, Shape)> = vec![];
+        for i in &self.map.islands {
+            // Of streams only the start codes were counted.
+            let covered = match i.shape {
+                Shape::MpegStream => (i.covered << 10).min(i.range.end - i.range.start),
+                s if s.stream() => (i.covered << 11).min(i.range.end - i.range.start),
+                _ => i.covered,
+            };
+            match sums.iter_mut().find(|s| s.1 == i.shape) {
+                Some(s) => s.0 += covered,
+                None => sums.push((covered, i.shape)),
+            }
+        }
+        sums.sort_by_key(|s| std::cmp::Reverse(s.0));
+        sums.into_iter().map(|s| s.1).collect()
     }
-    (good * 2 > packets.len()).then_some(())
+    /// Where data of this kind is, with some room for the sound around it.
+    fn ranges(&self, shape: Option<Shape>) -> Vec<Range<u64>> {
+        const ROOM: u64 = 1 << 19;
+        let mut out: Vec<Range<u64>> = vec![];
+        let list = self.map.islands.iter().filter(|i| Some(i.shape) == shape);
+        for i in list {
+            let start = i.range.start.saturating_sub(ROOM);
+            let end = (i.range.end + ROOM).min(self.map.len);
+            match out.last_mut() {
+                Some(r) if r.end >= start => r.end = r.end.max(end),
+                _ => out.push(start..end),
+            }
+        }
+        out
+    }
+    fn run(&mut self, healthy: Option<&Path>, model: Result<Option<Source>, String>) -> Done {
+        let shapes = self.shapes();
+        let first = shapes.first().copied();
+        if let Some(s) = first.filter(|s| s.container()) {
+            return self.other(s, healthy);
+        }
+        if healthy.is_some() && model.is_err() {
+            // What looks like one kind of data may be another by chance.
+            let mut result = Err(NOTHING.into());
+            for s in shapes.into_iter().filter(|s| !s.boxed()).take(3) {
+                result = self.other(s, healthy);
+                if result.is_ok() || index::active().is_none() {
+                    break;
+                }
+            }
+            return if result.is_ok() {
+                result
+            } else {
+                model.and(result)
+            };
+        }
+        if let Some(m) = model? {
+            let has = |s: &Shape| match s {
+                Shape::Avc => m.parts.iter().any(|p| p.track.codec == Codec::Avc),
+                Shape::Hevc => m.parts.iter().any(|p| p.track.codec == Codec::Hevc),
+                Shape::ProRes => m.parts.iter().any(|p| matches!(p.kind, Kind::ProRes)),
+                Shape::Jpeg => m.parts.iter().any(|p| matches!(p.kind, Kind::Jpeg)),
+                _ => false,
+            };
+            let shape = shapes.into_iter().find(has);
+            return self.movie(shape, Some(m));
+        }
+        let mut result = Err(NOTHING.into());
+        // What looks like one kind of data may be another by chance.
+        let mut list: Vec<_> = shapes.into_iter().take(3).map(Some).collect();
+        // Sound alone may leave no trace that is sure.
+        list.push(None);
+        for shape in list {
+            result = match shape {
+                Some(s) if !s.boxed() => self.other(s, None),
+                _ => self.movie(shape, None),
+            };
+            if result.is_ok() || index::active().is_none() {
+                break;
+            }
+        }
+        result
+    }
+    /// Collect what is left of a file that is no movie with an index.
+    fn other(&mut self, shape: Shape, healthy: Option<&Path>) -> Done {
+        match shape {
+            Shape::Aac | Shape::Mpa | Shape::Dolby | Shape::Ogg => self.bare(shape),
+            _ => self.wrapped(shape, healthy),
+        }
+    }
+    /// Rebuild an MP4 or MOV file from the units and samples found.
+    fn movie(&mut self, shape: Option<Shape>, model: Option<Source>) -> Done {
+        let codec = match shape {
+            Some(Shape::Avc) => Some(Codec::Avc),
+            Some(Shape::Hevc) => Some(Codec::Hevc),
+            _ => None,
+        };
+        let (start, end) = mp4::media(&mut self.input);
+        let mut ranges = self.ranges(shape);
+        if ranges.is_empty() {
+            ranges.push(start..end)
+        }
+        // The index at the end or the start is no media data. There may be
+        // more than one box of it, though.
+        let list = self.map.islands.iter().filter(|i| Some(i.shape) == shape);
+        let pieces = list.flat_map(|i| &i.pieces);
+        let edges = pieces.fold((u64::MAX, 0), |(a, b), p| (a.min(p.start), b.max(p.start)));
+        if let Some(r) = ranges.first_mut()
+            && start > r.start
+            && start < r.end
+            && start <= edges.0
+        {
+            r.start = start
+        }
+        if let Some(r) = ranges.last_mut()
+            && end > r.start
+            && end < r.end
+            && end > edges.1
+        {
+            r.end = end
+        }
+        let mut samples = vec![];
+        if let Some(c) = &codec {
+            let list = self.map.islands.iter().filter(|i| Some(i.shape) == shape);
+            let mut list: Vec<_> = list.collect();
+            list.sort_by_key(|i| std::cmp::Reverse(i.covered));
+            for i in list.into_iter().take(3) {
+                samples.extend(Sample::read(&mut self.input, c, &i.pieces))
+            }
+        }
+        index::active().ok_or(STOP)?;
+        let source = match model {
+            Some(s) => {
+                if let Some(c) = &codec {
+                    let part = s.parts.iter().find(|p| p.track.codec == *c);
+                    let fits = |s: &Sample| part.is_some_and(|p| s.fits(&p.track));
+                    if !samples.iter().any(fits) {
+                        return Err("The healthy file was made with other settings \
+                                    than the damaged one"
+                            .into());
+                    }
+                }
+                s
+            }
+            None => self.settings(codec.as_ref(), &samples, &ranges)?,
+        };
+        self.finish(source, &ranges, start)
+    }
+    /// Find settings that fit.
+    fn settings(
+        &mut self,
+        codec: Option<&Codec>,
+        samples: &[Sample],
+        ranges: &[Range<u64>],
+    ) -> Result<Source, String> {
+        (self.report)("Looking for settings that fit…".into());
+        if let Some(s) = self.index(codec, samples) {
+            return Ok(s);
+        }
+        let sound = guess::sound(&mut self.input, codec, samples, ranges);
+        index::active().ok_or(STOP)?;
+        let mut backup = None;
+        // Settings inside the file fit best, then those of other recordings.
+        let own = codec.and_then(|c| guess::own(c, samples, &self.map));
+        if own.is_none() {
+            for path in near::list(self.path, near::MOVIES) {
+                index::active().ok_or(STOP)?;
+                let source = open(&path).and_then(|mut i| learn(&mut i));
+                let Ok(mut s) = source else { continue };
+                let video = s.parts.iter().find(|p| !p.track.codec.audio());
+                let fits = match (codec, video) {
+                    (Some(c), Some(p)) => {
+                        p.track.codec == *c && samples.iter().any(|s| s.fits(&p.track))
+                    }
+                    (None, None) => sound.is_some(),
+                    _ => false,
+                };
+                if !fits {
+                    continue;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                s.origin = format!("using the settings of {name}");
+                let own = s.parts.iter().find(|p| p.track.codec.audio());
+                if guess::alike(own, sound.as_ref()) {
+                    return Ok(s);
+                }
+                backup.get_or_insert(s);
+            }
+        }
+        // The pictures of another recording, with sound of its own.
+        if let Some(mut s) = backup {
+            s.parts.retain(|p| !p.track.codec.audio());
+            s.parts.extend(sound.map(|v| v.part()));
+            return Ok(s);
+        }
+        let found = match (codec, own) {
+            (None, _) => None,
+            (_, Some(v)) => Some(v),
+            (Some(c), None) => {
+                Some(guess::video(c, samples, &self.map.notes, self.report).ok_or(NOTHING)?)
+            }
+        };
+        index::active().ok_or(STOP)?;
+        guess::source(&mut self.input, found, sound, &self.map).ok_or(NOTHING.into())
+    }
+    /// An index that survived somewhere in the file.
+    fn index(&mut self, codec: Option<&Codec>, samples: &[Sample]) -> Option<Source> {
+        for &pos in &self.map.indexes {
+            let n = be(self.input.get(pos, 4)?, 0)? as u64;
+            let Some(data) = self.input.get(pos, n as usize) else {
+                continue;
+            };
+            let mut alone = Input::new(Box::new(std::io::Cursor::new(data.to_vec())))?;
+            let Ok(mut s) = learn(&mut alone) else {
+                continue;
+            };
+            let part = s.parts.iter().find(|p| Some(&p.track.codec) == codec);
+            let fits = |s: &Sample| part.is_some_and(|p| s.fits(&p.track));
+            if codec.is_none() || samples.iter().any(fits) {
+                s.origin = "using the index in the file".into();
+                return Some(s);
+            }
+        }
+        None
+    }
+    /// Collect the packets and write the new file.
+    fn finish(&mut self, source: Source, ranges: &[Range<u64>], start: u64) -> Done {
+        let Source {
+            moov,
+            mut parts,
+            bias,
+            origin,
+        } = source;
+        (self.report)("Collecting pictures and sound…".into());
+        let units = self.map.islands.iter().filter(|i| i.shape.boxed());
+        let mut known: Vec<u64> = units.flat_map(|i| &i.pieces).map(|p| p.start).collect();
+        known.sort_unstable();
+        let found = parts::collect(&mut self.input, &mut parts, ranges, known).ok_or(STOP)?;
+        parts.retain_mut(|p| p.finish().is_some());
+        parts.retain(|p| p.track.size[0] > 0 || p.track.codec.audio());
+        let mut runs = clips::select(&mut self.input, &parts, &found, start).ok_or(STOP)?;
+        let guessed = guess::settle(&mut parts, &mut runs);
+        let list = clips::arrange(&mut parts, &runs, start, bias);
+        let list = list.ok_or(STOP)?;
+        parts.retain(|p| !p.track.packets.is_empty());
+        if list.is_empty() || parts.is_empty() {
+            return Err(NOTHING.into());
+        }
+        let out = self.target(near::MOVIES, "mp4")?;
+        let file = self.fresh()?;
+        write(&mut self.input, &moov, &parts, file.as_file(), self.report)?;
+        index::active().ok_or(STOP)?;
+        file.persist_noclobber(&out).map_err(|e| e.to_string())?;
+        let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
+        let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
+        let total = Total {
+            seconds: list.iter().map(|c| c.length).sum(),
+            parts: list.len(),
+            video: video.map(|t| (t.codec.name().to_string(), t.size)),
+            sound: sound.map(|t| t.codec.name().to_string()),
+            used: list.iter().map(|c| c.place.end - c.place.start).sum(),
+        };
+        let mut text = self.describe(&total, &origin);
+        if let Some(fps) = guessed {
+            text += &format!(". Its speed is assumed to be {fps} pictures per second")
+        }
+        Ok((out, text))
+    }
+    /// The place of the new file. Its name must end in one of `kinds`.
+    fn target(&self, kinds: &[&str], usual: &str) -> Result<PathBuf, String> {
+        let end = self.out.extension().unwrap_or_default().to_string_lossy();
+        if kinds.iter().any(|k| end.eq_ignore_ascii_case(k)) {
+            return Ok(self.out.to_path_buf());
+        }
+        let out = self.out.with_extension(usual);
+        if out.exists() {
+            return Err(format!("{} exists already", out.display()));
+        }
+        Ok(out)
+    }
+    /// A file that disappears again if the repair fails.
+    fn fresh(&self) -> Result<tempfile::NamedTempFile, String> {
+        let folder = self.out.parent().filter(|p| !p.as_os_str().is_empty());
+        tempfile::NamedTempFile::new_in(folder.unwrap_or(Path::new("."))).map_err(|e| e.to_string())
+    }
+    /// The result in one line.
+    fn describe(&self, t: &Total, origin: &str) -> String {
+        let mut text = format!("Repaired {}", clock(t.seconds));
+        if t.parts > 1 {
+            text += &format!(" in {} parts", t.parts)
+        }
+        match (&t.video, &t.sound) {
+            (Some((codec, [w, h])), sound) => {
+                // Codecs have two names.
+                let short = |s: &str| s.split(" / ").next().unwrap_or(s).to_string();
+                text += &format!(", {} {w} × {h}", short(codec));
+                match sound {
+                    Some(s) => text += &format!(" with {}", short(s)),
+                    None => text += " without sound",
+                }
+            }
+            (None, Some(s)) => text += &format!(" of sound, {s}, no pictures"),
+            _ => (),
+        }
+        if !origin.is_empty() {
+            text += &format!(", {origin}")
+        }
+        // Zeros at the end are no loss.
+        let lost = self.map.len.saturating_sub(t.used + self.map.blank);
+        if lost * 50 > self.map.len {
+            text += &format!(
+                ". {}% of the file was unusable",
+                (lost * 100).div_ceil(self.map.len.max(1)).min(99)
+            )
+        }
+        text
+    }
 }
-fn write(input: &mut Input, moov: &[u8], parts: &[Part], file: &File) -> Result<(), String> {
+fn write(
+    input: &mut Input,
+    moov: &[u8],
+    parts: &[Part],
+    file: &File,
+    report: &(dyn Fn(String) + Sync),
+) -> Result<(), String> {
     let fail = |e: std::io::Error| e.to_string();
     let mut file = BufWriter::with_capacity(1 << 20, file);
-    let brand = boxed(b"ftyp", &[b"isom\0\0\x02\0isomiso2mp41"]);
+    let brand = boxes::boxed(b"ftyp", &[b"isom\0\0\x02\0isomiso2mp41"]);
     file.write_all(&brand).map_err(fail)?;
     let mut order: Vec<(f64, usize, usize)> = vec![];
     for (i, p) in parts.iter().enumerate() {
@@ -583,31 +530,41 @@ fn write(input: &mut Input, moov: &[u8], parts: &[Part], file: &File) -> Result<
     file.write_all(&(16 + size).to_be_bytes()).map_err(fail)?;
     let mut pos = brand.len() as u64 + 16;
     let mut places = vec![vec![]; parts.len()];
-    for (_, i, k) in order {
+    let count = order.len().max(1);
+    for (done, (_, i, k)) in order.into_iter().enumerate() {
+        if done % 1024 == 0 {
+            report(format!("Writing the new file… {}%", done * 100 / count))
+        }
         let packet = &parts[i].track.packets[k];
-        let data = parts[i].track.data(input, packet);
-        let data = data.ok_or("The damaged file cannot be read")?;
+        let data = if packet.pos == clips::SILENCE {
+            vec![0; packet.size as usize]
+        } else {
+            let data = parts[i].track.data(input, packet);
+            data.ok_or("The damaged file cannot be read")?
+        };
         file.write_all(&data).map_err(fail)?;
         places[i].push((pos, packet.size));
         pos += packet.size as u64;
-        index::active().ok_or("Repair cancelled")?
+        index::active().ok_or(STOP)?
     }
     let bad = "The healthy file has an unusual index";
     let head = atom(moov, b"mvhd").ok_or(bad)?;
     let scale = be(head, if head.first() == Some(&1) { 20 } else { 12 }).ok_or(bad)? as u64;
     let length = parts.iter().map(Part::seconds).fold(0., f64::max);
-    let mut body = boxed(
+    let mut body = boxes::boxed(
         b"mvhd",
-        &[&header(head, 4, (length * scale as f64) as u64).ok_or(bad)?],
+        &[&boxes::header(head, 4, (length * scale as f64) as u64).ok_or(bad)?],
     );
     for (p, places) in parts.iter().zip(&places) {
-        body.extend(describe(p, places, scale).ok_or(bad)?)
+        body.extend(boxes::describe(p, places, scale).ok_or(bad)?)
     }
-    file.write_all(&boxed(b"moov", &[&body])).map_err(fail)?;
+    file.write_all(&boxes::boxed(b"moov", &[&body]))
+        .map_err(fail)?;
     file.flush().map_err(fail)
 }
 #[test]
 fn sound_gets_a_new_index() {
+    use crate::Media;
     let file = crate::codec_tests::fixture(include_str!("../tests/fixtures/ps.m4a.b64"));
     let folder = tempfile::tempdir().unwrap();
     let [healthy, damaged, out] =
@@ -620,9 +577,11 @@ fn sound_gets_a_new_index() {
     data[..4].fill(0);
     std::fs::write(&damaged, &data).unwrap();
     assert!(Media::playback(&damaged).is_err());
-    let text = repair(&damaged, &healthy, &out, Default::default()).unwrap();
+    let text = repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ())
+        .unwrap()
+        .1;
     assert!(text.starts_with("Repaired 0:0"), "{text}");
-    assert!(repair(&damaged, &healthy, &out, Default::default()).is_err());
+    assert!(repair(&damaged, Some(&healthy), &out, Default::default(), &|_| ()).is_err());
     let load = |p: &Path| {
         let mut input = open(p).unwrap();
         let t = mp4::model(&mut input).unwrap().1.remove(0).0;
@@ -632,4 +591,63 @@ fn sound_gets_a_new_index() {
     };
     let (old, new) = (load(&healthy), load(&out));
     assert!(!old.is_empty() && old == new, "{} {}", old.len(), new.len());
+}
+/// Bytes without a pattern.
+#[cfg(test)]
+fn noise(n: usize) -> Vec<u8> {
+    let mut v = 0x2545_f491_4f6c_dd1du64;
+    let next = |_| {
+        v ^= v << 13;
+        v ^= v >> 7;
+        v ^= v << 17;
+        (v >> 24) as u8
+    };
+    (0..n).map(next).collect()
+}
+#[test]
+fn pictures_are_found_behind_damage() {
+    let files = [
+        (
+            Codec::Avc,
+            include_str!("../tests/fixtures/lost-h264.mp4.b64"),
+        ),
+        (
+            Codec::Hevc,
+            include_str!("../tests/fixtures/lost-hevc.mp4.b64"),
+        ),
+    ];
+    for (codec, text) in files {
+        let file = crate::codec_tests::fixture(text);
+        let folder = tempfile::tempdir().unwrap();
+        let [damaged, out] = ["damaged.bin", "out.mp4"].map(|n| folder.path().join(n));
+        let place = file.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        let size = number(&file[place..place + 4]) as usize;
+        // Noise, zeros and then the pictures without their settings.
+        let mut data = noise(300_000);
+        data.extend(vec![0; 200_000]);
+        data.extend(&file[place + 8..place + size]);
+        data.extend(noise(50_000));
+        std::fs::write(&damaged, &data).unwrap();
+        let (_, text) = repair(&damaged, None, &out, Default::default(), &|_| ()).unwrap();
+        assert!(
+            text.contains("320 × 180 without sound, with guessed"),
+            "{text}"
+        );
+        let mut input = open(&out).unwrap();
+        let t = mp4::model(&mut input).unwrap().1.remove(0).0;
+        assert_eq!((t.codec, t.packets.len()), (codec, 15));
+        // Nothing is written if the repair is cancelled.
+        let stop = Arc::new(AtomicBool::new(true));
+        let other = folder.path().join("other.mp4");
+        assert!(repair(&damaged, None, &other, stop, &|_| ()).is_err());
+        assert!(!other.exists());
+    }
+}
+#[test]
+fn noise_is_not_repaired() {
+    let folder = tempfile::tempdir().unwrap();
+    let [damaged, out] = ["damaged.mp4", "out.mp4"].map(|n| folder.path().join(n));
+    std::fs::write(&damaged, noise(2_000_000)).unwrap();
+    assert!(repair(&damaged, None, &out, Default::default(), &|_| ()).is_err());
+    assert!(!out.exists() && !out.with_extension("mkv").exists());
 }
