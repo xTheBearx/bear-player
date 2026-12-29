@@ -1,5 +1,5 @@
 #ifndef Version
-  #define Version "0.5.2"
+  #define Version "0.6.0"
 #endif
 [Setup]
 #ifdef SignedBuild
@@ -28,6 +28,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
+SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\bear-player.exe
 WizardStyle=modern
 [Files]
@@ -36,6 +37,8 @@ Source: "..\target\release\signed\bear-player.exe"; DestDir: "{app}"; Flags: ign
 #else
 Source: "..\target\release\bear-player.exe"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"
 Source: "..\README.md"; DestDir: "{app}"
 Source: "..\DECODERS.md"; DestDir: "{app}"
 Source: "..\STANDARDS.md"; DestDir: "{app}"

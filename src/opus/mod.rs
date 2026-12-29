@@ -431,7 +431,7 @@ impl Decoder {
         Some(out)
     }
 }
-use crate::Media;
+use crate::{Media, vorbis::Ogg};
 use std::io::{Read, Seek, SeekFrom};
 
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
@@ -448,6 +448,15 @@ fn length(b: &mut &[u8]) -> Option<usize> {
     Some(first as usize + 4 * extra as usize)
 }
 
+fn frame_size(toc: u8) -> usize {
+    if toc >= 128 {
+        120 << (toc >> 3 & 3)
+    } else if toc >= 96 {
+        480 << ((toc >> 3) & 1)
+    } else {
+        [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
+    }
+}
 // RFC 6716 Appendix B. All but the last stream carry one extra
 // length after the ordinary frame lengths and before the payload.
 fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
@@ -456,15 +465,7 @@ fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
     if packet.len() > 8 * 65536 {
         return None;
     }
-    let size = if toc >= 128 {
-        120 << (toc >> 3 & 3)
-    } else {
-        if toc >= 96 {
-            480 << ((toc >> 3) & 1)
-        } else {
-            [480, 960, 1920, 2880][(toc >> 3 & 3) as usize]
-        }
-    };
+    let size = frame_size(toc);
     let (count, vbr) = match toc & 3 {
         0 => (1, false),
         1 => (2, false),
@@ -510,7 +511,7 @@ fn frames(packet: &[u8], delimited: bool) -> Option<(Frames<'_>, &[u8])> {
     lengths.resize(count, last);
     let mut out = vec![];
     for n in lengths {
-        if !(1..=1275).contains(&n) {
+        if n > 1275 {
             return None;
         }
         let (frame, tail) = b.split_at_checked(n)?;
@@ -538,7 +539,7 @@ fn streams(mut data: &[u8], count: usize) -> Option<Vec<Frames<'_>>> {
     data.is_empty().then_some(packets)
 }
 
-// RFC 7845 section 5.1.1.5, in Vorbis speaker order. Fold duplicate
+// RFC 7845 section 5.1.1.2, in Vorbis speaker order. Fold duplicate
 // and silent output mappings into a stereo matrix per coded stream.
 type Mix = [[f64; 2]; 2];
 fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
@@ -556,54 +557,10 @@ fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
     if count == 0 || coupled > count || count + coupled > 8 {
         return None;
     }
-    let weights: &[[f64; 2]] = match channels {
-        1 => &[[1., 1.]],
-        2 => &[[1., 0.], [0., 1.]],
-        3 => &[[0.585786, 0.], [0.414214; 2], [0., 0.585786]],
-        4 => &[
-            [0.422650, 0.],
-            [0., 0.422650],
-            [0.366025, 0.211325],
-            [0.211325, 0.366025],
-        ],
-        5 => &[
-            [0.650802, 0.],
-            [0.460186; 2],
-            [0., 0.650802],
-            [0.563611, 0.325401],
-            [0.325401, 0.563611],
-        ],
-        6 => &[
-            [0.529067, 0.],
-            [0.374107; 2],
-            [0., 0.529067],
-            [0.458186, 0.264534],
-            [0.264534, 0.458186],
-            [0.374107; 2],
-        ],
-        7 => &[
-            [0.455310, 0.],
-            [0.321953; 2],
-            [0., 0.455310],
-            [0.394310, 0.227655],
-            [0.227655, 0.394310],
-            [0.278819; 2],
-            [0.321953; 2],
-        ],
-        8 => &[
-            [0.388631, 0.],
-            [0.274804; 2],
-            [0., 0.388631],
-            [0.336565, 0.194316],
-            [0.194316, 0.336565],
-            [0.336565, 0.194316],
-            [0.194316, 0.336565],
-            [0.274804; 2],
-        ],
-        _ => return None,
-    };
+    let weights = crate::mix::weights(crate::mix::vorbis_order(channels));
     let mut mix = vec![[[0.; 2]; 2]; count];
     for (&code, w) in map.iter().zip(weights) {
+        let w = w.map(f64::from);
         let k = code as usize;
         if k == 255 {
             continue;
@@ -643,7 +600,13 @@ impl Decoder {
             self.primed = false;
             self.hybrid = false;
             let mut out = Vec::with_capacity(n);
+            let each = n / parts.len();
             for part in parts {
+                if part.is_empty() {
+                    // Discontinuous transmission: nothing to hear.
+                    out.resize(out.len() + each, [0.; 2]);
+                    continue;
+                }
                 out.extend(self.celt.frame(toc, part)?);
             }
             return (out.len() == n).then_some(out);
@@ -678,7 +641,13 @@ impl Decoder {
             }
         }
         let mut out = Vec::with_capacity(n);
+        let each = n / parts.len();
         for part in parts {
+            if part.is_empty() {
+                out.resize(out.len() + each, [0.; 2]);
+                self.tail.fill([0.; 2]);
+                continue;
+            }
             let mut r = Range::new(part);
             let raw = self.decode(toc, &mut r)?;
             // RFC 6716 section 4.5.1. A redundant 5 ms CELT frame occupies
@@ -765,43 +734,140 @@ impl Decoder {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Track {
+/// Samples of a packet at 48 kHz, from its first two bytes.
+pub(super) fn duration(packet: &[u8]) -> Option<usize> {
+    let &toc = packet.first()?;
+    let count = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => (packet.get(1)? & 63) as usize,
+    };
+    let n = count * frame_size(toc);
+    (1..=5760).contains(&n).then_some(n)
+}
+/// Identification header for a channel code of a transport stream.
+pub(super) fn head(code: usize) -> Option<Vec<u8>> {
+    // Streams, pairs and order of up to eight channels, as in Ogg files.
+    const ORDER: [&[u8]; 9] = [
+        &[0, 1],
+        &[0],
+        &[0, 1],
+        &[0, 2, 1],
+        &[0, 1, 2, 3],
+        &[0, 4, 1, 2, 3],
+        &[0, 4, 1, 2, 3, 5],
+        &[0, 4, 1, 2, 3, 5, 6],
+        &[0, 6, 1, 2, 3, 4, 5, 7],
+    ];
+    let order = ORDER.get(code)?;
+    let mut b = b"OpusHead\x01".to_vec();
+    b.push(order.len() as u8);
+    b.extend([0; 8]);
+    if code < 3 && code > 0 {
+        b.push(0);
+        return Some(b);
+    }
+    let streams = [2, 1, 1, 2, 2, 3, 4, 4, 5][code];
+    b.extend([1, streams, order.len() as u8 - streams]);
+    b.extend_from_slice(order);
+    Some(b)
+}
+/// Packet decoder for one stream with any channel mapping.
+pub(super) struct Stream {
     mix: Vec<Mix>,
     gain: f64,
-    skip: usize,
+    /// Samples to drop at the start of the stream.
+    pub(super) skip: usize,
+    decoders: Vec<Decoder>,
+}
+impl Stream {
+    /// `head` is the identification header of an Ogg stream, which MKV and
+    /// other containers store as well.
+    pub(super) fn new(head: &[u8]) -> Option<Self> {
+        if !head.starts_with(b"OpusHead") || *head.get(8)? > 15 {
+            return None;
+        }
+        let mix = mapping(head)?;
+        Some(Self {
+            decoders: vec![Decoder::default(); mix.len()],
+            mix,
+            gain: 10f64.powf(i16::from_le_bytes([head[16], head[17]]) as f64 / 5120.),
+            skip: u16::from_le_bytes([head[10], head[11]]) as usize,
+        })
+    }
+    pub(super) fn reset(&mut self) {
+        self.decoders.fill(Decoder::default())
+    }
+    pub(super) fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+        let packets = streams(data, self.mix.len())?;
+        let mut output = vec![[0.; 2]; packets.first()?.2];
+        for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets) {
+            for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
+                for c in 0..2 {
+                    pair[c] += matrix[c][0] * l + matrix[c][1] * r;
+                }
+            }
+        }
+        out.extend(
+            output
+                .into_iter()
+                .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32)),
+        );
+        Some(())
+    }
+}
+/// One logical stream. Files may chain several with different layouts.
+struct Link {
+    stream: Stream,
     pad: usize,
     packets: Vec<(usize, u64, usize)>,
     splits: std::collections::BTreeMap<usize, Vec<(u64, usize)>>,
     cursor: usize,
-    decoders: Vec<Decoder>,
+    /// Granule position at the start, and the first packet after a gap.
+    zero: Option<u64>,
+    resumed: Option<usize>,
 }
-impl Track {
-    pub(super) fn new(b: &[u8]) -> Option<Self> {
-        if !b.starts_with(b"OpusHead") || *b.get(8)? > 15 {
-            return None;
-        }
-        let mix = mapping(b)?;
-        let skip = u16::from_le_bytes([b[10], b[11]]) as usize;
-        let gain = 10f64.powf(i16::from_le_bytes([b[16], b[17]]) as f64 / 5120.);
+impl Link {
+    fn new(b: &[u8]) -> Option<Self> {
         Some(Self {
-            decoders: vec![Decoder::default(); mix.len()],
-            mix,
-            gain,
-            skip,
-            ..Default::default()
+            stream: Stream::new(b)?,
+            pad: 0,
+            packets: vec![],
+            splits: Default::default(),
+            cursor: 0,
+            zero: None,
+            resumed: None,
         })
     }
-    pub(super) fn add(
-        &mut self,
-        packet: &[u8],
-        ranges: &[(u64, usize)],
-        padding: u64,
-    ) -> Option<()> {
+    /// Fill a gap with silence once a position after it is known.
+    fn place(&mut self, granule: u64) {
+        let have = self.packets.last().map_or(0, |p| p.0) as u64;
+        let Some(zero) = self.zero else {
+            self.zero = Some(granule.saturating_sub(have));
+            return;
+        };
+        let missing = granule.saturating_sub(zero).saturating_sub(have) as usize;
+        let Some(at) = self.resumed.take().filter(|_| missing > 0) else {
+            return;
+        };
+        let start = self.packets[..at].last().map_or(0, |p| p.0);
+        let Some(steps) = crate::vorbis::silence(missing, start) else {
+            return;
+        };
+        for p in &mut self.packets[at..] {
+            p.0 += missing
+        }
+        let later = self.splits.split_off(&at);
+        self.splits
+            .extend(later.into_iter().map(|(k, v)| (k + steps.len(), v)));
+        self.packets
+            .splice(at..at, steps.into_iter().map(|end| (end, 0, 0)));
+    }
+    fn add(&mut self, packet: &[u8], ranges: &[(u64, usize)], padding: u64) -> Option<()> {
         if self.pad != 0 || self.packets.len() >= 4000000 {
             return None;
         }
-        let duration = streams(packet, self.mix.len())?.first()?.2;
+        let duration = duration(packet)?;
         let end = self.packets.last().map_or(0, |p| p.0) + duration;
         let &(pos, n) = ranges.first()?;
         if ranges.len() > 1 {
@@ -811,31 +877,119 @@ impl Track {
         self.pad = (padding.checked_mul(48000)?.checked_add(500000000)? / 1000000000) as usize;
         (self.pad <= duration).then_some(())
     }
-    pub(super) fn samples(&self) -> Option<usize> {
+    fn samples(&self) -> Option<usize> {
         self.packets
             .last()?
             .0
-            .checked_sub(self.skip + self.pad)
+            .checked_sub(self.stream.skip + self.pad)
             .filter(|&v| v > 0)
     }
+    /// Apply the final granule position of a complete stream.
+    fn finish(&mut self, granule: Option<u64>) {
+        let (last, before) = match self.packets[..] {
+            [.., a, b] => (b.0, a.0),
+            [a] => (a.0, 0),
+            _ => return,
+        };
+        // Ignore a position from a stream which was cut or joined.
+        if let Some(n) = granule.and_then(|n| usize::try_from(n).ok())
+            && (before..=last).contains(&n)
+        {
+            self.pad = last - n
+        }
+    }
+    fn load<R: Read + Seek>(
+        &mut self,
+        r: &mut R,
+        m: &mut Media,
+        start: usize,
+        end: usize,
+    ) -> Option<()> {
+        if start >= end || end > self.samples()? {
+            return None;
+        }
+        let from = start + self.stream.skip;
+        let until = end + self.stream.skip;
+        let first = self.packets.partition_point(|v| v.0 <= from);
+        if first != self.cursor {
+            // Allow at least 240 ms for prediction to settle on random seeks.
+            self.cursor = self
+                .packets
+                .partition_point(|v| v.0 <= from.saturating_sub(11520));
+            self.stream.reset();
+        }
+        m.origin = start;
+        m.samples.clear();
+        loop {
+            crate::index::active()?;
+            let &(stop, pos, n) = self.packets.get(self.cursor)?;
+            let before = self.cursor.checked_sub(1).map_or(0, |i| self.packets[i].0);
+            let mut data = vec![];
+            for &(p, len) in std::iter::once(&(pos, n))
+                .chain(self.splits.get(&self.cursor).into_iter().flatten())
+            {
+                r.seek(SeekFrom::Start(p)).ok()?;
+                let i = data.len();
+                data.resize(i + len, 0);
+                r.read_exact(&mut data[i..]).ok()?;
+            }
+            let mut decoded = vec![];
+            if n == 0 {
+                // Silence in place of missing packets.
+                self.stream.reset();
+                decoded.resize(stop - before, [0.; 2])
+            } else if self.stream.packet(&data, &mut decoded).is_none() {
+                if !m.recovery {
+                    return None;
+                }
+                decoded.resize(duration(&data)?, [0.; 2]);
+                m.recovered += 1;
+            }
+            self.cursor += 1;
+            if stop > from {
+                let base = stop - decoded.len();
+                m.samples.extend_from_slice(decoded.get(
+                    from.saturating_sub(base)..stop.min(self.samples()? + self.stream.skip) - base,
+                )?);
+            }
+            if stop >= until {
+                break;
+            }
+        }
+        Some(())
+    }
+}
+pub(super) struct Track {
+    links: Vec<Link>,
+}
+impl Track {
+    pub(super) fn samples(&self) -> Option<usize> {
+        let n = self.links.iter().filter_map(Link::samples).sum();
+        (n > 0).then_some(n)
+    }
     pub(super) fn ogg<R: Read + Seek>(r: &mut R) -> Option<Self> {
-        let mut track = None;
-        let granule = crate::vorbis::scan_ogg(r, |i, b, ranges| {
-            match i {
-                0 => track = Some(Self::new(b)?),
-                1 => {
+        let mut links: Vec<Link> = vec![];
+        crate::vorbis::scan_ogg(r, |event| {
+            match event {
+                Ogg::Packet(0, b, _) => links.push(Link::new(b)?),
+                Ogg::Packet(1, b, _) => {
                     b.strip_prefix(b"OpusTags")?;
                 }
-                _ => track.as_mut()?.add(b, ranges, 0)?,
+                Ogg::Packet(_, b, ranges) => {
+                    // Skip a damaged packet, keeping its neighbours.
+                    let _ = links.last_mut()?.add(b, ranges, 0);
+                }
+                Ogg::Gap => {
+                    let l = links.last_mut()?;
+                    l.resumed = Some(l.packets.len())
+                }
+                Ogg::Position(n) => links.last_mut()?.place(n),
+                Ogg::End(n) => links.last_mut()?.finish(n),
             }
             Some(())
-        })?;
-        let mut t = track?;
-        t.pad = t
-            .packets
-            .last()?
-            .0
-            .checked_sub(usize::try_from(granule).ok()?)?;
+        });
+        links.retain(|l| l.samples().is_some());
+        let t = Self { links };
         t.samples()?;
         Some(t)
     }
@@ -846,59 +1000,24 @@ impl Track {
         start: usize,
         end: usize,
     ) -> Option<()> {
-        if start >= end || end > self.samples()? {
+        if start >= end {
             return None;
         }
-        let from = start + self.skip;
-        let until = end + self.skip;
-        let first = self.packets.partition_point(|v| v.0 <= from);
-        if first != self.cursor {
-            // Allow at least 240 ms for prediction to settle on random seeks.
-            self.cursor = self
-                .packets
-                .partition_point(|v| v.0 <= from.saturating_sub(11520));
-            self.decoders.fill(Decoder::default());
+        let mut out = Vec::with_capacity(end - start);
+        let mut base = 0;
+        for link in &mut self.links {
+            let n = link.samples()?;
+            let (a, b) = (start.max(base), end.min(base + n));
+            if a < b {
+                link.load(r, m, a - base, b - base)?;
+                out.append(&mut m.samples);
+            }
+            base += n;
         }
+        m.samples = out;
         m.origin = start;
-        m.samples.clear();
-        loop {
-            crate::index::active()?;
-            let &(stop, pos, n) = self.packets.get(self.cursor)?;
-            let mut data = vec![];
-            for &(p, len) in std::iter::once(&(pos, n))
-                .chain(self.splits.get(&self.cursor).into_iter().flatten())
-            {
-                r.seek(SeekFrom::Start(p)).ok()?;
-                let i = data.len();
-                data.resize(i + len, 0);
-                r.read_exact(&mut data[i..]).ok()?;
-            }
-            let packets = streams(&data, self.mix.len())?;
-            let mut output = vec![[0.; 2]; packets.first()?.2];
-            for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets)
-            {
-                for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
-                    for c in 0..2 {
-                        pair[c] += matrix[c][0] * l + matrix[c][1] * r;
-                    }
-                }
-            }
-            let decoded: Vec<_> = output
-                .into_iter()
-                .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32))
-                .collect();
-            self.cursor += 1;
-            if stop > from {
-                let base = stop - decoded.len();
-                m.samples.extend_from_slice(decoded.get(
-                    from.saturating_sub(base)..stop.min(self.samples()? + self.skip) - base,
-                )?);
-            }
-            if stop >= until {
-                break;
-            }
-        }
-        Some(())
+        // Whole packets may reach beyond the end.
+        (m.samples.len() >= end - start).then_some(())
     }
 }
 
@@ -921,11 +1040,23 @@ fn packet_framing() {
         &[9, 1],
         &[10, 252],
         &[11, 65, 255],
-        &[11, 129],
-        &[8],
     ] {
         assert!(frames(invalid, false).is_none());
     }
+    // Discontinuous transmission leaves frames empty.
+    assert_eq!(frames(&[8], false).unwrap().0, (8, vec![&[][..]], 960));
+    assert_eq!(duration(&[11, 3]), Some(2880));
+    assert_eq!(duration(&[11, 0]), None);
+}
+#[test]
+fn stream_packets() {
+    let head = b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0";
+    let mut s = Stream::new(head).unwrap();
+    assert_eq!(s.skip, 312);
+    let mut out = vec![];
+    s.packet(&[8], &mut out).unwrap();
+    assert_eq!(out, vec![[0.; 2]; 960]);
+    assert!(s.packet(&[], &mut out).is_none());
 }
 
 #[test]

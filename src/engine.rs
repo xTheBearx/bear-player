@@ -1,11 +1,12 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
+use bear_player::{Card, Details, Planes};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 type OpenResult = Result<Playback, String>;
 struct Request {
@@ -21,6 +22,9 @@ pub struct Loader {
     cancel: Option<Arc<AtomicBool>>,
     queue: Option<Sender<Request>>,
     pending: Option<(Receiver<OpenResult>, usize, bool)>,
+    /// What the last file is, whether it plays or not.
+    details: Option<Arc<Details>>,
+    report: Arc<Mutex<Option<Arc<Details>>>>,
 }
 impl Loader {
     pub fn seconds(&self) -> f64 {
@@ -32,6 +36,9 @@ impl Loader {
         }
         self.pending = None
     }
+    pub fn details(&self) -> Option<&Details> {
+        self.details.as_deref()
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -40,6 +47,7 @@ impl Loader {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let slide = self.seconds();
+        let report = self.report.clone();
         let queue = self.queue.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Request>();
             std::thread::spawn(move || {
@@ -48,61 +56,17 @@ impl Loader {
                         job = newer
                     }
                     let result = std::panic::catch_unwind(|| {
-                        bear_player::open_interruptible(&job.path, job.track, job.cancel)
+                        let cancel = job.cancel.clone();
+                        let mut opened =
+                            bear_player::open_interruptible(&job.path, job.track, cancel);
+                        if !job.cancel.load(Ordering::Relaxed) {
+                            let facts = bear_player::details(&job.path, opened.as_mut().ok());
+                            *report.lock().unwrap() = Some(Arc::new(facts))
+                        }
+                        prepare(opened?, &job)
                     })
                     .map_err(|_| "Indexer failed".to_string())
-                    .and_then(|r| r)
-                    .and_then(|mut m| {
-                        let still = matches!(
-                            extension(&job.path).as_str(),
-                            "bmp" | "gif" | "png" | "jpg" | "jpeg"
-                        ) && m.frames.len() == 1
-                            && !m.is_streaming();
-                        if still {
-                            m.timeline = Default::default();
-                            m.fps = 1. / job.slide;
-                        }
-                        let mut state = Playback::new(m)?;
-                        state.still = still;
-                        if state.audio && !state.video {
-                            state.art =
-                                std::panic::catch_unwind(|| cover(&job.path)).ok().flatten();
-                        }
-                        state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
-                        static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> =
-                            std::sync::OnceLock::new();
-                        if let Some(f) = FALLBACK.get_or_init(|| {
-                            for path in std::env::var_os("BEAR_SUBTITLE_FONT")
-                                .map(PathBuf::from)
-                                .into_iter()
-                                .chain([
-                                    PathBuf::from("C:/Windows/Fonts/arial.ttf"),
-                                    PathBuf::from(
-                                        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-                                    ),
-                                ])
-                            {
-                                if let Ok(raw) = fs::read(path)
-                                    && let Ok(font) = Font::from_bytes(raw, Default::default())
-                                {
-                                    return Some(Arc::new(font));
-                                }
-                            }
-                            None
-                        }) {
-                            state.fonts.push(f.clone());
-                        }
-                        let path = job.path.with_extension("chapters");
-                        if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
-                            && let Ok(s) = fs::read_to_string(path)
-                        {
-                            state.chapters.extend(bear_player::chapters::sidecar(&s));
-                        }
-                        state.chapters.retain(|(t, _)| *t < state.duration);
-                        state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
-                        state.chapters.dedup_by(|a, b| a.0 == b.0);
-                        Ok(state)
-                    });
+                    .and_then(|r| r);
                     let _ = job.reply.send(result);
                 }
             });
@@ -126,14 +90,26 @@ impl Loader {
             Err(_) => Err("Indexer disconnected".into()),
         };
         let event = (result, *track, *restore);
+        self.details = self.report.lock().ok().and_then(|mut v| v.take());
         self.cancel();
         Some(event)
     }
+}
+/// What a player wants of the graphics card, and what it got.
+#[derive(Default)]
+struct Wish {
+    /// The colours that it converts.
+    card: Card,
+    decode: bool,
+    /// The one that decodes.
+    device: Option<String>,
 }
 struct Image {
     info: Option<Arc<bear_player::FrameInfo>>,
     index: usize,
     field: Option<usize>,
+    /// The colours, unless the pixels are RGB.
+    planes: Option<Planes>,
     pixels: Vec<u8>,
 }
 struct Chunk {
@@ -150,6 +126,27 @@ struct Seek {
     output: SyncSender<Output>,
 }
 struct Stop(Arc<AtomicBool>);
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+/// Counts the decoding threads that still hold a file.
+pub struct Working;
+impl Working {
+    pub fn new() -> Self {
+        WORKERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+/// Give the threads time to remove temporary files before the program ends.
+pub fn settle() {
+    let start = Instant::now();
+    while WORKERS.load(Ordering::SeqCst) > 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(2))
+    }
+}
 impl Drop for Stop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed)
@@ -188,7 +185,17 @@ pub struct Playback {
     pub fonts: Vec<Arc<Font>>,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
+    /// The colours of the picture, unless it is RGB.
+    pub planes: Option<Planes>,
+    wish: Arc<Mutex<Wish>>,
     pub samples: Vec<[f32; 2]>,
+    /// Stretches of time without data in the file.
+    pub missing: Vec<(f64, f64)>,
+    pub notice: Option<String>,
+    /// Quarter turns to the right that the file asks for.
+    pub turns: usize,
+    /// Width of a pixel over its height.
+    pub pixel: f64,
     pub decode_ms: f64,
     pub stalls: u64,
     pub waiting: bool,
@@ -198,8 +205,8 @@ pub struct Playback {
 impl Playback {
     pub fn new(mut media: Media) -> OpenResult {
         media.enable_recovery();
-        let size = media.w * media.h * 3;
-        let capacity = (48 * 1024 * 1024 / size.max(1)).clamp(1, 6);
+        let size = (media.w, media.h);
+        let capacity = (48 * 1024 * 1024 / (size.0 * size.1 * 3).max(1)).clamp(1, 6);
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
         let mut state = Self {
@@ -243,16 +250,18 @@ impl Playback {
             fonts: media
                 .take_fonts()
                 .into_iter()
-                .filter_map(|v| {
-                    std::panic::catch_unwind(|| Font::from_bytes(v, Default::default()))
-                        .ok()?
-                        .ok()
-                })
+                .filter_map(Font::from_bytes)
                 .map(Arc::new)
                 .collect(),
             first_field: None,
             samples: vec![],
             frames: vec![],
+            planes: None,
+            wish: Arc::default(),
+            missing: media.missing().to_vec(),
+            notice: media.notice().map(String::from),
+            turns: media.turns(),
+            pixel: media.pixel(),
             decode_ms: 0.,
             stalls: 0,
             waiting: true,
@@ -260,15 +269,25 @@ impl Playback {
             streamed: media.is_streaming(),
         };
         let (video, audio, duration) = (state.video, state.audio, state.duration);
+        let wish = state.wish.clone();
+        let working = Working::new();
         std::thread::Builder::new()
             .name("bear-decode".into())
             .stack_size(8 << 20)
             .spawn(move || {
+                // The file is closed before the count goes down.
+                let _working = working;
+                let mut media = media;
                 while let Ok(mut job) = commands.recv() {
                     while let Ok(newer) = commands.try_recv() {
                         job = newer
                     }
-                    if let Err(e) = produce(&mut media, &job, video, audio, duration, &stop) {
+                    let has = (video, audio);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        produce(&mut media, &job, (has, size), duration, &stop, &wish)
+                    }));
+                    let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
+                    if let Err(e) = result {
                         let _ = job.output.send(Err(e));
                     }
                 }
@@ -308,6 +327,7 @@ impl Playback {
         self.queue.clear();
         self.samples.clear();
         self.frames.clear();
+        self.planes = None;
         self.shown = None;
         self.end = false;
         self.failure = None;
@@ -322,10 +342,36 @@ impl Playback {
         self.queue.len()
     }
     pub fn bytes(&self) -> usize {
-        (self.frames.len() + self.queue.len()) * self.w * self.h * 3 + self.samples.len() * 8
+        let queue = self.queue.iter().map(|image| &image.pixels);
+        let pixels: usize = self.frames.iter().chain(queue).map(Vec::len).sum();
+        pixels + self.samples.len() * 8
     }
     pub fn sample(&self, index: usize) -> Option<[f32; 2]> {
         self.samples.get(index.checked_sub(self.origin)?).copied()
+    }
+    /// Pictures may come with the colours they were stored in, for this card
+    /// to convert. One that is there already is converted if it is not able.
+    pub fn keep_planes(&mut self, card: Card) {
+        self.wish.lock().unwrap().card = card;
+        let able = |p: &mut Planes| match card {
+            Card::Nothing => false,
+            Card::Fixed => p.basic().is_some(),
+            Card::Any => true,
+        };
+        if let Some(planes) = self.planes.take_if(|p| !able(p))
+            && let Some(data) = self.frames.first_mut()
+            && let Some(rgb) = planes.rgb(data, self.w, self.h)
+        {
+            *data = rgb
+        }
+    }
+    /// Let the graphics card decode the video if it can.
+    pub fn decode_on_card(&mut self, on: bool) {
+        self.wish.lock().unwrap().decode = on
+    }
+    /// The graphics card that decoded the last picture, if one did.
+    pub fn device(&self) -> Option<String> {
+        self.wish.lock().unwrap().device.clone()
     }
     pub fn poll(&mut self, time: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
@@ -380,6 +426,7 @@ impl Playback {
             self.info = image.info;
             self.shown = Some(image.index);
             self.first_field = image.field;
+            self.planes = image.planes;
             self.frames = vec![image.pixels];
         }
         let ready = (!self.video || self.shown == Some(target) || self.end && self.shown.is_some())
@@ -394,23 +441,37 @@ impl Playback {
         Ok(ready)
     }
 }
+/// The colours of a picture, unless it is RGB. What follows relies on the size
+/// of the picture, and the graphics card reads it without looking.
+fn planes(pixels: &[u8], (w, h): (usize, usize)) -> Result<Option<Planes>, String> {
+    let planes = Planes::read(pixels, w, h);
+    if planes.is_none() && pixels.len() != w * h * 3 {
+        return Err("A picture does not have the size of the video".into());
+    }
+    Ok(planes)
+}
 fn produce(
     media: &mut Media,
     job: &Seek,
-    video: bool,
-    audio: bool,
+    ((video, audio), size): ((bool, bool), (usize, usize)),
     duration: f64,
     stop: &Arc<AtomicBool>,
+    wish: &Mutex<Wish>,
 ) -> Result<(), String> {
     if media.is_radio() && video {
         for index in 0.. {
             let start = Instant::now();
-            let image = media.next_rtp_frame()?.map(|pixels| Image {
-                index,
-                info: media.info.clone(),
-                field: media.first_field,
-                pixels,
-            });
+            media.keep_planes(wish.lock().unwrap().card);
+            let image = match media.next_rtp_frame()? {
+                Some(pixels) => Some(Image {
+                    index,
+                    info: media.info.clone(),
+                    field: media.first_field,
+                    planes: planes(&pixels, size)?,
+                    pixels,
+                }),
+                None => None,
+            };
             let last = image.is_none();
             let pcm = if audio && !last {
                 let boundary =
@@ -482,7 +543,12 @@ fn produce(
         loop {
             let start = Instant::now();
             let image = if need_image {
+                let Wish { card, decode, .. } = *wish.lock().unwrap();
+                media.keep_planes(card);
+                media.decode_on_card(decode);
                 media.prepare(frame)?;
+                let device = media.decoding_device();
+                wish.lock().unwrap().device = device;
                 let index = frame.saturating_sub(media.origin()).min(
                     media
                         .frames
@@ -494,6 +560,7 @@ fn produce(
                     index: base + frame,
                     info: media.info.clone(),
                     field: media.first_field,
+                    planes: planes(&media.frames[index], size)?,
                     // Fixed-stride Y4M can always reload the same frame on a seek.
                     pixels: if media.is_streaming()
                         && media.frames.len() == 1
@@ -604,6 +671,54 @@ pub struct Art {
     pub w: usize,
     pub h: usize,
 }
+/// Everything else that a player needs of an open file.
+fn prepare(mut m: Media, job: &Request) -> OpenResult {
+    let still = matches!(
+        extension(&job.path).as_str(),
+        "bmp" | "gif" | "png" | "jpg" | "jpeg"
+    ) && m.frames.len() == 1
+        && !m.is_streaming();
+    if still {
+        m.timeline = Default::default();
+        m.fps = 1. / job.slide;
+    }
+    let mut state = Playback::new(m)?;
+    state.still = still;
+    if state.audio && !state.video {
+        state.art = cover(&job.path);
+    }
+    state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
+    static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> = std::sync::OnceLock::new();
+    if let Some(f) = FALLBACK.get_or_init(|| {
+        for path in std::env::var_os("BEAR_SUBTITLE_FONT")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([
+                PathBuf::from("C:/Windows/Fonts/arial.ttf"),
+                PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            ])
+        {
+            if let Ok(raw) = fs::read(path)
+                && let Some(font) = Font::from_bytes(raw)
+            {
+                return Some(Arc::new(font));
+            }
+        }
+        None
+    }) {
+        state.fonts.push(f.clone());
+    }
+    let path = job.path.with_extension("chapters");
+    if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
+        && let Ok(s) = fs::read_to_string(path)
+    {
+        state.chapters.extend(bear_player::chapters::sidecar(&s));
+    }
+    state.chapters.retain(|(t, _)| *t < state.duration);
+    state.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+    state.chapters.dedup_by(|a, b| a.0 == b.0);
+    Ok(state)
+}
 fn cover(path: &std::path::Path) -> Option<Art> {
     use std::io::Read;
     fn image(bytes: &[u8]) -> Option<Art> {
@@ -698,6 +813,8 @@ fn live_segments() {
     }
     assert_eq!(p.dropped, 0);
     assert!((p.duration() - 2.).abs() < 0.001);
+    drop(p);
+    settle()
 }
 #[test]
 #[ignore = "local network server"]

@@ -292,7 +292,7 @@ impl Default for History {
         }
     }
 }
-struct Data {
+pub(super) struct Data {
     grid: Grid,
     energy: Vec<[f64; 64]>,
     noise: Vec<[f64; 64]>,
@@ -378,7 +378,7 @@ pub struct Sbr {
     banks: [Bank; 2],
 }
 impl Sbr {
-    fn parse(&mut self, r: &mut Bits, rate: usize, nc: usize) -> Option<Vec<Data>> {
+    pub(super) fn parse(&mut self, r: &mut Bits, rate: usize, nc: usize) -> Option<Vec<Data>> {
         if r.flag()? {
             let header = Header::parse(r, rate)?;
             if self
@@ -493,39 +493,44 @@ impl Sbr {
         }
         Some(data)
     }
-    pub fn apply(
+    /// Double the rate of one frame. Frames without usable data only pass
+    /// through the filter banks. Returns whether a single channel became two.
+    pub(super) fn apply(
         &mut self,
-        r: &mut Bits,
-        rate: usize,
-        nc: usize,
-        out: &mut Vec<[f32; 2]>,
-    ) -> Option<()> {
-        let data = self.parse(r, rate, nc)?;
-        let h = self.header.as_ref()?;
-        let start = out.len().checked_sub(1024)?;
-        let mut pcm = vec![[0.; 2]; 2048];
+        data: Option<Vec<Data>>,
+        core: &[[f32; 2]],
+        pair: bool,
+        spread: bool,
+        half: bool,
+    ) -> (Vec<[f32; 2]>, bool) {
+        let nc = if pair { 2 } else { 1 };
+        let band = if half { 32 } else { 64 };
+        let mut pcm = vec![[0.; 2]; core.len() / 32 * band];
         let mut channels = vec![];
-        for (ch, d) in data.iter().enumerate() {
-            channels.push(self.banks[ch].render(h, d, ch, &out[start..]))
+        for ch in 0..nc {
+            let d = match (&self.header, &data) {
+                (Some(h), Some(d)) => d.get(ch).map(|d| (h, d)),
+                _ => None,
+            };
+            channels.push(match d {
+                Some((h, d)) => self.banks[ch].render(h, d, ch, core),
+                None => self.banks[ch].pass(ch, core),
+            })
         }
-        if nc == 1
+        let mut stereo = false;
+        if spread
+            && nc == 1
             && let Some(ps) = &mut self.stereo
         {
             channels = ps.process(&channels[0]).into();
+            stereo = true;
         }
         for (ch, slots) in channels.iter().enumerate() {
-            for (t, slot) in slots.iter().take(32).enumerate() {
-                self.banks[ch].synthesis(slot, ch, &mut pcm[t * 64..t * 64 + 64])
+            for (slot, out) in slots.iter().zip(pcm.chunks_exact_mut(band)) {
+                self.banks[ch].synthesis(slot, ch, out)
             }
         }
-        if channels.len() == 1 {
-            for s in &mut pcm {
-                s[1] = s[0]
-            }
-        }
-        out.truncate(start);
-        out.extend(pcm);
-        Some(())
+        (pcm, stereo)
     }
 }
 type Complex = [f64; 2];
@@ -542,6 +547,11 @@ static ANALYSIS: LazyLock<Vec<Vec<Complex>>> = LazyLock::new(|| {
 static SYNTHESIS: LazyLock<Vec<Vec<Complex>>> = LazyLock::new(|| {
     (0..128)
         .map(|n| (0..64).map(|k| phase(k, n, 128., 255.)).collect())
+        .collect()
+});
+static HALF: LazyLock<Vec<Vec<Complex>>> = LazyLock::new(|| {
+    (0..64)
+        .map(|n| (0..32).map(|k| phase(k, n, 64., 127.)).collect())
         .collect()
 });
 #[derive(Default)]
@@ -623,6 +633,26 @@ impl Bank {
         v
     }
     fn synthesis(&mut self, x: &Slot, ch: usize, pcm: &mut [[f32; 2]]) {
+        if pcm.len() == 32 {
+            // The lower half at the rate of the core.
+            self.output.resize(640, 0.);
+            self.output.copy_within(0..576, 64);
+            for (o, row) in self.output.iter_mut().zip(&*HALF) {
+                *o = row
+                    .iter()
+                    .zip(x)
+                    .map(|(&[c, s], &[u, v])| c * u - s * v)
+                    .sum::<f64>()
+                    / 64.;
+            }
+            for (i, p) in pcm.iter_mut().enumerate() {
+                let sample = (0..10)
+                    .map(|k| self.output[64 * k + (k % 2) * 32 + i] * WINDOW[2 * (k * 32 + i)])
+                    .sum::<f64>();
+                p[ch] = (sample / 32768.) as f32
+            }
+            return;
+        }
         self.output.resize(1280, 0.);
         self.output.copy_within(0..1152, 128);
         for (i, row) in SYNTHESIS.iter().enumerate() {
@@ -639,6 +669,21 @@ impl Bank {
                 .sum::<f64>();
             pcm[i][ch] = (sample / 32768.) as f32
         }
+    }
+    fn pass(&mut self, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
+        self.tail.resize(8, [[0.; 2]; 64]);
+        let mut slots = std::mem::take(&mut self.tail);
+        for p in core.chunks_exact(32) {
+            slots.push(self.analysis(p, ch))
+        }
+        self.tail = slots[32..].to_vec();
+        let mut y = slots[2..].to_vec();
+        // Nothing carries over from the last frame with an upper band.
+        self.smoothing.clear();
+        self.clock += 32;
+        self.carry = y.split_off(32);
+        y.extend_from_slice(&self.carry);
+        y
     }
     fn render(&mut self, h: &Header, d: &Data, ch: usize, core: &[[f32; 2]]) -> Vec<Slot> {
         self.tail.resize(8, [[0.; 2]; 64]);

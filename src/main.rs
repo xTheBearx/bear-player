@@ -1,14 +1,15 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 mod desktop;
 mod dsp;
 mod engine;
+mod output;
 mod transition;
-use bear_player::{Media, text::*};
+use bear_player::font::Font;
+use bear_player::{Card, Media, text::*};
 use engine::Playback;
-use fontdue::Font;
 use sdl2::{
-    audio::{AudioQueue, AudioSpecDesired},
     event::Event,
     keyboard::Keycode as K,
     pixels::{Color, PixelFormatEnum},
@@ -25,7 +26,7 @@ const GOLD: Color = Color::RGB(255, 184, 92);
 const WHITE: Color = Color::RGB(241, 245, 251);
 const GRAY: Color = Color::RGB(162, 176, 196);
 const PANEL: Color = Color::RGB(25, 33, 47);
-const BG: Color = Color::RGB(12, 17, 26);
+const BG: Color = Color::RGB(14, 14, 14);
 struct Player {
     ui: desktop::Desktop,
     list: Vec<PathBuf>,
@@ -45,7 +46,7 @@ struct Player {
     pos: f64,
     head: f64,
     msg: String,
-    audio: AudioQueue<f32>,
+    audio: output::Output,
     next: transition::Next,
     fade: u8,
     sound: dsp::Sound,
@@ -57,24 +58,46 @@ impl Player {
         self.audio.size() / (4 * self.audio.spec().channels as u32)
     }
     fn output(&mut self, device: Option<String>, channels: u8) {
-        let desired = AudioSpecDesired {
-            freq: Some(48000),
-            channels: Some(channels),
-            samples: Some(512),
-        };
-        match self
-            .audio
-            .subsystem()
-            .open_queue(device.as_deref(), &desired)
-        {
-            Ok(output) => {
-                self.audio.pause();
-                self.audio = output;
+        match self.audio.switch(device.as_deref(), channels) {
+            Ok(()) => {
                 self.device = device;
                 self.seek(self.pos);
                 self.msg = format!("Output · {} channels", channels);
             }
             Err(e) => self.msg = format!("Could not switch output · {e}"),
+        }
+    }
+    /// Take a device that has just arrived if nothing can be heard so far.
+    fn revive(&mut self) {
+        let channels = self.audio.spec().channels;
+        if self.audio.lost()
+            && (self.audio.switch(self.device.as_deref(), channels).is_ok()
+                || self.device.take().is_some() && self.audio.switch(None, channels).is_ok())
+        {
+            let msg = std::mem::take(&mut self.msg);
+            self.seek(self.pos);
+            self.msg = msg;
+        }
+    }
+    /// Go on behind parts of the file that are missing, unless they have
+    /// arrived in the meantime.
+    fn pass_gaps(&mut self) {
+        let pos = self.pos;
+        let Some(m) = &self.media else { return };
+        let end = m.duration();
+        let mut gaps = m.missing.iter();
+        let Some(&(from, to)) = gaps.find(|g| g.0 <= pos + 0.02 && pos < g.1 - 0.5) else {
+            return;
+        };
+        if self.loader.busy() || self.grown() {
+            return;
+        }
+        if self.ui.history.skip {
+            self.msg = format!(
+                "Skipped {} that is missing in the file",
+                clock((to - from).ceil())
+            );
+            self.seek(to.min(end))
         }
     }
     fn stop(&mut self) {
@@ -150,6 +173,10 @@ impl Player {
                 }
 
                 let switching = self.media.is_some();
+                if !switching {
+                    self.ui.picture.turn(media.turns, media.pixel)
+                }
+                self.watch_growth(&media);
                 self.media = Some(media);
                 if switching {
                     self.ui.audio_index = track;
@@ -188,10 +215,17 @@ impl Player {
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
+        let card = Some(self.ui.card).filter(|_| self.ui.history.card);
+        self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
+        let plain = !self.ui.picture.toned() && !self.ui.compare.active();
+        let card = card.filter(|_| plain);
         if let Some(m) = self.media.as_mut()
             && m.poll(self.pos)?
             && !m.frames.is_empty()
         {
+            let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
+            m.keep_planes(card.unwrap_or_default());
+            m.decode_on_card(self.ui.history.decode);
             let i = m.timeline.frame(self.pos, m.fps);
 
             let raw = &m.frames[i.saturating_sub(m.origin()).min(m.frames.len() - 1)];
@@ -221,6 +255,7 @@ impl Player {
             return Ok(());
         }
         self.preload();
+        self.pass_gaps();
         let queued = self.queued();
         let Some(m) = &mut self.media else {
             return Ok(());
@@ -477,7 +512,8 @@ fn label(
     let mut rgba = vec![0u8; width as usize * height * 4];
     let mut pen = 0;
     for ch in s.chars().take(300) {
-        let (m, mask) = font.rasterize(ch, size);
+        let letter = font.letter(ch, size);
+        let (m, mask) = &*letter;
         if pen + m.width as i32 > width {
             break;
         }
@@ -499,7 +535,7 @@ fn label(
         creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
     {
         tex.set_blend_mode(sdl2::render::BlendMode::Blend);
-        if tex.update(None, &rgba, width as usize * 4).is_ok() {
+        if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
             let _ = c.copy(
                 &tex,
                 None,
@@ -507,6 +543,16 @@ fn label(
             );
         }
     }
+}
+/// Give a whole picture to the graphics card. SDL reads as much as the size of
+/// the texture says, so the data must not be shorter.
+fn upload(tex: &mut sdl2::render::Texture, data: &[u8], line: usize) -> Result<(), String> {
+    let q = tex.query();
+    let bytes = q.width as usize * q.format.byte_size_per_pixel();
+    if line < bytes || data.len() < line * q.height as usize {
+        return Err("The picture does not have its size".into());
+    }
+    tex.update(None, data, line).map_err(|e| e.to_string())
 }
 fn clock(t: f64) -> String {
     let n = t as usize;
@@ -517,8 +563,11 @@ fn clock(t: f64) -> String {
     }
 }
 fn main() -> Result<(), String> {
+    bear_player::system::harden();
     let (p, c, ctx, font) = initialize()?;
-    desktop::run(p, c, ctx, font)
+    let result = desktop::run(p, c, ctx, font);
+    engine::settle();
+    result
 }
 fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     let font = std::env::var("BEAR_FONT")
@@ -526,12 +575,16 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         .chain(
             [
                 "C:/Windows/Fonts/segoeui.ttf",
+                "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             ]
             .map(String::from),
         )
-        .find_map(|p| Font::from_bytes(fs::read(p).ok()?, Default::default()).ok())
+        .find_map(|p| Font::from_bytes(fs::read(p).ok()?))
         .ok_or("Set BEAR_FONT to a TrueType font")?;
     let ctx = sdl2::init()?;
     let mut window = ctx
@@ -544,16 +597,22 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     window
         .set_minimum_size(860, 480)
         .map_err(|e| e.to_string())?;
+    // Windows takes the icon of the program file, which has more sizes.
+    #[cfg(not(windows))]
+    if let Some((mut rgb, n)) = desktop::icon()
+        && let Ok(s) = sdl2::surface::Surface::from_data(
+            &mut rgb,
+            n as u32,
+            n as u32,
+            3 * n as u32,
+            sdl2::pixels::PixelFormatEnum::RGB24,
+        )
+    {
+        window.set_icon(s)
+    }
     let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
     c.set_blend_mode(sdl2::render::BlendMode::Blend);
-    let audio = ctx.audio()?.open_queue(
-        None,
-        &AudioSpecDesired {
-            freq: Some(48000),
-            channels: Some(2),
-            samples: Some(512),
-        },
-    )?;
+    let audio = output::Output::start(&ctx);
     let p = Player {
         ui: Default::default(),
         loader: Default::default(),
@@ -591,18 +650,7 @@ mod tests {
             return;
         }
         let ctx = sdl2::init().unwrap();
-        let audio = ctx
-            .audio()
-            .unwrap()
-            .open_queue(
-                None,
-                &AudioSpecDesired {
-                    freq: Some(48000),
-                    channels: Some(2),
-                    samples: Some(512),
-                },
-            )
-            .unwrap();
+        let audio = output::Output::start(&ctx);
         let mut p = Player {
             ui: Default::default(),
             loader: Default::default(),
@@ -713,5 +761,6 @@ mod tests {
         assert!(p.playing && p.pos > 0.);
         p.key(K::S);
         desktop::exercise(&mut p, &ctx);
+        output::exercise(&mut p, &ctx);
     }
 }

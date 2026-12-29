@@ -1,4 +1,4 @@
-# Copy to the directory containing history.txt, then restart.
+# Copy to the directory containing settings.txt, then restart.
 WheelUp = volume_up
 WheelDown = volume_down
 Ctrl+J = previous

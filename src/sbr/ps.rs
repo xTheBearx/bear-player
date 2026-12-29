@@ -84,10 +84,10 @@ impl Stereo {
         }
         let fine = self.iid.is_some_and(|m| m >= 3);
         let mut values = [vec![], vec![]];
-        self.wide = false;
+        let mut wide = false;
         for (ch, mode) in [self.iid, self.icc].into_iter().enumerate() {
             let bands = mode.map_or(0, |m| [10, 20, 34][m % 3]);
-            self.wide |= bands == 34;
+            wide |= bands == 34;
             self.last[ch].resize(bands, 0);
             let (book, offset) = if ch == 1 {
                 (73, 7)
@@ -134,7 +134,9 @@ impl Stereo {
         }
         *ends.last_mut()? = 32;
         self.env.clear();
-        let size = if self.wide { 34 } else { 20 };
+        // Only now, as the header may turn out to be damaged before.
+        self.wide = wide;
+        let size = if wide { 34 } else { 20 };
         for (i, end) in ends.into_iter().enumerate() {
             let matrix = (0..size)
                 .map(|k| {
@@ -393,6 +395,27 @@ impl Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Headers that end too early change nothing that `process` relies on.
+    #[test]
+    fn random_headers() {
+        let mut seed = 5u32;
+        let slots = vec![[[0.5; 2]; 64]; 38];
+        let mut stereo = Stereo::default();
+        let mut good = 0;
+        for i in 0..3000 {
+            let mut data = [0; 40];
+            for b in &mut data {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *b = (seed >> 16) as u8
+            }
+            let mut r = Bits::new(&data[..1 + i % 40]);
+            good += stereo.parse(&mut r).is_some() as usize;
+            if i % 10 == 0 {
+                stereo.process(&slots);
+            }
+        }
+        assert!(good > 0);
+    }
     #[test]
     fn phase_delta_and_time_reuse() {
         // Frequency differential IPD +1 and OPD 0, followed by zero time deltas.

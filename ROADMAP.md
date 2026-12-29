@@ -228,6 +228,8 @@ See [captions](README.md#captions) for supported style fields and external bitma
 - [x] VP9 compound prediction with hidden alternate reference frames
 - [x] VP9 backward probability adaptation and error-resilient context reset
 - [x] VP9 profiles 1–3 with 4:2:2, 4:4:4, RGB, 10-bit and 12-bit playback
+- [x] VP9 4:4:0 sampling, pictures of any size, scaled references and intra-only frames
+- [x] VP8 pictures changing their size at key frames
 - [x] Optimize and measure 4K playback
 
 The short software-rendered 4K Y4M tests check ordering and measure throughput. Real-time 4K at all frame rates or with compressed video remains unverified.
@@ -309,4 +311,32 @@ The short software-rendered 4K Y4M tests check ordering and measure throughput. 
 - [x] AV1 single-tile Wiener and self-guided restoration, 128-pixel quantized blocks, narrow chroma palette stride
 - [x] AV1 inherited deblocking deltas, shared and independent superblock filter adjustments
 - [x] AV1 compound global motion with per-reference affine warps, fractional blending and rotation, zoom and pan comparisons
+- [x] AV1 decoder covering all profiles: tiles, segmentation, quantization matrices, super-resolution, scaled references, layers and every chroma layout
 - [x] HDR tone mapping and automatic color space selection
+
+## Compatibility, partial files and interface
+
+- [x] One container layer for playback, seeking and thumbnails in AVI, MP4, Matroska, MPEG-TS, MPEG-PS, FLV, IVF, OBU, ASF and raw streams
+- [x] Play files with missing parts, mark and skip the gaps, and reopen files that have grown
+- [x] Compare decoded pictures with FFmpeg bit for bit (`tests/conform.py`) and survey 247 generated files (`tests/compat.py`)
+- [x] HEVC Main, Main 10 and range extensions, H.264 in every profile up to High 4:4:4 Predictive, and all of VC-1
+- [x] One light and dark interface in place of the skins, with file details and a status bar
+- [x] Recently played files off by default
+- [x] MPEG-4 Part 2 (Xvid, DivX) in AVI, MP4 and Matroska
+- [x] MS-MPEG4, WMV1/2 outside ASF, H.263, Sorenson Spark and VP6
+- [x] Fullscreen picture with floating controls that hide
+- [x] Repair MP4 and MOV files without an index, and other files with long damage, without a healthy file (`tests/repair.py`)
+- [x] Own font reader, unchecked memory access only in marked modules, damaged files of every kind (`tests/hostile.py`)
+- [x] Apple Lossless
+- [x] DTS and DTS-HD
+- [x] ProRes, DNxHD, DV and MXF files
+- [x] Theora, VP3, FFV1, HuffYUV and Ogg video files
+- [x] VVC (H.266)
+- [x] Colour conversion, turning and scaling on the graphics card
+- [x] Colour conversion of 10-bit and high dynamic range video on the graphics card
+- [x] Decoding of H.264, HEVC, VP9 and AV1 on the graphics card with VA-API and Direct3D 11, off by default
+- [x] Test on real AMD and NVIDIA cards with Windows
+- [ ] Test on Intel cards, on Linux, and with AV1, then on by default
+- [ ] Show pictures of the graphics card without copying them to memory
+- [ ] AVIF, WebP and JPEG XL still images
+- [ ] Frame-parallel or slice-parallel decoding for 4K

@@ -11,30 +11,59 @@ The playback code is Rust. It does not invoke or link FFmpeg, libVLC, an operati
 
 ## Video
 
-H.264 supports a subset of Baseline, Main, High and High 10 profiles plus selected 12-bit streams with 8–12 bit 4:2:0 pictures. It decodes CAVLC and CABAC, intra 4×4, 8×8 and 16×16 prediction, CAVLC I_PCM, P and B partitions, spatial and temporal direct prediction with 8×8 inference, fractional motion compensation, weighted P prediction and both implicit and explicit weighted biprediction. Reconstruction includes 4×4 and 8×8 transforms, cropping and deblocking. Short-term references include B pictures, P and B list reordering and MMCO 1. Input must use constant parameters and parameter set IDs zero. The player assumes limited-range BT.601. Raw video defaults to 25 fps without timing information.
+H.264 covers the Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra profiles: monochrome, 4:2:0, 4:2:2 and 4:4:4 with 8–14 bits, separate colour planes, lossless blocks, CAVLC and CABAC, raw macroblocks, every scaling list rule, weighted prediction and both direct modes. Pictures can be frames, fields or frames with mixed pairs, and may switch between them. Slices can arrive in any order and use slice groups, data partitions, or SP and SI types. Redundant slices are ignored, as are the extra layers and views of SVC and MVC. Raw video defaults to 25 fps without timing information.
 
-- Samples stay at coded precision through prediction, transforms, filtering and reference storage. The RGB display uses the top eight bits. Tests exercise 8 and 10 bits plus a generated 12-bit 4:2:0 CAVLC stream with PCM and DC prediction. There is no HDR tone mapping.
-- Consecutive progressive slices can start on any macroblock. MBAFF slices require pair rows. The player groups Annex B slices during indexing, resets predictors and entropy state at slice boundaries and filters after assembly. Slices must share picture type, list order and filter settings. Out-of-order slices and flexible macroblock ordering are unsupported.
-- MBAFF I, P and B pictures can mix frame and field pairs with CABAC or CAVLC. Neighbor mapping accounts for the signalled pair layout, including the top-left predictor across a mixed edge. Direct prediction selects the colocated block in the reference pair and converts vertical motion and field parity following ITU-T H.264 §8.4.1.2 and Table 8-8. Field-specific picture order counts drive temporal weights.
-- Separately coded complementary fields use half-height reference planes. Annex B indexing groups consecutive opposite parities as a display unit. For length-prefixed input both fields must share a sample. Tests cover CAVLC field pairs in both orders, spatial and temporal B direct modes, L0/L1 and bidirectional motion, short-term list modification and explicit weights. Separate-field CABAC tests include skipped macroblocks plus nonzero signed coefficients for I, P and B pictures in both field orders. The test encoder uses the project’s probability tables and independently emits arithmetic intervals. FFmpeg decodes the same bytes for comparison. Fixtures exercise luma and chroma DC and AC, 4×4 and 8×8 field scans and direct prediction.
-- PAFF transitions split a frame into parity-specific planes or weave a complementary reference pair. Frame motion metadata survives a round trip, including odd vertical quarter-pel displacements. Tests switch both ways without a new IDR and compare both playback paths. Missing field partners and arbitrary field timing remain unsupported.
+- Samples stay at coded precision through prediction, transforms, filtering and reference storage. Eight-bit pictures use bytes, deeper ones 16-bit words. The same code is compiled for AVX2 and chosen at run time.
+- Reference handling follows ITU-T H.264 §8.2: all three order count types, sliding window and explicit marking, long-term pictures, list modification and inferred frames after gaps in the frame numbers. Parameter sets can change inside a stream. Pictures of another size are scaled to the first one.
+- Decoding can start at an IDR picture, at a recovery point or at an intra picture. Pictures before the first correct one are hidden. Missing references are replaced by the nearest picture and mark the result as damaged. With recovery enabled, missing or broken macroblocks are copied from the last reference picture. Strict decoding reports them as errors.
+- A field without its partner is shown with doubled lines. For length-prefixed input both fields should share a sample.
+- `python3 tests/conform.py` compares pictures with FFmpeg bit for bit. Of the 195 JVT streams in FFmpeg's test suite, 189 are identical. FFmpeg does not support the slice groups or SP slices of the other six. For five of them the output equals the reference pictures published with the streams. FM2_SVA_B decodes without errors but has not been compared. Separate colour planes were checked by decoding each plane as a monochrome stream, except in three Sejong University streams.
 - The desktop applies motion-adaptive deinterlacing to the displayed RGB picture. It detects line extrema and temporal change, then chooses vertical or diagonal interpolation. A seek resets temporal history. The first picture uses spatial detection alone. Fine patterns and uncertain field order can still produce artifacts. D switches back to weaving. The raw decoder API retains both original fields for comparison and subsequent prediction.
 
-Other unsupported features include long-term references, SP/SI pictures, custom scaling lists, CABAC PCM, depths above 12 bits and other chroma formats. Unsupported media can stop partway through playback. The decoder has no hardware acceleration or throughput guarantee.
+Unsupported media can stop partway through playback. There is no guarantee of throughput.
+
+Decoders hand over their planes, which `Media::picture` converts to RGB. The desktop asks it to keep those a graphics card can convert. A tag behind the samples tells them apart from RGB, and `Planes::read` reads it. SDL draws the ones of `Planes::basic`, and `src/desktop/card.rs` draws the rest with its own program, whose numbers come from `Planes::recipe`. The same text runs in OpenGL, Direct3D 9 and Direct3D 11, and a test compares all of them with the processor. A picture that needs the processor after all is converted then, so both can follow each other. Between two colour samples the card interpolates, and the processor repeats the nearest one.
+### Decoding on the graphics card
+
+`Media::decode_on_card(true)` lets a card decode H.264, HEVC, VP9 and AV1. The parsers stay the ones of this project. In place of its own reconstruction, a decoder then describes the picture to the driver and sends the slices as they are. `src/hardware` holds what the codecs share: the pool of pictures, the copies back to memory, and the two interfaces, `vaapi.rs` for VA-API and `d3d11.rs` for Direct3D 11. Both libraries are loaded when they are first needed, so the program starts without them. `hardware.rs` beside each decoder writes the structures of both interfaces.
+
+- Accepted are H.264 in 8 bits without slice groups, partitions, SP slices or monochrome, HEVC Main and Main 10, VP9 profiles 0 and 2 in 8 and 10 bits, and AV1 Main in 8 and 10 bits with colour. The film grain of AV1 is added by the project's own code, so the pictures are the same as without a card.
+- A card begins at a key picture. If it refuses a picture or fails, the processor decodes again from the key picture before it and continues until the next jump. After three failures the card is no longer asked for this file.
+- On Windows a picture may only refer to those of the same decoder. VP9 that changes to a larger size therefore continues on the processor.
+- What is told to the driver was compared with what FFmpeg tells it, field by field, using a stand-in for the driver library: VA-API with FFmpeg 6.1 and Direct3D 11 with FFmpeg 9.0 for Windows under Wine, on the conformance streams of the four codecs. The remaining differences have no effect on the picture, or are streams that one of the two does not give to a card.
+- `cargo run --release --example hardware -- FILE...` compares the pictures of the card with those of the processor, and `python3 tests/graphics.py` does so for a set of small videos and writes a report. Reports of real cards are in `tests/results/graphics`.
+
+### Decoding on several processor cores
+
+H.264, HEVC, VP8, VP9, AV1 and MPEG-2 video decode several pictures at a time, however the stream was encoded: neither slices nor tiles are needed. `src/pool.rs` holds the threads and the few types through which they share pictures.
+
+- Each packet is one job, which decodes its picture from top to bottom. A job that predicts from another picture waits until the lines it needs are finished, filters included. Jobs start in decoding order and wait only for earlier ones, so they cannot block each other.
+- VP9 and AV1 frames that adapt their probabilities are parsed completely first, because the next frame needs the result. Reconstruction follows. HEVC, VP9 and AV1 streams with tiles gain nothing more from them.
+- Pictures passed over on the way to a seek target are decoded side by side as well, but their colours are not converted.
+- The results are the same for any number of threads. A job only deals with intact data. If something is damaged or unusual, playback goes back to the state before that packet and decodes it and the next few one after the other, with concealment as chosen. A panic in a job counts as damage.
+- By default decoding keeps all processors busy, at most 16. There are half as many threads again, since some of them usually wait for others. `BEAR_THREADS=1` decodes without further threads. The number of pictures under way is limited by their size to about 320 MiB, but is at least two.
+- VC-1, MPEG-4 Part 2 and the older formats use one thread. MPEG-2 frames whose first and second field are in separate packets do too.
+- `python3 tests/threads.py --damage 3 FILE...` plays files and damaged copies with 1, 2, 4 and 7 threads and compares pictures, inspector data and errors. `--build debug` lets threads yield at random moments and checks every arithmetic operation.
 
 ## File access
 
 - WAV, RF64, BW64 and AU seek by byte stride. Fixed Y4M frames use a six-byte FRAME header including LF. Native FLAC builds a progressive offset index and can decode intervening frames on a first forward seek.
 - MP3 and ADTS scan frame headers before playback, retaining one seek checkpoint per 256 frames. A cache holds at most 12 decoded packets. A seek warms preceding transform and reservoir state. SBR seeks replay audio from the beginning to recover filter history, so distant seeks can be slow. Annex B scans start codes and seeks to IDR slices.
-- MP4 uses ordinary sample tables, AVC sample durations and signed or unsigned composition offsets and simple AAC start trims from edit or iTunSMPB metadata. The moov box and individual packets are capped at 64 MiB. Matroska indexes unlaced SimpleBlocks and BlockGroups with known sizes and a declared frame duration. Multiple AAC tracks can be selected by reopening the stream and seeking to the old position. The player supports MP4 tx3g and Matroska text BlockGroups with duration, up to 16 MiB of text packet data per MP4 track or Matroska file. No timestamp discontinuities. Indexes are capped at four million packets per MP4 track or Matroska file. Video seeks decode forward from a sync sample. Streaming buffers up to 16 future frames. MP4 and Matroska map packets to unique sorted presentation timestamps relative to the first picture. A lone zero final MP4 sample delta uses the smallest earlier positive step. Annex B uses picture order counts (types 0 and 2), assuming regular two-count steps.
+- All containers with video share one layer (`src/demux`). Each reader lists the packets of every track with position, size, time and key flag. `src/movie.rs` then orders pictures, finds the packet a time needs and decodes it, with the same code for playback, seeking and thumbnails. Lists are limited to eight million packets and need memory in proportion.
+- Missing parts are found by their contents: blocks of 4 KiB with nothing but zeros over a long stretch, sizes that reach past the end, and packets that do not follow each other. Pictures that depend on a missing packet are hidden until the next key picture. Times come from the container where it stores them. Otherwise the size of the missing part and the average rate give an estimate.
 - MP3 and ADTS checkpoints and progressive FLAC anchors can persist locally. Cache entries are keyed by path, modification time, length and file edges. Checksums detect accidental damage. A shared writable cache is unsuitable for untrusted users.
 - After a strict initial probe the desktop enables recovery. For intact packet boundaries, failed MP3, ADTS and movie AAC packets can become silence. For configured AVC in MP4 or Matroska a failed packet can trigger black frames up to a verified IDR sync sample. Corrupt headers, initial probe failures, lost packet boundaries or missing later sync points can still stop playback. Strict library calls and the benchmark leave recovery disabled.
 - Planar 8-bit 4:2:0 display conversion dispatches to AVX2 or SSE4.1 on x86-64 and NEON on AArch64, with scalar fallback. Other supported sampling patterns use scalar conversion. SIMD comparison tests exercise the backends available on the test host.
 - Whole-file decoding remains available for existing formats such as AVI, AIFF and Ogg FLAC. Playlist and subtitle files are read in full.
 
-## Numerical data provenance
+## Numerical data and references
 
-The decoding algorithms and parsers were written for Bear Player. Standard numerical data was transcribed and reformatted using the following FFmpeg and x264 table files as machine-readable references. No decoder functions are imported. The [standards index](STANDARDS.md) links to the specifications.
+No code of another decoder is linked, but not everything was written from the standards alone. Two kinds of use are known:
+
+- **Tables.** The numbers listed below were transcribed and reformatted from table files of FFmpeg and x264. Tables of the formats in the next point, such as `src/mpeg4_vlc.txt` and `src/demux/avci.txt`, come at least in part from FFmpeg too.
+- **Source code read as a reference.** These parts were written with the C source of FFmpeg open, to match its results and the faults of old encoders: `src/mpeg4` (MPEG-4 Part 2, MS-MPEG4, Windows Media Video 7 and 8, H.263), `src/vp6`, `src/camera` with the MXF and DV readers (ProRes, DNxHD, DV), `src/dts` and the data partitioning of H.264. They are written anew in Rust with a structure of their own. They were not compared line by line, so parts of them may count as adapted from FFmpeg.
+
+FFmpeg is under the GNU LGPL, version 2.1 or later, and x264 under the GNU GPL, version 2 or later. Bear Player is under the GNU GPL, version 3 or later, which both permit. [THIRD-PARTY.txt](THIRD-PARTY.txt) names their authors. The [standards index](STANDARDS.md) links to the specifications.
 
 | Numerical data | Specification and transcription reference |
 |---|---|
@@ -46,6 +75,7 @@ The decoding algorithms and parsers were written for Bear Player. Standard numer
 | Low sampling frequency band widths and scalefactor partitions | ISO/IEC 13818-3 and the informal MPEG-2.5 extension, [tables](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/mpegaudiodec_common.c) |
 | Field scans and CABAC significance offsets | ITU-T H.264 sections 8 and 9.3, [scans](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_slice.c), [contexts](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/h264_cabac.c) |
 | SBR noise sequence, PS Huffman codes, mappings and filter coefficients | ISO/IEC 14496-3, [noise](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacsbrdata.h), [PS tables](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacpsdata.c), [hybrid filter constants](https://github.com/FFmpeg/FFmpeg/blob/n5.1/libavcodec/aacps_tablegen.h) |
+| DTS quantizer codes, predictor coefficients, vectors, scale factors, filter windows and DTS Express tables | ETSI TS 102 114, [core and lossless](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dcadata.c), [codes](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dcahuff.c), [DTS Express](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/dca_lbr.c) |
 
 In src/vlc.txt each line holds one variable-length codebook. Each pair is hexadecimal, with a sentinel one bit before the codeword to preserve leading zeroes, followed by the decoded symbol. Lines 1–17 cover Layer III, 18–29 cover AAC, 30–59 cover AVC, 60–69 cover SBR and 70–79 cover PS. The prefix trees are built once by src/bits.rs.
 
@@ -65,11 +95,11 @@ For HE-AAC v2 the same encoder uses `-p 29 -b 32000` and additionally `-f 2` for
 
 ### Transport streams
 
-Open .ts, .mts and .m2ts files with 188-byte TS or 192-byte timestamped packets. The first PAT program and first supported video and audio tracks are used. AVC, MPEG-1 and MPEG-2 video, ADTS AAC and Layer II and III audio are supported. The reader checks PSI CRCs, continuity counters and PES bounds, aligns audio onset and uses presentation timestamps when one is present per frame. Desktop playback keeps one checkpoint per PES and reads audio and video through separate seekable cursors. Scrambled streams, discontinuities and program changes are unsupported.
+Open .ts, .mts and .m2ts files with 188-byte, 192-byte timestamped or 204-byte packets. The first program with a supported track is used. H.264, H.265, MPEG-1/2 and VC-1 video and AAC in ADTS or LATM, AC-3, E-AC-3, DTS, Opus and Layer II and III audio are supported. Streams without program tables are recognized by their contents. Clock jumps and lost packets are bridged. Scrambled streams are unsupported.
 
 ### MPEG video, systems and Layer II
 
-The original frame-picture decoder implements MPEG-1 and MPEG-2 4:2:0 sequence and picture headers, GOP reordering, I/P/B slices, skipped macroblocks, bidirectional half-pel frame prediction, both coefficient VLC tables, linear and nonlinear quantizers, zigzag and alternate scans, field DCT in frame pictures and mismatch control. Interlaced field prediction, field pictures, scalability, pulldown cadence, changing geometry and damaged video are outside this subset. The cosine transform is shared with baseline JPEG. The four 24-frame synthetic comparisons allow at most eight RGB codes of difference per channel and less than 0.1 mean absolute error per frame for IDCT rounding.
+The decoder covers MPEG-1 and MPEG-2 Simple, Main, High and 4:2:2 profiles: 4:2:0, 4:2:2 and 4:4:4, frame and field pictures, every prediction mode including dual prime, both coefficient tables, concealment vectors and repeated fields. The inverse transform is the integer one of FFmpeg, so `tests/conform.py` can compare pictures bit for bit. Scalable extensions are not supported.
 
 The systems reader also accepts MPEG-1 and MPEG-2 program packs and MPEG video in TS. It selects the first standard video and audio stream IDs. Unencrypted DVD folders support linear chapters, direct jumps and separate or interleaved angle cells. For interleaved cells, the first NAV pack identifies the selected VOB and cell. The reader follows VOBU lengths, skipping other cells, with a 131,072-unit limit per title. Switching cameras restarts playback. Encrypted discs are unsupported. Desktop playback indexes each picture and restarts at sequence headers, accounting for open GOPs. Full diagnostic decoding still has independent 512 MiB input and decoded RGB limits. Desktop indexing caps each PES at 64 MiB and each track at four million PES entries.
 
@@ -93,13 +123,18 @@ Adaptive hybrid transform decoding reads six-block vectors, applies gain-adaptiv
 
 The suite compares stereo tone output at 32, 44.1 and 48 kHz. A separate low-bitrate test checks energy and correlation because the reference decoder and player use independent random sequences. The six-channel test checks seeking through the stereo downmix, not speaker routing.
 
+### DTS and DTS-HD
+
+`src/dts` follows [ETSI TS 102 114](https://www.etsi.org/deliver/etsi_ts/102100_102199/102114/01.06.01_60/ts_102114v010601p.pdf). It decodes the core with all channel arrangements and rates, both filter banks, prediction, vector-coded high bands, joint bands and the low frequency channel. The extensions XCH and XXCH add channels, X96 doubles the rate and XBR refines the core. The lossless part (DTS-HD Master Audio) works with or without a core, at up to 192 kHz and for all layers of channels. DTS Express has its own decoder. Synthesis uses integers, so that lossless channels keep every bit until the stereo mix. A damaged or missing extension leaves the sound of the core.
+
+- The stereo mix has the same weights as for the other surround formats. Dialog normalization, range control and the downmix coefficients of the core are ignored, as in FFmpeg. A stereo downmix which a DTS Express stream contains is used instead of its channels. Objects of DTS:X are ignored and its channel bed plays. Only the first asset of the first extension substream is decoded, so commentary mixed in the player of a disc is silent. A core inside the extension substream, lossless streams with alternative channel sets or above 192 kHz are unsupported.
+- Raw streams may use words of 16 or 14 bits in both byte orders. DTS-HD files with chunks, Matroska, MP4, QuickTime, AVI, WAVE, transport streams, program streams and DVD are supported. WAVE files that hold DTS or Dolby Digital in place of samples, plain or in bursts for a digital output, play as such. Other compressed sound in them is reported.
+- The output rate is the highest of the first eight packets. A frame without its extensions is resampled to it. A seek replays eight earlier frames.
+- `tests/compat.py dts` compares streams of the FFmpeg encoder in several arrangements, rates and containers with FFmpeg. All channels of the nine lossless streams in FFmpeg's test suite are identical before the mix. The unit tests contain a small lossless frame written by the test itself, all byte orders and damaged data.
+
 ## ASF video
 
-The WMV1 and WMV2 decoder handles single-slice intra pictures with frame-level or macroblock
-run/level tables, predicted DC and coded-block patterns, all three coefficient
-escape forms, and 8×8 inverse transforms. The prefix assignments shared with
-SMPTE ST 421 are listed by table number in src/wmv.rs. Synthetic tests compare
-the rendered pictures against reference YUV using the MPEG IDCT tolerance.
+WMV1 and WMV2 use the decoder described under MPEG-4 and its relatives.
 
 Indexed playback reads one picture at a time (32 MiB compressed limit) and
 can read supported audio alongside it. Picture timestamps must increase.
@@ -110,144 +145,17 @@ one millisecond of the calculated time. Delayed audio starts with silence rounde
 video holds black until its first picture. Later audio discontinuities and
 other codec-specific latency corrections are outside this timing model.
 The last picture uses the mean interval, or 40 ms for a single picture.
-For P pictures the decoder predicts half-sample motion vectors, interpolates
-luma and chroma, and adds 8×8 residuals. It keeps the complete padded reference
-until the next picture. Seeking starts at the nearest key picture, retaining
-the previous reference on forward seeks. Fully skipped WMV1 pictures and
-recognized WMV2 repeats can share a reference directly.
+Seeking starts at the nearest key picture.
 
-Books 102–107 were measured with synthetic test packets. Controlled changes
-to six blocks identified the macroblock prefixes. A textured reference and
-half-sample shifts identified both motion difference tables. Single-coefficient
-patterns established the inter scan. The regression suite compares moving
-crops at three quantizers with independent reference output.
+### VC-1
 
-WMV2 P pictures support explicit skip maps grouped by macroblock, row or
-column and all three quantizer-dependent CBP choices. Extended motion
-uses a separable four-tap luma filter with intermediate clipping and
-optional horizontal quarter offsets. Chroma stays at half-sample precision.
-Inter residuals support 8×8, 8×4 and 4×8 transforms selected per picture,
-macroblock or coded block. Each half has its own run and level sequence.
-Intra AC prediction uses directional scans and adds the selected neighbor’s
-quantized edge before dequantization. Both scan orders were measured with
-isolated coefficients.
-
-WMV3 supports progressive Simple and Main profile intra pictures following
-[SMPTE ST 421](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf),
-sections 6–8 and Annex A. It uses differential DC, directional AC prediction,
-inverse quantization and the integer 8×8 transform. Tests use custom packets
-with nonzero luma and chroma coefficients and compare every RGB sample
-through ASF playback. Complete, unfragmented all-skip P pictures and
-Advanced skipped frames reuse the preceding reference during indexed seeks.
-High-rate AC coding uses ST 421 tables 219–232 for small quantizer indices.
-Progressive P pictures support one or four motion vectors per macroblock, bilinear
-half-pixel prediction, bicubic half- and quarter-pixel luma prediction,
-integer displacements and picture-level 8×8, 8×4, 4×8 and 4×4 transforms.
-Subblock filtering checks coded quadrants on each side of an edge. Two-dimensional bicubic
-filtering rounds after each axis and clips after the horizontal pass.
-Intra overlap smoothing preserves signed corner values until both edges
-have been processed. Advanced profile supports conditional overlap maps.
-In-loop deblocking processes horizontal boundaries before vertical ones.
-Inter blocks sharing a motion vector and carrying no residual skip the filter.
-The decoder retains the full padded reference for motion compensation.
-Advanced profile sampling extends the coded edges instead of reading
-macroblock padding. All four progressive motion ranges support signed
-literal displacements, predictor pullback and explicit hybrid selection.
-Intensity compensation remaps luma and chroma before motion interpolation.
-It also applies when all macroblocks are skipped.
-Four-vector blocks derive chroma motion from the middle two luma vectors
-on each axis. Deblocking uses the nominal vector before FASTUVMC rounding.
-In one-vector P pictures, intra macroblocks support differential DC, AC
-prediction, overlap smoothing and deblocking beside inter blocks.
-Four-vector macroblocks can mix intra and inter blocks. Chroma motion uses
-only inter predictors and switches to intra when fewer than two remain.
-Transform sizes can also be selected per macroblock or per coded inter block.
-Advanced sequences with INTERLACE set accept progressive pictures (FCM=0),
-including UVSAMP and skipped-picture syntax. Interlaced intra frames
-(FCM=10) support raw or compressed field transform maps, interlaced scans,
-field-aware deblocking and vertical overlap smoothing. B/B, BI/B and B/BI pairs
-support direct B fields, including
-raw and compressed FORWARDMB maps. Stationary B fields also support
-forward, backward and interpolated macroblocks in the same field. The second
-field uses the already reconstructed first field for forward prediction.
-B fields accept residuals with all four transform sizes. The loop filter
-checks every eight-pixel boundary and uses coded subblocks for internal
-edges. Direct prediction extends the last visible line of each field.
-Direct and explicit predictions can share a field. A direct block uses
-the same field parity. Explicit blocks select the majority parity of
-available inter neighbors and break ties in favor of the opposite field.
-Two-reference P fields select the dominant or alternate reference per
-macroblock and scale neighboring vectors for the signaled reference distance.
-Tests cover all eight two-reference tables, both field positions and the
-four distance ranges. B fields decode signed motion differences in all eight two-reference tables
-and maintain independent forward and backward vector histories. The first
-backward field uses the distinct scaling constants in ST 421 Table 115.
-P fields accept intensity compensation on the top, bottom or both
-reference fields. The decoder carries any adjustment to the previous
-anchor across both fields while preserving the displayed picture.
-Mixed P and B fields switch between one vector and four 8×8 luma
-vectors. Chroma and direct prediction use the median of the vectors
-with majority reference parity, favoring the current parity on ties.
-A B macroblock fills the unused direction with one dominant predictor.
-Direct B fields retain the top and bottom anchor vectors in quarter-sample
-units and their reference parity. Each B macroblock scales the vector from
-the corresponding anchor field by its temporal fraction. Tests cover I/P,
-P/I and P/P anchors, both field orders and half- and quarter-sample motion.
-Intra refresh in P and B fields supports all eight one-vector mode
-tables, optional coded patterns, DC and AC prediction, field-local
-coefficient scans and filtering. Intra blocks consume no FORWARDMB bit.
-Separate I/I and BI/BI fields
-(FCM=11) decode with independent predictors and quantizers before weaving
-luma and chroma in field order. P/I and P/P pairs can predict from the
-previous picture or from the first field in the current picture. Both field
-orders support single-reference selection. I/P pairs support a second field referencing
-the first with one motion vector per macroblock. All four single-reference
-motion tables support signed differences, half- and quarter-pixel prediction
-and FASTUVMC rounding after the field parity offset. P fields accept
-coded residuals in all four transform sizes and all eight 1-MV and coded
-block pattern tables. Filtering uses the coded subblock masks.
-The parity offset uses bilinear or bicubic luma interpolation and bilinear
-chroma interpolation, clamped at the visible field boundaries. Interlaced P frames with every macroblock skipped
-support intensity compensation. Fully skipped interlaced B frames accept
-forward, backward, interpolated or direct prediction with zero motion.
-Interlaced frame P and B pictures also support one motion vector per
-direction with optional field deblocking. Frame or field transform blocks
-accept all eight coded block pattern tables. The tests include 8×8 residuals,
-8×4, 4×8 and 4×4 split transforms, and direct B residuals. Tests exercise all four
-IMVTAB and 2MVBP tables, signed fractional motion, direct scaling,
-and parity-preserving vertical edge extension. ST 421 section 10.7.3.7
-requires ignoring FASTUVMC on interlaced frames. The reference decoder
-changes some chroma samples for interpolated B blocks with that flag set.
-The regression compares against the reference with FASTUVMC clear and
-requires both flag values to produce identical output in Bear Player.
-Interlaced frame P and B macroblocks can switch between frame prediction
-and independent top and bottom vectors. B blocks can change direction
-between fields or interpolate both references. Direct prediction uses the
-top anchor vector for frame motion and both anchor vectors for field motion.
-Four-vector P macroblocks in interlaced frames support both frame and field
-motion. Each vector predicts an 8×8 luma and two 4×4 chroma regions.
-Direct B prediction uses the left column of the co-located macroblock.
-Intra-coded macroblocks in interlaced P and B frames support field or
-frame transforms, differential DC, AC prediction and skipped neighbors.
-The motion predictor excludes intra neighbors. Inter blocks clear their
-DC and AC predictor slots before the next intra block.
-WMV3 Main and WVC1 Advanced profiles support progressive B and BI pictures.
-ASF playback reorders coded anchors and keeps both available for direct,
-forward, backward and interpolated prediction. Tests cover scaled motion,
-nonzero vector differences, intra macroblocks, split residual transforms,
-in-loop filtering, intensity compensation and reverse seeking. Intra blocks
-in B pictures bypass overlap smoothing per ST 421 section 8.4.5.15.
-Progressive P and B pictures and Advanced intra pictures accept edge,
-bilevel and explicit macroblock quantizers. Predictor coefficients are
-rescaled using ST 421 section 8.1.3.9. For DQUANT=2 the test compares
-against the equivalent explicit four-edge profile because the reference
-decoder produced identical output with and without the implicit edge change.
-Combined variable quantization and deblocking still need validation.
-Range reduction and scaled pictures
-are unsupported. WVC1 requires a fixed sequence and entry point. The decoder removes
-start code emulation prevention and reads all seven bitplane modes including
-NORM6 and differential AC prediction. Slices, HRD, range mapping,
-and changing headers remain unsupported.
+The decoder follows [SMPTE ST 421](https://pub.smpte.org/doc/st421/20060224-pub/st0421-2006.pdf)
+and covers the Simple, Main and Advanced profiles: progressive pictures,
+interlaced frames and field pairs of every type, slices, all motion and
+transform modes, intensity compensation, range reduction and mapping,
+overlap smoothing and deblocking. It reads WMV3 and WVC1 from ASF, AVI,
+MP4, Matroska and MPEG-TS, raw Advanced profile streams and RCV files.
+The conformance streams of FFmpeg's test suite match bit for bit.
 
 ## ASF audio
 
@@ -697,13 +605,45 @@ marker. The position and magnitude of the isolated transform coefficient
 identify the symbol. Regression tests compare complete waveforms and random
 seeks using generated tones and noise.
 
+## Theora, FFV1 and HuffYUV
+
+Theora follows the Xiph specification, which also lists the fixed tables of
+VP3.1. Transforms, prediction and the loop filter are exact, so decoded
+pictures equal those of FFmpeg in all three pixel formats
+(`python3 tests/conform.py FILE`). An Ogg packet without data repeats the
+picture before it. Dirac, Speex and Kate streams are named but not decoded.
+OGM headers are read, checked with a generated file only.
+
+FFV1 follows RFC 9043. Slices decode in parallel. HuffYUV covers the fixed
+tables of version 1 and the stored tables of version 2 and FFVHUFF. HuffYUV
+has no formal specification; FFmpeg serves as the reference. `python3 tests/lossless.py` compares 111 combinations of layout, depth,
+prediction and size with FFmpeg, bit for bit.
+
+Apple Lossless reads 16 to 32 bits and up to eight channels, mixed to stereo.
+
+## MPEG-4 and its relatives
+
+`src/mpeg4` decodes the codecs that grew out of H.263, in AVI, Matroska, MP4, MOV, 3GP, FLV, ASF and MPEG-TS files and as raw .m4v and .h263 streams:
+
+- MPEG-4 Part 2 (Xvid, DivX) in the Simple and Advanced Simple profiles: I, P, B and S pictures, global motion with up to four points, quarter samples, four vectors, custom matrices, interlaced coding, video packets, data partitioning and reversible codes, and streams with short headers. Studio profile, arbitrary shapes, static sprites and scalable layers are refused with a message.
+- MS-MPEG4 versions 1 to 3 (MPG4, MP42, DIV3 and its many names) and Windows Media Video 7 and 8, including the rare pictures of WMV2 with a transform of their own.
+- H.263 with annexes D, F, I, J, K, S and T, H.263+, Intel H.263 and Sorenson Spark. The B half of PB pictures is skipped.
+
+Old encoders had faults that decoders must repeat. They are recognized by the user data and FourCC that Xvid, DivX and FFmpeg leave. AVI files store no display times, so the order of B pictures follows from the picture headers, also for DivX files that pack two pictures into one block.
+
+On2 VP6 (`src/vp6`) covers progressive streams of AVI (VP60 to VP62), FLV and MOV files with arithmetic and Huffman coding. The opacity of VP6A is ignored.
+
+The pictures match FFmpeg bit for bit in its MPEG-4, MS-MPEG4, WMV8 and VP6 samples except those with unsupported tools, and in synthetic files of all these codecs, with three exceptions where FFmpeg is wrong: it predicts overlapped blocks (annex F) from outdated vectors, misplaces the default matrices of Xvid streams in Matroska files, and gives wrong interlaced B pictures when it uses several threads.
+
 ## VP8
 
-The Rust decoder reads the frame header, segmentation map, range-coded mode and coefficient partitions, split motion vectors, reference updates, inverse Walsh and cosine transforms, subpixel predictions and loop filters. It accepts 8-bit 4:2:0 pictures of constant dimensions. The IVF and Matroska indexes group hidden references with the next visible picture. Seek restarts at the previous VP8 keyframe. Separate frame scaling hints are ignored. Tests compare RGB converted from independently decoded YUV against the player and seek between keyframes with and without Vorbis audio.
+The decoder follows RFC 6386 and covers all four profiles. Encoders can change the picture size at a key frame. Such pictures are scaled to the size of the first one for display. Requests for scaling in the frame header are ignored.
 
 ## VP9
 
-The decoder handles profiles 0–3 with 8, 10 and 12 bits per sample. It supports 4:2:0, 4:2:2, 4:4:4 and planar RGB. Features include keyframes and inter frames, single and compound motion compensation, sub-8×8 blocks, interpolation, tiles, 4–32 pixel transforms, lossless coding and in-loop deblocking. IVF and Matroska handle hidden references and indexed superframes. It requires a constant coded size. It supports frame-parallel and backward-adaptive probability updates and error-resilient context reset. Segment maps support temporal prediction, per-segment quantizer and filter adjustments, forced references and skip. Scaled references and 4:4:0 sampling are unsupported. The output surface is 8-bit RGB. Prediction, reconstruction and deblocking retain the coded precision.
+The decoder follows the VP9 bitstream specification and covers profiles 0–3 with 8, 10 and 12 bits per sample in 4:2:0, 4:2:2, 4:4:0, 4:4:4 and planar RGB. Pictures can have any size up to 8192 samples each way and can change it between frames, including prediction from references of another size. Packets may hold several frames, of which the last visible one is shown.
+
+VP8, VP9 and AV1 keep samples in 16 bits internally. The loops over samples are compiled twice on x86-64, with and without AVX2, and both give the same results. `tests/conform.py` compares decoded samples with FFmpeg, before any conversion of colours. A packet that is damaged or needs a missing reference shows nothing, and decoding continues at the next key frame.
 
 ### Opus
 
@@ -718,9 +658,8 @@ from other decoders. Tests compare sample counts and channel waveforms.
 CELT supports 2.5, 5, 10 and 20 ms frames. It decodes band energy,
 pulse vectors, stereo coupling and time-frequency changes, then applies
 the inverse MDCT, overlap-add, pitch filter and de-emphasis. The regression
-suite checks final entropy ranges on synthetic vectors. Spectral folding
-is approximate and transient anti-collapse noise injection is pending.
-The decoder reads the anti-collapse flag to preserve bit alignment.
+suite checks final entropy ranges on synthetic vectors. On the twelve official
+test vectors the output is as close to the reference as that of FFmpeg.
 
 Hybrid frames share a range decoder between wideband SILK and the upper
 CELT bands. Mode changes use redundant CELT audio when available. Without
@@ -737,26 +676,59 @@ and [RFC 7845](https://www.rfc-editor.org/rfc/rfc7845.html).
 
 ### HEVC
 
-The native H.265 decoder handles 4:2:0 I, P and B pictures, including Main 10
-samples, CABAC, planar/DC/angular prediction, inverse transforms, adaptive
-quantization, spatial and temporal motion candidates, fractional-sample
-interpolation, weighted prediction, wavefront rows, deblocking and sample adaptive offsets.
-Indexed input supports Annex B, MP4 (hvc1/hev1) and Matroska. Use independent
-slices and flat, default or custom scaling lists. Tile layouts support uniform
-spacing and explicit dimensions. The tiled regression uses two independent
-slices, one per column. Use closed GOPs for reliable random access. The B-slice significance contexts follow
-[ITU-T H.265 (01/2026)](https://www.itu.int/rec/T-REC-H.265-202601-I/en),
-Table 9-29. Regression coverage includes rectangular and asymmetric
-partitions with 4×4 residuals in B pictures. Dependent slice segments, long-term references, PCM and
-range extensions remain unsupported. The RGB display reduces decoded
-samples to eight bits per channel. The tests compare reconstructed pixels
-against independent 8-bit and 10-bit decodes and seek through each container.
+The decoder follows [ITU-T H.265](https://www.itu.int/rec/T-REC-H.265) and
+covers the Main, Main 10, Main Still Picture and range extension profiles:
+8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, cross-component prediction,
+transform skip extensions, lossless blocks and extended precision. Slices,
+dependent slice segments, tiles, wavefronts, long-term references, PCM blocks,
+scaling lists, weighted prediction and changes of parameter sets are supported,
+as is starting at a CRA or BLA picture. Only the base layer of scalable and
+multiview streams is shown. The screen content extensions are not supported.
 
-## AV1 development
+`python3 tests/conform.py` compares pictures with FFmpeg. In FFmpeg's copy of
+the JCT-VC suite 186 of 188 streams are identical. FFmpeg decodes no picture
+of the other two, EXT_A_ericsson_3 and TSUNEQBD_A_MAIN10_Technicolor_2. Their
+pictures match the MD5 sums that the streams carry.
 
-The library parses low-overhead OBUs from bounded samples and decodes tile symbols with adaptive Q15 cumulative distributions. The test uses a lossless 64×64 mid-gray tile encoded by libaom, checks its unsplit partition, skip flag, luma and chroma prediction modes and 384 all-zero transform flags, and verifies the trailing bits. IVF, WebM, Matroska, MP4 and fragmented MP4 playback accepts self-contained 8-, 10- and 12-bit 4:2:0 lossless key frames with a sequence header per sample, one or more tiles, 64×64 or 128×128 superblocks and odd or even visible dimensions. The player crops reconstructed planes independently and keeps the last chroma row and column. The decoder handles square, rectangular and asymmetric partitions, DC, smooth, Paeth, directional and filtered intra prediction, and chroma from luma. It reconstructs palette indices, signed coefficient levels and 4×4 inverse Walsh-Hadamard residuals. The regression suite compares independently decoded pixels for solid colors and palette data and checks indexed seeking. Additional tests encode moving patterns and deterministic random samples, then compare decoded pixels with the raw source and verify seeking. Both combined frame OBUs and a frame header followed by ordered tile groups are supported. Single-tile lossless inter frames support translational motion, one reference per block and 4×4 residuals. Blocks in the same picture may select different references. A regression changes scattered luma and chroma samples over four frames. The decoder validates partition and reference choices and carries the adapted symbol probabilities between pictures. Seeking in IVF restarts at a sequence header. Tests alternate two groups of five frames with different colors and compare forward playback and backward seeks in IVF, MP4 and WebM. Lossless screen content supports intra block copy with tile-local displacement prediction, chroma interpolation and source availability checks. The tests include a 384×64 repeated strip pattern and invalid source locations. Film grain synthesis follows section 7.18.3 for the supported 4:2:0 pictures. It filters and overlaps deterministic noise stripes after cropping, leaving stored prediction references untouched. A five-frame test checks changing grain seeds, inheritance of key-frame probabilities, playback and seeking. The decoder reads global motion parameters, predicts translations from nearby blocks and past reference fields, and applies fixed subpixel filters with replicated edges. Scrolling-bar regressions check motion, seeking and intra-coded blocks within inter pictures. Key and inter pictures share the intra prediction and reconstruction routines. Local warp estimation fits an affine transform to neighboring motion samples. A diagonal pan over noise exercises local warp prediction and reference fallback. The player supports independent horizontal and vertical interpolation filters, overlapped motion compensation and intra/inter blends using wedge or directional masks. Opposing translations with blended edges are compared with original samples. Motion support is partial. The lossless path still requires single-reference prediction. The quantized path includes compound prediction as described below.
+### VVC
 
-The quantized key-frame path accepts 4×4 through 128×128 blocks with aspect ratios up to 4:1, DC, directional, smooth and Paeth prediction, filtered luma and chroma-from-luma prediction, palette maps and optional single-tile deblocking and directional enhancement (CDEF). It decodes DC and AC coefficients, including magnitude extensions, end-of-block positions and adaptive neighbor contexts. It applies separable integer inverse DCTs of length 4, 8, 16, 32 or 64 and 4-, 8- or 16-point asymmetric sine transforms, identity transforms and single-axis DCTs at 8, 10 and 12 bits. The fixed regression vectors cover the three depths, including rectangular blocks at the right edge, two-dimensional gradients, split 8×8 luma transforms, filtered diagonal predictors, independent chroma changes, test patterns and Mandelbrot renders. Four-pixel blocks share chroma prediction across the corresponding 8×8 luma region. The decoder supports signed frame-header DC offsets for luma and shared or independent DC and AC offsets for chroma. Quantizer changes at superblock boundaries carry forward within the tile. Reference and mode deblocking adjustments are inherited from the primary reference and updated selectively. Superblocks support a shared loop-filter adjustment or four independent adjustments for the two luma directions and two chroma planes. The decoder rejects quantization matrices, segmentation and unsupported transforms. CDEF strength selection is per 64×64 region. Quantized key frames pass adaptive probability tables to subsequent single-tile inter pictures. The inter path handles mixed intra and single-reference prediction, recursive transform partitions, quantized residuals, flipped transforms and per-reference deblocking. Fixed four-frame gradients and a 12-frame moving test pattern exercise playback and seeking. A temporal unit may include up to 32 hidden single-reference inter pictures before the displayed picture. A show-existing-frame header can display a showable stored inter picture. The motion field accepts future references. Quantized skip mode predicts two moving references from spatial and temporal candidates. It preserves extra precision through subpixel interpolation and averaging. Global compound prediction evaluates both affine models at the current block and retains fractional precision through blending. Explicit compound blocks can select past and future references, predict or code motion for each, and combine them with equal, distance or difference-based weights. Wedge masks use the same index tables as inter/intra prediction. Motion candidates are clamped before applying coded differences and saving vectors for future pictures. Single-tile restoration supports Wiener and self-guided filtering in stripes, including access to deblocked pixels across stripe boundaries. Restoration is limited to single-tile pictures. Multi-tile inter pictures, super-resolution, monochrome and 4:2:2 or 4:4:4 input remain unsupported. See [AV1 sections 5.3, 7.12–7.15 and 8.2](https://aomediacodec.github.io/av1-spec/).
+The decoder follows [ITU-T H.266](https://www.itu.int/rec/T-REC-H.266) and
+covers the Main 10 and Main 10 4:4:4 profiles with their still picture
+variants: 8–10 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4. Streams with 12 bits
+are accepted, deeper ones are not. All prediction, transform and filter tools
+of these profiles are supported, among them palettes, intra block copy,
+adaptive colour transform, references of another size, subpictures, wavefronts,
+virtual boundaries and gradual refresh. Of multilayer streams the lowest layer
+is shown. Pictures before a recovery point are hidden.
+
+Raw streams, MP4, MOV, Matroska, transport streams, FLV and AVI are read. Raw
+streams without timing information play at 25 fps.
+
+`src/vvc/tests.rs` compares pictures with the checksums inside the streams.
+`BEAR_VVC_STREAMS=directory cargo test --release vvc::tests::checksums -- --ignored --nocapture`
+checks a directory of `.bit` files. `python3 tests/conform.py --ffmpeg program`
+compares with an FFmpeg that knows VVC, version 7 or later.
+
+Of the 33 VVC streams in FFmpeg's test suite and 283 of the JVET suite, which
+overlap, 309 carry checksums that all pictures match. Six have none and equal
+the output of FFmpeg 9. In GDR_D_1 the pictures from the recovery point on
+match. FFmpeg shows only two of them.
+
+## AV1
+
+The decoder follows the [AV1 specification](https://aomediacodec.github.io/av1-spec/) and covers the Main, High and Professional profiles: 8, 10 and 12 bits per sample, monochrome, 4:2:0, 4:2:2, 4:4:4 and RGB. It includes all block, prediction and transform types, palettes, intra block copy, segmentation, quantization matrices, tiles, super-resolution, references of another size, deblocking, CDEF, loop restoration and film grain. Streams with layers play operating point 0. Pictures can have up to 8192 samples each way. Large scale tile decoding is not supported.
+
+References lost before a frame that is robust to errors are replaced by grey pictures as the specification describes. Film grain is added to the shown picture only.
+
+## Camera and editing formats
+
+Apple ProRes covers all six profiles from 422 Proxy to 4444 XQ, progressive and in both field orders, at any size and with custom matrices. The alpha channel is ignored. ProRes RAW is named but cannot be played. DNxHD and DNxHR cover all compression IDs of SMPTE ST 2019-1 from 1235 to 1274 with 8, 10 or 12 bits, 4:2:2 or 4:4:4, and RGB when the stream marks it as such. DV covers IEC 61834, SMPTE ST 314 and ST 370: DV25, DVCPRO, DVCPRO50 and DVCPRO HD with the sound inside its frames. All are found in MOV, MP4, Matroska, AVI and MXF. DV (.dv, .dif) and DNxHD (.dnxhd, .dnxhr) also play without a container. Slices are decoded on several threads. Deep pictures keep all their bits up to the colour conversion.
+
+- Pictures equal those of FFmpeg bit for bit, which `python3 tests/conform.py` compares. The exception is ID 1271 (DNxHR HQX) with 12 bits, for which builds of FFmpeg disagree about the matrix. The player uses the one that leaves no ringing in the sample at hand.
+- DVCPRO HD and other formats with narrow samples are shown in the shape the file asks for.
+- Damaged blocks of DV are replaced by those of the previous frame, as the tape's own marks ask for.
+
+MXF (SMPTE ST 377-1) is read for OP1a, OP1b and OP-Atom, wrapped by frame or by clip, with the codecs above, MPEG-2 including D-10 (IMX), H.264 including AVC-Intra without parameter sets, HEVC, VC-1, uncompressed 8-bit and v210 video, and PCM, AES3, A-law, MPEG, AC-3 and AAC sound. Tracks with one channel each are joined to pairs. The reader walks through the file, so neither the footer nor an index is needed, and files that are still being written or downloaded play. After a gap the counters in the file or the size of the gap tell the time. JPEG 2000, MPEG-4 Part 2, FFV1 and encrypted essence are named but cannot be played. The second of several OP-Atom files is not looked for: each plays by itself.
 
 ### WMA Voice speech and comfort noise
 

@@ -1,4 +1,4 @@
-# Bear Player
+# <img src="packaging/icon.png" width="48" alt=""> Bear Player
 
 An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list, or click the timeline to seek.
 
@@ -8,17 +8,32 @@ The current development build adds background loading and decoding, variable-rat
 
 ## Desktop
 
-Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. Switching views preserves the playback position and pause state. The Queue button toggles the list. Fullscreen hides the controls after three seconds of playback without input.
+Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. The tabs under the menu bar and the keys 1, 2 and 3 switch between them and preserve the playback position and pause state. **Queue** and **Details** at the right of the tabs choose what the side panel shows. In fullscreen the picture fills the screen and the controls float over it: a title with the menu, a bar with the position and the main buttons, and the queue or the details on request. They are dark in either look and hide after three seconds of playback without input, unless the queue or the details are open.
 
 - **File** opens files, folders or playlists. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. Remove deletes the current queue entry only.
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
-- **Recent** remembers up to 20 paths and resume positions locally. Selecting an item resumes it. Automatic transitions start at zero. Clear history removes saved entries. The active file is recorded again at the next checkpoint.
-- **Skins** or **Ctrl+K** opens the skin picker, also available under **Video → Skins**. Choose Northern Lights (default), Art Deco, Technological, Alchemical, Analog Hi-Fi or Swiss Modern. At 1100 pixels wide or more, Analog Hi-Fi shows stereo peak meters and a volume dial. Drag the dial vertically or use the mouse wheel over it. Switching skins preserves the queue, playback position and layout. **Video → Interface color** overrides the current accent. Choose **Skin default** or switch to a different skin to restore its own color. Private sessions keep changes in memory only. The settings file is under `bear-player/history.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux.
+- **Recent → Remember recently played files** is off by default. While it is off, nothing about the files you play is stored, and resume positions last until you quit. Turn it on to keep up to 20 paths with their positions. Turning it off again or choosing **Clear the list** deletes the stored list. A list written by version 0.5 or earlier stays untouched and unused until you turn the setting on or delete it in the same menu.
+- **Details** or **Ctrl+I** describes the current file: container, duration, bit rates, codec with profile and level, picture size, frame rate, sample format, colours, sound, languages, tags, and the encoder and the program that wrote the file as far as the file names them. This also works for files that cannot be played. **Copy** puts the text on the clipboard. `cargo run --example details -- FILE` prints the same.
+- **View** has dark colours, the default, and light ones, and an optional accent colour. Settings are stored in `bear-player/settings.txt` in APPDATA on Windows or XDG_CONFIG_HOME (normally ~/.config) on Linux. Private sessions keep changes in memory only.
 - **Audio** switches between supported AAC tracks in MP4 and Matroska. **Captions** selects supported embedded text or external files such as movie.en.srt. Click or drag the timeline, including while paused.
 
-Use `--portable` to store history and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
+Use `--portable` to store settings, the recent list if it is on, and seek indexes in a writable bear-player directory beside the executable. Use `--private` to skip reading and writing both, including in portable mode. These flags apply to Bear Player’s own data. They do not control OS file dialog history.
 
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
+
+## Partly downloaded files
+
+Files with missing parts play as far as their data goes, whether the start, the middle or the end is missing. This covers downloads that reserve the full size and fill it out of order, and files that are cut off. Names ending in `.part`, `.crdownload`, `.!qB` and similar are recognized.
+
+- The timeline marks missing stretches, and Details lists them with their times and share of the file.
+- Playback jumps over missing stretches. Turn off **Playback → Skip missing parts** to wait through them instead.
+- When playback reaches a gap or the end and the file has changed since, the player opens it again and goes on with the new data. **Ctrl+R** does this at any time.
+
+Some formats describe their contents in one place only. An MP4 or MOV file needs its index, which is at the start or at the end. Matroska, FLV, FLAC, Opus and WAV files need their first few kilobytes. Without that part the player says which part to download first. AVI, MPEG-TS, MPEG-PS, MP3 and raw H.264, H.265 and MPEG video play without their start. Raw H.264 and H.265 files and formats without a clock play what is there without gaps in time.
+
+**File → Repair this file** rescues damaged recordings, for example after the battery of a camera ran out before it wrote the index of its MP4 or MOV file, or when most of a file was overwritten. The player searches the complete file for stretches of intact data, however far they lie behind damage, and finds out what they contain. It writes a copy named “(repaired)” beside the file, in which the good stretches follow each other with their sound in step, and plays that. The damaged file is not changed. The settings of the pictures come from the file itself, from other recordings in the same folder, from the usual settings of Apple devices or from trying what fits, and the result says which. Guessed settings can change colours slightly. **File → Repair with a healthy file…** takes them from an intact recording of the same camera or program instead, which is the surest way. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound in MP4 and MOV files, and for the contents of MPEG-TS, MPEG-PS, Matroska, WebM, AVI and FLV files, whose copies become Matroska files. MPG and AVI files with MPEG-1, MPEG-2, H.264, Xvid, DivX 4 and later, or Motion JPEG pictures can be repaired even if their header is lost. DivX 3 (MS-MPEG4) and HuffYUV pictures do not say their size, so without the header of the AVI file they need another recording of the same kind, in the same folder or chosen as the healthy file. Opus sound cannot be recovered from an MP4 file without an index. `python3 tests/repair.py` checks it.
+
+`python3 tests/partial.py` damages 41 kinds of files in seven ways each and compares what is left with the whole file.
 
 ## Default applications
 
@@ -28,13 +43,25 @@ Open **File → Default apps**. Select individual types across Audio, Video, Ima
 - On Linux, choose **Apply selected**. The desktop uses MIME types, so aliases such as JPG and JPEG share one choice. Some desktops also recognize other extensions for the same type. Bear Player creates a per-user launcher and adds missing raw media patterns under XDG_DATA_HOME. This requires GIO and shared-mime-info.
 - These explicit changes affect the operating system even in private mode. Keep the executable in its installed location. To undo a choice, select another application in system settings.
 
+## Files from strangers
+
+Films, captions, fonts, playlists and repairs all take their data from files that may have been made to do harm.
+
+- All of these are read by the player's own code in Rust, which checks every access to memory. The compiler rejects unchecked access everywhere except in the modules that [src/lib.rs](src/lib.rs) and its neighbours mark: arithmetic on whole rows of samples, buffers shared by threads, graphics and the operating system.
+- A damaged file ends with a message. A fault in a decoder stops that file and not the player.
+- Nothing that a file says is ever run. The player starts only `curl`, file dialogs and the installer of an update that you asked for. On Windows these and all libraries come from the folder of the system, so that a program or a DLL that lies beside a film or in the download folder is not used.
+- A playlist can lead to addresses on the Internet, which are opened when their turn comes. On Windows, entries on other computers of the network are left out until you open the playlist a second time, because Windows signs in to such a computer by itself.
+- Hardware decoding hands the video to the driver of the graphics card, which is not part of this project. It is off by default.
+
+`python3 tests/hostile.py` damages small files of every kind at random and plays or repairs them. It reports crashes, faults, endless loops, excessive memory and pictures of the wrong size. Give it `--cases` and `--jobs` for a longer run.
+
 ## Installation and updates
 
 Download the installer for your platform from [GitHub Releases](https://github.com/xTheBearx/bear-player/releases). Run `bear-player-setup.exe` on 64-bit Windows. The wizard installs for your account, offers a desktop shortcut and can launch the player. On Debian, Ubuntu or Mint, open the matching amd64 or arm64 `.deb` with a graphical package installer. Installing Bear Player leaves existing file defaults alone.
 
-Choose **File → Check for updates** to compare your installed version with the latest stable GitHub release. Checks run on demand, including in private mode. **Open installer and quit** downloads the matching installer, verifies its length and SHA-256 against GitHub's release metadata, then opens it and closes the player. Confirm the upgrade in the installer. On Linux, configure a package installer as the handler for `.deb` files. If a download or verification fails the player stays open. If a release has just appeared, wait for the installers to be published and check again.
+Choose **File → Check for updates** to compare your installed version with the latest stable GitHub release. Checks run on demand, including in private mode. **Open installer and quit** downloads the matching installer, checks who signed it and verifies its length and SHA-256, then opens it and closes the player. Confirm the upgrade in the installer. On Linux, configure a package installer as the handler for `.deb` files. If a download or verification fails the player stays open. If a release has just appeared, wait for the installers to be published and check again.
 
-The updater uses curl and needs public HTTPS access to GitHub. The digest checks download integrity and relies on the GitHub repository and release publisher. No account tokens are needed. Downloading an update leaves a `bear-update-*` folder in the system temporary directory for the external installer. It can be removed after installation.
+The updater uses curl and needs public HTTPS access to GitHub. Every release has a list of its installers, `bear-player-update.txt`, with their SHA-256 and the version. It is signed with the key of the [certificate](packaging/Bear-Player.cer) that is built into the player. Without a valid signature for exactly that version and installer nothing is installed, on Windows and Linux alike. This stops installers that were exchanged on the release page and old ones under a new number. The key is a secret of this repository's `release-signing` environment, so it does not stop someone who controls the whole GitHub account and runs the signing job. Versions before 0.6.0 check the SHA-256 from GitHub only. No account tokens are needed. Downloading an update leaves a `bear-update-*` folder in the system temporary directory for the external installer. It can be removed after installation.
 
 ## Packages
 
@@ -48,11 +75,11 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ### Tagged Windows releases
 
-Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
+Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. The release page then offers the installers together with the license and the notices of others. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
 
-The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The updater verifies the GitHub asset digest and does not pin this certificate.
+The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The same job signs the list of installers for the updater with `packaging/update.ps1`, and the publishing job verifies that list with OpenSSL before it uploads anything.
 
-The initial release certificate fingerprint (SHA-256) is `BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`. Verify the release's `Bear-Player.cer` using `Get-FileHash .\Bear-Player.cer -Algorithm SHA256`. The downloadable certificate contains only the public key. GitHub secrets cannot be read back through the settings page. Replacing or losing the PFX requires a new signing identity and fingerprint.
+The initial release certificate fingerprint (SHA-256) is `BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`. Verify the release's `Bear-Player.cer` using `Get-FileHash .\Bear-Player.cer -Algorithm SHA256`. The downloadable certificate contains only the public key. GitHub secrets cannot be read back through the settings page. Keep a backup of the PFX and its password in a safe place that is not on GitHub. Players accept updates only from the certificate they were built with. If it has to change, put the new one into `packaging/Bear-Player.cer`. Users of older versions then have to install that release by hand once.
 
 ## Build and run
 
@@ -60,7 +87,7 @@ Use 64-bit Rust 1.93 or newer with Cargo.
 
 - Windows: use the MSVC Rust toolchain, Visual Studio C++ Build Tools and CMake 3.31 on PATH. Cargo builds SDL2 from source. File dialogs use Windows PowerShell and Windows Forms. The release executable is in target/release/bear-player.exe.
 - Linux (Debian, Ubuntu or Mint): install build-essential, libsdl2-dev, fonts-dejavu-core and zenity (or kdialog) for file dialogs. The release executable is in target/release/bear-player.
-- A functioning audio device is required. Set BEAR_FONT to the path of a TrueType font to override Segoe UI or DejaVu Sans.
+- Without a sound device the player stays silent, and it uses the first one that is connected later. The interface uses Segoe UI on Windows and the first of Inter, Noto Sans and DejaVu Sans on Linux. Set BEAR_FONT to the path of another TrueType font to override this.
 
 ```sh
 cargo build --release --locked
@@ -72,36 +99,62 @@ cargo run --release -- "clip.avi" "album.m3u8"
 | Files | Implemented subset |
 |---|---|
 | MP2 | MPEG-1 and low-sample-rate MPEG-2 Layer II with indexed seeking |
-| ASF video | WMV1 and WMV2 intra and motion-compensated pictures, plus progressive WMV3 and WVC1 intra and predicted pictures with one or four motion vectors per macroblock. Includes progressive Main and Advanced profile B and BI pictures, interlaced WVC1 intra frames and field pairs, limited interlaced P and B prediction, indexed seeking and optional ASF audio. |
+| ASF video | WMV1, WMV2 and all of VC-1: WMV3 Simple and Main and WVC1 Advanced profile with progressive pictures, interlaced frames and fields. Indexed seeking and optional ASF audio |
 | ASF audio | Indexed PCM, A-law, μ-law, MP2, MP3, AC-3 and WMA Standard v1 and v2, including variable blocks in v2 and a subset in v1. Experimental WMA Voice mono ten- and sixteen-pole comfort noise, fixed-codebook speech and adaptive speech types 2–16 with spectral denoising and pitch enhancement checked against seven Windows encoder profiles. Experimental WMA Lossless literal blocks, independent channel boundaries, joint stereo and one to eight prediction stages with resets and continuations, including unprefixed Windows profile 0x01a1. Experimental WMA Pro one- to eight-channel vector and run/level frames tested at 36 rates from 8 to 192 kHz in WAV and ASF. Low-rate 32 kHz profile 0x20c6 plays base audio only. See [decoder limits](DECODERS.md). |
 | AC-3 and E-AC-3 | Indexed elementary streams, MPEG-TS, Matroska and DVD AC-3 in program streams. Stereo output. See [supported modes](DECODERS.md) |
-| M1V, M2V, MPG, MPEG, VOB | MPEG-1/2 4:2:0 frame pictures with frame prediction. Indexed playback. Standard program stream audio IDs for Layer II/III |
-| TS, MTS, M2TS | First program, AVC or MPEG-1/2 video, ADTS AAC or Layer II/III audio. Short clips only |
-| MP3 | MPEG-1/2/2.5 Layer III at standard rates from 8 to 48 kHz, mono, stereo, mid/side, CBR or VBR |
-| AAC / M4A | AAC-LC or HE-AAC v1/v2 (2× SBR), mono or stereo, ADTS or supported MP4 audio |
-| H.264 / AVC | Annex B or length-prefixed AVC, 8–12 bit 4:2:0 I, P and B pictures, spatial and temporal direct, CAVLC or CABAC, mixed MBAFF pairs and complementary fields within the [tested subset](DECODERS.md) |
-| WAV / RF64 / BW64 | PCM 8/16/24/32, float 32/64, A-law and μ-law |
+| M1V, M2V, MPG, MPEG, VOB | MPEG-1 and MPEG-2 in 4:2:0, 4:2:2 and 4:4:4 with frame and field pictures and every prediction mode. Layer II/III and AC-3 audio in program streams |
+| TS, MTS, M2TS | First program with H.264, H.265, H.266, MPEG-4 Part 2, MPEG-1/2 or VC-1 video and AAC (ADTS or LATM), AC-3, E-AC-3, DTS, Opus or Layer II/III audio |
+| MP3 | MPEG-1/2/2.5 Layer III from 8 to 48 kHz, CBR, VBR and free format, tags, gapless trimming |
+| AAC / M4A | AAC Main, LC and LTP and HE-AAC v1/v2 in every standard channel layout, mixed to stereo. ADTS, LATM in transport streams, or MP4. No SSR, ELD, LD or USAC |
+| H.264 / AVC | Annex B or length-prefixed AVC. Baseline, Extended, Main, High, High 10, High 4:2:2, High 4:4:4 Predictive and CAVLC 4:4:4 Intra with 8–14 bits, frames, fields and mixed pairs. See [checks and limits](DECODERS.md) |
+| DTS, DTS-HD | Core with extensions up to 7.1 channels and 96 kHz, lossless Master Audio up to 192 kHz and DTS Express, mixed to stereo, as raw streams and in WAV, AVI, Matroska, MP4, MPEG-TS and DVD files. See [checks and limits](DECODERS.md) |
+| WAV / RF64 / BW64 | Integer PCM from 8 to 32 bits, float 32/64, A-law, μ-law, IMA and Microsoft ADPCM. Dolby Digital or DTS data stored as samples is decoded, other such data is reported instead of played as noise |
 | AIFF, AU | Big-endian integer PCM, plus AU float and G.711 |
+| Apple Lossless | 16, 20, 24 and 32 bit, one to eight channels, in MP4, MOV and Matroska |
 | FLAC and Ogg FLAC | Constant, verbatim, fixed and LPC subframes, Rice residuals, stereo decorrelation and frame CRC-16 |
-| AV1 (experimental) | Lossless 8-, 10- and 12-bit 4:2:0 key frames in IVF, WebM, Matroska and MP4, including fragmented MP4. Quantized 4–128 pixel blocks, single and compound inter prediction, hidden reference pictures, loop restoration and film grain on supported streams. See [decoder limits](DECODERS.md). |
-| VP8 | IVF, WebM and Matroska with indexed seeking and Vorbis audio |
-| VP9 | Profiles 0–3 in IVF and WebM, including indexed keyframe seeking and superframes |
-| HEVC | 8/10-bit 4:2:0 I/P/B pictures in Annex B, MP4 and Matroska. Independent slices and scaling lists, closed GOP recommended. See DECODERS.md for limits |
+| AV1 | Main, High and Professional profiles with 8, 10 and 12 bits and film grain in IVF, OBU, WebM, Matroska and MP4, including fragmented MP4 |
+| VP8 | All profiles in IVF, WebM, Matroska and AVI |
+| VP9 | Profiles 0–3 with all chroma layouts and changing picture sizes in IVF, WebM, Matroska and MP4 |
+| HEVC / H.265 | Main, Main 10, Main Still Picture and range extension profiles: 8–16 bits, monochrome, 4:2:0, 4:2:2 and 4:4:4, with all slice, tile and wavefront layouts. Annex B, MP4, Matroska and MPEG-TS. See [checks and limits](DECODERS.md) |
+| VVC / H.266 | Main 10 and Main 10 4:4:4 with their still picture variants, 8–10 bits tested, with every coding tool. Raw files, MP4, MOV, Matroska, MPEG-TS, FLV and AVI. The lowest layer of layered streams is shown. See [checks and limits](DECODERS.md) |
+| MPEG-4 Part 2 (Xvid, DivX) | Simple and Advanced Simple profiles with B pictures, global motion, quarter samples and interlaced coding in AVI, Matroska, MP4, MOV, 3GP, MPEG-TS and raw files. See [checks and limits](DECODERS.md) |
+| MS-MPEG4, WMV1, WMV2 | Versions 1 to 3, known as DIV3, MP42 and MP43, and Windows Media Video 7 and 8 in AVI, Matroska and ASF |
+| H.263, Sorenson Spark, VP6 | H.263 and H.263+ in AVI, 3GP and raw files, Spark and progressive VP6 in FLV and AVI |
+| ProRes | 422 Proxy, LT, 422, HQ, 4444 and 4444 XQ, progressive and interlaced, in MOV, MP4, Matroska and MXF. Alpha is ignored. See [checks and limits](DECODERS.md) |
+| DNxHD, DNxHR | 8, 10 and 12 bits, 4:2:2 and 4:4:4, in MOV, Matroska, AVI, MXF and raw files |
+| DV, DVCPRO | DV25, DVCPRO50 and DVCPRO HD with their own sound, as raw files and in AVI, MOV, Matroska and MXF |
+| MXF | OP1a, OP1b and OP-Atom with the formats above, MPEG-2 (XDCAM, IMX), H.264 (AVC-Intra) and PCM. Files without index or end play as well |
+| Theora and VP3 | Every pixel format, cropping, several quantizers per picture and repeated pictures in Ogg, Matroska and AVI |
+| FFV1 | Versions 0, 1 and 3 with range and Golomb coding, 8 to 16 bits, gray, YCbCr, RGB and alpha layouts, in AVI, Matroska and MOV |
+| HuffYUV and FFVHUFF | Left, plane and median prediction, interlaced files, 8 to 16 bits, in AVI, Matroska and MOV |
 | Opus | Ogg and WebM with SILK, CELT or hybrid audio. Up to eight channels mixed to stereo at 48 kHz |
-| Vorbis | Ogg, WebM and Matroska. Mono and stereo, floor type 1, residue types 0–2. Indexed playback and seeking |
-| AVI | Flat movi list, BGR24/32, I420/IYUV or Motion JPEG, supported WAVE audio |
-| MOV / MP4 | Constant or variable-rate AVC with supported AAC, or a single constant-rate Motion JPEG track and/or compatible audio. MOV sowt/twos, raw 8-bit, G.711 or MP4 FLAC. AVC/AAC allows 32/64-bit chunk offsets. Other paths require 32-bit offsets. Fragmented AVC and AAC are supported |
-| MKV / MKA | Constant or variable-rate AVC with supported AAC, or Motion JPEG with FLAC or PCM. Video requires DefaultDuration. Known segment size, no lacing |
-| JPG / JPEG | Baseline sequential JPEG with explicit Huffman tables |
+| Vorbis | Ogg, WebM and Matroska. Up to eight channels mixed to stereo, both floor types, chained files |
+| OGV and OGM | Theora or VP8 with Vorbis, Opus or FLAC audio, checked pages, chained files and gaps. OGM files with the codecs of the AVI row and text subtitles |
+| AVI | OpenDML and older files, with or without an index. H.264, H.265, H.266, VP8, VP9, AV1, MPEG-1/2, VC-1, Theora, FFV1, HuffYUV, MPEG-4 Part 2, MS-MPEG4, WMV1/2, H.263, VP6, Motion JPEG and uncompressed video |
+| MOV / MP4 | MPEG-4 Part 2, H.263, H.264, H.265, H.266, AV1, VP9, MPEG-1/2, VC-1, Motion JPEG and uncompressed video with AAC, MP3, AC-3, E-AC-3, Opus, FLAC, Apple Lossless or PCM audio. Edit lists, several sample descriptions, 64-bit offsets, compressed indexes and fragments |
+| MKV / MKA / WebM | All video and audio codecs in this table, every lacing mode, unknown sizes, files without cues or default durations |
+| FLV | H.264, H.265, H.266, AV1, VP9, VP6 or Sorenson Spark with AAC, MP3, AC-3, E-AC-3, FLAC, Opus or PCM |
+| JPG / JPEG | Baseline, extended and progressive, 8 and 12 bits, every subsampling, restart markers, gray, YCbCr, RGB and CMYK |
 | PNG | Grayscale, RGB, indexed and alpha images. Packed samples, 8/16-bit, Adam7 and noninterlaced. Alpha composited on black. No animation or color profile transforms |
 | BMP | Uncompressed Windows DIB, 1/4/8-bit palette, 16-bit RGB555, 24/32-bit BGR |
 | GIF | GIF87a and GIF89a including animation, transparency, interlace and disposal. Plays one cycle per queue entry. Use Repeat 1 for continuous looping |
-| Y4M | 8-bit planar 420, 422, 444 or mono with limited-range BT.601 conversion |
+| Y4M | Planar 420, 422, 440, 444, 411 or mono with 8 to 16 bits |
 | M3U, M3U8, PLS | UTF-8, local paths relative to the playlist. No nested expansion, streaming or HLS |
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Decoded audio is mono or stereo. Motion JPEG needs baseline sequential frames with explicit Huffman tables, a single scan and no restart markers. Track playback assumes a shared zero origin and continuous samples. Only simple AAC start trims are handled in MP4. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
+Decoded audio is mono or stereo. Decoded pictures are shown with 8 bits per channel. High dynamic range video is tone mapped. Text captions include MP4 tx3g and Matroska UTF-8, ASS or SSA BlockGroups. See DVD folders for limited disc navigation. Transcoding and hardware decode are unavailable.
+
+The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, which SDL chooses by default on Windows, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
+
+**Video → Decode on the graphics card** leaves the decoding of H.264, HEVC, VP9 and AV1 to the card as well. This is off at first. On Windows an AMD Radeon and a GeForce RTX 2060 gave exactly the pictures of the processor in H.264, HEVC and VP9. Intel cards, Linux drivers and AV1 have not been tried on real cards yet. It works with 8-bit 4:2:0 video, and with 10-bit video in HEVC, VP9 and AV1, as far as the card supports the codec. The processor decodes everything else, and takes over by itself when a card refuses a video. The details of the file show under **Decoded by** what is in use.
+
+- Windows uses Direct3D 11 and the driver that is installed.
+- Linux uses VA-API. Install `intel-media-va-driver`, or `mesa-va-drivers` for AMD. NVIDIA cards need the separate `nvidia-vaapi-driver`. Your user needs access to `/dev/dri/renderD128`, which usually means membership in the group `render`.
+- With several cards the first one that can decode a video is used. `BEAR_CARD=2` takes the second.
+- The pictures are copied back to memory, so that everything else works as before. The frame inspector shows no blocks for them.
+
+`python3 tests/graphics.py` tests the card of a computer and saves a report in `tests/results/graphics`. It builds the player, draws in small windows with every renderer, and compares the pictures that the card decodes from the videos in `tests/graphics` with those of the processor. It downloads nothing besides what Cargo needs, and the report names the system, processor, cards and drivers, but no user, computer or folder.
 
 Adaptive deinterlacing is on by default for interlaced AVC and Y4M marked top or bottom field first. Press D to cycle through weave, single-rate bob, vertical blend and adaptive filtering. The filter keeps the leading field and interpolates combed moving regions along local edges. It outputs one picture per pair. Decoded reference samples remain unchanged.
 
@@ -127,7 +180,7 @@ Ordered audio-only queues preload the next entry at normal speed with zero audio
 
 ## Playlists and library
 
-Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and uses local history for resume.
+Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and its position.
 
 Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. The type filter cycles through audio, video and images. Filters affect visibility and the entries exported by Save visible entries. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
 
@@ -143,7 +196,7 @@ Open a folder or add still images to the queue. Each image displays for five sec
 
 ## Picture and chapters
 
-Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
+Open **Video** or press V. Scroll the menu to change rotation, horizontal mirroring, centered crop, zoom and display aspect. Discs, tapes and cameras often store pictures narrower than they are meant to look, and the player widens them as the file asks. Brightness, contrast, saturation and gamma have separate increment and decrement controls. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
 
 Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
 
@@ -164,6 +217,8 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Split, Cinema, Compact | 1, 2, 3 |
 | Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S |
 | Show queue, remove current, shuffle | Q, Delete, X |
+| File details, open the file again | Ctrl+I, Ctrl+R |
+| View menu with colours | Ctrl+K |
 | Audio menu, caption menu | A, T |
 | Play or pause, stop | Space, S |
 | Pause and step one frame backward or forward | Comma, period |
@@ -183,13 +238,24 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 
 ## Custom controls
 
-Copy [bindings.txt](packaging/bindings.txt) into the same directory as history.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
+Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.txt and restart the player. Map an SDL key name with an optional Ctrl+ prefix or WheelUp / WheelDown to a command. Escape stays available for closing menus. Menus keep normal wheel scrolling. Private mode skips the file.
 
-Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
+Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
 ## Verification
 
-Set SDL_AUDIODRIVER=dummy to exercise transport without speakers. Run these commands from the repository root.
+All checks run on your own computer:
+
+```sh
+python3 tests/local.py --quick
+python3 tests/local.py
+```
+
+The first command takes a few minutes and checks the format, the unit tests and the release build. The second adds the comparisons with FFmpeg, a check for 64-bit ARM, the Windows build with mingw-w64 and the unit tests of that build under Wine. Steps whose tools are missing are listed as skipped. Give a word to run single steps, as in `python3 tests/local.py windows`, and `--list` to see them all. The output of each step is kept in target/local.
+
+GitHub workflows only run when a release is published. Nothing starts on a push or a pull request.
+
+The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transport without speakers.
 
 ```sh
 cargo test --locked
@@ -197,7 +263,7 @@ python tests/matrix.py
 python tests/codecs.py
 ```
 
-Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only. Linux CI runs both suites. Windows CI builds the desktop app and runs the Rust tests.
+Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
@@ -497,3 +563,11 @@ and threshold crossings, which are checked against decoded reference samples
 and container timestamps. Two tests deliberately advance or delay audio by
 60 ms. The tolerance is one millisecond on the decoded timeline. Device
 latency and physical display timing require separate checks.
+
+## License
+
+Copyright (C) 2026 xTheBearx and contributors
+
+Bear Player is free software: you can redistribute it and change it under the terms of the [GNU General Public License](LICENSE), version 3 or any later version. It comes without any warranty.
+
+It contains tables from FFmpeg and x264, and some decoders were written with the source of FFmpeg as a reference. [DECODERS.md](DECODERS.md#numerical-data-and-references) says which, and [THIRD-PARTY.txt](THIRD-PARTY.txt) holds the notices of the authors and of the libraries in use. `python3 packaging/notices.py` writes that file anew after a change of dependencies. The license does not cover patents that others may hold on video and sound formats.

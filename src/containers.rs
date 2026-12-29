@@ -1,7 +1,23 @@
 use super::*;
+// Conformance checks compare decoder output before colour conversion.
+static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Store decoded planar samples in `Media::frames` instead of RGB pixels.
+#[doc(hidden)]
+pub fn native_pictures(on: bool) {
+    NATIVE.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+/// Whether pictures are delivered as decoded, whatever their size.
+pub(crate) fn native() -> bool {
+    NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
 impl Media {
     pub(super) fn dimensions(&mut self, w: usize, h: usize, fps: f64) -> Option<()> {
-        if w == 0 || h == 0 || w > 8192 || h > 8192 || !(0.001..=1000.).contains(&fps) {
+        if w == 0
+            || h == 0
+            || w.max(h) > 16888
+            || w * h > 1 << 26
+            || !(0.001..=1000.).contains(&fps)
+        {
             return None;
         }
         self.w = w;
@@ -12,52 +28,105 @@ impl Media {
     pub(super) fn room(&self) -> Option<()> {
         ((self.frames.len() + 1) * self.w * self.h * 3 <= LIMIT).then_some(())
     }
-    pub(super) fn planar(&mut self, b: &[u8], signal: color::Signal, shift: usize) -> Option<()> {
+    /// Queue one decoded planar picture for display.
+    pub(super) fn picture(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
+    }
+    /// The same for a picture that need not be copied.
+    pub(super) fn picture_owned(
+        &mut self,
+        data: Vec<u8>,
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        self.picture_sized(data.into(), depth, chroma, signal, (self.w, self.h))
+    }
+    /// Leave pictures unconverted that this card can convert. `Planes::read`
+    /// tells how they are stored.
+    pub fn keep_planes(&mut self, card: color::Card) {
+        self.card = card
+    }
+    /// Let a graphics card decode the video if it can. The processor takes
+    /// over where it cannot.
+    pub fn decode_on_card(&mut self, on: bool) {
+        self.hardware = on
+    }
+    /// The graphics card that decodes the video now, if one does.
+    pub fn decoding_device(&self) -> Option<String> {
+        self.movie.as_ref()?.device()
+    }
+    /// Queue a picture whose size may differ from the first one's.
+    pub(super) fn picture_sized(
+        &mut self,
+        mut data: std::borrow::Cow<[u8]>,
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+        (w, h): (usize, usize),
+    ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
         self.room()?;
-        if signal.custom() {
-            self.frames.push(signal.rgb(b, self.w, self.h, shift)?)
-        } else {
-            let stride = self.w.div_ceil(2);
-            if b.len() != self.w * self.h + 2 * stride * self.h.div_ceil(2) {
-                return None;
-            }
-            self.frames.push(color::rgb420(b, self.w, self.h))
+        if native() {
+            self.frames.push(data.into_owned());
+            return Some(());
         }
+        let planes = color::Planes::new(depth, chroma, signal, (w, h));
+        if (w, h) == (self.w, self.h)
+            && planes.fits(self.card)
+            && let Some(tag) = planes.tag(data.len(), w, h)
+        {
+            data.to_mut().extend(tag);
+            self.frames.push(data.into_owned());
+            return Some(());
+        }
+        let mut rgb = signal.convert(&data, w, h, depth, chroma)?;
+        if (w, h) != (self.w, self.h) {
+            rgb = color::resize(&rgb, (w, h), (self.w, self.h))
+        }
+        self.frames.push(rgb);
+        Some(())
+    }
+    /// Queue a picture whose size may differ from the size of the video, for
+    /// streams that change their resolution.
+    pub(super) fn sized_picture(
+        &mut self,
+        data: &[u8],
+        (w, h): (usize, usize),
+        depth: usize,
+        chroma: color::Chroma,
+        signal: color::Signal,
+    ) -> Option<()> {
+        self.native = Some((depth, chroma, signal));
+        let (width, height) = (self.w, self.h);
+        if (w, h) == (width, height) || NATIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.picture(data, depth, chroma, signal);
+        }
+        self.room()?;
+        let rgb = signal.convert(data, w, h, depth, chroma)?;
+        let mut out = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            let line = &rgb[y * h / height * w * 3..][..w * 3];
+            for x in 0..width {
+                out.extend_from_slice(&line[x * w / width * 3..][..3])
+            }
+        }
+        self.frames.push(out);
         Some(())
     }
     pub(super) fn yuv(&mut self, b: &[u8], format: &[u8]) -> Option<usize> {
-        self.room()?;
-        let (w, h) = (self.w, self.h);
-        let (sx, sy) = match format {
-            b"444" => (1, 1),
-            b"422" => (2, 1),
-            b"420" | b"420jpeg" | b"420mpeg2" | b"420paldv" => (2, 2),
-            b"mono" => (0, 0),
-            _ => return None,
-        };
-        let stride = if sx == 0 { 0 } else { w.div_ceil(sx) };
-        let plane = if sy == 0 { 0 } else { stride * h.div_ceil(sy) };
-        let len = w * h + 2 * plane;
-        let b = b.get(..len)?;
-        if sy == 2 {
-            self.planar(b, self.signal, 0)?;
-            return Some(len);
-        }
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for i in 0..w * h {
-            let y = (b[i] as i32 - 16) * 298;
-            let (u, v) = if plane == 0 {
-                (0, 0)
-            } else {
-                let j = w * h + i / w / sy * stride + i % w / sx;
-                (b[j] as i32 - 128, b[j + plane] as i32 - 128)
-            };
-            for n in [y + 409 * v, y - 100 * u - 208 * v, y + 516 * u] {
-                rgb.push(((n + 128) >> 8).clamp(0, 255) as u8)
-            }
-        }
-        self.frames.push(rgb);
-        Some(len)
+        let (chroma, depth) = layout(format)?;
+        let len = chroma.samples(self.w, self.h) * if depth == 8 { 1 } else { 2 };
+        self.picture(b.get(..len)?, depth, chroma, self.signal)?;
+        // An alpha plane is of no use here.
+        let more = usize::from(format.ends_with(b"alpha")) * self.w * self.h;
+        Some(len + more)
     }
     pub(super) fn y4m(&mut self, b: &[u8]) -> Option<()> {
         fn line(b: &[u8]) -> Option<(&str, &[u8])> {
@@ -88,302 +157,14 @@ impl Media {
             if tag.split_whitespace().next()? != "FRAME" {
                 return None;
             }
-            rest = &data[self.yuv(data, color.as_bytes())?..]
-        }
-        Some(())
-    }
-    pub(super) fn avi(&mut self, b: &[u8]) -> Option<()> {
-        let mut streams = vec![];
-        for (k, s) in chunks(b, false).filter(|(k, _)| *k == b"LIST") {
-            let _ = k;
-            match s.get(..4)? {
-                b"hdrl" => {
-                    for (_, l) in chunks(&s[4..], false)
-                        .filter(|(k, v)| *k == b"LIST" && v.starts_with(b"strl"))
-                    {
-                        let find = |name: &[u8]| {
-                            chunks(&l[4..], false)
-                                .find(|(k, _)| *k == name)
-                                .map(|(_, d)| d)
-                        };
-                        let hdr = find(b"strh")?;
-                        let f = find(b"strf")?;
-                        let video = match hdr.get(..4)? {
-                            b"vids" => {
-                                self.dimensions(
-                                    le(f, 4)?,
-                                    le(f, 8)?,
-                                    le(hdr, 24)? as f64 / le(hdr, 20)? as f64,
-                                )?;
-                                true
-                            }
-                            b"auds" => false,
-                            _ => return None,
-                        };
-                        if streams.iter().any(|(v, _)| *v == video) {
-                            return None;
-                        }
-                        streams.push((video, f))
-                    }
-                }
-                b"movi" => {
-                    for (id, d) in chunks(&s[4..], false) {
-                        if id == b"JUNK" || d.is_empty() {
-                            continue;
-                        }
-                        let index = std::str::from_utf8(&id[..2]).ok()?.parse::<usize>().ok()?;
-                        let &(video, f) = streams.get(index)?;
-                        if video {
-                            match f.get(16..20)? {
-                                b"MJPG" | b"JPEG" => {
-                                    self.room()?;
-                                    self.frames.push(jpeg::decode(d, self.w, self.h)?);
-                                }
-                                b"I420" | b"IYUV" => {
-                                    self.yuv(d, b"420")?;
-                                }
-                                [0, 0, 0, 0] if matches!(short(f, 14)?, 24 | 32) => {
-                                    self.room()?;
-                                    let px = short(f, 14)? / 8;
-                                    let stride = (self.w * px).next_multiple_of(4);
-                                    let mut rgb = Vec::with_capacity(self.w * self.h * 3);
-                                    for row in d.get(..stride * self.h)?.chunks_exact(stride).rev()
-                                    {
-                                        for p in row[..self.w * px].chunks_exact(px) {
-                                            rgb.extend([p[2], p[1], p[0]])
-                                        }
-                                    }
-                                    self.frames.push(rgb)
-                                }
-                                _ => return None,
-                            }
-                        } else {
-                            self.wave(f, d)?
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        Some(())
-    }
-    // Constant-rate, non-fragmented files. Respect chunk offsets instead of guessing mdat layout.
-    pub(super) fn mov(&mut self, b: &[u8]) -> Option<()> {
-        let moov = atom(b, b"moov")?;
-        for (_, track) in atoms(moov).filter(|(k, _)| *k == b"trak") {
-            let mdia = atom(track, b"mdia")?;
-            self.mov_track(b, mdia)?;
-        }
-        Some(())
-    }
-    fn mov_track(&mut self, b: &[u8], mdia: &[u8]) -> Option<()> {
-        let kind = atom(mdia, b"hdlr")?.get(8..12)?;
-        if !matches!(kind, b"vide" | b"soun") {
-            return None;
-        }
-        let table = atom(atom(mdia, b"minf")?, b"stbl")?;
-        let (codec, f) = atoms(atom(table, b"stsd")?.get(8..)?).next()?;
-        let offsets = atom(table, b"stco")?;
-        let sizes = atom(table, b"stsz")?;
-        let map = atom(table, b"stsc")?;
-        let fixed = be(sizes, 4)?;
-        let count = be(sizes, 8)?;
-        let (mut run, mut index) = (0, 0);
-        let mut bytes = vec![];
-        for chunk in 1..=be(offsets, 4)? {
-            if run + 1 < be(map, 4)? && be(map, 20 + 12 * run)? == chunk {
-                run += 1
-            }
-            let offset = be(offsets, 4 + chunk * 4)?;
-            let n = be(map, 12 + run * 12)?;
-            if index + n > count {
-                return None;
-            }
-            let length = if fixed != 0 {
-                fixed.checked_mul(n)?
-            } else {
-                if index + n > sizes.len() / 4 {
-                    return None;
-                }
-                let mut len = 0;
-                for i in index..index + n {
-                    len += be(sizes, 12 + i * 4)?
-                }
-                len
+            // The last picture may be cut off.
+            let Some(n) = self.yuv(data, color.as_bytes()) else {
+                break;
             };
-            if length == 0 || length > LIMIT - bytes.len() {
-                return None;
-            }
-            bytes.extend_from_slice(b.get(offset..offset + length)?);
-            index += n
+            rest = data.get(n..).unwrap_or(&[])
         }
-        if count != index {
-            return None;
-        }
-        if kind == b"vide" {
-            if !self.frames.is_empty() || !matches!(codec, b"jpeg" | b"mjpa" | b"mp4v" | b"mjpg") {
-                return None;
-            }
-            let times = atom(table, b"stts")?;
-            if be(times, 4)? != 1 {
-                return None;
-            }
-            let mdhd = atom(mdia, b"mdhd")?;
-            let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
-            self.dimensions(
-                be(f, 24)? >> 16,
-                be(f, 24)? & 65535,
-                scale as f64 / be(times, 12)? as f64,
-            )?;
-            let mut pos = 0;
-            for i in 0..count {
-                let n = if fixed == 0 {
-                    be(sizes, 12 + 4 * i)?
-                } else {
-                    fixed
-                };
-                self.room()?;
-                self.frames
-                    .push(jpeg::decode(bytes.get(pos..pos + n)?, self.w, self.h)?);
-                pos += n;
-            }
-            return Some(());
-        }
-        if !self.samples.is_empty() {
-            return None;
-        }
-        if codec == b"fLaC" {
-            return flac::frames(self, atom(f.get(28..)?, b"dfLa")?.get(8..)?, &bytes);
-        }
-        let (tag, bits, big) = match codec {
-            b"sowt" => (1, 16, false),
-            b"twos" => (1, 16, true),
-            b"raw " => (1, 8, false),
-            b"ulaw" => (7, 8, true),
-            b"alaw" => (6, 8, true),
-            _ => return None,
-        };
-        self.pcm(&bytes, be(f, 24)? >> 16, be(f, 16)? >> 16, bits, tag, big)
-    }
-    pub(super) fn matroska(&mut self, b: &[u8]) -> Option<()> {
-        let seg = element(b, 0x18538067)?;
-        let tracks = element(seg, 0x1654ae6b)?;
-        fn number(b: &[u8]) -> Option<usize> {
-            if b.len() > 8 {
-                return None;
-            }
-            Some(b.iter().fold(0, |a, &x| a * 256 + x as usize))
-        }
-        let mut avc = avc::Decoder::default();
-        let mut size = None;
-        let mut aac = aac::Decoder::default();
-        let mut cfg = None;
-        let (mut atr, mut vtr) = (None, None);
-        for (_, t) in elements(tracks).filter(|(k, _)| *k == 174) {
-            let id = number(element(t, 215)?)?;
-            if matches!(element(t, 0x86)?, b"V_MJPEG" | b"V_MPEG4/ISO/AVC") && vtr.is_none() {
-                if element(t, 0x86)? != b"V_MJPEG" {
-                    size = Some(avc.config(self, element(t, 0x63a2)?)?)
-                }
-                let v = element(t, 224)?;
-                self.dimensions(
-                    number(element(v, 176)?)?,
-                    number(element(v, 186)?)?,
-                    1e9 / number(element(t, 0x23e383)?)? as f64,
-                )?;
-                vtr = Some(id);
-            } else if element(t, 0x86)?.starts_with(b"A_") && atr.is_none() {
-                if element(t, 0x86)? == b"A_AAC" {
-                    let (idx, nc) = aac::config(element(t, 0x63a2)?)?;
-                    self.rate = aac::RATES[idx] as u32;
-                    cfg = Some((idx, nc))
-                }
-                atr = Some((id, t))
-            } else {
-                return None;
-            }
-        }
-        let mut packets = vec![];
-        let scale = element(seg, 0x1549a966)
-            .and_then(|b| element(b, 0x2ad7b1))
-            .and_then(number)
-            .unwrap_or(1_000_000) as f64
-            / 1e9;
-        let mut pts = vec![];
-        for (_, cluster) in elements(seg).filter(|(id, _)| *id == 0x1f43b675) {
-            let clock = number(element(cluster, 0xe7)?)? as f64;
-            for (id, d) in elements(cluster) {
-                let mut block = match id {
-                    0xa3 => d,
-                    0xa0 => element(d, 0xa1)?,
-                    _ => continue,
-                };
-                let id = vint(&mut block, false)?;
-                if block.get(2)? & 6 != 0 {
-                    return None;
-                }
-                if vtr == Some(id) {
-                    pts.push(
-                        (clock + i16::from_be_bytes(block.get(..2)?.try_into().ok()?) as f64)
-                            * scale,
-                    );
-                    self.room()?;
-                    if let Some(n) = size {
-                        avc.packet(self, &block[3..], n)?
-                    } else {
-                        self.frames.push(jpeg::decode(&block[3..], self.w, self.h)?)
-                    }
-                } else if atr.map(|v| v.0) == Some(id) {
-                    if let Some((idx, nc)) = cfg {
-                        aac.packet(&block[3..], idx, nc, &mut self.samples)?
-                    } else {
-                        packets.extend_from_slice(&block[3..])
-                    }
-                } else {
-                    return None;
-                }
-            }
-        }
-        if !pts.is_empty() {
-            self.timeline = Timeline::ordered(pts, 1. / self.fps)?.0;
-        }
-        if aac.enhanced {
-            self.rate *= 2
-        }
-        if cfg.is_some() {
-            return Some(());
-        }
-        let Some((_, tr)) = atr else { return Some(()) };
-        let codec = element(tr, 0x86)?;
-        if codec == b"A_FLAC" {
-            return flac::frames(self, element(tr, 0x63a2)?.get(8..)?, &packets);
-        }
-        let audio = element(tr, 0xe1)?;
-        let freq = element(audio, 0xb5)?;
-        let rate = match freq.len() {
-            4 => f32::from_be_bytes(freq.try_into().ok()?) as usize,
-            8 => f64::from_be_bytes(freq.try_into().ok()?) as usize,
-            _ => return None,
-        };
-        let channels = element(audio, 0x9f).unwrap_or(&[1]);
-        let bits = element(audio, 0x6264)?;
-        if bits.len() != 1 || channels.len() != 1 {
-            return None;
-        }
-        let (tag, big) = match codec {
-            b"A_PCM/INT/LIT" => (1, false),
-            b"A_PCM/INT/BIG" => (1, true),
-            b"A_PCM/FLOAT/IEEE" => (3, false),
-            _ => return None,
-        };
-        self.pcm(
-            &packets,
-            rate,
-            channels[0] as usize,
-            bits[0] as usize,
-            tag,
-            big,
-        )
+        // A header alone describes the pictures of a stream.
+        (!self.frames.is_empty() || b.len() == header.len() + 1).then_some(())
     }
 }
 pub(super) fn atoms(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -424,4 +205,118 @@ pub(super) fn elements(mut b: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 }
 pub(super) fn element(b: &[u8], key: usize) -> Option<&[u8]> {
     elements(b).find(|(id, _)| *id == key).map(|(_, d)| d)
+}
+/// Chroma and depth of a YUV4MPEG colour space.
+pub(super) fn layout(format: &[u8]) -> Option<(color::Chroma, usize)> {
+    use color::Chroma::*;
+    let text = std::str::from_utf8(format).ok()?;
+    let split = text.find(|c: char| !c.is_ascii_digit());
+    let (base, rest) = text.split_at(split.unwrap_or(text.len()));
+    let chroma = match base {
+        "420" => C420,
+        "422" => C422,
+        "440" => C440,
+        "411" => C411,
+        "410" => C410,
+        "444" => C444,
+        "" => Mono,
+        _ => return None,
+    };
+    let depth = match rest {
+        "" | "jpeg" | "mpeg2" | "paldv" | "alpha" | "mono" => 8,
+        _ => {
+            let depth = rest.strip_prefix(if chroma == Mono { "mono" } else { "p" });
+            depth?.parse().ok()?
+        }
+    };
+    (8..=16).contains(&depth).then_some((chroma, depth))
+}
+#[test]
+fn planes_stay_only_where_they_can_be_drawn() {
+    use color::{Basic, Card, Chroma, Planes, Signal};
+    let signal = |matrix, full, transfer| Signal {
+        matrix,
+        full,
+        transfer,
+        ..Signal::default()
+    };
+    let cases = [
+        (8, Chroma::C420, signal(6, false, 6), Some(Basic::Standard)),
+        (8, Chroma::C420, signal(2, false, 2), Some(Basic::Standard)),
+        (8, Chroma::C420, signal(1, false, 1), Some(Basic::High)),
+        (8, Chroma::C420, signal(5, true, 1), Some(Basic::Full)),
+        (8, Chroma::C420, signal(1, true, 1), None),
+        (8, Chroma::C420, signal(1, false, 16), None),
+        // These are as long as RGB without the tag.
+        (8, Chroma::C444, signal(1, false, 1), None),
+        (10, Chroma::C420, signal(9, false, 16), None),
+        (10, Chroma::Mono, signal(9, false, 18), None),
+        (12, Chroma::C422, signal(1, false, 1), None),
+        (16, Chroma::Rgb, signal(0, true, 1), None),
+    ];
+    let sizes = [(6, 4), (5, 4), (6, 3), (5, 3)];
+    let all = sizes
+        .iter()
+        .flat_map(|s| cases.iter().map(move |c| (*s, *c)));
+    for ((w, h), (depth, chroma, signal, basic)) in all {
+        // SDL has no odd sizes.
+        let basic = basic.filter(|_| (w, h) == (6, 4));
+        let mut m = Media {
+            w,
+            h,
+            ..Media::default()
+        };
+        let n = chroma.samples(w, h);
+        let data: Vec<u8> = (0..n * if depth == 8 { 1 } else { 2 })
+            .map(|i| {
+                if depth == 8 || i % 2 == 0 {
+                    40 + (3 * i % 150) as u8
+                } else {
+                    i as u8 % 3
+                }
+            })
+            .collect();
+        let rgb = signal.convert(&data, w, h, depth, chroma).unwrap();
+        for card in [Card::Nothing, Card::Fixed, Card::Any] {
+            m.frames.clear();
+            m.keep_planes(card);
+            m.picture(&data, depth, chroma, signal).unwrap();
+            let planes = Planes::read(&m.frames[0], w, h);
+            let kept = card == Card::Any || card == Card::Fixed && basic.is_some();
+            assert_eq!(planes.is_some(), kept, "{signal:?}");
+            let shown = planes.map_or(m.frames[0].clone(), |p| {
+                assert_eq!(
+                    (p.basic(), p),
+                    (basic, Planes::new(depth, chroma, signal, (w, h)))
+                );
+                p.rgb(&m.frames[0], w, h).unwrap()
+            });
+            assert_eq!(shown, rgb);
+            let Some(p) = planes.filter(|_| signal.transfer < 16) else {
+                continue;
+            };
+            // The numbers for a program give the same.
+            let recipe = p.recipe();
+            let list = p.list(w, h);
+            for i in 0..w * h {
+                let s: Vec<f32> = (0..3)
+                    .map(|k| {
+                        let (at, line, _) = *list.get(k).unwrap_or(&list[0]);
+                        let (x, y) = if k == 0 { (1, 1) } else { p.factors() };
+                        let at = at + (i / w / y * line + i % w / x) * p.sample();
+                        if depth == 8 {
+                            data[at] as f32 / 255.
+                        } else {
+                            u16::from_le_bytes([data[at], data[at + 1]]) as f32 / 65535.
+                        }
+                    })
+                    .collect();
+                for (k, r) in recipe.rows.iter().enumerate() {
+                    let v = r[0] * s[0] + r[1] * s[1] + r[2] * s[2] + r[3];
+                    let v = v.clamp(0., 1.) * 255.;
+                    assert!((v - rgb[3 * i + k] as f32).abs() < 1.6, "{p:?} {i} {k} {v}")
+                }
+            }
+        }
+    }
 }

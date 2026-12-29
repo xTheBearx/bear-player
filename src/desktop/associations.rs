@@ -21,6 +21,7 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (0, "aif aiff", "audio/x-aiff"),
     (0, "au", "audio/basic"),
     (0, "bw64", "audio/x-bw64"),
+    (0, "dts dtshd", "audio/vnd.dts audio/vnd.dts.hd"),
     (0, "eac3 ec3", "audio/eac3"),
     (0, "flac", "audio/flac"),
     (0, "m4a", "audio/mp4"),
@@ -36,16 +37,25 @@ const FORMATS: &[(usize, &str, &str)] = &[
     (0, "rf64", "audio/x-rf64"),
     (0, "wav", "audio/vnd.wave"),
     (0, "wma", "audio/x-ms-wma"),
+    (1, "3gp", "video/3gpp"),
+    (1, "3g2", "video/3gpp2"),
     (1, "asf", "application/vnd.ms-asf"),
-    (1, "avi", "video/vnd.avi"),
+    (1, "avi divx", "video/vnd.avi"),
+    (1, "flv", "video/x-flv"),
+    (1, "h263 263", "video/h263"),
+    (1, "dnxhd dnxhr", "video/x-dnxhd"),
+    (1, "dv dif", "video/x-dv"),
     (1, "h264 264 avc", "video/x-h264"),
     (1, "h265 265 hevc", "video/x-h265"),
+    (1, "h266 266 vvc", "video/x-h266"),
     (1, "ifo", "application/x-dvd-ifo"),
     (1, "ivf", "video/x-ivf"),
     (1, "m1v m2v mpg mpeg vob", "video/mpeg"),
     (1, "mkv", "video/x-matroska"),
     (1, "mov", "video/quicktime"),
-    (1, "mp4", "video/mp4"),
+    (1, "ogv ogm", "video/ogg video/x-ogm+ogg"),
+    (1, "mp4 m4v", "video/mp4"),
+    (1, "mxf", "application/mxf"),
     (1, "ts mts m2ts", "video/mp2t"),
     (1, "webm", "video/webm"),
     (1, "wmv", "video/x-ms-wmv"),
@@ -133,7 +143,7 @@ impl Picker {
 #[cfg(any(windows, test))]
 fn windows_command(exe: &Path, items: &[Format]) -> Command {
     // Never interpolate the installation path into PowerShell source.
-    let mut command = Command::new("powershell.exe");
+    let mut command = bear_player::system::program("powershell");
     command
         .env("BEAR_EXE", exe)
         .env(
@@ -172,10 +182,7 @@ Start-Process 'ms-settings:defaultapps?registeredAppUser=Bear%20Player'
 }
 #[cfg(windows)]
 fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
-    use std::os::windows::process::CommandExt;
-    let output = windows_command(exe, items)
-        .creation_flags(0x08000000)
-        .output()?;
+    let output = windows_command(exe, items).output()?;
     if !output.status.success() {
         return Err(std::io::Error::other(
             String::from_utf8_lossy(&output.stderr).to_string(),
@@ -193,6 +200,9 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
         .ok_or_else(|| std::io::Error::other("Missing user data directory"))?;
     let apps = home.join("applications");
     fs::create_dir_all(&apps)?;
+    let icons = home.join("icons/hicolor/256x256/apps");
+    fs::create_dir_all(&icons)?;
+    fs::write(icons.join("bear-player.png"), super::ICON)?;
     let launcher = "bear-player-local.desktop";
     let path = exe
         .to_str()
@@ -212,7 +222,7 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
     files::atomic(
         &apps.join(launcher),
         &format!(
-            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\nIcon=multimedia-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
+            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\nIcon=bear-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
         ),
     )?;
     // Supply missing raw-stream filename patterns only for requested formats.
@@ -228,12 +238,18 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
                     | "bw64"
                     | "ivf"
                     | "y4m"
+                    | "dnxhd"
+                    | "dnxhr"
+                    | "dif"
                     | "h264"
                     | "264"
                     | "avc"
                     | "h265"
                     | "265"
                     | "hevc"
+                    | "h266"
+                    | "266"
+                    | "vvc"
                     | "m1v"
                     | "m2v"
                     | "ifo"
@@ -316,7 +332,7 @@ mod tests {
             assert!(f.mimes.split_whitespace().all(|mime| mimes.insert(mime)));
         }
         for group in 0..GROUPS.len() {
-            assert!(windows.iter().filter(|v| v.group == group).count() <= 24);
+            assert!(windows.iter().filter(|v| v.group == group).count() <= 48);
         }
         let selected: Vec<_> = windows
             .into_iter()

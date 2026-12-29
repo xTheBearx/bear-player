@@ -87,6 +87,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
     if ($signing) { Assert-Signer $installer $id }
     if ($ReleaseSign) {
+        # The Linux packages lie beside the installer already.
+        & "$PSScriptRoot\update.ps1" -Certificate $cert -Version $version -Folder target\release
         Remove-Item -LiteralPath $keyPath -DeleteKey -Force
         $keyPath = $null
     }

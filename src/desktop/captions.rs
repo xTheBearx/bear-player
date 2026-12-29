@@ -146,7 +146,9 @@ fn dialogue(s: &str) -> (Style, String) {
 pub fn plain(s: &str) -> String {
     dialogue(s).1
 }
-pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, h: i32) {
+pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32, lift: i32) {
+    // The part of the picture that no control covers.
+    let h = full - lift;
     let cc = &p.ui.sub;
     let now = (p.pos - p.delay) / cc.rate();
     let mut rows = [0; 3];
@@ -184,14 +186,18 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, h: i32) {
                     f.h as u32,
                 ) {
                     tex.set_blend_mode(sdl2::render::BlendMode::Blend);
-                    let scale = (w as f64 / f.canvas.0 as f64).min(h as f64 / f.canvas.1 as f64);
-                    let dest = Rect::new(
+                    let scale = (w as f64 / f.canvas.0 as f64).min(full as f64 / f.canvas.1 as f64);
+                    let mut dest = Rect::new(
                         (w - (f.canvas.0 as f64 * scale) as i32) / 2 + (f.x as f64 * scale) as i32,
-                        (h - (f.canvas.1 as f64 * scale) as i32) / 2 + (f.y as f64 * scale) as i32,
+                        (full - (f.canvas.1 as f64 * scale) as i32) / 2
+                            + (f.y as f64 * scale) as i32,
                         ((f.w as f64 * scale) as u32).max(1),
                         ((f.h as f64 * scale) as u32).max(1),
                     );
-                    if tex.update(None, &f.rgba(), f.w * 4).is_ok() {
+                    if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
+                        dest.set_bottom(h - 4)
+                    }
+                    if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
                         let _ = c.copy(&tex, None, dest);
                     }
                 }

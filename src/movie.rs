@@ -1,892 +1,1161 @@
-#[path = "movie_frag.rs"]
-mod fragments;
-#[path = "movie_mkv.rs"]
-mod mkv;
-// ISO BMFF timestamped AVC + AAC. Only the metadata and sample offsets
-// remain resident. Audio and video have independent cursors and seek state.
-use super::{
-    containers::{atom, atoms},
-    *,
+// Playback of any container described by `demux`. Only packet positions and
+// times stay in memory. Pictures and sound have independent cursors. Parts
+// of a file that are missing or damaged are passed over: the last picture
+// stays, the sound is silent, and decoding goes on at the next key picture.
+use crate::{
+    FrameInfo, LIMIT, Media, Timeline,
+    codec::{Drawn, Picture, Pixels, Shot, Sound},
+    demux::{self, Codec, Holes, Input, Layout, Track},
+    dvd,
+    hardware::{self, Session},
+    index, network,
+    pool::{self, Crew, Ticket},
+    text,
 };
 use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
-    io::{Cursor, Read, Seek, SeekFrom},
     path::Path,
+    sync::Arc,
 };
-type Packet = (u64, usize);
-fn read<R: Read + Seek>(r: &mut R, (pos, n): Packet) -> Option<Vec<u8>> {
-    if n > 64 * 1024 * 1024 {
-        return None;
-    }
-    r.seek(SeekFrom::Start(pos)).ok()?;
-    let mut b = vec![0; n];
-    r.read_exact(&mut b).ok()?;
-    Some(b)
+/// Rank of packets which show nothing at a time of their own.
+const NONE: u32 = u32::MAX;
+/// How often a card may fail before it is left alone.
+const REFUSALS: usize = 3;
+type Waiting = (Vec<u8>, Option<usize>, Option<Arc<FrameInfo>>);
+struct View {
+    track: usize,
+    decoder: Picture,
+    /// Place of each packet in display order, and the packet at each place.
+    ranks: Vec<u32>,
+    places: Vec<u32>,
+    keys: Vec<u32>,
+    lost: Vec<bool>,
+    cursor: usize,
+    /// Packets being decoded by other threads, from the cursor on.
+    flights: VecDeque<Flight>,
+    crew: Crew,
+    /// The next packet to start with.
+    next: usize,
+    /// Packets to decode one by one, after damage.
+    careful: usize,
+    /// How damage is dealt with in the packets under way.
+    recovery: bool,
+    /// Descriptions applied so far.
+    applied: usize,
+    started: bool,
+    shown: Option<usize>,
+    pending: BTreeMap<usize, Waiting>,
+    /// The card that decodes, if it does so now.
+    card: Option<Session>,
+    /// How often it could not.
+    refusals: usize,
+    /// It cannot decode the packet at the cursor.
+    fallen: bool,
+    /// The processor decodes up to the next jump.
+    resting: bool,
+    /// Places whose packets gave no picture.
+    failed: BTreeSet<usize>,
 }
-fn metadata<R: Read + Seek>(r: &mut R) -> Option<Vec<u8>> {
-    let end = r.seek(SeekFrom::End(0)).ok()?;
-    let mut pos = 0;
-    while pos < end {
-        crate::index::active()?;
-        let b = read(r, (pos, 8))?;
-        let mut len = be(&b, 0)? as u64;
-        let mut header = 8;
-        if len == 1 {
-            len = u64::from_be_bytes(read(r, (pos + 8, 8))?.try_into().ok()?);
-            header = 16
-        }
-        if len < header || len > end - pos {
-            return None;
-        }
-        if &b[4..] == b"moov" {
-            return read(r, (pos + header, (len - header) as usize));
-        }
-        pos += len
-    }
-    None
+/// A packet that is being decoded.
+struct Flight {
+    packet: usize,
+    bytes: usize,
+    shot: Ticket<Shot>,
+    /// The decoder and the count of descriptions before it.
+    before: Picture,
+    applied: usize,
+    /// The picture size and colours before it, which headers may set.
+    size: (usize, usize),
+    signal: crate::color::Signal,
 }
-fn packets(t: &[u8]) -> Option<Vec<Packet>> {
-    let (offsets, width) = if let Some(d) = atom(t, b"stco") {
-        (d, 4)
-    } else {
-        (atom(t, b"co64")?, 8)
-    };
-    let sizes = atom(t, b"stsz")?;
-    let map = atom(t, b"stsc")?;
-    let fixed = be(sizes, 4)?;
-    let count = be(sizes, 8)?;
-    if count == 0 || count > 4_000_000 || be(map, 8)? != 1 {
-        return None;
-    }
-    let mut run = 0;
-    let mut result = vec![];
-    for chunk in 1..=be(offsets, 4)? {
-        crate::index::active()?;
-        if run + 1 < be(map, 4)? && be(map, 20 + run * 12)? == chunk {
-            run += 1
-        }
-        if be(map, 16 + run * 12)? != 1 {
-            return None;
-        }
-        let off = 8 + (chunk - 1) * width;
-        let mut pos = offsets
-            .get(off..off + width)?
-            .iter()
-            .fold(0u64, |v, &x| v * 256 + x as u64);
-        let n = be(map, 12 + run * 12)?;
-        if n == 0 || n > count - result.len() {
-            return None;
-        }
-        for i in 0..n {
-            if i % 4096 == 0 {
-                crate::index::active()?;
-            }
-            let size = if fixed == 0 {
-                be(sizes, 12 + result.len() * 4)?
-            } else {
-                fixed
-            };
-            result.push((pos, size));
-            pos = pos.checked_add(size as u64)?
-        }
-    }
-    (result.len() == count).then_some(result)
+struct Ear {
+    track: usize,
+    decoder: Sound,
+    /// First output sample and count of each packet.
+    starts: Vec<i64>,
+    counts: Vec<u32>,
+    cursor: usize,
+    total: usize,
 }
-fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
-    if *data.first()? != tag {
-        return None;
-    }
-    let mut len = 0;
-    for i in 1..=4 {
-        let v = *data.get(i)?;
-        len = len * 128 + (v & 127) as usize;
-        if v & 128 == 0 {
-            return data.get(i + 1..i + 1 + len);
-        }
-    }
-    None
-}
-#[derive(Default)]
 pub(super) struct Movie {
-    file: Option<File>,
-    opus: Option<opus::Track>,
-    vorbis: Option<vorbis::Track>,
-    pcm: Option<mkv::Pcm>,
-    mjpeg: bool,
-    dolby: Option<Box<ac3::Decoder>>,
+    input: Input,
+    layout: Layout,
+    video: Option<View>,
+    audio: Option<Ear>,
     tracks: usize,
     captions: Vec<Vec<text::Cue>>,
     languages: Vec<String>,
-    fonts: Vec<Vec<u8>>,
     chapters: Vec<(f64, String)>,
-    timed: Vec<(Vec<Packet>, Vec<f64>)>,
-    audio: Vec<Packet>,
-    video: Vec<Packet>,
-    display: Vec<usize>,
-    keys: Vec<usize>,
-    size: usize,
-    index: usize,
-    channels: usize,
-    trim: usize,
-    priming: usize,
-    samples: usize,
-    raw_samples: usize,
-    audio_offset: f64,
-    shift: i64,
-    unit: usize,
-    timescale: usize,
-    acursor: usize,
-    vcursor: usize,
-    shown: Option<usize>,
-    group_start: usize,
-    pending: std::collections::BTreeMap<
-        usize,
-        (Vec<u8>, Option<usize>, Option<std::sync::Arc<FrameInfo>>),
-    >,
-    audio_decoder: aac::Decoder,
-    av1: Option<Box<av1::Decoder>>,
-    vp9: Option<Box<vp9::Decoder>>,
-    vp8: Option<Box<vp8::Decoder>>,
-    hidden: Vec<(usize, Packet)>,
-    video_decoder: avc::Decoder,
-    hevc: Option<hevc::Decoder>,
-    config: Vec<u8>,
-    gap: Option<(usize, usize)>,
+    /// Damage found by the parser is no reason to stop.
+    tolerant: bool,
+    missing: Vec<(f64, f64)>,
+    notice: Option<String>,
 }
-// Apple's gapless metadata expresses priming in output samples.
-// Prefer the edit list when both forms of metadata are present.
-fn priming(b: &[u8]) -> Option<usize> {
-    let meta = atom(atom(b, b"udta")?, b"meta")?;
-    for (_, tag) in atoms(atom(meta.get(4..)?, b"ilst")?).filter(|(k, _)| *k == b"----") {
-        if atom(tag, b"name")?.get(4..)? == b"iTunSMPB" {
-            let data = std::str::from_utf8(atom(tag, b"data")?.get(8..)?).ok()?;
-            let n = usize::from_str_radix(data.split_whitespace().nth(1)?, 16).ok()?;
-            return (n <= 16384).then_some(n);
+/// Fill in unknown times from the ones before.
+fn times(t: &Track, fps: f64) -> Vec<f64> {
+    let mut next = 0.;
+    t.packets
+        .iter()
+        .map(|p| {
+            let time = if p.time.is_finite() { p.time } else { next };
+            next = time
+                + if p.length > 0. {
+                    p.length as f64
+                } else if fps > 0. && t.codec.video() {
+                    1. / fps
+                } else {
+                    0.
+                };
+            time
+        })
+        .collect()
+}
+/// Packets that cannot be decoded because they or their references are gone.
+fn lost(t: &Track, times: &[f64], holes: &Holes) -> Vec<bool> {
+    let absent = |i: usize| t.joined.is_none() && holes.hit(t.packets[i].range());
+    let last = (0..t.packets.len())
+        .rev()
+        .find(|&i| t.packets[i].key && !absent(i));
+    let Some(last) = last else {
+        return (0..t.packets.len()).map(absent).collect();
+    };
+    // H.264 to H.266 may also begin with gradually refreshed pictures.
+    let mut waiting = !matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
+    // Pictures shown before a key picture but stored after it may need
+    // pictures of the missing part.
+    let mut lead = None;
+    let mut out = vec![];
+    for (i, p) in t.packets.iter().enumerate() {
+        let mut gone = false;
+        if absent(i) {
+            waiting = true;
+            gone = true
+        } else if p.key {
+            lead = (waiting && i > 0 || p.broken).then_some(times[i]);
+            waiting = false
+        } else if (p.broken || waiting) && i < last {
+            waiting = true;
+            gone = true
+        } else {
+            waiting = false;
+            gone |= lead.is_some_and(|t| times[i] < t)
         }
+        out.push(gone)
+    }
+    out
+}
+/// Average rate of regular steps between sorted times.
+fn pace(starts: &[f64]) -> Option<f64> {
+    let mut steps: Vec<f64> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+    if steps.is_empty() {
+        return None;
+    }
+    steps.sort_by(f64::total_cmp);
+    let middle = steps[steps.len() / 2];
+    let regular: Vec<f64> = steps
+        .into_iter()
+        .filter(|s| (middle * 0.5..=middle * 1.5).contains(s))
+        .collect();
+    let fps = regular.len() as f64 / regular.iter().sum::<f64>();
+    (0.001..=1000.).contains(&fps).then_some(fps)
+}
+/// Width and height from the frame header of a JPEG picture.
+fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 2;
+    while b.get(i)? == &0xff {
+        let kind = *b.get(i + 1)?;
+        let word = |p: usize| Some((*b.get(p)? as usize) << 8 | *b.get(p + 1)? as usize);
+        if matches!(kind, 0xc0..=0xcf) && !matches!(kind, 0xc4 | 0xc8 | 0xcc) {
+            return Some((word(i + 7)?, word(i + 5)?));
+        }
+        i += if kind == 0xff { 1 } else { 2 + word(i + 2)? }
     }
     None
 }
-impl Movie {
-    fn iso<R: Read + Seek>(m: &mut Media, r: &mut R, selected: usize) -> Option<Self> {
-        let data = metadata(r)?;
-        if atom(&data, b"mvex").is_some() {
-            Self::fragments(m, r, selected)
-        } else {
-            Self::parse(m, &data, selected)
-        }
-    }
-    fn parse(m: &mut Media, b: &[u8], selected: usize) -> Option<Self> {
-        let mut a = Self {
-            priming: priming(b).unwrap_or_default(),
-            chapters: chapters::mp4(b).unwrap_or_default(),
-            ..Self::default()
-        };
-        for (_, track) in atoms(b).filter(|(k, _)| *k == b"trak") {
-            let mdia = atom(track, b"mdia")?;
-            let t = atom(atom(mdia, b"minf")?, b"stbl")?;
-            let (codec, f) = atoms(atom(t, b"stsd")?.get(8..)?).next()?;
-            let times = atom(t, b"stts")?;
-            match codec {
-                b"avc1" | b"avc3" | b"hvc1" | b"hev1" | b"av01" if a.video.is_empty() => {
-                    let mdhd = atom(mdia, b"mdhd")?;
-                    let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
-                    m.dimensions(
-                        be(f, 24)? >> 16,
-                        be(f, 24)? & 65535,
-                        scale as f64 / be(times, 12)? as f64,
-                    )?;
-                    if let Some(c) = atom(f.get(78..)?, b"colr")
-                        && c.len() >= 10
-                        && matches!(&c[..4], b"nclx" | b"nclc")
-                    {
-                        let word = |i: usize| u16::from_be_bytes([c[i], c[i + 1]]) as usize;
-                        m.signal = color::Signal {
-                            primaries: word(4),
-                            transfer: word(6),
-                            matrix: word(8),
-                            full: c.get(10).is_some_and(|v| v & 128 != 0),
-                        };
-                    }
-                    a.visual_entry(m, codec, f)?;
-                    a.video = packets(t)?;
-                    (m.timeline, a.display) =
-                        Timeline::mp4(times, atom(t, b"ctts"), a.video.len(), scale)?;
-                    if let Some(sync) = atom(t, b"stss") {
-                        for i in 0..be(sync, 4)? {
-                            let k = be(sync, 8 + i * 4)?.checked_sub(1)?;
-                            if k >= a.video.len() || a.keys.last().is_some_and(|&x| x >= k) {
-                                return None;
-                            }
-                            a.keys.push(k)
-                        }
-                        if a.keys.first() != Some(&0) {
-                            return None;
-                        }
-                    }
-                }
-                b"text" if !a.chapters.is_empty() => continue,
-                b"tx3g" => {
-                    let mdhd = atom(mdia, b"mdhd")?;
-                    let scale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
-                    if scale == 0 {
-                        return None;
-                    }
-                    let packets = packets(t)?;
-                    let mut edges = vec![0.];
-                    for i in 0..be(times, 4)? {
-                        let count = be(times, 8 + i * 8)?;
-                        let delta = be(times, 12 + i * 8)? as f64 / scale as f64;
-                        if count + edges.len() > packets.len() + 1 {
-                            return None;
-                        }
-                        for _ in 0..count {
-                            edges.push(edges.last()? + delta)
-                        }
-                    }
-                    if edges.len() != packets.len() + 1 {
-                        return None;
-                    }
-                    a.timed.push((packets, edges))
-                }
-                b"mp4a" => {
-                    a.tracks += 1;
-                    if a.tracks - 1 != selected {
-                        continue;
-                    }
-                    let es = descriptor(atom(f.get(28..)?, b"esds")?.get(4..)?, 3)?;
-                    if *es.get(2)? & 224 != 0 {
-                        return None;
-                    }
-                    let dec = descriptor(es.get(3..)?, 4)?;
-                    if !matches!(dec.first()?, 64 | 103) {
-                        return None;
-                    }
-                    (a.index, a.channels) = aac::config(descriptor(dec.get(13..)?, 5)?)?;
-                    m.rate = aac::RATES[a.index] as u32;
-                    a.audio = packets(t)?;
-                    let mdhd = atom(mdia, b"mdhd")?;
-                    a.timescale = be(mdhd, if *mdhd.first()? == 0 { 12 } else { 20 })?;
-                    if let Some(edit) = atom(track, b"edts").and_then(|b| atom(b, b"elst")) {
-                        if *edit.first()? == 0 && be(edit, 4)? == 1 {
-                            a.trim = be(edit, 12)?
-                        }
-                    }
-                    let mut total = 0usize;
-                    for i in 0..be(times, 4)? {
-                        let n = be(times, i * 8 + 8)?;
-                        let d = be(times, i * 8 + 12)?;
-                        if d > 2048 {
-                            return None;
-                        }
-                        total = total.checked_add(n * d)?
-                    }
-                    a.samples = total;
-                    if a.samples == 0 {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-        (!a.video.is_empty() || !a.audio.is_empty()).then_some(a)
-    }
-    fn setup<R: Read + Seek>(&mut self, m: &mut Media, r: &mut R) -> Option<()> {
-        self.setup_tracks(m, r)?;
-        self.raw_samples = self.samples;
-        if self.samples > 0 && self.audio_offset != 0. {
-            self.shift = (self.audio_offset * m.rate as f64).round() as i64;
-            self.samples =
-                usize::try_from((self.samples as i64).checked_add(self.shift)?.max(0)).ok()?;
-        }
-        Some(())
-    }
-    fn setup_tracks<R: Read + Seek>(&mut self, m: &mut Media, r: &mut R) -> Option<()> {
-        for (packets, edges) in self.timed.drain(..) {
-            let mut cues = vec![];
-            let mut bytes = 0;
-            for (i, packet) in packets.into_iter().enumerate() {
-                bytes += packet.1;
-                if bytes > 16 * 1024 * 1024 {
-                    return None;
-                }
-                let data = read(r, packet)?;
-                let n = u16::from_be_bytes(data.get(..2)?.try_into().ok()?) as usize;
-                if n > 0 {
-                    cues.push((
-                        edges[i],
-                        edges[i + 1],
-                        String::from_utf8_lossy(data.get(2..2 + n)?).into_owned(),
-                    ))
-                }
-            }
-            self.captions.push(cues)
-        }
-        if let Some(pcm) = &mut self.pcm {
-            self.samples = pcm.index(&self.audio)?;
-            return Some(());
-        }
-        if self.dolby.is_some() {
-            let first = read(r, *self.audio.first()?)?;
-            m.rate = ac3::header(&first)?.0 as u32;
-            self.unit = ac3::unit(&first)?;
-            self.samples = self.unit * self.audio.len();
-            return Some(());
-        }
-        if let Some(t) = &self.opus {
-            self.samples = t.samples()?;
-            m.rate = 48000;
-            return Some(());
-        }
-        if let Some(t) = &self.vorbis {
-            self.samples = t.samples;
-            return Some(());
-        }
-        if self.audio.is_empty() {
-            return Some(());
-        }
-        self.unit = aac::unit(&read(r, self.audio[0])?, self.index, self.channels)?;
-        m.rate = aac::RATES[self.index] as u32 * (self.unit / 1024) as u32;
-        if self.timescale != 0 {
-            self.samples = self.samples.checked_mul(m.rate as usize)? / self.timescale;
-            self.trim = if self.trim == 0 {
-                self.priming
-            } else {
-                self.trim.checked_mul(m.rate as usize)? / self.timescale
-            };
-            self.samples = self
-                .samples
-                .min(self.audio.len() * self.unit)
-                .checked_sub(self.trim)?;
-        } else {
-            self.samples = self.audio.len() * self.unit
-        }
-        (self.samples != 0).then_some(())
-    }
-    fn audio<R: Read + Seek>(
-        &mut self,
-        r: &mut R,
+impl View {
+    /// Decoder and display order. Returns the times of the pictures as well.
+    fn new(
         m: &mut Media,
-        start: usize,
-        end: usize,
-    ) -> Option<()> {
-        if self.shift == 0 {
-            return self.read_samples(r, m, start, end);
+        input: &mut Input,
+        t: &Track,
+        holes: &Holes,
+        track: usize,
+    ) -> Option<(Self, Vec<f64>)> {
+        let times = times(t, if t.fps > 0. { t.fps } else { 25. });
+        let lost = lost(t, &times, holes);
+        let mut order: Vec<u32> = (0..t.packets.len() as u32)
+            .filter(|&i| !lost[i as usize] && !t.packets[i as usize].hidden)
+            .collect();
+        order.sort_by(|&a, &b| times[a as usize].total_cmp(&times[b as usize]));
+        let mut ranks = vec![NONE; times.len()];
+        let mut starts: Vec<f64> = Vec::with_capacity(order.len());
+        for (rank, &i) in order.iter().enumerate() {
+            ranks[i as usize] = rank as u32;
+            let time = times[i as usize];
+            // Equal times keep the order of the file.
+            starts.push(starts.last().map_or(time, |&p| time.max(p + 1e-5)))
         }
-        let raw = |n: usize| usize::try_from((n as i64).checked_sub(self.shift)?.max(0)).ok();
-        let (a, b) = (raw(start)?, raw(end)?);
-        let prefix = (end - start).checked_sub(b - a)?;
-        if a < b {
-            self.read_samples(r, m, a, b)?;
-            // Dolby windows may start at an earlier sync frame.
-            let discard = a.checked_sub(m.origin)?;
-            if discard > m.samples.len() {
+        if order.is_empty() {
+            return None;
+        }
+        let keys = (0..times.len() as u32)
+            .filter(|&i| t.packets[i as usize].key && !lost[i as usize])
+            .collect();
+        m.fps = if t.fps > 0. {
+            t.fps
+        } else {
+            pace(&starts).unwrap_or(25.)
+        };
+        (m.w, m.h) = (t.size[0], t.size[1]);
+        if let Some(s) = t.signal {
+            m.signal = s
+        }
+        match t.codec {
+            // These describe the size in their own headers.
+            Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Prores | Codec::Dnx | Codec::Dv => {
+                (m.w, m.h) = (0, 0)
+            }
+            Codec::Jpeg => {
+                let first = order
+                    .iter()
+                    .find_map(|&i| t.data(input, &t.packets[i as usize]));
+                if let Some((w, h)) = first.and_then(|b| jpeg_size(&b))
+                    && (m.w == 0 || m.w != w || m.h != 2 * h)
+                {
+                    (m.w, m.h) = (w, h)
+                }
+            }
+            _ => (),
+        }
+        if m.w * m.h > 1 << 26 {
+            return None;
+        }
+        let fps = m.fps;
+        let decoder = Picture::new(m, t)?;
+        m.fps = fps;
+        let view = Self {
+            track,
+            decoder,
+            ranks,
+            places: order,
+            keys,
+            lost,
+            cursor: 0,
+            flights: Default::default(),
+            crew: Crew::new(pool::threads()),
+            next: 0,
+            careful: 0,
+            recovery: false,
+            applied: 0,
+            started: false,
+            shown: None,
+            pending: Default::default(),
+            card: None,
+            refusals: 0,
+            fallen: false,
+            resting: false,
+            failed: Default::default(),
+        };
+        Some((view, starts))
+    }
+    /// Key packet from which a picture can be reached.
+    fn key(&self, index: usize) -> usize {
+        let packet = self.places[index];
+        let n = self.keys.partition_point(|&k| k <= packet);
+        let key = self.keys[..n].iter().rev().find(|&&k| {
+            let rank = self.ranks[k as usize];
+            rank == NONE || rank as usize <= index
+        });
+        *key.or(self.keys.first()).unwrap_or(&0) as usize
+    }
+    fn restart(&mut self, m: &mut Media, t: &Track, at: usize) {
+        self.decoder.reset();
+        // Records replace each other, single parameter sets add up.
+        let n = t.changes.partition_point(|c| c.0 <= at);
+        if t.private.is_empty() {
+            for c in &t.changes[..n] {
+                self.decoder.configure(m, &c.1)
+            }
+        } else {
+            let data = t.changes[..n].last().map_or(&t.private, |c| &c.1);
+            if n != self.applied || matches!(t.codec, Codec::Avc | Codec::Hevc | Codec::Vvc) {
+                self.decoder.configure(m, data)
+            }
+        }
+        self.applied = n
+    }
+    /// Go to a key packet.
+    fn begin(&mut self, m: &mut Media, t: &Track, key: usize) {
+        self.started = true;
+        self.cursor = key;
+        self.next = key;
+        self.careful = 0;
+        self.flights.clear();
+        self.pending.clear();
+        let old = self.card.take();
+        if m.hardware && self.refusals < REFUSALS && !self.resting {
+            self.card = old.or_else(Session::new);
+            if self.card.is_none() {
+                self.refusals = REFUSALS
+            }
+        }
+        if !self.decoder.equip(self.card.clone()) {
+            self.card = None;
+            self.refusals = REFUSALS
+        }
+        self.restart(m, t, key)
+    }
+    /// Bring the decoder up to date for a packet.
+    fn ready(&mut self, m: &mut Media, t: &Track, i: usize) {
+        // Pictures left out because they lead a key picture are no gap behind
+        // it.
+        let leads = |i: usize| {
+            let n = self.keys.partition_point(|&k| (k as usize) < i);
+            let key = self.keys[..n].last().map(|&k| t.packets[k as usize].time);
+            key.is_some_and(|k| t.packets[i].time < k)
+        };
+        let mut before = (0..i).rev().take_while(|&i| self.lost[i]);
+        if t.packets[i].key && before.any(|i| !leads(i)) {
+            self.restart(m, t, i)
+        }
+        while let Some((from, data)) = t.changes.get(self.applied)
+            && *from <= i
+        {
+            self.decoder.configure(m, data);
+            self.applied += 1
+        }
+    }
+    /// Go back to the state before the packets under way.
+    fn recall(&mut self, m: &mut Media) {
+        if let Some(f) = self.flights.pop_front() {
+            (m.w, m.h) = f.size;
+            m.signal = f.signal;
+            self.decoder = f.before;
+            self.applied = f.applied;
+            self.next = f.packet;
+            self.flights.clear()
+        }
+    }
+    /// Let other threads decode packets that are needed for a picture, and
+    /// those after it when the pictures are shown one after the other.
+    fn hurry(&mut self, m: &mut Media, input: &mut Input, t: &Track, index: usize, on: bool) {
+        // Samples of two bytes and colours of one. Large pictures need much
+        // memory, so there are only a few at a time.
+        let room = (320 << 20) / (m.w * m.h * 6).max(1);
+        let alone = self.crew.size() < 2;
+        let limit = if self.card.is_some() {
+            hardware::AHEAD
+        } else if alone {
+            1
+        } else {
+            room.clamp(2, self.crew.size() + 1)
+        };
+        let end = if on && (!alone || self.card.is_some()) {
+            t.packets.len()
+        } else {
+            self.places[index] as usize + 1
+        };
+        let fps = m.fps;
+        while self.careful == 0 && self.flights.len() < limit && self.next < end {
+            let i = self.next;
+            if self.lost[i] {
+                self.next += 1;
+                continue;
+            }
+            let Some(before) = self.decoder.save() else {
+                break;
+            };
+            let (applied, size, signal) = (self.applied, (m.w, m.h), m.signal);
+            self.ready(m, t, i);
+            let rank = self.ranks[i];
+            let wanted = rank != NONE && rank as usize >= index;
+            let data = t.data(input, &t.packets[i]);
+            m.capture_info = true;
+            let shot = data.as_ref().and_then(|d| {
+                let crew = &self.crew;
+                self.decoder.start(m, d, crew, wanted)
+            });
+            m.fps = fps;
+            let Some(shot) = shot else {
+                self.decoder = before;
+                self.applied = applied;
+                (m.w, m.h) = size;
+                m.signal = signal;
+                break;
+            };
+            self.flights.push_back(Flight {
+                packet: i,
+                bytes: data.map_or(0, |d| d.len()),
+                shot,
+                before,
+                applied,
+                size,
+                signal,
+            });
+            self.next += 1
+        }
+    }
+    /// The result of the packet at the cursor. None if it is damaged.
+    fn land(&mut self, m: &mut Media, input: &mut Input, t: &Track) -> Option<Shot> {
+        let i = self.cursor;
+        if let Some(f) = self.flights.front_mut() {
+            let shot = std::mem::replace(&mut f.shot, Ticket::known(Shot::default()));
+            if let Some(mut shot) = shot.wait() {
+                if let Some(info) = &mut shot.info {
+                    Arc::make_mut(info).bytes = f.bytes
+                }
+                self.flights.pop_front();
+                return Some(shot);
+            }
+            if self.card.is_some() {
+                self.fallen = true;
                 return None;
             }
-            m.samples.drain(..discard);
-        } else {
-            m.samples.clear()
+            // Decode it once more as it always was before there were jobs.
+            // Damage seldom comes alone.
+            self.recall(m);
+            self.careful = 8
         }
-        if prefix > 0 {
-            m.samples.resize(prefix + m.samples.len(), [0.; 2]);
-            m.samples.rotate_right(prefix);
+        if self.card.is_some() {
+            // What it has decoded is not in memory, so nobody else can go on.
+            self.fallen = true;
+            return None;
         }
-        m.origin = start;
-        Some(())
+        self.careful = self.careful.saturating_sub(1);
+        let fps = m.fps;
+        self.ready(m, t, i);
+        m.frames.clear();
+        m.capture_info = true;
+        m.info = None;
+        let data = t.data(input, &t.packets[i]);
+        let done = data.as_ref().and_then(|d| self.decoder.packet(m, d));
+        m.fps = fps;
+        let mut shot = Shot::default();
+        if done? {
+            if let Some(info) = m.info.as_mut() {
+                Arc::make_mut(info).bytes = data.map_or(0, |d| d.len())
+            }
+            shot.info = m.info.take();
+            shot.field = m.first_field;
+            shot.pixels = Some(Pixels::Ready(Drawn {
+                pixels: m.frames.pop()?,
+                native: m.native,
+            }))
+        }
+        self.next = i + 1;
+        Some(shot)
     }
-    fn read_samples<R: Read + Seek>(
-        &mut self,
-        r: &mut R,
-        m: &mut Media,
-        start: usize,
-        end: usize,
-    ) -> Option<()> {
-        if let Some(pcm) = &self.pcm {
-            return pcm.load(r, m, &self.audio, start, end);
-        }
-        if let Some(d) = &mut self.dolby {
-            let first = start / self.unit;
-            if first != self.acursor {
-                self.acursor = first.saturating_sub(ac3::preroll(self.unit));
-                *d = Default::default()
-            }
-            m.samples.clear();
-            m.origin = first * self.unit;
-            while self.acursor < end.div_ceil(self.unit) {
-                let p = read(r, self.audio[self.acursor])?;
-                if ac3::header(&p)?.0 != m.rate as usize || ac3::unit(&p)? != self.unit {
-                    return None;
-                }
-                d.frame(&p, &mut m.samples)?;
-                if self.acursor < first {
-                    m.samples.clear()
-                }
-                self.acursor += 1;
-            }
+    fn show(&mut self, m: &mut Media, input: &mut Input, t: &Track, index: usize) -> Option<()> {
+        if self.shown == Some(index) && !m.frames.is_empty() {
             return Some(());
         }
-        if let Some(t) = &mut self.opus {
-            return t.load(r, m, start, end);
+        // Pictures shown in order let the threads work ahead.
+        let on = self.shown.is_some_and(|s| s + 1 == index);
+        if self.recovery != m.recovery {
+            self.recall(m);
+            self.recovery = m.recovery
         }
-        if let Some(t) = &mut self.vorbis {
-            return t.load(r, m, start, end);
+        if let Some((pixels, field, info)) = self.pending.remove(&index) {
+            m.info = info;
+            m.first_field = field;
+            m.frames = vec![pixels];
+            self.shown = Some(index);
+            self.hurry(m, input, t, index, on);
+            return Some(());
         }
-        // End streamed windows at an AAC packet boundary. A partial window
-        // would otherwise force a decoder reset on each sequential refill.
-        let end = if end < self.raw_samples {
-            (end + self.trim)
-                .div_ceil(self.unit)
-                .saturating_mul(self.unit)
-                .saturating_sub(self.trim)
-                .min(self.raw_samples)
-        } else {
-            end
-        };
-        let first = (start + self.trim) / self.unit;
-        if first != self.acursor {
-            self.acursor = if self.unit == 2048 {
-                0
-            } else {
-                first.saturating_sub(2)
-            };
-            self.audio_decoder = Default::default()
+        let mut last = std::mem::take(&mut m.frames).pop().map(|pixels| {
+            Pixels::Ready(Drawn {
+                pixels,
+                native: m.native,
+            })
+        });
+        if !on {
+            last = None
         }
-        m.samples.clear();
-        m.origin = start;
-        while self.acursor < self.audio.len() && self.acursor * self.unit < end + self.trim {
-            let mut tmp = vec![];
-            let decoded = self.audio_decoder.packet(
-                &read(r, self.audio[self.acursor])?,
-                self.index,
-                self.channels,
-                &mut tmp,
-            );
-            if decoded.is_none() || tmp.len() != self.unit {
+        if self.failed.contains(&index)
+            && let Some(Pixels::Ready(d)) = last
+        {
+            m.frames = vec![d.pixels];
+            self.shown = Some(index);
+            return Some(());
+        }
+        let key = self.key(index);
+        let wish = m.hardware && self.refusals < REFUSALS && !self.resting;
+        if !self.started
+            || wish != self.card.is_some()
+            || self.shown.is_some_and(|s| index < s)
+            || key > self.cursor
+            || (self.places[index] as usize) < self.cursor
+        {
+            self.resting = false;
+            self.begin(m, t, key)
+        }
+        self.pending.retain(|&k, _| k >= index);
+        let mut absent = false;
+        while self.cursor < t.packets.len() {
+            let i = self.cursor;
+            if self.lost[i] {
+                // Later pictures may still use what it brings for them.
+                if t.codec == Codec::Vvc
+                    && let Some(data) = t.data(input, &t.packets[i])
+                {
+                    self.decoder.prepare(m, &data)
+                }
+                self.cursor += 1;
+                self.next = self.next.max(self.cursor);
+                continue;
+            }
+            self.hurry(m, input, t, index, on);
+            let rank = self.ranks[i] as usize;
+            let shot = self.land(m, input, t);
+            if std::mem::take(&mut self.fallen) {
+                // Begin again without the card.
+                self.refusals += 1;
+                self.resting = true;
+                last = None;
+                self.begin(m, t, key);
+                continue;
+            }
+            if shot.is_none() {
                 if !m.recovery {
                     return None;
                 }
                 m.recovered += 1;
-                tmp = vec![[0.; 2]; self.unit];
-                self.audio_decoder = Default::default();
+                index::active()?
             }
-            let p = self.acursor * self.unit;
-            if self.acursor >= first {
-                m.samples.extend_from_slice(
-                    &tmp[(start + self.trim).saturating_sub(p)
-                        ..(end + self.trim - p).min(self.unit)],
-                )
-            }
-            self.acursor += 1;
-        }
-        Some(())
-    }
-    fn visual_entry(&mut self, m: &mut Media, codec: &[u8], entry: &[u8]) -> Option<()> {
-        let extra = entry.get(78..)?;
-        if codec == b"av01" {
-            let config = atom(extra, b"av1C")?;
-            if config.len() < 4 || config[0] != 0x81 {
-                return None;
-            }
-            self.av1 = Some(Box::default());
-            return Some(());
-        }
-        let hevc = matches!(codec, b"hvc1" | b"hev1");
-        self.config = atom(extra, if hevc { b"hvcC" } else { b"avcC" })?.to_vec();
-        self.configure(m, hevc)
-    }
-    fn configure(&mut self, m: &mut Media, hevc: bool) -> Option<()> {
-        self.size = if hevc {
-            self.hevc
-                .insert(Default::default())
-                .config(m, &self.config)?
-        } else {
-            self.video_decoder.config(m, &self.config)?
-        };
-        Some(())
-    }
-    pub(super) fn video<R: Read + Seek>(
-        &mut self,
-        r: &mut R,
-        m: &mut Media,
-        index: usize,
-        retain: bool,
-    ) -> Option<()> {
-        if !retain && self.shown == Some(index) {
-            return Some(());
-        }
-        if !retain {
-            if let Some((v, order, info)) = self.pending.remove(&index) {
-                m.info = info;
-                m.first_field = order;
-                m.frames = vec![v];
-                self.shown = Some(index);
-                return Some(());
-            }
-            let key = if self.keys.is_empty() {
-                index
-            } else {
-                self.keys[self.keys.partition_point(|&x| x <= index) - 1]
-            };
-            if self.shown.is_some_and(|shown| index < shown) || key > self.vcursor {
-                self.vcursor = key;
-                self.group_start = key;
-                self.pending.clear();
-            }
-            self.pending.retain(|&k, _| k >= index);
-        }
-        while self.vcursor < self.video.len() {
-            if !retain {
-                m.frames.clear()
-            }
-            let data = read(r, self.video[self.vcursor])?;
-            m.capture_info = !retain;
-            m.info = None;
-            if self.mjpeg {
-                m.room()?;
-                m.frames.push(jpeg::decode(&data, m.w, m.h)?);
-            } else if let Some(dec) = &mut self.hevc {
-                dec.packet(m, &data, self.size)?
-            } else if let Some(dec) = self.av1.as_mut() {
-                dec.packet(m, &data)?
-            } else if self.vp8.is_some() || self.vp9.is_some() {
-                let mut decode = |m: &mut Media, bytes: &[u8]| {
-                    if let Some(d) = self.vp9.as_mut() {
-                        d.packet(m, bytes)
-                    } else {
-                        self.vp8.as_mut()?.frame(m, bytes)
-                    }
-                };
-                let start = self.hidden.partition_point(|(n, _)| *n < self.vcursor);
-                for &(n, packet) in &self.hidden[start..] {
-                    if n != self.vcursor {
-                        break;
-                    }
-                    decode(m, &read(r, packet)?)?;
-                }
-                decode(m, &data)?;
-            } else if self.size == 0 {
-                let before = m.frames.len();
-                let mut start = 0;
-                for (i, bytes) in data.windows(3).enumerate() {
-                    if bytes == [0, 0, 1] {
-                        self.video_decoder.nal(m, &data[start..i])?;
-                        start = i + 3
-                    }
-                }
-                self.video_decoder.nal(m, &data[start..])?;
-                if m.frames.len() != before + 1 {
-                    return None;
-                }
-            } else {
-                self.video_decoder.packet(m, &data, self.size)?
-            }
-            if let Some(info) = m.info.as_mut() {
-                std::sync::Arc::make_mut(info).bytes = data.len()
-            }
-            let offset = self
-                .hevc
-                .as_ref()
-                .map_or(self.video_decoder.poc / 2, |d| d.poc);
-            if offset == 0 {
-                self.group_start = self.vcursor
-            }
-            let display = if self.display.is_empty() {
-                self.group_start + usize::try_from(offset).ok()?
-            } else {
-                self.display[self.vcursor]
-            };
-            self.vcursor += 1;
-            if retain {
-                return Some(());
-            }
-            if display == index {
-                self.shown = Some(index);
-                return Some(());
-            }
-            if display > index {
-                if self.pending.len() >= 16 || (self.pending.len() + 1) * m.w * m.h * 3 > LIMIT {
-                    return None;
-                }
-                self.pending
-                    .insert(display, (m.frames.pop()?, m.first_field, m.info.take()));
-            }
-        }
-        None
-    }
-    pub fn open(path: &Path, selected: usize) -> Option<Media> {
-        let mut file = File::open(path).ok()?;
-        let mut m = Media::default();
-        let magic = read(&mut file, (0, 4))?;
-        // Extended-size boxes start with the same four bytes as an Annex B prefix.
-        let iso = matches!(
-            &read(&mut file, (4, 4))?[..],
-            b"ftyp" | b"moov" | b"free" | b"mdat" | b"wide" | b"skip"
-        );
-        let mut a = if magic == b"DKIF" {
-            Self::ivf(&mut m, &mut file)?
-        } else if magic == b"OggS" {
-            let offset = 27 + read(&mut file, (26, 1))?[0] as u64;
-            if read(&mut file, (offset, 8))? == b"OpusHead" {
-                Self {
-                    opus: Some(opus::Track::ogg(&mut file)?),
-                    tracks: 1,
-                    ..Self::default()
-                }
-            } else {
-                let t = vorbis::Track::ogg(&mut m, &mut file)?;
-                Self {
-                    vorbis: Some(t),
-                    tracks: 1,
-                    ..Self::default()
-                }
-            }
-        } else if !iso && (magic.starts_with(&[0, 0, 1]) || magic == [0, 0, 0, 1]) {
-            Self::annex(&mut m, &mut file)?
-        } else if magic == [26, 69, 223, 163] {
-            Self::mkv(&mut m, &mut file, selected)?
-        } else {
-            Self::iso(&mut m, &mut file, selected)?
-        };
-        if selected >= a.tracks.max(1) {
-            return None;
-        }
-        a.setup(&mut m, &mut file)?;
-        if a.samples > 0 {
-            a.audio(&mut file, &mut m, 0, a.samples.min(12288))?
-        }
-        if !a.video.is_empty() {
-            a.video(&mut file, &mut m, 0, false)?
-        }
-        a.file = Some(file);
-        m.movie = Some(Box::new(a));
-        Some(m)
-    }
-    pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
-        let mut r = Cursor::new(b);
-        let mut a = if b.starts_with(b"OggS") {
-            Self {
-                opus: Some(opus::Track::ogg(&mut r)?),
-                tracks: 1,
-                ..Self::default()
-            }
-        } else if b.starts_with(b"DKIF") {
-            Self::ivf(m, &mut r)?
-        } else if b.starts_with(&[26, 69, 223, 163]) {
-            Self::mkv(m, &mut r, 0)?
-        } else {
-            Self::iso(m, &mut r, 0)?
-        };
-        a.setup(m, &mut r)?;
-        if a.samples > LIMIT / 8 {
-            return None;
-        }
-        if a.samples > 0 {
-            a.audio(&mut r, m, 0, a.samples)?
-        }
-        for i in 0..a.video.len() {
-            a.video(&mut r, m, i, true)?
-        }
-        if a.hevc.is_some() && !a.display.is_empty() {
-            let mut sorted = a
-                .display
-                .into_iter()
-                .zip(std::mem::take(&mut m.frames))
-                .collect::<Vec<_>>();
-            sorted.sort_by_key(|x| x.0);
-            m.frames = sorted.into_iter().map(|x| x.1).collect();
-        }
-        Some(())
-    }
-    pub(super) fn frame_count(&self) -> usize {
-        self.video.len()
-    }
-    pub fn duration(&self, m: &Media) -> f64 {
-        (self.samples as f64 / m.rate as f64).max(m.timeline.duration(self.video.len(), m.fps))
-    }
-    fn resilient_video(&mut self, file: &mut File, m: &mut Media, index: usize) -> Option<()> {
-        if !m.recovery || self.config.is_empty() {
-            return self.video(file, m, index, false);
-        }
-        if self.gap.is_some_and(|(a, b)| (a..b).contains(&index)) {
-            m.info = None;
-            m.frames = vec![vec![0; m.w * m.h * 3]];
-            m.first_field = None;
-            return Some(());
-        }
-        if self.video(file, m, index, false).is_some() {
-            return Some(());
-        }
-        // A container sync flag alone does not guarantee a clean decoder
-        // boundary. Verify that the first VCL NAL is an IDR picture.
-        let mut next = None;
-        for &k in &self.keys[self.keys.partition_point(|&k| k <= self.vcursor)..] {
-            if self.display.get(k) != Some(&k) {
+            self.cursor += 1;
+            self.next = self.next.max(self.cursor);
+            if rank == NONE as usize {
                 continue;
             }
-            let bytes = read(file, self.video[k])?;
-            if is_idr(&bytes, self.size) {
-                next = Some(k);
+            let shot = shot.unwrap_or_default();
+            m.info = None;
+            if let Some(pixels) = shot.pixels {
+                m.first_field = shot.field;
+                if rank < index {
+                    m.info = shot.info;
+                    last = Some(pixels)
+                } else {
+                    let d = pixels.draw()?;
+                    m.native = d.native;
+                    if rank == index {
+                        m.frames = vec![d.pixels];
+                        m.info = shot.info;
+                        self.shown = Some(index);
+                        self.hurry(m, input, t, index, on);
+                        return Some(());
+                    }
+                    if absent && last.is_none() {
+                        last = Some(Pixels::Ready(Drawn {
+                            pixels: d.pixels.clone(),
+                            ..d
+                        }))
+                    }
+                    let room = LIMIT / (m.w * m.h * 3).max(1);
+                    if self.pending.len() >= room.clamp(2, 32) {
+                        // Times that contradict the coding order.
+                        if !m.recovery {
+                            return None;
+                        }
+                        self.pending.pop_last();
+                    }
+                    self.pending
+                        .insert(rank, (d.pixels, m.first_field, shot.info));
+                }
+            } else {
+                self.failed.insert(rank);
+                absent |= rank == index
+            }
+            if absent && last.is_some() {
                 break;
             }
         }
-        let next = next?;
-        self.video_decoder = Default::default();
-        self.configure(m, self.hevc.is_some())?;
-        self.pending.clear();
-        self.shown = None;
-        self.vcursor = next;
-        self.group_start = next;
-        m.recovered += 1;
-        self.gap = Some((index, next));
-        if index >= next {
-            return self.video(file, m, index, false);
-        }
-        m.frames = vec![vec![0; m.w * m.h * 3]];
-        m.first_field = None;
+        let last = match last {
+            Some(p) => {
+                let d = p.draw()?;
+                m.native = d.native;
+                Some(d.pixels)
+            }
+            None => None,
+        };
+        // Nothing to show at this time: repeat a neighbour.
+        let pixels = last.or_else(|| {
+            let blank = m.recovery && m.w > 0 && !crate::containers::native();
+            blank.then(|| vec![0; m.w * m.h * 3])
+        });
+        m.frames = vec![pixels?];
+        self.shown = Some(index);
         Some(())
     }
-    pub fn update(&mut self, m: &mut Media, n: usize, video: bool) -> Option<()> {
-        if video && self.video.is_empty() {
-            return None;
+}
+impl Ear {
+    fn new(input: &mut Input, t: &Track, track: usize) -> Option<(Self, usize)> {
+        let some = t.packets.iter().take(8);
+        let first: Vec<Vec<u8>> = some.filter_map(|p| t.data(input, p)).collect();
+        let (mut decoder, rate) = Sound::new(t, &first)?;
+        // Most codecs have packets of one length.
+        let unit = first.iter().find_map(|b| {
+            decoder.length(b).or_else(|| {
+                let mut out = vec![];
+                decoder.packet(b, &mut out)?;
+                Some(out.len()).filter(|&n| n > 0)
+            })
+        });
+        decoder.reset();
+        let unit = unit.unwrap_or(1024);
+        let mut before = 0;
+        let mut counts = vec![];
+        for (i, p) in t.packets.iter().enumerate() {
+            let length = (p.length as f64 * rate as f64).round() as usize;
+            let n = match (&t.codec, &t.pcm) {
+                (Codec::Vorbis, _) => {
+                    let Sound::Vorbis(d) = &decoder else {
+                        return None;
+                    };
+                    let now = d.block(p.first).unwrap_or(before);
+                    let n = if before > 0 { (before + now) / 4 } else { 0 };
+                    before = now;
+                    n
+                }
+                (Codec::Pcm, Some(f)) => p.size as usize / f.stride.max(1) * f.unit,
+                (Codec::Opus | Codec::Flac | Codec::Alac | Codec::DvSound, _) if length > 0 => {
+                    length
+                }
+                (Codec::Mpa | Codec::Dolby | Codec::Dts, _) if t.joined.is_some() && length > 0 => {
+                    length
+                }
+                // The end of the last packet may be padding.
+                _ if i + 1 == t.packets.len() && length > 0 => length.min(unit),
+                _ => unit,
+            };
+            counts.push(n.min(1 << 20) as u32)
         }
-        let mut file = self.file.take()?;
-        let result = if video {
-            self.resilient_video(&mut file, m, n.min(self.video.len() - 1))
-        } else if n >= self.samples {
-            Some(())
-        } else {
-            self.audio(&mut file, m, n, (n + 12288).min(self.samples))
+        let ear = Self {
+            track,
+            decoder,
+            starts: vec![],
+            counts,
+            cursor: 0,
+            total: 0,
         };
-        self.file = Some(file);
-        result
+        Some((ear, rate))
     }
+    /// Give every packet its place on the time line.
+    fn place(&mut self, t: &Track, origin: f64, rate: usize) {
+        // Rounded times and small gaps do not interrupt the sound.
+        let slack = (rate as i64 * 60 / 1000).max(1);
+        let mut pos = 0i64;
+        // The first packet of some codecs only prepares the second one.
+        let mut silent = true;
+        for (i, p) in t.packets.iter().enumerate() {
+            if p.time.is_finite() {
+                let want = ((p.time - origin) * rate as f64).round() as i64;
+                if silent {
+                    pos = want
+                } else if want - pos > slack || p.broken && want > pos {
+                    pos = want
+                }
+            }
+            self.starts.push(pos);
+            pos += self.counts[i] as i64;
+            silent &= self.counts[i] == 0
+        }
+        if t.end.is_finite() {
+            pos = pos.min(((t.end - origin) * rate as f64).round() as i64)
+        }
+        self.total = pos.max(0) as usize
+    }
+    /// Decode a window that begins at `n` and ends with a packet.
+    fn load(
+        &mut self,
+        m: &mut Media,
+        input: &mut Input,
+        t: &Track,
+        n: usize,
+        count: usize,
+    ) -> Option<()> {
+        let n = n as i64;
+        let end = n + count as i64;
+        // Ends of packets never decrease, unlike those of empty ones.
+        let first = self.starts.partition_point(|&s| s <= n);
+        let first = (0..first)
+            .rev()
+            .take_while(|&i| self.starts[i] + self.counts[i] as i64 > n)
+            .last()
+            .unwrap_or(first);
+        if first != self.cursor {
+            let unit = self.counts.get(first).copied().unwrap_or(1024) as usize;
+            let mut from = first.saturating_sub(self.decoder.preroll(unit));
+            // Nothing before a gap helps.
+            if let Some(gap) = (from + 1..=first)
+                .rev()
+                .find(|&i| t.packets.get(i).is_some_and(|p| p.broken))
+            {
+                from = gap
+            }
+            self.decoder.reset();
+            self.cursor = from
+        }
+        m.samples.clear();
+        m.origin = n as usize;
+        let mut out = vec![];
+        while self.cursor < t.packets.len() {
+            let i = self.cursor;
+            let start = self.starts[i];
+            if i >= first && start >= end {
+                break;
+            }
+            let p = &t.packets[i];
+            if p.broken {
+                self.decoder.reset()
+            }
+            out.clear();
+            let data = t.data(input, p);
+            let done = data.and_then(|d| self.decoder.packet(&d, &mut out));
+            self.cursor += 1;
+            if done.is_none() {
+                if !m.recovery {
+                    self.cursor = usize::MAX;
+                    return None;
+                }
+                m.recovered += u64::from(i >= first);
+                out.clear();
+                self.decoder.stumble()
+            }
+            if i < first {
+                continue;
+            }
+            let count = self.counts[i] as usize;
+            if out.len() < count && matches!(self.decoder, Sound::Vorbis(_)) {
+                // Without its predecessor a block has no first half.
+                let k = count - out.len();
+                out.splice(..0, std::iter::repeat_n([0.; 2], k));
+            }
+            out.resize(count, [0.; 2]);
+            let at = start - n;
+            if at > m.samples.len() as i64 {
+                m.samples.resize(at as usize, [0.; 2])
+            }
+            let skip = (-at).clamp(0, count as i64) as usize;
+            m.samples.extend_from_slice(&out[skip..])
+        }
+        let left = self.total - n as usize;
+        if m.samples.is_empty() {
+            m.samples.resize(count, [0.; 2])
+        }
+        m.samples.truncate(left);
+        Some(())
+    }
+}
+impl Movie {
+    fn new(
+        m: &mut Media,
+        mut input: Input,
+        mut layout: Layout,
+        selected: usize,
+    ) -> Result<Self, String> {
+        let tolerant = layout.damaged || layout.holes.any();
+        m.recovery |= tolerant;
+        let mut notice = None;
+        let mut video = None;
+        // A single picture beside sound is a cover rather than a film.
+        let candidates = layout.tracks.iter().enumerate();
+        let choice = candidates
+            .filter(|(_, t)| t.codec.video() && !t.packets.is_empty())
+            .min_by_key(|(_, t)| t.packets.len() == 1)
+            .map(|v| v.0);
+        let mut starts = vec![];
+        if let Some(i) = choice {
+            match View::new(m, &mut input, &layout.tracks[i], &layout.holes, i) {
+                Some((v, s)) => (video, starts) = (Some(v), s),
+                None => {
+                    index::active().ok_or("Open cancelled")?;
+                    notice = Some(format!(
+                        "The {} video in this file is damaged",
+                        layout.tracks[i].codec.name()
+                    ))
+                }
+            }
+        } else if let Some(t) = layout
+            .tracks
+            .iter()
+            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0)
+        {
+            notice = Some(format!(
+                "This file's video is {}, which cannot be decoded",
+                t.codec.name()
+            ))
+        }
+        let sounds: Vec<usize> = (0..layout.tracks.len())
+            .filter(|&i| layout.tracks[i].codec.audio() && !layout.tracks[i].packets.is_empty())
+            .collect();
+        if selected >= sounds.len().max(1) {
+            return Err("Could not open audio track".into());
+        }
+        let mut audio = None;
+        if let Some(&i) = sounds.get(selected) {
+            match Ear::new(&mut input, &layout.tracks[i], i) {
+                Some((e, rate)) => {
+                    m.rate = rate as u32;
+                    audio = Some(e)
+                }
+                None => {
+                    index::active().ok_or("Open cancelled")?;
+                    notice.get_or_insert(format!(
+                        "The {} sound in this file cannot be decoded",
+                        layout.tracks[i].codec.name()
+                    ));
+                }
+            }
+        } else if let Some(t) = layout
+            .tracks
+            .iter()
+            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.channels > 0)
+        {
+            notice.get_or_insert(format!(
+                "This file's sound is {}, which cannot be decoded",
+                t.codec.name()
+            ));
+        }
+        if video.is_none() && audio.is_none() {
+            return Err(notice.unwrap_or_else(|| "The file has no playable track".into()));
+        }
+        // Everything counts from the first picture or sound.
+        let begin = audio.as_ref().and_then(|a| {
+            let t = &layout.tracks[a.track];
+            let mut heard = t.packets.iter().zip(&a.counts);
+            let first = heard.find(|(p, n)| p.time.is_finite() && **n > 0)?.0;
+            Some(first.time + t.skip)
+        });
+        let origin = layout.origin.unwrap_or_else(|| {
+            let mut picture = starts.first().copied();
+            if let Some(v) = video.as_ref().filter(|_| layout.damaged) {
+                // The first picture counts even if it cannot be shown.
+                let first = layout.tracks[v.track].packets.iter().take(32);
+                let first = first.map(|p| p.time).fold(f64::NAN, f64::min);
+                picture = picture.map(|t| t.min(first))
+            }
+            match (picture, begin) {
+                (Some(v), Some(a)) if layout.lead => v.min(a),
+                (Some(v), _) => v,
+                (_, a) => a.unwrap_or(0.),
+            }
+        });
+        if let Some(a) = &mut audio {
+            a.place(&layout.tracks[a.track], origin, m.rate as usize);
+            if a.total == 0 {
+                audio = None
+            }
+        }
+        if let Some(v) = &video {
+            let t = &layout.tracks[v.track];
+            for s in &mut starts {
+                *s = (*s - origin).max(0.)
+            }
+            for i in 1..starts.len() {
+                starts[i] = starts[i].max(starts[i - 1] + 1e-5)
+            }
+            let last = &t.packets[*v.places.last().unwrap_or(&0) as usize];
+            let tail = Some(last.length as f64).filter(|&l| l > 0. && l < 10.);
+            let end = starts.last().unwrap_or(&0.) + tail.unwrap_or(1. / m.fps);
+            m.timeline = Timeline::new(starts, end)
+        }
+        let mut captions = vec![];
+        let mut languages = vec![];
+        for t in layout.tracks.iter_mut().filter(|t| t.codec.text()) {
+            let mut cues = std::mem::take(&mut t.cues);
+            for c in &mut cues {
+                c.0 -= origin;
+                c.1 -= origin
+            }
+            captions.push(cues);
+            languages.push(t.language.clone())
+        }
+        let mut chapters = std::mem::take(&mut layout.chapters);
+        for c in &mut chapters {
+            c.0 = (c.0 - origin).max(0.)
+        }
+        let mut movie = Self {
+            input,
+            layout,
+            video,
+            audio,
+            tracks: sounds.len(),
+            captions,
+            languages,
+            chapters,
+            tolerant,
+            missing: vec![],
+            notice,
+        };
+        if tolerant {
+            movie.missing = movie.gaps(m, origin)
+        }
+        Ok(movie)
+    }
+    /// Parts of the time line without data.
+    fn gaps(&self, m: &Media, origin: f64) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = vec![];
+        let mut end = 0f64;
+        let mut add = |a: f64, b: f64| match out.last_mut() {
+            Some(p) if a - p.1 < 0.05 => p.1 = p.1.max(b),
+            _ => out.push((a, b)),
+        };
+        if let Some(v) = &self.video {
+            let t = &self.layout.tracks[v.track];
+            let times = times(t, m.fps);
+            let mut order: Vec<usize> = (0..times.len()).collect();
+            order.sort_by(|&a, &b| times[a].total_cmp(&times[b]));
+            let step = 1. / m.fps;
+            for i in order {
+                let at = times[i] - origin;
+                if v.lost[i] {
+                    add(end.min(at), at + step)
+                } else {
+                    // Pictures may be far apart, unless data is known to be lost.
+                    let least: f64 = if t.packets[i].broken { 0.2 } else { 1. };
+                    if at - end > least.max(4. * step) {
+                        add(end, at)
+                    }
+                }
+                end = end.max(at + step)
+            }
+        } else if let Some(a) = &self.audio {
+            let t = &self.layout.tracks[a.track];
+            for (i, p) in t.packets.iter().enumerate() {
+                let at = a.starts[i] as f64 / m.rate as f64;
+                let stop = at + a.counts[i] as f64 / m.rate as f64;
+                if t.joined.is_none() && self.layout.holes.hit(p.range()) {
+                    add(end.min(at), stop)
+                } else if at - end > 0.5 {
+                    add(end, at)
+                }
+                end = end.max(stop)
+            }
+        }
+        let total = self.duration(m);
+        if total - end > if self.layout.damaged { 0.2 } else { 1. } {
+            add(end, total)
+        }
+        // A frame here and there is no loss.
+        out.retain(|r| r.1 - r.0 > 0.05);
+        out
+    }
+    pub fn open(path: &Path, selected: usize) -> Result<Option<Media>, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (name, partial) = whole_name(&name);
+        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let mut chapters = vec![];
+        let source: Box<dyn demux::Source> = if ext == "ifo" || ext == "dvd" {
+            let (disc, c) = dvd::Disc::open(path).ok_or("Could not read this DVD title")?;
+            chapters = c;
+            Box::new(disc)
+        } else {
+            Box::new(File::open(path).map_err(|e| e.to_string())?)
+        };
+        let input = Input::new(source).ok_or("Could not read the file")?;
+        let disc = !chapters.is_empty();
+        let mut m = Media::default();
+        let Some(mut a) = Self::read(&mut m, input, name, partial, selected)? else {
+            return Ok(None);
+        };
+        if disc {
+            // Chapters of a disc count pictures from the start of the title.
+            a.chapters = chapters
+        }
+        a.begin(&mut m)?;
+        if let Some(v) = &a.video {
+            let t = &a.layout.tracks[v.track];
+            let mut heads = vec![];
+            let key = t.packets.iter().skip(3).find(|p| p.key);
+            for p in t.packets.iter().take(3).chain(key) {
+                heads.push(crate::details::read(&mut a.input, t, p))
+            }
+            m.pixel = crate::shape::pixel(t, &heads, [m.w, m.h])
+        }
+        m.movie = Some(Box::new(a));
+        Ok(Some(m))
+    }
+    fn read(
+        m: &mut Media,
+        mut input: Input,
+        name: &str,
+        partial: bool,
+        selected: usize,
+    ) -> Result<Option<Self>, String> {
+        let Some(mut layout) = demux::open(&mut input, name, partial)? else {
+            return Ok(None);
+        };
+        for t in &mut layout.tracks {
+            demux::frames::unshown(&mut input, t)
+                .and_then(|_| demux::frames::lead(&mut input, t))
+                .and_then(|_| demux::frames::reorder(&mut input, t))
+                .ok_or("Open cancelled")?
+        }
+        Self::new(m, input, layout, selected).map(Some)
+    }
+    pub fn describe(&mut self, out: &mut crate::Details, m: &Media) {
+        // The length needs the media with its movie, which is taken apart here.
+        let length = self.duration(m);
+        crate::details::layout(
+            out,
+            &mut self.input,
+            &self.layout,
+            Some((m, length)),
+            &self.missing,
+        )
+    }
+    /// Decode the first picture and sound.
+    fn begin(&mut self, m: &mut Media) -> Result<(), String> {
+        if self.audio.is_some() && self.sound(m, 0).is_none() {
+            index::active().ok_or("Open cancelled")?;
+            return Err("The sound in this file is damaged".into());
+        }
+        let Some(v) = &mut self.video else {
+            return Ok(());
+        };
+        let t = &self.layout.tracks[v.track];
+        let blank = m.w == 0;
+        let mut ok = v.show(m, &mut self.input, t, 0).is_some() && m.w > 0 && m.h > 0;
+        if (!ok || v.failed.contains(&0)) && (m.recovery || v.places.len() > 1) {
+            // A damaged beginning need not spoil the rest.
+            let recovery = std::mem::replace(&mut m.recovery, true);
+            let later: Vec<u32> = v.keys.iter().skip(1).take(8).copied().collect();
+            for k in later {
+                index::active().ok_or("Open cancelled")?;
+                let rank = v.ranks[k as usize];
+                if rank == NONE {
+                    continue;
+                }
+                if blank && !ok {
+                    (m.w, m.h) = (0, 0)
+                }
+                let done = v.show(m, &mut self.input, t, rank as usize).is_some();
+                if done && m.w > 0 && !v.failed.contains(&(rank as usize)) {
+                    self.tolerant = true;
+                    ok = true;
+                    break;
+                }
+            }
+            m.recovery = recovery | (self.tolerant && ok);
+            if ok {
+                v.shown = None
+            }
+        }
+        if !ok || m.frames.is_empty() {
+            index::active().ok_or("Open cancelled")?;
+            if self.layout.holes.hit(0..1) {
+                return Err(demux::START.into());
+            }
+            return Err(format!(
+                "The {} video in this file is damaged or uses an unsupported feature",
+                t.codec.name()
+            ));
+        }
+        Ok(())
+    }
+    /// Decode a whole file from memory.
+    pub fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
+        let input = Input::new(Box::new(std::io::Cursor::new(b.to_vec())))?;
+        let mut a = Self::read(m, input, "", false, 0).ok()??;
+        if let Some(e) = &a.audio {
+            if e.total > LIMIT / 8 {
+                return None;
+            }
+            let mut all = Vec::with_capacity(e.total);
+            while all.len() < a.audio.as_ref()?.total {
+                a.sound(m, all.len())?;
+                all.append(&mut m.samples)
+            }
+            m.samples = all;
+            m.origin = 0
+        }
+        if let Some(v) = &mut a.video {
+            let t = &a.layout.tracks[v.track];
+            let mut all: Vec<Vec<u8>> = vec![];
+            for i in 0..v.places.len() {
+                v.show(m, &mut a.input, t, i)?;
+                if (all.len() + 1) * m.frames[0].len() > LIMIT {
+                    return None;
+                }
+                all.push(m.frames[0].clone())
+            }
+            m.frames = all
+        }
+        Some(())
+    }
+    /// The graphics card that decodes the video now, if one does.
+    pub fn device(&self) -> Option<String> {
+        self.video.as_ref()?.card.as_ref()?.device()
+    }
+    pub fn frame_count(&self) -> usize {
+        self.video.as_ref().map_or(0, |v| v.places.len())
+    }
+    pub fn duration(&self, m: &Media) -> f64 {
+        let sound = self.audio.as_ref().map_or(0., |a| a.total as f64);
+        let known = (sound / m.rate as f64).max(m.timeline.duration(self.frame_count(), m.fps));
+        if self.tolerant {
+            known.max(self.layout.duration)
+        } else {
+            known
+        }
+    }
+    fn sound(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let Some(a) = &mut self.audio else {
+            m.samples.clear();
+            return Some(());
+        };
+        if n >= a.total {
+            return Some(());
+        }
+        let t = &self.layout.tracks[a.track];
+        a.load(m, &mut self.input, t, n, 12288)
+    }
+}
+/// The name a file will have when its download is complete, and whether its
+/// present name says that it is not.
+pub(crate) fn whole_name(name: &str) -> (&str, bool) {
+    let mut name = name;
+    let mut partial = false;
+    while let Some((stem, end)) = name.rsplit_once('.')
+        && [
+            "part",
+            "partial",
+            "crdownload",
+            "download",
+            "opdownload",
+            "!qb",
+            "!ut",
+            "bc!",
+            "incomplete",
+            "aria2",
+            "tmp",
+            "ytdl",
+        ]
+        .contains(&&*end.to_ascii_lowercase())
+    {
+        name = stem;
+        partial = true
+    }
+    (name, partial)
 }
 impl Media {
     pub(super) fn movie_update(&mut self, n: usize, video: bool) -> Result<(), String> {
-        let mut a = self.movie.take().unwrap();
-        let ok = a.update(self, n, video);
+        let Some(mut a) = self.movie.take() else {
+            return Ok(());
+        };
+        let ok = if !video {
+            a.sound(self, n)
+        } else if let Some(v) = &mut a.video {
+            let n = n.min(v.places.len() - 1);
+            v.show(self, &mut a.input, &a.layout.tracks[v.track], n)
+        } else {
+            Some(())
+        };
         self.movie = Some(a);
         ok.ok_or_else(|| "Unsupported or damaged movie packet".into())
     }
-}
-
-// Scan Annex B byte-stream start codes across buffer boundaries. This path
-// groups consecutive slices of a picture with constant parameter sets.
-impl Movie {
-    pub(super) fn annex<R: Read + Seek>(m: &mut Media, file: &mut R) -> Option<Self> {
-        file.rewind().ok()?;
-        let mut movie = Self::default();
-        let mut buffer = vec![0; 65536];
-        let (mut pos, mut zeros, mut starts) = (0u64, 0usize, Vec::new());
-        loop {
-            crate::index::active()?;
-            let n = file.read(&mut buffer).ok()?;
-            if n == 0 {
-                break;
-            }
-            for &v in &buffer[..n] {
-                if v == 1 && zeros >= 2 {
-                    if starts.len() >= 4_000_000 {
-                        return None;
-                    }
-                    starts.push((pos - zeros as u64, pos + 1));
-                }
-                zeros = if v == 0 { zeros + 1 } else { 0 };
-                pos += 1
-            }
-        }
-        starts.push((pos, pos));
-        let mut params: [Option<Vec<u8>>; 2] = [None, None];
-        let mut field = None;
-        for pair in starts.windows(2) {
-            crate::index::active()?;
-            let start = pair[0].1;
-            let size = (pair[1].0 - start) as usize;
-            if size == 0 {
-                continue;
-            }
-            let header = read(file, (start, 1))?[0];
-            if header == 64 || header == 66 {
-                movie.hevc.get_or_insert_with(Default::default);
-            }
-            if let Some(dec) = &mut movie.hevc {
-                let ty = header >> 1;
-                match ty {
-                    33 | 34 => {
-                        let data = read(file, (start, size))?;
-                        let old = &mut params[(ty - 33) as usize];
-                        if old.as_ref().is_some_and(|b| *b != data) {
-                            return None;
-                        }
-                        dec.nal(m, &data)?;
-                        *old = Some(data)
-                    }
-                    0..=31 => {
-                        if size < 3 {
-                            return None;
-                        }
-                        if read(file, (start + 2, 1))?[0] & 128 == 0 {
-                            let packet = movie.video.last_mut()?;
-                            packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
-                            continue;
-                        }
-                        if (16..=21).contains(&ty) {
-                            movie.keys.push(movie.video.len())
-                        }
-                        movie.video.push((start, size))
-                    }
-                    _ => (),
-                }
-                continue;
-            }
-            let id = header & 31;
-            match id {
-                7 | 8 => {
-                    let data = read(file, (start, size))?;
-                    let old = &mut params[(id - 7) as usize];
-                    if old.as_ref().is_some_and(|b| *b != data) {
-                        return None;
-                    }
-                    movie.video_decoder.nal(m, &data)?;
-                    *old = Some(data);
-                }
-                1 | 5 => {
-                    if size < 2 {
-                        return None;
-                    }
-                    // first_mb_in_slice is Exp-Golomb coded. Only zero starts with a one.
-                    let prefix = read(file, (start + 1, (size - 1).min(12)))?;
-                    let continuation = if prefix[0] & 128 == 0 {
-                        true
-                    } else {
-                        let side = movie.video_decoder.field_header(&prefix)?;
-                        if let Some(first) = field.take() {
-                            if side != Some(1 - first) {
-                                return None;
-                            }
-                            true
-                        } else {
-                            field = side;
-                            false
-                        }
-                    };
-                    if continuation {
-                        let packet = movie.video.last_mut()?;
-                        packet.1 = usize::try_from(pair[1].0 - packet.0).ok()?;
-                        continue;
-                    }
-                    if id == 5 {
-                        movie.keys.push(movie.video.len())
-                    }
-                    movie.video.push((start, size))
-                }
-                _ => (),
-            }
-        }
-        (field.is_none() && movie.keys.first() == Some(&0)).then_some(movie)
-    }
-}
-
-impl Media {
     pub fn audio_tracks(&self) -> usize {
         self.movie
             .as_ref()
@@ -899,16 +1168,35 @@ impl Media {
     pub fn take_fonts(&mut self) -> Vec<Vec<u8>> {
         self.movie
             .as_mut()
-            .map_or_else(Vec::new, |m| std::mem::take(&mut m.fonts))
+            .map_or_else(Vec::new, |m| std::mem::take(&mut m.layout.fonts))
     }
     pub fn chapters(&self) -> &[(f64, String)] {
-        if let Some(s) = &self.system {
-            return &s.chapters;
-        }
         self.movie.as_ref().map_or(&[], |m| m.chapters.as_slice())
     }
     pub fn subtitle_tracks(&self) -> &[Vec<text::Cue>] {
         self.movie.as_ref().map_or(&[], |m| m.captions.as_slice())
+    }
+    /// Time ranges in seconds for which a partly downloaded or damaged file
+    /// has no pictures.
+    pub fn missing(&self) -> &[(f64, f64)] {
+        self.movie.as_ref().map_or(&[], |m| m.missing.as_slice())
+    }
+    /// Width of a pixel over its height.
+    pub fn pixel(&self) -> f64 {
+        if self.pixel > 0. { self.pixel } else { 1. }
+    }
+    /// Quarter turns to the right for display.
+    pub fn turns(&self) -> usize {
+        let video = self
+            .movie
+            .as_ref()
+            .and_then(|a| Some((a, a.video.as_ref()?)));
+        let angle = video.map_or(0, |(a, v)| a.layout.tracks[v.track].rotation);
+        (angle.rem_euclid(360) as usize + 45) / 90 % 4
+    }
+    /// Why part of the file does not play, if so.
+    pub fn notice(&self) -> Option<&str> {
+        self.movie.as_ref()?.notice.as_deref()
     }
     pub fn playback_track(path: &Path, index: usize) -> Result<Self, String> {
         if network::remote(path) {
@@ -917,123 +1205,48 @@ impl Media {
         if index == 0 {
             Self::playback(path)
         } else {
-            Movie::open(path, index).ok_or_else(|| "Could not open audio track".to_owned())
+            Movie::open(path, index)?.ok_or_else(|| "Could not open audio track".to_owned())
         }
     }
-}
-
-fn is_idr(mut b: &[u8], size: usize) -> bool {
-    if !(1..=4).contains(&size) {
-        return false;
-    }
-    while b.len() > size {
-        let len = b[..size].iter().fold(0usize, |v, &x| v * 256 + x as usize);
-        b = &b[size..];
-        if len == 0 || len > b.len() || b[0] & 128 != 0 {
-            return false;
-        }
-        match b[0] & 31 {
-            5 => return true,
-            1..=4 => return false,
-            _ => b = &b[len..],
-        }
-    }
-    false
 }
 #[test]
-fn require_clean_idr() {
-    assert!(is_idr(&[0, 1, 6, 0, 2, 0x65, 0], 2));
-    assert!(!is_idr(&[1, 0x41, 1, 0x65], 1));
-    assert!(!is_idr(&[2, 0x65], 1));
+fn names_of_partial_files() {
+    assert_eq!(whole_name("a.mkv"), ("a.mkv", false));
+    assert_eq!(whole_name("a.mkv.part"), ("a.mkv", true));
+    assert_eq!(whole_name("b.mp4.crdownload"), ("b.mp4", true));
+    assert_eq!(whole_name("c.avi.!qB"), ("c.avi", true));
 }
-
-impl Movie {
-    fn ivf<R: Read + Seek>(m: &mut Media, file: &mut R) -> Option<Self> {
-        let end = file.seek(SeekFrom::End(0)).ok()?;
-        let header = read(file, (0, 32))?;
-        let nine = &header[8..12] == b"VP90";
-        let av1 = &header[4..12] == b"\0\0 \0AV01";
-        if !nine && !av1 && &header[4..12] != b"\0\0 \0VP80" {
-            return None;
-        }
-        let fps = le(&header, 16)? as f64 / le(&header, 20)? as f64;
-        if !(0.001..=1000.).contains(&fps) {
-            return None;
-        }
-        m.fps = fps;
-        let mut movie = Self {
-            av1: av1.then(Box::default),
-            vp8: (!nine && !av1).then(Box::default),
-            vp9: nine.then(Box::default),
-            ..Default::default()
-        };
-        let mut pos = 32;
-        let mut pts = vec![];
-        while pos < end {
-            index::active()?;
-            let h = read(file, (pos, 13))?;
-            let n = le(&h, 0)?;
-            if n < (if nine { 1 } else { 3 })
-                || n > 64 << 20
-                || movie.video.len() + movie.hidden.len() >= 4000000
-            {
-                return None;
-            }
-            let packet = (pos + 12, n);
-            pos += 12 + n as u64;
-            if pos > end {
-                return None;
-            }
-            let tag = if av1 {
-                // Temporal delimiter and metadata can precede a sequence header.
-                let prefix = read(file, (packet.0, n.min(4096)))?;
-                let mut data = &prefix[..];
-                loop {
-                    match data.first()? >> 3 {
-                        1 => break 16,
-                        2 | 5 | 15 => data = av1::Obu::parse(data)?.1,
-                        3 | 6 => break 17,
-                        _ => return None,
-                    }
-                }
-            } else {
-                frame_tag(file, packet, h[12], nine)?
-            };
-            if tag & 16 == 0 {
-                movie.hidden.push((movie.video.len(), packet));
-                continue;
-            }
-            if tag & 1 == 0 {
-                movie.keys.push(movie.video.len())
-            }
-            movie.video.push(packet);
-            pts.push(u64::from_le_bytes(h[4..12].try_into().ok()?) as f64 / fps)
-        }
-        if movie.keys.first() != Some(&0) {
-            return None;
-        }
-        (m.timeline, movie.display) = Timeline::ordered(pts, 1. / fps)?;
-        Some(movie)
+#[test]
+fn pictures_after_a_gap_wait_for_a_key() {
+    let mut t = Track::new(Codec::Avc, "");
+    // Key, three pictures, key with a leading picture, one more.
+    for (i, (time, key)) in [
+        (0., true),
+        (1., false),
+        (2., false),
+        (3., false),
+        (5., true),
+        (4., false),
+        (6., false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut p = demux::Packet::new(100 * i as u64, 100, time);
+        p.key = key;
+        t.packets.push(p)
     }
-}
-
-fn frame_tag<R: Read + Seek>(file: &mut R, (pos, n): Packet, v: u8, nine: bool) -> Option<u8> {
-    if !nine {
-        return Some(v);
-    }
-    let v = vp9::flags(v);
-    if v & 8 != 0 {
-        return Some(17);
-    }
-    let mut show = v & 2 != 0;
-    if !show {
-        let len = n.min(34);
-        let tail = read(file, (pos + (n - len) as u64, len))?;
-        let sizes = vp9::sizes(&tail, n)?;
-        if sizes.len() > 1 {
-            let offset = sizes[..sizes.len() - 1].iter().sum::<usize>();
-            show = vp9::flags(read(file, (pos + offset as u64, 1))?[0]) & 10 != 0;
-        }
-    }
-    Some(16 * show as u8 + ((v & 4) >> 2))
+    let clocks = times(&t, 1.);
+    let mut holes = Holes::default();
+    assert_eq!(lost(&t, &clocks, &holes), [false; 7]);
+    holes.add(150..160);
+    assert_eq!(
+        lost(&t, &clocks, &holes),
+        [false, true, true, true, false, true, false]
+    );
+    holes.add(0..1);
+    assert_eq!(
+        lost(&t, &clocks, &holes),
+        [true, true, true, true, false, true, false]
+    );
 }

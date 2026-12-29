@@ -398,15 +398,14 @@ impl Track {
             // blocks. The compact six-byte form uses variable blocks.
             if !v1 && extra >= 8 && options == 0x0d {
                 1
+            } else if options & 4 == 0 {
+                options & 3
             } else {
-                options
+                // Higher bits do not change the format.
+                options & 31
             }
         };
-        if !(flags <= 3 || matches!(flags, 4..=7 | 12..=15 | 20..=23 | 28..=31))
-            || !(1..=2).contains(&channels)
-            || stride == 0
-            || !bytes.is_multiple_of(stride as u64)
-        {
+        if !(1..=2).contains(&channels) || stride == 0 || !bytes.is_multiple_of(stride as u64) {
             return None;
         }
         let n = frame_samples(rate, v1)?;
@@ -1088,7 +1087,7 @@ fn reject_incompatible_headers() {
             .is_none()
     );
     assert!(Track::new(&fmt, 743 * 8 - 1, &mut Cursor::new([]), 0).is_none());
-    for flags in [2, 3, 7, 32, 255] {
+    for flags in [2, 3, 7, 255] {
         fmt[22] = flags;
         assert!(Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).is_none());
     }

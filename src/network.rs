@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
@@ -58,13 +58,7 @@ impl Drop for Transfer {
 impl Transfer {
     fn start(url: &str) -> Result<Self, String> {
         check(url)?;
-        let mut command = Command::new("curl");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
+        let mut child = crate::system::program("curl")
             .args([
                 "--disable",
                 "--globoff",
@@ -250,7 +244,7 @@ pub(crate) struct Radio {
     bytes: Vec<u8>,
     pos: usize,
     mp: mp3::Decoder,
-    layer2: [mp3::Bank; 2],
+    layer2: mp2::Decoder,
     aac: aac::Decoder,
     ac: ac3::Decoder,
     rate: u32,
@@ -331,10 +325,10 @@ impl Radio {
             if self.aac.enhanced {
                 rate *= 2
             }
-        } else if let Some((_, _, table)) = mp2::header(data) {
-            let mut m = Media::default();
-            mp2::frame(data, table, &mut self.layer2, &mut m).ok_or("Invalid MP2 radio packet")?;
-            pcm = m.samples;
+        } else if mp2::header(data).is_some() {
+            self.layer2
+                .frame(data, &mut pcm)
+                .ok_or("Invalid MP2 radio packet")?;
         } else if ac3::header(data).is_some() {
             self.ac
                 .frame(data, &mut pcm)

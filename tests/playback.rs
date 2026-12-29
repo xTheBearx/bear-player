@@ -53,7 +53,9 @@ fn float_nan() {
 fn malformed() {
     let b = wave(1, 16, &[0; 8]);
     for i in 0..b.len() {
-        assert!(Media::decode(&b[..i]).is_none())
+        // An interrupted recording plays up to its last whole sample.
+        let samples = Media::decode(&b[..i]).map_or(0, |m| m.samples.len());
+        assert_eq!(samples, i.saturating_sub(44) / 2)
     }
     for tag in [17, 85, 255] {
         assert!(Media::decode(&wave(tag, 16, &[0; 10])).is_none())

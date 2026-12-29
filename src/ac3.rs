@@ -3,7 +3,7 @@
 mod hybrid;
 mod spectral;
 mod vectors;
-use crate::{LIMIT, Media, aac, bits::Bits};
+use crate::{Media, aac, bits::Bits, mix};
 const H: [[i32; 50]; 3] = [
     [
         1232, 1232, 1088, 1024, 992, 960, 944, 944, 928, 928, 928, 928, 928, 912, 912, 912, 896,
@@ -107,13 +107,15 @@ impl Allocation {
         } else {
             &BAP
         };
-        let first = EDGES.binary_search(&c.lo).ok()?;
+        // Coupling may begin inside a band.
+        let first = EDGES.partition_point(|&s| s <= c.lo) - 1;
         let stop = EDGES.partition_point(|&s| s < c.end);
         let mut power = [0i32; 51];
         let psd = |i: usize| 3072 - 128 * c.exp[i];
         for i in first..stop {
-            let mut v = psd(EDGES[i]);
-            for j in EDGES[i] + 1..EDGES[i + 1].min(c.end) {
+            let lo = EDGES[i].max(c.lo);
+            let mut v = psd(lo);
+            for j in lo + 1..EDGES[i + 1].min(c.end) {
                 let z = psd(j);
                 v = v.max(z) + ADD[((v - z).unsigned_abs() as usize / 2).min(255)];
             }
@@ -148,7 +150,7 @@ impl Allocation {
             excite += (self.knee - p).max(0) >> 2;
             let mask = excite.max(H[self.rate][i]) + c.delta[i];
             let floor = ((mask - self.snr - c.fine - self.floor).max(0) & 0x1fe0) + self.floor;
-            for j in EDGES[i]..EDGES[i + 1].min(c.end) {
+            for j in EDGES[i].max(c.lo)..EDGES[i + 1].min(c.end) {
                 c.bap[j] = pointers[((psd(j) - floor) >> 5).clamp(0, 63) as usize]
             }
         }
@@ -298,6 +300,7 @@ struct Enhanced {
     snr: usize,
 }
 struct Frame {
+    range: [f64; 2],
     weights: [[f32; 2]; 6],
     seed: u32,
     e: Enhanced,
@@ -326,6 +329,7 @@ impl Frame {
                 rate,
                 ..Default::default()
             },
+            range: [1.; 2],
             weights: Default::default(),
             seed: 0x6d2b79f5,
             join: [false; 5],
@@ -345,8 +349,26 @@ impl Frame {
             ][self.mode]
                 | u16::from(self.lfe),
         );
+        // Speaker of each location, and of the right one in a pair.
+        const SPEAKERS: [[mix::Speaker; 2]; 16] = [
+            [mix::FL, 0],
+            [mix::FC, 0],
+            [mix::FR, 0],
+            [mix::SL, 0],
+            [mix::SR, 0],
+            [mix::FLC, mix::FRC],
+            [mix::BL, mix::BR],
+            [mix::BC, 0],
+            [11, 0],
+            [mix::SL, mix::SR],
+            [mix::BL, mix::BR],
+            [12, 14],
+            [13, 0],
+            [12, 14],
+            [mix::NONE, 0],
+            [mix::NONE, 0],
+        ];
         let mut j = 0;
-        let side = std::f32::consts::FRAC_1_SQRT_2;
         for bit in 0..16 {
             let loc = 0x8000 >> bit;
             if mask & loc == 0 {
@@ -356,21 +378,13 @@ impl Frame {
             for k in 0..=usize::from(pair) {
                 let slot = self.weights.get_mut(j)?;
                 if d.suppress & loc == 0 {
-                    *slot = match bit {
-                        0 => [1., 0.],
-                        2 => [0., 1.],
-                        1 if self.n == 1 && map.is_none() => [1., 1.],
-                        3 => [side, 0.],
-                        4 => [0., side],
-                        14 | 15 => [0., 0.],
-                        _ if pair => {
-                            if k == 0 {
-                                [side, 0.]
-                            } else {
-                                [0., side]
-                            }
-                        }
-                        _ => [side, side],
+                    *slot = if self.n == 1 && map.is_none() && bit == 1 {
+                        [1.; 2]
+                    } else {
+                        mix::gain(SPEAKERS[bit][k])
+                    };
+                    for (sum, v) in d.level.iter_mut().zip(*slot) {
+                        *sum += v
                     }
                 }
                 j += 1;
@@ -528,9 +542,12 @@ impl Frame {
         for c in &mut self.ch[1..=n] {
             c.dither = (self.e.active && !self.e.dither) || b.flag()?
         }
-        for _ in 0..if self.mode == 0 { 2 } else { 1 } {
+        // Dynamic range gain, kept until the frame sends another value.
+        for k in 0..if self.mode == 0 { 2 } else { 1 } {
             if b.flag()? {
-                b.skip(8)?
+                let v = b.get(8)? as i32;
+                let exponent = ((v >> 5) ^ 4) - 4;
+                self.range[k] = (32 + (v & 31)) as f64 / 64. * 2f64.powi(exponent + 1);
             }
         }
         if self.e.active {
@@ -718,9 +735,10 @@ impl Frame {
                 aac::inverse(&c.coeff)
             };
             let weights = self.weights[j - 1];
+            let gain = -512. * self.range[usize::from(self.mode == 0 && j == 2)];
             for k in 0..256 {
-                let v = d.delay[j - 1][k] + y[k] * -512. * d.window[k];
-                d.delay[j - 1][k] = y[k + 256] * -512. * d.window[255 - k];
+                let v = d.delay[j - 1][k] + y[k] * gain * d.window[k];
+                d.delay[j - 1][k] = y[k + 256] * gain * d.window[255 - k];
                 let v = if self.e.active && j <= n {
                     d.transients[j - 1].sample(v)
                 } else {
@@ -798,6 +816,8 @@ pub(super) struct Decoder {
     extensions: Vec<Decoder>,
     suppress: u16,
     locations: u16,
+    /// Sum of all downmix gains in this frame.
+    level: [f32; 2],
     delay: [[f64; 256]; 6],
     window: Vec<f64>,
 }
@@ -808,6 +828,7 @@ impl Default for Decoder {
             extensions: vec![],
             suppress: 0,
             locations: 0,
+            level: [0.; 2],
             delay: [[0.; 256]; 6],
             window: aac::window(256, true),
         }
@@ -818,6 +839,14 @@ pub(super) fn dependent(data: &[u8]) -> bool {
         && data.len() >= 6
         && data[2] >> 6 == 1
         && (11..=16).contains(&(data[5] >> 3))
+}
+/// The same data with the higher byte of each word first. Samples for a
+/// digital output have it second.
+pub(super) fn ordered(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if data.starts_with(&[0x77, 0x0b]) {
+        return data.chunks_exact(2).flat_map(|w| [w[1], w[0]]).collect();
+    }
+    data.into()
 }
 pub(super) fn header(data: &[u8]) -> Option<(usize, usize)> {
     if dependent(data) || (data.get(5)? >> 3 > 10 && data[2] & 0x38 != 0) {
@@ -861,15 +890,6 @@ pub(super) fn extension_size(data: &[u8], id: usize, rate: usize, samples: usize
     let (r, n) = component(data)?;
     (r == rate && samples == unit(data)?).then_some(n)
 }
-fn group_len(data: &[u8]) -> Option<usize> {
-    let (rate, mut len) = header(data)?;
-    let mut id = 0;
-    while dependent(data.get(len..)?) {
-        len += extension_size(&data[len..], id, rate, unit(data)?)?;
-        id += 1
-    }
-    Some(len)
-}
 impl Decoder {
     pub(super) fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
         let (rate, n) = header(data)?;
@@ -883,16 +903,19 @@ impl Decoder {
         }
         self.extensions.resize_with(parts.len(), Self::default);
         self.suppress = 0;
+        self.level = [0.; 2];
         let start = out.len();
         let mut mix = Vec::new();
         for (part, dec) in parts.iter().zip(&mut self.extensions) {
             dec.suppress = 0;
+            dec.level = self.level;
             let at = mix.len();
             dec.single(part, &mut mix)?;
             if mix.len() != at + samples || self.suppress & dec.locations != 0 {
                 return None;
             }
             self.suppress |= dec.locations;
+            self.level = dec.level;
         }
         self.single(&data[..n], out)?;
         if out.len() != start + samples {
@@ -902,6 +925,12 @@ impl Decoder {
             for (dst, src) in out[start..].iter_mut().zip(ext) {
                 dst[0] += src[0];
                 dst[1] += src[1];
+            }
+        }
+        let scale = mix::headroom(std::iter::once(self.level));
+        if scale < 1. {
+            for v in out[start..].iter_mut().flatten() {
+                *v *= scale
             }
         }
         Some(())
@@ -952,19 +981,8 @@ impl Decoder {
         Some(())
     }
 }
-pub(super) fn decode(m: &mut Media, mut data: &[u8]) -> Option<()> {
-    let mut d = Decoder::default();
-    while !data.is_empty() {
-        let (rate, _) = header(data)?;
-        let n = group_len(data)?;
-        if (!m.samples.is_empty() && m.rate != rate as u32) || m.samples.len() + 1536 > LIMIT / 8 {
-            return None;
-        }
-        m.rate = rate as u32;
-        d.frame(data.get(..n)?, &mut m.samples)?;
-        data = &data[n..];
-    }
-    Some(())
+pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
+    crate::packets::decode(m, data)
 }
 impl Decoder {
     fn enhanced(&mut self, b: &mut Bits, out: &mut Vec<[f32; 2]>) -> Option<()> {

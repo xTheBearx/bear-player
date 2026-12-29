@@ -1,0 +1,123 @@
+// Decode videos on the graphics card and compare every picture with what the
+// processor makes of it. Prints one line of JSON for each file.
+//
+// hardware [--limit N] [--once] FILE...
+//
+// --once leaves out the comparison and the jumps, and only plays. BEAR_CARD=2
+// takes the second of several cards.
+use bear_player::Media;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Instant;
+fn open(path: &Path, card: bool) -> Result<Media, String> {
+    let mut m = Media::playback(path)?;
+    m.decode_on_card(card);
+    Ok(m)
+}
+fn count(m: &Media, limit: usize) -> usize {
+    let duration = m.duration();
+    (0..limit)
+        .take_while(|&i| m.timeline.start(i, m.fps) < duration - 1e-9)
+        .count()
+}
+/// Play in order. Returns the milliseconds after the first picture, which the
+/// processor always decodes, and the number of pictures made by the card.
+fn play(path: &Path, card: bool, limit: usize) -> Result<(f64, usize), String> {
+    let mut m = open(path, card)?;
+    let n = count(&m, limit);
+    let mut start = Instant::now();
+    let mut made = 0;
+    for i in 0..n {
+        if i == 1 {
+            start = Instant::now()
+        }
+        m.prepare(i)?;
+        made += m.decoding_device().is_some() as usize
+    }
+    Ok((start.elapsed().as_secs_f64() * 1000., made))
+}
+/// The largest difference of two samples.
+fn difference(a: &[u8], b: &[u8], wide: bool) -> usize {
+    if a.len() != b.len() {
+        return usize::MAX;
+    }
+    if !wide {
+        let steps = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+        return steps.max().unwrap_or(0) as usize;
+    }
+    let get = |v: &[u8]| u16::from_le_bytes([v[0], v[1]]);
+    let pairs = a.chunks_exact(2).zip(b.chunks_exact(2));
+    let steps = pairs.map(|(a, b)| get(a).abs_diff(get(b)));
+    steps.max().unwrap_or(0) as usize
+}
+fn compare(path: &Path, limit: usize, once: bool) -> Result<Value, String> {
+    let (card, made) = play(path, true, limit)?;
+    let mut a = open(path, true)?;
+    let mut b = open(path, false)?;
+    let n = count(&b, limit);
+    let mut out = json!({
+        "width": b.w, "height": b.h, "pictures": n,
+        "decoded_by_card": made, "card_ms": card.round(),
+    });
+    if once {
+        return Ok(out);
+    }
+    let (processor, _) = play(path, false, limit)?;
+    // Everything in order, then some jumps.
+    let mut order: Vec<_> = (0..n).collect();
+    let mut seed = 7usize;
+    for _ in 0..6 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223) & 0xffff_ffff;
+        let at = (seed >> 8) % n.max(1);
+        order.extend(at..n.min(at + 3))
+    }
+    let (mut differing, mut worst, mut first, mut by_card) = (0, 0, None, 0);
+    let size = b.w * b.h;
+    let mut device = None;
+    for (k, i) in order.iter().copied().enumerate() {
+        a.prepare(i)
+            .map_err(|e| format!("card, picture {i}: {e}"))?;
+        b.prepare(i)
+            .map_err(|e| format!("processor, picture {i}: {e}"))?;
+        if let Some(name) = a.decoding_device() {
+            device = Some(name);
+            by_card += 1
+        }
+        let (a, b) = (&a.frames[0], &b.frames[0]);
+        let wide = b.len() > size * 2;
+        let d = difference(a, b, wide);
+        if d > 0 {
+            differing += 1;
+            worst = worst.max(d);
+            first.get_or_insert(k);
+        }
+    }
+    out["device"] = json!(device);
+    out["compared"] = json!(order.len());
+    out["compared_from_card"] = json!(by_card);
+    out["differing"] = json!(differing);
+    out["largest_difference"] = json!(worst);
+    out["first_differing"] = json!(first);
+    out["processor_ms"] = json!(processor.round());
+    Ok(out)
+}
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut limit = usize::MAX;
+    if let Some(i) = args.iter().position(|a| a == "--limit") {
+        limit = args.drain(i..i + 2).nth(1).unwrap().parse().unwrap()
+    }
+    let once = args.iter().position(|a| a == "--once");
+    let once = once.map(|i| args.remove(i)).is_some();
+    println!("{}", json!({"devices": bear_player::decoding_devices()}));
+    bear_player::native_pictures(true);
+    for file in &args {
+        let path = Path::new(file);
+        let mut out = match compare(path, limit, once) {
+            Ok(v) => v,
+            Err(e) => json!({"error": e}),
+        };
+        out["file"] = json!(path.file_name().map(|n| n.to_string_lossy()));
+        println!("{out}")
+    }
+}

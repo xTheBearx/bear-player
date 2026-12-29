@@ -1,20 +1,44 @@
 use super::*;
+use bear_player::system::{needs_consent, read_text};
 mod associations;
 mod bindings;
 mod captions;
 mod capture;
+#[allow(unsafe_code)]
+mod card;
 mod compare;
 mod deinterlace;
 pub mod files;
 mod integration;
 mod library;
+mod look;
+mod mend;
 pub(super) mod picture;
-mod skins;
-use skins::Skin;
+use look::Look;
+mod signature;
 mod updates;
 mod upnp;
 mod view;
 use files::{Dialog, History};
+/// The picture of the program.
+#[cfg(not(windows))]
+const ICON: &[u8] = include_bytes!("../../packaging/icon.png");
+/// The icon as red, green and blue with its width, which is also its height.
+#[cfg(not(windows))]
+pub fn icon() -> Option<(Vec<u8>, usize)> {
+    let mut m = Media::decode(ICON)?;
+    Some((m.frames.pop()?, m.w))
+}
+#[cfg(not(windows))]
+#[test]
+fn program_has_icon() {
+    let (rgb, n) = icon().unwrap();
+    assert_eq!((n, rgb.len()), (256, 256 * 256 * 3));
+    // Dark green around a yellow ring.
+    assert!(rgb[0] < 60 && rgb[1] < 90 && rgb[2] < 30);
+    let ring = &rgb[3 * (60 * 256 + 128)..][..3];
+    assert!(ring[0] > 240 && ring[1] > 240 && ring[2] < 30);
+}
 const COLORS: [Color; 6] = [
     GOLD,
     Color::RGB(99, 219, 196),
@@ -32,6 +56,7 @@ pub enum Layout {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Menu {
+    Main,
     Disc,
     Servers,
     Network,
@@ -56,7 +81,8 @@ enum Menu {
     Video,
     Chapters,
     Color,
-    Skins,
+    View,
+    Play,
     Defaults,
     Updates,
 }
@@ -93,7 +119,16 @@ enum Action {
     Jump(usize),
     Sync(usize),
     Accent(Option<usize>),
-    SelectSkin(Skin),
+    SelectLook(Look),
+    Details,
+    Copy,
+    Reload,
+    /// Write a playable copy of the damaged file.
+    Repair,
+    Remember(bool),
+    Card,
+    Decode,
+    SkipMissing,
     Group(usize),
     FileType(usize),
     ApplyDefaults,
@@ -105,7 +140,7 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
-    VolumeDial,
+    Volume,
     Clear,
     Forget,
 }
@@ -126,12 +161,16 @@ pub struct Desktop {
     bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
+    /// The playlist that wanted files of other computers.
+    distant: Option<PathBuf>,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
     sub: captions::Captions,
     capture: capture::Capture,
     pub(super) adaptive: deinterlace::Adaptive,
     pub(super) behind: bool,
     pub(super) picture: picture::Picture,
+    /// The colours that the graphics card can convert.
+    pub(super) card: bear_player::Card,
     pip: Option<((u32, u32), (i32, i32), bool)>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
@@ -151,10 +190,41 @@ pub struct Desktop {
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
     scrub: bool,
-    dial: Option<(i32, f32)>,
+    /// Left end and width of the volume control while it is held.
+    dial: Option<(i32, i32)>,
+    /// The side panel shows what the file is.
+    facts: bool,
+    scroll: usize,
+    /// The window fills the screen and the controls float over the picture.
+    full: bool,
+    /// Panel over the full screen picture: details, or else the queue.
+    over: Option<bool>,
+    /// Left end, width and top of the seek bar as last drawn.
+    track: (i32, i32, i32),
+    mend: mend::Mend,
+    /// Size and time of a file with missing parts when it was opened.
+    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    tried: Option<(f64, Instant)>,
     hidden: bool,
 }
 impl Player {
+    /// The details of the file, and what decodes its video.
+    fn facts(&self) -> Option<bear_player::Details> {
+        let mut d = self.loader.details()?.clone();
+        let m = self.media.as_ref().filter(|m| m.video);
+        if self.ui.history.decode
+            && let Some(m) = m
+            && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
+        {
+            let device = m.device().unwrap_or("Processor".into());
+            // Before the long rows about the encoder.
+            let names = ["Codec", "Profile"];
+            let at = s.rows.iter().rposition(|r| names.contains(&r.0.as_str()));
+            s.rows
+                .insert(at.map_or(0, |i| i + 1), ("Decoded by".into(), device))
+        }
+        Some(d)
+    }
     pub(super) fn clear_preview(&mut self) {
         self.ui.capture.clear_preview();
         self.ui.bitmaps.clear();
@@ -181,6 +251,11 @@ impl Player {
     }
     pub fn advance(&mut self, manual: bool) {
         if self.list.is_empty() {
+            return;
+        }
+        // The end of an incomplete file may have arrived by now.
+        let reloading = self.loader.busy() && self.ui.tried.is_some_and(|t| t.0 == self.pos);
+        if !manual && (reloading || self.grown()) {
             return;
         }
         if !manual
@@ -317,7 +392,7 @@ impl Player {
             self.ui.bitmaps.insert(filename(path), frames);
             Ok(cues)
         } else {
-            let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let text = read_text(path, 32 << 20)?;
             Ok(subtitles(&text))
         }
     }
@@ -460,6 +535,7 @@ impl Player {
     fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
         let mut songs = vec![];
         let mut subs = vec![];
+        let mut held = 0;
         for path in paths {
             if bear_player::network::remote(&path) {
                 songs.push(path)
@@ -473,9 +549,21 @@ impl Player {
             } else {
                 match extension(&path).as_str() {
                     "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup" => subs.push(path),
-                    "pls" | "m3u" | "m3u8" => match fs::read_to_string(&path) {
-                        Ok(s) => songs.extend(parse_playlist(&path, &s, true)),
-                        Err(e) => self.msg = e.to_string(),
+                    "pls" | "m3u" | "m3u8" => match read_text(&path, 16 << 20) {
+                        Ok(s) => {
+                            let mut list = parse_playlist(&path, &s, true);
+                            // Who opens it once more agrees.
+                            if self.ui.distant.take().as_ref() != Some(&path) {
+                                let all = list.len();
+                                list.retain(|e| !needs_consent(e, &path));
+                                if list.len() < all {
+                                    held += all - list.len();
+                                    self.ui.distant = Some(path)
+                                }
+                            }
+                            songs.extend(list)
+                        }
+                        Err(e) => self.msg = e,
                     },
                     _ => songs.push(path),
                 }
@@ -497,6 +585,11 @@ impl Player {
         } else if subs.is_empty() {
             self.msg = "No playable entries found".into()
         }
+        if held > 0 {
+            self.msg = format!(
+                "Left out {held} entries on other computers. Open the playlist again to add them"
+            )
+        }
         for p in subs {
             match self.load_caption(&p) {
                 Ok(cues) => self.register(filename(&p), cues),
@@ -505,8 +598,12 @@ impl Player {
         }
     }
     fn dialog(&mut self, d: Dialog) {
-        if d == Dialog::Save && self.list.is_empty() {
-            self.msg = "Nothing to save".into();
+        if self.list.is_empty() && matches!(d, Dialog::Save | Dialog::Healthy) {
+            self.msg = match d {
+                Dialog::Save => "Nothing to save",
+                _ => "Open the damaged file first",
+            }
+            .into();
             return;
         }
         self.audio.pause();
@@ -517,6 +614,7 @@ impl Player {
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
+            Ok(mut v) if d == Dialog::Healthy => self.mend(Some(v.remove(0))),
             Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
             Err(e) => self.msg = e,
         }
@@ -654,7 +752,11 @@ impl Player {
                 }
                 if m == Menu::Search {
                     self.ui.offset = 0;
-                    self.ui.collapsed = false;
+                    if self.ui.full {
+                        self.ui.over = Some(false)
+                    } else {
+                        self.ui.collapsed = false
+                    }
                 }
 
                 if old != Some(m) {
@@ -670,7 +772,10 @@ impl Player {
             Action::Channels(n) => self.output(self.device.clone(), n),
             Action::Device(i) => {
                 let name = i
-                    .map(|n| self.audio.subsystem().audio_playback_device_name(n))
+                    .map(|n| match self.audio.system() {
+                        Some(s) => s.audio_playback_device_name(n),
+                        None => Err("No sound device found".into()),
+                    })
                     .transpose();
                 match name {
                     Ok(name) => self.output(name, self.audio.spec().channels),
@@ -754,9 +859,19 @@ impl Player {
             }
             Action::View(v) => {
                 self.ui.layout = v;
+                self.ui.facts &= v != Layout::Cinema;
                 self.ui.collapsed = v == Layout::Cinema
             }
-            Action::ToggleQueue => self.ui.collapsed = !self.ui.collapsed,
+            Action::ToggleQueue | Action::Details if self.ui.full => {
+                let facts = matches!(a, Action::Details);
+                self.ui.over = Some(facts).filter(|_| self.ui.over != Some(facts));
+                self.ui.scroll = 0
+            }
+            Action::ToggleQueue => {
+                // From the details the first press goes back to the queue.
+                self.ui.collapsed = !self.ui.collapsed && !self.ui.facts;
+                self.ui.facts = false
+            }
             Action::Chapter(i) => {
                 if let Some((t, _)) = self.media.as_ref().and_then(|m| m.chapters.get(i)) {
                     self.seek(*t)
@@ -834,21 +949,65 @@ impl Player {
                 self.ui.updates.install();
                 self.ui.menu = old;
             }
-            Action::SelectSkin(skin) => {
-                if skin != self.ui.history.skin {
-                    self.ui.history.skin = skin;
-                    self.ui.history.accent = None;
-                    self.remember();
-                }
+            Action::SelectLook(look) => {
+                self.ui.history.look = look;
+                self.store()
             }
             Action::Accent(i) => {
                 self.ui.history.accent = i;
-                self.remember()
+                self.store()
             }
+            Action::SkipMissing => {
+                self.ui.history.skip = !self.ui.history.skip;
+                self.store()
+            }
+            Action::Card => {
+                self.ui.history.card = !self.ui.history.card;
+                self.ui.picture.reset_frame();
+                self.ui.generation = self.ui.generation.wrapping_add(1);
+                self.ui.page = page;
+                self.ui.menu = Some(Menu::Video);
+                self.store()
+            }
+            Action::Decode => {
+                self.ui.history.decode = !self.ui.history.decode;
+                self.ui.menu = Some(Menu::Video);
+                self.ui.page = page;
+                if let Some(m) = &mut self.media {
+                    m.decode_on_card(self.ui.history.decode)
+                }
+                if self.media.as_ref().is_some_and(|m| m.video && !m.live) {
+                    // What is there was still decoded the other way.
+                    self.seek(self.pos)
+                }
+                self.store()
+            }
+            Action::Remember(on) => {
+                if let Err(e) = self.ui.history.remember(on) {
+                    self.msg = format!("Settings error · {e}")
+                } else if on {
+                    self.remember()
+                }
+                self.ui.menu = Some(Menu::Recent)
+            }
+            Action::Details => {
+                self.ui.facts = !self.ui.facts;
+                self.ui.scroll = 0
+            }
+            Action::Copy => {
+                if let Some(d) = self.facts() {
+                    let clipboard = c.window().subsystem().clipboard();
+                    self.msg = match clipboard.set_clipboard_text(&d.text()) {
+                        Ok(()) => "Details copied".into(),
+                        Err(e) => e,
+                    }
+                }
+            }
+            Action::Reload => self.reload(),
+            Action::Repair => self.mend(None),
             Action::Clear => self.clear(),
             Action::Forget => {
-                self.ui.history.recent.clear();
-                if let Err(e) = self.ui.history.write() {
+                if let Err(e) = self.ui.history.forget() {
                     self.msg = e.to_string()
                 }
             }
@@ -890,14 +1049,57 @@ impl Player {
             .find(|(r, _)| r.contains_point((x, y)))
             .map(|t| t.1)
     }
-    fn turn_dial(&mut self, y: i32) {
-        if let Some((start, volume)) = self.ui.dial {
-            self.volume = (volume + (start - y) as f32 / 160.).clamp(0., 1.);
+    fn slide(&mut self, x: i32) {
+        if let Some((left, width)) = self.ui.dial {
+            self.volume = ((x - left) as f32 / width as f32).clamp(0., 1.);
         }
     }
-    fn scrub(&mut self, x: i32, w: u32) {
+    /// Open the current file again, for example after more of it has arrived.
+    fn reload(&mut self) {
+        if let Some(p) = self.list.get(self.idx).cloned() {
+            if self.media.is_none() {
+                self.start(self.idx, false);
+                return;
+            }
+            self.loader.open(p, self.ui.audio_index, false)
+        }
+    }
+    pub(super) fn watch_growth(&mut self, m: &Playback) {
+        let partial = !m.missing.is_empty() || m.notice.is_some();
+        self.ui.stamp = self.current_stamp().filter(|_| partial)
+    }
+    fn current_stamp(&self) -> Option<(u64, Option<std::time::SystemTime>)> {
+        let path = self.list.get(self.idx)?;
+        if bear_player::network::remote(path) {
+            return None;
+        }
+        let meta = path.metadata().ok()?;
+        Some((meta.len(), meta.modified().ok()))
+    }
+    /// Open an incomplete file again if it has changed since.
+    pub(super) fn grown(&mut self) -> bool {
+        // While a download runs, one look at each place is enough for a while.
+        let wait = Duration::from_secs(5);
+        let recent = |(t, at): (f64, Instant)| (t - self.pos).abs() < 1. && at.elapsed() < wait;
+        let changed = !self.ui.tried.is_some_and(recent)
+            && self.ui.stamp.is_some()
+            && self.current_stamp() != self.ui.stamp;
+        if changed {
+            self.ui.tried = Some((self.pos, Instant::now()));
+            self.ui.stamp = None;
+            self.reload()
+        }
+        changed
+    }
+    fn store(&mut self) {
+        if let Err(e) = self.ui.history.save() {
+            self.msg = format!("Settings error · {e}")
+        }
+    }
+    fn scrub(&mut self, x: i32) {
+        let (left, width, _) = self.ui.track;
         if let Some(m) = &self.media {
-            self.seek((x - 20) as f64 / (w as f64 - 40.) * m.duration())
+            self.seek((x - left) as f64 / width.max(1) as f64 * m.duration())
         }
     }
 }
@@ -959,7 +1161,13 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let private = std::env::args_os().any(|s| s == "--private");
     let portable = std::env::args_os().any(|s| s == "--portable");
     if !private {
-        p.ui.history = History::read(portable);
+        let old;
+        (p.ui.history, old) = History::read(portable);
+        if old {
+            p.msg = "Recently played files are no longer kept unless you turn that on under Recent"
+                .into();
+            p.store()
+        }
         if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
             let _ = bear_player::set_index_directory(dir.join("indexes"));
             if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
@@ -979,6 +1187,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         p.ingest(args, true)
     }
     let creator = c.texture_creator();
+    p.ui.card = view::capable(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
     let video = ctx.video()?;
@@ -1006,6 +1215,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             p.msg = message;
         }
         p.update_capture(w as i32, h as i32);
+        p.update_mend();
         let typing = matches!(
             p.ui.menu,
             Some(
@@ -1021,6 +1231,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             input.start()
         } else if !typing && input.is_active() {
             input.stop()
+        }
+        let full = p.ui.pip.is_none() && c.window().fullscreen_state() != FullscreenType::Off;
+        if full != p.ui.full {
+            p.ui.full = full;
+            p.ui.over = None
         }
         view::present(&mut surface, &mut c, &f, &mut p)?;
         for e in events.poll_iter() {
@@ -1134,6 +1349,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     p.remember();
                     return Ok(());
                 }
+                Event::AudioDeviceAdded { iscapture, .. } => {
+                    if !iscapture {
+                        p.revive()
+                    }
+                    continue;
+                }
                 Event::DropFile { filename, .. } => {
                     p.ingest(vec![filename.into()], false);
                     continue;
@@ -1158,7 +1379,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 p.remember();
                                 return Ok(());
                             }
-                            K::K if ctrl => Action::Menu(Menu::Skins),
+                            K::K if ctrl => Action::Menu(Menu::View),
+                            K::I if ctrl => Action::Details,
+                            K::R if ctrl => Action::Reload,
                             K::L if ctrl => Action::Menu(Menu::Library),
                             K::F if ctrl => Action::Menu(Menu::Search),
                             K::B if ctrl => Action::Menu(Menu::Bookmark),
@@ -1187,10 +1410,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
                 Event::MouseWheel { y, .. }
                     if y != 0
-                        && matches!(
-                            p.hit(p.ui.mouse.0, p.ui.mouse.1),
-                            Some(Action::VolumeDial)
-                        ) =>
+                        && matches!(p.hit(p.ui.mouse.0, p.ui.mouse.1), Some(Action::Volume)) =>
                 {
                     Action::Key(if y > 0 { K::Up } else { K::Down })
                 }
@@ -1227,6 +1447,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         if y > 0 || n > 0 {
                             p.ui.page = p.ui.page.saturating_add_signed(-(y as isize)).min(4096)
                         }
+                    } else if p.ui.over.unwrap_or(p.ui.facts && !p.ui.full) {
+                        // The view limits this to the length of the text.
+                        p.ui.scroll = p.ui.scroll.saturating_add_signed(-3 * y as isize)
                     } else {
                         p.ui.offset =
                             p.ui.offset
@@ -1240,12 +1463,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 } => {
                     p.ui.mouse = (x, y);
                     if mousestate.left() {
-                        p.turn_dial(y)
+                        p.slide(x)
                     } else {
                         p.ui.dial = None
                     }
                     if p.ui.scrub {
-                        p.scrub(x, w)
+                        p.scrub(x)
                     }
                     if p.ui.drag.is_some() {
                         p.ui.hover = match p.hit(x, y) {
@@ -1266,13 +1489,15 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                         p.ui.hover = Some(i);
                         continue;
                     }
-                    Some(Action::VolumeDial) => {
-                        p.ui.dial = Some((y, p.volume));
+                    Some(Action::Volume) => {
+                        let area = p.ui.buttons.iter().find(|b| matches!(b.1, Action::Volume));
+                        p.ui.dial = area.map(|(r, _)| (r.x() + 4, r.width() as i32 - 8));
+                        p.slide(x);
                         continue;
                     }
                     Some(Action::Seek) => {
                         p.ui.scrub = true;
-                        p.scrub(x, w);
+                        p.scrub(x);
                         continue;
                     }
                     Some(a) => a,
@@ -1307,8 +1532,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         let now = Instant::now();
         p.ui.hidden = p.ui.pip.is_some()
-            || c.window().fullscreen_state() != FullscreenType::Off
+            || p.ui.full
                 && p.playing
+                && p.ui.over.is_none()
                 && activity.elapsed() > Duration::from_secs(3)
                 && p.ui.menu.is_none()
                 && p.ui.drag.is_none()
@@ -1372,7 +1598,6 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         })
         .unwrap(),
-        Default::default(),
     )
     .unwrap();
     let path = dir.join("a.y4m");
@@ -1392,6 +1617,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
+    picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
     let reference = dir.join("double.y4m");
     let mut faster = data.clone();
@@ -1466,37 +1692,40 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     let creator = c.texture_creator();
     let mut surface = view::Surface::new(&creator);
     c.window_mut().set_size(860, 480).unwrap();
-    let mut appearances = std::collections::HashSet::new();
-    for &skin in Skin::ALL {
+    let press = |p: &mut Player, c: &mut WindowCanvas, wanted: &dyn Fn(&Action) -> bool| {
+        let area = p.ui.buttons.iter().rev().find(|b| wanted(&b.1)).unwrap().0;
+        let action = p.hit(area.center().x, area.center().y).unwrap();
+        assert!(wanted(&action));
+        p.action(action, c).unwrap()
+    };
+    for look in Look::ALL {
         view::present(&mut surface, &mut c, &font, p).unwrap();
-        let picker = p.hit(580, 25).unwrap();
-        assert!(matches!(picker, Action::Menu(Menu::Skins)));
-        p.action(picker, &mut c).unwrap();
+        press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::View)));
         view::present(&mut surface, &mut c, &font, p).unwrap();
-        let entry =
-            p.ui.buttons
-                .iter()
-                .find(|(_, a)| matches!(a, Action::SelectSkin(v) if *v==skin))
-                .unwrap()
-                .0;
-        let select = p.hit(entry.center().x, entry.center().y).unwrap();
-        p.action(select, &mut c).unwrap();
-        assert_eq!(p.ui.history.skin, skin);
+        press(
+            p,
+            &mut c,
+            &|a| matches!(a, Action::SelectLook(v) if *v == look),
+        );
+        assert_eq!(p.ui.history.look, look);
         assert!(p.ui.menu.is_none());
-        let t = skin.theme(None);
-        assert!(appearances.insert((t.panel.rgb(), t.accent.rgb())));
+        let t = look.theme(None);
         for v in [Layout::Cinema, Layout::Compact, Layout::Split] {
-            p.action(Action::View(v), &mut c).unwrap();
             view::present(&mut surface, &mut c, &font, p).unwrap();
-            assert!(
-                p.ui.buttons
-                    .iter()
-                    .any(|(_, a)| matches!(a, Action::Track(_)))
-                    == (v != Layout::Cinema)
-            );
-            if v == Layout::Split {
+            press(p, &mut c, &|a| matches!(a, Action::View(l) if *l == v));
+            view::present(&mut surface, &mut c, &font, p).unwrap();
+            let tracks = |p: &Player| p.ui.buttons.iter().any(|b| matches!(b.1, Action::Track(_)));
+            assert!(tracks(p) == (v != Layout::Cinema));
+            press(p, &mut c, &|a| matches!(a, Action::Details));
+            view::present(&mut surface, &mut c, &font, p).unwrap();
+            assert!(p.ui.facts && !tracks(p));
+            assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
+            press(p, &mut c, &|a| matches!(a, Action::Details));
+            // Direct3D gives the picture away once it is shown.
+            if v == Layout::Split && !c.info().name.starts_with("direct3d") {
+                view::present(&mut surface, &mut c, &font, p).unwrap();
                 let pixel = c
-                    .read_pixels(Rect::new(859, 240, 1, 1), PixelFormatEnum::RGB24)
+                    .read_pixels(Rect::new(845, 300, 1, 1), PixelFormatEnum::RGB24)
                     .unwrap();
                 assert_eq!(pixel, [t.panel.r, t.panel.g, t.panel.b]);
             }
@@ -1504,6 +1733,48 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
             assert_eq!(p.pos, 6.);
         }
     }
+    // Full screen: the controls float, dark in either look.
+    p.ui.history.look = Look::Light;
+    p.ui.full = true;
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(
+        p.ui.buttons
+            .iter()
+            .all(|b| !matches!(b.1, Action::View(_) | Action::Track(_)))
+    );
+    press(p, &mut c, &|a| matches!(a, Action::Details));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    // Such video is not for a card, if there is one.
+    let facts = p.facts().unwrap();
+    assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
+    p.action(Action::Decode, &mut c).unwrap();
+    p.wait_ready();
+    p.action(Action::Hide, &mut c).unwrap();
+    assert_eq!(p.facts().unwrap().get("Video", "Decoded by"), None);
+    assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
+    press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Track(_))));
+    press(p, &mut c, &|a| matches!(a, Action::ToggleQueue));
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Main)));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Audio)));
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    press(p, &mut c, &|a| matches!(a, Action::Menu(Menu::Main)));
+    p.action(Action::Hide, &mut c).unwrap();
+    let (left, width, _) = p.ui.track;
+    assert!(left > 40);
+    p.scrub(left + width / 2);
+    assert!((p.pos - 10.).abs() < 0.1);
+    p.seek(6.);
+    p.ui.full = false;
+    p.ui.history.look = Look::Dark;
+    view::present(&mut surface, &mut c, &font, p).unwrap();
+    let facts = p.loader.details().unwrap();
+    assert_eq!(facts.get("File", "Name"), Some("a.y4m"));
+    assert_eq!(facts.get("Video", "Picture size"), Some("2 × 1"));
     p.action(Action::Menu(Menu::Defaults), &mut c).unwrap();
     for group in 0..associations::GROUPS.len() {
         p.action(Action::Group(group), &mut c).unwrap();
@@ -1536,19 +1807,25 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert!(!p.ui.defaults.busy());
     p.action(Action::Hide, &mut c).unwrap();
     c.window_mut().set_size(1100, 680).unwrap();
-    p.action(Action::SelectSkin(Skin::HiFi), &mut c).unwrap();
     view::present(&mut surface, &mut c, &font, p).unwrap();
-    assert!(matches!(p.hit(1061, 617), Some(Action::VolumeDial)));
     let before = p.volume;
-    p.ui.dial = Some((617, 0.5));
-    p.turn_dial(500);
+    let area =
+        p.ui.buttons
+            .iter()
+            .find(|b| matches!(b.1, Action::Volume))
+            .unwrap()
+            .0;
+    assert!(matches!(
+        p.hit(area.center().x, area.center().y),
+        Some(Action::Volume)
+    ));
+    p.ui.dial = Some((area.x(), area.width() as i32));
+    p.slide(area.right() + 50);
     assert_eq!(p.volume, 1.);
-    p.turn_dial(750);
+    p.slide(area.left() - 50);
     assert_eq!(p.volume, 0.);
     p.volume = before;
     p.ui.dial = None;
-    p.action(Action::SelectSkin(Skin::Northern), &mut c)
-        .unwrap();
     c.window_mut().set_size(1000, 580).unwrap();
     for m in [
         Menu::Disc,
@@ -1572,6 +1849,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Video,
         Menu::Chapters,
         Menu::Color,
+        Menu::View,
+        Menu::Play,
     ] {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
@@ -1608,9 +1887,14 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.load(2);
     p.wait_ready();
     assert_eq!(p.pos, 6.);
+    // Positions are kept for this session, but stored only on request.
     p.action(Action::Accent(Some(2)), &mut c).unwrap();
+    assert!(!dir.join("history.txt").exists());
+    p.action(Action::Remember(true), &mut c).unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
-    assert!(persisted.starts_with("2\n6\t"));
+    assert!(persisted.starts_with("6\t"));
+    let settings = fs::read_to_string(dir.join("settings.txt")).unwrap();
+    assert!(settings.contains("accent=2") && settings.contains("recent=on"));
     p.ui.lib.input = "Scene".into();
     p.save_named(true).unwrap();
     p.discover();

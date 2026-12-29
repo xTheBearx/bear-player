@@ -1,5 +1,7 @@
 use super::*;
-use std::{io::Write, path::Path, process::Command};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::{io::Write, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Dialog {
@@ -9,13 +11,14 @@ pub enum Dialog {
     Save,
     Subtitle,
     Playlist,
+    /// A file that shows how to repair the current one.
+    Healthy,
 }
 
 pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
     let many = matches!(d, Dialog::Open | Dialog::Add);
     #[cfg(target_os = "windows")]
     let output = {
-        use std::os::windows::process::CommandExt;
         let spec = match d {
             Dialog::Folder => "$d=New-Object System.Windows.Forms.FolderBrowserDialog",
             Dialog::Save => {
@@ -23,6 +26,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             Dialog::Playlist => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
+            }
+            Dialog::Healthy => {
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp;*.mkv;*.webm;*.avi;*.flv'"
             }
             Dialog::Subtitle => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
@@ -39,8 +45,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
         let script = format!(
             "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{spec};if($d.ShowDialog() -eq 'OK'){{$d.{field}}}"
         );
-        Command::new("powershell.exe")
-            .creation_flags(0x08000000)
+        bear_player::system::program("powershell")
             .args(["-NoProfile", "-STA", "-Command", &script])
             .output()
     };
@@ -60,6 +65,12 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             Dialog::Playlist => {
                 z.arg("--file-filter=Playlists | *.m3u *.m3u8 *.pls");
+            }
+            Dialog::Healthy => {
+                z.args([
+                    "--title=Choose a healthy file from the same camera or program",
+                    "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.mkv *.webm *.avi *.flv *.MP4 *.MOV *.AVI",
+                ]);
             }
             Dialog::Subtitle => {
                 z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");
@@ -151,15 +162,42 @@ pub(super) fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
     }
     result
 }
-#[derive(Default)]
+/// Settings, and the recently played files with their positions. The list is
+/// only stored while the user wants it.
 pub struct History {
     pub recent: Vec<(PathBuf, f64)>,
     pub(super) accent: Option<usize>,
-    pub(super) skin: Skin,
+    pub(super) look: Look,
+    pub(super) keep: bool,
+    /// Playback jumps over parts that are missing in the file.
+    pub skip: bool,
+    /// The graphics card may convert colours.
+    pub card: bool,
+    /// The graphics card may decode video.
+    pub decode: bool,
+    /// A list from before it became optional still exists.
+    pub(super) leftover: bool,
     pub file: Option<PathBuf>,
 }
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            recent: vec![],
+            accent: None,
+            look: Look::default(),
+            keep: false,
+            skip: true,
+            card: true,
+            decode: false,
+            leftover: false,
+            file: None,
+        }
+    }
+}
 impl History {
-    pub fn read(portable: bool) -> Self {
+    /// Read the settings. Also tells whether an earlier version, which always
+    /// kept a list, has left one.
+    pub fn read(portable: bool) -> (Self, bool) {
         let folder = std::env::var_os(if cfg!(windows) {
             "APPDATA"
         } else {
@@ -174,38 +212,52 @@ impl History {
         } else {
             folder
         };
-        let file = folder.map(|p| p.join("bear-player").join("history.txt"));
         let mut h = Self {
-            file,
+            file: folder.map(|p| p.join("bear-player").join("history.txt")),
             ..Self::default()
         };
-        if let Some(s) = h.file.as_ref().and_then(|p| fs::read_to_string(p).ok()) {
-            h.restore(&s);
+        let text = h.settings().and_then(|p| fs::read_to_string(p).ok());
+        let old = text.is_none() && h.file.as_ref().is_some_and(|p| p.exists());
+        h.restore(&text.unwrap_or_default());
+        if h.keep {
+            h.list()
         }
-        h
+        h.leftover = !h.keep && h.file.as_ref().is_some_and(|p| p.exists());
+        (h, old)
+    }
+    fn settings(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.with_file_name("settings.txt"))
     }
     fn restore(&mut self, s: &str) {
-        let mut lines = s.lines();
-        self.accent = lines
-            .next()
-            .and_then(|x| x.parse::<usize>().ok())
-            .filter(|&i| i < COLORS.len());
-        for line in lines.take(21) {
-            if let Some(name) = line.strip_prefix("skin=") {
-                self.skin = Skin::ALL
-                    .iter()
-                    .copied()
-                    .find(|v| v.name() == name)
-                    .unwrap_or_default();
-            } else if self.recent.len() < 20
-                && let Some((n, p)) = line.split_once('\t')
+        for (key, value) in s.lines().filter_map(|l| l.split_once('=')) {
+            match (key.trim(), value.trim()) {
+                ("look", v) => {
+                    let look = Look::ALL.into_iter().find(|l| l.name() == v);
+                    self.look = look.unwrap_or_default()
+                }
+                ("accent", v) => self.accent = v.parse().ok().filter(|&i: &usize| i < COLORS.len()),
+                ("recent", v) => self.keep = v == "on",
+                ("skip", v) => self.skip = v != "off",
+                ("card", v) => self.card = v != "off",
+                ("decode", v) => self.decode = v == "on",
+                _ => (),
+            }
+        }
+    }
+    /// Add the stored list behind what this session has played.
+    fn list(&mut self) {
+        let text = self.file.as_ref().and_then(|p| fs::read_to_string(p).ok());
+        for line in text.unwrap_or_default().lines() {
+            if let Some((n, p)) = line.split_once('\t')
                 && let Ok(t) = n.parse::<f64>()
                 && t.is_finite()
                 && t >= 0.
+                && !self.recent.iter().any(|r| r.0.as_path() == Path::new(p))
             {
                 self.recent.push((p.into(), t));
             }
         }
+        self.recent.truncate(20)
     }
     pub fn record(&mut self, path: &Path, t: f64) {
         let Ok(p) = std::path::absolute(path) else {
@@ -218,47 +270,103 @@ impl History {
         self.recent.insert(0, (p, t));
         self.recent.truncate(20);
     }
+    /// Store the list, if it is wanted.
     pub fn write(&self) -> std::io::Result<()> {
-        let Some(path) = &self.file else {
+        let Some(path) = self.file.as_ref().filter(|_| self.keep) else {
             return Ok(());
         };
         fs::create_dir_all(path.parent().unwrap())?;
-        let mut s = format!("{}\n", self.accent.unwrap_or(COLORS.len()));
-        for (p, t) in &self.recent {
-            s.push_str(&format!("{t}\t{}\n", p.display()))
-        }
-        s.push_str(&format!("skin={}\n", self.skin.name()));
+        let list = self.recent.iter();
+        let s: String = list
+            .map(|(p, t)| format!("{t}\t{}\n", p.display()))
+            .collect();
         atomic(path, &s)
+    }
+    pub(super) fn save(&self) -> std::io::Result<()> {
+        let Some(path) = self.settings() else {
+            return Ok(());
+        };
+        fs::create_dir_all(path.parent().unwrap())?;
+        let on = |v| if v { "on" } else { "off" };
+        let mut s = format!(
+            "look={}\nrecent={}\nskip={}\ncard={}\ndecode={}\n",
+            self.look.name(),
+            on(self.keep),
+            on(self.skip),
+            on(self.card),
+            on(self.decode)
+        );
+        if let Some(i) = self.accent {
+            s.push_str(&format!("accent={i}\n"))
+        }
+        atomic(&path, &s)
+    }
+    /// Turn the list on or off. Off also deletes what was stored.
+    pub(super) fn remember(&mut self, on: bool) -> std::io::Result<()> {
+        self.keep = on;
+        if on {
+            self.leftover = false;
+            self.list()
+        } else {
+            self.forget()?
+        }
+        self.save()?;
+        self.write()
+    }
+    pub(super) fn forget(&mut self) -> std::io::Result<()> {
+        self.recent.clear();
+        self.leftover = false;
+        match self.file.as_ref().map(fs::remove_file) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
 #[test]
-fn skin_preferences() {
-    let mut h = History::default();
-    h.restore("2\n12.5\tmovie.mkv\n");
-    assert_eq!(h.skin, Skin::Northern);
-    assert_eq!(h.accent, Some(2));
-    assert_eq!(h.recent[0].1, 12.5);
-    let mut unknown = History::default();
-    unknown.restore("bad\nskin=unknown\n");
-    assert_eq!(unknown.skin, Skin::Northern);
-    assert_eq!(unknown.accent, None);
-    let path = std::env::temp_dir().join(format!("bear-skins-{}.txt", std::process::id()));
-    for &skin in Skin::ALL {
-        let mut h = History {
-            file: Some(path.clone()),
-            skin,
-            ..Default::default()
-        };
-        for i in 0..20 {
-            h.record(Path::new(&format!("{i}.wav")), i as f64)
-        }
-        h.write().unwrap();
-        let mut read = History::default();
-        read.restore(&fs::read_to_string(&path).unwrap());
-        assert_eq!(read.skin, skin);
-        assert_eq!(read.accent, None);
-        assert_eq!(read.recent, h.recent);
+fn preferences() {
+    let dir = std::env::temp_dir().join(format!("bear-settings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let file = dir.join("history.txt");
+    let new = || History {
+        file: Some(file.clone()),
+        ..Default::default()
+    };
+    // Nothing about played files is stored unless asked for.
+    let mut h = new();
+    assert!(!h.keep && h.skip);
+    h.record(Path::new("secret.mkv"), 5.);
+    h.look = Look::Light;
+    h.accent = Some(2);
+    h.write().unwrap();
+    h.save().unwrap();
+    assert!(!file.exists());
+    let text = fs::read_to_string(dir.join("settings.txt")).unwrap();
+    assert!(!text.contains("secret"));
+    let mut read = new();
+    read.restore(&text);
+    assert!(read.look == Look::Light && read.accent == Some(2) && !read.keep);
+    // Turned on, the list survives and stays limited.
+    h.remember(true).unwrap();
+    for i in 0..30 {
+        h.record(Path::new(&format!("{i}.wav")), i as f64)
     }
-    fs::remove_file(path).unwrap();
+    h.write().unwrap();
+    let mut read = new();
+    read.restore(&fs::read_to_string(dir.join("settings.txt")).unwrap());
+    assert!(read.keep);
+    read.list();
+    assert_eq!(read.recent.len(), 20);
+    assert_eq!(read.recent[0].1, 29.);
+    // Turned off, it is gone.
+    read.remember(false).unwrap();
+    assert!(!file.exists() && read.recent.is_empty());
+    // Lists of earlier versions had a colour in front and a skin behind.
+    fs::write(&file, "2\n12.5\tmovie.mkv\nskin=Swiss Modern\n").unwrap();
+    let mut old = new();
+    old.restore("look=unknown\naccent=99\n");
+    assert!(old.look == Look::Dark && old.accent.is_none());
+    old.remember(true).unwrap();
+    assert_eq!(old.recent, [(PathBuf::from("movie.mkv"), 12.5)]);
+    fs::remove_dir_all(dir).unwrap()
 }

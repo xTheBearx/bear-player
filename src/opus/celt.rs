@@ -116,6 +116,8 @@ pub(super) struct Celt {
     overlap: [Vec<f64>; 2],
     mem: [f64; 2],
     pitch: [Pitch; 2],
+    /// Energies of the last two frames, for the anti-collapse floor.
+    old: [[[f64; 21]; 2]; 2],
     seed: u32,
 }
 #[derive(Default, Copy, Clone)]
@@ -289,7 +291,7 @@ impl Layout {
             0
         };
         total -= intensity;
-        let dual = if c == 2 && total >= 8 { 8 } else { 0 };
+        let dual = if intensity > 0 && total >= 8 { 8 } else { 0 };
         total -= dual;
         let allocation = |i: usize, b: &Band, j: usize| {
             if j == 11 {
@@ -496,7 +498,7 @@ fn rotate(x: &mut [f64], step: usize, angle: f64) {
     for i in 0..len - step {
         turn(i)
     }
-    for i in (0..=len.saturating_sub(2 * step + 1)).rev() {
+    for i in (0..len.saturating_sub(2 * step)).rev() {
         turn(i)
     }
 }
@@ -507,7 +509,9 @@ struct Shape<'a, 'b> {
     seed: &'a mut u32,
 }
 impl Shape<'_, '_> {
-    fn vector(&mut self, x: &mut [f64], bits: i32, blocks: usize, low: &[f64]) {
+    /// The result has a bit for every short block with a nonzero shape, and
+    /// `fill` has one for every such block of the folding source.
+    fn vector(&mut self, x: &mut [f64], bits: i32, blocks: usize, low: &[f64], fill: u32) -> u32 {
         let n = x.len();
         let mut index = 0;
         for i in 1..=40 {
@@ -520,6 +524,11 @@ impl Shape<'_, '_> {
         self.remaining -= cost(n, index);
         let k = pulses(index);
         if k == 0 {
+            let all = (1 << blocks) - 1;
+            if fill & all == 0 {
+                x.fill(0.);
+                return 0;
+            }
             for (j, a) in x.iter_mut().enumerate() {
                 *self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 *a = if low.len() == n {
@@ -530,11 +539,11 @@ impl Shape<'_, '_> {
                             -1. / 256.
                         }
                 } else {
-                    (*self.seed as i32) as f64
+                    (*self.seed as i32 >> 20) as f64
                 };
             }
             norm(x, 1.);
-            return;
+            return if low.len() == n { fill & all } else { all };
         }
         let mut code = self.r.uint(codebook(n, k) as u32) as u64;
         let mut left = k;
@@ -556,6 +565,12 @@ impl Shape<'_, '_> {
             *a = sign * (old - left) as f64;
             code -= p;
         }
+        let mask = x
+            .chunks_exact(n / blocks)
+            .enumerate()
+            .fold(0, |m, (i, part)| {
+                m | u32::from(part.iter().any(|&v| v != 0.)) << i
+            });
         norm(x, 1.);
         if self.spread != 0 && 2 * k < n {
             let ratio = n as f64 / (n + [0, 15, 10, 5][self.spread] * k) as f64;
@@ -571,6 +586,7 @@ impl Shape<'_, '_> {
                 rotate(part, 1, angle)
             }
         }
+        mask
     }
     // Decode relative gains and divide the available shape budget.
     fn angle(
@@ -662,7 +678,8 @@ impl Shape<'_, '_> {
         blocks: usize,
         log: i32,
         low: &[f64],
-    ) {
+        mut fill: u32,
+    ) -> u32 {
         let n = x.len();
         if n == 1 {
             x[0] = if self.remaining >= 8 {
@@ -671,7 +688,7 @@ impl Shape<'_, '_> {
             } else {
                 1.
             };
-            return;
+            return 1;
         }
         let max = (1..=40)
             .rev()
@@ -680,6 +697,10 @@ impl Shape<'_, '_> {
             .unwrap_or(0);
         if n > 2 && lm >= 0 && bits > max + 11 && n.is_multiple_of(2) {
             let half = n / 2;
+            if blocks == 1 {
+                fill |= fill << 1
+            }
+            let inner = blocks.div_ceil(2);
             let (theta, budget, mut delta, _) =
                 self.angle(half, bits, log - 8, false, blocks > 1, false);
             if blocks > 1 && theta > 0 && theta < 16384 {
@@ -698,18 +719,27 @@ impl Shape<'_, '_> {
             } else {
                 (&[][..], &[][..])
             };
-            let part = |s: &mut Self, x: &mut [f64], b: i32, low: &[f64]| {
-                s.partition(x, b, lm - 1, blocks.div_ceil(2), log - 8, low)
+            let ones = (1 << inner) - 1;
+            match theta {
+                0 => fill &= ones,
+                16384 => fill &= ones << inner,
+                _ => (),
+            }
+            let part = |s: &mut Self, x: &mut [f64], b: i32, low: &[f64], fill: u32| {
+                s.partition(x, b, lm - 1, inner, log - 8, low, fill)
             };
+            let mut mask;
             let before = self.remaining;
             if a >= b {
-                part(self, l, a, lo);
+                mask = part(self, l, a, lo, fill);
                 let extra = (a - before + self.remaining - 24).max(0);
-                part(self, r, b + if theta == 0 { 0 } else { extra }, hi)
+                let b = b + if theta == 0 { 0 } else { extra };
+                mask |= part(self, r, b, hi, fill >> inner) << (blocks / 2)
             } else {
-                part(self, r, b, hi);
+                mask = part(self, r, b, hi, fill >> inner) << (blocks / 2);
                 let extra = (b - before + self.remaining - 24).max(0);
-                part(self, l, a + if theta == 16384 { 0 } else { extra }, lo)
+                let a = a + if theta == 16384 { 0 } else { extra };
+                mask |= part(self, l, a, lo, fill)
             }
             for v in l {
                 *v *= t.cos()
@@ -717,8 +747,9 @@ impl Shape<'_, '_> {
             for v in r {
                 *v *= t.sin()
             }
+            mask
         } else {
-            self.vector(x, bits, blocks, low)
+            self.vector(x, bits, blocks, low, fill)
         }
     }
 }
@@ -733,6 +764,32 @@ fn haar(x: &mut [f64], stride: usize) {
         }
     }
 }
+// Reorder between coefficients of interleaved short blocks and whole blocks.
+// Blocks split off a long transform are in order of increasing sequency.
+fn shuffle(x: &mut [f64], b: usize, natural: bool, split: bool) {
+    let copy = x.to_vec();
+    let width = x.len() / b;
+    let order: &[usize] = match b {
+        2 => &[1, 0],
+        4 => &[3, 0, 2, 1],
+        8 => &[7, 0, 4, 3, 6, 1, 5, 2],
+        _ => &[],
+    };
+    for j in 0..b {
+        let block = if natural || order.is_empty() {
+            j
+        } else {
+            order[j]
+        };
+        for k in 0..width {
+            if split {
+                x[block * width + k] = copy[k * b + j]
+            } else {
+                x[k * b + j] = copy[block * width + k]
+            }
+        }
+    }
+}
 impl Shape<'_, '_> {
     fn band(
         &mut self,
@@ -743,50 +800,47 @@ impl Shape<'_, '_> {
         tf: i32,
         log: i32,
         low: &[f64],
-    ) {
+        mut fill: u32,
+    ) -> u32 {
         let n = x.len();
+        if n == 1 {
+            return self.partition(x, bits, lm, 1, log, low, fill);
+        }
+        let mut low = low.to_vec();
         let mut b = blocks;
         let mut down = 0;
-        if tf > 0 {
-            b >>= tf
-        } else {
-            while down < -tf && n % (2 * b) == 0 {
-                b *= 2;
-                down += 1
-            }
+        for k in 0..tf {
+            haar(&mut low, 1 << k);
+            // One bit for each pair of blocks.
+            fill = (0..8).fold(0, |m, i| m | u32::from(fill >> (2 * i) & 3 != 0) << i);
+            b /= 2;
         }
-        self.partition(x, bits, lm, b, log, low);
-        if tf > 0 {
-            b = blocks;
+        while down < -tf && n.is_multiple_of(2 * b) {
+            haar(&mut low, b);
+            fill |= fill << b;
+            b *= 2;
+            down += 1
         }
+        let total = b << tf.max(0);
+        if b > 1 && !low.is_empty() {
+            shuffle(&mut low, total, blocks > 1, true)
+        }
+        let mut mask = self.partition(x, bits, lm, b, log, &low, fill);
         if b > 1 {
-            let copy = x.to_vec();
-            let width = n / b;
-            let order: &[usize] = match b {
-                2 => &[1, 0],
-                4 => &[3, 0, 2, 1],
-                8 => &[7, 0, 4, 3, 6, 1, 5, 2],
-                _ => &[],
-            };
-            for j in 0..b {
-                let src = if blocks == 1 && !order.is_empty() {
-                    order[j]
-                } else {
-                    j
-                };
-                for k in 0..width {
-                    x[k * b + j] = copy[src * width + k];
-                }
-            }
+            shuffle(x, total, blocks > 1, false)
         }
         for _ in 0..down {
             b /= 2;
+            mask |= mask >> b;
             haar(x, b)
         }
-        for k in (0..tf).rev() {
+        for k in 0..tf {
+            mask = (0..8).fold(0, |m, i| m | (mask >> i & 1) * 3 << (2 * i));
             haar(x, 1 << k)
         }
+        mask & ((1 << blocks) - 1)
     }
+    /// `keep` receives the shape which later bands may repeat.
     fn pair(
         &mut self,
         l: &mut [f64],
@@ -798,15 +852,19 @@ impl Shape<'_, '_> {
         log: i32,
         low: &[f64],
         intensity: bool,
-    ) {
+        fill: u32,
+        keep: &mut [f64],
+    ) -> u32 {
         let n = l.len();
         if n == 1 {
-            self.partition(l, 0, lm, 1, log, low);
-            self.partition(r, 0, lm, 1, log, low);
-            return;
+            self.partition(l, 0, lm, 1, log, low, fill);
+            self.partition(r, 0, lm, 1, log, low, fill);
+            keep.copy_from_slice(l);
+            return 1;
         }
         let (theta, budget, delta, inv) = self.angle(n, bits, log, true, blocks > 1, intensity);
         let t = theta as f64 * std::f64::consts::PI / 32768.;
+        let mut mask;
         if n == 2 {
             let side = if theta != 0 && theta != 16384 { 8 } else { 0 };
             self.remaining -= side;
@@ -820,38 +878,28 @@ impl Shape<'_, '_> {
             } else {
                 (&mut *l, &mut *r)
             };
-            self.band(x, budget - side, lm, blocks, tf, log, low);
+            mask = self.band(x, budget - side, lm, blocks, tf, log, low, fill);
+            keep.copy_from_slice(x);
             y[0] = -sign * x[1];
             y[1] = sign * x[0];
         } else {
             let a = ((budget - delta) / 2).clamp(0, budget.max(0));
             let b = budget - a;
             let before = self.remaining;
+            // Only the middle channel is ever filled from below.
+            let fill = if theta == 16384 { 0 } else { fill };
             if a >= b {
-                self.band(l, a, lm, blocks, tf, log, low);
+                mask = self.band(l, a, lm, blocks, tf, log, low, fill);
                 let extra = (a - before + self.remaining - 24).max(0);
-                self.band(
-                    r,
-                    b + if theta == 0 { 0 } else { extra },
-                    lm,
-                    blocks,
-                    tf,
-                    log,
-                    &[],
-                );
+                let b = b + if theta == 0 { 0 } else { extra };
+                mask |= self.band(r, b, lm, blocks, tf, log, &[], 0);
             } else {
-                self.band(r, b, lm, blocks, tf, log, &[]);
+                mask = self.band(r, b, lm, blocks, tf, log, &[], 0);
                 let extra = (b - before + self.remaining - 24).max(0);
-                self.band(
-                    l,
-                    a + if theta == 16384 { 0 } else { extra },
-                    lm,
-                    blocks,
-                    tf,
-                    log,
-                    low,
-                );
+                let a = a + if theta == 16384 { 0 } else { extra };
+                mask |= self.band(l, a, lm, blocks, tf, log, low, fill);
             }
+            keep.copy_from_slice(l);
         }
         for i in 0..n {
             let a = l[i] * t.cos();
@@ -861,6 +909,7 @@ impl Shape<'_, '_> {
         }
         norm(l, 1.);
         norm(r, if inv { -1. } else { 1. });
+        mask
     }
 }
 
@@ -881,13 +930,16 @@ impl Layout {
         let mut folded = [vec![0.; n], vec![0.; n]];
         let mut anchor = 0;
         let mut update = true;
+        let mut dual = self.dual;
+        let mut masks = [[0u32; 21]; 2];
         for i in self.start..self.end {
             let b = &self.bands[i];
             let left = total - r.frac() - 1;
             let bits = if i >= self.coded {
                 0
             } else {
-                (b.bits + balance / (self.coded - i).min(3) as i32).clamp(0, left.clamp(0, 16383))
+                (b.bits + balance / (self.coded - i).min(3) as i32)
+                    .clamp(0, (left + 1).clamp(0, 16383))
             };
             let before = r.frac();
             let mut shape = Shape {
@@ -902,64 +954,84 @@ impl Layout {
             let [l, right] = &mut spectra;
             let width = hi - lo;
             let base = B[self.start] << self.lm;
-            if lo >= width + base && (update || anchor == 0) {
-                anchor = lo;
+            if (lo >= width + base || i == self.start + 1) && (update || anchor == 0) {
+                anchor = i;
+            }
+            if i == self.start + 1 && width > lo - base && width <= 2 * (lo - base) {
+                // The second hybrid band repeats part of the first one.
+                for f in &mut folded {
+                    f.copy_within(2 * (lo - base) - width..lo - base, lo - base)
+                }
+            }
+            let folding = anchor != 0 && (self.spread != 3 || blocks > 1 || b.tf < 0);
+            let from = ((B[anchor] << self.lm).saturating_sub(width)).max(base);
+            let mut fill = [(1u32 << blocks) - 1; 2];
+            if folding {
+                // Blocks which are empty in all source bands stay empty.
+                fill = [0; 2];
+                for j in self.start..i {
+                    if B[j] << self.lm < from + width && B[j + 1] << self.lm > from {
+                        fill[0] |= masks[0][j];
+                        fill[1] |= masks[self.ch - 1][j]
+                    }
+                }
+            }
+            if dual && i == self.intensity {
+                dual = false;
+                let [a, b] = &mut folded;
+                for (a, b) in a.iter_mut().zip(b) {
+                    *a = (*a + *b) / 2.
+                }
             }
             let source = |x: &[f64]| {
-                if anchor != 0 && (self.spread != 3 || blocks > 1 || b.tf < 0) {
-                    let from = anchor.saturating_sub(width).max(base);
-                    x[from..from + width].to_vec()
+                if folding {
+                    x[from - base..from - base + width].to_vec()
                 } else {
                     vec![]
                 }
             };
             let low = source(&folded[0]);
-            if self.ch == 1 || self.dual && i < self.intensity {
-                shape.band(
-                    &mut l[lo..hi],
-                    bits / self.ch as i32,
-                    self.lm as i32,
-                    blocks,
-                    b.tf,
-                    log,
-                    &low,
-                );
+            let lm = self.lm as i32;
+            let mut keep = [vec![0.; width], vec![0.; width]];
+            if self.ch == 1 || dual {
+                let share = bits / self.ch as i32;
+                let x = &mut l[lo..hi];
+                masks[0][i] = shape.band(x, share, lm, blocks, b.tf, log, &low, fill[0]);
+                keep[0].copy_from_slice(x);
                 if self.ch == 2 {
                     let src = source(&folded[1]);
-                    shape.band(
-                        &mut right[lo..hi],
-                        bits / 2,
-                        self.lm as i32,
-                        blocks,
-                        b.tf,
-                        log,
-                        &src,
-                    )
+                    let x = &mut right[lo..hi];
+                    masks[1][i] = shape.band(x, share, lm, blocks, b.tf, log, &src, fill[1]);
+                    keep[1].copy_from_slice(x);
                 }
             } else {
-                shape.pair(
+                let mask = shape.pair(
                     &mut l[lo..hi],
                     &mut right[lo..hi],
                     bits,
-                    self.lm as i32,
+                    lm,
                     blocks,
                     b.tf,
                     log,
                     &low,
                     i >= self.intensity,
-                )
+                    fill[0] | fill[1],
+                    &mut keep[0],
+                );
+                masks = [masks[0], masks[1]].map(|mut m| {
+                    m[i] = mask;
+                    m
+                });
             }
-            for c in 0..self.ch {
-                for j in lo..hi {
-                    folded[c][j] = spectra[c][j] * (width as f64).sqrt()
+            for (f, keep) in folded.iter_mut().zip(keep) {
+                for (f, v) in f[lo - base..hi - base].iter_mut().zip(keep) {
+                    *f = v * (width as f64).sqrt()
                 }
             }
             update = bits > 8 * b.n;
             balance += b.bits + before - r.frac();
         }
-        if self.anti != 0 {
-            r.raw(1);
-        }
+        let revive = self.anti != 0 && r.raw(1) != 0;
         for priority in [false, true] {
             for (i, b) in self.bands.iter().enumerate().skip(self.start) {
                 if b.priority == priority
@@ -971,6 +1043,9 @@ impl Layout {
                     }
                 }
             }
+        }
+        if revive {
+            self.revive(&mut spectra, &masks, state)
         }
         let means = [
             103., 100., 92., 85., 81., 77., 72., 70., 78., 75., 73., 71., 78., 74., 69., 72., 70.,
@@ -987,29 +1062,60 @@ impl Layout {
         spectra
     }
 }
+impl Layout {
+    // Short blocks which lost all their pulses get noise near the level of
+    // the preceding frames.
+    fn revive(&self, spectra: &mut [Vec<f64>; 2], masks: &[[u32; 21]; 2], state: &mut Celt) {
+        for i in self.start..self.end {
+            let width = B[i + 1] - B[i];
+            let depth = (1 + self.bands[i].bits) / width as i32 >> self.lm;
+            let limit = 0.5 * 2f64.powf(-0.125 * depth as f64);
+            for c in 0..self.ch {
+                let old = |k: usize| {
+                    let v = state.old[k][c][i];
+                    if self.ch == 1 {
+                        v.max(state.old[k][1][i])
+                    } else {
+                        v
+                    }
+                };
+                let drop = (state.energy[c][i] - old(0).min(old(1))).max(0.);
+                let level = 2. * 2f64.powf(-drop) * if self.lm == 3 { 2f64.sqrt() } else { 1. };
+                let r = level.min(limit) / ((width << self.lm) as f64).sqrt();
+                let x = &mut spectra[c][B[i] << self.lm..B[i + 1] << self.lm];
+                let mut changed = false;
+                for k in (0..1 << self.lm).filter(|k| masks[c][i] >> k & 1 == 0) {
+                    for v in x[k..].iter_mut().step_by(1 << self.lm) {
+                        state.seed = state.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *v = if state.seed & 32768 != 0 { r } else { -r }
+                    }
+                    changed = true
+                }
+                if changed {
+                    norm(x, 1.)
+                }
+            }
+        }
+    }
+}
 pub(super) fn window(i: usize) -> f64 {
     let half = std::f64::consts::FRAC_PI_2;
     (half * (half * (i as f64 + 0.5) / 120.).sin().powi(2)).sin()
 }
-// Direct inverse MDCT. Cache each of the four fixed transforms once.
 fn transform(freq: &[f64], blocks: usize, overlap: &mut Vec<f64>) -> Vec<f64> {
-    use std::sync::OnceLock;
-    static MATRIX: [OnceLock<Vec<f64>>; 4] = [const { OnceLock::new() }; 4];
     let n = freq.len() / blocks;
-    let table = MATRIX[(n / 120).ilog2() as usize].get_or_init(|| {
-        (0..n + 120)
-            .flat_map(|i| {
-                let phase = std::f64::consts::PI * (i as f64 + n as f64 - 59.5) / n as f64;
-                (0..n).map(move |k| (phase * (k as f64 + 0.5)).cos())
-            })
-            .collect()
-    });
     let mut out = vec![];
     overlap.resize(120, 0.);
     for b in 0..blocks {
-        let x: Vec<_> = freq.iter().skip(b).step_by(blocks).copied().collect();
-        for (i, row) in table.chunks_exact(n).enumerate() {
-            let value = row.iter().zip(&x).map(|(a, b)| a * b).sum::<f64>();
+        let x: Vec<_> = freq
+            .iter()
+            .skip(b)
+            .step_by(blocks)
+            .map(|v| v * n as f64)
+            .collect();
+        // The window has flat parts around a fixed overlap.
+        let y = crate::mdct::inverse(&x);
+        for (i, &value) in y[n / 2 - 60..][..n + 120].iter().enumerate() {
             if i < 120 {
                 out.push(value * window(i) + overlap[i])
             } else if i < n {
@@ -1087,11 +1193,27 @@ impl Celt {
             }
             x
         };
+        for c in 0..2 {
+            for i in 0..21 {
+                let e = self.energy[c][i];
+                if !(start..end).contains(&i) {
+                    self.energy[c][i] = 0.;
+                    self.old[0][c][i] = -28.;
+                    self.old[1][c][i] = -28.;
+                } else if layout.transient {
+                    self.old[0][c][i] = self.old[0][c][i].min(e)
+                } else {
+                    self.old[1][c][i] = self.old[0][c][i];
+                    self.old[0][c][i] = e
+                }
+            }
+        }
         self.seed = r.range;
         let mut out = vec![[0.; 2]; 120 << lm];
-        for c in 0..ch {
+        // A mono frame continues both channels of an earlier stereo frame.
+        for c in 0..2 {
             let samples = transform(
-                &spectra[c],
+                &spectra[c.min(ch - 1)],
                 if layout.transient { 1 << lm } else { 1 },
                 &mut self.overlap[c],
             );
@@ -1117,14 +1239,6 @@ impl Celt {
                 out[i][c] = self.mem[c];
             }
             hist.drain(..hist.len() - 1024);
-        }
-        if ch == 1 {
-            for x in &mut out {
-                x[1] = x[0]
-            }
-            self.mem[1] = self.mem[0];
-            self.history[1] = self.history[0].clone();
-            self.overlap[1] = self.overlap[0].clone();
         }
         self.pitch = [if lm == 0 { self.pitch[1] } else { pitch }, pitch];
         Some(out)

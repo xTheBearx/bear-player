@@ -1,5 +1,6 @@
 // Only the public Bear Player repository may supply updates. Ignore asset URLs
 // from JSON and construct our own from validated tags and fixed package names.
+use super::signature;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -54,12 +55,14 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
         return Ok(None);
     }
     let name = package(v)?;
-    let asset = json["assets"]
-        .as_array()
-        .ok_or(BAD)?
-        .iter()
-        .find(|a| a["name"] == name && a["state"] == "uploaded")
-        .ok_or("Installer not published yet")?;
+    let assets = json["assets"].as_array().ok_or(BAD)?;
+    let find = |name: &str| {
+        assets
+            .iter()
+            .find(|a| a["name"] == name && a["state"] == "uploaded")
+    };
+    let asset = find(&name).ok_or("Installer not published yet")?;
+    find(signature::NAME).ok_or("The update has no signature")?;
     let size = asset["size"]
         .as_u64()
         .filter(|s| (1..=256 * 1024 * 1024).contains(s))
@@ -77,13 +80,7 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     }))
 }
 fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
+    let mut child = bear_player::system::program("curl")
         .args([
             "--disable",
             "--proto",
@@ -138,20 +135,34 @@ impl Release {
         }
         Ok(())
     }
+    /// GitHub and the publisher have to agree on the installer. Whoever can
+    /// change the files of a release does not have the key of the publisher.
+    fn vouched(&self, list: &[u8], certificate: &[u8]) -> Result<()> {
+        let v = self.tag.strip_prefix('v').unwrap_or(&self.tag);
+        signature::digest(list, certificate, v, &self.name)
+            .filter(|d| self.digest.eq_ignore_ascii_case(d))
+            .map(|_| ())
+            .ok_or("Wrong signature. The update was not installed")
+    }
     fn install(self) -> Result<Event> {
-        let bytes = fetch(
-            &format!(
-                "https://github.com/{REPO}/releases/download/{}/{}",
-                self.tag, self.name
-            ),
-            self.size,
-        )?;
+        let get = |name: &str, limit| {
+            fetch(
+                &format!(
+                    "https://github.com/{REPO}/releases/download/{}/{name}",
+                    self.tag
+                ),
+                limit,
+            )
+        };
+        let list = get(signature::NAME, 64 * 1024)?;
+        self.vouched(&list, signature::PUBLISHER)?;
+        let bytes = get(&self.name, self.size)?;
         self.verify(&bytes)?;
         let dir = tempfile::Builder::new()
             .prefix("bear-update-")
             .tempdir()
             .map_err(|_| "Cannot create update folder")?;
-        let path = dir.path().join(self.name);
+        let path = dir.path().join(&self.name);
         std::fs::File::create_new(&path)
             .and_then(|mut f| f.write_all(&bytes))
             .map_err(|_| "Cannot save installer")?;
@@ -245,7 +256,33 @@ mod tests {
     fn fixture() -> Value {
         json!({"tag_name":"v0.10.0","draft":false,"prerelease":false,
             "assets":[{"name":package("0.10.0").unwrap(),"state":"uploaded","size":3,
-                "digest":format!("sha256:{:x}",Sha256::digest(b"abc"))}]})
+                "digest":format!("sha256:{:x}",Sha256::digest(b"abc"))},
+                {"name":signature::NAME,"state":"uploaded"}]})
+    }
+    #[test]
+    fn only_the_publisher_supplies_updates() {
+        let list = include_bytes!("../../tests/fixtures/update.txt");
+        let certificate = include_bytes!("../../tests/fixtures/update.cer");
+        let offer = |j: Value| parse(j.to_string().as_bytes(), "0.1.0");
+        let r = offer(fixture()).unwrap().unwrap();
+        assert!(r.vouched(list, certificate).is_ok());
+        // The key of someone else.
+        assert!(r.vouched(list, signature::PUBLISHER).is_err());
+        assert!(r.vouched(b"", certificate).is_err());
+        // Another installer with a checksum of its own.
+        let mut j = fixture();
+        j["assets"][0]["digest"] = json!(format!("sha256:{:x}", Sha256::digest(b"abd")));
+        let r = offer(j).unwrap().unwrap();
+        assert!(r.verify(b"abd").is_ok() && r.vouched(list, certificate).is_err());
+        // An old release under a new number.
+        let mut j = fixture();
+        j["tag_name"] = json!("v0.11.0");
+        j["assets"][0]["name"] = json!(package("0.11.0").unwrap());
+        let r = offer(j).unwrap().unwrap();
+        assert!(r.vouched(list, certificate).is_err());
+        let mut j = fixture();
+        j["assets"].as_array_mut().unwrap().pop();
+        assert_eq!(offer(j).unwrap_err(), "The update has no signature");
     }
     #[test]
     fn stable_updates_only() {

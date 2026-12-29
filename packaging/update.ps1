@@ -1,0 +1,27 @@
+# Write and sign the list of installers that the player checks before it
+# installs an update. src/desktop/signature.rs describes and reads it.
+param(
+    [Parameter(Mandatory)][Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$Folder,
+    # The certificate that is built into the player.
+    [string]$Public = (Join-Path $PSScriptRoot 'Bear-Player.cer')
+)
+$ErrorActionPreference = 'Stop'
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a version' }
+$known = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Public).Path))
+if ([Convert]::ToBase64String($Certificate.RawData) -ne $known) {
+    throw 'Players would reject updates signed with this certificate'
+}
+$text = "Bear Player update $Version`n"
+foreach ($name in 'bear-player-setup.exe', "bear-player_${Version}_amd64.deb", "bear-player_${Version}_arm64.deb") {
+    $sum = (Get-FileHash -LiteralPath (Join-Path $Folder $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $text += "$sum  $name`n"
+}
+$sha = [Security.Cryptography.HashAlgorithmName]::SHA256
+$padding = [Security.Cryptography.RSASignaturePadding]::Pkcs1
+$key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+if (!$key) { throw 'The certificate has no RSA key' }
+try { $signature = $key.SignData([Text.Encoding]::ASCII.GetBytes($text), $sha, $padding) } finally { $key.Dispose() }
+$path = Join-Path (Resolve-Path -LiteralPath $Folder).Path 'bear-player-update.txt'
+[IO.File]::WriteAllText($path, $text + 'signature ' + [Convert]::ToBase64String($signature) + "`n", [Text.Encoding]::ASCII)
