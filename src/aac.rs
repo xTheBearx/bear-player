@@ -933,6 +933,8 @@ pub struct Decoder {
     /// The stream began without band replication.
     basic: bool,
     rng: u32,
+    /// Channels in the latest packet, whatever its configuration says.
+    pub channels: usize,
 }
 impl Decoder {
     /// Forget all signal history but not the format of the stream.
@@ -1146,6 +1148,8 @@ impl Decoder {
         if elements.is_empty() {
             return None;
         }
+        let count = |e: &Parsed| 1 + (e.kind == PAIR) as usize;
+        self.channels = elements.iter().map(count).sum();
         self.basic |= !self.enhanced && !half;
         for (tag, k) in &mut couplings {
             let mut x = k.source.x;

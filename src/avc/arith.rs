@@ -122,6 +122,10 @@ impl<'a> Engine<'a> {
     pub fn aligned(&self) -> usize {
         (self.pos * 8 - self.spare as usize).div_ceil(8)
     }
+    /// Bits read so far.
+    pub fn used(&self) -> usize {
+        (self.pos * 8).saturating_sub(self.spare as usize)
+    }
     #[inline(always)]
     fn renew(&mut self, range: u32) {
         let shift = range.leading_zeros() - 23;

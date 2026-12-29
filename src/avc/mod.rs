@@ -9,6 +9,7 @@ mod inter;
 mod intra;
 mod motion;
 mod params;
+pub(crate) mod probe;
 mod read;
 mod recon;
 mod sample;
@@ -110,6 +111,9 @@ pub struct Decoder {
     /// Output group, and group and order of all delivered pictures.
     group: u32,
     ranks: Vec<(u32, i32)>,
+    /// Slices decoded, and those of them that ended exactly with their data.
+    /// Wrong parameters or damage hardly ever do.
+    pub slices: [usize; 2],
 }
 impl Decoder {
     /// Picture size and rate, once a sequence is known.
@@ -352,10 +356,20 @@ impl Decoder {
             poc: frame.poc,
             legacy: self.legacy,
         };
-        let (done, good) = match &mut frame.samples {
-            Samples::Narrow(p) => Slice::new(&input, p, motion, grid, &mut self.scratch, own).run(),
-            Samples::Wide(p) => Slice::new(&input, p, motion, grid, &mut self.scratch, own).run(),
+        let (done, good, exact) = match &mut frame.samples {
+            Samples::Narrow(p) => {
+                let mut s = Slice::new(&input, p, motion, grid, &mut self.scratch, own);
+                let (done, good) = s.run();
+                (done, good, s.exact())
+            }
+            Samples::Wide(p) => {
+                let mut s = Slice::new(&input, p, motion, grid, &mut self.scratch, own);
+                let (done, good) = s.run();
+                (done, good, s.exact())
+            }
         };
+        self.slices[0] += 1;
+        self.slices[1] += (good && exact) as usize;
         frame.damaged |= hurt || !good;
         c.frame = frame;
         c.done += done;

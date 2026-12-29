@@ -158,3 +158,53 @@ impl Lookup {
         Some(value as usize)
     }
 }
+
+/// Writes the same fields again, for headers made here.
+#[derive(Default)]
+pub(crate) struct Writer {
+    pub data: Vec<u8>,
+    /// Free bits of the last byte.
+    free: usize,
+}
+impl Writer {
+    pub fn put(&mut self, n: usize, v: usize) -> &mut Self {
+        for i in (0..n).rev() {
+            if self.free == 0 {
+                self.data.push(0);
+                self.free = 8
+            }
+            self.free -= 1;
+            if let Some(b) = self.data.last_mut() {
+                *b |= ((v >> i & 1) as u8) << self.free
+            }
+        }
+        self
+    }
+    pub fn flag(&mut self, v: bool) -> &mut Self {
+        self.put(1, v as usize)
+    }
+    /// Unsigned and signed Exp-Golomb codes.
+    pub fn ue(&mut self, v: usize) -> &mut Self {
+        let n = (v + 1).ilog2() as usize;
+        self.put(n, 0).put(n + 1, v + 1)
+    }
+    pub fn se(&mut self, v: i32) -> &mut Self {
+        self.ue(if v > 0 { 2 * v - 1 } else { -2 * v } as usize)
+    }
+    /// End a unit and separate zeros that would look like a start code.
+    pub fn unit(&mut self) -> Vec<u8> {
+        self.put(1, 1);
+        let mut out = vec![];
+        let mut zeros = 0;
+        for &v in &self.data {
+            if zeros >= 2 && v < 4 {
+                out.push(3);
+                zeros = 0
+            }
+            zeros = if v == 0 { zeros + 1 } else { 0 };
+            out.push(v)
+        }
+        *self = Self::default();
+        out
+    }
+}

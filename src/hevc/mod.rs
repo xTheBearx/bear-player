@@ -7,6 +7,7 @@ mod intra;
 mod motion;
 mod params;
 mod predict;
+pub(crate) mod probe;
 mod residual;
 mod transform;
 mod unit;
@@ -240,6 +241,9 @@ pub(crate) struct Decoder {
     pub hidden: bool,
     /// The last picture lacks slices or references.
     pub damaged: bool,
+    /// Slice segments decoded, and those of them that ended exactly with
+    /// their data. Wrong parameters or damage hardly ever do.
+    pub slices: [usize; 2],
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -257,6 +261,7 @@ impl Default for Decoder {
             poc: 0,
             hidden: false,
             damaged: false,
+            slices: [0; 2],
         }
     }
 }
@@ -531,7 +536,12 @@ impl Decoder {
                 copies: vec![],
             })
         });
-        let result = c.decode(body.get(bits.pos / 8..)?, buffers);
+        let data = body.get(bits.pos / 8..)?;
+        let result = c.decode(data, buffers);
+        self.slices[0] += 1;
+        let end = data.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+        self.slices[1] += result.is_some_and(|n| n == end) as usize;
+        let result = result.map(drop);
         if result.is_none() {
             buffers.block.fill(0);
             c.broken = true
@@ -698,7 +708,8 @@ fn select(refs: &[Reference], h: &Slice, out: &mut [Vec<Reference>; 2]) -> bool 
     true
 }
 impl Current {
-    fn decode(&mut self, data: &[u8], buffers: &mut Buffers) -> Option<()> {
+    /// Decode a slice segment. Returns the number of bytes used.
+    fn decode(&mut self, data: &[u8], buffers: &mut Buffers) -> Option<usize> {
         let (s, p, h) = (&*self.s, &*self.p, &self.h);
         let slice = self.pic.slices.len() - 1;
         let table = self.pic.slices[slice].refs;
@@ -773,13 +784,14 @@ impl Current {
                 return None;
             }
             if done {
+                let used = w.r.position();
                 self.saved = Some(Saved {
                     contexts: w.r.contexts,
                     rice: w.r.rice,
                     qp: w.qp,
                 });
                 self.above = above;
-                return Some(());
+                return Some(used);
             }
             let &(next, other) = self.order.blocks.get(at + 1)?;
             let edge = other != tile

@@ -154,6 +154,13 @@ pub fn units(data: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
     }
     (!out.is_empty()).then_some(out)
 }
+/// Size of the pictures of a temporal unit that has a sequence header.
+pub fn size(data: &[u8]) -> Option<[usize; 2]> {
+    let list = split(data)?;
+    let head = list.iter().find(|o| o.kind == 1)?;
+    let s = Sequence::parse(head.payload)?;
+    Some([s.width, s.height])
+}
 /// Whether the first frame of a temporal unit is a key frame.
 pub fn key(data: &[u8]) -> Option<bool> {
     let mut reduced = false;

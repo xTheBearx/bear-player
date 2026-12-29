@@ -141,6 +141,95 @@ pub(crate) fn interruptible<T>(
     active().ok_or("Open cancelled")?;
     result
 }
+/// Work on `n` jobs with a few threads that are cancelled together. Every
+/// thread has a state of its own. Nothing if cancelled.
+pub(crate) fn share<S, T: Send>(
+    n: usize,
+    threads: usize,
+    begin: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> T + Sync,
+) -> Option<Vec<T>> {
+    let done = race(n, threads, begin, |s, i| {
+        Err::<std::convert::Infallible, _>(work(s, i))
+    });
+    active()?;
+    Some(done.err()?.into_iter().flatten().collect())
+}
+/// The first of `n` jobs in their order that succeeds, or what the failed
+/// ones left. Later jobs may have begun in the meantime.
+pub(crate) fn race<S, T: Send, E: Send>(
+    n: usize,
+    threads: usize,
+    begin: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
+) -> Result<(usize, T), Vec<Option<E>>> {
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    let flag = CANCEL.with_borrow(|f| f.clone());
+    let next = AtomicUsize::new(0);
+    let best = AtomicUsize::new(usize::MAX);
+    let found: Mutex<Option<(usize, T)>> = Mutex::new(None);
+    let failed: Mutex<Vec<Option<E>>> = Mutex::new((0..n).map(|_| None).collect());
+    let run = || {
+        let mut state = begin();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n || i > best.load(Ordering::Relaxed) || active().is_none() {
+                break;
+            }
+            match work(&mut state, i) {
+                Ok(v) => {
+                    best.fetch_min(i, Ordering::Relaxed);
+                    let mut found = found.lock().unwrap();
+                    if found.as_ref().is_none_or(|f| f.0 > i) {
+                        *found = Some((i, v))
+                    }
+                }
+                Err(e) => failed.lock().unwrap()[i] = Some(e),
+            }
+        }
+    };
+    let threads = threads.min(n);
+    if threads < 2 {
+        run()
+    } else {
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    CANCEL.set(flag.clone());
+                    run()
+                });
+            }
+        })
+    }
+    match found.into_inner().unwrap() {
+        Some(v) => Ok(v),
+        None => Err(failed.into_inner().unwrap()),
+    }
+}
+/// Threads for work in the background.
+pub(crate) fn threads() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let set = std::env::var("BEAR_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let free = || std::thread::available_parallelism().map_or(2, |n| n.get());
+        set.unwrap_or_else(free).clamp(1, 16)
+    })
+}
+#[test]
+fn first_success_wins() {
+    let r = race(
+        100,
+        4,
+        || (),
+        |_, i| if i % 7 == 6 { Ok(i) } else { Err(i) },
+    );
+    assert_eq!(r, Ok((6, 6)));
+    let r = race(3, 4, || (), |_, i| Err::<(), _>(i));
+    assert_eq!(r, Err(vec![Some(0), Some(1), Some(2)]));
+    assert_eq!(share(5, 2, || 1, |s, i| *s + i), Some(vec![1, 2, 3, 4, 5]));
+}
 #[test]
 fn cancellation_is_scoped() {
     let err = open_interruptible(Path::new("missing"), 0, Arc::new(AtomicBool::new(true)))
