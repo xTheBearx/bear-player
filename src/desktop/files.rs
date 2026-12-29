@@ -8,6 +8,7 @@ pub enum Dialog {
     Open,
     Add,
     Folder,
+    AddFolder,
     Save,
     Subtitle,
     Playlist,
@@ -20,7 +21,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
     #[cfg(target_os = "windows")]
     let output = {
         let spec = match d {
-            Dialog::Folder => "$d=New-Object System.Windows.Forms.FolderBrowserDialog",
+            Dialog::Folder | Dialog::AddFolder => {
+                "$d=New-Object System.Windows.Forms.FolderBrowserDialog"
+            }
             Dialog::Save => {
                 "$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='M3U8|*.m3u8|M3U|*.m3u|PLS|*.pls'; $d.DefaultExt='m3u8'"
             }
@@ -35,7 +38,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
         };
-        let field = if d == Dialog::Folder {
+        let field = if matches!(d, Dialog::Folder | Dialog::AddFolder) {
             "SelectedPath"
         } else if many {
             "FileNames"
@@ -57,7 +60,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             z.args(["--multiple", "--separator=\n"]);
         }
         match d {
-            Dialog::Folder => {
+            Dialog::Folder | Dialog::AddFolder => {
                 z.arg("--directory");
             }
             Dialog::Save => {
@@ -80,7 +83,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
         z.output().or_else(|_| {
             let mut k = Command::new("kdialog");
             k.arg(match d {
-                Dialog::Folder => "--getexistingdirectory",
+                Dialog::Folder | Dialog::AddFolder => "--getexistingdirectory",
                 Dialog::Save => "--getsavefilename",
                 _ => "--getopenfilename",
             });

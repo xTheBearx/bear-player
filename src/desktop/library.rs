@@ -10,7 +10,9 @@ struct Tab {
 }
 #[derive(Default)]
 pub(super) struct Library {
+    /// The queues that are not shown, and where the shown one stands.
     parked: Vec<Tab>,
+    place: usize,
     pub name: String,
     pub query: String,
     pub filter: usize,
@@ -52,12 +54,26 @@ impl Library {
         (self.filter == 0 || category(path) == self.filter)
             && (self.query.is_empty() || filename(path).to_lowercase().contains(&self.query))
     }
-    pub fn tabs(&self) -> impl Iterator<Item = &str> {
-        self.parked.iter().map(|v| v.name.as_str())
+    /// Name and number of files of every queue, given those of the shown one.
+    pub fn tabs(&self, files: usize) -> Vec<(&str, usize)> {
+        let mut all: Vec<_> = self
+            .parked
+            .iter()
+            .map(|v| (v.name.as_str(), v.paths.len()))
+            .collect();
+        all.insert(self.place, (self.title(), files));
+        all
+    }
+    pub fn place(&self) -> usize {
+        self.place
+    }
+    /// The queue behind the shown one, or the first.
+    pub fn following(&self) -> usize {
+        (self.place + 1) % (self.parked.len() + 1)
     }
     pub fn title(&self) -> &str {
         if self.name.is_empty() {
-            "Queue"
+            "Queue 1"
         } else {
             &self.name
         }
@@ -80,39 +96,65 @@ impl Library {
     }
 }
 impl Player {
-    pub(super) fn switch_tab(&mut self, index: Option<usize>, close: bool) {
-        if let Some(i) = index
-            && i >= self.ui.lib.parked.len()
-        {
+    /// Show another queue, or a new one.
+    pub(super) fn switch_tab(&mut self, to: Option<usize>) {
+        let count = self.ui.lib.parked.len() + 1;
+        if to.is_some_and(|i| i >= count || i == self.ui.lib.place) {
             return;
         }
         self.remember();
+        let lib = &mut self.ui.lib;
         let old = Tab {
-            name: self.ui.lib.title().to_string(),
+            name: lib.title().to_string(),
             paths: std::mem::take(&mut self.list),
             idx: self.idx,
-            query: std::mem::take(&mut self.ui.lib.query),
-            filter: self.ui.lib.filter,
+            query: std::mem::take(&mut lib.query),
+            filter: lib.filter,
         };
-        let mut tab = if let Some(i) = index {
-            self.ui.lib.parked.remove(i)
-        } else {
-            Tab {
-                name: format!("Queue {}", self.ui.lib.parked.len() + 2),
-                ..Default::default()
-            }
-        };
-        if !close {
-            self.ui.lib.parked.push(old)
+        lib.parked.insert(lib.place, old);
+        if let Some(i) = to {
+            let tab = lib.parked.remove(i);
+            return self.show_tab(i, tab);
         }
+        let mut names = (1..).map(|n| format!("Queue {n}"));
+        let name = names.find(|n| lib.parked.iter().all(|t| t.name != *n));
+        let tab = Tab {
+            name: name.unwrap_or_default(),
+            ..Default::default()
+        };
+        self.show_tab(count, tab)
+    }
+    fn show_tab(&mut self, place: usize, tab: Tab) {
         self.clear();
-        self.ui.lib.name = tab.name;
-        self.ui.lib.query = tab.query;
-        self.ui.lib.filter = tab.filter;
-        self.list = std::mem::take(&mut tab.paths);
+        let lib = &mut self.ui.lib;
+        lib.place = place;
+        lib.name = tab.name;
+        lib.query = tab.query;
+        lib.filter = tab.filter;
+        self.list = tab.paths;
         if !self.list.is_empty() {
             self.load(tab.idx.min(self.list.len() - 1));
         }
+    }
+    /// Close a queue. Only when it is the shown one does the player change.
+    pub(super) fn close_tab(&mut self, i: usize) {
+        let lib = &mut self.ui.lib;
+        if lib.parked.is_empty() {
+            self.msg = "Keep one queue open".into()
+        } else if i == lib.place {
+            let next = i.min(lib.parked.len() - 1);
+            let tab = lib.parked.remove(next);
+            self.show_tab(next, tab)
+        } else if i <= lib.parked.len() {
+            lib.parked.remove(i - usize::from(i > lib.place));
+            lib.place -= usize::from(i < lib.place)
+        }
+    }
+    /// Take one file out of the queue. The others go on as they are.
+    pub(super) fn drop_file(&mut self, i: usize) {
+        self.list.remove(i);
+        self.idx -= usize::from(i < self.idx);
+        self.reset_order()
     }
     pub(super) fn sort_list(&mut self, kind: usize) {
         let mut items = std::mem::take(&mut self.list)
@@ -256,7 +298,7 @@ impl Player {
         if list.is_empty() {
             return Err("No matching tracks".into());
         }
-        self.switch_tab(None, false);
+        self.switch_tab(None);
         self.ui.lib.name = path
             .file_stem()
             .unwrap_or_default()
@@ -376,4 +418,93 @@ fn episode_names() {
     assert_eq!(episode(Path::new("Planet.S2E03.1080p.mp4")), Some((2, 3)));
     assert_eq!(episode(Path::new("Planet 1x12.mkv")), Some((1, 12)));
     assert_eq!(episode(Path::new("1920x1080.mkv")), None);
+}
+
+/// The title row of the queue and its menus, as a person uses them.
+#[cfg(test)]
+pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<PathBuf>) {
+    let press = |p: &mut Player, c: &mut WindowCanvas, wanted: &dyn Fn(&Action) -> bool| {
+        p.point(Instant::now());
+        view::draw(c, font, p).unwrap();
+        let area = p.ui.buttons.iter().rev().find(|b| wanted(&b.1)).unwrap().0;
+        let action = p.hit(area.center().x, area.center().y).unwrap();
+        assert!(wanted(&action));
+        p.action(action, c).unwrap()
+    };
+    let menu = |m| move |a: &Action| matches!(a, Action::Menu(v) if *v == m);
+    p.ingest(files.clone(), true);
+    p.wait_ready();
+    p.action(Action::Track(1), c).unwrap();
+    p.wait_ready();
+    p.seek(0.01);
+    p.wait_ready();
+    // Another file goes, and the player does not notice.
+    let pos = p.pos;
+    press(p, c, &|a| matches!(a, Action::Drop(0)));
+    assert!(p.list == files[1..] && p.idx == 0 && p.pos == pos && p.media.is_some());
+    press(p, c, &|a| matches!(a, Action::Drop(1)));
+    assert!(p.list == files[1..2] && p.idx == 0 && p.pos == pos);
+    // A new queue, and the way back.
+    press(p, c, &menu(Menu::Tabs));
+    press(p, c, &|a| matches!(a, Action::Tab(None)));
+    assert!(p.list.is_empty() && p.media.is_none());
+    view::draw(c, font, p).unwrap();
+    assert_eq!(p.ui.lib.tabs(0), [("Queue 1", 1), ("Queue 2", 0)]);
+    p.ingest(files.clone(), false);
+    p.wait_ready();
+    press(p, c, &menu(Menu::Tabs));
+    press(p, c, &|a| matches!(a, Action::Tab(Some(0))));
+    p.wait_ready();
+    assert!(p.list == files[1..2] && p.ui.lib.title() == "Queue 1");
+    p.action(p.shortcut(K::Tab, sdl2::keyboard::Mod::LCTRLMOD), c)
+        .unwrap();
+    p.wait_ready();
+    assert!(p.list == files && p.ui.lib.place() == 1);
+    // Closing one that is not shown changes nothing else. Its name is free.
+    press(p, c, &menu(Menu::Tabs));
+    press(p, c, &|a| matches!(a, Action::CloseTab(0)));
+    assert!(p.list == files && p.media.is_some() && p.ui.lib.place() == 0);
+    p.switch_tab(None);
+    assert_eq!(p.ui.lib.tabs(0), [("Queue 2", files.len()), ("Queue 1", 0)]);
+    p.close_tab(1);
+    p.wait_ready();
+    assert!(p.list == files && p.ui.lib.title() == "Queue 2");
+    p.close_tab(0);
+    assert!(p.list == files && p.msg == "Keep one queue open");
+    // The menus beside the menu of the queue, also in the lowest window.
+    let size = c.window().size();
+    for (w, h) in [size, (860, 480)] {
+        c.window_mut().set_size(w, h).unwrap();
+        for layout in [Layout::Split, Layout::Compact, Layout::Cinema] {
+            p.action(Action::View(layout), c).unwrap();
+            for side in [dials::Side::Sort, dials::Side::Saved, dials::Side::Marks] {
+                p.action(Action::Hide, c).unwrap();
+                p.action(Action::Menu(Menu::Library), c).unwrap();
+                press(p, c, &|a| matches!(a, Action::Beside(s) if *s == side));
+                view::draw(c, font, p).unwrap();
+                assert!(!p.ui.long);
+                let window = Rect::new(0, 0, w, h);
+                let (area, beside) = p.ui.beside.areas.unwrap();
+                assert!(window.contains_rect(area) && window.contains_rect(beside.unwrap()));
+            }
+            p.action(Action::Hide, c).unwrap();
+        }
+    }
+    c.window_mut().set_size(size.0, size.1).unwrap();
+    p.action(Action::View(Layout::Split), c).unwrap();
+    // The filter, and an address for the end of the queue.
+    p.action(Action::Filter(1), c).unwrap();
+    view::draw(c, font, p).unwrap();
+    let shown = |p: &Player| p.ui.buttons.iter().any(|b| matches!(b.1, Action::Track(_)));
+    assert!(!shown(p));
+    p.action(Action::Filter(0), c).unwrap();
+    press(p, c, &menu(Menu::AddTo));
+    press(p, c, &|a| matches!(a, Action::AddAddress));
+    view::draw(c, font, p).unwrap();
+    p.ui.url = "http://127.0.0.1:9/a.mp3".into();
+    p.action(Action::Connect(false), c).unwrap();
+    assert!(p.list.len() == files.len() + 1 && p.list[..files.len()] == files);
+    p.action(Action::Menu(Menu::Network), c).unwrap();
+    assert!(!p.ui.append);
+    p.action(Action::Hide, c).unwrap();
 }

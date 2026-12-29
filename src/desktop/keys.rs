@@ -26,7 +26,7 @@ impl Player {
             K::F if ctrl => Action::Menu(Menu::Search),
             K::B if ctrl => Action::Menu(Menu::Bookmark),
             K::T if ctrl => Action::Tab(None),
-            K::Tab if ctrl && self.ui.lib.tabs().next().is_some() => Action::Tab(Some(0)),
+            K::Tab if ctrl => Action::Tab(Some(self.ui.lib.following())),
             K::N if ctrl => Action::Menu(Menu::Network),
             K::O if ctrl => Action::Dialog(Dialog::Open),
             K::S | K::Y if ctrl => Action::Dialog(Dialog::Save),

@@ -71,6 +71,7 @@ enum Menu {
     Saved,
     Marks,
     Tabs,
+    AddTo,
     Recent,
     Audio,
     Sound,
@@ -104,9 +105,13 @@ enum Action {
     Adjust(picture::Adjustment),
     Key(K),
     Tab(Option<usize>),
-    CloseTab,
+    CloseTab(usize),
+    /// Take a file out of the queue.
+    Drop(usize),
+    /// Enter an address to add to the queue.
+    AddAddress,
     Sort(usize),
-    Filter,
+    Filter(usize),
     Watch,
     Name(bool),
     Store(bool),
@@ -232,6 +237,8 @@ pub struct Desktop {
     /// Switches for the view, the bands and the dynamics.
     pills: [dials::Pill; 3],
     beside: dials::Beside,
+    /// The address goes to the end of the queue.
+    append: bool,
     /// When the levels last fell, and those that stand in the text.
     heard: Option<Instant>,
     told: Option<(Instant, [f32; 31])>,
@@ -644,7 +651,10 @@ impl Player {
                     .unwrap_or_else(|| "Playlist saved".into())
             }
             Ok(mut v) if d == Dialog::Healthy => self.mend(Some(v.remove(0))),
-            Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
+            Ok(v) => self.ingest(
+                v,
+                !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),
+            ),
             Err(e) => self.msg = e,
         }
     }
@@ -690,20 +700,19 @@ impl Player {
                 self.ui.menu = old;
                 self.ui.page = page
             }
-            Action::Tab(i) => self.switch_tab(i, false),
-            Action::CloseTab => {
-                if self.ui.lib.tabs().next().is_some() {
-                    self.switch_tab(Some(0), true)
-                } else {
-                    self.msg = "Keep one queue open".into();
-                }
+            Action::Tab(i) => self.switch_tab(i),
+            Action::CloseTab(i) => self.close_tab(i),
+            Action::Drop(i) if i == self.idx => self.action(Action::Remove, c)?,
+            Action::Drop(i) if i < self.list.len() => self.drop_file(i),
+            Action::AddAddress => {
+                self.ui.append = true;
+                self.ui.menu = Some(Menu::Network)
             }
             Action::Sort(kind) => self.sort_list(kind),
             Action::Watch => self.toggle_watch(),
-            Action::Filter => {
-                self.ui.lib.filter = (self.ui.lib.filter + 1) % 4;
-                self.ui.offset = 0;
-                self.ui.menu = Some(Menu::Library);
+            Action::Filter(kind) => {
+                self.ui.lib.filter = kind;
+                self.ui.offset = 0
             }
             Action::Name(smart) => {
                 self.ui.lib.smart = smart;
@@ -739,10 +748,11 @@ impl Player {
                 self.ui.menu = Some(Menu::Servers)
             }
             Action::Connect(radio) => {
+                let replace = !self.ui.append;
                 let url = std::mem::take(&mut self.ui.url);
                 let url = url.trim();
                 if url.starts_with("rtp://") || url.starts_with("rtsp://") {
-                    self.ingest(vec![url.into()], true)
+                    self.ingest(vec![url.into()], replace)
                 } else if url.starts_with("http://") || url.starts_with("https://") {
                     self.ingest(
                         vec![PathBuf::from(if radio {
@@ -750,7 +760,7 @@ impl Player {
                         } else {
                             url.to_owned()
                         })],
-                        true,
+                        replace,
                     )
                 } else {
                     self.msg = "Enter HTTP, HTTPS, RTP or RTSP".into()
@@ -786,8 +796,10 @@ impl Player {
                 if m == Menu::Bookmark {
                     self.ui.lib.input.clear();
                 }
+                self.ui.append = false;
                 if m == Menu::Search {
                     self.ui.offset = 0;
+                    self.ui.facts = false;
                     if self.ui.full {
                         self.ui.over = Some(false)
                     } else {
@@ -1881,6 +1893,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Search,
         Menu::Saved,
         Menu::Tabs,
+        Menu::AddTo,
         Menu::Marks,
         Menu::Audio,
         Menu::Sound,
@@ -1963,7 +1976,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.open_saved(n).unwrap();
     p.wait_ready();
     assert_eq!(p.list.len(), 4);
-    p.switch_tab(Some(0), true);
+    p.close_tab(1);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
     assert_eq!(p.list[p.idx], path);
@@ -2005,6 +2018,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.tick(10.1).unwrap();
     p.wait_ready();
     assert_eq!(p.idx, 1);
+    let films = ["a", "b", "c"].map(|n| dir.join(format!("{n}.y4m")));
+    library::exercise(p, &mut c, &font, films.to_vec());
     p.clear();
     p.ui = Desktop::default();
     let wave = dir.join("song.wav");

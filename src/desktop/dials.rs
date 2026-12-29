@@ -77,19 +77,22 @@ impl Pill {
         to + (self.from - to) * (1. - part).powi(3)
     }
 }
-/// Menus beside the File menu.
+/// Menus beside the File menu and the menu of the queue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Side {
     From,
     This,
     Lists,
+    Sort,
+    Saved,
+    Marks,
 }
 /// The open one, and the one that the mouse asks for.
 #[derive(Default)]
 pub struct Beside {
     pub open: Option<Side>,
     wanted: Option<(Option<Side>, Instant)>,
-    /// Places of the File menu and of the one beside it as last drawn.
+    /// Places of the menu and of the one beside it as last drawn.
     pub areas: Option<(Rect, Option<Rect>)>,
 }
 impl Beside {
@@ -377,9 +380,9 @@ impl Player {
             self.ui.told = Some((now, levels))
         }
     }
-    /// Open and close the menus beside the File menu.
+    /// Open and close the menus beside another menu.
     pub(super) fn point(&mut self, now: Instant) {
-        if self.ui.menu != Some(Menu::Files) {
+        if !matches!(self.ui.menu, Some(Menu::Files | Menu::Library)) {
             self.ui.beside = Beside::default();
             return;
         }
