@@ -149,7 +149,7 @@ damaged! {
 }
 #[test]
 fn taps_keep_sums_small() {
-    // Needed by `mc::term8`.
+    // Needed by `simd::sums8`.
     let all = vp8::taps().chain(vp9::taps()).chain(av1::taps());
     for f in all {
         assert_eq!(f.iter().sum::<i16>(), 128);

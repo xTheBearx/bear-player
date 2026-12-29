@@ -45,7 +45,7 @@ pub struct Worker<'a> {
     pub slice: u16,
     pub tile: u16,
     pub qp: i32,
-    pub predicted: &'a mut [predict::Samples; 2],
+    pub predicted: &'a mut predict::Room,
     pub block: &'a mut transform::Block,
     pub luma: &'a mut transform::Block,
     pub state: State,

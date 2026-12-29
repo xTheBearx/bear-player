@@ -180,6 +180,50 @@ fn select(mask: L, a: L, b: L) -> L {
 fn spread(a: L, b: L, high: L) -> L {
     std::array::from_fn(|i| (a[i] - b[i]).abs().max(high[i]))
 }
+/// Average each of the `n` lines on both sides of an edge with those around
+/// it, the `2 * twice + 1` nearest of which count twice.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn average(
+    p: &[L; 7],
+    q: &[L; 7],
+    np: &mut [L; 7],
+    nq: &mut [L; 7],
+    n: i32,
+    twice: i32,
+    shift: u32,
+    mask: L,
+) {
+    // Lines in order from the far left to the far right.
+    let line = |i: i32| {
+        let i = i.clamp(-n - 1, n);
+        if i < 0 {
+            p[(-1 - i) as usize]
+        } else {
+            q[i as usize]
+        }
+    };
+    // Sum of the 2 * n + 1 nearest lines, starting left of the first.
+    let mut near = [1 << shift >> 1; 4];
+    for j in -2 * n - 1..0 {
+        near = map2(near, line(j), |s, v| s + v);
+    }
+    for i in -n..n {
+        near = map2(near, line(i + n), |s, v| s + v);
+        near = map2(near, line(i - n - 1), |s, v| s - v);
+        let mut sum = near;
+        for j in -twice..=twice {
+            sum = map2(sum, line(i + j), |s, v| s + v);
+        }
+        let v = sum.map(|v| v >> shift);
+        let o = if i < 0 {
+            &mut np[(-1 - i) as usize]
+        } else {
+            &mut nq[i as usize]
+        };
+        *o = select(mask, v, *o);
+    }
+}
 vectorized! {
     /// Filter four lines across an edge. `step` holds the distances between
     /// samples across and along it.
@@ -227,8 +271,7 @@ vectorized! {
             }
             flat2 = map2(d, flat, |d, on| (d <= one) as i32 & on);
         }
-        let (np, nq) = (p, q);
-        let (mut np, mut nq) = (np, nq);
+        let (mut np, mut nq) = (p, q);
         if flat != [1; 4] {
             let low = -(1 << (e.depth - 1));
             let clamp = |v: i32| v.clamp(low, -low - 1);
@@ -249,36 +292,15 @@ vectorized! {
                 nq[i] = select(on, nq[i], q[i]);
             }
         }
-        // Lines in order from the far left to the far right.
-        let line = |i: i32| if i < 0 { p[(-1 - i) as usize] } else { q[i as usize] };
-        let mut wide = |n: i32, twice: i32, shift: u32, mask: L| {
-            let line = |i: i32| line(i.clamp(-n - 1, n));
-            // Sum of the 2 * n + 1 nearest lines, starting left of the first.
-            let mut near = [1 << shift >> 1; 4];
-            for j in -2 * n - 1..0 {
-                near = map2(near, line(j), |s, v| s + v);
-            }
-            for i in -n..n {
-                near = map2(near, line(i + n), |s, v| s + v);
-                near = map2(near, line(i - n - 1), |s, v| s - v);
-                let mut sum = near;
-                for j in -twice..=twice {
-                    sum = map2(sum, line(i + j), |s, v| s + v);
-                }
-                let v = sum.map(|v| v >> shift);
-                let o = if i < 0 { &mut np[(-1 - i) as usize] } else { &mut nq[i as usize] };
-                *o = select(mask, v, *o);
-            }
-        };
         if flat != [0; 4] {
             if taps == 6 {
-                wide(2, 1, 3, flat);
+                average(&p, &q, &mut np, &mut nq, 2, 1, 3, flat);
             } else {
-                wide(3, 0, 3, flat);
+                average(&p, &q, &mut np, &mut nq, 3, 0, 3, flat);
             }
         }
         if flat2 != [0; 4] {
-            wide(6, 1, 4, flat2);
+            average(&p, &q, &mut np, &mut nq, 6, 1, 4, flat2);
         }
         let n = if flat2 != [0; 4] { 6 } else if flat != [0; 4] { reach.min(4) - 1 } else { 2 };
         for i in 0..n {

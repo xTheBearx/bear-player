@@ -295,7 +295,7 @@ struct Current {
     tasks: Vec<Task>,
 }
 struct Buffers {
-    predicted: [predict::Samples; 2],
+    predicted: predict::Room,
     block: transform::Block,
     luma: transform::Block,
     copies: Vec<Vec<u16>>,
@@ -304,7 +304,7 @@ struct Buffers {
 impl Default for Buffers {
     fn default() -> Self {
         Self {
-            predicted: [[0; predict::ROW * predict::ROW]; 2],
+            predicted: Default::default(),
             block: [0; 1024],
             luma: [0; 1024],
             copies: vec![],
