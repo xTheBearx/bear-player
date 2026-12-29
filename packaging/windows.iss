@@ -37,6 +37,8 @@ Source: "..\target\release\signed\bear-player.exe"; DestDir: "{app}"; Flags: ign
 #else
 Source: "..\target\release\bear-player.exe"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"
 Source: "..\README.md"; DestDir: "{app}"
 Source: "..\DECODERS.md"; DestDir: "{app}"
 Source: "..\STANDARDS.md"; DestDir: "{app}"

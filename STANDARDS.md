@@ -9,7 +9,7 @@ This first survey uses [VLC desktop MIME registrations](https://github.com/video
 - Also looking for authoritative legacy references for RealPix, RAM, NSV, GVP, SHOUTcast Ultravox, ICY metadata, SWF, VobSub and Blu-ray PGS. Full DV and MXF standards may require publisher access.
 - De facto formats such as SRT, SSA/ASS, M3U and PLS have useful descriptions and examples. No single complete normative standard was established for each. HLS only covers a particular extended M3U application.
 
-These are search gaps, not claims that publications do not exist. Please provide document identifiers, public links or material you can share. Decoder implementation should use specifications and independently generated test vectors. External decoder source is outside this project's design.
+These are search gaps, not claims that publications do not exist. Please provide document identifiers, public links or material you can share. Decoder implementation should use specifications and independently generated test vectors. Some decoders were nevertheless written with the source of FFmpeg as a reference. [DECODERS.md](DECODERS.md#numerical-data-and-references) names them.
 
 ## Reference index
 

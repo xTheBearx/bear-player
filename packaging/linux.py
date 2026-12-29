@@ -37,8 +37,16 @@ MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mp
     shutil.copy(root / "packaging/icon.png", staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png")
     binary = target / "bear-player"
     shutil.copy2(binary, staging / "usr/bin/bear-player")
-    for file in ("README.md", "DECODERS.md", "STANDARDS.md", "ROADMAP.md", "packaging/bindings.txt"):
+    for file in ("README.md", "DECODERS.md", "STANDARDS.md", "ROADMAP.md", "LICENSE", "THIRD-PARTY.txt", "packaging/bindings.txt"):
         shutil.copy(root / file, staging / "usr/share/doc/bear-player")
+    (staging / "usr/share/doc/bear-player/copyright").write_text("""Bear Player
+Copyright (C) 2026 xTheBearx and contributors
+Source: https://github.com/xTheBearx/bear-player
+
+Licensed under the GNU General Public License, version 3 or later, whose text
+is in /usr/share/common-licenses/GPL-3. The notices of others are in
+THIRD-PARTY.txt beside this file.
+""")
     subprocess.run(["dpkg-deb", "--build", "--root-owner-group", staging, dest], check=True)
     check = Path(tmp) / "verify"
     subprocess.run(["dpkg-deb", "--extract", dest, check], check=True)

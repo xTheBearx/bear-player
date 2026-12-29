@@ -63,7 +63,7 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ### Tagged Windows releases
 
-Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
+Publish a GitHub release for a tag matching the Cargo version, such as `v0.5.0`. Only published releases trigger the workflow. The release page then offers the installers together with the license and the notices of others. After the build and tests, a separate hosted Windows runner uses the `release-signing` environment, restricted to `v*` tags. The environment holds the password-protected PFX as the `BEAR_PFX_BASE64` secret, its independent `BEAR_PFX_PASSWORD` secret and the public `BEAR_CERT_SHA256` variable. Limit tag creation and workflow edits to trusted maintainers. A compromised signing job could access both secrets.
 
 The job checks the fingerprint, signs the player, installer and uninstaller with SHA-256 and requests RFC 3161 timestamps. It temporarily trusts the public certificate only on the disposable runner. It removes the private key before testing installation. Signing or verification failure stops publication of the assets. End-user trust settings stay unchanged. The updater verifies the GitHub asset digest and does not pin this certificate.
 
@@ -551,3 +551,11 @@ and threshold crossings, which are checked against decoded reference samples
 and container timestamps. Two tests deliberately advance or delay audio by
 60 ms. The tolerance is one millisecond on the decoded timeline. Device
 latency and physical display timing require separate checks.
+
+## License
+
+Copyright (C) 2026 xTheBearx and contributors
+
+Bear Player is free software: you can redistribute it and change it under the terms of the [GNU General Public License](LICENSE), version 3 or any later version. It comes without any warranty.
+
+It contains tables from FFmpeg and x264, and some decoders were written with the source of FFmpeg as a reference. [DECODERS.md](DECODERS.md#numerical-data-and-references) says which, and [THIRD-PARTY.txt](THIRD-PARTY.txt) holds the notices of the authors and of the libraries in use. `python3 packaging/notices.py` writes that file anew after a change of dependencies. The license does not cover patents that others may hold on video and sound formats.
