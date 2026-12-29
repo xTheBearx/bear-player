@@ -180,7 +180,7 @@ fn map(items: &[(&CStr, P)]) -> P {
 fn picture() -> P {
     unsafe {
         let list = g_variant_builder_new(c"a(iiay)".as_ptr());
-        let Some((rgb, n)) = super::icon() else {
+        let Some((rgba, n)) = super::icon() else {
             let empty = g_variant_builder_end(list);
             g_variant_builder_unref(list);
             return empty;
@@ -189,10 +189,9 @@ fn picture() -> P {
             let k = n / size;
             let bytes = g_variant_builder_new(c"ay".as_ptr());
             for i in 0..size * size {
-                g_variant_builder_add(bytes, c"y".as_ptr(), 255i32);
-                for c in 0..3 {
-                    let at = |j| 3 * ((i / size * k + j / k) * n + i % size * k + j % k) + c;
-                    let sum: usize = (0..k * k).map(|j| rgb[at(j)] as usize).sum();
+                for c in [3, 0, 1, 2] {
+                    let at = |j| 4 * ((i / size * k + j / k) * n + i % size * k + j % k) + c;
+                    let sum: usize = (0..k * k).map(|j| rgba[at(j)] as usize).sum();
                     g_variant_builder_add(bytes, c"y".as_ptr(), (sum / (k * k)) as i32)
                 }
             }

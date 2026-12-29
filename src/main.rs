@@ -668,13 +668,13 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         .map_err(|e| e.to_string())?;
     // Windows takes the icon of the program file, which has more sizes.
     #[cfg(not(windows))]
-    if let Some((mut rgb, n)) = desktop::icon()
+    if let Some((mut rgba, n)) = desktop::icon()
         && let Ok(s) = sdl2::surface::Surface::from_data(
-            &mut rgb,
+            &mut rgba,
             n as u32,
             n as u32,
-            3 * n as u32,
-            sdl2::pixels::PixelFormatEnum::RGB24,
+            4 * n as u32,
+            sdl2::pixels::PixelFormatEnum::RGBA32,
         )
     {
         window.set_icon(s)

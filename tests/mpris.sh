@@ -38,7 +38,7 @@ wait_property Position 12000000
 call_player "$prop.Set" "$player" Volume '<0.25>'
 wait_property Volume 0.25
 gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap | grep -q '(32, 32, \[byte 0xff'
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap | grep -q '(32, 32, \[byte 0x00'
 wait_property PlaybackStatus Playing
 # Verify command routing on the same stereo/visual cue used on real devices.
 call_player "$player.Next"
