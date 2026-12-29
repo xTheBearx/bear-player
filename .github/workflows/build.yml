@@ -77,6 +77,12 @@ jobs:
         with:
           name: windows-input
           path: target/release
+      # The signed list of installers covers the Linux packages as well.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: bear-player-*
+          path: target/release
+          merge-multiple: true
       - name: Sign and verify player, installer and uninstaller
         shell: pwsh
         env:
@@ -86,7 +92,7 @@ jobs:
         run: |
           .\packaging\windows.ps1 -ReleaseSign
           New-Item -ItemType Directory -Path verified | Out-Null
-          Copy-Item target/release/signed/bear-player.exe,target/release/bear-player-setup.exe,target/release/Bear-Player.cer,THIRD-PARTY.txt verified/
+          Copy-Item target/release/signed/bear-player.exe,target/release/bear-player-setup.exe,target/release/Bear-Player.cer,target/release/bear-player-update.txt,THIRD-PARTY.txt verified/
           Copy-Item LICENSE verified/LICENSE.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -121,6 +127,15 @@ jobs:
             test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
             packages+=("$deb")
           done
+          # The player checks this list before it installs an update.
+          list=installers/bear-player-update.txt
+          openssl x509 -inform DER -in installers/Bear-Player.cer -pubkey -noout > "$RUNNER_TEMP/key"
+          sed '$d' "$list" > "$RUNNER_TEMP/signed"
+          tail -n 1 "$list" | sed -n 's/^signature //p' | base64 -d > "$RUNNER_TEMP/signature"
+          openssl dgst -sha256 -verify "$RUNNER_TEMP/key" -signature "$RUNNER_TEMP/signature" "$RUNNER_TEMP/signed"
+          test "$(head -n 1 "$list")" = "Bear Player update $version"
+          (cd installers && tail -n +2 "$RUNNER_TEMP/signed" | sha256sum --check --strict)
+          packages+=("$list")
           gh release upload "$TAG" "${packages[@]}" --repo "$GITHUB_REPOSITORY"
       - name: Add platform download links to the release notes
         env:

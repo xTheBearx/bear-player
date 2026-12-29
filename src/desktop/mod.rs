@@ -15,6 +15,7 @@ mod look;
 mod mend;
 pub(super) mod picture;
 use look::Look;
+mod signature;
 mod updates;
 mod upnp;
 mod view;
