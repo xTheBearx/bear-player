@@ -2,7 +2,7 @@
 
 An early Rust desktop media player for Windows and Linux. Drop files onto the player or pass paths on the command line. The queue plays in order. Click a track to switch, scroll the list, or click the timeline to seek.
 
-All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. Fontdue rasterizes interface text. There is no system codec fallback.
+All audio and video decoding, container parsing, playlist parsing and caption timing are implemented in this repository. SDL2 provides windowing, events, RGB presentation and PCM output. It is the only library inside the player that is not written in Rust. On Linux, zbus speaks to the desktop for media keys and the tray. There is no system codec fallback.
 
 The current development build adds background loading and decoding, variable-rate AVC playback, frame stepping and A–B repeat. See the [implementation checklist](ROADMAP.md). See [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
 

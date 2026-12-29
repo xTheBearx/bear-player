@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy G_DEBUG=fatal-criticals
+export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 PYTHONPATH=tests python3 - "$work/hidden.y4m" <<'PY'
@@ -9,9 +9,11 @@ from desktop_check import fixture, Path
 fixture(Path(sys.argv[1]).with_name('cue.avi'))
 open(sys.argv[1],"wb").write(b"YUV4MPEG2 W16 H16 F10:1 C420\n"+(b"FRAME\n"+bytes([128])*384)*500)
 PY
+gdbus monitor --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /org/mpris/MediaPlayer2 > "$work/signals" &
+monitor=$!
 target/debug/bear-player --private "$work/hidden.y4m" "$work/cue.avi" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'kill "$pid" "$monitor" 2>/dev/null || true; rm -rf "$work"' EXIT
 call_player(){
     gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /org/mpris/MediaPlayer2 --method "$@" --timeout 5
 }
@@ -82,6 +84,51 @@ wait_property Position 'int64 0>'
 wait_property CanPlay true
 call_player "$player.Play"
 wait_property PlaybackStatus Playing
+# What is set can be read at once, and the last of many settings counts.
+for volume in 0.75 0.1 0.9 0.5; do
+    call_player "$prop.Set" "$player" Volume "<$volume>" > /dev/null
+done
+call_player "$prop.Get" "$player" Volume | grep '<0.5>'
+wait_property Volume 0.5
+# Others hear of jumps and changes.
+wait_signal(){
+    for n in $(seq 1 100); do
+        if grep -q -- "$1" "$work/signals"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "No signal like $1" >&2
+    return 1
+}
+wait_signal 'Player.Seeked (int64 12000000,)'
+wait_signal "PropertiesChanged ('$player', {.*'PlaybackStatus': <'Paused'>"
+wait_signal "PropertiesChanged ('$player', {.*'Volume': <0.5>"
+# A second player gets the name when the first one ends.
+target/debug/bear-player --private "$work/cue.avi" &
+second=$!
+trap 'kill "$pid" "$second" "$monitor" 2>/dev/null || true; rm -rf "$work"' EXIT
+wait_property CanGoNext true
+sleep 1
+call_player "$prop.Get" "$player" CanGoNext | grep true
 call_player org.mpris.MediaPlayer2.Quit
+wait "$pid"
+wait_property CanGoNext false
+call_player org.mpris.MediaPlayer2.Quit
+wait "$second"
+kill "$monitor"
+# The film goes on when the bus ends.
+{ read -r address; read -r daemon; } < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+DBUS_SESSION_BUS_ADDRESS=$address target/debug/bear-player --private "$work/hidden.y4m" &
+pid=$!
+trap 'kill "$pid" "$daemon" 2>/dev/null || true; rm -rf "$work"' EXIT
+DBUS_SESSION_BUS_ADDRESS=$address wait_property PlaybackStatus Playing
+kill "$daemon"
+sleep 1
+if [[ ! "$(ps -o stat= -p "$pid")" =~ ^[RSD] ]]; then
+    echo "The player ended with the bus" >&2
+    exit 1
+fi
+kill "$pid"
 wait "$pid"
 trap 'rm -rf "$work"' EXIT

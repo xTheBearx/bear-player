@@ -1,7 +1,6 @@
 use super::*;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
-#[allow(unsafe_code)]
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
