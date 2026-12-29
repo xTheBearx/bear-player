@@ -445,10 +445,12 @@ fn blend<const N: usize>(
         }
     }
     for (y, o) in out.chunks_exact_mut(SIDE).take(h).enumerate() {
-        let (p, q) = (&temp[y], &temp[y + 1]);
-        for (i, o) in o[..N].iter_mut().enumerate() {
-            *o = (((16 - b) * p[i] + b * q[i] + 8) >> 4) as i16
+        let (p, q) = (temp[y], temp[y + 1]);
+        let mut line = [0i16; N];
+        for i in 0..N {
+            line[i] = (((16 - b) * p[i] + b * q[i] + 8) >> 4) as i16
         }
+        o[..N].copy_from_slice(&line)
     }
 }
 /// How to turn predictions into samples: weights, rounding, shift and offset.
