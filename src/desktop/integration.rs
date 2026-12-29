@@ -145,8 +145,8 @@ fn dispatch(
             {
                 p.seek(t)
             }
-            Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., 1.),
-            Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., 1.),
+            Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., LOUDEST),
+            Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., LOUDEST),
             Command::Speed(v) if v.is_finite() => {
                 p.speed = v.clamp(0.5, 2.);
                 p.seek(p.pos)

@@ -201,7 +201,7 @@ impl Transport {
     }
     #[zbus(property)]
     fn set_volume(&self, value: f64) -> Result<(), Error> {
-        let value = finite(value)?.clamp(0., 1.) as f32;
+        let value = finite(value)?.clamp(0., crate::LOUDEST as f64) as f32;
         let command = Command::Volume(value);
         self.0.set(command, |s| s.volume = value as f64);
         Ok(())
@@ -587,7 +587,7 @@ mod tests {
             ended,
         };
         assert_eq!(native.tick(&State::default()).len(), 2);
-        assert_eq!((player.volume(), player.rate()), (1., 0.5));
+        assert_eq!((player.volume(), player.rate()), (1.5, 0.5));
         assert!(native.tick(&State::default()).is_empty());
         assert_eq!(player.volume(), 0.);
     }

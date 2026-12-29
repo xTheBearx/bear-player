@@ -28,6 +28,8 @@ const GRAY: Color = Color::RGB(162, 176, 196);
 const PANEL: Color = Color::RGB(25, 33, 47);
 const BG: Color = Color::RGB(14, 14, 14);
 const QUEUE_FRAMES: u32 = 6144;
+/// Half as loud again as the file.
+const LOUDEST: f32 = 1.5;
 struct Player {
     ui: desktop::Desktop,
     list: Vec<PathBuf>,
@@ -51,6 +53,7 @@ struct Player {
     next: transition::Next,
     fade: u8,
     sound: dsp::Sound,
+    boost: dsp::Boost,
     stretch: dsp::Stretch,
     device: Option<String>,
 }
@@ -373,13 +376,8 @@ impl Player {
                     self.audio.spec().freq as f32,
                 );
                 dsp::route(
-                    pair.map(|v| {
-                        if v.is_finite() {
-                            (v * self.volume).clamp(-1., 1.)
-                        } else {
-                            0.
-                        }
-                    }),
+                    self.boost
+                        .apply(pair, self.volume, self.audio.spec().freq as f32),
                     self.audio.spec().channels,
                     &mut data,
                 );
@@ -552,7 +550,9 @@ impl Player {
                 self.volume = if k == K::M {
                     if self.volume == 0. { 0.8 } else { 0. }
                 } else {
-                    (self.volume + if k == K::Up { 0.05 } else { -0.05 }).clamp(0., 1.)
+                    let volume = self.volume + if k == K::Up { 0.05 } else { -0.05 };
+                    // Steps meet 0, 100 and 150 % exactly.
+                    ((volume * 100.).round() / 100.).clamp(0., LOUDEST)
                 }
             }
             K::Minus | K::Equals => {
@@ -662,6 +662,9 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         )
         .find_map(|p| Font::from_bytes(fs::read(p).ok()?))
         .ok_or("Set BEAR_FONT to a TrueType font")?;
+    // The click that brings the window to the front counts as well. Otherwise
+    // a double click there is only a single one if another program was active.
+    sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
     let ctx = sdl2::init()?;
     let mut window = ctx
         .video()?
@@ -696,6 +699,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         next: Default::default(),
         fade: 0,
         sound: Default::default(),
+        boost: Default::default(),
         stretch: Default::default(),
         device: None,
         list: vec![],
@@ -734,6 +738,7 @@ mod tests {
             next: Default::default(),
             fade: 0,
             sound: Default::default(),
+            boost: Default::default(),
             stretch: Default::default(),
             device: None,
             list: vec![],

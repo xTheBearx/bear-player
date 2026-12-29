@@ -234,18 +234,20 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Seek 5 seconds | Left, Right |
 | Seek 3 seconds, 10 seconds, 1 minute, 5 minutes | Shift, Alt, Ctrl or Ctrl+Alt with Left, Right |
 | Cycle audio crossfade | Z |
-| Volume, mute | Up, Down or the mouse wheel on the picture, M |
+| Volume up to 150%, mute | Up, Down or the mouse wheel on the picture, M |
 | Speed 0.25–3× | Minus, Equals or Plus |
 | Picture options, cycle deinterlacing | V, D |
 | Chapter menu, previous or next chapter | J, Page Up or Shift+P, Page Down or Shift+N |
 | Save PNG frame or contact sheet | F8 or Shift+S, F9 |
 | Picture in picture, pin or unpin window | Y, U |
 | Toggle captions, earlier, later | C or Shift+V, G, H |
-| Toggle fullscreen | F, F11 or a double click on the picture |
+| Toggle fullscreen | F, F11 or a double click on the picture, also while another program is active |
 | Close menu / leave fullscreen / quit | Escape |
 | Quit | Ctrl+Q |
 
 Where a key was free, it does the same as in VLC.
+
+The volume goes up to 150%, and the slider has a mark at 100%. Beyond the mark, a limiter holds back passages that would become too loud, so that they do not crackle. On the full screen, the upper right corner shows the volume for a moment after every change, without bringing up the other controls.
 
 In the menus for video and sound, Tab goes from slider to slider and the arrow keys move the chosen one. On the line of the equalizer Left and Right choose the frequency, Up and Down change it. The mouse wheel moves the slider under the mouse, unless the menu is longer than the window and has to scroll. A double click puts a slider or a point back.
 

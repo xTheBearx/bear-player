@@ -214,6 +214,58 @@ impl Sound {
         x
     }
 }
+/// Sound that is louder than in the file. What would be cut off at the loudest
+/// possible level is held back smoothly instead.
+#[derive(Default)]
+pub struct Boost {
+    peak: f32,
+    /// Samples for which the peak still counts in full.
+    hold: u32,
+}
+impl Boost {
+    pub fn apply(&mut self, x: Pair, volume: f32, rate: f32) -> Pair {
+        let x = x.map(|v| if v.is_finite() { v * volume } else { 0. });
+        if volume <= 1. {
+            self.peak = 0.
+        } else {
+            // It follows a peak at once, stays until the next one of a low tone
+            // and then lets go within a fifth of a second.
+            let now = x[0].abs().max(x[1].abs());
+            if now >= self.peak {
+                self.peak = now;
+                self.hold = (rate / 50.) as u32
+            } else if self.hold > 0 {
+                self.hold -= 1
+            } else {
+                self.peak = now.max(self.peak * (1. - 5. / rate))
+            }
+        }
+        x.map(|v| (v / self.peak.max(1.)).clamp(-1., 1.))
+    }
+}
+#[test]
+fn boost_does_not_cut_off() {
+    let wave = |i: usize, hz: f64| (i as f64 * hz * std::f64::consts::TAU / 48000.).sin() as f32;
+    let tone = |i: usize, size: f32| [wave(i, 440.) * size; 2];
+    // Soft sound becomes louder by exactly that much.
+    let mut boost = Boost::default();
+    for i in 0..48000 {
+        let [x, _] = tone(i, 0.6);
+        let y = boost.apply([x; 2], 1.5, 48000.);
+        assert!((y[0] - x * 1.5).abs() < 1e-6)
+    }
+    // Up to 100 % nothing changes.
+    assert_eq!(boost.apply([0.9, -0.3], 1., 48000.), [0.9, -0.3]);
+    // A loud tone keeps its shape.
+    for hz in [40., 440., 5000.] {
+        let mut boost = Boost::default();
+        for i in 0..96000 {
+            let [y, _] = boost.apply([wave(i, hz); 2], 1.5, 48000.);
+            assert!(y.abs() <= 1.);
+            assert!(i < 4800 || (y - wave(i, hz)).abs() < 0.005, "{hz} {i}")
+        }
+    }
+}
 pub fn route([l, r]: Pair, n: u8, data: &mut Vec<f32>) {
     let mid = (l + r) * 0.5;
     let side = (l - r) * 0.5;

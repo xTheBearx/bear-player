@@ -256,6 +256,9 @@ pub struct Desktop {
     pub scrub: bool,
     /// Left end and width of the volume control while it is held.
     dial: Option<(i32, i32)>,
+    /// The volume as last seen, and when it was changed.
+    volume: Option<f32>,
+    loud: Option<Instant>,
     /// The side panel shows what the file is.
     facts: bool,
     scroll: usize,
@@ -1172,7 +1175,20 @@ impl Player {
     }
     fn slide(&mut self, x: i32) {
         if let Some((left, width)) = self.ui.dial {
-            self.volume = ((x - left) as f32 / width as f32).clamp(0., 1.);
+            let volume = (x - left) as f32 / width as f32 * LOUDEST;
+            // The mark at 100 % is easy to meet.
+            self.volume = if (volume - 1.).abs() < 0.04 {
+                1.
+            } else {
+                volume.clamp(0., LOUDEST)
+            }
+        }
+    }
+    /// Show the volume for a while whenever it changes, by whatever means.
+    fn watch_volume(&mut self, asked: bool) {
+        let old = self.ui.volume.replace(self.volume);
+        if asked || old.is_some_and(|v| v != self.volume) {
+            self.ui.loud = Some(Instant::now())
         }
     }
     /// Open the current file again, for example after more of it has arrived.
@@ -1402,6 +1418,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         });
         let mut outputs_changed = false;
         for e in list {
+            let before = (activity, p.ui.hidden);
             if matches!(
                 e,
                 Event::MouseMotion { .. }
@@ -1701,6 +1718,13 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             if let Err(e) = p.action(action, &mut c) {
                 p.msg = e
             }
+            if matches!(action, Action::Key(K::Up | K::Down | K::M)) {
+                p.watch_volume(true);
+                if before.1 {
+                    // The volume shows by itself, without all of the controls.
+                    (activity, p.ui.hidden) = before
+                }
+            }
             if matches!(
                 action,
                 Action::Dialog(_) | Action::Recent(_) | Action::Audio(_) | Action::Track(_)
@@ -1712,6 +1736,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         if outputs_changed && p.ui.menu == Some(Menu::Devices) {
             p.refresh_devices();
         }
+        p.watch_volume(false);
         let now = Instant::now();
         p.ui.hidden = p.ui.pip.is_some()
             || p.ui.full
@@ -1992,7 +2017,16 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     ));
     p.ui.dial = Some((area.x(), area.width() as i32));
     p.slide(area.right() + 50);
+    assert_eq!(p.volume, LOUDEST);
+    p.slide(area.x() + area.width() as i32 * 2 / 3 + 1);
     assert_eq!(p.volume, 1.);
+    // The keys go on from there in steps, up to the same end.
+    for (key, count, end) in [(K::Up, 3, 1.15), (K::Up, 30, LOUDEST), (K::Down, 10, 1.)] {
+        for _ in 0..count {
+            p.action(Action::Key(key), &mut c).unwrap()
+        }
+        assert_eq!(p.volume, end)
+    }
     p.slide(area.left() - 50);
     assert_eq!(p.volume, 0.);
     p.volume = before;
