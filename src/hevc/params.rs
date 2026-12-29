@@ -536,6 +536,8 @@ pub struct Slice {
     pub denom: [usize; 2],
     pub weights: [Vec<[(i32, i32); 3]>; 2],
     pub col: Option<(usize, usize)>,
+    /// The end of the header was marked as it must be.
+    pub aligned: bool,
 }
 impl Slice {
     /// Read the picture order count, leaving out everything after it.
@@ -612,8 +614,8 @@ impl Slice {
             r.skip(n * 8)?
         }
         // byte_alignment(): a one followed by zeros.
-        r.skip(1)?;
-        r.skip(r.pos.wrapping_neg() % 8)?;
+        let one = r.flag()?;
+        h.aligned = one && r.get(r.pos.wrapping_neg() % 8)? == 0;
         Some(h)
     }
     fn independent(

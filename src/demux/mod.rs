@@ -394,7 +394,7 @@ pub(crate) enum Joined {
     },
 }
 impl Joined {
-    fn entries(&self) -> &[(u64, u64, u32)] {
+    pub fn entries(&self) -> &[(u64, u64, u32)] {
         match self {
             Self::Chunks(e) => e,
             Self::Transport { entries, .. } => entries,
@@ -642,7 +642,7 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
                     Err(mp4::reason(input))
                 }
             };
-        } else if let Some(step) = ts::step(input, &head) {
+        } else if let Some(step) = ts::step(input, blank) {
             ts::transport(input, step)
         } else if head.starts_with(&[0, 0, 1, 0xba])
             || blank && is(&["mpg", "mpeg", "vob", "m2p", "vro"])
@@ -657,9 +657,19 @@ pub(crate) fn open(input: &mut Input, name: &str, suspect: bool) -> Result<Optio
         } else if is(&["obu"]) || head.starts_with(&[0x12, 0, 0x0a]) {
             raw::obu(input)
         } else {
-            let video = raw::elementary(input, &head);
-            match video {
+            let found = match raw::elementary(input, &head) {
                 None if holes.any() => raw::sound(input),
+                v => v,
+            };
+            // Damage may cover the start. The name tells what to look for.
+            match found {
+                None if is(&["ts", "m2ts", "mts", "m2t", "tp", "trp"]) => {
+                    ts::step(input, true).and_then(|step| ts::transport(input, step))
+                }
+                None if is(&["mpg", "mpeg", "vob", "m2p", "vro"]) => ts::program(input),
+                None if is(&["mkv", "webm", "mka", "mk3d"]) => mkv::parse(input),
+                None if is(&["avi", "divx"]) => avi::parse(input),
+                None if is(&["flv"]) => flv::parse(input),
                 v => v,
             }
         };

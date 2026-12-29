@@ -11,6 +11,7 @@ mod inter;
 mod intra;
 mod motion;
 mod params;
+pub(crate) mod probe;
 mod read;
 mod recon;
 mod sample;
@@ -168,6 +169,9 @@ pub struct Decoder {
     pub card: Option<Session>,
     /// The unit being read, for the card.
     raw: Vec<u8>,
+    /// Slices decoded at once, and those of them that ended exactly with their
+    /// data. Wrong parameters or damage hardly ever do.
+    pub slices: [usize; 2],
 }
 impl Decoder {
     /// Picture size and rate, once a sequence is known.
@@ -411,9 +415,11 @@ impl Decoder {
         let work = self.prepare(&sps, pps, h)?;
         let mut bench = self.shop.tools.take::<Bench>();
         let c = self.current.as_mut()?;
-        let (done, good) =
+        let (done, good, exact) =
             work.decode(&sps, readers, lost, &mut c.canvas, &mut bench.scratch, None);
         self.shop.tools.give(bench);
+        self.slices[0] += 1;
+        self.slices[1] += (good && exact) as usize;
         c.frame.damaged |= !good;
         c.done += done;
         let c = self.current.as_mut()?;
@@ -960,7 +966,8 @@ impl Current {
     }
 }
 impl Work {
-    /// Decode the macroblocks of a slice.
+    /// Decode the macroblocks of a slice. Returns their number, whether they
+    /// are fine and whether they used all of the data.
     fn decode(
         &self,
         sps: &Sps,
@@ -969,7 +976,7 @@ impl Work {
         canvas: &mut Canvas,
         scratch: &mut Scratch,
         follow: Option<Follow>,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool) {
         let h = &self.h;
         // The slice may need the samples of the first field and writes the
         // second one, so the frame stays in one piece.
@@ -999,8 +1006,16 @@ impl Work {
         };
         let own = self.own;
         match &mut canvas.samples {
-            Samples::Narrow(p) => Slice::new(&input, p, motion, grid, scratch, own, follow).run(),
-            Samples::Wide(p) => Slice::new(&input, p, motion, grid, scratch, own, follow).run(),
+            Samples::Narrow(p) => {
+                let mut s = Slice::new(&input, p, motion, grid, scratch, own, follow);
+                let (done, good) = s.run();
+                (done, good, s.exact())
+            }
+            Samples::Wide(p) => {
+                let mut s = Slice::new(&input, p, motion, grid, scratch, own, follow);
+                let (done, good) = s.run();
+                (done, good, s.exact())
+            }
         }
     }
 }

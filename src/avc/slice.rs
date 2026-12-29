@@ -379,6 +379,18 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
         }
         (done, self.good)
     }
+    /// Whether a complete slice used all of its data and nothing more.
+    pub fn exact(&self) -> bool {
+        let r = &self.r[0];
+        if self.i.pps.cabac {
+            // The stop bit is the last one that the engine has read. x264 may
+            // leave another bit behind it in the same byte.
+            let at = self.e.used().wrapping_sub(1);
+            at / 8 == r.end / 8 && r.data[at / 8] >> (7 - at % 8) & 1 != 0
+        } else {
+            !r.more() && !r.over()
+        }
+    }
     /// Field mode of a pair without its own flag.
     fn inferred(&self, x: usize, y: usize) -> bool {
         let pair = y * self.cols + x;

@@ -315,7 +315,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 pos = next;
                 continue;
             }
-            b"LIST" if kind == b"strl" && n < 1 << 24 => {
+            // Among the chunks it is left from another file.
+            b"LIST" if kind == b"strl" && n < 1 << 24 && seen == 0 => {
                 described = true;
                 let data = input.get(pos + 12, n as usize - 4)?.to_vec();
                 if let Some((t, s)) = describe(&data) {
@@ -382,11 +383,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 )
         };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
-        if !data(&id) || i > 99 || i >= if described { states.len() } else { 8 } {
-            // Find the next chunk whose successor is plausible too.
-            layout.damaged = true;
-            gaps += 1;
-            let next = input.find(pos + 1, end, 12, |b| {
+        // Find the next chunk whose successor is plausible too.
+        let mut search = |from: u64, to: u64| {
+            input.find(from, to, 12, |b| {
                 b.len() >= 12
                     && data(b)
                     && le(b, 4).is_some_and(|n| {
@@ -394,7 +393,15 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                             && b.get(8 + n + n % 2..12 + n + n % 2)
                                 .is_none_or(|c| data(c) || matches!(c, b"LIST" | b"JUNK" | b"idx1"))
                     })
-            });
+            })
+        };
+        let known = data(&id) && i <= 99 && i < if described { states.len() } else { 8 };
+        // A damaged length would skip other chunks.
+        let wrong = known && next > end + 1 && search(pos + 8, end).is_some();
+        if !known || wrong {
+            layout.damaged = true;
+            gaps += 1;
+            let next = search(pos + 1, end);
             lost.push((pos, next.unwrap_or(end)));
             match next {
                 Some(p) => pos = p,
@@ -463,9 +470,11 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         );
         pos = next
     }
-    // The index still knows the chunks that are missing.
+    // The index still knows the chunks that are missing. With fewer than were
+    // found it is that of another file.
     if layout.damaged
         && let Some(at) = places[1]
+        && (at >> 44) as usize >= seen
         && let Some(found) = indexed(input, &mut layout, &mut states, places[0], at)
     {
         chunks = found;

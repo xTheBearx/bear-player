@@ -265,6 +265,16 @@ impl Picture {
             _ => None,
         }
     }
+    /// Slices decoded so far, and those that ended exactly with their data.
+    /// Only some codecs tell.
+    pub fn slices(&self) -> [usize; 2] {
+        match self {
+            Self::Avc(d, _) => d.slices,
+            Self::Hevc(d, _) => d.slices,
+            Self::Mpeg4(d) => d.pictures,
+            _ => [0; 2],
+        }
+    }
     /// Decode a packet. Returns whether it has a picture to show, which is
     /// then the last frame of the media.
     pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<bool> {

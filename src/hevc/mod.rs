@@ -8,6 +8,7 @@ mod intra;
 mod motion;
 mod params;
 mod predict;
+pub(crate) mod probe;
 mod residual;
 mod transform;
 mod unit;
@@ -373,6 +374,9 @@ pub(crate) struct Decoder {
     pub card: Option<crate::hardware::Session>,
     /// The unit being read, for the card.
     raw: Vec<u8>,
+    /// Slice segments decoded at once, and those of them that ended exactly with their
+    /// data. Wrong parameters or damage hardly ever do.
+    pub slices: [usize; 2],
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -392,6 +396,7 @@ impl Default for Decoder {
             damaged: false,
             card: None,
             raw: vec![],
+            slices: [0; 2],
         }
     }
 }
@@ -727,7 +732,12 @@ impl Decoder {
         }
         c.h = h;
         let mut buffers = self.shop.tools.take::<Buffers>();
-        let result = c.decode(body.get(bits.pos / 8..)?, slice, &mut buffers, None);
+        let data = body.get(bits.pos / 8..)?;
+        let used = c.decode(data, slice, &mut buffers, None);
+        self.slices[0] += 1;
+        let end = data.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+        self.slices[1] += used.is_some_and(|n| n == end) as usize;
+        let result = used.map(drop);
         if result.is_none() {
             buffers.block.fill(0);
             c.broken = true
@@ -967,13 +977,15 @@ impl Current {
         }
         Some(shot)
     }
+    /// Decode a slice segment. Returns the number of bytes used.
+    /// Decode a slice segment. Returns the number of bytes used.
     fn decode(
         &mut self,
         data: &[u8],
         slice: usize,
         buffers: &mut Buffers,
         mut trail: Option<(&mut filter::Trail, &AtomicBool)>,
-    ) -> Option<()> {
+    ) -> Option<usize> {
         let (s, p, h) = (&*self.s, &*self.p, &self.h);
         let table = self.pic.slices[slice].refs;
         let l = s.ctb;
@@ -1058,13 +1070,14 @@ impl Current {
                 }
             }
             if done {
+                let used = w.r.position();
                 self.saved = Some(Saved {
                     contexts: w.r.contexts,
                     rice: w.r.rice,
                     qp: w.qp,
                 });
                 self.above = above;
-                return Some(());
+                return Some(used);
             }
             let &(next, other) = self.order.blocks.get(at + 1)?;
             let edge = other != tile

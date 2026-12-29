@@ -119,6 +119,10 @@ pub fn elementary(input: &mut Input, head: &[u8]) -> Option<Layout> {
     {
         return None;
     }
+    stream(input, codec)
+}
+/// Pictures of a stream with start codes.
+pub fn stream(input: &mut Input, codec: Codec) -> Option<Layout> {
     let mut layout = Layout::new("Elementary stream");
     let mut t = Track::new(codec, "");
     let mut framer = frames::Framer::new(&t.codec)?;
