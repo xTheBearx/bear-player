@@ -53,8 +53,9 @@ struct Flight {
     /// The decoder and the count of descriptions before it.
     before: Picture,
     applied: usize,
-    /// The picture size before it, which the first picture may set.
+    /// The picture size and colours before it, which headers may set.
     size: (usize, usize),
+    signal: crate::color::Signal,
 }
 struct Ear {
     track: usize,
@@ -282,6 +283,7 @@ impl View {
     fn recall(&mut self, m: &mut Media) {
         if let Some(f) = self.flights.pop_front() {
             (m.w, m.h) = f.size;
+            m.signal = f.signal;
             self.decoder = f.before;
             self.applied = f.applied;
             self.next = f.packet;
@@ -310,7 +312,7 @@ impl View {
             let Some(before) = self.decoder.save() else {
                 break;
             };
-            let (applied, size) = (self.applied, (m.w, m.h));
+            let (applied, size, signal) = (self.applied, (m.w, m.h), m.signal);
             self.ready(m, t, i);
             let rank = self.ranks[i];
             let wanted = rank != NONE && rank as usize >= index;
@@ -325,6 +327,7 @@ impl View {
                 self.decoder = before;
                 self.applied = applied;
                 (m.w, m.h) = size;
+                m.signal = signal;
                 break;
             };
             self.flights.push_back(Flight {
@@ -334,6 +337,7 @@ impl View {
                 before,
                 applied,
                 size,
+                signal,
             });
             self.next += 1
         }

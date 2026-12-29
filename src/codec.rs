@@ -172,6 +172,7 @@ impl Picture {
             Self::Vp8(d) => Some(Self::Vp8(Box::new(d.save()))),
             Self::Vp9(d) => Some(Self::Vp9(Box::new(d.save()))),
             Self::Av1(d) => Some(Self::Av1(Box::new(d.save()))),
+            Self::Mpeg(d) => Some(Self::Mpeg(Box::new(d.save()?))),
             _ => None,
         }
     }
@@ -192,6 +193,7 @@ impl Picture {
             Self::Vp8(d) => d.start(m, data, crew, wanted),
             Self::Vp9(d) => d.start(m, data, crew, wanted),
             Self::Av1(d) => d.start(m, data, crew, wanted),
+            Self::Mpeg(d) => d.start(m, data, crew, wanted),
             _ => None,
         }
     }
