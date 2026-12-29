@@ -1,458 +1,512 @@
-// GIO dispatches callbacks on the thread-default context. Only the SDL
-// thread pumps that context. Callbacks enqueue commands, never borrow SDL.
+// Media keys, the controls of the desktop (MPRIS) and the tray icon, all over
+// D-Bus. A thread of its own talks to the bus, so that the window never waits
+// for it. Both sides meet in `Desk`: the window leaves what it plays there and
+// takes the commands of others.
 use super::{Command, State};
 use std::{
-    cell::RefCell,
-    ffi::{CStr, CString, c_char, c_void},
-    ptr::null_mut,
+    collections::BTreeMap,
+    future::poll_fn,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    task::{Poll, Waker},
+    time::Duration,
 };
-type P = *mut c_void;
-type S = *const c_char;
-const PLAYER: &CStr = c"org.mpris.MediaPlayer2.Player";
-const PATH: &CStr = c"/org/mpris/MediaPlayer2";
-const ITEM: &CStr = c"/StatusNotifierItem";
-#[repr(C)]
-struct Table {
-    call: extern "C" fn(P, S, S, S, S, P, P, P),
-    get: extern "C" fn(P, S, S, S, S, P, P) -> P,
-    set: extern "C" fn(P, S, S, S, S, P, P, P) -> i32,
-    reserved: [usize; 8],
-}
-static TABLE: Table = Table {
-    call,
-    get,
-    set,
-    reserved: [0; 8],
+use zbus::{
+    Connection, MatchRule, MessageStream, ObjectPath, Variant,
+    connection::Builder,
+    export::futures_core::Stream,
+    fdo::{Error, RequestNameFlags},
+    interface,
+    message::{Flags, Message, Type},
 };
-#[link(name = "libgio-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
-unsafe extern "C" {
-    fn g_bus_get_sync(bus: i32, cancel: P, error: P) -> P;
-    fn g_bus_own_name_on_connection(
-        conn: P,
-        name: S,
-        flags: i32,
-        acquired: P,
-        lost: P,
-        data: P,
-        free: P,
-    ) -> u32;
-    fn g_bus_unown_name(id: u32);
-    fn g_bus_watch_name_on_connection(
-        conn: P,
-        name: S,
-        flags: i32,
-        appeared: extern "C" fn(P, S, S, P),
-        vanished: P,
-        data: P,
-        free: P,
-    ) -> u32;
-    fn g_bus_unwatch_name(id: u32);
-    fn g_dbus_node_info_new_for_xml(xml: S, error: P) -> P;
-    fn g_dbus_node_info_lookup_interface(info: P, name: S) -> P;
-    fn g_dbus_node_info_unref(info: P);
-    fn g_dbus_connection_register_object(
-        conn: P,
-        path: S,
-        interface: P,
-        table: &Table,
-        data: P,
-        free: P,
-        error: P,
-    ) -> u32;
-    fn g_dbus_connection_unregister_object(conn: P, id: u32) -> i32;
-    fn g_dbus_method_invocation_return_value(inv: P, value: P);
-    fn g_dbus_connection_emit_signal(
-        conn: P,
-        dest: S,
-        path: S,
-        iface: S,
-        name: S,
-        args: P,
-        error: P,
-    ) -> i32;
-    fn g_dbus_connection_call(
-        conn: P,
-        dest: S,
-        path: S,
-        iface: S,
-        name: S,
-        args: P,
-        reply: P,
-        flags: i32,
-        timeout: i32,
-        cancel: P,
-        callback: P,
-        data: P,
-    );
+const NAME: &str = "org.mpris.MediaPlayer2.bearplayer";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const ITEM: &str = "/StatusNotifierItem";
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const BUS: &str = "org.freedesktop.DBus";
+#[derive(Default)]
+struct Desk {
+    state: State,
+    commands: Vec<Command>,
+    /// What others have to be told: a jump to a place, and other changes.
+    seeked: Option<i64>,
+    changed: Option<State>,
+    /// The player ends, or the bus is gone.
+    over: bool,
+    waker: Option<Waker>,
 }
-#[link(name = "libgobject-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
-unsafe extern "C" {
-    fn g_object_unref(o: P);
-}
-#[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
-unsafe extern "C" {
-    fn g_main_context_iteration(ctx: P, block: i32) -> i32;
-    fn g_variant_new(fmt: S, ...) -> P;
-    fn g_variant_get_child(v: P, i: usize, fmt: S, ...);
-    fn g_variant_get_string(v: P, n: P) -> S;
-    fn g_variant_get_double(v: P) -> f64;
-    fn g_variant_get_boolean(v: P) -> i32;
-    fn g_variant_builder_new(t: S) -> P;
-    fn g_variant_builder_add(b: P, fmt: S, ...);
-    fn g_variant_builder_end(b: P) -> P;
-    fn g_variant_builder_unref(b: P);
-    fn g_variant_new_strv(values: *const S, n: isize) -> P;
-}
-thread_local! {
- static STATE:RefCell<State>=RefCell::new(State::default());
- static QUEUE:RefCell<Vec<Command>>=const{RefCell::new(vec![])};
-}
-fn string(v: S) -> String {
-    unsafe { CStr::from_ptr(v).to_string_lossy().into_owned() }
-}
-fn send(cmd: Command) {
-    QUEUE.with_borrow_mut(|q| q.push(cmd))
-}
-extern "C" fn call(_: P, _: S, _: S, _: S, method: S, args: P, inv: P, _: P) {
-    // GLib validates all incoming signatures against mpris.xml.
-    unsafe {
-        send(command(method, args));
-        g_dbus_method_invocation_return_value(inv, null_mut());
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<Desk>>);
+impl Shared {
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn send(&self, command: Command) {
+        self.desk().commands.push(command)
+    }
+    /// Shows a new value at once, although the window has yet to take it over.
+    fn set(&self, command: Command, change: impl FnOnce(&mut State)) {
+        let mut desk = self.desk();
+        change(&mut desk.state);
+        desk.commands.push(command)
+    }
+    fn get<T>(&self, value: impl FnOnce(&State) -> T) -> T {
+        value(&self.desk().state)
     }
 }
-unsafe fn command(method: S, args: P) -> Command {
-    unsafe {
-        let mut n = 0i64;
-        let mut text: S = std::ptr::null();
-        match string(method).as_str() {
-            "Play" => Command::Play,
-            "Pause" => Command::Pause,
-            "PlayPause" | "SecondaryActivate" => Command::Toggle,
-            "Next" => Command::Next,
-            "Previous" => Command::Previous,
-            "Stop" => Command::Stop,
-            "Quit" => Command::Quit,
-            "Activate" => Command::ToggleWindow,
-            "Seek" => {
-                g_variant_get_child(args, 0, c"x".as_ptr(), &mut n);
-                Command::Jump(n as f64 / 1e6)
-            }
-            "SetPosition" => {
-                g_variant_get_child(args, 0, c"&o".as_ptr(), &mut text);
-                g_variant_get_child(args, 1, c"x".as_ptr(), &mut n);
-                Command::Position(string(text), n as f64 / 1e6)
-            }
-            "OpenUri" => {
-                g_variant_get_child(args, 0, c"&s".as_ptr(), &mut text);
-                Command::Open(string(text))
-            }
-            "Scroll" => {
-                let mut delta = 0i32;
-                g_variant_get_child(args, 0, c"i".as_ptr(), &mut delta);
-                // Several wheel events can arrive before the next player
-                // snapshot. Apply each step against the current volume.
-                Command::AdjustVolume(delta.signum() as f32 * 0.05)
-            }
-            _ => Command::Raise,
-        }
+fn status(s: &State) -> &'static str {
+    match (s.loaded && !s.stopped, s.playing) {
+        (false, _) => "Stopped",
+        (_, true) => "Playing",
+        _ => "Paused",
     }
 }
-fn text(v: &str) -> P {
-    let c = CString::new(v).unwrap_or_default();
-    unsafe { g_variant_new(c"s".as_ptr(), c.as_ptr()) }
+fn metadata(s: &State) -> BTreeMap<&'static str, Variant<'static>> {
+    let track = ObjectPath::try_from(s.track.clone());
+    match track {
+        Ok(track) if s.loaded => BTreeMap::from([
+            ("mpris:trackid", Variant::from(track)),
+            ("mpris:length", Variant::from(s.length)),
+            ("xesam:title", Variant::from(s.title.clone())),
+        ]),
+        _ => BTreeMap::new(),
+    }
 }
-fn names(v: &[&CStr]) -> P {
-    let list = v.iter().map(|c| c.as_ptr()).collect::<Vec<_>>();
-    unsafe { g_variant_new_strv(list.as_ptr(), list.len() as isize) }
+/// A number that the player can use.
+fn finite(v: f64) -> Result<f64, Error> {
+    let error = || Error::InvalidArgs("Not a number".into());
+    v.is_finite().then_some(v).ok_or_else(error)
 }
-fn map(items: &[(&CStr, P)]) -> P {
-    unsafe {
-        let b = g_variant_builder_new(c"a{sv}".as_ptr());
-        for (k, v) in items {
-            g_variant_builder_add(b, c"{sv}".as_ptr(), k.as_ptr(), *v)
-        }
-        let result = g_variant_builder_end(b);
-        g_variant_builder_unref(b);
-        result
+
+struct Root(Shared);
+#[interface(name = "org.mpris.MediaPlayer2")]
+impl Root {
+    fn raise(&self) {
+        self.0.send(Command::Raise)
+    }
+    fn quit(&self) {
+        self.0.send(Command::Quit)
+    }
+    #[zbus(property)]
+    fn can_quit(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn can_raise(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn has_track_list(&self) -> bool {
+        false
+    }
+    #[zbus(property)]
+    fn identity(&self) -> &str {
+        "Bear Player"
+    }
+    #[zbus(property)]
+    fn desktop_entry(&self) -> &str {
+        "bear-player"
+    }
+    #[zbus(property)]
+    fn supported_uri_schemes(&self) -> Vec<&str> {
+        vec!["file", "http", "https", "rtsp", "rtp"]
+    }
+    #[zbus(property)]
+    fn supported_mime_types(&self) -> Vec<&str> {
+        vec![
+            "audio/mpeg",
+            "video/mp4",
+            "audio/ogg",
+            "video/x-matroska",
+            "audio/flac",
+        ]
+    }
+}
+
+struct Transport(Shared);
+#[interface(name = "org.mpris.MediaPlayer2.Player")]
+impl Transport {
+    fn next(&self) {
+        self.0.send(Command::Next)
+    }
+    fn previous(&self) {
+        self.0.send(Command::Previous)
+    }
+    fn pause(&self) {
+        self.0.send(Command::Pause)
+    }
+    fn play_pause(&self) {
+        self.0.send(Command::Toggle)
+    }
+    fn stop(&self) {
+        self.0.send(Command::Stop)
+    }
+    fn play(&self) {
+        self.0.send(Command::Play)
+    }
+    fn seek(&self, offset: i64) {
+        self.0.send(Command::Jump(offset as f64 / 1e6))
+    }
+    fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
+        let time = position as f64 / 1e6;
+        self.0.send(Command::Position(track_id.to_string(), time))
+    }
+    fn open_uri(&self, uri: String) {
+        self.0.send(Command::Open(uri))
+    }
+    #[zbus(property)]
+    fn playback_status(&self) -> &str {
+        self.0.get(status)
+    }
+    #[zbus(property)]
+    fn metadata(&self) -> BTreeMap<&str, Variant<'_>> {
+        self.0.get(metadata)
+    }
+    #[zbus(property)]
+    fn loop_status(&self) -> &str {
+        self.0.get(|s| s.repeat)
+    }
+    #[zbus(property)]
+    fn set_loop_status(&self, value: String) {
+        let repeat = match value.as_str() {
+            "Track" => "Track",
+            "Playlist" => "Playlist",
+            _ => "None",
+        };
+        let command = Command::Repeat(repeat == "Track", repeat == "Playlist");
+        self.0.set(command, |s| s.repeat = repeat)
+    }
+    #[zbus(property)]
+    fn rate(&self) -> f64 {
+        self.0.get(|s| s.speed)
+    }
+    #[zbus(property)]
+    fn set_rate(&self, value: f64) -> Result<(), Error> {
+        let value = finite(value)?.clamp(0.5, 2.);
+        self.0.set(Command::Speed(value), |s| s.speed = value);
+        Ok(())
+    }
+    #[zbus(property)]
+    fn shuffle(&self) -> bool {
+        self.0.get(|s| s.shuffle)
+    }
+    #[zbus(property)]
+    fn set_shuffle(&self, value: bool) {
+        self.0.set(Command::Shuffle(value), |s| s.shuffle = value)
+    }
+    #[zbus(property)]
+    fn volume(&self) -> f64 {
+        self.0.get(|s| s.volume)
+    }
+    #[zbus(property)]
+    fn set_volume(&self, value: f64) -> Result<(), Error> {
+        let value = finite(value)?.clamp(0., 1.) as f32;
+        let command = Command::Volume(value);
+        self.0.set(command, |s| s.volume = value as f64);
+        Ok(())
+    }
+    /// It changes all the time, so others hear of jumps only.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn position(&self) -> i64 {
+        self.0.get(|s| s.position)
+    }
+    #[zbus(property)]
+    fn minimum_rate(&self) -> f64 {
+        0.5
+    }
+    #[zbus(property)]
+    fn maximum_rate(&self) -> f64 {
+        2.
+    }
+    #[zbus(property)]
+    fn can_go_next(&self) -> bool {
+        self.0.get(|s| s.next)
+    }
+    #[zbus(property)]
+    fn can_go_previous(&self) -> bool {
+        self.0.get(|s| s.next)
+    }
+    #[zbus(property)]
+    fn can_play(&self) -> bool {
+        self.0.get(|s| s.can_play)
+    }
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        self.0.get(|s| s.loaded && !s.stopped)
+    }
+    #[zbus(property)]
+    fn can_seek(&self) -> bool {
+        self.0.get(|s| s.seek)
+    }
+    #[zbus(property)]
+    fn can_control(&self) -> bool {
+        true
+    }
+    #[zbus(signal)]
+    async fn seeked(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        position: i64,
+    ) -> zbus::Result<()>;
+}
+/// All that can change, for those who listen.
+fn changes(s: &State) -> BTreeMap<&'static str, Variant<'static>> {
+    let pause = s.loaded && !s.stopped;
+    BTreeMap::from([
+        ("PlaybackStatus", Variant::from(status(s))),
+        ("Metadata", Variant::from(metadata(s))),
+        ("Volume", Variant::from(s.volume)),
+        ("Rate", Variant::from(s.speed)),
+        ("LoopStatus", Variant::from(s.repeat)),
+        ("Shuffle", Variant::from(s.shuffle)),
+        ("CanSeek", Variant::from(s.seek)),
+        ("CanPlay", Variant::from(s.can_play)),
+        ("CanPause", Variant::from(pause)),
+        ("CanGoNext", Variant::from(s.next)),
+        ("CanGoPrevious", Variant::from(s.next)),
+    ])
+}
+
+struct Tray(Shared);
+#[interface(name = "org.kde.StatusNotifierItem")]
+impl Tray {
+    fn activate(&self, _x: i32, _y: i32) {
+        self.0.send(Command::ToggleWindow)
+    }
+    fn secondary_activate(&self, _x: i32, _y: i32) {
+        self.0.send(Command::Toggle)
+    }
+    fn context_menu(&self, _x: i32, _y: i32) {
+        self.0.send(Command::Raise)
+    }
+    /// Several turns of the wheel can arrive before the window takes them, so
+    /// each is a step from the volume of that time.
+    fn scroll(&self, delta: i32, _orientation: String) {
+        let step = delta.signum() as f32 * 0.05;
+        self.0.send(Command::AdjustVolume(step))
+    }
+    #[zbus(property)]
+    fn category(&self) -> &str {
+        "ApplicationStatus"
+    }
+    #[zbus(property)]
+    fn id(&self) -> &str {
+        "bear-player"
+    }
+    #[zbus(property)]
+    fn title(&self) -> &str {
+        "Bear Player"
+    }
+    #[zbus(property)]
+    fn status(&self) -> &str {
+        "Active"
+    }
+    /// The program may run without being installed, so that no icon has its
+    /// name. An empty name asks for the picture.
+    #[zbus(property)]
+    fn icon_name(&self) -> &str {
+        ""
+    }
+    #[zbus(property)]
+    fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        pictures()
+    }
+    #[zbus(property)]
+    fn window_id(&self) -> u32 {
+        0
+    }
+    #[zbus(property)]
+    fn item_is_menu(&self) -> bool {
+        false
     }
 }
 /// The icon in two sizes as rows of alpha, red, green and blue.
-fn picture() -> P {
-    unsafe {
-        let list = g_variant_builder_new(c"a(iiay)".as_ptr());
-        let Some((rgba, n)) = super::icon() else {
-            let empty = g_variant_builder_end(list);
-            g_variant_builder_unref(list);
-            return empty;
-        };
-        for size in [32, 64] {
-            let k = n / size;
-            let bytes = g_variant_builder_new(c"ay".as_ptr());
-            for i in 0..size * size {
-                for c in [3, 0, 1, 2] {
-                    let at = |j| 4 * ((i / size * k + j / k) * n + i % size * k + j % k) + c;
-                    let sum: usize = (0..k * k).map(|j| rgba[at(j)] as usize).sum();
-                    g_variant_builder_add(bytes, c"y".as_ptr(), (sum / (k * k)) as i32)
+fn pictures() -> Vec<(i32, i32, Vec<u8>)> {
+    let Some((rgba, n)) = super::icon() else {
+        return vec![];
+    };
+    let scaled = |size: usize| {
+        let k = n / size;
+        let mut bytes = Vec::with_capacity(4 * size * size);
+        for i in 0..size * size {
+            for c in [3, 0, 1, 2] {
+                let at = |j| 4 * ((i / size * k + j / k) * n + i % size * k + j % k) + c;
+                let sum: usize = (0..k * k).map(|j| rgba[at(j)] as usize).sum();
+                bytes.push((sum / (k * k)) as u8)
+            }
+        }
+        (size as i32, size as i32, bytes)
+    };
+    vec![scaled(32), scaled(64)]
+}
+
+/// What the thread of the bus wakes up for.
+enum Task {
+    Tell(Option<i64>, Option<State>),
+    /// Another program shows the tray from now on, or none.
+    Host(String),
+    End,
+}
+async fn task(shared: &Shared, hosts: &mut MessageStream) -> Task {
+    poll_fn(|context| {
+        let mut desk = shared.desk();
+        if desk.over {
+            return Poll::Ready(Task::End);
+        }
+        if desk.seeked.is_some() || desk.changed.is_some() {
+            return Poll::Ready(Task::Tell(desk.seeked.take(), desk.changed.take()));
+        }
+        desk.waker = Some(context.waker().clone());
+        drop(desk);
+        match Pin::new(&mut *hosts).poll_next(context) {
+            Poll::Ready(Some(Ok(message))) => {
+                let body = message.body();
+                let names = body.deserialize::<(&str, &str, &str)>();
+                Poll::Ready(Task::Host(names.map_or("", |n| n.2).into()))
+            }
+            Poll::Ready(Some(Err(_))) => Poll::Ready(Task::Host(String::new())),
+            Poll::Ready(None) => Poll::Ready(Task::End),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+/// The answer does not matter, and a tray that hangs must not stop this.
+async fn register(bus: &Connection, host: &str) -> zbus::Result<()> {
+    let call = Message::method_call("/StatusNotifierWatcher", "RegisterStatusNotifierItem")
+        .destination(host)
+        .interface(WATCHER)
+        .with_flags(Flags::NO_REPLY_EXPECTED)
+        .build(&ITEM)?;
+    bus.send(&call).await
+}
+async fn serve(shared: &Shared) -> zbus::Result<()> {
+    let bus = Builder::session()
+        // In the order in which they were made.
+        .serve_calls_sequentially(true)
+        .serve_at(PATH, Root(shared.clone()))
+        .serve_at(PATH, Transport(shared.clone()))
+        .serve_at(ITEM, Tray(shared.clone()))
+        .build()
+        .await?;
+    // A second player waits for the name until the first one ends.
+    bus.request_name_with_flags(NAME, RequestNameFlags::empty())
+        .await?;
+    // The tray may start later than the player, or anew. Each one is told once.
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(BUS)
+        .interface(BUS)
+        .member("NameOwnerChanged")
+        .arg(0, WATCHER)
+        .build()?;
+    let mut hosts = MessageStream::for_match_rule(rule, &bus, None).await?;
+    let reply = bus
+        .call_method(
+            Some(BUS),
+            "/org/freedesktop/DBus",
+            Some(BUS),
+            "GetNameOwner",
+            &WATCHER,
+        )
+        .await;
+    let mut host = reply
+        .ok()
+        .and_then(|m| m.body().deserialize::<String>().ok())
+        .unwrap_or_default();
+    if !host.is_empty() {
+        register(&bus, &host).await?
+    }
+    loop {
+        match task(shared, &mut hosts).await {
+            Task::Tell(seeked, changed) => {
+                if let Some(position) = seeked {
+                    let none = None::<&str>;
+                    bus.emit_signal(none, PATH, PLAYER, "Seeked", &position)
+                        .await?
+                }
+                if let Some(state) = changed {
+                    let none = None::<&str>;
+                    let body = (PLAYER, changes(&state), Vec::<&str>::new());
+                    let properties = "org.freedesktop.DBus.Properties";
+                    bus.emit_signal(none, PATH, properties, "PropertiesChanged", &body)
+                        .await?
                 }
             }
-            g_variant_builder_add(list, c"(iiay)".as_ptr(), size as i32, size as i32, bytes);
-            g_variant_builder_unref(bytes)
-        }
-        let result = g_variant_builder_end(list);
-        g_variant_builder_unref(list);
-        result
-    }
-}
-fn property(s: &State, name: &str) -> P {
-    unsafe {
-        match name {
-            "Identity" | "Title" => text("Bear Player"),
-            "DesktopEntry" | "Id" => text("bear-player"),
-            "Category" => text("ApplicationStatus"),
-            "Status" => text("Active"),
-            // The program may run without being installed, so that no icon has
-            // its name. An empty name asks for the picture.
-            "IconName" => text(""),
-            "IconPixmap" => picture(),
-            "WindowId" => g_variant_new(c"u".as_ptr(), 0u32),
-            "SupportedUriSchemes" => names(&[c"file", c"http", c"https", c"rtsp", c"rtp"]),
-            "SupportedMimeTypes" => names(&[
-                c"audio/mpeg",
-                c"video/mp4",
-                c"audio/ogg",
-                c"video/x-matroska",
-                c"audio/flac",
-            ]),
-            "PlaybackStatus" => text(if !s.loaded || s.stopped {
-                "Stopped"
-            } else if s.playing {
-                "Playing"
-            } else {
-                "Paused"
-            }),
-            "LoopStatus" => text(s.repeat),
-            "Rate" | "Volume" | "MinimumRate" | "MaximumRate" => g_variant_new(
-                c"d".as_ptr(),
-                match name {
-                    "Rate" => s.speed,
-                    "Volume" => s.volume,
-                    "MinimumRate" => 0.5,
-                    _ => 2.0,
-                },
-            ),
-            "Position" => g_variant_new(c"x".as_ptr(), s.position),
-            "Metadata" if !s.loaded => map(&[]),
-            "Metadata" => map(&[
-                (
-                    c"mpris:trackid",
-                    g_variant_new(
-                        c"o".as_ptr(),
-                        CString::new(s.track.as_str()).unwrap_or_default().as_ptr(),
-                    ),
-                ),
-                (c"mpris:length", g_variant_new(c"x".as_ptr(), s.length)),
-                (c"xesam:title", text(&s.title)),
-            ]),
-            _ => g_variant_new(
-                c"b".as_ptr(),
-                i32::from(match name {
-                    "CanQuit" | "CanRaise" | "CanControl" => true,
-                    "CanPlay" => s.can_play,
-                    "CanPause" => s.loaded && !s.stopped,
-                    "CanGoNext" | "CanGoPrevious" => s.next,
-                    "CanSeek" => s.seek,
-                    "Shuffle" => s.shuffle,
-                    _ => false,
-                }),
-            ),
-        }
-    }
-}
-extern "C" fn get(_: P, _: S, _: S, _: S, k: S, _: P, _: P) -> P {
-    STATE.with_borrow(|s| property(s, &string(k)))
-}
-extern "C" fn set(_: P, _: S, _: S, _: S, k: S, v: P, _: P, _: P) -> i32 {
-    unsafe {
-        match string(k).as_str() {
-            "Shuffle" => send(Command::Shuffle(g_variant_get_boolean(v) != 0)),
-            "Volume" => send(Command::Volume(g_variant_get_double(v) as f32)),
-            "Rate" => send(Command::Speed(g_variant_get_double(v))),
-            "LoopStatus" => {
-                let value = string(g_variant_get_string(v, null_mut()));
-                send(Command::Repeat(value == "Track", value == "Playlist"))
+            Task::Host(new) => {
+                if !new.is_empty() && new != host {
+                    register(&bus, &new).await?
+                }
+                host = new
             }
-            _ => return 0,
+            Task::End => break,
         }
     }
-    1
-}
-// The panel may start later than the player or acquire a new bus owner
-// after restarting. Register once for each appearance, targeting that owner.
-extern "C" fn register_tray(conn: P, name: S, owner: S, _: P) {
-    unsafe {
-        g_dbus_connection_call(
-            conn,
-            owner,
-            c"/StatusNotifierWatcher".as_ptr(),
-            name,
-            c"RegisterStatusNotifierItem".as_ptr(),
-            g_variant_new(c"(s)".as_ptr(), ITEM.as_ptr()),
-            null_mut(),
-            0,
-            3000,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        );
-    }
+    drop(hosts);
+    // After the answers that are still on their way.
+    bus.graceful_shutdown().await;
+    Ok(())
 }
 pub(super) struct Native {
-    conn: P,
-    owner: u32,
-    watcher: u32,
-    ids: Vec<u32>,
+    shared: Shared,
     old: State,
+    ended: mpsc::Receiver<()>,
 }
 impl Native {
     pub(super) fn new() -> Option<Self> {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return None;
-        }
-        unsafe {
-            let conn = g_bus_get_sync(2, null_mut(), null_mut());
-            if conn.is_null() {
-                return None;
-            }
-            let mut service = Self {
-                conn,
-                owner: 0,
-                watcher: 0,
-                ids: vec![],
-                old: State::default(),
-            };
-            let xml = CString::new(include_str!("mpris.xml")).ok()?;
-            let node = g_dbus_node_info_new_for_xml(xml.as_ptr(), null_mut());
-            if node.is_null() {
-                return None;
-            }
-            for (path, name) in [
-                (PATH, c"org.mpris.MediaPlayer2"),
-                (PATH, PLAYER),
-                (ITEM, c"org.kde.StatusNotifierItem"),
-            ] {
-                let iface = g_dbus_node_info_lookup_interface(node, name.as_ptr());
-                if !iface.is_null() {
-                    let id = g_dbus_connection_register_object(
-                        conn,
-                        path.as_ptr(),
-                        iface,
-                        &TABLE,
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                    );
-                    if id != 0 {
-                        service.ids.push(id)
-                    }
-                }
-            }
-            g_dbus_node_info_unref(node);
-            if service.ids.len() != 3 {
-                return None;
-            }
-            service.owner = g_bus_own_name_on_connection(
-                conn,
-                c"org.mpris.MediaPlayer2.bearplayer".as_ptr(),
-                0,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            );
-            service.watcher = g_bus_watch_name_on_connection(
-                conn,
-                c"org.kde.StatusNotifierWatcher".as_ptr(),
-                0,
-                register_tray,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-            );
-            Some(service)
-        }
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+        let shared = Shared::default();
+        let (end, ended) = mpsc::channel();
+        let desk = shared.clone();
+        let work = move || {
+            let _ = zbus::block_on(serve(&desk));
+            desk.desk().over = true;
+            let _ = end.send(());
+        };
+        let thread = std::thread::Builder::new().name("desktop bus".into());
+        thread.spawn(work).ok()?;
+        Some(Self {
+            shared,
+            old: State::default(),
+            ended,
+        })
     }
     pub(super) fn tick(&mut self, s: &State) -> Vec<Command> {
-        unsafe {
-            let emit = |iface: &CStr, name: &CStr, args: P| {
-                g_dbus_connection_emit_signal(
-                    self.conn,
-                    std::ptr::null(),
-                    PATH.as_ptr(),
-                    iface.as_ptr(),
-                    name.as_ptr(),
-                    args,
-                    null_mut(),
-                );
-            };
-            if s.position.abs_diff(self.old.position) > 500000 {
-                emit(
-                    PLAYER,
-                    c"Seeked",
-                    g_variant_new(c"(x)".as_ptr(), s.position),
-                )
-            }
-            self.old.position = s.position;
-            if &self.old != s {
-                let list = [
-                    c"PlaybackStatus",
-                    c"Metadata",
-                    c"Volume",
-                    c"Rate",
-                    c"LoopStatus",
-                    c"Shuffle",
-                    c"CanSeek",
-                    c"CanPlay",
-                    c"CanPause",
-                    c"CanGoNext",
-                    c"CanGoPrevious",
-                ];
-                let values = list.map(|k| (k, property(s, k.to_str().unwrap_or_default())));
-                emit(
-                    c"org.freedesktop.DBus.Properties",
-                    c"PropertiesChanged",
-                    g_variant_new(
-                        c"(s@a{sv}@as)".as_ptr(),
-                        PLAYER.as_ptr(),
-                        map(&values),
-                        names(&[]),
-                    ),
-                );
-                self.old = s.clone();
-            }
-            STATE.with_borrow_mut(|snapshot| snapshot.clone_from(s));
-            for _ in 0..16 {
-                if g_main_context_iteration(null_mut(), 0) == 0 {
-                    break;
-                }
-            }
-            QUEUE.with_borrow_mut(std::mem::take)
+        let mut desk = self.shared.desk();
+        let commands = std::mem::take(&mut desk.commands);
+        if commands.is_empty() {
+            // Otherwise it would hide for a moment what was set just now.
+            desk.state.clone_from(s)
         }
+        if s.position.abs_diff(self.old.position) > 500000 {
+            desk.seeked = Some(s.position)
+        }
+        self.old.position = s.position;
+        if &self.old != s {
+            desk.changed = Some(s.clone());
+            self.old.clone_from(s)
+        }
+        if (desk.seeked.is_some() || desk.changed.is_some())
+            && let Some(waker) = desk.waker.take()
+        {
+            drop(desk);
+            waker.wake()
+        }
+        commands
     }
 }
 impl Drop for Native {
     fn drop(&mut self) {
-        unsafe {
-            if self.watcher != 0 {
-                g_bus_unwatch_name(self.watcher)
-            }
-            if self.owner != 0 {
-                g_bus_unown_name(self.owner)
-            }
-            for &id in &self.ids {
-                g_dbus_connection_unregister_object(self.conn, id);
-            }
-            g_object_unref(self.conn)
+        let waker = {
+            let mut desk = self.shared.desk();
+            desk.over = true;
+            desk.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake()
         }
+        // Whoever asked the player to quit gets an answer.
+        let _ = self.ended.recv_timeout(Duration::from_millis(500));
     }
 }
 
@@ -462,9 +516,6 @@ mod tests {
 
     #[test]
     fn playback_status_distinguishes_stop_from_pause_at_zero() {
-        unsafe extern "C" {
-            fn g_variant_unref(value: P);
-        }
         for (playing, stopped, expected) in [
             (false, true, "Stopped"),
             (false, false, "Paused"),
@@ -477,26 +528,22 @@ mod tests {
                 can_play: true,
                 ..Default::default()
             };
-            unsafe {
-                let value = property(&state, "PlaybackStatus");
-                assert_eq!(string(g_variant_get_string(value, null_mut())), expected);
-                g_variant_unref(value);
-            }
+            assert_eq!(status(&state), expected);
         }
+        assert_eq!(status(&State::default()), "Stopped");
+        assert!(metadata(&State::default()).is_empty());
     }
     #[test]
     fn tray_and_transport_commands_preserve_order() {
-        for name in [
-            c"Activate",
-            c"SecondaryActivate",
-            c"PlayPause",
-            c"Next",
-            c"Previous",
-            c"Stop",
-        ] {
-            send(unsafe { command(name.as_ptr(), null_mut()) });
-        }
-        let events = QUEUE.with_borrow_mut(std::mem::take);
+        let shared = Shared::default();
+        let (tray, player) = (Tray(shared.clone()), Transport(shared.clone()));
+        tray.activate(0, 0);
+        tray.secondary_activate(0, 0);
+        player.play_pause();
+        player.next();
+        player.previous();
+        player.stop();
+        let events = std::mem::take(&mut shared.desk().commands);
         assert!(matches!(
             events.as_slice(),
             [
@@ -509,33 +556,39 @@ mod tests {
             ]
         ));
     }
-
     #[test]
-    fn decode_scroll_and_position_variants() {
-        unsafe extern "C" {
-            fn g_variant_unref(value: P);
-        }
-        unsafe {
-            let mut volume = 0.5;
-            for delta in [120i32, 120, -120, 120] {
-                let args = g_variant_new(c"(is)".as_ptr(), delta, c"vertical".as_ptr());
-                let event = command(c"Scroll".as_ptr(), args);
-                g_variant_unref(args);
-                let Command::AdjustVolume(step) = event else {
-                    panic!()
-                };
-                volume += step;
-            }
-            assert!((volume - 0.6).abs() < 1e-6);
-            let path = c"/org/mpris/MediaPlayer2/track/3";
-            let args = g_variant_new(c"(ox)".as_ptr(), path.as_ptr(), 12_345_000i64);
-            let event = command(c"SetPosition".as_ptr(), args);
-            g_variant_unref(args);
-            let Command::Position(id, t) = event else {
+    fn scroll_position_and_volume() {
+        let shared = Shared::default();
+        let (tray, player) = (Tray(shared.clone()), Transport(shared.clone()));
+        let mut volume = 0.5;
+        for delta in [120, 120, -120, 120] {
+            tray.scroll(delta, "vertical".into());
+            let Some(Command::AdjustVolume(step)) = shared.desk().commands.pop() else {
                 panic!()
             };
-            assert_eq!(id, path.to_str().unwrap());
-            assert_eq!(t, 12.345);
+            volume += step;
         }
+        assert!((volume - 0.6).abs() < 1e-6);
+        let path = "/org/mpris/MediaPlayer2/track/3";
+        player.set_position(path.try_into().unwrap(), 12_345_000);
+        let Some(Command::Position(id, t)) = shared.desk().commands.pop() else {
+            panic!()
+        };
+        assert_eq!((id.as_str(), t), (path, 12.345));
+        // A value that was set is there at once, and stays until the window
+        // has taken it over.
+        assert!(player.set_volume(f64::NAN).is_err());
+        player.set_volume(7.).unwrap();
+        player.set_rate(0.1).unwrap();
+        let (_end, ended) = mpsc::channel();
+        let mut native = Native {
+            shared,
+            old: State::default(),
+            ended,
+        };
+        assert_eq!(native.tick(&State::default()).len(), 2);
+        assert_eq!((player.volume(), player.rate()), (1., 0.5));
+        assert!(native.tick(&State::default()).is_empty());
+        assert_eq!(player.volume(), 0.);
     }
 }
