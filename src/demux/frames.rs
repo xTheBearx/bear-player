@@ -755,7 +755,12 @@ fn settle(units: &mut [Unit], fps: f64) {
     let known = order.iter().filter(|&&i| units[i].packet.time.is_finite());
     let mut known: Vec<f64> = known.map(|&i| units[i].packet.time).collect();
     // Time stamps which run against the order are decoding times. Sort them.
-    let sorted = known.windows(2).filter(|w| w[0] > w[1]).count();
+    // Clocks may also change between groups.
+    let group = |i: &usize| units[*i].group;
+    let times = order.iter().map(|i| (group(i), units[*i].packet.time));
+    let times: Vec<_> = times.filter(|v| v.1.is_finite()).collect();
+    let back = |w: &&[(_, f64)]| w[0].0 == w[1].0 && w[0].1 > w[1].1;
+    let sorted = times.windows(2).filter(back).count();
     if sorted * 20 > known.len() && known.len() == units.len() {
         known.sort_by(f64::total_cmp);
         for (&i, t) in order.iter().zip(&known) {
@@ -1030,10 +1035,11 @@ pub fn plausible(codec: &Codec, b: &[u8]) -> bool {
                     )
             }
             _ => {
+                // The second layer is another eye. 62 holds Dolby Vision data.
                 b[4] & 129 == 0
-                    && b[5] >> 3 == 0
+                    && b[5] >> 3 < 2
                     && b[5] & 7 > 0
-                    && matches!(b[4] >> 1, 0..=9 | 16..=21 | 32..=40)
+                    && matches!(b[4] >> 1, 0..=9 | 16..=21 | 32..=40 | 62)
             }
         }
 }

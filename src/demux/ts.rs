@@ -13,10 +13,10 @@ fn clock(b: &[u8]) -> Option<i64> {
     let high = (b[0] >> 1 & 7) as i64;
     Some(high << 30 | (word(b, 1)? >> 1 << 15) as i64 | (word(b, 3)? >> 1) as i64)
 }
-/// Distance between sync bytes: 188, 192 with a time code, or 204.
-pub fn step(input: &mut Input, head: &[u8]) -> Option<usize> {
-    let blank = head.iter().all(|&b| b == 0);
-    let limit = if blank { input.len } else { 1 << 16 };
+/// Distance between sync bytes: 188, 192 with a time code, or 204. They are
+/// searched in the whole file if its start is `lost`.
+pub fn step(input: &mut Input, lost: bool) -> Option<usize> {
+    let limit = if lost { input.len } else { 1 << 16 };
     let len = input.len;
     [188, 192, 204].into_iter().find(|&step| {
         let count = 5.min(len as usize / step);
@@ -448,10 +448,21 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
             // Data from the middle of a picture says little. Wait for a
             // header that only one codec has.
             let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
-            codes.map(|w| (w[3], w[4])).find_map(|c| {
+            let codes: Vec<_> = codes.map(|w| (w[3], w[4])).collect();
+            // Rows of MPEG-2 count up and pass the codes of other codecs.
+            let rows = |w: &[(u8, u8)]| {
+                w[1].0 == w[0].0.wrapping_add(1)
+                    && w[1].0 < 0xb0
+                    && !matches!(w[0].0, 0x27 | 0x47 | 0x67)
+            };
+            if codes.windows(2).any(rows) {
+                return Some(Track::new(Codec::Mpeg, format!("{id:#04x}")));
+            }
+            codes.into_iter().find_map(|c| {
                 Some(match c {
                     (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
-                    (0x0f | 0x0d, _) => Codec::Vc1,
+                    (0x0f, 0xc0..) => Codec::Vc1,
+                    (0x0d, _) if id == 0xfd => Codec::Vc1,
                     (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,
                     (0x67 | 0x27 | 0x47 | 0x68 | 0x28 | 0x48, _) => Codec::Avc,
                     (9, v) if v & 31 == 16 => Codec::Avc,

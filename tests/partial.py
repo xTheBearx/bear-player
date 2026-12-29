@@ -4,7 +4,8 @@
 Usage: python3 tests/partial.py [NAME...]
 
 Needs FFmpeg to make the files. Each is cut short or loses its start, middle,
-end or many small blocks, as downloads in progress do. The parts that are there
+end or many small blocks, as downloads in progress do, or has noise at its
+start. The parts that are there
 must play as in the whole file and at the right time.
 """
 import json, pathlib, random, subprocess as sp, sys, tempfile
@@ -39,11 +40,14 @@ FILES = {
     "wav.wav": ["-vn", "-c:a", "pcm_s16le"],
 }
 # Least share of the time line that must be right, for pictures and sound.
-LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55, "blocks": 0.3}
+LIMITS = {"whole": 0.99, "cut": 0.45, "start": 0.55, "middle": 0.55, "end": 0.55, "blocks": 0.3, "noise": 0.55}
 # Without its index such a file cannot be read; only a clear message is due.
 INDEX = {("h264-end.mp4", "cut"), ("h264-end.mp4", "end"), ("wav.wav", "start"), ("flac.flac", "start"),
          ("h264-front.mp4", "start"), ("hevc-front.mp4", "start"), ("h264-fragments.mp4", "start"),
          ("h264.mkv", "start"), ("hevc.mkv", "start"), ("h264.flv", "start"), ("opus.opus", "start")}
+# These play although other data covers their start. File > Repair helps with
+# the rest.
+NOISE = {"h264.ts", "hevc.ts", "mpeg2.ts", "mpeg2.mpg", "h264.avi", "vp9.webm", "vp8.webm", "av1.mkv"}
 # These play what is there but do not show how much is missing behind it.
 SHORT = {("flac.flac", "end"), ("opus.opus", "end")}
 # Nothing marks the sound in media data without an index, and Vorbis needs its
@@ -70,6 +74,7 @@ def damage(data):
         if r.random() < 0.1:
             out[i * 16384:(i + 1) * 16384] = bytes(16384)
     yield "blocks", bytes(out)
+    yield "noise", r.randbytes(n * 3 // 10) + data[n * 3 // 10:]
 
 
 def check(job):
@@ -106,14 +111,14 @@ def main():
                 if r["error"]:
                     bad = [r["error"]]
                 else:
-                    loose = name in CLOCKLESS or (name, kind) in MUTE or name in ADRIFT and kind == "start"
+                    loose = name in CLOCKLESS or (name, kind) in MUTE or name in ADRIFT and kind == "start" or kind == "noise"
                     if not sound and r["kept" if loose else "video"] < LIMITS[kind]:
                         bad.append("pictures")
                     if not silent and not loose and r["audio"] < LIMITS[kind]:
                         bad.append("sound")
-                    if kind != "cut" and (name, kind) not in SHORT and not silent and abs(r["duration"] - r["whole"]) > (3 if loose or kind == "end" else 1.5):
+                    if kind not in ("cut", "noise") and (name, kind) not in SHORT and not silent and abs(r["duration"] - r["whole"]) > (3 if loose or kind == "end" else 1.5):
                         bad.append(f"duration {r['duration']:.1f}")
-                expected = bad and (name, kind) in INDEX
+                expected = bad and ((name, kind) in INDEX or kind == "noise" and name not in NOISE)
                 failed += bool(bad) and not expected
                 state = "note" if expected else "FAIL" if bad else "ok  "
                 text = "" if r["error"] else f"video {r['video']:.2f} ({r['kept']:.2f}) audio {r['audio']:.2f} {r['duration']:.1f}s"

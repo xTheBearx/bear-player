@@ -893,7 +893,8 @@ impl Decoder {
         loop {
             let end = start_code(data, pos + 3).unwrap_or(data.len());
             let id = *data.get(pos + 3)?;
-            let mut b = Bits::new(&data[pos + 4..end]);
+            // The next start code can begin with this one's last byte.
+            let mut b = Bits::new(data.get(pos + 4..end).unwrap_or_default());
             match id {
                 1..=175 => {
                     if current.is_none() {

@@ -25,7 +25,7 @@ fn string(b: &[u8]) -> String {
         .to_string()
 }
 /// Identifier, body and end. An unknown length is reported as `None`.
-fn header(input: &mut Input, pos: u64) -> Option<(usize, u64, Option<u64>)> {
+pub fn header(input: &mut Input, pos: u64) -> Option<(usize, u64, Option<u64>)> {
     let b = input.peek(pos, 16);
     let whole = b.len();
     let mut s = b;
@@ -269,8 +269,14 @@ fn describe(track: &[u8]) -> Option<(Track, State)> {
     t.private = data;
     Some((t, state))
 }
+/// The descriptions in a track list that `parse` makes tracks of, by number.
+pub fn entries(tracks: &[u8]) -> Vec<(usize, &[u8])> {
+    let list = elements(tracks).filter(|x| x.0 == 0xae);
+    list.filter_map(|(_, t)| Some((describe(t)?.1.id, t)))
+        .collect()
+}
 /// Recognise a stream by its first packet when the track list is missing.
-fn guess(b: &[u8]) -> Option<Track> {
+pub fn guess(b: &[u8]) -> Option<Track> {
     let codec = if b.starts_with(&[0x0a]) || b.starts_with(&[0x12, 0, 0x0a]) {
         Codec::Av1
     } else if b.get(3..6) == Some(&[0x9d, 1, 0x2a]) {
