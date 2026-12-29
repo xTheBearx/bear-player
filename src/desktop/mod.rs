@@ -17,6 +17,8 @@ mod look;
 mod mend;
 mod modal;
 pub(super) mod picture;
+#[cfg(test)]
+mod restless;
 use look::Look;
 mod signature;
 mod updates;
@@ -77,7 +79,7 @@ pub enum Layout {
     Cinema,
     Compact,
 }
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Menu {
     Main,
     Disc,
@@ -241,6 +243,8 @@ pub struct Desktop {
     menu: Option<Menu>,
     page: usize,
     buttons: Vec<(Rect, Action)>,
+    /// The menu bar as last drawn.
+    titles: Vec<(Rect, Menu)>,
     mouse: (i32, i32),
     /// Where the picture is, what stands on it, and whether it was pressed.
     film: Option<Rect>,
@@ -694,7 +698,7 @@ impl Player {
             return;
         }
         if self.ui.asking.is_some() {
-            self.msg = "Another file dialog is still open".into();
+            self.msg = "A file dialog is still open, perhaps behind another window".into();
             return;
         }
         // The film goes on, and the window answers, while the dialog is open.
@@ -734,6 +738,15 @@ impl Player {
                     .unwrap_or_else(|| "Playlist saved".into())
             }
             Ok(mut v) if d == Dialog::Healthy => self.mend_file(file, Some(v.remove(0))),
+            Ok(mut v) if d == Dialog::Compare => {
+                self.msg = if self.media.as_ref().is_some_and(|m| m.video) {
+                    self.ui.compare.open(v.remove(0));
+                    "Opening comparison…"
+                } else {
+                    "Play a video before comparing"
+                }
+                .into()
+            }
             Ok(v) => self.ingest(
                 v,
                 !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),
@@ -944,10 +957,7 @@ impl Player {
                     self.ui.compare.close();
                     self.msg = "Comparison closed".into()
                 } else if self.media.as_ref().is_some_and(|m| m.video) {
-                    if let Some(path) = files::choose(Dialog::Open)?.into_iter().next() {
-                        self.ui.compare.open(path);
-                        self.msg = "Opening comparison…".into();
-                    }
+                    self.dialog(Dialog::Compare)
                 } else {
                     self.msg = "Play a video before comparing".into()
                 }
@@ -1178,7 +1188,40 @@ impl Player {
         }
         Ok(())
     }
+    /// The title of the menu bar at this place.
+    fn title(&self, x: i32, y: i32) -> Option<Menu> {
+        let mut all = self.ui.titles.iter();
+        all.find(|(r, _)| r.contains_point((x, y))).map(|t| t.1)
+    }
+    /// The menu that opens because the mouse came to its title while another
+    /// one was open. Text that is being typed, the equalizer and the choice of
+    /// file types stay until they are closed.
+    fn next_title(&self, x: i32, y: i32) -> Option<Menu> {
+        let open = self.ui.menu?;
+        let home = view::home(open);
+        let stays = matches!(
+            open,
+            Menu::Network | Menu::Find | Menu::Align | Menu::Sound | Menu::Defaults
+        );
+        if stays || !view::TITLES.iter().any(|t| t.0 == home) {
+            return None;
+        }
+        self.title(x, y).filter(|m| *m != home)
+    }
+    /// Nothing is held any longer. Another program may get to know that the
+    /// button was let go, and the player would wait for that for ever.
+    fn let_go(&mut self) {
+        self.ui.dial = None;
+        self.release();
+        self.ui.scrub = false;
+        self.ui.drag = None;
+        self.ui.hover = None
+    }
     fn hit(&self, x: i32, y: i32) -> Option<Action> {
+        // An open menu covers the window, but not the other titles.
+        if let Some(menu) = self.title(x, y) {
+            return Some(Action::Menu(menu));
+        }
         self.ui
             .buttons
             .iter()
@@ -1318,6 +1361,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let args = std::env::args_os()
         .skip(1)
         .filter(|s| s != "--private" && s != "--portable")
+        // Those of a test are not for the player.
+        .filter(|_| !cfg!(test))
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     if !args.is_empty() {
@@ -1343,6 +1388,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut controls = integration::Controls::start(private);
     loop {
         let cycle = Instant::now();
+        #[cfg(test)]
+        restless::beat(&mut p);
         if !controls.tick(&mut p, &mut c) {
             return Ok(());
         }
@@ -1618,8 +1665,12 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     if mousestate.left() {
                         p.slide(x)
                     } else {
-                        p.ui.dial = None;
-                        p.release()
+                        p.let_go();
+                        if let Some(menu) = p.next_title(x, y)
+                            && let Err(e) = p.action(Action::Menu(menu), &mut c)
+                        {
+                            p.msg = e
+                        }
                     }
                     p.pull(x, y);
                     if p.ui.scrub {
@@ -1667,12 +1718,17 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     Some(a) => a,
                     None => Action::Hide,
                 },
+                Event::Window {
+                    win_event: sdl2::event::WindowEvent::FocusLost,
+                    ..
+                } => {
+                    p.let_go();
+                    continue;
+                }
                 Event::MouseButtonUp { x, y, .. } => {
-                    p.ui.dial = None;
-                    p.release();
-                    p.ui.scrub = false;
-                    p.ui.hover = None;
-                    if let Some(i) = p.ui.drag.take()
+                    let drag = p.ui.drag;
+                    p.let_go();
+                    if let Some(i) = drag
                         && let Some(Action::Track(j)) = p.hit(x, y)
                     {
                         if i != j {

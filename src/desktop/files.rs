@@ -14,6 +14,8 @@ pub enum Dialog {
     Playlist,
     /// A file that shows how to repair the current one.
     Healthy,
+    /// A video to show beside the current one.
+    Compare,
 }
 
 pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
@@ -32,6 +34,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             Dialog::Healthy => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp;*.mkv;*.webm;*.avi;*.flv'"
+            }
+            Dialog::Compare => {
+                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a video to compare with'"
             }
             Dialog::Subtitle => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
@@ -74,6 +79,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
                     "--title=Choose a healthy file from the same camera or program",
                     "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.mkv *.webm *.avi *.flv *.MP4 *.MOV *.AVI",
                 ]);
+            }
+            Dialog::Compare => {
+                z.arg("--title=Choose a video to compare with");
             }
             Dialog::Subtitle => {
                 z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");

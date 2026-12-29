@@ -10,6 +10,8 @@ The current development build adds background loading and decoding, variable-rat
 
 Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. The switch under the menu bar and the keys 1, 2 and 3 change between them and preserve the playback position and pause state. **Queue** and **Details** at the right of it choose what the side panel shows. In fullscreen the picture fills the screen and the controls float over it: a title with the menu, a bar with the position and the main buttons, and the queue or the details on request. They are dark in either look and hide after three seconds of playback without input, unless the queue or the details are open.
 
+A click on a title of the menu bar opens its menu. While one is open, moving the mouse to another title opens that one. The right end of the status bar shows the version.
+
 - **File** opens files, folders or playlists. **Open from** leads to network addresses and media servers, **This file** to details, repair and subtitles, and **Queue and playlists** to all about the list. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. The cross in a row takes that file out of the queue, and Delete the playing one. Files on disk stay.
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
 - **Recent → Remember recently played files** is off by default. While it is off, nothing about the files you play is stored, and resume positions last until you quit. Turn it on to keep up to 20 paths with their positions. Turning it off again or choosing **Clear the list** deletes the stored list. A list written by version 0.5 or earlier stays untouched and unused until you turn the setting on or delete it in the same menu.
@@ -270,12 +272,13 @@ The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transp
 cargo test --locked
 python tests/matrix.py
 python tests/stumble.py
+python tests/restless.py
 python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
-`tests/stumble.py` plays Matroska files while the program and the file come late again and again, some of them damaged, and fails if playback ever stands still.
+`tests/stumble.py` plays Matroska files while the program and the file come late again and again, some of them damaged, and fails if playback ever stands still. `tests/restless.py` opens menus, chooses and switches to other programs at random, and fails if the window ever stops answering or the film does not go on.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
