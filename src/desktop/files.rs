@@ -8,6 +8,7 @@ pub enum Dialog {
     Open,
     Add,
     Folder,
+    AddFolder,
     Save,
     Subtitle,
     Playlist,
@@ -20,7 +21,9 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
     #[cfg(target_os = "windows")]
     let output = {
         let spec = match d {
-            Dialog::Folder => "$d=New-Object System.Windows.Forms.FolderBrowserDialog",
+            Dialog::Folder | Dialog::AddFolder => {
+                "$d=New-Object System.Windows.Forms.FolderBrowserDialog"
+            }
             Dialog::Save => {
                 "$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='M3U8|*.m3u8|M3U|*.m3u|PLS|*.pls'; $d.DefaultExt='m3u8'"
             }
@@ -35,7 +38,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             }
             _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
         };
-        let field = if d == Dialog::Folder {
+        let field = if matches!(d, Dialog::Folder | Dialog::AddFolder) {
             "SelectedPath"
         } else if many {
             "FileNames"
@@ -57,7 +60,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
             z.args(["--multiple", "--separator=\n"]);
         }
         match d {
-            Dialog::Folder => {
+            Dialog::Folder | Dialog::AddFolder => {
                 z.arg("--directory");
             }
             Dialog::Save => {
@@ -80,7 +83,7 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
         z.output().or_else(|_| {
             let mut k = Command::new("kdialog");
             k.arg(match d {
-                Dialog::Folder => "--getexistingdirectory",
+                Dialog::Folder | Dialog::AddFolder => "--getexistingdirectory",
                 Dialog::Save => "--getsavefilename",
                 _ => "--getopenfilename",
             });
@@ -149,11 +152,17 @@ pub fn save(path: &Path, paths: &[PathBuf]) -> Result<(), String> {
     atomic(path, &text).map_err(|e| e.to_string())
 }
 pub(super) fn atomic(path: &Path, s: &str) -> std::io::Result<()> {
+    replace(path, s, true)
+}
+/// Replace a file as a whole. If it has to last, wait until the disk has it.
+fn replace(path: &Path, s: &str, last: bool) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = (|| {
         f.write_all(s.as_bytes())?;
-        f.sync_all()?;
+        if last {
+            f.sync_all()?
+        }
         drop(f);
         fs::rename(&tmp, path)
     })();
@@ -272,6 +281,13 @@ impl History {
     }
     /// Store the list, if it is wanted.
     pub fn write(&self) -> std::io::Result<()> {
+        self.put(true)
+    }
+    /// The same without waiting for the disk.
+    pub fn write_soon(&self) -> std::io::Result<()> {
+        self.put(false)
+    }
+    fn put(&self, last: bool) -> std::io::Result<()> {
         let Some(path) = self.file.as_ref().filter(|_| self.keep) else {
             return Ok(());
         };
@@ -280,7 +296,7 @@ impl History {
         let s: String = list
             .map(|(p, t)| format!("{t}\t{}\n", p.display()))
             .collect();
-        atomic(path, &s)
+        replace(path, &s, last)
     }
     pub(super) fn save(&self) -> std::io::Result<()> {
         let Some(path) = self.settings() else {

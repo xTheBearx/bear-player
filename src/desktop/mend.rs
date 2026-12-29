@@ -38,7 +38,10 @@ fn output(path: &std::path::Path) -> PathBuf {
 impl Player {
     /// Repair the current file, after the pattern of a healthy one if given.
     pub(super) fn mend(&mut self, healthy: Option<PathBuf>) {
-        let Some(damaged) = self.list.get(self.idx).cloned() else {
+        self.mend_file(self.list.get(self.idx).cloned(), healthy)
+    }
+    pub(super) fn mend_file(&mut self, damaged: Option<PathBuf>, healthy: Option<PathBuf>) {
+        let Some(damaged) = damaged else {
             self.msg = "Open the damaged file first".into();
             return;
         };

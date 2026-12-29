@@ -3,7 +3,7 @@ use sdl2::{
     AudioSubsystem, Sdl,
     audio::{AudioQueue, AudioSpecDesired, AudioStatus},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const RATE: i32 = 48000;
 
@@ -14,6 +14,40 @@ pub struct Spec {
 pub struct Output {
     ctx: Sdl,
     line: Line,
+    watch: Watch,
+    /// Bytes that the line was given since it was last cleared.
+    given: u64,
+    /// When to look for a device again after one stopped.
+    again: Option<Instant>,
+    /// How often in a row a device had stopped.
+    stops: u32,
+}
+/// Notices that a device no longer takes any sound, although it reports no
+/// error. The picture would wait for it for ever.
+#[derive(Default)]
+struct Watch {
+    /// Bytes that were played so far, and since when it is that many.
+    last: Option<(u64, Instant)>,
+    /// The last look. Time in which nobody looked does not count.
+    seen: Option<Instant>,
+}
+impl Watch {
+    fn stuck(&mut self, played: u64, waiting: bool, now: Instant) -> bool {
+        let long = |t: Instant| now.duration_since(t) > Duration::from_millis(500);
+        if self.seen.replace(now).is_some_and(long) {
+            self.last = None
+        }
+        match self.last {
+            // Wireless headphones may take more than a second to start.
+            Some((old, since)) if old == played && waiting => {
+                now.duration_since(since) > Duration::from_secs(3)
+            }
+            _ => {
+                self.last = Some((played, now));
+                false
+            }
+        }
+    }
 }
 enum Line {
     Device(AudioQueue<f32>),
@@ -66,6 +100,10 @@ impl Output {
         Self {
             ctx: ctx.clone(),
             line,
+            watch: Watch::default(),
+            given: 0,
+            again: None,
+            stops: 0,
         }
     }
     /// Change to a device. The current output stays if that fails.
@@ -74,7 +112,35 @@ impl Output {
         let line = device(&system, name, channels)?;
         self.pause();
         self.line = line;
+        self.given = 0;
+        self.watch = Watch::default();
         Ok(())
+    }
+    /// Whether the device has stopped. Only while sound is meant to play.
+    pub fn stuck(&mut self) -> bool {
+        let waiting = self.size();
+        let played = self.given.saturating_sub(waiting as u64);
+        matches!(self.line, Line::Device(_))
+            && self.watch.stuck(played, waiting > 0, Instant::now())
+    }
+    /// Go on without sound, and look for a device a little later.
+    pub fn hush(&mut self) {
+        let (channels, system) = (self.spec().channels, self.system());
+        self.line = Line::Silent(Silent::new(channels, system));
+        self.given = 0;
+        self.watch = Watch::default();
+        // Less and less often, as every try is a short interruption.
+        self.stops = (self.stops + 1).min(6);
+        self.again = Some(Instant::now() + Duration::from_secs(3 << (self.stops - 1)));
+    }
+    /// Whether it is time to look for a device again.
+    pub fn due(&mut self) -> bool {
+        let now = Instant::now();
+        if self.again.is_none_or(|t| now < t) {
+            return false;
+        }
+        self.again = None;
+        self.silent()
     }
     pub fn silent(&self) -> bool {
         matches!(self.line, Line::Silent(_))
@@ -112,6 +178,7 @@ impl Output {
         }
     }
     pub fn queue_audio(&mut self, data: &[f32]) -> Result<(), String> {
+        self.given += std::mem::size_of_val(data) as u64;
         match &mut self.line {
             Line::Device(q) => q.queue_audio(data),
             Line::Silent(s) => {
@@ -122,6 +189,7 @@ impl Output {
         }
     }
     pub fn pause(&mut self) {
+        self.watch = Watch::default();
         match &mut self.line {
             Line::Device(q) => q.pause(),
             Line::Silent(s) => s.set(s.left(), false),
@@ -134,6 +202,8 @@ impl Output {
         }
     }
     pub fn clear(&mut self) {
+        self.given = 0;
+        self.watch = Watch::default();
         match &mut self.line {
             Line::Device(q) => q.clear(),
             Line::Silent(s) => s.set(0., s.since.is_some()),
@@ -182,10 +252,52 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     p.seek(0.3);
     assert_eq!(p.audio.size(), 0);
 
+    // A device that no longer takes sound is noticed after a while.
+    let (mut watch, start) = (Watch::default(), Instant::now());
+    let at = |ms| start + Duration::from_millis(ms);
+    for ms in (0..3000).step_by(100) {
+        assert!(!watch.stuck(800, true, at(ms)))
+    }
+    assert!(watch.stuck(800, true, at(3100)));
+    // The computer slept, or a menu held the program up.
+    assert!(!watch.stuck(800, true, at(60000)));
+    for ms in (60000..70000).step_by(100) {
+        assert!(!watch.stuck(ms, true, at(ms)) && !watch.stuck(ms, false, at(ms)))
+    }
+
     // A device arrives.
     driver("dummy");
     p.revive();
     assert!(!p.audio.silent() && !p.audio.lost());
     assert_eq!(p.pos, 0.3);
+
+    // One that works is left alone.
+    p.playing = true;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1100) {
+        p.tick(0.01).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        if p.pos > 0.8 {
+            p.seek(0.3)
+        }
+    }
+    assert!(!p.audio.silent());
+    p.seek(0.3);
+
+    // It stops. The picture goes on, and later the sound comes back.
+    p.playing = true;
+    p.tick(0.01).unwrap();
+    p.unstick();
+    assert!(p.audio.silent() && !p.audio.due());
+    let start = Instant::now();
+    while p.pos < 0.5 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        p.tick(0.01).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    p.audio.again = Some(Instant::now());
+    p.tick(0.01).unwrap();
+    assert!(!p.audio.silent() && p.pos >= 0.5);
+    p.playing = false;
     p.media = None;
 }

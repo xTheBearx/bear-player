@@ -1,6 +1,7 @@
 use super::*;
 use look::{Icon, Theme};
 mod panel;
+mod queue;
 /// Size of ordinary text.
 const TEXT: f32 = 12.;
 /// Menus over the picture and their titles.
@@ -488,6 +489,10 @@ struct Bar<'a> {
     c: &'a mut WindowCanvas,
     f: &'a Font,
     buttons: Vec<(Rect, Action)>,
+    /// Glass that stands on the picture.
+    covers: Vec<Rect>,
+    /// The title row of the queue.
+    head: Option<Rect>,
     mouse: (i32, i32),
     theme: Theme,
 }
@@ -542,6 +547,11 @@ impl Bar<'_> {
                     )
                 }
                 Action::Slide(dial) => self.dial(rect(x + 27, y, width - 40, h), name, 82, dial, p),
+                Action::Tab(Some(i)) => {
+                    let left = rect(r.x(), y, width - 34, h);
+                    self.entry(left, name, *a, *active);
+                    self.cross(rect(left.right(), y, 32, h), Action::CloseTab(i))
+                }
                 a => {
                     if matches!(a, Action::Beside(s) if p.ui.beside.open == Some(s)) {
                         fill(self.c, r, theme.selection)
@@ -804,6 +814,10 @@ impl Bar<'_> {
         );
         self.buttons.push((r, Action::Key(K::C)))
     }
+    fn glass(&mut self, r: Rect) {
+        look::glass(self.c, r);
+        self.covers.push(r)
+    }
     /// Title, panel and controls over a picture that fills the screen.
     /// Returns the scroll position of the details.
     fn floating(&mut self, w: i32, h: i32, p: &Player) -> usize {
@@ -817,10 +831,10 @@ impl Bar<'_> {
             let height = if facts {
                 560
             } else {
-                76 + 24 * rows.clamp(3, 40)
+                queue::height(rows.clamp(3, 40))
             };
             let r = rect(w - 336, 16, 320, height.min(room));
-            look::glass(self.c, r);
+            self.glass(r);
             if facts {
                 scroll = self.details(r.x(), r.y(), 320, r.height() as i32, p)
             } else {
@@ -838,14 +852,14 @@ impl Bar<'_> {
         let n = measure(self.f, &title, 13.).min(room.max(40));
         let gap = if more > 0 { 14 } else { 0 };
         let r = rect(16, 16, 44 + n + gap + more + 16, 40);
-        look::glass(self.c, r);
+        self.glass(r);
         let menu = Action::Menu(super::Menu::Main);
         self.flat(rect(18, 18, 38, 36), Icon::Menu, menu, false);
         label(self.c, self.f, &title, 62, 41, 13., theme.ink, n + 2);
         let x = 62 + n + gap;
         label(self.c, self.f, count, x, 41, TEXT, theme.muted, more + 4);
 
-        look::glass(self.c, bar);
+        self.glass(bar);
         let (x, y, width) = (bar.x(), bar.y(), bar.width() as i32);
         let (now, end) = time(p);
         let side = measure(self.f, &now, 13.).max(measure(self.f, &end, 13.)) + 30;
@@ -1002,88 +1016,6 @@ impl Bar<'_> {
         self.scrollbar(rect(x + w - 8, y + 2, 6, h - 4), scroll, rows, lines.len());
         scroll
     }
-    fn queue(&mut self, x: i32, y: i32, width: i32, bottom: i32, p: &Player) {
-        let (ui, theme) = (&p.ui, self.theme);
-        self.button(
-            rect(x + 10, y + 8, width - 170, 24),
-            &format!("{}  {}  ▾", ui.lib.title(), p.list.len()),
-            Action::Menu(Menu::Library),
-            ui.menu == Some(Menu::Library),
-        );
-        self.button(
-            rect(x + width - 154, y + 8, 62, 24),
-            "Add…",
-            Action::Dialog(Dialog::Add),
-            false,
-        );
-        self.button(
-            rect(x + width - 86, y + 8, 74, 24),
-            "Remove",
-            Action::Remove,
-            false,
-        );
-        let mut at = x + 10;
-        for (i, name) in ui
-            .lib
-            .tabs()
-            .enumerate()
-            .take(((width - 100) / 95).max(0) as usize)
-        {
-            self.button(rect(at, y + 38, 92, 22), name, Action::Tab(Some(i)), false);
-            at += 96;
-        }
-        self.button(rect(at, y + 38, 30, 22), "+", Action::Tab(None), false);
-        self.button(
-            rect(at + 34, y + 38, 30, 22),
-            "…",
-            Action::Menu(Menu::Tabs),
-            false,
-        );
-        look::line(self.c, (x, y + 66), (x + width, y + 66), theme.edge);
-        let rows = ((bottom - y - 68) / 24).max(0) as usize;
-        let visible = p.list.iter().enumerate();
-        let visible: Vec<_> = visible.filter(|(_, p)| ui.lib.accepts(p)).collect();
-        for (row, &(i, path)) in visible.iter().skip(ui.offset).take(rows).enumerate() {
-            let r = rect(x + 1, y + 67 + 24 * row as i32, width - 1, 24);
-            let active = i == p.idx;
-            if active {
-                fill(self.c, r, theme.selection)
-            } else if r.contains_point(ui.mouse) {
-                fill(self.c, r, theme.hover)
-            }
-            if ui.hover == Some(i) {
-                fill(self.c, rect(r.x(), r.y(), width - 1, 2), theme.accent)
-            }
-            let base = r.y() + 16;
-            label(
-                self.c,
-                self.f,
-                &format!("{}", i + 1),
-                x + 12,
-                base,
-                11.,
-                theme.muted,
-                32,
-            );
-            let name = match library::episode(path) {
-                Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
-                None => filename(path),
-            };
-            label(
-                self.c,
-                self.f,
-                &name,
-                x + 42,
-                base,
-                TEXT,
-                theme.ink,
-                width - 56,
-            );
-            self.buttons.push((r, Action::Track(i)))
-        }
-        let bar = rect(x + width - 7, y + 69, 5, bottom - y - 71);
-        self.scrollbar(bar, ui.offset, rows, visible.len())
-    }
     fn scrollbar(&mut self, r: Rect, first: usize, shown: usize, all: usize) {
         if all <= shown {
             return;
@@ -1145,7 +1077,8 @@ pub(super) fn present(
     } else {
         bottom - top
     };
-    c.set_viewport(rect(0, top, w - side, vh));
+    let film = rect(0, top, w - side, vh);
+    c.set_viewport(film);
     let bar = floating_bar(w, h);
     let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
     stage(surface, c, f, p, w - side, vh, lift, theme)?;
@@ -1158,8 +1091,10 @@ pub(super) fn present(
         }
         stage(surface, c, f, p, w - side, vh, lift, theme)?
     }
-    let ui = &p.ui;
     c.set_viewport(None);
+    p.ui.film = Some(film);
+    p.ui.covers.clear();
+    let ui = &p.ui;
     if ui.hidden {
         p.ui.buttons.clear();
         c.present();
@@ -1169,6 +1104,8 @@ pub(super) fn present(
         c,
         f,
         buttons: vec![],
+        covers: vec![],
+        head: None,
         mouse: ui.mouse,
         theme,
     };
@@ -1366,41 +1303,35 @@ pub(super) fn present(
                 0
             }
             super::Menu::Tabs => {
-                item("New tab    Ctrl+T", Tab(None));
-                item("Close current tab", CloseTab);
-                for (i, name) in ui.lib.tabs().enumerate() {
-                    item(name, Tab(Some(i)))
+                let shown = ui.lib.place();
+                for (i, (name, n)) in ui.lib.tabs(p.list.len()).into_iter().enumerate() {
+                    let row = format!("{name}    {}", queue::files(n));
+                    items.push((row, Tab(Some(i)), i == shown))
                 }
-                w - 332
+                items.push((String::new(), Keep, false));
+                items.push(("New queue    Ctrl+T".into(), Tab(None), false));
+                0
+            }
+            super::Menu::AddTo => {
+                item("Files…    Ctrl+A", Dialog(D::Add));
+                item("Folder…", Dialog(D::AddFolder));
+                item("Network address…", AddAddress);
+                0
             }
             super::Menu::Library => {
-                item("Playlist tabs…", Menu(super::Menu::Tabs));
-                item(
-                    &format!("Search    {}    Ctrl+F", ui.lib.query),
-                    Menu(super::Menu::Search),
-                );
-                item(
-                    &format!("Filter    {}", library::FILTERS[ui.lib.filter]),
-                    Filter,
-                );
-                item(
-                    if ui.watch.root.is_some() {
-                        "Stop watching folder"
-                    } else {
-                        "Watch current folder"
-                    },
+                item("Sort and filter    ›", Beside(Side::Sort));
+                item("Save as playlist…    Ctrl+S", Dialog(D::Save));
+                item("Saved playlists    ›", Beside(Side::Saved));
+                item("Bookmarks    ›", Beside(Side::Marks));
+                items.push((
+                    "Watch this folder for new files".into(),
                     Watch,
-                );
-                item("Sort by name", Sort(0));
-                item("Sort in episode order", Sort(1));
-                item("Group by file type", Sort(2));
-                item("Reverse queue", Sort(3));
-                item("Save visible entries…", Name(false));
-                item("Save smart folder rule…", Name(true));
-                item("Saved playlists…", Menu(super::Menu::Saved));
-                item("Bookmark position    Ctrl+B", Menu(super::Menu::Bookmark));
-                item("Bookmarks…", Menu(super::Menu::Marks));
-                w - 332
+                    ui.watch.root.is_some(),
+                ));
+                items.push((String::new(), Keep, false));
+                items.push(("Remove the playing file    Delete".into(), Remove, false));
+                items.push(("Remove all files".into(), Clear, false));
+                0
             }
             super::Menu::Saved => {
                 if ui.lib.saved.is_empty() {
@@ -1452,7 +1383,14 @@ pub(super) fn present(
                     Menu(super::Menu::Network),
                 );
                 item(&format!("{tail}_"), Connect(false));
-                item("Open media     Enter", Connect(false));
+                item(
+                    if ui.append {
+                        "Add to the queue     Enter"
+                    } else {
+                        "Open media     Enter"
+                    },
+                    Connect(false),
+                );
                 item("Live radio     Ctrl+Enter", Connect(true));
                 item(
                     &format!("Receive buffer    {} KiB", [256, 1024, 4096, 64][ui.buffer]),
@@ -1834,7 +1772,12 @@ pub(super) fn present(
             _ => M::Library,
         };
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
+        let tallness = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
+        let tallness = tallness.sum::<i32>() + 8;
+        let own = queue::owns(menu, ui);
+        let [left, top, wide] = queue::place(menu, b.head, (w, h), tallness);
         let (x, y) = match home {
+            _ if own => (left, top),
             Some(x) => (x.min(w - 326), below),
             None if menu == M::Disc => (x, 54),
             None => (w - 326, 90),
@@ -1931,7 +1874,11 @@ pub(super) fn present(
             }
         }
         let all = items.len();
-        let wide = if menu == M::Files { 298 } else { 318 };
+        let wide = match menu {
+            _ if own => wide,
+            M::Files => 298,
+            _ => 318,
+        };
         let mut parent = None;
         let area = b.sheet(
             (x, y, wide),
@@ -1939,7 +1886,7 @@ pub(super) fn present(
             page == 0,
             p,
         );
-        if menu == M::Files
+        if matches!(menu, M::Files | M::Library)
             && let Some(side) = ui.beside.open
         {
             let row = b.buttons.iter().rev();
@@ -1950,30 +1897,57 @@ pub(super) fn present(
         }
         let bar = rect(area.right() - 7, y + 4, 5, area.height() as i32 - 8);
         b.scrollbar(bar, page, rows, all);
-        let beside = parent.zip(ui.beside.open).map(|(row, side)| {
-            let list: &[(&str, Action)] = match side {
-                Side::From => &[
-                    ("Network address…    Ctrl+N", Menu(M::Network)),
-                    ("Local media servers…", Browse(None)),
+        let beside = parent.zip(ui.beside.open).map(|(row_area, side)| {
+            let row = |s: &str, a| (s.to_string(), a, false);
+            let items = match side {
+                Side::From => vec![
+                    row("Network address…    Ctrl+N", Menu(M::Network)),
+                    row("Local media servers…", Browse(None)),
                 ],
-                Side::This => &[
-                    ("File details    Ctrl+I", Details),
-                    ("Reload    Ctrl+R", Reload),
-                    ("Repair", Repair),
-                    ("Repair with a healthy file…", Dialog(D::Healthy)),
-                    ("Load subtitles…", Dialog(D::Subtitle)),
+                Side::This => vec![
+                    row("File details    Ctrl+I", Details),
+                    row("Reload    Ctrl+R", Reload),
+                    row("Repair", Repair),
+                    row("Repair with a healthy file…", Dialog(D::Healthy)),
+                    row("Load subtitles…", Dialog(D::Subtitle)),
                 ],
-                Side::Lists => &[
-                    ("Open playlist…", Dialog(D::Playlist)),
-                    ("Save playlist…    Ctrl+S", Dialog(D::Save)),
-                    ("Playlists and bookmarks…    Ctrl+L", Menu(M::Library)),
-                    ("Clear queue", Clear),
+                Side::Lists => vec![
+                    row("Open playlist…", Dialog(D::Playlist)),
+                    row("Save playlist…    Ctrl+S", Dialog(D::Save)),
+                    row("Playlists and bookmarks…    Ctrl+L", Menu(M::Library)),
+                    row("Remove all files", Clear),
+                ],
+                Side::Sort => {
+                    let mut all = vec![
+                        row("Sort by name", Sort(0)),
+                        row("Sort in episode order", Sort(1)),
+                        row("Group by file type", Sort(2)),
+                        row("Reverse the order", Sort(3)),
+                        row("Show", Keep),
+                    ];
+                    let kinds = library::FILTERS.iter().enumerate();
+                    all.extend(kinds.map(|(i, s)| (s.to_string(), Filter(i), ui.lib.filter == i)));
+                    all
+                }
+                Side::Saved => vec![
+                    row("Open a saved playlist…", Menu(M::Saved)),
+                    row("Save the files shown here…", Name(false)),
+                    row("Save a smart folder rule…", Name(true)),
+                ],
+                Side::Marks => vec![
+                    row("Bookmark this position…    Ctrl+B", Menu(M::Bookmark)),
+                    row("Bookmarks…", Menu(M::Marks)),
                 ],
             };
-            let items = list.iter().map(|(s, a)| (s.to_string(), *a, false));
-            let items = items.collect::<Vec<_>>();
-            let y = (row.y() - 5).min(h - 6 - 8 - 26 * items.len() as i32);
-            b.sheet((area.right() - 1, y, 290), &items, true, p)
+            let tall = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
+            let y = (row_area.y() - 5).min(h - 14 - tall.sum::<i32>());
+            // The menu of the queue stands at the right edge of the window.
+            let x = if menu == M::Library {
+                area.x() - 289
+            } else {
+                area.right() - 1
+            };
+            b.sheet((x, y, 290), &items, true, p)
         });
         p.ui.beside.areas = Some((area, beside));
         p.ui.long = rows < all;
@@ -1983,6 +1957,7 @@ pub(super) fn present(
     p.ui.scroll = scroll;
     p.ui.track = track;
     p.ui.buttons = b.buttons;
+    p.ui.covers = b.covers;
     b.c.present();
     Ok(())
 }

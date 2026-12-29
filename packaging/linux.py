@@ -1,5 +1,6 @@
 """Build and unpack-check a Debian package from the locked release binary."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,15 @@ target = root / "target/release"
 version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
 arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
 dest = target / f"bear-player_{version}_{arch}.deb"
+binary = target / "bear-player"
+# The program starts only with a C library that is at least as new as the one it
+# was built with asks for. Weak symbols may be missing.
+symbols = subprocess.check_output(["readelf", "--dyn-syms", "--wide", binary], text=True)
+needs = [tuple(map(int, v.split("."))) for line in symbols.splitlines() if " WEAK " not in line
+         for v in re.findall(r"@GLIBC_([0-9.]+)", line)]
+libc = ".".join(map(str, max(needs)))
+if max(needs) > (2, 39):
+    raise SystemExit(f"The package would need glibc {libc}. Build it on Ubuntu 24.04 or older.")
 with tempfile.TemporaryDirectory() as tmp:
     staging = Path(tmp) / "stage"
     for name in ("DEBIAN", "usr/bin", "usr/share/applications", "usr/share/icons/hicolor/256x256/apps", "usr/share/doc/bear-player"):
@@ -20,7 +30,7 @@ Architecture: {arch}
 Maintainer: Bear Player project <noreply@github.com>
 Section: video
 Priority: optional
-Depends: libsdl2-2.0-0 (>= 2.0.16), fonts-dejavu-core, libglib2.0-0, libglib2.0-bin, shared-mime-info, curl, ca-certificates, libc6, libgcc-s1
+Depends: libsdl2-2.0-0 (>= 2.0.16), fonts-dejavu-core, libglib2.0-0, libglib2.0-bin, shared-mime-info, curl, ca-certificates, libc6 (>= {libc}), libgcc-s1
 Recommends: zenity | kdialog
 Description: Rust desktop media player with local playlists and captions
 """)
@@ -35,7 +45,6 @@ Categories=AudioVideo;Player;
 MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mpegurl;
 """)
     shutil.copy(root / "packaging/icon.png", staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png")
-    binary = target / "bear-player"
     shutil.copy2(binary, staging / "usr/bin/bear-player")
     for file in ("README.md", "DECODERS.md", "STANDARDS.md", "ROADMAP.md", "LICENSE", "THIRD-PARTY.txt", "packaging/bindings.txt"):
         shutil.copy(root / file, staging / "usr/share/doc/bear-player")

@@ -1,0 +1,161 @@
+// What the keys and the picture under the mouse do. Where a key was free, it
+// does the same as in VLC.
+use super::*;
+use sdl2::keyboard::Mod;
+impl Player {
+    /// The action of a key when no menu takes it and no custom control has it.
+    pub(super) fn shortcut(&self, k: K, held: Mod) -> Action {
+        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+        let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+        let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
+        match k {
+            K::Left | K::Right => {
+                let seconds = match (ctrl, alt, shift) {
+                    (true, true, _) => 300,
+                    (true, ..) => 60,
+                    (_, true, _) => 10,
+                    (.., true) => 3,
+                    _ => 5,
+                };
+                Action::Skip(if k == K::Left { -seconds } else { seconds })
+            }
+            K::K if ctrl => Action::Menu(Menu::View),
+            K::I | K::J if ctrl => Action::Details,
+            K::R if ctrl => Action::Reload,
+            K::L if ctrl => Action::Menu(Menu::Library),
+            K::F if ctrl => Action::Menu(Menu::Search),
+            K::B if ctrl => Action::Menu(Menu::Bookmark),
+            K::T if ctrl => Action::Tab(None),
+            K::Tab if ctrl => Action::Tab(Some(self.ui.lib.following())),
+            K::N if ctrl => Action::Menu(Menu::Network),
+            K::O if ctrl => Action::Dialog(Dialog::Open),
+            K::S | K::Y if ctrl => Action::Dialog(Dialog::Save),
+            K::D if ctrl => Action::Dialog(Dialog::Folder),
+            K::A if ctrl => Action::Dialog(Dialog::Add),
+            K::E if ctrl => Action::Menu(Menu::Sound),
+            K::N if shift => Action::Key(K::PageDown),
+            K::P if shift => Action::Key(K::PageUp),
+            K::S if shift => Action::Key(K::F8),
+            K::V if shift => Action::Key(K::C),
+            K::E if shift => Action::Key(K::Comma),
+            K::E => Action::Key(K::Period),
+            K::F11 => Action::Key(K::F),
+            K::L => Action::Key(K::R),
+            K::Plus | K::KpPlus => Action::Key(K::Equals),
+            K::KpMinus => Action::Key(K::Minus),
+            K::B => {
+                let count = self.media.as_ref().map_or(0, Playback::audio_tracks);
+                if count > 1 {
+                    Action::Audio((self.ui.audio_index + 1) % count)
+                } else {
+                    Action::Keep
+                }
+            }
+            K::Num1 => Action::View(Layout::Split),
+            K::Num2 => Action::View(Layout::Cinema),
+            K::Num3 => Action::View(Layout::Compact),
+            K::Q => Action::ToggleQueue,
+            K::Delete => Action::Remove,
+            K::F4 => Action::Menu(Menu::Find),
+            K::V => Action::Menu(Menu::Video),
+            K::J => Action::Menu(Menu::Chapters),
+            K::T => Action::Menu(Menu::Subtitles),
+            K::A => Action::Menu(Menu::Audio),
+            _ => Action::Key(k),
+        }
+    }
+    /// Whether the mouse is on the bare picture.
+    pub(super) fn on_film(&self, x: i32, y: i32) -> bool {
+        let inside = |r: &Rect| r.contains_point((x, y));
+        self.ui.menu.is_none()
+            && self.hit(x, y).is_none()
+            && self.ui.film.as_ref().is_some_and(inside)
+            && !self.ui.covers.iter().any(inside)
+    }
+    /// A press of the left button. The second one of a double click on the
+    /// picture changes to the full screen or back.
+    pub(super) fn press_film(&mut self, x: i32, y: i32, clicks: u8) -> Option<Action> {
+        if clicks % 2 == 0 && std::mem::take(&mut self.ui.pressed) {
+            // The controls may have come up under the mouse in between.
+            return Some(Action::Key(if self.ui.pip.is_some() { K::Y } else { K::F }));
+        }
+        self.ui.pressed = self.on_film(x, y);
+        None
+    }
+}
+#[cfg(test)]
+pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
+    for (held, seconds) in [
+        (none, 5),
+        (shift, 3),
+        (alt, 10),
+        (ctrl, 60),
+        (ctrl | alt, 300),
+    ] {
+        assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
+        assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
+    }
+    for (k, held, want) in [
+        (K::S, none, K::S),
+        (K::S, shift, K::F8),
+        (K::N, none, K::N),
+        (K::N, shift, K::PageDown),
+        (K::P, shift, K::PageUp),
+        (K::E, none, K::Period),
+        (K::E, shift, K::Comma),
+        (K::V, shift, K::C),
+        (K::L, none, K::R),
+        (K::F11, none, K::F),
+        (K::KpPlus, none, K::Equals),
+        (K::Up, ctrl, K::Up),
+    ] {
+        assert!(
+            matches!(p.shortcut(k, held), Action::Key(v) if v == want),
+            "{k}"
+        );
+    }
+    let creator = c.texture_creator();
+    let mut surface = view::Surface::new(&creator);
+    let mut draw = |p: &mut Player, c: &mut WindowCanvas| {
+        view::present(&mut surface, c, font, p).unwrap();
+    };
+    let old = (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume);
+    (p.ui.layout, p.ui.collapsed) = (Layout::Split, false);
+    p.ui.menu = None;
+    p.ui.hidden = false;
+    let (w, h) = c.output_size().unwrap();
+    let (w, h) = (w as i32, h as i32);
+    draw(p, c);
+    // The queue beside the picture and the controls below are not the picture.
+    let film = (100, 200);
+    assert!(p.on_film(film.0, film.1));
+    assert!(!p.on_film(w - 20, h - 130) && !p.on_film(w / 2, h - 4) && !p.on_film(100, 10));
+    assert!(p.press_film(film.0, film.1, 1).is_none());
+    assert!(matches!(
+        p.press_film(film.0, film.1, 2),
+        Some(Action::Key(K::F))
+    ));
+    // A third press starts anew, and one that closed a menu does not count.
+    assert!(p.press_film(film.0, film.1, 3).is_none());
+    assert!(p.press_film(film.0, film.1, 4).is_some());
+    p.ui.menu = Some(Menu::View);
+    draw(p, c);
+    assert!(p.press_film(film.0, film.1, 1).is_none());
+    p.ui.menu = None;
+    draw(p, c);
+    assert!(p.press_film(film.0, film.1, 2).is_none());
+    // On the full screen the panel and the controls stand on the picture.
+    p.ui.full = true;
+    p.ui.over = Some(false);
+    draw(p, c);
+    assert!(p.on_film(film.0, film.1) && p.on_film(w / 2, h - 10));
+    assert!(!p.on_film(w - 20, 20) && !p.on_film(w / 2 - 340, h - 30));
+    p.ui.hidden = true;
+    draw(p, c);
+    assert!(p.on_film(w / 2 - 340, h - 30));
+    p.ui.hidden = false;
+    p.ui.full = false;
+    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
+    draw(p, c);
+}

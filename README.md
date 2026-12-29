@@ -10,7 +10,7 @@ The current development build adds background loading and decoding, variable-rat
 
 Start in **Split** with the playlist beside the video. Choose **Cinema** for a full-width picture and an optional queue drawer, or **Compact** for a short preview above the playlist. The switch under the menu bar and the keys 1, 2 and 3 change between them and preserve the playback position and pause state. **Queue** and **Details** at the right of it choose what the side panel shows. In fullscreen the picture fills the screen and the controls float over it: a title with the menu, a bar with the position and the main buttons, and the queue or the details on request. They are dark in either look and hide after three seconds of playback without input, unless the queue or the details are open.
 
-- **File** opens files, folders or playlists. **Open from** leads to network addresses and media servers, **This file** to details, repair and subtitles, and **Queue and playlists** to all about the list. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. Remove deletes the current queue entry only.
+- **File** opens files, folders or playlists. **Open from** leads to network addresses and media servers, **This file** to details, repair and subtitles, and **Queue and playlists** to all about the list. Open replaces the queue. Add and drag-and-drop append. Folders load recognized media in name order without descending into subfolders. Drag a row onto another row to reorder. The cross in a row takes that file out of the queue, and Delete the playing one. Files on disk stay.
 - **Save playlist** writes UTF-8 M3U, M3U8 or PLS with absolute paths. Shuffle visits each entry once per cycle. Repeat cycles through one track, the entire queue and off.
 - **Recent → Remember recently played files** is off by default. While it is off, nothing about the files you play is stored, and resume positions last until you quit. Turn it on to keep up to 20 paths with their positions. Turning it off again or choosing **Clear the list** deletes the stored list. A list written by version 0.5 or earlier stays untouched and unused until you turn the setting on or delete it in the same menu.
 - **Details** or **Ctrl+I** describes the current file: container, duration, bit rates, codec with profile and level, picture size, frame rate, sample format, colours, sound, languages, tags, and the encoder and the program that wrote the file as far as the file names them. This also works for files that cannot be played. **Copy** puts the text on the clipboard. `cargo run --example details -- FILE` prints the same.
@@ -180,11 +180,11 @@ Ordered audio-only queues preload the next entry at normal speed with zero audio
 
 ## Playlists and library
 
-Use Ctrl+L or the queue title to open the playlist menu. Ctrl+T makes a new queue and Ctrl+Tab cycles open queues. The plus and overflow buttons beside the tabs let you add or switch queues. The current tab is active for playback. Switching tabs restores the selection and its position.
+The title row above the files has four controls. The name of the queue lists all open queues, each with a cross to close it, and makes new ones. The plus adds files, a folder or a network address to the end of the queue. The magnifier searches. The three dots hold sorting, filters, saved playlists, bookmarks and the ways to remove files. Ctrl+L opens the last menu, Ctrl+T makes a new queue and Ctrl+Tab goes to the next one. The queue that is shown is the one that plays. Switching restores its selection and position. Closing another queue does not disturb playback.
 
-Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. The type filter cycles through audio, video and images. Filters affect visibility and the entries exported by Save visible entries. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
+Ctrl+F filters the visible queue by filename. Press Enter to retain the filter or Escape while typing to clear it. **Sort and filter** can also show audio, video or images only. Filters affect visibility and the entries exported by **Save the files shown here**. Playback still follows the full queue. Sort by name, episode number or extension, or reverse the current queue. Episode labels recognize S02E10 and 2x10.
 
-Save a named snapshot or a smart playlist from the playlist menu. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened. Watch current folder checks every five seconds and appends newly discovered paths without removing existing entries. Monitoring ends when the queue is cleared or switched.
+Save a named snapshot or a smart playlist under **Saved playlists**. A smart playlist stores the filter and the folders represented by the queue, then scans them again when reopened. **Watch this folder for new files** checks every five seconds and appends newly discovered paths without removing existing entries. Monitoring ends when the queue is cleared or switched.
 
 Ctrl+B records a named bookmark. **Recent → Continue watching** lists unfinished tracks. Named lists and bookmarks are local to the active profile and unavailable in private mode.
 
@@ -215,26 +215,33 @@ ASS and SSA support named styles and selected dialogue overrides for font, size,
 | Action | Keys |
 |---|---|
 | Split, Cinema, Compact | 1, 2, 3 |
-| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S |
+| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S or Ctrl+Y |
 | Show queue, remove current, shuffle | Q, Delete, X |
-| File details, open the file again | Ctrl+I, Ctrl+R |
+| File details, open the file again | Ctrl+I or Ctrl+J, Ctrl+R |
 | View menu with colours | Ctrl+K |
-| Audio menu, caption menu | A, T |
+| Audio menu, next audio track, caption menu | A, B, T |
+| Equalizer and effects | Ctrl+E |
+| Network address, with the one that was copied | Ctrl+N, Ctrl+V |
 | Play or pause, stop | Space, S |
-| Pause and step one frame backward or forward | Comma, period |
+| Pause and step one frame backward or forward | Comma or Shift+E, period or E |
 | Mark loop start, end and clear | Left bracket, right bracket, backslash |
 | Toggle playback diagnostics | F3 |
-| Previous, next, cycle repeat | P, N, R |
-| Seek five seconds | Left, Right |
+| Previous, next, cycle repeat | P, N, R or L |
+| Seek 5 seconds | Left, Right |
+| Seek 3 seconds, 10 seconds, 1 minute, 5 minutes | Shift, Alt, Ctrl or Ctrl+Alt with Left, Right |
 | Cycle audio crossfade | Z |
-| Volume, mute | Up, Down, M |
-| Speed 0.25–3× | Minus, Equals |
+| Volume, mute | Up, Down or the mouse wheel on the picture, M |
+| Speed 0.25–3× | Minus, Equals or Plus |
 | Picture options, cycle deinterlacing | V, D |
-| Chapter menu, previous or next chapter | J, Page Up, Page Down |
-| Save PNG frame or contact sheet | F8, F9 |
+| Chapter menu, previous or next chapter | J, Page Up or Shift+P, Page Down or Shift+N |
+| Save PNG frame or contact sheet | F8 or Shift+S, F9 |
 | Picture in picture, pin or unpin window | Y, U |
-| Toggle captions, earlier, later | C, G, H |
-| Toggle fullscreen, close menu / leave fullscreen / quit | F, Escape |
+| Toggle captions, earlier, later | C or Shift+V, G, H |
+| Toggle fullscreen | F, F11 or a double click on the picture |
+| Close menu / leave fullscreen / quit | Escape |
+| Quit | Ctrl+Q |
+
+Where a key was free, it does the same as in VLC.
 
 In the menus for video and sound, Tab goes from slider to slider and the arrow keys move the chosen one. On the line of the equalizer Left and Right choose the frequency, Up and Down change it. The mouse wheel moves the slider under the mouse, unless the menu is longer than the window and has to scroll. A double click puts a slider or a point back.
 
@@ -262,10 +269,13 @@ The steps can also be run directly. Set SDL_AUDIODRIVER=dummy to exercise transp
 ```sh
 cargo test --locked
 python tests/matrix.py
+python tests/stumble.py
 python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. The first suite checks 15 wrapper and codec combinations. The second compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
+
+`tests/stumble.py` plays Matroska files while the program and the file come late again and again, some of them damaged, and fails if playback ever stands still.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 

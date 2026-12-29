@@ -1,0 +1,162 @@
+// The queue: its title row with what can be done to it, and its files.
+use super::*;
+
+/// Height of the title row and of a file.
+const HEAD: i32 = 36;
+const ROW: i32 = 26;
+/// What the floating queue needs for this many files.
+pub(super) fn height(rows: i32) -> i32 {
+    HEAD + 8 + ROW * rows
+}
+pub(super) fn files(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        _ => format!("{n} files"),
+    }
+}
+/// Menus that belong to the queue and open at its title row.
+pub(super) fn owns(menu: Menu, ui: &Desktop) -> bool {
+    matches!(
+        menu,
+        Menu::Tabs
+            | Menu::AddTo
+            | Menu::Library
+            | Menu::Search
+            | Menu::Name
+            | Menu::Bookmark
+            | Menu::Saved
+            | Menu::Marks
+    ) || menu == Menu::Network && ui.append
+}
+/// Left end, top and width of such a menu of a given height.
+pub(super) fn place(menu: Menu, head: Option<Rect>, (w, h): (i32, i32), tall: i32) -> [i32; 3] {
+    let wide = match menu {
+        Menu::Tabs => 260,
+        Menu::AddTo | Menu::Library => 270,
+        _ => 318,
+    };
+    let last = w - wide - 6;
+    let (x, y) = match head {
+        Some(r) if menu == Menu::Tabs => (r.x() + 6, r.bottom() - 3),
+        Some(r) => (r.right() - 6 - wide, r.bottom() - 3),
+        None => (last, 90),
+    };
+    // Rather over the title row than with a part out of sight.
+    [x.min(last), y.min(h - 14 - tall).max(54), wide]
+}
+impl Bar<'_> {
+    /// A small cross that takes something away.
+    pub(super) fn cross(&mut self, r: Rect, a: Action) {
+        let theme = self.theme;
+        let near = r.contains_point(self.mouse);
+        if near {
+            fill(self.c, r, theme.hover)
+        }
+        let color = if near { theme.ink } else { theme.muted };
+        theme.icon(self.c, Icon::Cross, r.center().x, r.center().y, color);
+        self.buttons.push((r, a))
+    }
+    /// A tool of the title row, marked while its menu is open.
+    fn tool(&mut self, x: i32, y: i32, icon: Icon, menu: Menu, on: bool) {
+        let r = rect(x, y + 5, 28, 26);
+        if !on {
+            return self.flat(r, icon, Action::Menu(menu), false);
+        }
+        fill(self.c, r, self.theme.selection);
+        let (at, ink) = (r.center(), self.theme.ink);
+        self.theme.icon(self.c, icon, at.x, at.y, ink);
+        self.buttons.push((r, Action::Menu(menu)))
+    }
+    pub(super) fn queue(&mut self, x: i32, y: i32, width: i32, bottom: i32, p: &Player) {
+        let (ui, theme) = (&p.ui, self.theme);
+        self.head = Some(rect(x, y, width, HEAD));
+        let visible = p.list.iter().enumerate();
+        let visible: Vec<_> = visible.filter(|(_, p)| ui.lib.accepts(p)).collect();
+        // The name leads to the other queues.
+        let filtered = ui.lib.filter != 0 || !ui.lib.query.is_empty();
+        let count = if filtered {
+            format!("{} of {}", visible.len(), files(p.list.len()))
+        } else {
+            files(p.list.len())
+        };
+        let tools = x + width - 6 - 3 * 28;
+        let more = measure(self.f, &count, TEXT);
+        let name = ui.lib.title();
+        let n = measure(self.f, name, TEXT).min(tools - x - more - 52);
+        let r = rect(x + 6, y + 5, n + 34, 26);
+        if ui.menu == Some(Menu::Tabs) {
+            fill(self.c, r, theme.selection)
+        } else if r.contains_point(self.mouse) {
+            fill(self.c, r, theme.hover)
+        }
+        let base = y + 22;
+        label(self.c, self.f, name, x + 14, base, TEXT, theme.ink, n + 2);
+        theme.icon(self.c, Icon::Down, x + n + 26, y + 18, theme.ink);
+        self.buttons.push((r, Action::Menu(Menu::Tabs)));
+        let color = if filtered { theme.warn } else { theme.muted };
+        let at = r.right() + 6;
+        label(self.c, self.f, &count, at, base, TEXT, color, more + 4);
+        let open = |m| ui.menu == Some(m);
+        self.tool(tools, y, Icon::Plus, Menu::AddTo, open(Menu::AddTo));
+        let search = open(Menu::Search) || !ui.lib.query.is_empty();
+        self.tool(tools + 28, y, Icon::Find, Menu::Search, search);
+        self.tool(
+            tools + 56,
+            y,
+            Icon::More,
+            Menu::Library,
+            open(Menu::Library),
+        );
+        look::line(self.c, (x, y + HEAD), (x + width, y + HEAD), theme.edge);
+        // The box for the search must not hide what it finds.
+        let y = if open(Menu::Search) { y + 60 } else { y };
+        if visible.is_empty() {
+            let text = if p.list.is_empty() {
+                "This queue is empty. Add files, or drop them here."
+            } else {
+                "No file here has that name or type."
+            };
+            for (i, line) in wrap(self.f, text, TEXT, width - 28).iter().enumerate() {
+                let y = y + HEAD + 24 + 18 * i as i32;
+                label(
+                    self.c,
+                    self.f,
+                    line,
+                    x + 14,
+                    y,
+                    TEXT,
+                    theme.muted,
+                    width - 20,
+                )
+            }
+        }
+        let top = y + HEAD + 1;
+        let rows = ((bottom - top) / ROW).max(0) as usize;
+        let long = visible.len() > rows;
+        for (row, &(i, path)) in visible.iter().skip(ui.offset).take(rows).enumerate() {
+            let r = rect(x + 1, top + ROW * row as i32, width - 1, ROW);
+            if i == p.idx {
+                fill(self.c, r, theme.selection)
+            } else if r.contains_point(self.mouse) {
+                fill(self.c, r, theme.hover)
+            }
+            if ui.hover == Some(i) {
+                fill(self.c, rect(r.x(), r.y(), width - 1, 2), theme.accent)
+            }
+            let base = r.y() + 17;
+            let number = (i + 1).to_string();
+            label(self.c, self.f, &number, x + 12, base, 11., theme.muted, 32);
+            let name = match library::episode(path) {
+                Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
+                None => filename(path),
+            };
+            let end = r.right() - if long { 38 } else { 30 };
+            let room = end - x - 46;
+            label(self.c, self.f, &name, x + 42, base, TEXT, theme.ink, room);
+            self.buttons.push((r, Action::Track(i)));
+            self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
+        }
+        let bar = rect(x + width - 7, top + 2, 5, bottom - top - 4);
+        self.scrollbar(bar, ui.offset, rows, visible.len())
+    }
+}

@@ -52,6 +52,11 @@ pub(super) enum Icon {
     Details,
     Menu,
     Leave,
+    Plus,
+    Find,
+    More,
+    Cross,
+    Down,
 }
 fn rgb(hex: u32) -> Color {
     Color::RGB((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -282,6 +287,43 @@ impl Theme {
                 outline(c, -6, -7, 13, 15);
                 block(c, -1, -4, 2, 2);
                 block(c, -1, 0, 2, 5)
+            }
+            Icon::Plus => {
+                block(c, -6, -1, 12, 2);
+                block(c, -1, -6, 2, 12)
+            }
+            Icon::More => {
+                for dx in [-6, -1, 4] {
+                    block(c, dx, -1, 3, 3)
+                }
+            }
+            Icon::Find => {
+                let ring = [
+                    (-3, -6),
+                    (0, -6),
+                    (3, -3),
+                    (3, 0),
+                    (0, 3),
+                    (-3, 3),
+                    (-6, 0),
+                    (-6, -3),
+                ];
+                for (i, a) in ring.iter().enumerate() {
+                    let b = ring[(i + 1) % 8];
+                    line(c, (x + a.0, y + a.1), (x + b.0, y + b.1), color)
+                }
+                line(c, (x + 2, y + 2), (x + 6, y + 6), color);
+                line(c, (x + 3, y + 2), (x + 7, y + 6), color)
+            }
+            Icon::Cross => {
+                line(c, (x - 3, y - 3), (x + 3, y + 3), color);
+                line(c, (x - 3, y + 3), (x + 3, y - 3), color)
+            }
+            Icon::Down => {
+                for y in [y - 2, y - 1] {
+                    line(c, (x - 3, y), (x, y + 3), color);
+                    line(c, (x, y + 3), (x + 3, y), color)
+                }
             }
         }
     }

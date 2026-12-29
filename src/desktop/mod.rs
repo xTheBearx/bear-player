@@ -11,9 +11,11 @@ mod deinterlace;
 mod dials;
 pub mod files;
 mod integration;
+mod keys;
 mod library;
 mod look;
 mod mend;
+mod modal;
 pub(super) mod picture;
 use look::Look;
 mod signature;
@@ -70,6 +72,7 @@ enum Menu {
     Saved,
     Marks,
     Tabs,
+    AddTo,
     Recent,
     Audio,
     Sound,
@@ -87,6 +90,23 @@ enum Menu {
     Defaults,
     Updates,
 }
+/// A file dialog, and what it is about. Playback goes on meanwhile and may
+/// have come to another file when it is answered.
+struct Asking {
+    dialog: Dialog,
+    answer: std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>,
+    list: Vec<PathBuf>,
+    file: Option<PathBuf>,
+}
+/// How the player got over damage that stopped the decoder.
+#[derive(Default)]
+pub struct Rescue {
+    pub opening: bool,
+    pub tries: u32,
+    /// Where it began, and where the file was opened again.
+    pub from: f64,
+    pub place: f64,
+}
 #[derive(Clone, Copy)]
 enum Action {
     /// Leaves the menu as it is. In a menu, a heading or a line.
@@ -103,9 +123,13 @@ enum Action {
     Adjust(picture::Adjustment),
     Key(K),
     Tab(Option<usize>),
-    CloseTab,
+    CloseTab(usize),
+    /// Take a file out of the queue.
+    Drop(usize),
+    /// Enter an address to add to the queue.
+    AddAddress,
     Sort(usize),
-    Filter,
+    Filter(usize),
     Watch,
     Name(bool),
     Store(bool),
@@ -147,6 +171,8 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
+    /// Seconds forward, or back.
+    Skip(i32),
     Volume,
     Clear,
     Forget,
@@ -196,7 +222,11 @@ pub struct Desktop {
     page: usize,
     buttons: Vec<(Rect, Action)>,
     mouse: (i32, i32),
-    scrub: bool,
+    /// Where the picture is, what stands on it, and whether it was pressed.
+    film: Option<Rect>,
+    covers: Vec<Rect>,
+    pressed: bool,
+    pub scrub: bool,
     /// Left end and width of the volume control while it is held.
     dial: Option<(i32, i32)>,
     /// The side panel shows what the file is.
@@ -225,6 +255,11 @@ pub struct Desktop {
     /// Switches for the view, the bands and the dynamics.
     pills: [dials::Pill; 3],
     beside: dials::Beside,
+    pub rescue: Rescue,
+    /// The file dialog that is open.
+    asking: Option<Asking>,
+    /// The address goes to the end of the queue.
+    append: bool,
     /// When the levels last fell, and those that stand in the text.
     heard: Option<Instant>,
     told: Option<(Instant, [f32; 31])>,
@@ -328,7 +363,20 @@ impl Player {
             self.start(self.idx.saturating_sub(1), false)
         }
     }
+    /// Store the position now and then. This is no time to wait for a disk.
+    fn checkpoint(&mut self) {
+        self.note();
+        if let Err(e) = self.ui.history.write_soon() {
+            self.msg = format!("History error · {e}")
+        }
+    }
     pub fn remember(&mut self) {
+        self.note();
+        if let Err(e) = self.ui.history.write() {
+            self.msg = format!("History error · {e}")
+        }
+    }
+    fn note(&mut self) {
         if self.ui.history.file.is_some()
             && self.media.is_some()
             && let Some(path) = self.list.get(self.idx)
@@ -336,9 +384,6 @@ impl Player {
             if !bear_player::network::remote(path) {
                 self.ui.history.record(path, self.pos)
             }
-        }
-        if let Err(e) = self.ui.history.write() {
-            self.msg = format!("History error · {e}")
         }
     }
     pub(super) fn pending_mark(&mut self) {
@@ -628,16 +673,51 @@ impl Player {
             .into();
             return;
         }
-        self.audio.pause();
-        match files::choose(d) {
+        if self.ui.asking.is_some() {
+            self.msg = "Another file dialog is still open".into();
+            return;
+        }
+        // The film goes on, and the window answers, while the dialog is open.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(files::choose(d)));
+        self.ui.asking = Some(Asking {
+            dialog: d,
+            answer: rx,
+            list: self.list.clone(),
+            file: self.list.get(self.idx).cloned(),
+        })
+    }
+    /// Take what was chosen in the file dialog.
+    fn answer(&mut self) {
+        let Some(asking) = &self.ui.asking else {
+            return;
+        };
+        let chosen = match asking.answer.try_recv() {
+            Ok(v) => v,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("The file dialog failed".into()),
+        };
+        let Some(Asking {
+            dialog: d,
+            list,
+            file,
+            ..
+        }) = self.ui.asking.take()
+        else {
+            return;
+        };
+        match chosen {
             Ok(v) if v.is_empty() => (),
             Ok(v) if d == Dialog::Save => {
-                self.msg = files::save(&v[0], &self.list)
+                self.msg = files::save(&v[0], &list)
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
-            Ok(mut v) if d == Dialog::Healthy => self.mend(Some(v.remove(0))),
-            Ok(v) => self.ingest(v, !matches!(d, Dialog::Add | Dialog::Subtitle)),
+            Ok(mut v) if d == Dialog::Healthy => self.mend_file(file, Some(v.remove(0))),
+            Ok(v) => self.ingest(
+                v,
+                !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),
+            ),
             Err(e) => self.msg = e,
         }
     }
@@ -683,20 +763,19 @@ impl Player {
                 self.ui.menu = old;
                 self.ui.page = page
             }
-            Action::Tab(i) => self.switch_tab(i, false),
-            Action::CloseTab => {
-                if self.ui.lib.tabs().next().is_some() {
-                    self.switch_tab(Some(0), true)
-                } else {
-                    self.msg = "Keep one queue open".into();
-                }
+            Action::Tab(i) => self.switch_tab(i),
+            Action::CloseTab(i) => self.close_tab(i),
+            Action::Drop(i) if i == self.idx => self.action(Action::Remove, c)?,
+            Action::Drop(i) if i < self.list.len() => self.drop_file(i),
+            Action::AddAddress => {
+                self.ui.append = true;
+                self.ui.menu = Some(Menu::Network)
             }
             Action::Sort(kind) => self.sort_list(kind),
             Action::Watch => self.toggle_watch(),
-            Action::Filter => {
-                self.ui.lib.filter = (self.ui.lib.filter + 1) % 4;
-                self.ui.offset = 0;
-                self.ui.menu = Some(Menu::Library);
+            Action::Filter(kind) => {
+                self.ui.lib.filter = kind;
+                self.ui.offset = 0
             }
             Action::Name(smart) => {
                 self.ui.lib.smart = smart;
@@ -732,10 +811,11 @@ impl Player {
                 self.ui.menu = Some(Menu::Servers)
             }
             Action::Connect(radio) => {
+                let replace = !self.ui.append;
                 let url = std::mem::take(&mut self.ui.url);
                 let url = url.trim();
                 if url.starts_with("rtp://") || url.starts_with("rtsp://") {
-                    self.ingest(vec![url.into()], true)
+                    self.ingest(vec![url.into()], replace)
                 } else if url.starts_with("http://") || url.starts_with("https://") {
                     self.ingest(
                         vec![PathBuf::from(if radio {
@@ -743,7 +823,7 @@ impl Player {
                         } else {
                             url.to_owned()
                         })],
-                        true,
+                        replace,
                     )
                 } else {
                     self.msg = "Enter HTTP, HTTPS, RTP or RTSP".into()
@@ -779,8 +859,10 @@ impl Player {
                 if m == Menu::Bookmark {
                     self.ui.lib.input.clear();
                 }
+                self.ui.append = false;
                 if m == Menu::Search {
                     self.ui.offset = 0;
+                    self.ui.facts = false;
                     if self.ui.full {
                         self.ui.over = Some(false)
                     } else {
@@ -1062,12 +1144,13 @@ impl Player {
                 self.ui.shuffle = !self.ui.shuffle;
                 self.reset_order()
             }
+            Action::Skip(seconds) => self.seek(self.pos + seconds as f64),
             Action::Key(k) => self.key(k),
             Action::Track(i) => self.load(i),
             _ => (),
         }
         // The sound can be paused or moved while it is compared.
-        if old == Some(Menu::Sound) && matches!(a, Action::Key(_)) {
+        if old == Some(Menu::Sound) && matches!(a, Action::Key(_) | Action::Skip(_)) {
             self.ui.menu = old
         }
         if self.ui.menu != old {
@@ -1224,18 +1307,26 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     p.ui.card = view::capable(&c);
     let mut surface = view::Surface::new(&creator);
     let mut events = ctx.event_pump()?;
+    #[cfg(windows)]
+    let _held = modal::watch(&ctx.event()?);
     let video = ctx.video()?;
     let input = video.text_input();
     let mut last = Instant::now();
     let mut activity = last;
+    let copied = || -> Result<Option<String>, String> {
+        let text = ctx.video()?.clipboard().clipboard_text().ok();
+        let text = text.filter(|v| v.len() <= 8192);
+        Ok(text.map(|v| v.trim().to_owned()))
+    };
     let mut checkpoint = last;
+    let mut drawn = false;
     let mut controls = integration::Controls::start(private);
     loop {
         let cycle = Instant::now();
         if !controls.tick(&mut p, &mut c) {
             return Ok(());
         }
-        let (w, h) = c.output_size()?;
+        let (w, h) = c.output_size().unwrap_or(c.window().size());
         p.refresh_folder();
         p.ui.servers.poll();
         if let Some(started) = p.ui.updates.poll() {
@@ -1250,6 +1341,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         p.update_capture(w as i32, h as i32);
         p.update_mend();
+        p.answer();
         let typing = matches!(
             p.ui.menu,
             Some(
@@ -1273,17 +1365,42 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         }
         p.point(cycle);
         p.listen(cycle);
-        view::present(&mut surface, &mut c, &f, &mut p)?;
-        for e in events.poll_iter() {
+        if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
+            // Windows takes the card away for a while when it locks the
+            // screen or another program fills it. Begin anew until it is back.
+            if !drawn {
+                return Err(e);
+            }
+            surface = view::Surface::new(&creator)
+        } else {
+            drawn = true
+        }
+        let list = modal::collect(&mut events, &mut || {
+            let now = Instant::now();
+            p.go_on((now - last).as_secs_f64().min(0.1));
+            last = now;
+            if view::present(&mut surface, &mut c, &f, &mut p).is_err() {
+                surface = view::Surface::new(&creator)
+            }
+        });
+        for e in list {
             if matches!(
                 e,
-                Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::KeyDown { .. }
+                Event::MouseMotion { .. }
+                    | Event::MouseButtonDown { .. }
+                    | Event::MouseWheel { .. }
+                    | Event::KeyDown { .. }
             ) {
                 activity = Instant::now();
                 p.ui.hidden = false;
             }
-            if p.media_key(&e, &mut c)? {
-                continue;
+            match p.media_key(&e, &mut c) {
+                Ok(false) => (),
+                Ok(true) => continue,
+                Err(e) => {
+                    p.msg = e;
+                    continue;
+                }
             }
             let action = match e {
                 Event::TextInput { text, .. } if p.ui.menu == Some(Menu::Network) => {
@@ -1314,10 +1431,8 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                             continue;
                         }
                         K::V if ctrl => {
-                            if let Ok(text) = ctx.video()?.clipboard().clipboard_text() {
-                                if text.len() <= 8192 {
-                                    p.ui.url = text.trim().to_owned()
-                                }
+                            if let Some(text) = copied()? {
+                                p.ui.url = text
                             }
                             continue;
                         }
@@ -1415,8 +1530,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     keymod,
                     ..
                 } => {
-                    let ctrl = keymod
-                        .intersects(sdl2::keyboard::Mod::LCTRLMOD | sdl2::keyboard::Mod::RCTRLMOD);
+                    use sdl2::keyboard::Mod;
+                    let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+                    // Together they are AltGr, which types letters.
+                    let only = ctrl && !keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
                     if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
                         binding
                     } else {
@@ -1430,32 +1547,17 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                                 p.remember();
                                 return Ok(());
                             }
-                            K::K if ctrl => Action::Menu(Menu::View),
-                            K::I if ctrl => Action::Details,
-                            K::R if ctrl => Action::Reload,
-                            K::L if ctrl => Action::Menu(Menu::Library),
-                            K::F if ctrl => Action::Menu(Menu::Search),
-                            K::B if ctrl => Action::Menu(Menu::Bookmark),
-                            K::T if ctrl => Action::Tab(None),
-                            K::Tab if ctrl && p.ui.lib.tabs().next().is_some() => {
-                                Action::Tab(Some(0))
+                            K::Q if only => {
+                                p.remember();
+                                return Ok(());
                             }
-                            K::N if ctrl => Action::Menu(Menu::Network),
-                            K::O if ctrl => Action::Dialog(Dialog::Open),
-                            K::S if ctrl => Action::Dialog(Dialog::Save),
-                            K::D if ctrl => Action::Dialog(Dialog::Folder),
-                            K::A if ctrl => Action::Dialog(Dialog::Add),
-                            K::Num1 => Action::View(Layout::Split),
-                            K::Num2 => Action::View(Layout::Cinema),
-                            K::Num3 => Action::View(Layout::Compact),
-                            K::Q => Action::ToggleQueue,
-                            K::Delete => Action::Remove,
-                            K::F4 => Action::Menu(Menu::Find),
-                            K::V => Action::Menu(Menu::Video),
-                            K::J => Action::Menu(Menu::Chapters),
-                            K::T => Action::Menu(Menu::Subtitles),
-                            K::A => Action::Menu(Menu::Audio),
-                            _ => Action::Key(k),
+                            K::V if only => {
+                                if let Some(text) = copied()?.filter(|v| v.contains("://")) {
+                                    p.ui.url = text
+                                }
+                                Action::Menu(Menu::Network)
+                            }
+                            _ => p.shortcut(k, keymod),
                         }
                     }
                 }
@@ -1469,6 +1571,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() =>
                 {
                     p.ui.bindings.wheel(y).unwrap()
+                }
+                Event::MouseWheel { y, .. } if y != 0 && p.on_film(p.ui.mouse.0, p.ui.mouse.1) => {
+                    Action::Key(if y > 0 { K::Up } else { K::Down })
                 }
                 Event::MouseWheel { y, .. } if p.ui.menu.is_some() && p.roll(y) => continue,
                 Event::MouseWheel { y, .. } => {
@@ -1514,7 +1619,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                     clicks,
                     mouse_btn: sdl2::mouse::MouseButton::Left,
                     ..
-                } => match p.hit(x, y) {
+                } => match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
                     Some(Action::Line) => {
                         p.grab_line((x, y), clicks % 2 == 0);
                         continue;
@@ -1561,7 +1666,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
                 _ => continue,
             };
-            p.action(action, &mut c)?;
+            if let Err(e) = p.action(action, &mut c) {
+                p.msg = e
+            }
             if matches!(
                 action,
                 Action::Dialog(_) | Action::Recent(_) | Action::Audio(_) | Action::Track(_)
@@ -1580,22 +1687,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 && p.ui.drag.is_none()
                 && !p.ui.scrub;
         ctx.mouse().show_cursor(!p.ui.hidden || p.ui.pip.is_some());
-        let result = if p.ui.scrub {
-            p.audio.pause();
-            Ok(())
-        } else {
-            p.tick((now - last).as_secs_f64().min(0.1))
-        }
-        .and_then(|_| p.prepare_video());
-        if let Err(e) = result {
-            p.playing = false;
-            p.audio.clear();
-            p.media = None;
-            p.loader.cancel();
-            p.msg = e
-        }
+        p.go_on((now - last).as_secs_f64().min(0.1));
         if checkpoint.elapsed() > Duration::from_secs(15) && p.playing {
-            p.remember();
+            p.checkpoint();
             checkpoint = now
         }
         last = now;
@@ -1877,6 +1971,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Search,
         Menu::Saved,
         Menu::Tabs,
+        Menu::AddTo,
         Menu::Marks,
         Menu::Audio,
         Menu::Sound,
@@ -1897,6 +1992,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     }
     p.ui.menu = None;
     dials::exercise(p, &mut c, &font);
+    keys::exercise(p, &mut c, &font);
     p.action(Action::Menu(Menu::Disc), &mut c).unwrap();
     p.ui.disc_picture = Some(bear_player::dvd::MenuPicture::still(
         160,
@@ -1958,7 +2054,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.open_saved(n).unwrap();
     p.wait_ready();
     assert_eq!(p.list.len(), 4);
-    p.switch_tab(Some(0), true);
+    p.close_tab(1);
     p.wait_ready();
     assert_eq!(p.list.len(), 3);
     assert_eq!(p.list[p.idx], path);
@@ -2000,6 +2096,8 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.tick(10.1).unwrap();
     p.wait_ready();
     assert_eq!(p.idx, 1);
+    let films = ["a", "b", "c"].map(|n| dir.join(format!("{n}.y4m")));
+    library::exercise(p, &mut c, &font, films.to_vec());
     p.clear();
     p.ui = Desktop::default();
     let wave = dir.join("song.wav");

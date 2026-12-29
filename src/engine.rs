@@ -375,16 +375,11 @@ impl Playback {
     }
     pub fn poll(&mut self, time: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
-        let consumed = played.saturating_sub(self.origin).min(self.samples.len());
-        if consumed >= 4096 {
-            self.samples.drain(..consumed);
-            self.origin += consumed
-        }
         let target = self.timeline.frame(time, self.fps);
         while self.failure.is_none()
             && !self.end
             && self.queue.len() < self.capacity
-            && self.samples.len() < 32768
+            && self.origin + self.samples.len() < played + 32768
         {
             let chunk = match self.rx.try_recv() {
                 Ok(Ok(v)) => v,
@@ -429,7 +424,9 @@ impl Playback {
             self.planes = image.planes;
             self.frames = vec![image.pixels];
         }
-        let ready = (!self.video || self.shown == Some(target) || self.end && self.shown.is_some())
+        // A picture that is a little ahead of the time stays. It does not come
+        // again, so waiting for the one before it would never end.
+        let ready = (!self.video || self.shown >= Some(target) || self.end && self.shown.is_some())
             && (!self.audio || self.sample(played).is_some() || self.end);
         if !ready && let Some(e) = self.failure.take() {
             return Err(e);
@@ -438,6 +435,13 @@ impl Playback {
             self.stalls += 1
         }
         self.waiting = !ready;
+        // If the sound is not there yet, the caller goes back to the time
+        // before and needs what is there from then on.
+        let consumed = played.saturating_sub(self.origin).min(self.samples.len());
+        if ready && consumed >= 4096 {
+            self.samples.drain(..consumed);
+            self.origin += consumed
+        }
         Ok(ready)
     }
 }
@@ -882,4 +886,162 @@ fn video_rtp() {
         }
     }
     assert_eq!(p.dropped, 0);
+}
+
+/// The clock goes back a little when the sound at a new time is not there
+/// yet. The picture and the sound before it do not come again.
+#[test]
+fn clock_steps_back_behind_a_picture() {
+    let mut raw = b"YUV4MPEG2 W2 H2 F1:1 Cmono\n".to_vec();
+    for y in 16..20u8 {
+        raw.extend_from_slice(b"FRAME\n");
+        raw.extend_from_slice(&[y; 4]);
+    }
+    let mut source = Media::decode(&raw).unwrap();
+    source.rate = 192000;
+    source.samples = vec![[0.5; 2]; 4 * 192000];
+    let mut p = Playback::new(source).unwrap();
+    let start = Instant::now();
+    while !p.poll(0.).unwrap() {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    let (mut time, mut refused) = (0., 0);
+    while time < 3.7 {
+        let next = time + 0.29;
+        if p.poll(next).unwrap() {
+            time = next
+        } else {
+            refused += 1;
+            assert!(p.poll(time).unwrap(), "{time} is lost after {next}")
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "waits for {next}")
+    }
+    assert!(refused > 0)
+}
+
+/// A decoder that gives up costs a moment of the film and not the rest of it.
+#[cfg(test)]
+pub fn exercise(p: &mut Player) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("film.y4m");
+    let mut film = b"YUV4MPEG2 W2 H2 F10:1 Cmono\n".to_vec();
+    for i in 0..1200 {
+        film.extend_from_slice(b"FRAME\n");
+        film.extend_from_slice(&[i as u8; 4]);
+    }
+    std::fs::write(&path, film).unwrap();
+    p.list = vec![path];
+    p.start(0, false);
+    p.wait_ready();
+    p.seek(5.);
+    let run = |p: &mut Player, until: f64| {
+        let start = Instant::now();
+        while p.playing && p.pos < until {
+            p.go_on(0.02);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{} {}",
+                p.pos,
+                p.msg
+            );
+            std::thread::sleep(Duration::from_millis(1))
+        }
+    };
+    let fail = |p: &mut Player| {
+        let m = p.media.as_mut().unwrap();
+        m.seek(p.pos);
+        // Nothing has arrived since, so the failure is all there is.
+        m.end = false;
+        (m.shown, m.failure) = (None, Some("Broken".into()));
+        m.queue.clear();
+        m.samples.clear();
+        p.go_on(0.)
+    };
+    run(p, 5.5);
+    fail(p);
+    assert!(p.playing && p.msg.contains("damaged part"), "{}", p.msg);
+    assert!((6.5..6.7).contains(&p.pos), "{}", p.pos);
+    run(p, 8.);
+    assert!(p.playing && p.pos >= 8.);
+    // Nothing but failures from here on. The steps get longer, then it ends.
+    let mut tries = 0;
+    while p.playing {
+        tries += 1;
+        assert!(tries < 10);
+        p.wait_ready();
+        fail(p)
+    }
+    assert_eq!(
+        (tries, p.msg.as_str(), p.media.is_some()),
+        (6, "Broken", false)
+    );
+    p.list.clear();
+    p.start(0, false)
+}
+
+/// Plays a file in real time while the program stumbles again and again, as
+/// it does on a busy machine. Later the file comes late as well, as from a
+/// disk that wakes up or over a network. The time has to go on whatever happens.
+#[test]
+#[ignore = "a file named by BEAR_PLAY, from tests/stumble.py"]
+fn keeps_playing() {
+    let file = std::env::var_os("BEAR_PLAY").unwrap();
+    let (mut p, _canvas, _ctx, _font) = initialize().unwrap();
+    p.list.push(file.into());
+    p.start(0, false);
+    p.wait_ready();
+    let end = p.media.as_ref().unwrap().duration();
+    p.repeat = true;
+    let start = Instant::now();
+    let (mut last, mut moved, mut seed) = (Instant::now(), Instant::now(), 7u32);
+    let (mut pos, mut worst) = (0., Duration::ZERO);
+    let mut rounds = 0;
+    let mut generation = None;
+    while start.elapsed() < Duration::from_secs(14) {
+        if generation != Some(p.ui.generation)
+            && let Some(m) = &mut p.media
+        {
+            generation = Some(p.ui.generation);
+            let (tx, late) = std::sync::mpsc::sync_channel(1);
+            let rx = std::mem::replace(&mut m.rx, late);
+            std::thread::spawn(move || {
+                let mut seed = 1u32;
+                for chunk in rx {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    if start.elapsed() > Duration::from_secs(5) && seed >> 24 < 24 {
+                        std::thread::sleep(Duration::from_millis(400))
+                    }
+                    if tx.send(chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let now = Instant::now();
+        p.go_on((now - last).as_secs_f64().min(0.1));
+        assert!(p.playing, "stopped at {pos}: {}", p.msg);
+        last = now;
+        if p.pos != pos {
+            rounds += u32::from(p.pos < pos);
+            pos = p.pos;
+            moved = now
+        }
+        worst = worst.max(moved.elapsed());
+        assert!(
+            moved.elapsed() < Duration::from_secs(4),
+            "stands still at {pos} of {end}, shows {:?}",
+            p.media.as_ref().and_then(|m| m.shown)
+        );
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let wait = match seed >> 24 {
+            0..12 => 90 + (seed >> 8 & 255) as u64,
+            12..40 => 40,
+            _ => 4,
+        };
+        std::thread::sleep(Duration::from_millis(wait))
+    }
+    println!(
+        "{rounds} rounds of {end:.2} s, longest pause {worst:?} {}",
+        p.msg
+    )
 }

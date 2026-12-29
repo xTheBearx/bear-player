@@ -84,6 +84,8 @@ pub(super) struct Controls {
 }
 impl Controls {
     pub fn start(private: bool) -> Self {
+        #[cfg(windows)]
+        platform::full_speed();
         Self {
             private,
             #[cfg(any(windows, target_os = "linux"))]
