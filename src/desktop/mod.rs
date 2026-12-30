@@ -885,11 +885,15 @@ impl Player {
                 self.ui.menu = Some(Menu::Sound);
                 self.ui.page = page;
             }
-            Action::Channels(n) => self.output(self.device.clone(), n),
-            Action::Device(None) => self.output(None, self.audio.spec().channels),
+            Action::Channels(n) => {
+                self.output(self.device.clone(), n);
+                self.ui.history.channels = self.audio.wanted();
+                self.store()
+            }
+            Action::Device(None) => self.output(None, self.audio.wanted()),
             Action::Device(Some(i)) => {
                 if let Some(name) = self.ui.output_devices.get(i) {
-                    self.output(Some(name.clone()), self.audio.spec().channels)
+                    self.output(Some(name.clone()), self.audio.wanted())
                 } else {
                     self.msg = "No sound device found".into()
                 }
@@ -1344,6 +1348,11 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     if !private {
         let old;
         (p.ui.history, old) = History::read(portable);
+        // The default device stays if it does not take that many.
+        let channels = p.ui.history.channels;
+        if channels != p.audio.wanted() {
+            let _ = p.audio.switch(None, channels);
+        }
         if old {
             p.msg = "Recently played files are no longer kept unless you turn that on under Recent"
                 .into();

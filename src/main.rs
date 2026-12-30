@@ -63,12 +63,12 @@ impl Player {
     fn queued(&self) -> u32 {
         self.audio.size() / (4 * self.audio.spec().channels as u32)
     }
-    fn output(&mut self, device: Option<String>, channels: u8) {
-        match self.audio.switch(device.as_deref(), channels) {
+    fn output(&mut self, device: Option<String>, wanted: u8) {
+        match self.audio.switch(device.as_deref(), wanted) {
             Ok(()) => {
                 self.device = device;
                 self.seek(self.pos);
-                self.msg = format!("Output · {} channels", channels);
+                self.msg = format!("Output · {} channels", self.audio.spec().channels);
             }
             Err(e) => self.msg = format!("Could not switch output · {e}"),
         }
@@ -81,7 +81,7 @@ impl Player {
     }
     /// Open the chosen device, or the default one.
     fn connect(&mut self) -> bool {
-        let channels = self.audio.spec().channels;
+        let channels = self.audio.wanted();
         self.audio.switch(self.device.as_deref(), channels).is_ok()
             || self.device.take().is_some() && self.audio.switch(None, channels).is_ok()
     }
@@ -358,6 +358,8 @@ impl Player {
         } else {
             let step = self.speed / self.audio.spec().freq as f64;
             let mut data = Vec::new();
+            let channels = self.audio.spec().channels;
+            let wide = channels > 2 && m.wide;
             // Keep audio within a bounded lead when rendering falls behind.
             let mut horizon = if m.frames.is_empty() {
                 m.duration()
@@ -372,29 +374,34 @@ impl Player {
                     self.head = self.head.max(horizon);
                     break;
                 }
-                let Some(pair) = self.stretch.next(
+                let Some(x) = self.stretch.next(
                     self.head,
                     self.speed,
                     m.rate,
                     self.audio.spec().freq as u32,
-                    |i| m.sample(i),
+                    |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
                 ) else {
                     break;
                 };
-                let pair = self.next.mix(
-                    pair,
+                let x = self.next.mix(
+                    x,
+                    wide,
                     m.duration() - self.head,
                     (self.fade as f64).min(m.duration() * 0.5),
                     step,
                 );
-                let pair = self.sound.process(
-                    pair.map(|v| if v.is_finite() { v } else { 0. }),
+                let x = self.sound.process(
+                    dsp::Now {
+                        x: x.map(|v| if v.is_finite() { v } else { 0. }),
+                        wide,
+                    },
                     self.audio.spec().freq as f32,
                 );
                 dsp::route(
                     self.boost
-                        .apply(pair, self.volume, self.audio.spec().freq as f32),
-                    self.audio.spec().channels,
+                        .apply(x, self.volume, self.audio.spec().freq as f32),
+                    channels,
+                    self.audio.spread(),
                     &mut data,
                 );
                 self.head += step

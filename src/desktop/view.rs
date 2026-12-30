@@ -1720,12 +1720,13 @@ pub(super) fn present(
             }
             super::Menu::Devices => {
                 for (n, label) in [
+                    (0, "As many as there are speakers"),
                     (1, "Mono"),
                     (2, "Stereo"),
-                    (6, "5.1 matrix"),
-                    (8, "7.1 matrix"),
+                    (6, "5.1, also for stereo sound"),
+                    (8, "7.1, also for stereo sound"),
                 ] {
-                    items.push((label.into(), Channels(n), p.audio.spec().channels == n));
+                    items.push((label.into(), Channels(n), p.audio.wanted() == n));
                 }
                 items.push(("Default output".into(), Device(None), p.device.is_none()));
                 for (i, name) in ui.output_devices.iter().enumerate() {

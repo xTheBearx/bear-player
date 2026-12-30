@@ -1,6 +1,6 @@
 // Xiph Vorbis I. Bits are packed least-significant first. Each codeword
 // follows its path from the root, in the order assigned by the setup header.
-use crate::{LIMIT, Media, aac, le, mix};
+use crate::{LIMIT, Media, Pcm, aac, le, mix};
 use std::f64::consts::FRAC_PI_2;
 struct Input<'a>(&'a [u8], usize);
 fn ilog(n: usize) -> usize {
@@ -498,7 +498,7 @@ struct Mapping {
 }
 pub(super) struct Decoder {
     sizes: [usize; 2],
-    speakers: Vec<[f32; 2]>,
+    speakers: Vec<mix::Gains>,
     books: Vec<Book>,
     floors: Vec<Floor>,
     residues: Vec<Residue>,
@@ -631,7 +631,7 @@ impl Decoder {
             previous: vec![],
         })
     }
-    pub(super) fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub(super) fn packet(&mut self, data: &[u8], out: &mut Pcm) -> Option<()> {
         let mut b = Input(data, 0);
         if b.bit()? {
             return None;
@@ -719,8 +719,9 @@ impl Decoder {
             if out.len() + len > LIMIT / 8 {
                 return None;
             }
+            let mut all = Vec::with_capacity(len);
             for i in 0..len {
-                let mut frame = [0.; 2];
+                let mut frame = mix::Gains::default();
                 for (c, w) in self.speakers.iter().enumerate() {
                     let a = self.previous[c].get(i + old / 2).copied().unwrap_or(0.);
                     let z = (i + n / 2).checked_sub(len).map_or(0., |k| block[c][k]);
@@ -728,11 +729,13 @@ impl Decoder {
                     if !v.is_finite() {
                         return None;
                     }
-                    frame[0] += v * w[0];
-                    frame[1] += v * w[1];
+                    for (sum, w) in frame.iter_mut().zip(w) {
+                        *sum += v * w
+                    }
                 }
-                out.push(frame)
+                all.push(frame)
             }
+            out.add(mix::wide(&self.speakers), all)
         }
         self.previous = block;
         Some(())
@@ -844,7 +847,7 @@ impl Track {
                 for link in &mut self.links {
                     link.1.reset()
                 }
-                m.samples.resize(self.ends[j] - self.ends[i], [0.; 2]);
+                m.samples.resize(self.ends[j] - self.ends[i]);
                 if self.ends[j] >= end {
                     break;
                 }
@@ -868,12 +871,12 @@ impl Track {
                 m.recovered += 1;
             }
             // Silence replaces a damaged packet and its missing overlap.
-            m.samples.resize(expected, [0.; 2]);
+            m.samples.resize(expected);
             if self.ends[j] >= end {
                 break;
             }
         }
-        m.samples.drain(..start - self.ends[i]);
+        m.samples.remove_front(start - self.ends[i]);
         m.samples.truncate(end - start);
         (m.samples.len() == end - start).then_some(())
     }

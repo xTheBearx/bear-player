@@ -531,7 +531,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     let rate = p.audio.spec().freq as f32;
     for i in 0..20000 {
         let v = (std::f32::consts::TAU * (1000. * i as f32 / rate).fract()).sin();
-        p.sound.process([v * 0.1; 2], rate);
+        p.sound.process(crate::dsp::Now::stereo([v * 0.1; 2]), rate);
     }
     let level = p.sound.ear.level(17);
     assert!((level + 20.).abs() < 1., "{level}");

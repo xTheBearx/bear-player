@@ -7,13 +7,13 @@ fn main() {
     let mut m = Media::playback_track(Path::new(&url), 0).unwrap();
     if m.is_radio() {
         let expected = Media::open(Path::new(&path)).unwrap();
-        let mut samples = Vec::new();
-        while let Some(packet) = m.radio_packet().unwrap() {
+        let mut samples = bear_player::surround::Pcm::default();
+        while let Some(mut packet) = m.radio_packet().unwrap() {
             assert!(!packet.is_empty());
-            samples.extend(packet);
+            samples.append(&mut packet);
             assert!(samples.len() <= expected.samples.len())
         }
-        assert_eq!(samples, expected.samples);
+        assert_eq!(samples, expected.samples[..]);
         return;
     }
     let mut expected = Media::playback(Path::new(&path)).unwrap();

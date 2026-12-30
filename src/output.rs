@@ -14,6 +14,8 @@ pub struct Spec {
 pub struct Output {
     ctx: Sdl,
     line: Line,
+    /// Channels to open a device with, or as many as it has speakers.
+    wanted: u8,
     watch: Watch,
     /// Bytes that the line was given since it was last cleared.
     given: u64,
@@ -95,17 +97,45 @@ fn device(system: &AudioSubsystem, name: Option<&str>, channels: u8) -> Result<L
     };
     system.open_queue(name, &desired).map(Line::Device)
 }
+/// How many speakers a device has, if that is a number that sound is mixed for.
+fn speakers(system: &AudioSubsystem, name: Option<&str>) -> u8 {
+    use sdl2::sys;
+    let index = name.map(|name| {
+        let count = system.num_audio_playback_devices().unwrap_or(0);
+        (0..count).find(|&i| {
+            system
+                .audio_playback_device_name(i)
+                .is_ok_and(|n| n == name)
+        })
+    });
+    // SDL fills in the description, and `system` keeps it running.
+    #[allow(unsafe_code)]
+    let (done, spec) = unsafe {
+        let mut spec: sys::SDL_AudioSpec = std::mem::zeroed();
+        let done = match index {
+            Some(Some(i)) => sys::SDL_GetAudioDeviceSpec(i as i32, 0, &mut spec),
+            Some(None) => -1,
+            None => sys::SDL_GetDefaultAudioInfo(std::ptr::null_mut(), &mut spec, 0),
+        };
+        (done == 0, spec)
+    };
+    match spec.channels {
+        n @ (6 | 8) if done => n,
+        _ => 2,
+    }
+}
 impl Output {
     /// The default device. Without one, the player stays silent.
     pub fn start(ctx: &Sdl) -> Self {
         let system = ctx.audio().ok();
         let line = system
             .as_ref()
-            .and_then(|s| device(s, None, 2).ok())
+            .and_then(|s| device(s, None, speakers(s, None)).ok())
             .unwrap_or_else(|| Line::Silent(Silent::new(2, system)));
         Self {
             ctx: ctx.clone(),
             line,
+            wanted: 0,
             watch: Watch::default(),
             given: 0,
             again: None,
@@ -115,15 +145,27 @@ impl Output {
         }
     }
     /// Change to a device. The current output stays if that fails.
-    pub fn switch(&mut self, name: Option<&str>, channels: u8) -> Result<(), String> {
+    pub fn switch(&mut self, name: Option<&str>, wanted: u8) -> Result<(), String> {
         let system = self.system().map_or_else(|| self.ctx.audio(), Ok)?;
+        let channels = match wanted {
+            0 => speakers(&system, name),
+            n => n,
+        };
         let line = device(&system, name, channels)?;
+        self.wanted = wanted;
         self.pause();
         self.line = line;
         self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
         Ok(())
+    }
+    pub fn wanted(&self) -> u8 {
+        self.wanted
+    }
+    /// Whether stereo sound shall come from all speakers.
+    pub fn spread(&self) -> bool {
+        self.wanted > 2
     }
     /// Whether the device has stopped. Only while sound is meant to play.
     pub fn stuck(&mut self) -> bool {

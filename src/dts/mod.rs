@@ -10,6 +10,7 @@ mod tables;
 use crate::{
     bits::Bits,
     mix::{self, Speaker},
+    surround::Pcm,
 };
 use std::borrow::Cow;
 /// Speakers of the WAVE order for each bit of a DTS mask.
@@ -210,7 +211,7 @@ impl Decoder {
         let mut rate = None;
         for b in first {
             d.rate = 0;
-            let _ = d.frame(b, &mut vec![]);
+            let _ = d.frame(b, &mut Pcm::default());
             rate = rate.max(d.rate())
         }
         d.rate = rate?;
@@ -229,7 +230,7 @@ impl Decoder {
             ..Self::default()
         }
     }
-    pub fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn frame(&mut self, data: &[u8], out: &mut Pcm) -> Option<()> {
         let data = convert(data);
         let mut b = &data[..];
         let from = out.len();
@@ -242,7 +243,7 @@ impl Decoder {
                 // rest, which means nothing on its own.
                 None if self.lone => {
                     let n = self.length(b).filter(|&n| n > 0)?;
-                    out.resize(out.len() + n, [0.; 2])
+                    out.resize(out.len() + n)
                 }
                 None => return None,
             }
@@ -325,7 +326,7 @@ impl Decoder {
         self.core.separate(&mut sound)?;
         Some(sound)
     }
-    fn mix(&mut self, s: &core::Sound, out: &mut Vec<[f32; 2]>) {
+    fn mix(&mut self, s: &core::Sound, out: &mut Pcm) {
         let list = &s.channels;
         let table = speakers(s);
         let speakers: Vec<_> = list
@@ -335,16 +336,16 @@ impl Decoder {
         let weights = mix::weights(&speakers);
         let scale = 1. / (1 << 23) as f32;
         let n = list.first().map_or(0, |c| c.1.len());
-        let from = out.len();
-        out.resize(from + n, [0.; 2]);
-        for ((_, x), w) in list.iter().zip(weights) {
+        let mut all = vec![mix::Gains::default(); n];
+        for ((_, x), w) in list.iter().zip(&weights) {
             let w = w.map(|w| w * scale);
-            if w == [0.; 2] {
+            if w == [0.; 10] {
                 continue;
             }
-            for (out, &v) in out[from..].iter_mut().zip(x) {
-                out[0] += v as f32 * w[0];
-                out[1] += v as f32 * w[1]
+            for (out, &v) in all.iter_mut().zip(x) {
+                for (out, w) in out.iter_mut().zip(w) {
+                    *out += v as f32 * w
+                }
             }
         }
         let rate = s.rate as usize;
@@ -352,10 +353,9 @@ impl Decoder {
             self.rate = rate
         }
         if self.rate != rate {
-            let new = fit(&out[from..], rate, self.rate);
-            out.truncate(from);
-            out.extend(new)
+            all = fit(&all, rate, self.rate)
         }
+        out.add(mix::wide(&weights), all)
     }
 }
 /// Bytes of the frame that begins here with all its extensions, as far as
@@ -384,7 +384,7 @@ pub(crate) fn whole(b: &[u8]) -> Option<usize> {
     Some(n).filter(|&n| n > 0)
 }
 /// Frames without an extension that others have run at a fraction of the rate.
-fn fit(x: &[[f32; 2]], from: usize, to: usize) -> Vec<[f32; 2]> {
+fn fit(x: &[mix::Gains], from: usize, to: usize) -> Vec<mix::Gains> {
     let n = x.len() * to / from.max(1);
     (0..n)
         .map(|i| {
@@ -392,7 +392,7 @@ fn fit(x: &[[f32; 2]], from: usize, to: usize) -> Vec<[f32; 2]> {
             let k = at as usize;
             let part = (at - k as f64) as f32;
             let (a, b) = (x[k], x[(k + 1).min(x.len() - 1)]);
-            [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part]
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part)
         })
         .collect()
 }
@@ -585,14 +585,14 @@ mod tests {
     }
     /// Neither a panic nor a lasting effect on later frames.
     fn hurt(good: &[u8], step: usize) {
-        let mut want = vec![];
+        let mut want = Pcm::default();
         for _ in 0..2 {
             let mut d = Decoder::default();
             want.clear();
             d.frame(good, &mut want).unwrap()
         }
         let mut d = Decoder::default();
-        let mut out = vec![];
+        let mut out = Pcm::default();
         for i in (0..good.len() * 8).step_by(step) {
             let mut b = good.to_vec();
             b[i / 8] ^= 1 << (i % 8);

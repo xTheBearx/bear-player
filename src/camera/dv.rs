@@ -881,7 +881,7 @@ fn expand(v: u16) -> i16 {
     if v < 0 { !size } else { size }
 }
 /// Unpack one pair of channels of a frame.
-pub(crate) fn sound(b: &[u8], pair: usize, out: &mut Vec<[f32; 2]>) -> Option<()> {
+pub(crate) fn sound(b: &[u8], pair: usize, out: &mut crate::Pcm) -> Option<()> {
     let s = system(b, Some(b.len()))?;
     let v = voice(b, s)?;
     let sequences = s.sequences();
@@ -898,7 +898,7 @@ pub(crate) fn sound(b: &[u8], pair: usize, out: &mut Vec<[f32; 2]>) -> Option<()
         return None;
     }
     let start = out.len();
-    out.resize(start + v.count, [0.; 2]);
+    out.resize(start + v.count);
     let out = &mut out[start..];
     let (step, turn) = if s.fifty {
         (36, [0, 26, 16])
@@ -1009,7 +1009,7 @@ fn sound_samples_have_places() {
                 b[at + 8..at + 80].fill(0x40)
             }
         }
-        let mut out = vec![];
+        let mut out = crate::Pcm::default();
         sound(&b, 0, &mut out).unwrap();
         assert_eq!(out.len(), if fifty { 1920 } else { 1602 });
         let level = 0x4040 as f32 / 32768.;

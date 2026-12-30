@@ -1,6 +1,7 @@
 // Preload one successor. Its PCM window moves with the mix cursor, while
 // the SDL queue and the active stream remain undisturbed until handoff.
 use super::*;
+use bear_player::surround::Full;
 #[derive(Default)]
 pub struct Next {
     loader: engine::Loader,
@@ -17,7 +18,7 @@ impl Next {
         self.mixed = 0.;
         self.ready = false;
     }
-    pub fn mix(&mut self, x: [f32; 2], remaining: f64, seconds: f64, step: f64) -> [f32; 2] {
+    pub fn mix(&mut self, x: Full, wide: bool, remaining: f64, seconds: f64, step: f64) -> Full {
         if seconds <= 0. || remaining > seconds || !self.ready {
             return x;
         }
@@ -26,7 +27,7 @@ impl Next {
         if remaining > length {
             return x;
         }
-        let Some(other) = m.sample((self.mixed * m.rate as f64) as usize) else {
+        let Some(other) = m.channels((self.mixed * m.rate as f64) as usize, wide) else {
             return x;
         };
         self.mixed += step;

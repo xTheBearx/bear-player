@@ -1,6 +1,6 @@
 // RFC 9639. Frames are located by their checked headers, so seeking works
 // without a table and playback resumes after damaged or missing data.
-use super::{LIMIT, Media, be, mix};
+use super::{LIMIT, Media, Pcm, be, mix};
 use std::io::{Read, Seek, SeekFrom};
 #[derive(Clone)]
 pub(crate) struct Bits<'a> {
@@ -180,7 +180,7 @@ pub(super) struct Info {
     depth: usize,
     block: usize,
     total: u64,
-    weights: Vec<[f32; 2]>,
+    weights: Vec<mix::Gains>,
 }
 struct Header {
     len: usize,
@@ -287,7 +287,7 @@ impl Info {
         })
     }
     /// Decode one frame and return its length in bytes.
-    pub fn frame(&self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<usize> {
+    pub fn frame(&self, data: &[u8], out: &mut Pcm) -> Option<usize> {
         let h = self.header(data)?;
         if out.len() + h.count > LIMIT / 8 {
             return None;
@@ -310,7 +310,6 @@ impl Info {
             return None;
         }
         let scale = 1. / (1u64 << (h.bits - 1)) as f32;
-        let start = out.len();
         match &ch[..] {
             [a] => out.extend(a.iter().map(|&x| [x as f32 * scale; 2])),
             [a, b] => out.extend(a.iter().zip(b).map(|(&x, &y)| {
@@ -326,14 +325,16 @@ impl Info {
                 [l as f32 * scale, r as f32 * scale]
             })),
             _ => {
-                out.resize(start + h.count, [0.; 2]);
+                let mut all = vec![mix::Gains::default(); h.count];
                 for (c, w) in ch.iter().zip(&self.weights) {
-                    for (o, &v) in out[start..].iter_mut().zip(c) {
+                    for (o, &v) in all.iter_mut().zip(c) {
                         let v = v as f32 * scale;
-                        o[0] += v * w[0];
-                        o[1] += v * w[1];
+                        for (o, w) in o.iter_mut().zip(w) {
+                            *o += v * w
+                        }
                     }
                 }
+                out.add(mix::wide(&self.weights), all)
             }
         }
         Some(end)
@@ -413,7 +414,7 @@ pub(super) fn ogg(m: &mut Media, mut b: &[u8]) -> Option<()> {
         b = &b[offset + size..]
     }
     // Chained streams continue the first one at the same rate.
-    let mut samples = vec![];
+    let mut samples = Pcm::default();
     for (i, link) in links.iter().enumerate() {
         let rate = m.rate;
         let ok = decode(m, link.get(9..)?).is_some() && (i == 0 || rate == m.rate);
@@ -484,7 +485,7 @@ impl Stream {
     // The last complete frame decides, because the header may lack a length
     // and the file may be incomplete.
     fn length<R: Read + Seek>(&self, r: &mut R) -> Option<u64> {
-        let mut scratch = vec![];
+        let mut scratch = Pcm::default();
         for size in [1 << 16, LONGEST] {
             let from = self.end.saturating_sub(size).max(self.first);
             let data = read(r, from, self.end, size)?;
@@ -579,8 +580,7 @@ impl Stream {
                         n
                     };
                     m.origin = from as usize;
-                    m.samples
-                        .resize((until - from).min(1 << 16) as usize, [0.; 2]);
+                    m.samples.resize((until - from).min(1 << 16) as usize);
                     self.sample = until;
                     return Some(());
                 }

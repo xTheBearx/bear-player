@@ -462,7 +462,7 @@ impl Stream {
                 return Err("No RTP keyframe".into());
             }
         } else {
-            m.samples = stream.read()?.ok_or("No RTP packets")?;
+            m.samples = stream.read()?.ok_or("No RTP packets")?.into();
             m.rate = stream.rx.format.unwrap().rate as u32;
         }
         m.rtp = Some(Box::new(stream));
@@ -608,7 +608,7 @@ impl Receiver {
         let mut m = Media::default();
         let gap = ts.wrapping_sub(self.next.unwrap_or(ts)) as usize;
         if gap <= f.rate / 2 {
-            m.samples.resize(gap, [0.; 2])
+            m.samples.resize(gap)
         }
         let before = m.samples.len();
         m.pcm(payload, f.rate, f.channels, f.bits, f.tag, true)?;
@@ -616,7 +616,7 @@ impl Receiver {
         self.last = Some(seq);
         self.next = Some(ts.wrapping_add((m.samples.len() - before) as u32));
         self.format = Some(f);
-        Some(m.samples)
+        Some(m.samples.into_pairs())
     }
 }
 

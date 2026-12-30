@@ -1,4 +1,4 @@
-// Two-channel processing at the SDL output rate. Keep all filter history
+// Processing at the SDL output rate, of stereo sound or of all channels. Keep all filter history
 // independent between channels and reset it on transport discontinuities.
 mod ear;
 pub use ear::{Ear, FLOOR};
@@ -7,7 +7,52 @@ pub const BANDS: [f32; 31] = [
     1000., 1250., 1600., 2000., 2500., 3150., 4000., 5000., 6300., 8000., 10000., 12500., 16000.,
     20000.,
 ];
+use bear_player::surround::Full;
 type Pair = [f32; 2];
+/// What plays at one moment. Without `wide` only the first two count.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Now {
+    pub x: Full,
+    pub wide: bool,
+}
+impl Now {
+    #[cfg(test)]
+    pub fn stereo(pair: Pair) -> Self {
+        Self {
+            x: bear_player::surround::front(pair),
+            wide: false,
+        }
+    }
+    fn used(&mut self) -> &mut [f32] {
+        &mut self.x[..if self.wide { 8 } else { 2 }]
+    }
+    fn map(mut self, f: impl Fn(f32) -> f32) -> Self {
+        self.used().iter_mut().for_each(|v| *v = f(*v));
+        self
+    }
+    fn peak(&mut self) -> f32 {
+        self.used().iter().fold(0., |a, v| a.max(v.abs()))
+    }
+    /// The stereo mix, as loud as the one of the decoders.
+    fn pair(&self) -> Pair {
+        let [l, r, c, _, bl, br, sl, sr] = self.x;
+        if !self.wide {
+            return [l, r];
+        }
+        let side = std::f32::consts::FRAC_1_SQRT_2;
+        [(l, bl, sl), (r, br, sr)].map(|(a, b, s)| (a + side * (c + b + s)) / (1. + 2. * side))
+    }
+}
+/// Speakers behind the listener that are not there play at the side.
+pub fn fold(mut x: Full, channels: u8) -> Full {
+    if channels < 8 {
+        for i in [4, 5] {
+            x[i + 2] += x[i] * std::f32::consts::FRAC_1_SQRT_2;
+            x[i] = 0.
+        }
+    }
+    x
+}
 #[derive(Clone, Copy)]
 pub enum Control {
     /// Third octaves, or else octaves.
@@ -28,7 +73,7 @@ struct Section {
     hz: f32,
     b: [f32; 3],
     a: [f32; 2],
-    z: [Pair; 2],
+    z: [Full; 2],
 }
 impl Section {
     fn peak(hz: f32, db: i8, q: f32, rate: f32) -> Self {
@@ -54,13 +99,14 @@ impl Section {
         };
         power(self.b) / power([1., self.a[0], self.a[1]])
     }
-    fn apply(&mut self, x: Pair) -> Pair {
-        std::array::from_fn(|i| {
-            let v = self.b[0] * x[i] + self.z[0][i];
-            self.z[0][i] = self.b[1] * x[i] - self.a[0] * v + self.z[1][i];
-            self.z[1][i] = self.b[2] * x[i] - self.a[1] * v;
-            v
-        })
+    fn apply(&mut self, x: &mut [f32]) {
+        let [z, y] = &mut self.z;
+        for ((x, z), y) in x.iter_mut().zip(z).zip(y) {
+            let v = self.b[0] * *x + *z;
+            *z = self.b[1] * *x - self.a[0] * v + *y;
+            *y = self.b[2] * *x - self.a[1] * v;
+            *x = v
+        }
     }
 }
 #[derive(Default)]
@@ -160,18 +206,19 @@ impl Sound {
             }
         }
     }
-    pub fn process(&mut self, mut x: Pair, rate: f32) -> Pair {
+    pub fn process(&mut self, mut x: Now, rate: f32) -> Now {
         if self.ear.on {
-            self.ear.hear(x, rate)
+            self.ear.hear(x.pair(), rate)
         }
         for f in &mut self.sections {
-            x = f.apply(x)
+            f.apply(x.used())
         }
         if self.replay && self.tag_gain > 0. {
             x = x.map(|v| v * self.tag_gain);
         }
         if self.level {
-            self.power += ((x[0] * x[0] + x[1] * x[1]) * 0.5 - self.power) * (2. / rate);
+            let power = x.used().iter().map(|v| v * v).sum::<f32>() * 0.5;
+            self.power += (power - self.power) * (2. / rate);
             if self.power > 0.00001 {
                 let target = (0.125 / self.power.sqrt()).clamp(0.2, 4.);
                 self.gain +=
@@ -180,7 +227,7 @@ impl Sound {
             x = x.map(|v| v * self.gain);
         }
         if self.dynamics != 0 {
-            let p = x[0].abs().max(x[1].abs());
+            let p = x.peak();
             self.peak += (p - self.peak) * (if p > self.peak { 400. } else { 7. } / rate);
             let (threshold, ratio, makeup) = if self.dynamics == 1 {
                 (0.35, 0.67, 1.25)
@@ -191,7 +238,8 @@ impl Sound {
             x = x.map(|v| v * g);
         }
         if self.spectrum {
-            self.buffer.push((x[0] + x[1]) * 0.5);
+            let [l, r] = x.pair();
+            self.buffer.push((l + r) * 0.5);
             if self.buffer.len() == 2048 {
                 for (i, v) in self.buffer.iter_mut().enumerate() {
                     *v *= 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 2048.).cos();
@@ -223,14 +271,14 @@ pub struct Boost {
     hold: u32,
 }
 impl Boost {
-    pub fn apply(&mut self, x: Pair, volume: f32, rate: f32) -> Pair {
-        let x = x.map(|v| if v.is_finite() { v * volume } else { 0. });
-        if volume <= 1. {
+    pub fn apply(&mut self, x: Now, volume: f32, rate: f32) -> Now {
+        let mut x = x.map(|v| if v.is_finite() { v * volume } else { 0. });
+        if volume <= 1. && !x.wide {
             self.peak = 0.
         } else {
             // It follows a peak at once, stays until the next one of a low tone
             // and then lets go within a fifth of a second.
-            let now = x[0].abs().max(x[1].abs());
+            let now = x.peak();
             if now >= self.peak {
                 self.peak = now;
                 self.hold = (rate / 50.) as u32
@@ -246,27 +294,38 @@ impl Boost {
 #[test]
 fn boost_does_not_cut_off() {
     let wave = |i: usize, hz: f64| (i as f64 * hz * std::f64::consts::TAU / 48000.).sin() as f32;
-    let tone = |i: usize, size: f32| [wave(i, 440.) * size; 2];
     // Soft sound becomes louder by exactly that much.
     let mut boost = Boost::default();
     for i in 0..48000 {
-        let [x, _] = tone(i, 0.6);
-        let y = boost.apply([x; 2], 1.5, 48000.);
-        assert!((y[0] - x * 1.5).abs() < 1e-6)
+        let x = wave(i, 440.) * 0.6;
+        let y = boost.apply(Now::stereo([x; 2]), 1.5, 48000.);
+        assert!((y.x[0] - x * 1.5).abs() < 1e-6)
     }
     // Up to 100 % nothing changes.
-    assert_eq!(boost.apply([0.9, -0.3], 1., 48000.), [0.9, -0.3]);
+    let x = Now::stereo([0.9, -0.3]);
+    assert_eq!(boost.apply(x, 1., 48000.), x);
     // A loud tone keeps its shape.
     for hz in [40., 440., 5000.] {
         let mut boost = Boost::default();
         for i in 0..96000 {
-            let [y, _] = boost.apply([wave(i, hz); 2], 1.5, 48000.);
+            let y = boost.apply(Now::stereo([wave(i, hz); 2]), 1.5, 48000.).x[0];
             assert!(y.abs() <= 1.);
             assert!(i < 4800 || (y - wave(i, hz)).abs() < 0.005, "{hz} {i}")
         }
     }
 }
-pub fn route([l, r]: Pair, n: u8, data: &mut Vec<f32>) {
+/// Give each speaker its part. Stereo sound also reaches those around the
+/// listener if `spread` says so.
+pub fn route(now: Now, n: u8, spread: bool, data: &mut Vec<f32>) {
+    let [l, r, c, low, bl, br, sl, sr] = now.x;
+    if n > 2 && (now.wide || !spread) {
+        match n {
+            6 => data.extend([l, r, c, low, sl, sr]),
+            8 => data.extend([l, r, c, low, bl, br, sl, sr]),
+            _ => data.extend((0..n as usize).map(|i| now.x.get(i).copied().unwrap_or(0.))),
+        }
+        return;
+    }
     let mid = (l + r) * 0.5;
     let side = (l - r) * 0.5;
     match n {
@@ -286,25 +345,64 @@ fn audio_modes() {
     let mut peak = 0f32;
     for i in 0..4800 {
         let x = (std::f32::consts::TAU * 1000. * i as f32 / 48000.).sin() * 0.2;
-        let y = dsp.process([x, x], 48000.);
-        peak = peak.max(y[0]);
+        let y = dsp.process(Now::stereo([x, x]), 48000.);
+        peak = peak.max(y.x[0]);
     }
     assert!((peak - 0.4).abs() < 0.02);
     assert!(dsp.bars[17] > dsp.bars[5]);
     for n in [1, 2, 6, 8] {
         let mut data = vec![];
-        route([1., -1.], n, &mut data);
+        route(Now::stereo([1., -1.]), n, true, &mut data);
         assert_eq!(data.len(), n as usize);
+        assert!(n < 6 || data[n as usize - 1] != 0.);
+        data.clear();
+        route(Now::stereo([1., -1.]), n, false, &mut data);
+        assert_eq!(data.len(), n as usize);
+        assert!(data.iter().skip(2).all(|v| *v == 0.));
     }
     dsp.adjust(Control::Reset);
     dsp.adjust(Control::Level);
     dsp.adjust(Control::Dynamics(2));
     dsp.reset(48000.);
-    let mut y = [0.; 2];
+    let mut y = 0.;
     for _ in 0..48000 {
-        y = dsp.process([1.; 2], 48000.);
+        y = dsp.process(Now::stereo([1.; 2]), 48000.).x[0];
     }
-    assert!(y[0] > 0. && y[0] < 0.4);
+    assert!(y > 0. && y < 0.4);
+}
+#[test]
+fn every_channel_keeps_its_place() {
+    let x = Now {
+        x: std::array::from_fn(|i| (i + 1) as f32 / 10.),
+        wide: true,
+    };
+    let play = |channels: u8| {
+        let mut data = vec![];
+        let x = Now {
+            x: fold(x.x, channels),
+            wide: true,
+        };
+        let x = Boost::default().apply(Sound::default().process(x, 48000.), 1., 48000.);
+        route(x, channels, true, &mut data);
+        data
+    };
+    assert_eq!(play(8), x.x);
+    let six = play(6);
+    // What is louder than possible is held back in all of them alike.
+    let scale = six[0] / x.x[0];
+    let side = |i: usize| (x.x[i + 2] + x.x[i] * std::f32::consts::FRAC_1_SQRT_2) * scale;
+    let want = [0.1, 0.2, 0.3, 0.4].map(|v| v * scale);
+    assert!((six[5] - 1.).abs() < 1e-6 && (six[4] - side(4)).abs() < 1e-6);
+    assert!(six.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
+    // Filters work on each channel by itself.
+    let mut dsp = Sound::default();
+    dsp.adjust(Control::Bass(6));
+    dsp.reset(48000.);
+    let mut y = x;
+    for _ in 0..48000 {
+        y = dsp.process(x, 48000.)
+    }
+    assert!(y.x.iter().zip(x.x).all(|(a, b)| (a - b).abs() < 0.01));
 }
 #[test]
 fn tuning_leaves_no_gap() {
@@ -319,7 +417,7 @@ fn tuning_leaves_no_gap() {
             dsp.tune(48000.)
         }
         let x = (std::f32::consts::TAU * 90. * i as f32 / 48000.).sin() * 0.2;
-        let y = dsp.process([x, x], 48000.)[0];
+        let y = dsp.process(Now::stereo([x, x]), 48000.).x[0];
         step = step.max((y - last).abs());
         last = y
     }
@@ -343,7 +441,7 @@ fn response_is_what_the_filters_do() {
         let (mut before, mut after) = (0., 0.);
         for i in 0..96000 {
             let x = (std::f32::consts::TAU * (hz * i as f32 / 48000.).fract()).sin() * 0.1;
-            let y = dsp.process([x, x], 48000.)[0];
+            let y = dsp.process(Now::stereo([x, x]), 48000.).x[0];
             if i >= 48000 {
                 before += (x * x) as f64;
                 after += (y * y) as f64
@@ -408,8 +506,8 @@ fn gain_fields() {
 // adjacent grains. Source-rate conversion stays independent of playback speed.
 #[derive(Default)]
 pub struct Stretch {
-    tail: Vec<Pair>,
-    grain: Vec<Pair>,
+    tail: Vec<Full>,
+    grain: Vec<Full>,
     offset: usize,
 }
 impl Stretch {
@@ -419,10 +517,10 @@ impl Stretch {
         speed: f64,
         rate: u32,
         output: u32,
-        source: impl Fn(usize) -> Option<Pair>,
-    ) -> Option<Pair> {
+        source: impl Fn(usize) -> Option<Full>,
+    ) -> Option<Full> {
         let center = time * rate as f64;
-        let read = |pos: f64| -> Option<Pair> {
+        let read = |pos: f64| -> Option<Full> {
             if pos < 0. {
                 return None;
             }
@@ -453,8 +551,10 @@ impl Stretch {
                             err = f32::INFINITY;
                             break;
                         };
-                        let [a, b] = self.tail[i];
-                        err += (x[0] - a).powi(2) + (x[1] - b).powi(2);
+                        // Speech stands in the third channel.
+                        for (x, old) in x[..3].iter().zip(self.tail[i]) {
+                            err += (x - old).powi(2)
+                        }
                         if err > min {
                             break;
                         }
@@ -476,7 +576,7 @@ impl Stretch {
                 };
                 if let Some(old) = self.tail.get(i) {
                     let t = (i + 1) as f32 / self.tail.len() as f32;
-                    for k in 0..2 {
+                    for k in 0..x.len() {
                         x[k] = old[k] + t * (x[k] - old[k]);
                     }
                 }
@@ -504,7 +604,7 @@ fn pitch_at_different_speeds() {
         for i in 0..24000 {
             let x = synth
                 .next(i as f64 * speed / 48000., speed, 44100, 48000, |j| {
-                    Some([(j as f64 * std::f64::consts::TAU * 440. / 44100.).sin() as f32; 2])
+                    Some([(j as f64 * std::f64::consts::TAU * 440. / 44100.).sin() as f32; 8])
                 })
                 .unwrap()[0];
             if prev < 0. && x >= 0. {

@@ -4,7 +4,7 @@ use crate::system::MediaFile as File;
 // of a file that are missing or damaged are passed over: the last picture
 // stays, the sound is silent, and decoding goes on at the next key picture.
 use crate::{
-    FrameInfo, LIMIT, Media, Timeline,
+    FrameInfo, LIMIT, Media, Pcm, Timeline,
     codec::{Drawn, Picture, Pixels, Shot, Sound},
     demux::{self, Codec, Holes, Input, Layout, Track},
     dvd,
@@ -611,7 +611,7 @@ impl Ear {
         // Most codecs have packets of one length.
         let unit = first.iter().find_map(|b| {
             decoder.length(b).or_else(|| {
-                let mut out = vec![];
+                let mut out = Pcm::default();
                 decoder.packet(b, &mut out)?;
                 Some(out.len()).filter(|&n| n > 0)
             })
@@ -713,7 +713,7 @@ impl Ear {
         }
         m.samples.clear();
         m.origin = n as usize;
-        let mut out = vec![];
+        let mut out = Pcm::default();
         while self.cursor < t.packets.len() {
             let i = self.cursor;
             let start = self.starts[i];
@@ -744,19 +744,19 @@ impl Ear {
             if out.len() < count && matches!(self.decoder, Sound::Vorbis(_)) {
                 // Without its predecessor a block has no first half.
                 let k = count - out.len();
-                out.splice(..0, std::iter::repeat_n([0.; 2], k));
+                out.delay(k);
             }
-            out.resize(count, [0.; 2]);
+            out.resize(count);
             let at = start - n;
             if at > m.samples.len() as i64 {
-                m.samples.resize(at as usize, [0.; 2])
+                m.samples.resize(at as usize)
             }
             let skip = (-at).clamp(0, count as i64) as usize;
-            m.samples.extend_from_slice(&out[skip..])
+            m.samples.append(&mut out.part(skip..count)?)
         }
         let left = self.total - n as usize;
         if m.samples.is_empty() {
-            m.samples.resize(count, [0.; 2])
+            m.samples.resize(count)
         }
         m.samples.truncate(left);
         Some(())
@@ -1084,7 +1084,7 @@ impl Movie {
             if e.total > LIMIT / 8 {
                 return None;
             }
-            let mut all = Vec::with_capacity(e.total);
+            let mut all = Pcm::with_capacity(e.total);
             while all.len() < a.audio.as_ref()?.total {
                 a.sound(m, all.len())?;
                 all.append(&mut m.samples)

@@ -3,7 +3,12 @@
 mod hybrid;
 mod spectral;
 mod vectors;
-use crate::{Media, aac, bits::Bits, mix};
+use crate::{
+    Media, aac,
+    bits::Bits,
+    mix,
+    surround::{Mixed, Pcm},
+};
 const H: [[i32; 50]; 3] = [
     [
         1232, 1232, 1088, 1024, 992, 960, 944, 944, 928, 928, 928, 928, 928, 912, 912, 912, 896,
@@ -301,7 +306,7 @@ struct Enhanced {
 }
 struct Frame {
     range: [f64; 2],
-    weights: [[f32; 2]; 6],
+    weights: [mix::Gains; 6],
     seed: u32,
     e: Enhanced,
     ch: Vec<Channel>,
@@ -365,8 +370,8 @@ impl Frame {
             [12, 14],
             [13, 0],
             [12, 14],
-            [mix::NONE, 0],
-            [mix::NONE, 0],
+            [mix::LFE, 0],
+            [mix::LFE, 0],
         ];
         let mut j = 0;
         for bit in 0..16 {
@@ -379,9 +384,9 @@ impl Frame {
                 let slot = self.weights.get_mut(j)?;
                 if d.suppress & loc == 0 {
                     *slot = if self.n == 1 && map.is_none() && bit == 1 {
-                        [1.; 2]
+                        mix::BOTH
                     } else {
-                        mix::gain(SPEAKERS[bit][k])
+                        mix::gains(SPEAKERS[bit][k])
                     };
                     for (sum, v) in d.level.iter_mut().zip(*slot) {
                         *sum += v
@@ -534,7 +539,7 @@ impl Frame {
         }
         Some(())
     }
-    fn block(&mut self, b: &mut Bits, d: &mut Decoder, out: &mut Vec<[f32; 2]>) -> Option<()> {
+    fn block(&mut self, b: &mut Bits, d: &mut Decoder, out: &mut Vec<Mixed>) -> Option<()> {
         let n = self.n;
         for c in &mut self.ch[1..=n] {
             c.short = (!self.e.active || self.e.short) && b.flag()?
@@ -709,7 +714,7 @@ impl Frame {
             }
         }
         self.e.spectral.apply(&mut self.ch[1..=n], &mut self.seed);
-        let mut pcm = [[0f32; 2]; 256];
+        let mut pcm = [[0f32; 10]; 256];
         for j in 1..=last {
             let c = &self.ch[j];
             let y = if c.short {
@@ -744,7 +749,7 @@ impl Frame {
                 } else {
                     v
                 };
-                for t in 0..2 {
+                for t in 0..10 {
                     pcm[k][t] += v as f32 * weights[t]
                 }
             }
@@ -891,7 +896,7 @@ pub(super) fn extension_size(data: &[u8], id: usize, rate: usize, samples: usize
     (r == rate && samples == unit(data)?).then_some(n)
 }
 impl Decoder {
-    pub(super) fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub(super) fn frame(&mut self, data: &[u8], out: &mut Pcm) -> Option<()> {
         let (rate, n) = header(data)?;
         let samples = unit(data)?;
         let mut rest = data.get(n..)?;
@@ -904,8 +909,7 @@ impl Decoder {
         self.extensions.resize_with(parts.len(), Self::default);
         self.suppress = 0;
         self.level = [0.; 2];
-        let start = out.len();
-        let mut mix = Vec::new();
+        let (mut all, mut mix) = (vec![], vec![]);
         for (part, dec) in parts.iter().zip(&mut self.extensions) {
             dec.suppress = 0;
             dec.level = self.level;
@@ -917,25 +921,34 @@ impl Decoder {
             self.suppress |= dec.locations;
             self.level = dec.level;
         }
-        self.single(&data[..n], out)?;
-        if out.len() != start + samples {
+        self.single(&data[..n], &mut all)?;
+        if all.len() != samples {
             return None;
         }
         for ext in mix.chunks_exact(samples) {
-            for (dst, src) in out[start..].iter_mut().zip(ext) {
-                dst[0] += src[0];
-                dst[1] += src[1];
+            for (dst, src) in all.iter_mut().zip(ext) {
+                for (dst, src) in dst.iter_mut().zip(src) {
+                    *dst += src
+                }
             }
         }
         let scale = mix::headroom(std::iter::once(self.level));
         if scale < 1. {
-            for v in out[start..].iter_mut().flatten() {
-                *v *= scale
+            for v in &mut all {
+                v[0] *= scale;
+                v[1] *= scale
             }
         }
+        // Left, centre and right are the locations at the top, those at the
+        // side stand in three places.
+        let places = self.locations | self.suppress;
+        if places & 0x1840 == 0 {
+            all.iter_mut().for_each(mix::beside)
+        }
+        out.add(places & !0xa000 != 0 && places != 0x4000, all);
         Some(())
     }
-    fn single(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    fn single(&mut self, data: &[u8], out: &mut Vec<Mixed>) -> Option<()> {
         let mut b = Bits::new(data);
         if *data.get(5)? >> 3 > 10 {
             return self.enhanced(&mut b, out);
@@ -985,7 +998,7 @@ pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     crate::packets::decode(m, data)
 }
 impl Decoder {
-    fn enhanced(&mut self, b: &mut Bits, out: &mut Vec<[f32; 2]>) -> Option<()> {
+    fn enhanced(&mut self, b: &mut Bits, out: &mut Vec<Mixed>) -> Option<()> {
         let stream_type = (b.data[2] >> 6) as usize;
         b.skip(32)?;
         let rate = b.get(2)?;

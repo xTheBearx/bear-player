@@ -44,6 +44,7 @@ On Windows, play a film and open **Audio → Output and channels**. Switch away 
 ```sh
 cargo test --locked
 python tests/matrix.py
+python tests/channels.py
 python tests/stumble.py
 python tests/quick.py
 python tests/restless.py
@@ -500,7 +501,11 @@ The volume goes up to 150%, and the slider has a mark at 100%. Beyond the mark, 
 
 Use the sound delay controls for 50 ms adjustments up to five seconds. Audio outside the playback interval becomes silence. Speed changes use waveform similarity overlap-add for pitch preservation. This works best on sustained signals and can smear sharp transients.
 
-**Audio → Output and channels** selects an SDL device or requests mono, stereo, 5.1 or 7.1 output. Surround is a stereo matrix upmix with a silent LFE channel. This does not decode discrete surround sources. The previous output stays active if the device rejects the new configuration.
+**Audio → Output and channels** selects an SDL device and how many channels it is opened with. At first these are as many as SDL reports for the device, if that is 6 or 8, and otherwise two. The setting is `channels=6` in settings.txt.
+
+Each decoder makes the stereo mix and, if the source has more than two channels, also keeps them all in `surround::Pcm`. A rear pair without a side pair counts as the side pair. With 6 or 8 output channels, all of them pass through the equalizer, the speed control and the volume. For 5.1 the rear pair of 7.1 is added to the side pair 3 dB lower. The stereo mix does not depend on any of this. If 5.1 or 7.1 is chosen by hand, stereo sources are spread by a matrix with a silent LFE channel. `python3 tests/channels.py` compares each channel with FFmpeg and also what the player sends to the device.
+
+ The previous output stays active if the device rejects the new configuration.
 
 Ordered audio-only queues preload the next entry at normal speed with zero audio offset and no A–B loop. Ready tracks share the output queue across the transition. Press Z to cycle through 1, 3 or 5 seconds of linear crossfade and off. The overlap is limited to half of either track. A slow open, encoder padding or an unavailable successor can still produce gaps.
 

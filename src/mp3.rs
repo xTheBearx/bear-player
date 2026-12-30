@@ -524,7 +524,7 @@ impl Decoder {
         *self = Self::default();
         self.reservoir = bytes[bytes.len().saturating_sub(511)..].to_vec();
     }
-    pub fn frame(&mut self, frame: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn frame(&mut self, frame: &[u8], out: &mut crate::Pcm) -> Option<()> {
         let rate = rate_index(frame)?;
         let granules = if rate < 3 { 2 } else { 1 };
         let mode = frame[3] >> 6;

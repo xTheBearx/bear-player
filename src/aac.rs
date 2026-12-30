@@ -4,8 +4,9 @@ use super::{
     LIMIT, Media,
     bits::Bits,
     coeff::{BAND128, BAND1024},
-    mix::{self, Speaker},
+    mix::{self, Gains, Speaker},
     sbr::{self, Sbr},
+    surround::{Mixed, Pcm},
 };
 use std::{
     f64::consts::PI,
@@ -88,7 +89,7 @@ fn standard(config: usize) -> Option<&'static [Element]> {
 struct Place {
     kind: usize,
     tag: Option<usize>,
-    weights: [[f32; 2]; 2],
+    weights: [Gains; 2],
 }
 fn places(elements: &[Element], tags: &[usize]) -> Vec<Place> {
     let count = |e: &Element| if e.0 == PAIR { 2 } else { 1 };
@@ -102,7 +103,7 @@ fn places(elements: &[Element], tags: &[usize]) -> Vec<Place> {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let mut w = [[0.; 2]; 2];
+            let mut w = [Gains::default(); 2];
             for v in &mut w[..count(e)] {
                 *v = weights.next().unwrap_or_default()
             }
@@ -965,12 +966,7 @@ impl Decoder {
         &mut self.tracks[i]
     }
     /// One LATM packet including its LOAS header.
-    pub fn latm(
-        &mut self,
-        b: &[u8],
-        last: &mut Option<Latm>,
-        out: &mut Vec<[f32; 2]>,
-    ) -> Option<()> {
+    pub fn latm(&mut self, b: &[u8], last: &mut Option<Latm>, out: &mut Pcm) -> Option<()> {
         let (layout, start) = Latm::read(b, *last)?;
         *last = Some(layout);
         let mut r = Bits::new(b);
@@ -990,7 +986,7 @@ impl Decoder {
         Some(())
     }
     /// One ADTS frame including its header.
-    pub fn adts(&mut self, b: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn adts(&mut self, b: &[u8], out: &mut Pcm) -> Option<()> {
         let (idx, nc, start, _) = header(b)?;
         let mut r = Bits::new(b);
         r.skip(start * 8)?;
@@ -1009,31 +1005,19 @@ impl Decoder {
         }
         Some(())
     }
-    pub fn packet(
-        &mut self,
-        data: &[u8],
-        idx: usize,
-        nc: usize,
-        out: &mut Vec<[f32; 2]>,
-    ) -> Option<()> {
+    pub fn packet(&mut self, data: &[u8], idx: usize, nc: usize, out: &mut Pcm) -> Option<()> {
         self.block(&mut Bits::new(data), idx, nc, out)
     }
     /// Bytes of the packet that begins here, which only its end mark tells.
     pub fn extent(&mut self, data: &[u8], (idx, nc): (usize, usize)) -> Option<usize> {
         let mut r = Bits::new(data);
-        self.block(&mut r, idx, nc, &mut vec![])?;
+        self.block(&mut r, idx, nc, &mut Pcm::default())?;
         let mut end = r.clone();
         end.pos = r.pos.checked_sub(3)?;
         let rest = r.pos.next_multiple_of(8) - r.pos;
         (end.get(3)? == 7 && r.get(rest)? == 0).then_some(r.pos / 8)
     }
-    fn block(
-        &mut self,
-        r: &mut Bits,
-        idx: usize,
-        nc: usize,
-        out: &mut Vec<[f32; 2]>,
-    ) -> Option<()> {
+    fn block(&mut self, r: &mut Bits, idx: usize, nc: usize, out: &mut Pcm) -> Option<()> {
         if idx >= 13 || out.len() + 1024 > LIMIT / 8 {
             return None;
         }
@@ -1161,8 +1145,8 @@ impl Decoder {
         }
         let weights = arrange(&self.setup.as_ref()?.1.places, &elements);
         let (enhanced, count) = (self.enhanced, elements.len());
-        let start = out.len();
-        out.resize(start + c.frame * if enhanced { 2 } else { 1 }, [0.; 2]);
+        let mut all = vec![Mixed::default(); c.frame * if enhanced { 2 } else { 1 }];
+        let wide = weights.iter().any(|w| mix::wide(w));
         for (mut e, mut gain) in elements.into_iter().zip(weights) {
             let track = self.track(e.kind, e.tag);
             let mut pcm = vec![[0.; 2]; c.frame];
@@ -1196,15 +1180,16 @@ impl Decoder {
                 let stereo;
                 (pcm, stereo) = track.sbr.apply(e.sbr, &pcm, e.kind == PAIR, single, half);
                 if stereo {
-                    gain = [[1., 0.], [0., 1.]]
+                    gain = [mix::LEFT, mix::RIGHT]
                 }
             }
-            for (o, p) in out[start..].iter_mut().zip(&pcm) {
-                for side in 0..2 {
-                    o[side] += p[0] * gain[0][side] + p[1] * gain[1][side]
+            for (o, p) in all.iter_mut().zip(&pcm) {
+                for (i, o) in o.iter_mut().enumerate() {
+                    *o += p[0] * gain[0][i] + p[1] * gain[1][i]
                 }
             }
         }
+        out.add(wide, all);
         Some(())
     }
     /// Spectra of a single channel or a channel pair element.
@@ -1264,7 +1249,7 @@ impl Decoder {
 }
 /// Mixing gains of each element. Streams do not always hold the elements
 /// which their configuration promises.
-fn arrange(places: &[Place], elements: &[Parsed]) -> Vec<[[f32; 2]; 2]> {
+fn arrange(places: &[Place], elements: &[Parsed]) -> Vec<[Gains; 2]> {
     let kinds = |p: &[Element]| {
         p.len() == elements.len() && p.iter().zip(elements).all(|(p, e)| p.0 == e.kind)
     };

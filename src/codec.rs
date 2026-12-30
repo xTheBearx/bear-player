@@ -506,7 +506,7 @@ impl Sound {
             Codec::Aac if t.private.len() < 2 && first.iter().any(|b| aac::loas(b).is_some()) => {
                 let mut d = Box::<aac::Decoder>::default();
                 let mut layout = None;
-                let mut out = vec![];
+                let mut out = crate::Pcm::default();
                 first
                     .iter()
                     .find(|b| d.latm(b, &mut layout, &mut out).is_some());
@@ -531,7 +531,7 @@ impl Sound {
                             None => continue,
                         },
                     };
-                    if d.packet(b, &mut vec![]).is_some()
+                    if d.packet(b, &mut crate::Pcm::default()).is_some()
                         && let Self::Aac(d, _) = &d
                     {
                         rate = Some(aac::RATES[core] << d.enhanced as usize);
@@ -583,7 +583,7 @@ impl Sound {
             _ => return None,
         })
     }
-    pub fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn packet(&mut self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
         match self {
             Self::Aac(d, Some((i, n))) => d.packet(data, *i, *n, out),
             Self::Aac(d, None) => d.adts(data, out),

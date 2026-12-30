@@ -267,13 +267,14 @@ fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
         }
         write_bytes(out, &im.pixels, MAX_PICTURE)?;
     }
-    let mut samples = Vec::with_capacity(chunk.pcm.len() * 8);
-    for pair in chunk.pcm {
-        for v in pair {
-            samples.extend(v.to_le_bytes())
-        }
-    }
-    write_bytes(out, &samples, 4096 * 8)?;
+    let raw = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    let pcm = &chunk.pcm;
+    write_bytes(out, &raw(pcm.as_flattened()), 4096 * 8)?;
+    // All channels follow if there are more than two.
+    let full = (0..if pcm.wide() { pcm.len() } else { 0 })
+        .map(|i| pcm.full(i).unwrap_or(front(pcm[i])))
+        .collect::<Vec<_>>();
+    write_bytes(out, &raw(full.as_flattened()), 4096 * 32)?;
     out.flush()
 }
 /// Read a picture. It is RGB or has colours that this card converts, and its
@@ -319,16 +320,24 @@ fn part(src: &mut dyn Read, size: Option<(usize, usize)>, card: Card) -> ResultI
     if raw.len() % 8 != 0 || (image.is_none() && raw.is_empty() && !h.last) {
         return Err(bad());
     }
-    let mut pcm = Vec::with_capacity(raw.len() / 8);
-    for row in raw.chunks_exact(8) {
-        let pair = [
-            f32::from_le_bytes(row[..4].try_into().unwrap()),
-            f32::from_le_bytes(row[4..].try_into().unwrap()),
-        ];
-        if !pair.iter().all(|n| n.is_finite()) {
-            return Err(bad());
-        }
-        pcm.push(pair);
+    let full = bytes(src, 4096 * 32)?;
+    if !full.is_empty() && full.len() != raw.len() * 4 {
+        return Err(bad());
+    }
+    let numbers = |raw: &[u8]| -> ResultIo<Vec<f32>> {
+        raw.chunks_exact(4)
+            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+            .map(|v| v.is_finite().then_some(v).ok_or_else(bad))
+            .collect()
+    };
+    let (raw, full) = (numbers(&raw)?, numbers(&full)?);
+    let (pairs, all) = (raw.as_chunks().0, full.as_chunks().0);
+    let mut pcm = Pcm::from(vec![]);
+    if all.is_empty() {
+        pcm.extend_from_slice(pairs)
+    }
+    for (&pair, &all) in pairs.iter().zip(all) {
+        pcm.push_full(pair, all)
     }
     Ok(Ok(Chunk {
         known,
@@ -800,7 +809,7 @@ mod tests {
                 pixels: vec![1, 2],
             }),
             recovered: 0,
-            pcm: vec![],
+            pcm: Pcm::default(),
             elapsed: Duration::ZERO,
             last: true,
         };
@@ -891,7 +900,7 @@ mod tests {
                 captions: None,
             }),
             image: None,
-            pcm: vec![],
+            pcm: Pcm::default(),
             recovered: 0,
             elapsed: Duration::ZERO,
             last: false,
@@ -933,7 +942,11 @@ mod tests {
                 planes: None,
                 pixels: vec![8, 7, 6],
             }),
-            pcm: vec![[0.25, -0.9]],
+            pcm: {
+                let mut pcm = Pcm::from(vec![[0.25, -0.9]]);
+                pcm.push_full([0.5, 0.5], [0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]);
+                pcm
+            },
             last: true,
             recovered: 2,
             elapsed: Duration::from_micros(43),
@@ -942,7 +955,9 @@ mod tests {
         let c = part(&mut b.as_slice(), Some((1, 1)), Card::Nothing)
             .unwrap()
             .unwrap();
-        assert_eq!(c.pcm, [[0.25, -0.9]]);
+        assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
+        assert_eq!(c.pcm.full(0), Some(front([0.25, -0.9])));
+        assert_eq!(c.pcm.full(1), Some([0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]));
         let k = c.known.unwrap();
         assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
         assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
@@ -1146,6 +1161,10 @@ mod part_tests {
                 let i = (time * m.rate as f64) as usize;
                 let (a, b) = (m.sample(i).unwrap(), whole.sample(i).unwrap());
                 assert!((a[0] - b[0]).abs() < 0.05, "sound at {real} from {from}");
+                let all = whole.full(i).unwrap_or(front(b));
+                for (a, b) in m.channels(i, true).unwrap().iter().zip(all) {
+                    assert!((a - b).abs() < 0.05, "channels at {real} from {from}")
+                }
             }
         };
         for from in [0., end * 0.7, end * 0.3, 0.] {
