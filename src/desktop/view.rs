@@ -518,6 +518,14 @@ fn notable(p: &Player) -> bool {
     !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.notice.is_some())
 }
 /// Controls over a picture that fills the screen.
+/// Where the volume shows on a full screen, if it was changed just now.
+fn volume_plate(w: i32, p: &Player) -> Option<Rect> {
+    let recent = |t: Instant| t.elapsed() < Duration::from_millis(1500);
+    let shown = p.ui.full && p.ui.pip.is_none() && p.ui.loud.is_some_and(recent);
+    // An open panel keeps its place.
+    let right = if p.ui.over.is_some() { 348 } else { 16 };
+    shown.then(|| rect(w - right - 256, 16, 256, 40))
+}
 fn floating_bar(w: i32, h: i32) -> Rect {
     let width = (w * 2 / 5).clamp(700, 960).min(w - 32);
     rect((w - width) / 2, h - 24 - 88, width, 88)
@@ -538,6 +546,8 @@ struct Bar<'a> {
     covers: Vec<Rect>,
     /// The title row of the queue.
     head: Option<Rect>,
+    /// The first file that the queue shows, within the length of the list.
+    offset: usize,
     mouse: (i32, i32),
     theme: Theme,
 }
@@ -818,6 +828,50 @@ impl Bar<'_> {
         self.buttons
             .push((rect(left - 8, top, width + 16, 28), Action::Seek))
     }
+    /// A line that is full at the loudest volume, with a mark at 100 %.
+    /// Returns where the volume is on it.
+    fn loudness(&mut self, x: i32, y: i32, width: i32, thick: u32, p: &Player) -> i32 {
+        let theme = self.theme;
+        let top = y - thick as i32 / 2;
+        let place = |v: f32| x + (width as f32 * v / LOUDEST).round() as i32;
+        let (whole, end) = (place(1.), place(p.volume));
+        let mut part = |from: i32, to: i32, color| {
+            if to > from {
+                fill(self.c, rect(from, top, to - from, thick as i32), color)
+            }
+        };
+        part(x, x + width, theme.outline);
+        part(x, end.min(whole), theme.accent);
+        // More than is in the file.
+        part(whole, end, theme.warn);
+        fill(
+            self.c,
+            rect(whole, top - 3, 1, thick as i32 + 6),
+            theme.muted,
+        );
+        end
+    }
+    /// The volume in the corner of a full screen, for a while after a change.
+    fn changed_volume(&mut self, w: i32, p: &Player) {
+        let Some(r) = volume_plate(w, p) else { return };
+        look::glass(self.c, r);
+        let (theme, y) = (self.theme, r.center().y);
+        let icon = if p.volume == 0. || p.audio.silent() {
+            Icon::Muted
+        } else {
+            Icon::Volume
+        };
+        theme.icon(self.c, icon, r.x() + 21, y, theme.ink);
+        self.loudness(r.x() + 44, y, 140, 4, p);
+        let text = if p.volume == 0. {
+            "Muted".into()
+        } else {
+            format!("{:.0}%", p.volume * 100.)
+        };
+        let n = measure(self.f, &text, 14.);
+        let x = r.right() - 16 - n;
+        label(self.c, self.f, &text, x, y + 5, 14., theme.ink, n + 4)
+    }
     fn volume(&mut self, x: i32, y: i32, width: i32, p: &Player) {
         let theme = self.theme;
         let icon = if p.volume == 0. || p.audio.silent() {
@@ -827,12 +881,8 @@ impl Bar<'_> {
         };
         self.flat(rect(x, y - 16, 32, 32), icon, Action::Key(K::M), false);
         let x = x + 38;
-        fill(self.c, rect(x, y - 1, width, 3), theme.outline);
-        let level = (width as f32 * p.volume) as i32;
-        if level > 0 {
-            fill(self.c, rect(x, y - 1, level, 3), theme.accent)
-        }
-        theme.thumb(self.c, x + level, y, 5);
+        let end = self.loudness(x, y, width, 3, p);
+        theme.thumb(self.c, end, y, 5);
         self.buttons
             .push((rect(x - 4, y - 14, width + 8, 28), Action::Volume))
     }
@@ -893,7 +943,9 @@ impl Bar<'_> {
         let count = format!("{} of {}", p.idx + 1, p.list.len());
         let count = if p.list.len() > 1 { count.as_str() } else { "" };
         let more = measure(self.f, count, TEXT);
-        let room = w - 32 - 44 - 28 - more - if ui.over.is_some() { 336 } else { 0 };
+        let taken = if ui.over.is_some() { 336 } else { 0 };
+        let taken = volume_plate(w, p).map_or(taken, |r| w - r.x());
+        let room = w - 32 - 44 - 28 - more - taken;
         let n = measure(self.f, &title, 13.).min(room.max(40));
         let gap = if more > 0 { 14 } else { 0 };
         let r = rect(16, 16, 44 + n + gap + more + 16, 40);
@@ -1140,26 +1192,30 @@ pub(super) fn present(
     p.ui.film = Some(film);
     p.ui.covers.clear();
     let ui = &p.ui;
-    if ui.hidden && ui.menu != Some(Menu::Playlist) {
-        p.ui.buttons.clear();
-        p.ui.titles.clear();
-        c.present();
-        return Ok(());
-    }
     let mut b = Bar {
         c,
         f,
         buttons: vec![],
         covers: vec![],
         head: None,
+        offset: ui.offset,
         mouse: ui.mouse,
         theme,
     };
+    // A question about a playlist has to be seen.
+    if ui.hidden && ui.menu != Some(Menu::Playlist) {
+        b.changed_volume(w, p);
+        p.ui.buttons.clear();
+        p.ui.titles.clear();
+        c.present();
+        return Ok(());
+    }
     let (mut places, mut titles) = (vec![], vec![]);
     let mut scroll = ui.scroll;
     let track;
     if full {
         scroll = b.floating(w, h, p);
+        b.changed_volume(w, p);
         let seek = b.buttons.iter().find(|b| matches!(b.1, Action::Seek));
         track = seek.map_or((0, 1, 0), |(r, _)| {
             (r.x() + 8, r.width() as i32 - 16, r.y())
@@ -1653,6 +1709,7 @@ pub(super) fn present(
                 b.buttons.push((rect(0, 0, w, floor), Hide));
                 b.sound(x, below, h, p);
                 p.ui.scroll = scroll;
+                p.ui.offset = b.offset;
                 p.ui.track = track;
                 (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
                 b.c.present();
@@ -2019,6 +2076,7 @@ pub(super) fn present(
         p.ui.page = page;
     }
     p.ui.scroll = scroll;
+    p.ui.offset = b.offset;
     p.ui.track = track;
     (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
     p.ui.covers = b.covers;

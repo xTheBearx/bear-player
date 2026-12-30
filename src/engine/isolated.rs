@@ -8,11 +8,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
     path::Path,
+    sync::mpsc::TrySendError,
 };
 type ResultIo<T> = io::Result<T>;
 const MAX_HEADER: usize = 12 << 20;
 const MAX_INFO: usize = 1 << 16;
 const MAX_PIXELS: usize = 8192 * 8192;
+const MAX_PICTURES: usize = 4_000_000;
+/// How often the parent asks whether all of the file has been read.
+const ASK: Duration = Duration::from_millis(250);
 
 pub(crate) fn enabled() -> bool {
     // A Rust unit-test harness has no application main. Integration runs
@@ -61,25 +65,46 @@ enum Start {
         name: String,
         slide: f64,
         track: usize,
+        // Whether to read the rest of a film that starts by a part.
+        rest: bool,
     },
 }
 #[derive(Serialize, Deserialize)]
 struct Opened {
     details: Details,
+    // More becomes known after the start.
+    soon: bool,
     description: Result<Description, String>,
     end: f64,
     replay: f32,
     art: Option<(usize, usize)>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Pull {
     seek: Option<(f64, i64)>,
+    /// Asks for an `Answer` in place of a part.
+    ask: bool,
+}
+#[derive(Serialize, Deserialize)]
+enum Answer {
+    Wait,
+    /// Nothing if the rest of the file could not be read.
+    Done(Option<Box<Facts>>),
+}
+/// Comes before a timeline and, if there are new ones, the captions.
+#[derive(Serialize, Deserialize)]
+struct News {
+    fps: f64,
+    end: f64,
+    moved: isize,
+    captions: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Part {
     recovered: u64,
     last: bool,
     micros: u64,
+    news: Option<News>,
     image: Option<(usize, Option<usize>, Option<Inspector>)>,
 }
 #[derive(Serialize, Deserialize)]
@@ -150,7 +175,41 @@ impl Inspector {
         }))
     }
 }
-fn send_part(out: &mut dyn Write, chunk: Chunk) -> ResultIo<()> {
+fn write_times(out: &mut dyn Write, starts: &[f64]) -> ResultIo<()> {
+    let times: Vec<u8> = starts.iter().flat_map(|t| t.to_le_bytes()).collect();
+    write_bytes(out, &times, 8 * MAX_PICTURES)
+}
+fn read_timeline(src: &mut dyn Read, end: f64) -> ResultIo<bear_player::Timeline> {
+    let times = bytes(src, 8 * MAX_PICTURES)?;
+    if times.len() % 8 != 0 {
+        return Err(bad());
+    }
+    let times = times.chunks_exact(8);
+    let starts = times.map(|b| f64::from_le_bytes(b.try_into().unwrap()));
+    bear_player::Timeline::from_display_times(starts.collect(), end).ok_or_else(bad)
+}
+fn read_news(news: News, src: &mut dyn Read) -> ResultIo<Known> {
+    if !FPS.contains(&news.fps) || news.moved.unsigned_abs() > MAX_PICTURES {
+        return Err(bad());
+    }
+    let timeline = read_timeline(src, news.end)?;
+    let captions = if news.captions {
+        let captions: Vec<Vec<Cue>> = read_json(src, MAX_HEADER)?;
+        if captions.len() > MAX_CAPTIONS {
+            return Err(bad());
+        }
+        Some(captions)
+    } else {
+        None
+    };
+    Ok(Known {
+        timeline,
+        fps: news.fps,
+        moved: news.moved,
+        captions,
+    })
+}
+fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
     let image = chunk.image.as_ref().map(|im| {
         (
             im.index,
@@ -158,13 +217,30 @@ fn send_part(out: &mut dyn Write, chunk: Chunk) -> ResultIo<()> {
             im.info.as_deref().map(Inspector::describe),
         )
     });
+    if let Some(known) = &mut chunk.known {
+        // They come with everything else once the file has been read.
+        let size = |c: &Vec<_>| serde_json::to_vec(c).map_or(usize::MAX, |b| b.len());
+        known.captions.take_if(|c| size(c) > MAX_HEADER);
+    }
     let part = Part {
+        news: chunk.known.as_ref().map(|k| News {
+            fps: k.fps,
+            end: k.timeline.display_times().1,
+            moved: k.moved,
+            captions: k.captions.is_some(),
+        }),
         recovered: chunk.recovered,
         last: chunk.last,
         micros: chunk.elapsed.as_micros() as u64,
         image,
     };
     write_json(out, &Ok::<_, String>(part), MAX_INFO)?;
+    if let Some(known) = chunk.known {
+        write_times(out, known.timeline.display_times().0)?;
+        if let Some(captions) = known.captions {
+            write_json(out, &captions, MAX_HEADER)?
+        }
+    }
     if let Some(im) = chunk.image {
         if let Some(info) = im.info {
             let mut buf = Vec::with_capacity(20 * info.blocks.len());
@@ -197,6 +273,7 @@ fn part(src: &mut dyn Read, frame_bytes: usize) -> ResultIo<Output> {
         Ok(h) => h,
         Err(e) => return Ok(Err(e)),
     };
+    let known = h.news.map(|news| read_news(news, src)).transpose()?;
     let image = if let Some((index, field, info)) = h.image {
         if frame_bytes == 0 || index > i64::MAX as usize || field.is_some_and(|x| x > 1) {
             return Err(bad());
@@ -232,12 +309,19 @@ fn part(src: &mut dyn Read, frame_bytes: usize) -> ResultIo<Output> {
         pcm.push(pair);
     }
     Ok(Ok(Chunk {
+        known,
         image,
         pcm,
         recovered: h.recovered,
         elapsed: Duration::from_micros(h.micros),
         last: h.last,
     }))
+}
+const FPS: std::ops::RangeInclusive<f64> = 0.000001..=1_000_000.;
+const LENGTH: std::ops::RangeInclusive<f64> = 0.0..=u32::MAX as f64;
+const MAX_CAPTIONS: usize = 1024;
+fn too_many(tracks: usize, captions: usize, chapters: usize, missing: usize) -> bool {
+    tracks > 65536 || captions > MAX_CAPTIONS || chapters > 100_000 || missing > 1_000_000
 }
 fn valid_size(w: usize, h: usize) -> bool {
     (1..=8192).contains(&w) && (1..=8192).contains(&h)
@@ -250,18 +334,68 @@ fn validate(m: &Description) -> ResultIo<()> {
         || m.h > 8192
         || m.rate == 0
         || m.rate > 1_536_000
-        || !(0.000001..=1_000_000.).contains(&m.fps)
-        || !(0.0..=u32::MAX as f64).contains(&m.duration)
+        || !FPS.contains(&m.fps)
+        || !LENGTH.contains(&m.duration)
         || !(0.0..=10000.).contains(&m.pixel)
         || m.turns > 3
-        || m.tracks > 65536
-        || m.captions.len() > 1024
-        || m.chapters.len() > 100_000
-        || m.missing.len() > 1_000_000
+        || too_many(
+            m.tracks,
+            m.captions.len(),
+            m.chapters.len(),
+            m.missing.len(),
+        )
     {
         return Err(bad());
     }
     Ok(())
+}
+
+/// The next request for a part. Questions about the rest of the file are
+/// answered in between, as a paused player asks for nothing else.
+fn wanted(
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    facts: &mut Option<Receiver<Facts>>,
+) -> ResultIo<Option<(f64, i64)>> {
+    loop {
+        let pull: Pull = read_json(input, 1024)?;
+        if !pull.ask {
+            return Ok(pull.seek);
+        }
+        let answer = match facts.as_ref().map(Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => Answer::Wait,
+            Some(Ok(mut f)) => {
+                // Fonts of a film stay in here.
+                f.fonts.clear();
+                Answer::Done(Some(Box::new(f)))
+            }
+            _ => Answer::Done(None),
+        };
+        if !matches!(answer, Answer::Wait) {
+            *facts = None
+        }
+        let mut data = serde_json::to_vec(&answer)?;
+        if data.len() > MAX_HEADER {
+            data = serde_json::to_vec(&Answer::Done(None))?
+        }
+        write_bytes(out, &data, MAX_HEADER)?;
+        out.flush()?
+    }
+}
+/// Leaves out a timeline that the parent has already.
+#[derive(Default)]
+struct Told(Option<(usize, u64, u64, u64)>);
+impl Told {
+    fn check(&mut self, chunk: &mut Chunk) {
+        let Some(k) = &chunk.known else { return };
+        let (starts, end) = k.timeline.display_times();
+        let first = starts.first().map_or(0, |t| t.to_bits());
+        let now = Some((starts.len(), first, end.to_bits(), k.fps.to_bits()));
+        if self.0 == now && k.moved == 0 && k.captions.is_none() {
+            chunk.known = None
+        }
+        self.0 = now
+    }
 }
 
 pub(crate) fn serve(
@@ -272,7 +406,13 @@ pub(crate) fn serve(
     serve_inner(file, &mut input, &mut out).map_err(|e| e.to_string())
 }
 fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> ResultIo<()> {
-    let Start::Media { name, slide, track } = read_json(input, 4096)? else {
+    let Start::Media {
+        name,
+        slide,
+        track,
+        rest,
+    } = read_json(input, 4096)?
+    else {
         let cover = read_cover(file);
         write_json(out, &cover.as_ref().map(|a| (a.w, a.h)), 128)?;
         if let Some(a) = cover {
@@ -285,7 +425,7 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
         return Err(bad());
     }
     bear_player::system::set_decoder_input(path.to_owned(), file)?;
-    let mut opened = Media::playback_track(path, track);
+    let mut opened = Media::playback_soon(path, track);
     let details = bear_player::details(path, opened.as_mut().ok());
     let mut m = match opened {
         Ok(m) => m,
@@ -294,6 +434,7 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
                 out,
                 &Opened {
                     details,
+                    soon: false,
                     description: Err(err),
                     end: 0.,
                     replay: 0.,
@@ -321,45 +462,95 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
         .unwrap_or(0.);
     let opened = Opened {
         details,
+        soon: rest && m.partly(),
         description: Ok(meta),
         end,
         replay,
         art: art.as_ref().map(|a| (a.w, a.h)),
     };
     write_json(out, &opened, MAX_HEADER)?;
-    let times: Vec<u8> = starts.iter().flat_map(|t| t.to_le_bytes()).collect();
-    write_bytes(out, &times, 8 * 4_000_000)?;
+    write_times(out, starts)?;
     if let Some(art) = art {
         write_bytes(out, &art.data, MAX_PIXELS * 3)?;
     }
     out.flush()?;
     m.enable_recovery();
+    let mut span = Span {
+        duration,
+        soon: m.partly(),
+    };
+    let mut facts = rest.then(|| m.read_rest(Arc::default())).flatten();
     // The parent requests individual chunks. Waiting for input consumes no
     // decoder time, so the watchdog doesn't punish a user for pausing.
     let wish = Mutex::new(Wish::default());
-    let mut pull: Pull = read_json(input, 1024)?;
+    let mut seek = wanted(input, out, &mut facts)?;
     loop {
-        let (time, delay) = pull.seek.take().ok_or_else(bad)?;
+        let (time, delay) = seek.take().ok_or_else(bad)?;
+        // What was sent for the time before may never have arrived.
+        let mut told = Told::default();
         let result = produce_segment(
             &mut m,
             has,
             size,
-            duration,
+            &mut span,
             time,
             delay,
             0,
             false,
             &wish,
-            |chunk| {
+            |mut chunk| {
+                told.check(&mut chunk);
                 send_part(out, chunk).map_err(|e| e.to_string())?;
-                pull = read_json(input, 1024).map_err(|e| e.to_string())?;
-                Ok(pull.seek.is_none())
+                seek = wanted(input, out, &mut facts).map_err(|e| e.to_string())?;
+                Ok(seek.is_none())
             },
         );
         if let Err(e) = result {
             write_json(out, &Err::<Part, _>(e), MAX_INFO)?;
             out.flush()?;
-            pull = read_json(input, 1024)?;
+            seek = wanted(input, out, &mut facts)?;
+        }
+    }
+}
+/// Where to tell what becomes known of a file once all of it has been read.
+struct Rest {
+    tell: Option<Sender<Facts>>,
+    source: PathBuf,
+    asked: Instant,
+}
+impl Rest {
+    fn waits(&self) -> bool {
+        self.tell.is_some()
+    }
+    /// Ask the worker, if it is time to. Without an answer nothing more will
+    /// be known. The next part reports what is wrong with the worker.
+    fn ask(&mut self, session: &mut Session, stop: &Arc<AtomicBool>) {
+        if !self.waits() || self.asked.elapsed() < ASK {
+            return;
+        }
+        let answer = session.request(STEP, stop, |w, r| {
+            let ask = true;
+            write_json(w, &Pull { seek: None, ask }, 1024)?;
+            w.flush()?;
+            read_json(r, MAX_HEADER)
+        });
+        self.asked = Instant::now();
+        if let Ok(Answer::Wait) = answer {
+            return;
+        }
+        let tell = self.tell.take();
+        if let (Ok(Answer::Done(Some(mut f))), Some(tell)) = (answer, tell)
+            && LENGTH.contains(&f.duration)
+            && !too_many(
+                f.tracks,
+                f.captions.len(),
+                f.chapters.len(),
+                f.missing.len(),
+            )
+        {
+            f.fonts.clear();
+            f.details.set_location(&self.source);
+            let _ = tell.send(*f);
         }
     }
 }
@@ -369,19 +560,37 @@ fn relay(
     commands: Receiver<Seek>,
     stop: Arc<AtomicBool>,
     frame_bytes: usize,
+    mut rest: Rest,
 ) {
-    while let Ok(mut job) = commands.recv() {
+    loop {
+        let mut job = if rest.waits() {
+            match commands.recv_timeout(ASK) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    rest.ask(&mut session, &stop);
+                    continue;
+                }
+                Err(_) => return,
+            }
+        } else {
+            let Ok(job) = commands.recv() else { return };
+            job
+        };
         while let Ok(newer) = commands.try_recv() {
             job = newer;
         }
         let mut seek = Some((job.time, job.delay));
         loop {
-            let answer = session.request(STEP, &stop, |w, r| {
-                write_json(w, &Pull { seek: seek.take() }, 1024)?;
+            rest.ask(&mut session, &stop);
+            // It may have to read the rest of the file first.
+            let limit = if rest.waits() { OPEN } else { STEP };
+            let answer = session.request(limit, &stop, |w, r| {
+                let seek = seek.take();
+                write_json(w, &Pull { seek, ask: false }, 1024)?;
                 w.flush()?;
                 part(r, frame_bytes)
             });
-            let result = match answer {
+            let mut result = match answer {
                 Ok(output) => output,
                 Err(e) => {
                     let _ = job.output.send(Err(e));
@@ -389,7 +598,20 @@ fn relay(
                 }
             };
             let done = result.as_ref().map_or(true, |chunk| chunk.last);
-            if job.output.send(result).is_err() || done {
+            // A paused player takes no parts, but wants to know the rest.
+            let sent = loop {
+                if !rest.waits() {
+                    break job.output.send(result).is_ok();
+                }
+                match job.output.try_send(result) {
+                    Ok(()) => break true,
+                    Err(TrySendError::Disconnected(_)) => break false,
+                    Err(TrySendError::Full(back)) => result = back,
+                }
+                rest.ask(&mut session, &stop);
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            if !sent || done {
                 break;
             }
         }
@@ -422,7 +644,8 @@ fn sibling_cover(job: &Request) -> Option<Art> {
             .flatten()
     })
 }
-pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>) -> OpenResult {
+/// `more` is false for a reader of a few pictures.
+pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bool) -> OpenResult {
     use bear_player::network::{self, Source};
     let remote = network::remote(&job.path);
     // Disc titles span multiple VOBs. Live transports own sockets and
@@ -473,7 +696,9 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>) -> OpenR
             .into_owned(),
         slide: job.slide,
         track: job.track,
+        rest: more,
     };
+    let mut tell = None;
     let (mut state, commands, stop) = session.request(OPEN, &job.cancel, |w, r| {
         write_json(w, &init, 4096)?;
         w.flush()?;
@@ -485,20 +710,14 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>) -> OpenR
             Err(e) => return Ok(Err(e)),
         };
         validate(&desc)?;
-        let times = bytes(r, 4_000_000 * 8)?;
-        if times.len() % 8 != 0 {
-            return Err(bad());
-        }
-        let timeline = bear_player::Timeline::from_display_times(
-            times
-                .chunks_exact(8)
-                .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
-                .collect(),
-            open.end,
-        )
-        .ok_or_else(bad)?;
+        let timeline = read_timeline(r, open.end)?;
         let (mut state, commands, stop) = Playback::channel(desc, timeline, vec![]);
         state.replay = open.replay.clamp(-100., 100.);
+        if open.soon {
+            let (tx, facts) = mpsc::channel();
+            tell = Some(tx);
+            state.facts = Some(facts)
+        }
         state.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))
     })??;
@@ -507,12 +726,17 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>) -> OpenR
     } else {
         0
     };
+    let rest = Rest {
+        tell,
+        source: job.path.clone(),
+        asked: Instant::now(),
+    };
     let working = Working::new();
     std::thread::Builder::new()
         .name("bear-ipc".into())
         .spawn(move || {
             let _working = working;
-            relay(temp, session, commands, stop, frame_bytes);
+            relay(temp, session, commands, stop, frame_bytes, rest);
         })
         .map_err(|e| e.to_string())?;
     if !remote && state.audio && !state.video && state.art.is_none() {
@@ -537,6 +761,7 @@ mod tests {
         }
         let mut data = Vec::new();
         let chunk = Chunk {
+            known: None,
             image: Some(Image {
                 info: None,
                 index: 0,
@@ -551,6 +776,57 @@ mod tests {
         };
         send_part(&mut data, chunk).unwrap();
         assert!(part(&mut data.as_slice(), 3).is_err());
+    }
+    #[test]
+    fn rejects_impossible_news() {
+        let good = (25., 0, 1., vec![0., 0.5]);
+        let mut wrong = vec![good.clone(); 7];
+        wrong[0].0 = 0.;
+        wrong[1].0 = 1e9;
+        wrong[2].1 = isize::MIN;
+        wrong[3].1 = isize::MAX;
+        wrong[4].2 = -1.;
+        wrong[5].3 = vec![0.5, 0.];
+        wrong[6].3 = vec![0., 2.];
+        let read = |(fps, moved, end, starts): (f64, isize, f64, Vec<f64>)| {
+            let mut data = Vec::new();
+            write_times(&mut data, &starts).unwrap();
+            let captions = false;
+            let news = News {
+                fps,
+                end,
+                moved,
+                captions,
+            };
+            read_news(news, &mut data.as_slice())
+        };
+        assert!(read(good).is_ok());
+        for news in wrong {
+            assert!(read(news.clone()).is_err(), "{news:?}")
+        }
+    }
+    #[test]
+    fn a_known_timeline_is_told_once() {
+        let chunk = |n: usize, moved| Chunk {
+            known: Some(Known {
+                timeline: bear_player::Timeline::from_display_times(vec![0.; n], 1.).unwrap(),
+                fps: 25.,
+                moved,
+                captions: None,
+            }),
+            image: None,
+            pcm: vec![],
+            recovered: 0,
+            elapsed: Duration::ZERO,
+            last: false,
+        };
+        let mut told = Told::default();
+        let sent = [(3, 0), (3, 0), (4, 0), (4, 2), (4, 0)].map(|(n, moved)| {
+            let mut c = chunk(n, moved);
+            told.check(&mut c);
+            c.known.is_some()
+        });
+        assert_eq!(sent, [true, false, true, true, false]);
     }
     #[test]
     fn playback_data_roundtrip() {
@@ -568,6 +844,12 @@ mod tests {
             }],
         };
         let c = Chunk {
+            known: Some(Known {
+                timeline: bear_player::Timeline::from_display_times(vec![0., 0.5], 1.).unwrap(),
+                fps: 2.,
+                moved: -3,
+                captions: Some(vec![vec![]]),
+            }),
             image: Some(Image {
                 index: 7,
                 field: None,
@@ -583,6 +865,9 @@ mod tests {
         send_part(&mut b, c).unwrap();
         let c = part(&mut b.as_slice(), 3).unwrap().unwrap();
         assert_eq!(c.pcm, [[0.25, -0.9]]);
+        let k = c.known.unwrap();
+        assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
+        assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
         assert_eq!(
             c.image.unwrap().info.unwrap().blocks[0].motion,
             [None, Some([21, -7])]
@@ -622,6 +907,7 @@ mod process_tests {
                     reply: mpsc::channel().0,
                 },
                 &report,
+                true,
             )
             .unwrap_or_else(|e| panic!("{name}: {e}"));
             let details = report.into_inner().unwrap().unwrap();
@@ -722,5 +1008,76 @@ mod process_tests {
                 "{e}"
             );
         }
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+mod part_tests {
+    use super::*;
+    // Another process begins with a part of the film, and tells the rest even
+    // when no picture is wanted.
+    #[test]
+    #[ignore = "requires BEAR_TEST_WORKER, and a film from tests/quick.py"]
+    fn worker_starts_by_a_part() {
+        assert!(enabled());
+        let path = PathBuf::from(std::env::var_os("BEAR_FILM").unwrap());
+        let mut whole = Media::playback(&path).unwrap();
+        let film = whole.timeline.clone();
+        let (fps, end) = (whole.fps, whole.duration());
+        let report = Mutex::default();
+        let job = Request {
+            slide: 5.,
+            cancel: Arc::default(),
+            path: path.clone(),
+            track: 0,
+            reply: mpsc::channel().0,
+        };
+        let mut m = load(&job, &report, true).unwrap();
+        assert!(m.facts.is_some(), "not opened by a part");
+        assert!((m.duration() - end).abs() < 0.2);
+        let first = report.into_inner().unwrap().unwrap();
+        assert_eq!(first.get("Video", "Pictures"), None);
+        let mut play = |m: &mut Playback, from: f64, n: usize| {
+            let begin = film.frame(from, fps);
+            m.seek(film.start(begin, fps));
+            for real in begin..begin + n {
+                // A little later, as times may be rounded.
+                let time = film.start(real, fps) + 1e-4;
+                let start = Instant::now();
+                while !m.poll(time).unwrap() {
+                    assert!(start.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                whole.prepare(real).unwrap();
+                assert!(m.frames[0] == whole.frames[0], "picture {real} from {from}");
+                let i = (time * m.rate as f64) as usize;
+                let (a, b) = (m.sample(i).unwrap(), whole.sample(i).unwrap());
+                assert!((a[0] - b[0]).abs() < 0.05, "sound at {real} from {from}");
+            }
+        };
+        for from in [0., end * 0.7, end * 0.3, 0.] {
+            play(&mut m, from, 60)
+        }
+        // Paused: the queue is full and nothing more is taken from it.
+        let start = Instant::now();
+        let facts = loop {
+            if let Some(f) = m.learn() {
+                break f;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5))
+        };
+        let folder = path.parent().unwrap();
+        assert_eq!(facts.details.get("File", "Folder"), folder.to_str());
+        assert!(facts.details.get("Video", "Pictures").is_some());
+        assert_eq!(m.duration(), end);
+        // The timeline of the whole file arrives with the next part.
+        for from in [1., end * 0.8, end * 0.5] {
+            play(&mut m, from, 60)
+        }
+        assert_eq!(m.timeline.duration(0, fps), film.duration(0, fps));
+        // Readers of single pictures leave the rest alone.
+        let mut m = load(&job, &Mutex::default(), false).unwrap();
+        assert!(m.facts.is_none());
+        play(&mut m, end * 0.6, 3);
     }
 }

@@ -734,7 +734,7 @@ pub(crate) fn layout(
                     "Format",
                     t.codec.name().to_string() + if i == 2 && unknown { "" } else { note },
                 );
-                if !t.cues.is_empty() {
+                if !t.cues.is_empty() && !l.open {
                     s.row("Entries", t.cues.len().to_string());
                 }
             }
@@ -749,10 +749,10 @@ pub(crate) fn layout(
             s.row("Title", t.name.as_str());
         }
         let time = end(t) - start(t);
-        if i < 2 && time > 0.5 && t.packets.len() > 1 {
+        if i < 2 && time > 0.5 && t.packets.len() > 1 && !l.open {
             s.row("Bit rate", pace(t.bytes() as f64 * 8. / time));
         }
-        if i == 0 && !t.packets.is_empty() {
+        if i == 0 && !t.packets.is_empty() && !l.open {
             let shown = t.packets.iter().filter(|p| !p.hidden).count();
             s.row("Pictures", shown.to_string());
             let keys = t.packets.iter().filter(|p| p.key).count();

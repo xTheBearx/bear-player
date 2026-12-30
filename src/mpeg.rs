@@ -1032,6 +1032,11 @@ impl Decoder {
     // Later sequence headers must describe pictures of the same size.
     fn resize(&mut self, m: &mut Media) -> Option<()> {
         let s = self.sequence.as_ref()?;
+        // Nothing is larger than 8K, apart from damaged headers, which would
+        // take a gigabyte of memory.
+        if s.w * s.h > 1 << 25 {
+            return None;
+        }
         if m.w == 0 || !self.sized {
             m.dimensions(s.w, s.h, s.fps)?
         }

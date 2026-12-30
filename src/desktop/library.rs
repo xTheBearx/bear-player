@@ -6,6 +6,8 @@ struct Tab {
     paths: Vec<PathBuf>,
     idx: usize,
     position: Option<f64>,
+    /// The first file that the list shows.
+    offset: usize,
     query: String,
     filter: usize,
 }
@@ -167,6 +169,7 @@ impl Player {
             position: lib
                 .pending
                 .or_else(|| self.media.as_ref().filter(|m| !m.live).map(|_| self.pos)),
+            offset: self.ui.offset,
             query: std::mem::take(&mut lib.query),
             filter: lib.filter,
         };
@@ -191,6 +194,7 @@ impl Player {
         lib.query = tab.query;
         lib.filter = tab.filter;
         self.list = tab.paths;
+        self.ui.offset = tab.offset;
         if !self.list.is_empty() {
             let idx = tab.idx.min(self.list.len() - 1);
             self.load(idx);
@@ -648,5 +652,17 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     p.switch_tab(Some(1));
     p.wait_ready();
     assert_eq!(p.pos, 8.25);
+    // Only the user scrolls the list, whichever file begins to play.
+    p.list = vec![files[1].clone(); 60];
+    p.ui.offset = 7;
+    p.load(30);
+    p.wait_ready();
+    assert_eq!((p.idx, p.ui.offset), (30, 7));
+    p.switch_tab(Some(0));
+    p.wait_ready();
+    assert_eq!(p.ui.offset, 0);
+    p.switch_tab(Some(1));
+    p.wait_ready();
+    assert_eq!((p.idx, p.ui.offset), (30, 7));
     p.ui.history.file = None;
 }

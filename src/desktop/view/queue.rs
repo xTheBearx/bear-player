@@ -133,7 +133,8 @@ impl Bar<'_> {
         let top = y + HEAD + 1;
         let rows = ((bottom - top) / ROW).max(0) as usize;
         let long = visible.len() > rows;
-        for (row, &(i, path)) in visible.iter().skip(ui.offset).take(rows).enumerate() {
+        self.offset = ui.offset.min(visible.len().saturating_sub(rows));
+        for (row, &(i, path)) in visible.iter().skip(self.offset).take(rows).enumerate() {
             let r = rect(x + 1, top + ROW * row as i32, width - 1, ROW);
             if i == p.idx {
                 fill(self.c, r, theme.selection)
@@ -157,6 +158,6 @@ impl Bar<'_> {
             self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
         }
         let bar = rect(x + width - 7, top + 2, 5, bottom - top - 4);
-        self.scrollbar(bar, ui.offset, rows, visible.len())
+        self.scrollbar(bar, self.offset, rows, visible.len())
     }
 }

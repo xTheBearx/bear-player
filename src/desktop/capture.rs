@@ -37,7 +37,7 @@ impl Preview {
             }
             crate::antivirus::checked_file(path, &std::sync::atomic::AtomicBool::new(false))?;
         }
-        Ok(Self::Direct(Box::new(Media::playback(path)?)))
+        Ok(Self::Direct(Box::new(Media::playback_soon(path, 0)?)))
     }
     fn duration(&self) -> f64 {
         match self {
@@ -62,6 +62,7 @@ impl Preview {
                 Ok((m.frames.first().ok_or("No frame")?, m.w, m.h))
             }
             Self::Direct(m) => {
+                m.reach(t)?;
                 let index = m.timeline.frame(t, m.fps);
                 m.prepare(index)?;
                 let offset = index
@@ -213,7 +214,8 @@ impl Player {
         }
         let m = self.media.as_ref().unwrap();
         let t = (x - left) as f64 / width as f64 * m.duration();
-        let index = m.timeline.frame(t, m.fps);
+        // The timeline may not reach that far yet.
+        let index = (t * m.fps) as usize;
         if cap.requested.is_none_or(|(n, _)| n != index) {
             cap.requested = Some((index, Instant::now()));
             cap.failed = None;

@@ -52,6 +52,7 @@ STEPS = [
     ("matrix", [PY, "tests/matrix.py"], FFMPEG, False, {}),
     ("synchronization", [PY, "tests/sync.py"], FFMPEG, False, {}),
     ("network", [PY, "tests/network.py"], FFMPEG, False, {}),
+    ("quick start", [PY, "tests/quick.py"], FFMPEG, False, {}),
     ("stumble", [PY, "tests/stumble.py"], FFMPEG, False, {}),
     ("restless", [PY, "tests/restless.py"], FFMPEG, False, {}),
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),

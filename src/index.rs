@@ -129,7 +129,7 @@ pub fn open_interruptible(
             let table = path.parent().filter(|p| p.is_file());
             crate::system::open(table.unwrap_or(path)).map_err(|e| e.to_string())?;
         }
-        crate::Media::playback_track(path, track)
+        crate::Media::playback_soon(path, track)
     })
 }
 pub(crate) fn interruptible<T>(

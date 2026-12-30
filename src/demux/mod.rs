@@ -14,6 +14,7 @@ pub(crate) mod ts;
 use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue, vp6::Form};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 pub(crate) trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
@@ -24,6 +25,11 @@ pub(crate) struct Input {
     pub len: u64,
     window: Vec<u8>,
     start: u64,
+    /// How much to read at once while going through a file.
+    step: usize,
+    /// Leave half of the time to others who read from the same disk. This is
+    /// how much is owed to them.
+    gentle: Option<Duration>,
 }
 impl Input {
     pub fn new(mut source: Box<dyn Source>) -> Option<Self> {
@@ -33,13 +39,35 @@ impl Input {
             len,
             window: vec![],
             start: 0,
+            step: 65536,
+            gentle: None,
         })
+    }
+    /// Read in long stretches, as most of it is needed anyway.
+    pub fn read_ahead(&mut self) {
+        self.step = 1 << 20
+    }
+    pub fn be_gentle(&mut self) {
+        self.read_ahead();
+        self.gentle = Some(Duration::ZERO)
     }
     /// Sound that a WAVE file holds for a digital output.
     pub fn hidden(&mut self) -> Option<pcm::Hidden> {
         pcm::Hidden::open(&mut self.source)
     }
     fn load(&mut self, pos: u64, n: usize) -> Option<()> {
+        let started = Instant::now();
+        self.fetch(pos, n)?;
+        if let Some(owed) = &mut self.gentle {
+            *owed += started.elapsed();
+            // Sleeping takes several milliseconds at least on some systems.
+            if *owed > Duration::from_millis(30) {
+                std::thread::sleep(std::mem::take(owed).min(Duration::from_secs(1)))
+            }
+        }
+        Some(())
+    }
+    fn fetch(&mut self, pos: u64, n: usize) -> Option<()> {
         self.source.seek(SeekFrom::Start(pos)).ok()?;
         self.window.resize(n, 0);
         self.start = pos;
@@ -63,8 +91,8 @@ impl Input {
         let n = n.min(self.len.saturating_sub(pos) as usize);
         let end = self.start + self.window.len() as u64;
         if pos < self.start || pos + n as u64 > end {
-            let next = pos >= self.start && pos <= end + 65536;
-            let size = n.max(if next { 65536 } else { 4096 });
+            let next = pos >= self.start && pos <= end + self.step as u64;
+            let size = n.max(if next { self.step } else { 4096 });
             let size = size.min(self.len.saturating_sub(pos) as usize);
             if self.load(pos, size).is_none() {
                 return &[];
@@ -527,7 +555,7 @@ impl Track {
     }
 }
 /// Everything known about a file apart from its pictures and sound.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Layout {
     pub format: &'static str,
     pub tracks: Vec<Track>,
@@ -548,6 +576,8 @@ pub(crate) struct Layout {
     pub damaged: bool,
     /// Parts of the file that hold nothing by design.
     pub padding: Vec<Range<u64>>,
+    /// Only a part of the file has been read so far.
+    pub open: bool,
 }
 impl Layout {
     pub fn new(format: &'static str) -> Self {

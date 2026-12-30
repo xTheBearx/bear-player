@@ -45,13 +45,14 @@ On Windows, play a film and open **Audio → Output and channels**. Switch away 
 cargo test --locked
 python tests/matrix.py
 python tests/stumble.py
+python tests/quick.py
 python tests/restless.py
 python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. `tests/matrix.py` checks wrapper and codec combinations. `tests/codecs.py` compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
-`tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
+`tests/quick.py` compares Matroska films that start before they have been read completely with a complete reading, picture by picture. `tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
@@ -349,7 +350,7 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 ## Tagged releases
 
 1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile and check the version in [the Windows installer](packaging/windows.iss). Use `python3 packaging/notices.py` to refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes.
-2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.4`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
+2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.5`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
 3. Check the release page for the installers, standalone Windows player, public certificate, signed update list, license and third-party notices. The build uploads the files after the release has been published.
 
 ### Signing and update verification
@@ -396,14 +397,14 @@ F3 shows the latest chunk decode time, ready frames, local decoded queue memory,
 | Seek 5 seconds | Left, Right |
 | Seek 3 seconds, 10 seconds, 1 minute, 5 minutes | Shift, Alt, Ctrl or Ctrl+Alt with Left, Right |
 | Cycle audio crossfade | Z |
-| Volume, mute | Up, Down or the mouse wheel on the picture, M |
+| Volume up to 150%, mute | Up, Down or the mouse wheel on the picture, M |
 | Speed 0.25–3× | Minus, Equals or Plus |
 | Picture options, cycle deinterlacing | V, D |
 | Chapter menu, previous or next chapter | J, Page Up or Shift+P, Page Down or Shift+N |
 | Save PNG frame or contact sheet | F8 or Shift+S, F9 |
 | Picture in picture, pin or unpin window | Y, U |
 | Toggle captions, earlier, later | C or Shift+V, G, H |
-| Toggle fullscreen | F, F11 or a double click on the picture |
+| Toggle fullscreen | F, F11 or a double click on the picture, also while another program is active |
 | Close menu / leave fullscreen / quit | Escape |
 | Quit | Ctrl+Q |
 
@@ -452,6 +453,10 @@ The Linux suite exercises pause, forward and backward seek, resume, and track sw
 
 When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Supported MKV and WebM files can exceed 512 MiB. The index accepts unknown-length segments and clusters, Xiph, fixed-size and EBML audio lacing, Motion JPEG video and PCM audio. `Media::open` uses indexed playback for large files. Whole-file decoding retains separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and unusual content can produce audible artifacts at extreme speeds.
 
+### Quick start of Matroska films
+
+Matroska and WebM films of 16 MB and more start before all of the file has been read. The player begins with the first seconds, jumps by the seek table of the file, and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done. Files without a seek table, damaged files, partial downloads and files whose sound begins later than the picture are read completely first. The [restricted decoder](src/engine/isolated.rs) does the same: it sends what becomes known with the next part of the film, and the desktop asks it for the rest every quarter of a second, also while the film is paused.
+
 ### Partly downloaded files
 
 Files with missing parts play as far as their data goes, whether the start, the middle or the end is missing. This covers downloads that reserve the full size and fill it out of order, and files that are cut off. Names ending in `.part`, `.crdownload`, `.!qB` and similar are recognized.
@@ -465,6 +470,8 @@ Some formats describe their contents in one place only. An MP4 or MOV file needs
 **File → This file → Repair** rescues damaged recordings, for example after the battery of a camera ran out before it wrote the index of its MP4 or MOV file, or when most of a file was overwritten. The player searches the complete file for stretches of intact data, however far they lie behind damage, and finds out what they contain. It writes a copy named “(repaired)” beside the file, in which the good stretches follow each other with their sound in step, and plays that. The damaged file is not changed. The settings of the pictures come from the file itself, from other recordings in the same folder, from the usual settings of Apple devices or from trying what fits, and the result says which. Guessed settings can change colours slightly. **File → This file → Repair with a healthy file…** takes them from an intact recording of the same camera or program instead, which is the surest way. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound in MP4 and MOV files, and for the contents of MPEG-TS, MPEG-PS, Matroska, WebM, AVI and FLV files, whose copies become Matroska files. MPG and AVI files with MPEG-1, MPEG-2, H.264, Xvid, DivX 4 and later, or Motion JPEG pictures can be repaired even if their header is lost. DivX 3 (MS-MPEG4) and HuffYUV pictures do not say their size, so without the header of the AVI file they need another recording of the same kind, in the same folder or chosen as the healthy file. Opus sound cannot be recovered from an MP4 file without an index.
 
 ### Audio
+
+The volume goes up to 150%, and the slider has a mark at 100%. Beyond the mark, a limiter holds back passages that would become too loud, so that they do not crackle. On the full screen, the upper right corner shows the volume for a moment after every change, without bringing up the other controls.
 
 **Audio → Equalizer and effects** shows the equalizer as a line across the frequencies, with a point for every octave (10 bands) or third of an octave (31 bands). Drag a point, or draw across the graph to move all points on the way. While sound plays, bars behind the line show how loud each third of an octave is, on the scale at the right, where 0 dB is the loudest possible tone. Amber is what the equalizer, bass and treble add, and an outline is what they remove. Normalization, ReplayGain, dynamics and the volume come later and are not part of it. The settings of the 10 and the 31 bands are independent. Bass and treble apply broad filters. Changes are heard while the sound goes on, except for the sound delay, which starts from the same position again when you let go. The slider for the delay covers one second, and the keys and the mouse wheel go up to five. Normalization adjusts gain gradually from recent signal power. ReplayGain uses a track gain tag when found in the first MiB of ID3, FLAC or Ogg metadata. Dynamics offers compression and a night mode. **Show spectrum** replaces the waveform for audio-only tracks.
 

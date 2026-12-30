@@ -30,6 +30,8 @@ pub use color::{Basic, Card, Planes, Recipe};
 pub use containers::native_pictures;
 #[doc(hidden)]
 pub use details::{Details, details};
+#[doc(hidden)]
+pub use movie::quick::Facts;
 mod dts;
 #[doc(hidden)]
 pub use pool::decoding_threads;

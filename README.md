@@ -61,7 +61,7 @@ Bear Player uses a self-signed certificate, so Windows may show an unknown publi
 
 1. Drag a file onto the window, or press **Ctrl+O** to open files. **Ctrl+D** opens a folder in name order without including subfolders.
 2. Press **Space** to pause or resume. Hover over the timeline for a preview of a local video, then click or drag to jump to a different point, even while paused.
-3. Double-click the picture for fullscreen. Move the mouse to bring the controls back. Press **Esc** to leave fullscreen.
+3. Double-click the picture for fullscreen, even while you're working in another program. Move the mouse to bring the controls back. Press **Esc** to leave fullscreen.
 
 **Open** replaces the queue. To add more files without clearing it, drag them onto the window or press **Ctrl+A**.
 
@@ -83,7 +83,7 @@ Files with the same extension can use different audio and video formats. If a fi
 | Play or pause / stop | **Space** / **S** |
 | Jump back or forward 5 seconds | **←** / **→** |
 | Jump back or forward 1 minute | **Ctrl+←** / **Ctrl+→** |
-| Adjust volume | **↑** or **↓**, or scroll over the picture |
+| Adjust volume, up to 150% | **↑** or **↓**, or scroll over the picture |
 | Mute or unmute | **M** |
 | Previous / next item | **P** / **N** |
 | Slower / faster | **−** / **+** |

@@ -198,6 +198,24 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.hidden = true;
     draw(p, c);
     assert!(p.on_film(w / 2 - 340, h - 30));
+    // A change of the volume shows for a while over the picture alone, to the
+    // left of an open panel, and not in the window, which has its slider.
+    let mut plate = |p: &mut Player, x: i32, full, over| {
+        (p.ui.full, p.ui.over) = (full, over);
+        view::draw(c, font, p).unwrap();
+        let at = sdl2::rect::Rect::new(x, 20, 1, 1);
+        let shown = c.read_pixels(at, sdl2::pixels::PixelFormatEnum::RGB24);
+        shown.unwrap()
+    };
+    let bare = plate(p, w - 24, true, None);
+    p.watch_volume(true);
+    assert_ne!(plate(p, w - 24, true, None), bare);
+    p.ui.loud = Some(Instant::now() - Duration::from_secs(2));
+    assert_eq!(plate(p, w - 24, true, None), bare);
+    p.volume = 1.2;
+    p.watch_volume(false);
+    assert_ne!(plate(p, w - 24, true, None), bare);
+    p.ui.loud = None;
     p.ui.hidden = false;
     p.ui.full = false;
     (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
