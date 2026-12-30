@@ -2,7 +2,7 @@
 
 Bear Player is a free media player for Windows and Linux. Drag in a movie, a music folder or a playlist to start playing. You can also watch a video while it downloads, adjust subtitles as you watch and recover footage from damaged recordings.
 
-[Download Bear Player](https://github.com/xTheBearx/bear-player/releases/latest) · [Play a file](#playback) · [Keyboard shortcuts](#controls) · [Subtitles](#captions) · [Repair a recording](#repair-a-recording)
+[Download Bear Player](https://github.com/xTheBearx/bear-player/releases/latest) · [Protections](#protection-against-harmful-media-files) · [Play a file](#playback) · [Keyboard shortcuts](#controls) · [Subtitles](#captions) · [Repair a recording](#repair-a-recording)
 
 ## Installation and updates
 
@@ -18,15 +18,33 @@ On Windows you can also download `bear-player.exe` and run it without installing
 
 **To update**, choose **File → Check for updates…** and then **Open installer and quit**. Bear Player verifies the download before closing. Confirm the upgrade in the installer. If verification fails, the player stays open. If a release has just appeared, the installers may still be uploading.
 
+## Protection against harmful media files
+
+**Use files from sources you trust.** These checks reduce risk, but no player or antivirus can guarantee a file is safe. The isolated decoder, playlist approval prompt and optional antivirus check are new since [v0.6.4](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.4).
+
+| Risk | What Bear Player does |
+|---|---|
+| Access to other files or the network | Starts a separate decoder with read-only access to the chosen file. The player grants it no network access or permission to browse your folders. If the decoder can't start, playback stops. |
+| A frozen decoder or excessive memory use | Limits each decoder to 3 GiB of memory, 90 seconds to open a file and 20 seconds per playback request. You can pause as long as you like. Larger movies can still play. |
+| Damaged or misleading data | Uses Rust's memory checks, validates sizes and frame dimensions, limits buffered pictures and sound, and reports decoding errors. Where possible, it skips damaged sections. Repair saves a separate copy. |
+| Unexpected network connections | Asks before adding network addresses from a local or saved playlist to the queue. This includes Windows shares on another computer. Choose **Open local files only** for a mixed playlist or press **Esc** to cancel. Approval applies to that import only. |
+| Oversized playlists or captions | Limits local playlist files to 16 MiB and separate text subtitle files to 32 MiB each. |
+| Unwanted programs | Reads media and captions as data. On Windows, it restricts where it looks for system libraries and helper programs. Hardware decoding is off by default. |
+| Altered updates | Checks the signed installer list, version, size and checksum before offering to run an update. |
+
+**Optional antivirus check.** Before opening a file, choose **File → Scan before playback**. This turns on scanning for this session using Microsoft Defender on Windows or ClamAV on Linux. Keep the scanner and its definitions up to date. If the scanner is missing, reports a threat or can't complete the scan, playback is blocked. On Linux this includes files larger than 2,047 MiB.
+
+**What’s covered.** Ordinary files and completed web downloads use the restricted decoder. Live streams and DVD titles play outside it. You can't open them while scanning is on. Separate subtitles, playlists and repairs are handled outside the decoder and aren't covered by the playback scan.
+
+**Compatibility mode.** Isolation needs Windows AppContainer support or Linux system call filtering. Starting Bear Player with `--compatibility` turns off decoder isolation and its limits and makes hardware decoding available. Use it only with trusted media. While scanning is on, new files always use the restricted decoder.
+
 ## Safety and privacy
 
 | What you open or save | What to expect |
 |---|---|
-| Files from other people | Bear Player reads media and captions as data and reports playback errors. It doesn't scan for malware. Use files from sources you trust. |
-| Playlists | An entry can open an internet address when its turn comes. On Windows, the player skips network shares the first time you open a playlist. Review it before opening it again. |
 | Recent files | History is off by default. Enable **Recent → Remember recently played files** to save up to 20 local paths and positions. **Recent → Continue watching** lists unfinished items. Turn history off or choose **Clear the list** to remove saved entries. |
 | Shared playlists and bookmarks | Saved playlists can include full file paths. A saved web address can include private information after the `?`. Check these details before sharing. |
-| Updates | Checks run only when you ask. The updater checks the signed list of installers, the version, the file size and the download's checksum. |
+| Updates | Bear Player checks for updates only when you ask. |
 
 For a private session, start Bear Player with `--private`. It skips saved settings, history, bookmarks and seek indexes. Your operating system can still remember files opened through its file picker. Changes you make to default apps still apply.
 
@@ -42,7 +60,7 @@ Bear Player uses a self-signed certificate, so Windows may show an unknown publi
 ## Playback
 
 1. Drag a file onto the window, or press **Ctrl+O** to open files. **Ctrl+D** opens a folder in name order without including subfolders.
-2. Press **Space** to pause or resume. Hover over the timeline for a preview, then click or drag to jump to a different point, even while paused.
+2. Press **Space** to pause or resume. Hover over the timeline for a preview of a local video, then click or drag to jump to a different point, even while paused.
 3. Double-click the picture for fullscreen. Move the mouse to bring the controls back. Press **Esc** to leave fullscreen.
 
 **Open** replaces the queue. To add more files without clearing it, drag them onto the window or press **Ctrl+A**.
@@ -84,7 +102,7 @@ Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a fu
 
 Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** restores the original settings. Press **J** to choose a chapter or **Page Up** and **Page Down** to move between chapters.
 
-**F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews. Both go beside the video, so the folder must be writable.
+**F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the video, so the folder must be writable.
 
 ### Audio
 

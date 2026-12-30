@@ -147,7 +147,12 @@ impl Transfer {
         Ok(size)
     }
 }
-pub(crate) struct Temp(PathBuf);
+pub struct Temp(PathBuf);
+impl Temp {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -206,14 +211,51 @@ fn resolve(base: &str, path: &str) -> Result<String, String> {
 }
 #[path = "hls.rs"]
 pub(crate) mod hls;
-pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
-    let url = path.to_str().ok_or("Invalid network path")?;
-    if url.starts_with("rtp://") || url.starts_with("rtsp://") {
-        return crate::rtp::Stream::open(url);
+/// Fetch finite resources in the network-capable parent, then pass a
+/// read-only descriptor to the same worker used for a local file.
+pub enum Source {
+    File(Temp),
+    Live(Media),
+}
+/// With scanning requested, a stream must resolve to a complete download.
+/// In particular, wait to start a decoder until we know whether HLS is live.
+pub fn fetch(
+    path: &Path,
+    track: usize,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    require_file: bool,
+) -> Result<Source, String> {
+    index::interruptible(cancel, || {
+        let url = path.to_str().ok_or("Invalid network path")?;
+        let unscannable = "Scan before playback needs a complete file";
+        if url.starts_with("rtp://") || url.starts_with("rtsp://") || url.starts_with("radio+") {
+            if require_file {
+                return Err(unscannable.into());
+            }
+            return open(path, track).map(Source::Live);
+        }
+        let (guard, live) = download(url)?;
+        if live.is_none() {
+            return Ok(Source::File(guard));
+        }
+        if require_file {
+            return Err(unscannable.into());
+        }
+        let mut m = Media::playback_track(&guard.0, track)?;
+        m.hls = live;
+        m.temporary = Some(guard);
+        Ok(Source::Live(m))
+    })
+}
+
+#[test]
+fn complete_files_only_disallows_live_transports_before_open() {
+    for address in ["radio+http://", "radio+https://", "rtp://", "rtsp://"] {
+        let result = fetch(Path::new(address), 0, Default::default(), true);
+        assert!(matches!(result, Err(reason) if reason.contains("complete file")));
     }
-    if let Some(url) = url.strip_prefix("radio+") {
-        return Radio::open(url);
-    }
+}
+fn download(url: &str) -> Result<(Temp, Option<hls::Live>), String> {
     check(url)?;
     let limit = std::env::var("BEAR_NETWORK_MIB")
         .ok()
@@ -232,6 +274,17 @@ pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
         Transfer::copy(url, &mut file, limit)?;
     }
     drop(file);
+    Ok((guard, live))
+}
+pub(crate) fn open(path: &Path, track: usize) -> Result<Media, String> {
+    let url = path.to_str().ok_or("Invalid network path")?;
+    if url.starts_with("rtp://") || url.starts_with("rtsp://") {
+        return crate::rtp::Stream::open(url);
+    }
+    if let Some(url) = url.strip_prefix("radio+") {
+        return Radio::open(url);
+    }
+    let (guard, live) = download(url)?;
     let mut m = Media::playback_track(&guard.0, track)
         .map_err(|_| "Unsupported or invalid network media")?;
     m.hls = live;

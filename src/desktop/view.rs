@@ -16,13 +16,40 @@ pub(super) const TITLES: [(super::Menu, &str); 7] = [
 ];
 /// Shown at the right end of the status bar.
 pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+pub(super) const DECODE_UNAVAILABLE: &str = "Hardware decoding requires --compatibility";
+
+fn decode_option(isolated: bool, requested: bool) -> (String, Action, bool) {
+    if isolated {
+        (DECODE_UNAVAILABLE.into(), Action::Keep, false)
+    } else {
+        (
+            "Decode on the graphics card".into(),
+            Action::Decode,
+            requested,
+        )
+    }
+}
+
+#[test]
+fn isolated_playback_disables_only_the_decode_option() {
+    for requested in [false, true] {
+        let (text, action, checked) = decode_option(true, requested);
+        assert!(text.contains("--compatibility"));
+        assert!(matches!(action, Action::Keep));
+        assert!(!checked);
+        let (_, action, checked) = decode_option(false, requested);
+        assert!(matches!(action, Action::Decode));
+        assert_eq!(checked, requested);
+    }
+}
+
 /// The title that a menu belongs to.
 pub(super) fn home(menu: super::Menu) -> super::Menu {
     use super::Menu as M;
     match menu {
         M::Main => M::Main,
         M::Disc => M::Disc,
-        M::Network | M::Servers | M::Updates | M::Files => M::Files,
+        M::Network | M::Playlist | M::Servers | M::Updates | M::Files => M::Files,
         M::View | M::Color => M::View,
         M::Chapters | M::Play => M::Play,
         M::Audio | M::Sound | M::Devices => M::Audio,
@@ -1113,7 +1140,7 @@ pub(super) fn present(
     p.ui.film = Some(film);
     p.ui.covers.clear();
     let ui = &p.ui;
-    if ui.hidden {
+    if ui.hidden && ui.menu != Some(Menu::Playlist) {
         p.ui.buttons.clear();
         p.ui.titles.clear();
         c.present();
@@ -1389,6 +1416,26 @@ pub(super) fn present(
                 item("Save    Enter", Store(menu == super::Menu::Bookmark));
                 w - 332
             }
+            super::Menu::Playlist => {
+                if let Some(request) = &ui.pending_playlist {
+                    item("Allow network entries in this playlist?", Keep);
+                    item(&request.description(), Keep);
+                    item("Connections can reveal your IP address.", Keep);
+                    if request.has_local() {
+                        item(
+                            "Open local files only    Enter",
+                            Playlist(playlist::Choice::Local),
+                        );
+                    }
+                    item("Cancel    Esc", Hide);
+                    item(
+                        "Allow network entries this time",
+                        Playlist(playlist::Choice::Allow),
+                    );
+                }
+                titles.clear();
+                0
+            }
             super::Menu::Network => {
                 let tail = ui
                     .url
@@ -1468,6 +1515,11 @@ pub(super) fn present(
                 item("", Keep);
                 item("Default apps…", Menu(super::Menu::Defaults));
                 item("Check for updates…", CheckUpdate);
+                items.push((
+                    "Scan before playback".into(),
+                    Scan,
+                    crate::antivirus::enabled(),
+                ));
                 0
             }
             super::Menu::View => {
@@ -1758,9 +1810,8 @@ pub(super) fn present(
                 if ui.card != bear_player::Card::Nothing {
                     item("Graphics card", Keep);
                     items.push(("Colours on the graphics card".into(), Card, ui.history.card));
-                    items.push((
-                        "Decode on the graphics card".into(),
-                        Decode,
+                    items.push(decode_option(
+                        crate::engine::isolated::enabled(),
                         ui.history.decode,
                     ))
                 }
@@ -1788,6 +1839,7 @@ pub(super) fn present(
         let own = queue::owns(menu, ui);
         let [left, top, wide] = queue::place(menu, b.head, (w, h), tallness);
         let (x, y) = match home {
+            _ if menu == M::Playlist => (((w - 358) / 2).max(0), ((h - tallness) / 2).max(0)),
             _ if own => (left, top),
             Some(x) => (x.min(w - 326), below),
             None if menu == M::Disc => (x, 54),
@@ -1886,6 +1938,7 @@ pub(super) fn present(
         }
         let all = items.len();
         let wide = match menu {
+            M::Playlist => 358.min(w),
             _ if own => wide,
             M::Files => 298,
             _ => 318,

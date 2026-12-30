@@ -7,6 +7,21 @@ pub struct Timeline {
     end: f64,
 }
 impl Timeline {
+    #[doc(hidden)]
+    pub fn display_times(&self) -> (&[f64], f64) {
+        (&self.starts, self.end)
+    }
+    #[doc(hidden)]
+    pub fn from_display_times(starts: Vec<f64>, end: f64) -> Option<Self> {
+        if !end.is_finite()
+            || end < 0.
+            || starts.iter().any(|t| !t.is_finite() || *t < 0. || *t > end)
+            || starts.windows(2).any(|w| w[0] > w[1])
+        {
+            return None;
+        }
+        Some(Self::new(starts, end))
+    }
     /// Rising start times and the end of the last picture.
     pub(crate) fn new(starts: Vec<f64>, end: f64) -> Self {
         Self {

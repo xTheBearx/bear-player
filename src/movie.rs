@@ -1,3 +1,4 @@
+use crate::system::MediaFile as File;
 // Playback of any container described by `demux`. Only packet positions and
 // times stay in memory. Pictures and sound have independent cursors. Parts
 // of a file that are missing or damaged are passed over: the last picture
@@ -14,7 +15,6 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs::File,
     path::Path,
     sync::Arc,
 };

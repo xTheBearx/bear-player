@@ -89,3 +89,53 @@ fn generated_pcm_packets() {
         assert!(Media::decode(&bytes).is_none());
     }
 }
+
+#[test]
+fn damaged_png_does_not_prevent_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picture.png");
+    let pixels = [125; 12 * 17 * 3];
+    let mut png = vec![];
+    png::encode(&mut png, 12, 17, &pixels).unwrap();
+
+    // Incomplete IHDR, then a complete file with a bad IEND checksum.
+    std::fs::write(&path, &png[..24]).unwrap();
+    assert!(Media::open(&path).is_err());
+    *png.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &png).unwrap();
+    assert!(Media::open(&path).is_err());
+    *png.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &png).unwrap();
+    let image = Media::open(&path).unwrap();
+    assert_eq!(image.frames.len(), 1);
+    assert_eq!(image.frames[0], pixels);
+}
+
+#[test]
+fn incomplete_y4m_keeps_only_complete_frames() {
+    let mut movie = b"YUV4MPEG2 W16 H16 F30:1 C420\nFRAME\n".to_vec();
+    movie.extend([128; 384]);
+    assert!(Media::decode(&movie[..movie.len() - 1]).is_none());
+    let first = Media::decode(&movie).unwrap();
+    movie.extend(b"FRAME\n");
+    movie.extend([64; 383]);
+    let partial = Media::decode(&movie).unwrap();
+    assert_eq!(partial.frames, first.frames);
+    assert_eq!(partial.duration(), first.duration());
+    movie.push(64);
+    assert_eq!(Media::decode(&movie).unwrap().frames.len(), 2);
+}
+
+#[test]
+fn pcm_requires_a_sample_rate_and_complete_samples() {
+    // Two mono 16-bit samples at 8 kHz, +0.5 and -0.5.
+    let mut wav = *b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xc0";
+    assert_eq!(Media::decode(&wav).unwrap().samples, [[0.5; 2], [-0.5; 2]]);
+    assert_eq!(
+        Media::decode(&wav[..wav.len() - 1]).unwrap().samples,
+        [[0.5; 2]]
+    );
+    assert!(Media::decode(&wav[..wav.len() - 3]).is_none());
+    wav[24..28].fill(0);
+    assert!(Media::decode(&wav).is_none());
+}

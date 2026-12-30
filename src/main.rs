@@ -1,9 +1,11 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod antivirus;
 mod desktop;
 mod dsp;
 mod engine;
+mod isolation;
 mod output;
 mod transition;
 use bear_player::font::Font;
@@ -639,6 +641,10 @@ fn clock(t: f64) -> String {
 }
 fn main() -> Result<(), String> {
     bear_player::system::harden();
+    if isolation::child_requested() {
+        return isolation::child();
+    }
+    antivirus::set(std::env::args_os().any(|s| s == "--scan"));
     let (p, c, ctx, font) = initialize()?;
     let result = desktop::run(p, c, ctx, font);
     engine::settle();

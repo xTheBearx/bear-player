@@ -164,3 +164,74 @@ fn programs_have_a_place() {
     );
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+/// A decoder process has just one pre-opened, read-only media file. All
+/// readers (including the independent metadata reader) use positional I/O.
+/// Duplicating a handle alone would leave them sharing the same seek offset.
+static INPUT: std::sync::OnceLock<(std::path::PathBuf, File)> = std::sync::OnceLock::new();
+
+#[doc(hidden)]
+pub fn set_decoder_input(path: std::path::PathBuf, file: File) -> std::io::Result<()> {
+    INPUT
+        .set((path, file))
+        .map_err(|_| std::io::Error::other("Decoder already initialized"))
+}
+
+pub struct MediaFile {
+    file: File,
+    cursor: u64,
+}
+impl MediaFile {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let file = match INPUT.get() {
+            Some((allowed, file)) if allowed == path => file.try_clone()?,
+            Some(_) => return Err(std::io::ErrorKind::PermissionDenied.into()),
+            None => File::open(path)?,
+        };
+        Ok(Self { file, cursor: 0 })
+    }
+    pub fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+}
+impl Read for MediaFile {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(unix)]
+        let count = std::os::unix::fs::FileExt::read_at(&self.file, bytes, self.cursor)?;
+        #[cfg(windows)]
+        let count = std::os::windows::fs::FileExt::seek_read(&self.file, bytes, self.cursor)?;
+        self.cursor += count as u64;
+        Ok(count)
+    }
+}
+impl std::io::Seek for MediaFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::SeekFrom::*;
+        let pos = match to {
+            Start(at) => Some(at),
+            Current(by) => self.cursor.checked_add_signed(by),
+            End(by) => self.metadata()?.len().checked_add_signed(by),
+        }
+        .filter(|n| *n <= i64::MAX as u64)
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+        self.cursor = pos;
+        Ok(pos)
+    }
+}
+#[test]
+fn independent_media_positions() {
+    use std::io::{Seek, SeekFrom};
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), b"sample").unwrap();
+    let mut a = MediaFile::open(f.path()).unwrap();
+    let mut b = MediaFile {
+        file: a.file.try_clone().unwrap(),
+        cursor: 0,
+    };
+    let mut data = [0; 2];
+    a.seek(SeekFrom::End(-2)).unwrap();
+    b.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"sa");
+    a.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"le");
+    assert!(a.seek(SeekFrom::Current(-7)).is_err());
+}

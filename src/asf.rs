@@ -1,3 +1,4 @@
+use crate::system::MediaFile as File;
 // Microsoft ASF 01.20.05 sections 3, 5.2 and 9.
 // Map selected payloads to the existing seekable elementary stream.
 use super::{
@@ -5,7 +6,6 @@ use super::{
     *,
 };
 use std::{
-    fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
