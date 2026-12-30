@@ -505,7 +505,7 @@ Use the sound delay controls for 50 ms adjustments up to five seconds. Audio out
 
 Each decoder makes the stereo mix and, if the source has more than two channels, also keeps them all in `surround::Pcm`. A rear pair without a side pair counts as the side pair. With 6 or 8 output channels, all of them pass through the equalizer, the speed control and the volume. For 5.1 the rear pair of 7.1 is added to the side pair 3 dB lower. The stereo mix does not depend on any of this. If 5.1 or 7.1 is chosen by hand, stereo sources are spread by a matrix with a silent LFE channel. `python3 tests/channels.py` compares each channel with FFmpeg and also what the player sends to the device.
 
- The previous output stays active if the device rejects the new configuration.
+The previous output stays active if the device rejects the new configuration.
 
 Ordered audio-only queues preload the next entry at normal speed with zero audio offset and no A–B loop. Ready tracks share the output queue across the transition. Press Z to cycle through 1, 3 or 5 seconds of linear crossfade and off. The overlap is limited to half of either track. A slow open, encoder padding or an unavailable successor can still produce gaps.
 
