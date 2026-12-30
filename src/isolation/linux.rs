@@ -51,6 +51,13 @@ pub(super) fn inherit(command: &mut Command, input: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Pictures take fewer turns between the processes through a larger pipe.
+/// Without one they only take longer.
+pub(super) fn enlarge(pipe: &impl AsRawFd) {
+    // SAFETY: the descriptor is live and the argument is an integer.
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
+}
+
 /// First action in the freshly exec'd worker, before any other file opens.
 /// Keep only the stdio pipes, null stderr and the selected media descriptor.
 pub(super) fn close_inherited() -> io::Result<()> {

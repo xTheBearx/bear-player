@@ -14,6 +14,11 @@ type ResultIo<T> = io::Result<T>;
 const MAX_HEADER: usize = 12 << 20;
 const MAX_INFO: usize = 1 << 16;
 const MAX_PIXELS: usize = 8192 * 8192;
+/// Three planes with two bytes each, and what tells them apart from RGB.
+const MAX_PICTURE: usize = largest(MAX_PIXELS);
+const fn largest(pixels: usize) -> usize {
+    pixels * 6 + 64
+}
 const MAX_PICTURES: usize = 4_000_000;
 /// How often the parent asks whether all of the file has been read.
 const ASK: Duration = Duration::from_millis(250);
@@ -46,8 +51,10 @@ fn bytes(src: &mut dyn Read, max: usize) -> ResultIo<Vec<u8>> {
     }
     let mut b = Vec::new();
     b.try_reserve_exact(n).map_err(|_| bad())?;
-    b.resize(n, 0);
-    src.read_exact(&mut b)?;
+    // Pictures are large, so the memory is not cleared before.
+    if src.take(n as u64).read_to_end(&mut b)? < n {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(b)
 }
 fn write_json(out: &mut dyn Write, x: &impl Serialize, max: usize) -> ResultIo<()> {
@@ -84,6 +91,8 @@ struct Pull {
     seek: Option<(f64, i64)>,
     /// Asks for an `Answer` in place of a part.
     ask: bool,
+    /// The colours that the parent's graphics card converts.
+    card: Card,
 }
 #[derive(Serialize, Deserialize)]
 enum Answer {
@@ -256,7 +265,7 @@ fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
             }
             write_bytes(out, &buf, 20 << 20)?;
         }
-        write_bytes(out, &im.pixels, MAX_PIXELS * 3)?;
+        write_bytes(out, &im.pixels, MAX_PICTURE)?;
     }
     let mut samples = Vec::with_capacity(chunk.pcm.len() * 8);
     for pair in chunk.pcm {
@@ -267,7 +276,22 @@ fn send_part(out: &mut dyn Write, mut chunk: Chunk) -> ResultIo<()> {
     write_bytes(out, &samples, 4096 * 8)?;
     out.flush()
 }
-fn part(src: &mut dyn Read, frame_bytes: usize) -> ResultIo<Output> {
+/// Read a picture. It is RGB or has colours that this card converts, and its
+/// length is that of the video.
+fn read_picture(
+    src: &mut dyn Read,
+    size: (usize, usize),
+    card: Card,
+) -> ResultIo<(Vec<u8>, Option<Planes>)> {
+    let pixels = bytes(src, largest(size.0 * size.1))?;
+    let planes = planes(&pixels, size).map_err(|_| bad())?;
+    if planes.is_some_and(|p| !p.fits(card)) {
+        return Err(bad());
+    }
+    Ok((pixels, planes))
+}
+/// `size` is nothing without video.
+fn part(src: &mut dyn Read, size: Option<(usize, usize)>, card: Card) -> ResultIo<Output> {
     let header: Result<Part, String> = read_json(src, MAX_INFO)?;
     let h = match header {
         Ok(h) => h,
@@ -275,19 +299,17 @@ fn part(src: &mut dyn Read, frame_bytes: usize) -> ResultIo<Output> {
     };
     let known = h.news.map(|news| read_news(news, src)).transpose()?;
     let image = if let Some((index, field, info)) = h.image {
-        if frame_bytes == 0 || index > i64::MAX as usize || field.is_some_and(|x| x > 1) {
+        let size = size.ok_or_else(bad)?;
+        if index > i64::MAX as usize || field.is_some_and(|x| x > 1) {
             return Err(bad());
         }
         let info = info.map(|item| item.read(src)).transpose()?;
-        let pixels = bytes(src, frame_bytes)?;
-        if pixels.len() != frame_bytes {
-            return Err(bad());
-        }
+        let (pixels, planes) = read_picture(src, size, card)?;
         Some(Image {
             index,
             field,
             info,
-            planes: None,
+            planes,
             pixels,
         })
     } else {
@@ -356,10 +378,12 @@ fn wanted(
     input: &mut dyn Read,
     out: &mut dyn Write,
     facts: &mut Option<Receiver<Facts>>,
+    wish: &Mutex<Wish>,
 ) -> ResultIo<Option<(f64, i64)>> {
     loop {
         let pull: Pull = read_json(input, 1024)?;
         if !pull.ask {
+            wish.lock().unwrap().card = pull.card;
             return Ok(pull.seek);
         }
         let answer = match facts.as_ref().map(Receiver::try_recv) {
@@ -483,7 +507,7 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
     // The parent requests individual chunks. Waiting for input consumes no
     // decoder time, so the watchdog doesn't punish a user for pausing.
     let wish = Mutex::new(Wish::default());
-    let mut seek = wanted(input, out, &mut facts)?;
+    let mut seek = wanted(input, out, &mut facts, &wish)?;
     loop {
         let (time, delay) = seek.take().ok_or_else(bad)?;
         // What was sent for the time before may never have arrived.
@@ -501,14 +525,14 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
             |mut chunk| {
                 told.check(&mut chunk);
                 send_part(out, chunk).map_err(|e| e.to_string())?;
-                seek = wanted(input, out, &mut facts).map_err(|e| e.to_string())?;
+                seek = wanted(input, out, &mut facts, &wish).map_err(|e| e.to_string())?;
                 Ok(seek.is_none())
             },
         );
         if let Err(e) = result {
             write_json(out, &Err::<Part, _>(e), MAX_INFO)?;
             out.flush()?;
-            seek = wanted(input, out, &mut facts)?;
+            seek = wanted(input, out, &mut facts, &wish)?;
         }
     }
 }
@@ -529,8 +553,11 @@ impl Rest {
             return;
         }
         let answer = session.request(STEP, stop, |w, r| {
-            let ask = true;
-            write_json(w, &Pull { seek: None, ask }, 1024)?;
+            let ask = Pull {
+                ask: true,
+                ..Default::default()
+            };
+            write_json(w, &ask, 1024)?;
             w.flush()?;
             read_json(r, MAX_HEADER)
         });
@@ -559,7 +586,8 @@ fn relay(
     mut session: Session,
     commands: Receiver<Seek>,
     stop: Arc<AtomicBool>,
-    frame_bytes: usize,
+    size: Option<(usize, usize)>,
+    wish: Arc<Mutex<Wish>>,
     mut rest: Rest,
 ) {
     loop {
@@ -584,11 +612,16 @@ fn relay(
             rest.ask(&mut session, &stop);
             // It may have to read the rest of the file first.
             let limit = if rest.waits() { OPEN } else { STEP };
+            let card = wish.lock().unwrap().card;
+            let pull = Pull {
+                seek: seek.take(),
+                ask: false,
+                card,
+            };
             let answer = session.request(limit, &stop, |w, r| {
-                let seek = seek.take();
-                write_json(w, &Pull { seek, ask: false }, 1024)?;
+                write_json(w, &pull, 1024)?;
                 w.flush()?;
-                part(r, frame_bytes)
+                part(r, size, card)
             });
             let mut result = match answer {
                 Ok(output) => output,
@@ -721,11 +754,8 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         state.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))
     })??;
-    let frame_bytes = if state.video {
-        state.w * state.h * 3
-    } else {
-        0
-    };
+    let size = state.video.then_some((state.w, state.h));
+    let wish = state.wish.clone();
     let rest = Rest {
         tell,
         source: job.path.clone(),
@@ -736,7 +766,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         .name("bear-ipc".into())
         .spawn(move || {
             let _working = working;
-            relay(temp, session, commands, stop, frame_bytes, rest);
+            relay(temp, session, commands, stop, size, wish, rest);
         })
         .map_err(|e| e.to_string())?;
     if !remote && state.audio && !state.video && state.art.is_none() {
@@ -757,7 +787,7 @@ mod tests {
     fn rejects_incomplete_or_oversized_worker_messages() {
         for n in [0, 2, 5, u32::MAX] {
             let data = (n as u32).to_le_bytes();
-            assert!(part(&mut &data[..], 3).is_err());
+            assert!(part(&mut &data[..], Some((1, 1)), Card::Nothing).is_err());
         }
         let mut data = Vec::new();
         let chunk = Chunk {
@@ -775,7 +805,53 @@ mod tests {
             last: true,
         };
         send_part(&mut data, chunk).unwrap();
-        assert!(part(&mut data.as_slice(), 3).is_err());
+        assert!(part(&mut data.as_slice(), Some((1, 1)), Card::Nothing).is_err());
+    }
+    /// A picture of 2×2 pixels, 8 bits and 4:2:0 as BT.709.
+    const PLANES: [u8; 14] = [16, 90, 160, 235, 100, 140, 8, 1, 0, 1, 1, 1, 0, 0];
+    #[test]
+    fn colours_come_only_as_the_card_takes_them() {
+        let read = |picture: &[u8], card| {
+            let mut data = Vec::new();
+            write_bytes(&mut data, picture, MAX_PICTURE).unwrap();
+            read_picture(&mut data.as_slice(), (2, 2), card)
+        };
+        let deep = |depth: u8| {
+            let mut data = vec![3; 12];
+            data.extend([depth, 1, 0, 9, 16, 9, 0, 0]);
+            data
+        };
+        use Card::*;
+        for card in [Nothing, Fixed, Any] {
+            assert!(read(&[7; 12], card).unwrap().1.is_none());
+            assert_eq!(read(&PLANES, card).is_ok(), card != Nothing);
+            assert_eq!(read(&deep(10), card).is_ok(), card == Any);
+            for depth in [0, 7, 17, 255] {
+                assert!(read(&deep(depth), card).is_err())
+            }
+            for n in [0, 1, 11, 13, 15, 32, 88, 89] {
+                assert!(read(&vec![9; n], card).is_err(), "{n}")
+            }
+        }
+    }
+    // The numbers for the card come from the worker, so none may be a problem.
+    #[test]
+    fn any_colours_of_a_worker_can_be_shown() {
+        for at in 2..6 {
+            for value in 0..=255 {
+                for (layout, n) in [(0, 4), (1, 6), (2, 8), (6, 12), (7, 12)] {
+                    let mut data = vec![200; n * 2];
+                    data.extend([12, layout, 1, 1, 1, 1, 0, 0]);
+                    let tag = data.len() - 8;
+                    data[tag + at] = value;
+                    let planes = planes(&data, (2, 2)).unwrap().unwrap();
+                    assert!(planes.fits(Card::Any));
+                    let rows = planes.recipe().rows;
+                    assert!(rows.as_flattened().iter().all(|v| v.is_finite()));
+                    assert_eq!(planes.rgb(&data, 2, 2).unwrap().len(), 12);
+                }
+            }
+        }
     }
     #[test]
     fn rejects_impossible_news() {
@@ -863,7 +939,9 @@ mod tests {
             elapsed: Duration::from_micros(43),
         };
         send_part(&mut b, c).unwrap();
-        let c = part(&mut b.as_slice(), 3).unwrap().unwrap();
+        let c = part(&mut b.as_slice(), Some((1, 1)), Card::Nothing)
+            .unwrap()
+            .unwrap();
         assert_eq!(c.pcm, [[0.25, -0.9]]);
         let k = c.known.unwrap();
         assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
@@ -887,6 +965,7 @@ mod process_tests {
     fn compressed_files_match_the_local_decoder() {
         assert!(enabled());
         let dir = tempfile::tempdir().unwrap();
+        let mut kept = 0;
         for name in [
             "progressive.jpg",
             "mp42.mkv",
@@ -902,7 +981,7 @@ mod process_tests {
                 &Request {
                     slide: 5.,
                     cancel: Arc::default(),
-                    path,
+                    path: path.clone(),
                     track: 0,
                     reply: mpsc::channel().0,
                 },
@@ -924,7 +1003,21 @@ mod process_tests {
             );
             if worker.video {
                 reference.prepare(0).unwrap();
-                assert!(worker.frames[0] == reference.frames[0], "{name}");
+                for card in [Card::Nothing, Card::Fixed, Card::Any] {
+                    worker.keep_planes(card);
+                    worker.seek(0.);
+                    while !worker.poll(0.).unwrap() {
+                        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if let Some(planes) = worker.planes {
+                        assert!(planes.fits(card));
+                        kept += 1
+                    }
+                    // Without a card what is there becomes RGB.
+                    worker.keep_planes(Card::Nothing);
+                    assert!(worker.frames[0] == reference.frames[0], "{name}");
+                }
             }
             if worker.audio {
                 assert_eq!(
@@ -934,6 +1027,7 @@ mod process_tests {
                 );
             }
         }
+        assert!(kept > 1);
     }
 
     // Pass an absolute path to the built player. A test harness cannot
@@ -1081,5 +1175,49 @@ mod part_tests {
         let mut m = load(&job, &Mutex::default(), false).unwrap();
         assert!(m.facts.is_none());
         play(&mut m, end * 0.6, 3);
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+mod speed_tests {
+    use super::*;
+    /// Pictures per second from the start of a film, with the colours that a
+    /// kind of card converts, here and by the worker.
+    #[test]
+    #[ignore = "requires BEAR_TEST_WORKER, and a film by BEAR_FILM to measure"]
+    fn pictures_per_second() {
+        let path = PathBuf::from(std::env::var_os("BEAR_FILM").unwrap());
+        let job = Request {
+            slide: 5.,
+            cancel: Arc::default(),
+            path: path.clone(),
+            track: 0,
+            reply: mpsc::channel().0,
+        };
+        for card in [Card::Nothing, Card::Any] {
+            for worker in [false, true] {
+                let mut m = if worker {
+                    load(&job, &Mutex::default(), true).unwrap()
+                } else {
+                    Playback::new(Media::playback(&path).unwrap()).unwrap()
+                };
+                m.keep_planes(card);
+                m.seek(0.);
+                let start = Instant::now();
+                let mut n = 0;
+                while start.elapsed() < Duration::from_secs(5) {
+                    let time = m.timeline.start(n, m.fps) + 1e-4;
+                    if time >= m.duration() {
+                        break;
+                    }
+                    if m.poll(time).unwrap() {
+                        n += 1
+                    } else {
+                        std::thread::sleep(Duration::from_micros(200))
+                    }
+                }
+                let speed = n as f64 / start.elapsed().as_secs_f64();
+                println!("{card:?} worker {worker}: {speed:.0} pictures/s");
+            }
+        }
     }
 }

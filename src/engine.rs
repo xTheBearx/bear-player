@@ -505,12 +505,7 @@ impl Playback {
     /// to convert. One that is there already is converted if it is not able.
     pub fn keep_planes(&mut self, card: Card) {
         self.wish.lock().unwrap().card = card;
-        let able = |p: &mut Planes| match card {
-            Card::Nothing => false,
-            Card::Fixed => p.basic().is_some(),
-            Card::Any => true,
-        };
-        if let Some(planes) = self.planes.take_if(|p| !able(p))
+        if let Some(planes) = self.planes.take_if(|p| !p.fits(card))
             && let Some(data) = self.frames.first_mut()
             && let Some(rgb) = planes.rgb(data, self.w, self.h)
         {

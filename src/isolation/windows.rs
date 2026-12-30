@@ -284,11 +284,11 @@ fn job(memory_bytes: usize) -> io::Result<OwnedHandle> {
     }
 }
 
-fn pipe() -> io::Result<(File, File)> {
+fn pipe(bytes: u32) -> io::Result<(File, File)> {
     let (mut read, mut write) = (null_mut(), null_mut());
     // SAFETY: success creates two distinct owned, non-inheritable handles.
     unsafe {
-        check(CreatePipe(&mut read, &mut write, null(), 65536))?;
+        check(CreatePipe(&mut read, &mut write, null(), bytes))?;
         Ok((File::from_raw_handle(read), File::from_raw_handle(write)))
     }
 }
@@ -400,8 +400,9 @@ pub(super) fn spawn(
     let exe = stage(&dir, &sid)?;
     let mut line = wide(format!("bear-player.exe {switch}"));
     let job = job(memory_bytes)?;
-    let (stdin, tx) = pipe()?;
-    let (rx, stdout) = pipe()?;
+    let (stdin, tx) = pipe(1 << 16)?;
+    // Pictures come out of this one.
+    let (rx, stdout) = pipe(1 << 20)?;
     let stderr = File::options().write(true).open("NUL")?;
     let media = media_copy(file.as_raw_handle(), true)?;
     let env = environment(&media)?;

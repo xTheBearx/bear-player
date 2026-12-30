@@ -240,7 +240,7 @@ impl Chroma {
     }
 }
 /// What a graphics card can do with colours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Card {
     #[default]
     Nothing,
@@ -299,7 +299,7 @@ impl Planes {
         }
     }
     /// Whether a card of this kind can show it.
-    pub(crate) fn fits(self, card: Card) -> bool {
+    pub fn fits(self, card: Card) -> bool {
         match card {
             Card::Nothing => false,
             Card::Fixed => self.basic().is_some(),

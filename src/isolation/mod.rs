@@ -77,6 +77,7 @@ fn spawn(file: &File) -> io::Result<Pipes> {
         let mut process = cmd.spawn()?;
         let send = process.stdin.take().unwrap();
         let recv = process.stdout.take().unwrap();
+        linux::enlarge(&recv);
         Ok((process, Box::new(send), Box::new(recv)))
     }
     #[cfg(windows)]
