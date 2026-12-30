@@ -351,8 +351,8 @@ one environment. The [quality guide](QUALITY.md) gives the commands.
   inputs, both the original `1dbd9d0` executable and the new one reported
   that no settings fit without a reference. The recording with gaps
   recovered ten seconds in three parts on both builds when supplied a
-  healthy clip. Keep these as open repair failures. The test now reports
-  the decoder error directly when no output exists.
+  healthy clip. See the [follow-up below](#hevc-repair-follow-up) for
+  the resolution of these five cases.
 
 To repeat the five comparisons, build the repair example on each revision
 and use the same FFmpeg build for both. The `alone` cases have no healthy
@@ -365,3 +365,27 @@ python tests/repair.py alone hevc-aac.mp4 hevc-pcm.mov
 python tests/repair.py search hevc-1080p25 hevc-2160p24-10
 python tests/repair.py islands hevc-aac.mp4
 ```
+
+## HEVC repair follow-up
+
+The [x265 recovery path](../DEVELOPMENT.md#hevc-repair) tests ultrafast
+settings together. On a recording without its index, the previous search
+could drop that combination before decoding a single picture with it.
+The inferred settings also have to pass the picture-order check so that
+repeated fragments from an older recording do not win by frame count.
+
+On Linux with FFmpeg 7.1.6, all 15 cases selected by
+`python3 tests/repair.py hevc -v` passed, including the five failures
+recorded above. The comparison thresholds are unchanged. The release
+test run passed 345 tests, including the five new regression tests,
+with 22 ignored.
+
+The damaged MP4 containing parts of two recordings yielded the same
+three sections with and without a healthy file. Both runs recovered 287
+of about 290 expected pictures. Every recovered picture matched the
+original and sound stayed in sync.
+
+The 4K comparison allows an approximate match when the bit depth is
+unknown. Without a reference, the 10-bit source yielded 72 frames at
+24 fps in 8 bits. With a separate 10-bit recording made using the same
+settings, all 72 decoded frames matched the original at 10 bits.

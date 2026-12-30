@@ -14,6 +14,7 @@
 | Resolve playlist entries and subtitles | `src/text.rs` in `parse_playlist` and `subtitles` |
 | Open a network stream | `src/network.rs` in `fetch` and `open` |
 | Repair an incomplete recording | `src/repair.rs` in `repair` and `write` |
+| Recover HEVC settings | `src/repair/hevc.rs` in `search`, `src/repair/hevc/x265.rs` and `tests/repair.py` |
 | Add a reference comparison | `tests/codecs.py` in `main`, the stream family in `tests/codec_cases/` and `Reference` in `reference.py` |
 | Reproduce WMA Voice calibration | [Table guide](WMA-TABLES.md) and the three calibration scripts in `tests/` |
 | Extend verification or packaging | `tests/local.py` in `STEPS`, `packaging/linux.py` and `packaging/windows.ps1` |
@@ -297,6 +298,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
 | [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
 | [`src/repair/guess.rs`](../src/repair/guess.rs) | Tracks described from settings that were found rather than given: in the media data, in its remains, or by trying. |
+| [`src/repair/hevc/x265/tests.rs`](../src/repair/hevc/x265/tests.rs) | Recover synthetic x265 slices with the metadata and index removed. |
+| [`src/repair/hevc/x265.rs`](../src/repair/hevc/x265.rs) | Recover x265 settings from surviving notes or verified key pictures. |
 | [`src/repair/hevc.rs`](../src/repair/hevc.rs) | Find the parameters of HEVC pictures from the pictures alone, in the same way as for H.264. |
 | [`src/repair/matroska.rs`](../src/repair/matroska.rs) | A small Matroska writer. |
 | [`src/repair/measure.rs`](../src/repair/measure.rs) | What the samples of a decoded picture tell about parameters that do not change how the data is read. |

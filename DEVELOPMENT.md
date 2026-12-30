@@ -507,6 +507,42 @@ Some formats describe their contents in one place only. An MP4 or MOV file needs
 
 **File → This file → Repair** rescues damaged recordings, for example after the battery of a camera ran out before it wrote the index of its MP4 or MOV file, or when most of a file was overwritten. The player searches the complete file for stretches of intact data, however far they lie behind damage, and finds out what they contain. It writes a copy named “(repaired)” beside the file, in which the good stretches follow each other with their sound in step, and plays that. The damaged file is not changed. The settings of the pictures come from the file itself, from other recordings in the same folder, from the usual settings of Apple devices or from trying what fits, and the result says which. Guessed settings can change colours slightly. **File → This file → Repair with a healthy file…** takes them from an intact recording of the same camera or program instead, which is the surest way. This works for H.264, H.265, ProRes and Motion JPEG pictures with AAC, Apple Lossless, MP3, AC-3, E-AC-3 or PCM sound in MP4 and MOV files, and for the contents of MPEG-TS, MPEG-PS, Matroska, WebM, AVI and FLV files, whose copies become Matroska files. MPG and AVI files with MPEG-1, MPEG-2, H.264, Xvid, DivX 4 and later, or Motion JPEG pictures can be repaired even if their header is lost. DivX 3 (MS-MPEG4) and HuffYUV pictures do not say their size, so without the header of the AVI file they need another recording of the same kind, in the same folder or chosen as the healthy file. Opus sound cannot be recovered from an MP4 file without an index.
 
+### HEVC repair
+
+An unfinished MP4 or MOV can lose both its parameter sets and the x265
+encoder notes with the missing index. In that case the usual search can
+discard the correct combination of x265 ultrafast options before trying
+it. The repair code now tests that preset as a group for common picture
+sizes, with and without wavefront parallel processing (WPP). It tries up
+to two key pictures so damage at the start need not prevent recovery.
+
+A candidate must decode every block of a key picture and end exactly at
+the slice boundary. If other pictures depend on their neighbours, the
+preset must pass the same picture-order check as the general search.
+Repeated fragments of a deleted recording can otherwise outnumber the
+intact frames of the intended one. Repair checks the visible crop against
+the decoded edges and validates the settings against other available
+pictures. The general search retains its original limits.
+
+With sample adaptive offset disabled, 8-bit and 10-bit settings may both
+decode the same slices. The inferred preset favours 8 bits in a tie. Use
+a matching healthy file to preserve the original bit depth and colours.
+
+Run the regression tests and compare recovered recordings with FFmpeg.
+
+```sh
+cargo test --locked --lib repair::hevc::x265
+cargo build --locked --release --example repair
+python3 tests/repair.py hevc -v
+```
+
+The two `tests/fixtures/ultrafast-*.hevc.b64` clips contain six synthetic
+frames from FFmpeg's `testsrc2` at 320×180 and 25 fps. Both use libx265
+with `-preset ultrafast` and `-threads 2`. The 8-bit clip uses `yuv420p`
+and `-x265-params log-level=error:pools=2:wpp=0:info=0`. The 10-bit clip
+uses `yuv420p10le` and `wpp=1`. Tests remove the parameter sets before
+repair and check all six pictures, including the crop to 180 lines.
+
 ### Audio
 
 The volume goes up to 150%, and the slider has a mark at 100%. Beyond the mark, a limiter holds back passages that would become too loud, so that they do not crackle. On the full screen, the upper right corner shows the volume for a moment after every change, without bringing up the other controls.

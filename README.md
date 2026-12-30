@@ -142,7 +142,11 @@ Press **Ctrl+R** to reload newly downloaded parts. Some videos need the beginnin
 
 Choose **File → This file → Repair**. Bear Player looks for intact sections and saves a separate copy with **(repaired)** in the name beside the original. The original stays unchanged.
 
-If you have a working recording from the same camera or program, choose **Repair with a healthy file…** to use its settings. Missing footage cannot be recreated.
+If an H.265 (HEVC) recording has lost its video settings, Bear Player can
+often recover them from intact frames. Colours may differ when the original
+bit depth is unknown. For the closest match, choose **Repair with a healthy
+file…** and select a working recording made with the same settings. Missing
+footage cannot be recreated.
 
 ## Open network media
 

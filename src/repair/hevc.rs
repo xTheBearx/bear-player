@@ -13,74 +13,16 @@ use crate::{
     index,
 };
 use std::time::Instant;
+
+mod x265;
+
 /// Samples of the largest pictures that are tried.
 const ROOM: usize = 4096 * 2304;
 /// Plans tried for one slice.
 const LIMIT: usize = 60_000;
-/// What x265 writes about itself: words that stand alone or have a value.
-struct Told(Vec<String>);
-impl Told {
-    fn new(notes: &[String]) -> Option<Self> {
-        let list = notes.iter().filter(|n| n.starts_with("x265"));
-        let text = list.max_by_key(|n| n.len())?;
-        Some(Self(text.split(' ').map(str::to_owned).collect()))
-    }
-    fn on(&self, key: &str) -> bool {
-        self.0.iter().any(|w| w == key)
-    }
-    fn text(&self, key: &str) -> Option<&str> {
-        let mut words = self.0.iter().filter_map(|w| w.split_once('='));
-        words.find(|w| w.0 == key).map(|w| w.1)
-    }
-    fn number(&self, key: &str) -> Option<usize> {
-        self.text(key)?.parse().ok()
-    }
-    /// The plan that these words describe.
-    fn plan(&self) -> Option<Plan> {
-        let (w, h) = self.text("input-res")?.split_once('x')?;
-        let size: [usize; 2] = [w.parse().ok()?, h.parse().ok()?];
-        let log = |key| {
-            self.number(key)
-                .filter(|v| v.is_power_of_two())
-                .map(|v| v.ilog2() as usize)
-        };
-        let min = log("min-cu-size")?.clamp(3, 6);
-        let ctb = log("ctu")?.clamp(4, 6).max(min);
-        let coded = size.map(|v| v.next_multiple_of(1 << min));
-        let split = |key| Some(self.number(key)?.clamp(1, 4) - 1);
-        let signed = |key| self.text(key)?.parse::<i32>().ok();
-        let chroma = [signed("cbqpoffs"), signed("crqpoffs")];
-        let strength = self.text("deblock").and_then(|v| {
-            // Transform coefficients first, unlike in the parameter sets.
-            let (tc, beta) = v.split_once(':')?;
-            Some([beta.parse().ok()?, tc.parse().ok()?])
-        });
-        Some(Plan {
-            size: coded,
-            crop: [coded[0] - size[0], coded[1] - size[1]],
-            depth: self.number("bitdepth")?.clamp(8, 12),
-            ctb,
-            min,
-            transform: log("max-tu-size")?.clamp(2, 5).min(ctb),
-            split: [split("tu-inter-depth")?, split("tu-intra-depth")?],
-            amp: self.on("amp"),
-            sao: self.on("sao"),
-            temporal: self.on("temporal-mvp"),
-            strong: self.on("strong-intra-smoothing"),
-            constrained: self.on("constrained-intra"),
-            skip: self.on("tskip"),
-            hiding: self.on("signhide"),
-            qdepth: log("qg-size").map(|v| ctb.saturating_sub(v)),
-            chroma: chroma.map(|v| v.unwrap_or(0).clamp(-12, 12)),
-            weight: [self.on("weightp"), self.on("weightb")],
-            sync: self.on("wpp"),
-            deblock: strength
-                .filter(|_| !self.on("no-deblock"))
-                .or((!self.on("no-deblock")).then_some([0; 2])),
-            ..Plan::default()
-        })
-    }
-}
+/// Minimum picture-order score for inferred settings.
+const MIN_ORDER: f64 = 0.8;
+
 type Unit = Piece;
 fn share((good, count): (usize, usize)) -> f64 {
     if count == 0 {
@@ -136,25 +78,36 @@ fn valid<'a>(units: impl Iterator<Item = &'a Unit>, parsed: &Parsed) -> (usize, 
     }
     (good, count)
 }
-pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
-    let deep = search.deep;
-    let mut units: Vec<Unit> = sample
+/// Keep the slice headers and the parameter set IDs they use regularly.
+fn candidates(sample: &Sample) -> Option<(Vec<Unit>, Plan)> {
+    let units: Vec<Unit> = sample
         .units
         .iter()
         .filter_map(|u| Piece::new(&u.data))
+        .filter(|u| u.kind < 32)
+        .take(500)
         .collect();
-    units.retain(|u| u.kind < 32);
-    units.truncate(500);
     let mut ids: Vec<usize> = units.iter().map(|u| u.id).collect();
     ids.sort();
-    let often = |id: &usize| units.iter().filter(|u| u.id == *id).count() * 20 > units.len();
-    ids.retain(often);
     ids.dedup();
+    ids.retain(|id| {
+        let count = units.iter().filter(|u| u.id == *id).count();
+        count * 20 > units.len()
+    });
     ids.truncate(8);
+    if ids.is_empty() {
+        return None;
+    }
     let base = Plan {
         ids,
         ..Plan::default()
     };
+    Some((units, base))
+}
+
+pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
+    let deep = search.deep;
+    let (units, base) = candidates(sample)?;
     let done = |plan: Plan, origin: &str| {
         Some(Video {
             codec: Codec::Hevc,
@@ -163,24 +116,17 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
             origin: origin.into(),
         })
     };
-    let told = Told::new(notes);
-    if let Some(told) = &told
-        && let Some(plan) = told.plan()
-    {
-        let plan = Plan {
-            ids: base.ids.clone(),
-            poc_bits: told.number("log2-max-poc-lsb").unwrap_or(8).clamp(4, 16),
-            refs: [1; 2],
-            ..plan
-        };
-        if let Some(p) = refine(sample, &units, plan, true) {
-            return done(p, "using what the encoder wrote about its settings");
-        }
-        index::active()?
+    if let Some(p) = x265::from_notes(sample, &units, &base, notes) {
+        return done(p, "using what the encoder wrote about its settings");
     }
+    index::active()?;
     (search.report)("Trying settings of HEVC…".into());
     if let Some(p) = apple(sample, &units, &base) {
         return done(p, "with the usual settings of Apple devices");
+    }
+    index::active()?;
+    if let Some(p) = x265::ultrafast(sample, &units, &base, search) {
+        return done(p, "with inferred x265 settings, colours may vary");
     }
     index::active()?;
     // Bits of the counts first.
@@ -193,7 +139,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
                 ..base.clone()
             };
             let score = order(&units, &plan.parsed()?) - output as usize as f64 * 0.05;
-            if score > 0.8 {
+            if score > MIN_ORDER {
                 plans.push((score, plan))
             }
         }
