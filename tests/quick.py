@@ -21,6 +21,20 @@ JOBS = {
     "long-groups.mkv": f"{FILM} {TONE} {X264} -g 1500 -c:a flac -cluster_time_limit 1000",
     # Sound after the first seconds is found by a complete reading only.
     "late-sound.mkv": f"{FILM} -itsoffset 20 {TONE} {X264} -c:a aac",
+    "avc.ts": f"{FILM} {TONE} {X264} -x264-params open-gop=1:keyint=80 -c:a aac",
+    "hevc.m2ts": f"{FILM} {TONE} -c:v libx265 -preset ultrafast -x265-params log-level=0:keyint=120 -c:a ac3",
+    # The time stamps pass their limit after some seconds.
+    "wrap.ts": f"{FILM} {TONE} -c:v mpeg2video -b:v 2M -bf 2 -g 15 -c:a mp2 -output_ts_offset 95420",
+    "dvd.vob": f"{FILM} {TONE} -c:v mpeg2video -b:v 3M -bf 2 -g 15 -c:a ac3 -f vob",
+    "old.mpg": f"{FILM} {TONE} -c:v mpeg1video -b:v 2M -bf 2 -g 12 -c:a mp2",
+    "avc.flv": f"{FILM} {TONE} {X264} -g 100 -c:a aac",
+    "sorenson.flv": f"{FILM} {TONE} -c:v flv1 -q:v 5 -g 60 -c:a libmp3lame -ar 44100",
+    "theora.ogv": f"{FILM} {TONE} -c:v libtheora -q:v 5 -g 64 -c:a libvorbis",
+    "vp8.ogv": f"{FILM} {TONE} -c:v libvpx {VPX} -g 90 -c:a libopus",
+    "xvid.avi": f"{FILM} {TONE} -c:v mpeg4 -vtag XVID -bf 2 -q:v 4 -g 100 -c:a libmp3lame",
+    "avc.avi": f"{FILM} {TONE} {X264} -g 100 -c:a ac3",
+    "camera.avi": f"{FILM} {TONE} -c:v mjpeg -q:v 5 -pix_fmt yuvj420p -c:a pcm_s16le",
+    "mpeg4.mkv": f"{FILM} {TONE} -c:v mpeg4 -bf 2 -q:v 4 -g 100 -c:a ac3",
     "uneven.mkv": f"{FILM} {TONE} -vf select='not(mod(n\\,7))+lt(mod(n\\,50)\\,20)' -fps_mode vfr {X264} -g 60 -c:a libmp3lame",
 }
 

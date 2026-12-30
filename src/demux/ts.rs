@@ -1,6 +1,6 @@
 // H.222.0 / ISO 13818-1 transport and program streams. Lost packets end the
 // piece of data they belong to, and the streams go on after them.
-use super::*;
+use super::{start::Walk, *};
 use crate::mix;
 fn word(b: &[u8], p: usize) -> Option<usize> {
     Some(number(b.get(p..p + 2)?) as usize)
@@ -153,14 +153,30 @@ fn header(b: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
     }
 }
 /// Joins time stamps which wrap or restart into one running clock.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Clock {
+    /// The first time stamp of the file.
+    first: Option<i64>,
     last: Option<i64>,
     offset: i64,
     before: i64,
 }
 impl Clock {
     const LIMIT: i64 = 10 * 90000;
+    /// The same clock for another place in the file.
+    fn enter(&self) -> Self {
+        Self {
+            first: self.first,
+            ..Default::default()
+        }
+    }
+    /// It has not been set anew, only passed its limit.
+    fn steady(&self) -> bool {
+        self.offset % (1 << 33) == 0
+    }
+    fn seconds(&self) -> f64 {
+        self.last.map_or(f64::NAN, |t| t as f64 / 90000.)
+    }
     /// Corrected time, given a decoding time to compare and whether data was
     /// lost, in which case a leap forward is real.
     fn at(&mut self, pts: i64, dts: Option<i64>, lost: bool) -> f64 {
@@ -168,8 +184,13 @@ impl Clock {
         let near = |d: i64| (d + WRAP / 2).rem_euclid(WRAP) - WRAP / 2;
         let base = dts.unwrap_or(pts);
         let Some(last) = self.last else {
-            self.last = Some(base);
-            return pts as f64 / 90000.;
+            // It cannot be before the first one, but for a little disorder.
+            let least = *self.first.get_or_insert(base) - Self::LIMIT;
+            let time = least + (base - least).rem_euclid(WRAP);
+            self.offset = time - base;
+            self.before = self.offset;
+            self.last = Some(time);
+            return (time + near(pts - base)) as f64 / 90000.;
         };
         let mut step = near(base + self.offset - last);
         if step.abs() > Self::LIMIT && !(lost && step > 0) {
@@ -196,6 +217,7 @@ enum Sink {
     None,
 }
 struct Stream {
+    id: usize,
     track: Track,
     sink: Sink,
     /// Offset in the joined stream, place in the file, bytes to skip there.
@@ -211,7 +233,8 @@ struct Stream {
     scrambled: usize,
 }
 impl Stream {
-    fn new(track: Track) -> Self {
+    fn new(id: usize, mut track: Track) -> Self {
+        track.id = id;
         let sink = match &track.codec {
             Codec::Avc
             | Codec::Hevc
@@ -227,6 +250,7 @@ impl Stream {
             _ => Sink::None,
         };
         Self {
+            id,
             track,
             sink,
             entries: vec![],
@@ -238,6 +262,34 @@ impl Stream {
             left: None,
             scrambled: 0,
         }
+    }
+    /// What is known by now, to be finished apart.
+    fn part(&self) -> Self {
+        Self {
+            sink: match &self.sink {
+                Sink::Video(f) => Sink::Video(Box::new(f.part())),
+                Sink::Audio(s) => Sink::Audio(s.clone()),
+                Sink::Whole(p) => Sink::Whole(p.clone()),
+                Sink::None => Sink::None,
+            },
+            entries: self.entries.clone(),
+            length: self.length,
+            scrambled: self.scrambled,
+            ..Self::new(self.id, self.track.clone())
+        }
+    }
+    /// The same stream from another place.
+    fn enter(&self) -> Self {
+        Self::new(self.id, self.track.clone())
+    }
+    /// The file ends here.
+    fn flush(&mut self) -> Option<()> {
+        match &mut self.sink {
+            Sink::Video(f) => f.flush()?,
+            Sink::Audio(s) => s.flush(),
+            _ => (),
+        }
+        Some(())
     }
     fn begin(&mut self, pos: u64, skip: usize, time: f64) {
         self.entries.push((self.length, pos, skip as u32));
@@ -485,79 +537,106 @@ fn guess(id: u8, b: &[u8]) -> Option<Track> {
     };
     Some(Track::new(codec, format!("{id:#04x}")))
 }
-pub fn transport(input: &mut Input, step: usize) -> Option<Layout> {
-    let mut layout = Layout::new(if step == 192 {
-        "MPEG-TS (M2TS)"
-    } else {
-        "MPEG-TS"
-    });
-    layout.lead = false;
-    let mut streams: Vec<(usize, Stream)> = programs(input, step)?
-        .into_iter()
-        .map(|(pid, t)| (pid, Stream::new(t)))
-        .collect();
-    let blind = streams.is_empty();
-    let mut clock = Clock::default();
-    let mut map = vec![u16::MAX; 8192];
-    for (i, s) in streams.iter().enumerate().rev() {
-        map[s.0] = i as u16
-    }
-    let mut pos = 0;
-    let mut turn = 0usize;
-    let mut packet = [0; 188];
-    let end = input.len;
-    while pos + 188 <= end {
-        turn += 1;
-        if turn.is_multiple_of(4096) {
-            index::active()?
+/// Reads a transport stream packet by packet, from any place on.
+pub struct Transport {
+    layout: Layout,
+    step: usize,
+    pos: u64,
+    end: u64,
+    streams: Vec<Stream>,
+    /// No table lists the streams.
+    blind: bool,
+    clock: Clock,
+    /// Place of each identifier among the streams.
+    map: Vec<u16>,
+    ended: bool,
+}
+impl Transport {
+    pub fn new(input: &mut Input, step: usize) -> Option<Self> {
+        let mut layout = Layout::new(if step == 192 {
+            "MPEG-TS (M2TS)"
+        } else {
+            "MPEG-TS"
+        });
+        layout.lead = false;
+        let streams: Vec<Stream> = programs(input, step)?
+            .into_iter()
+            .map(|(pid, t)| Stream::new(pid, t))
+            .collect();
+        let mut map = vec![u16::MAX; 8192];
+        for (i, s) in streams.iter().enumerate().rev() {
+            map[s.id] = i as u16
         }
-        let b = input.peek(pos, 188);
+        Some(Self {
+            layout,
+            step,
+            // A time code may come first.
+            pos: Self::search(input, 0, step)
+                .filter(|&p| p < step as u64)
+                .unwrap_or(0),
+            end: input.len,
+            blind: streams.is_empty(),
+            streams,
+            clock: Clock::default(),
+            map,
+            ended: false,
+        })
+    }
+    /// Not every byte with the value of a sync byte is one.
+    fn search(input: &mut Input, pos: u64, step: usize) -> Option<u64> {
+        input.find(pos, input.len, 5 * 204, |b| {
+            (0..5).all(|i| b.get(i * step).is_none_or(|&v| v == 71))
+        })
+    }
+    fn packet(&mut self, input: &mut Input) -> Option<()> {
+        let b = input.peek(self.pos, 188);
         if b.len() < 188 || b[0] != 71 {
-            pos = resync(input, pos, step)?;
-            if pos + 188 > end {
-                break;
+            self.pos = resync(input, self.pos, self.step)?;
+            if self.pos + 188 > self.end {
+                return Some(());
             }
             // Trailing or leading zeros alone are no loss.
-            layout.damaged = true;
-            for (_, s) in &mut streams {
+            self.layout.damaged = true;
+            for s in &mut self.streams {
                 s.lost |= s.length > 0;
                 s.open = false;
                 s.head = None;
                 s.count = None
             }
-            continue;
+            return Some(());
         }
+        let mut packet = [0; 188];
         packet.copy_from_slice(b);
-        let here = pos;
-        pos += step as u64;
+        let here = self.pos;
+        self.pos += self.step as u64;
         let c = cell(&packet)?;
-        if map[c.pid] == u16::MAX {
-            if blind
+        if self.map[c.pid] == u16::MAX {
+            if self.blind
                 && c.start
-                && streams.len() < 32
+                && self.streams.len() < 32
                 && let Some((n, ..)) = header(c.data)
                 && let Some(t) = guess(c.data[3], &c.data[n..])
             {
-                map[c.pid] = streams.len() as u16;
-                streams.push((c.pid, Stream::new(t)))
+                self.map[c.pid] = self.streams.len() as u16;
+                self.streams.push(Stream::new(c.pid, t))
             } else {
-                continue;
+                return Some(());
             }
         }
-        let s = &mut streams[map[c.pid] as usize].1;
+        let s = &mut self.streams[self.map[c.pid] as usize];
         if matches!(s.sink, Sink::None) || c.data.is_empty() {
-            continue;
+            return Some(());
         }
         if c.scrambled {
             s.scrambled += 1;
-            continue;
+            return Some(());
         }
         if let Some(last) = s.count.replace(c.count) {
             if last == c.count {
-                continue;
+                return Some(());
             }
             if c.count != (last + 1) & 15 {
-                layout.damaged = true;
+                self.layout.damaged = true;
                 s.lost = true;
                 s.head = None;
                 if s.open {
@@ -578,14 +657,14 @@ pub fn transport(input: &mut Input, step: usize) -> Option<Layout> {
                 if head.len() > 1024 {
                     s.head = None
                 }
-                continue;
+                return Some(());
             };
             let (at, head) = s.head.take()?;
             if n == 0 {
                 s.lost = true;
-                continue;
+                return Some(());
             }
-            let time = pts.map_or(f64::NAN, |p| clock.at(p, dts, s.lost));
+            let time = pts.map_or(f64::NAN, |p| self.clock.at(p, dts, s.lost));
             s.left = match word(&head, 4)? {
                 0 => None,
                 size => Some((6 + size).saturating_sub(n)),
@@ -597,19 +676,80 @@ pub fn transport(input: &mut Input, step: usize) -> Option<Layout> {
         if s.open {
             s.push(data)?
         }
+        Some(())
     }
-    layout.tracks = streams
-        .into_iter()
-        .map(|(pid, s)| {
-            s.finish(|entries, length| Joined::Transport {
-                pid,
-                step,
-                entries,
-                length,
+    fn finish(self) -> Option<Layout> {
+        let (mut layout, step) = (self.layout, self.step);
+        let streams = self.streams.into_iter();
+        layout.tracks = streams
+            .map(|s| {
+                let pid = s.id;
+                s.finish(|entries, length| Joined::Transport {
+                    pid,
+                    step,
+                    entries,
+                    length,
+                })
             })
-        })
-        .collect();
-    arrange(layout)
+            .collect();
+        arrange(layout)
+    }
+}
+impl Walk for Transport {
+    fn step(&mut self, input: &mut Input) -> Option<bool> {
+        index::active()?;
+        for _ in 0..512 {
+            if self.pos + 188 > self.end {
+                if !std::mem::replace(&mut self.ended, true) {
+                    self.streams.iter_mut().try_for_each(Stream::flush)?
+                }
+                return Some(false);
+            }
+            self.packet(input)?
+        }
+        Some(true)
+    }
+    fn last(&self) -> f64 {
+        self.clock.seconds()
+    }
+    fn place(&self) -> u64 {
+        self.pos
+    }
+    fn damaged(&self) -> bool {
+        self.layout.damaged
+    }
+    fn steady(&self) -> bool {
+        self.clock.steady()
+    }
+    fn layout(&self, _: &mut Input) -> Option<Layout> {
+        Self {
+            layout: self.layout.clone(),
+            streams: self.streams.iter().map(Stream::part).collect(),
+            clock: Clock::default(),
+            map: vec![],
+            ..*self
+        }
+        .finish()
+    }
+    fn enter(&self, input: &mut Input, pos: u64) -> Option<Box<dyn Walk>> {
+        let pos = Self::search(input, pos, self.step)?;
+        let mut layout = self.layout.clone();
+        layout.damaged = false;
+        Some(Box::new(Self {
+            layout,
+            pos,
+            streams: self.streams.iter().map(|s| s.enter()).collect(),
+            clock: self.clock.enter(),
+            map: self.map.clone(),
+            ended: false,
+            ..*self
+        }))
+    }
+}
+pub fn transport(input: &mut Input, step: usize) -> Option<Layout> {
+    let mut walk = Transport::new(input, step)?;
+    while walk.step(input)? {}
+    walk.finish()
 }
 /// Keep one video track with pictures in front and drop empty streams.
 fn arrange(mut layout: Layout) -> Option<Layout> {
@@ -645,19 +785,36 @@ fn lpcm(b: &[u8]) -> Option<Track> {
     }
     Some(t)
 }
-pub fn program(input: &mut Input) -> Option<Layout> {
-    let mut layout = Layout::new("MPEG-PS");
-    layout.lead = false;
-    let mut streams: Vec<(usize, Stream)> = vec![];
-    let mut clock = Clock::default();
-    let mut pos = 0;
-    let end = input.len;
-    let mut turn = 0usize;
-    while pos + 4 <= end {
-        turn += 1;
-        if turn.is_multiple_of(1024) {
-            index::active()?
+/// Reads a program stream packet by packet, from any place on.
+pub struct Program {
+    layout: Layout,
+    pos: u64,
+    end: u64,
+    streams: Vec<Stream>,
+    clock: Clock,
+    ended: bool,
+}
+impl Program {
+    pub fn new(input: &Input) -> Self {
+        let mut layout = Layout::new("MPEG-PS");
+        layout.lead = false;
+        Self {
+            layout,
+            pos: 0,
+            end: input.len,
+            streams: vec![],
+            clock: Clock::default(),
+            ended: false,
         }
+    }
+    fn search(input: &mut Input, pos: u64, end: u64) -> Option<u64> {
+        input.find(pos, end, 64, |b| {
+            b.starts_with(&[0, 0, 1, 0xba]) && b.get(4).is_some_and(|v| matches!(v >> 4, 2 | 4..=7))
+        })
+    }
+    fn packet(&mut self, input: &mut Input) -> Option<()> {
+        let (pos, end) = (self.pos, self.end);
+        let streams = &mut self.streams;
         let b = input.peek(pos, 512).to_vec();
         let id = if b.len() >= 4 && b[..3] == [0, 0, 1] {
             b[3]
@@ -679,28 +836,27 @@ pub fn program(input: &mut Input) -> Option<Layout> {
             _ => None,
         };
         let Some(n) = n else {
-            let next = input.find(pos + 1, end, 64, |b| {
-                b.starts_with(&[0, 0, 1, 0xba])
-                    && b.get(4).is_some_and(|v| matches!(v >> 4, 2 | 4..=7))
-            });
-            let Some(p) = next else { break };
+            let Some(p) = Self::search(input, pos + 1, end) else {
+                self.pos = end;
+                return Some(());
+            };
             // Padding between sectors is not damage.
             if b.iter().take(4).any(|&v| v != 0) || p - pos > 4096 {
-                layout.damaged = true;
-                for (_, s) in &mut streams {
+                self.layout.damaged = true;
+                for s in streams {
                     s.lost |= s.length > 0
                 }
             }
-            pos = p;
-            continue;
+            self.pos = p;
+            return Some(());
         };
         let here = pos;
-        pos += n as u64;
+        self.pos += n as u64;
         if !matches!(id, 0xbd | 0xc0..=0xef | 0xfd) {
-            continue;
+            return Some(());
         }
         let Some((mut from, pts, dts)) = header(&b).filter(|h| h.0 > 0) else {
-            continue;
+            return Some(());
         };
         let mut key = id as usize;
         let mut fresh = None;
@@ -709,7 +865,7 @@ pub fn program(input: &mut Input) -> Option<Layout> {
         if id == 0xbd && !bare {
             let sub = *body.first().unwrap_or(&0);
             key = 0x100 + sub as usize;
-            let known = streams.iter().any(|s| s.0 == key);
+            let known = streams.iter().any(|s| s.id == key);
             from += match sub {
                 0x80..=0x8f | 0xc0..=0xcf => 4,
                 0xa0..=0xa7 => 7,
@@ -725,33 +881,93 @@ pub fn program(input: &mut Input) -> Option<Layout> {
                     _ => None,
                 }
             }
-        } else if !streams.iter().any(|s| s.0 == key) {
+        } else if !streams.iter().any(|s| s.id == key) {
             let more = input.peek(here + from as u64, n.saturating_sub(from));
             fresh = guess(id, more)
         }
         if let Some(t) = fresh
             && streams.len() < 64
         {
-            streams.push((key, Stream::new(t)))
+            streams.push(Stream::new(key, t))
         }
-        let Some((_, s)) = streams.iter_mut().find(|s| s.0 == key) else {
-            continue;
+        let Some(s) = streams.iter_mut().find(|s| s.id == key) else {
+            return Some(());
         };
         if matches!(s.sink, Sink::None) || from >= n {
-            continue;
+            return Some(());
         }
-        let time = pts.map_or(f64::NAN, |p| clock.at(p, dts, s.lost));
+        let time = pts.map_or(f64::NAN, |p| self.clock.at(p, dts, s.lost));
         let size = (n - from).min((end - here).saturating_sub(from as u64) as usize);
         s.begin(here + from as u64, size, time);
         let data = input.peek(here + from as u64, size).to_vec();
-        s.push(&data)?
+        s.push(&data)
     }
-    layout.tracks = streams
-        .into_iter()
-        .map(|(_, s)| s.finish(|entries, _| Joined::Chunks(entries)))
-        .collect();
-    // Titles without pictures are not program streams.
-    arrange(layout)
+    fn finish(self) -> Option<Layout> {
+        let mut layout = self.layout;
+        let streams = self.streams.into_iter();
+        layout.tracks = streams
+            .map(|s| s.finish(|entries, _| Joined::Chunks(entries)))
+            .collect();
+        // Titles without pictures are not program streams.
+        arrange(layout)
+    }
+}
+impl Walk for Program {
+    fn step(&mut self, input: &mut Input) -> Option<bool> {
+        index::active()?;
+        for _ in 0..64 {
+            if self.pos + 4 > self.end {
+                if !std::mem::replace(&mut self.ended, true) {
+                    self.streams.iter_mut().try_for_each(Stream::flush)?
+                }
+                return Some(false);
+            }
+            self.packet(input)?
+        }
+        Some(true)
+    }
+    fn last(&self) -> f64 {
+        self.clock.seconds()
+    }
+    fn place(&self) -> u64 {
+        self.pos
+    }
+    fn damaged(&self) -> bool {
+        self.layout.damaged
+    }
+    fn steady(&self) -> bool {
+        self.clock.steady()
+    }
+    fn layout(&self, _: &mut Input) -> Option<Layout> {
+        Self {
+            layout: self.layout.clone(),
+            streams: self.streams.iter().map(Stream::part).collect(),
+            clock: Clock::default(),
+            ..*self
+        }
+        .finish()
+    }
+    fn enter(&self, input: &mut Input, pos: u64) -> Option<Box<dyn Walk>> {
+        let pos = match pos {
+            0 => 0,
+            _ => Self::search(input, pos, self.end)?,
+        };
+        let mut layout = self.layout.clone();
+        layout.damaged = false;
+        Some(Box::new(Self {
+            layout,
+            pos,
+            end: self.end,
+            streams: self.streams.iter().map(|s| s.enter()).collect(),
+            clock: self.clock.enter(),
+            ended: false,
+        }))
+    }
+}
+pub fn program(input: &mut Input) -> Option<Layout> {
+    let mut walk = Program::new(input);
+    while walk.step(input)? {}
+    walk.finish()
 }
 /// First picture of a menu on a DVD, with the video data from there on. Menus
 /// may also contain sound and motion.
