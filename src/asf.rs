@@ -2,6 +2,7 @@ use crate::system::MediaFile as File;
 // Microsoft ASF 01.20.05 sections 3, 5.2 and 9.
 // Map selected payloads to the existing seekable elementary stream.
 use super::{
+    demux::Input,
     pieces::{Elementary, Track},
     *,
 };
@@ -9,6 +10,10 @@ use std::{
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
+mod quick;
+#[cfg(test)]
+pub(super) use quick::{audible, late, offset};
+pub(super) use quick::{follow, partly, quick, reach, read_rest};
 const HEADER: [u8; 16] = [
     0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0, 0xaa, 0, 0x62, 0xce, 0x6c,
 ];
@@ -24,6 +29,8 @@ const VIDEO: [u8; 16] = [
 const AUDIO: [u8; 16] = [
     0x40, 0x9e, 0x69, 0xf8, 0x4d, 0x5b, 0xcf, 0x11, 0xa8, 0xfd, 0, 0x80, 0x5f, 0x5c, 0x44, 0x2b,
 ];
+/// Bytes of a block of Windows Media Audio that an index needs.
+const HEAD: usize = 5;
 fn q(b: &[u8], p: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(p..p + 8)?.try_into().ok()?))
 }
@@ -38,7 +45,17 @@ fn number(b: &mut &[u8], ty: u8) -> Option<usize> {
     v[..n].copy_from_slice(take(b, n)?);
     Some(u32::from_le_bytes(v) as usize)
 }
+/// The pictures or the sound of a file.
+#[derive(Clone)]
 struct Parser {
+    /// The latest presentation time.
+    last_ms: usize,
+    /// Reading began inside a file, and nothing useful has come yet.
+    waiting: bool,
+    /// What belongs to complete objects: entries, bytes and pictures.
+    complete: (usize, u64, usize),
+    /// The first bytes of each block of sound.
+    heads: Vec<[u8; HEAD]>,
     first_ms: Option<usize>,
     frame_prefix: Option<u32>,
     startup: [Option<usize>; 3],
@@ -82,15 +99,57 @@ impl Parser {
         }
     }
 
-    fn add(&mut self, offset: u64, len: usize) -> Option<()> {
+    fn new(id: usize, fmt: Vec<u8>, video: bool) -> Self {
+        Self {
+            last_ms: 0,
+            waiting: false,
+            complete: (0, 0, 0),
+            heads: vec![],
+            first_ms: None,
+            frame_prefix: None,
+            startup: [None; 3],
+            pictures: video.then(Vec::new),
+            id,
+            fmt,
+            track: Track::default(),
+            remaining: 0,
+            size: 0,
+        }
+    }
+    fn windows_audio(&self) -> bool {
+        matches!(short(&self.fmt, 0), Some(0x160 | 0x161)) && self.pictures.is_none()
+    }
+    fn add(&mut self, offset: u64, data: &[u8]) -> Option<()> {
+        let len = data.len();
         if len == 0 || self.track.entries.len() >= 4_000_000 {
             return None;
         }
+        if self.windows_audio()
+            && let Some(stride @ HEAD..) = short(&self.fmt, 12)
+        {
+            // A block may continue in the next packet.
+            let from = self.track.length as usize;
+            let mut at = 0;
+            while at < len {
+                let (block, inside) = ((from + at) / stride, (from + at) % stride);
+                if inside < HEAD {
+                    self.heads.resize(block + 1, [0; HEAD]);
+                    let n = (HEAD - inside).min(len - at);
+                    self.heads[block][inside..inside + n].copy_from_slice(&data[at..at + n])
+                }
+                at += stride - inside
+            }
+        }
         self.track.entries.push((self.track.length, offset, 0));
         self.track.length += len as u64;
+        if self.remaining == 0 {
+            let pictures = self.pictures.as_ref().map_or(0, Vec::len);
+            self.complete = (self.track.entries.len(), self.track.length, pictures)
+        }
         Some(())
     }
     fn picture(&mut self, stream: usize, time: usize, payload: &[u8], size: usize) -> Option<()> {
+        self.last_ms = self.last_ms.max(time);
         self.first_ms.get_or_insert(time);
         if self.startup[2].is_none()
             && self.pictures.is_none()
@@ -117,6 +176,11 @@ impl Parser {
             v.push((start, time, end, key && !bidir, bidir));
         }
         Some(())
+    }
+    /// Whether an object is a picture that needs no other one.
+    fn key(&self, stream: usize, payload: &[u8]) -> bool {
+        let kind = vc1(&self.fmt).map(|d| d.kind(payload));
+        stream & 128 != 0 && kind.is_none_or(|k| k == Some(1))
     }
     fn packet(&mut self, base: u64, packet: &[u8]) -> Option<()> {
         let mut b = packet;
@@ -163,6 +227,13 @@ impl Parser {
             if stream & 127 != self.id {
                 continue;
             }
+            if self.waiting {
+                // Sound can begin with any object, pictures with a key one.
+                if n != 1 && offset != 0 || self.pictures.is_some() && !self.key(stream, payload) {
+                    continue;
+                }
+                self.waiting = false
+            }
             if n == 1 {
                 if self.remaining != 0 {
                     return None;
@@ -174,7 +245,7 @@ impl Parser {
                     let part = take(&mut payload, count)?;
                     self.picture(stream, time, part, count)?;
                     time = time.checked_add(rep[0] as usize)?;
-                    self.add(start, count)?;
+                    self.add(start, part)?;
                 }
             } else {
                 if n >= 8 {
@@ -212,26 +283,40 @@ impl Parser {
                     }
                 }
                 self.remaining = self.remaining.checked_sub(len)?;
-                self.add(pos, len)?;
+                self.add(pos, payload)?;
             }
         }
         b.is_empty().then_some(())
     }
-    fn parse(mut r: impl Read, video: bool) -> Option<Self> {
-        let mut h = [0; 30];
-        r.read_exact(&mut h).ok()?;
+}
+/// Reads the pictures and the sound of a file packet by packet.
+#[derive(Clone)]
+struct Film {
+    /// Nothing once a packet did not follow the rules.
+    video: Option<Parser>,
+    audio: Option<Parser>,
+    /// The first packet, their size and how many there are.
+    base: u64,
+    size: usize,
+    count: u64,
+    /// The next packet.
+    next: u64,
+}
+type Get<'a> = &'a mut dyn FnMut(u64, usize) -> Option<Vec<u8>>;
+impl Film {
+    fn open(get: Get) -> Option<Self> {
+        let h = get(0, 30)?;
         if h[..16] != HEADER {
             return None;
         }
-        let mut pos = q(&h, 16)?;
+        let pos = q(&h, 16)?;
         if !(30..=16 * 1024 * 1024).contains(&pos) {
             return None;
         }
-        let mut header = vec![0; pos as usize - 30];
-        r.read_exact(&mut header).ok()?;
+        let header = get(30, pos as usize - 30)?;
         let mut b = &header[..];
         let mut size = 0;
-        let mut sel = None;
+        let (mut video, mut audio) = (None, None);
         for _ in 0..le(&h, 24)? {
             let n = usize::try_from(q(b, 16)?).ok()?;
             if n < 24 {
@@ -243,53 +328,13 @@ impl Parser {
                 if size != le(obj, 96)? || !(16..=2 * 1024 * 1024).contains(&size) {
                     return None;
                 }
-            } else if obj[..16] == STREAM
-                && obj.get(24..40)? == (if video { VIDEO } else { AUDIO })
-                && sel.is_none()
-            {
-                let id = short(obj, 72)?;
-                if id & 0x8000 != 0 || id & 127 == 0 {
-                    continue;
-                }
-                let fmt = obj.get(78..78 + le(obj, 64)?)?;
-                if video {
-                    if matches!(fmt.get(27..31)?, b"WMV1" | b"WMV2" | b"WMV3" | b"WVC1")
-                        && fmt.len() >= 51
-                    {
-                        sel = Some((id & 127, fmt.to_vec()))
-                    }
-                    continue;
-                }
-                let correction = obj.get(78 + fmt.len()..78 + fmt.len() + le(obj, 68)?)?;
-                if correction.first().is_some_and(|v| *v > 1) {
-                    continue;
-                }
-                let Some(format) = wave_format(fmt) else {
-                    continue;
-                };
-                let fmt = format.as_ref();
-                if matches!(
-                    short(fmt, 0)?,
-                    1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 10 | 0x160..=0x163
-                ) {
-                    sel = Some((id & 127, fmt.to_vec()))
-                }
+            } else if obj[..16] == STREAM && obj.get(24..40)? == VIDEO && video.is_none() {
+                video = Self::stream(obj, true)?
+            } else if obj[..16] == STREAM && obj.get(24..40)? == AUDIO && audio.is_none() {
+                audio = Self::stream(obj, false)?
             }
         }
-        let (id, fmt) = sel?;
-        let mut p = Self {
-            first_ms: None,
-            frame_prefix: None,
-            startup: [None; 3],
-            pictures: video.then(Vec::new),
-            id,
-            fmt,
-            track: Track::default(),
-            remaining: 0,
-            size: 0,
-        };
-        let mut data = [0; 50];
-        r.read_exact(&mut data).ok()?;
+        let data = get(pos, 50)?;
         if size == 0 || data[0] != 0x36 || data[1..16] != HEADER[1..] {
             return None;
         }
@@ -297,15 +342,108 @@ impl Parser {
         if count.checked_mul(size as u64)?.checked_add(50)? != q(&data, 16)? {
             return None;
         }
-        pos += 50;
-        let mut packet = vec![0; size];
-        for _ in 0..count {
-            index::active()?;
-            r.read_exact(&mut packet).ok()?;
-            p.packet(pos, &packet)?;
-            pos += size as u64;
+        Some(Self {
+            video,
+            audio,
+            base: pos + 50,
+            size,
+            count,
+            next: 0,
+        })
+    }
+    /// The parser for a stream if its codec is known.
+    fn stream(obj: &[u8], video: bool) -> Option<Option<Parser>> {
+        let id = short(obj, 72)?;
+        if id & 0x8000 != 0 || id & 127 == 0 {
+            return Some(None);
         }
-        (p.remaining == 0 && p.track.length > 0).then_some(p)
+        let fmt = obj.get(78..78 + le(obj, 64)?)?;
+        let found = |fmt: &[u8]| Some(Parser::new(id & 127, fmt.to_vec(), video));
+        if video {
+            let known = matches!(fmt.get(27..31)?, b"WMV1" | b"WMV2" | b"WMV3" | b"WVC1");
+            return Some(found(fmt).filter(|_| known && fmt.len() >= 51));
+        }
+        let correction = obj.get(78 + fmt.len()..78 + fmt.len() + le(obj, 68)?)?;
+        if correction.first().is_some_and(|v| *v > 1) {
+            return Some(None);
+        }
+        let Some(format) = wave_format(fmt) else {
+            return Some(None);
+        };
+        let known = matches!(
+            short(&format, 0)?,
+            1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x2000 | 10 | 0x160..=0x163
+        );
+        Some(found(&format).filter(|_| known))
+    }
+    /// Read one packet. False at the end.
+    fn step(&mut self, get: Get) -> Option<bool> {
+        if self.next >= self.count {
+            return Some(false);
+        }
+        index::active()?;
+        let pos = self.base + self.next * self.size as u64;
+        let packet = get(pos, self.size)?;
+        self.next += 1;
+        for part in [&mut self.video, &mut self.audio] {
+            if let Some(p) = part
+                && p.packet(pos, &packet).is_none()
+            {
+                *part = None
+            }
+        }
+        Some(true)
+    }
+    /// Pictures and sound of a whole file.
+    fn read(get: Get) -> Option<[Option<Parser>; 2]> {
+        let mut film = Self::open(get)?;
+        while film.step(get)? {}
+        let whole = |p: &Parser| p.remaining == 0 && p.track.length > 0;
+        Some([film.video, film.audio].map(|p| p.filter(whole)))
+    }
+    fn file(input: &mut Input) -> Option<[Option<Parser>; 2]> {
+        input.read_ahead();
+        Self::read(&mut |pos, n| Some(input.get(pos, n)?.to_vec()))
+    }
+    fn memory(b: &[u8]) -> Option<[Option<Parser>; 2]> {
+        Self::read(&mut |pos, n| {
+            let pos = usize::try_from(pos).ok()?;
+            Some(b.get(pos..pos.checked_add(n)?)?.to_vec())
+        })
+    }
+}
+/// A stream of sound whose first bytes in every block are known already.
+struct Peeks<'a> {
+    heads: &'a [[u8; HEAD]],
+    stride: u64,
+    input: &'a mut BufReader<Elementary>,
+    pos: u64,
+}
+impl Read for Peeks<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let at = (self.pos % self.stride.max(1)) as usize;
+        let head = self.heads.get((self.pos / self.stride.max(1)) as usize);
+        if let Some(head) = head
+            && at + out.len() <= HEAD
+        {
+            out.copy_from_slice(&head[at..at + out.len()]);
+            self.pos += out.len() as u64;
+            return Ok(out.len());
+        }
+        self.input.seek(SeekFrom::Start(self.pos))?;
+        let n = self.input.read(out)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for Peeks<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(n) => self.pos.saturating_add_signed(n),
+            SeekFrom::End(_) => self.input.seek(to)?,
+        };
+        Ok(self.pos)
     }
 }
 enum Audio {
@@ -323,8 +461,8 @@ pub(crate) struct Reader {
     delay: usize,
 }
 impl Reader {
-    pub(crate) fn open(path: &Path, r: impl Read) -> Option<(Self, u64)> {
-        let p = Parser::parse(r, false)?;
+    /// The sound goes on after what is known of it if it is `open`.
+    fn new(path: &Path, p: Parser, open: bool) -> Option<(Self, u64)> {
         let first_ms = p.audio_start()?;
         let rate = le(&p.fmt, 4)? as u32;
         if rate == 0 {
@@ -339,12 +477,18 @@ impl Reader {
                 (Audio::Voice(Box::new(t)), n as u64)
             }
             0x162 | 0x163 => {
-                let t = wmapro::Track::new(&p.fmt, end, &mut input, 0)?;
+                let t = wmapro::Track::known(&p.fmt, end, &mut input, 0, open)?;
                 let n = t.count();
                 (Audio::Pro(t), n as u64)
             }
             0x160 | 0x161 => {
-                let t = wma::Track::new(&p.fmt, end, &mut input, 0)?;
+                let mut peeks = Peeks {
+                    heads: &p.heads,
+                    stride: short(&p.fmt, 12)? as u64,
+                    input: &mut input,
+                    pos: 0,
+                };
+                let t = wma::Track::new(&p.fmt, end, &mut peeks, 0)?;
                 let count = t.count();
                 (Audio::Wma(t), count as u64)
             }
@@ -450,9 +594,13 @@ struct Pictures {
     w: usize,
     h: usize,
     codec: Codec,
+    /// Presentation times in milliseconds, in coding order.
+    times: Vec<usize>,
 }
 impl Pictures {
-    fn new(p: &mut Parser, audio_start: Option<usize>) -> Option<Self> {
+    /// `black` is the time from which there is none before the first picture.
+    /// Everything counts from `origin`.
+    fn new(p: &mut Parser, black: Option<usize>, origin: usize) -> Option<Self> {
         let mut frames = p.pictures.take()?;
         if frames.is_empty() || frames.windows(2).any(|v| v[0].1 >= v[1].1) {
             return None;
@@ -463,13 +611,16 @@ impl Pictures {
             25.
         };
         // An empty byte range represents black before the first picture.
-        if let Some(t) = audio_start.filter(|&t| t < frames[0].1) {
+        if let Some(t) = black.filter(|&t| t < frames[0].1) {
             frames.insert(0, (0, t, 0, true, false));
         }
-        let (timeline, _) = Timeline::ordered(
-            frames.iter().map(|f| f.1 as f64 / 1000.).collect(),
-            1. / fps,
-        )?;
+        let times: Vec<usize> = frames.iter().map(|f| f.1).collect();
+        let starts: Option<Vec<f64>> = (times.iter())
+            .map(|t| Some(t.checked_sub(origin)? as f64 / 1000.))
+            .collect();
+        let starts = starts?;
+        let end = starts.last()? + 1. / fps;
+        let timeline = Timeline::new(starts, end);
         let mut offsets = Vec::<Picture>::with_capacity(frames.len());
         // Decode the future anchor before its dependent B pictures. Keep
         // each B run ahead of that anchor on the presentation timeline.
@@ -515,6 +666,7 @@ impl Pictures {
         Some(Self {
             offsets,
             display,
+            times,
             timeline,
             fps,
             w: le(&p.fmt, 0)?,
@@ -561,38 +713,60 @@ pub(crate) struct Video {
     current: Option<usize>,
     decoded_from: usize,
     codec: Codec,
+    /// Only a part of the file is known so far.
+    quick: Option<Box<quick::Quick>>,
+}
+/// Pictures with sound, or sound alone.
+pub(crate) enum Known {
+    Video(Box<Video>),
+    Audio(Box<Reader>, u64),
+}
+pub(crate) fn open(path: &Path, input: &mut Input) -> Option<Known> {
+    let [video, audio] = Film::file(input)?;
+    let audio = audio.and_then(|p| Reader::new(path, p, false));
+    let Some(p) = video else {
+        return audio.map(|(a, n)| Known::Audio(Box::new(a), n));
+    };
+    Video::new(path, p, audio, None, false).map(|v| Known::Video(Box::new(v)))
 }
 impl Video {
-    pub(crate) fn open(path: &Path, file: &mut BufReader<File>) -> Option<(Self, u64)> {
-        let mut p = Parser::parse(&mut *file, true)?;
-        file.rewind().ok()?;
-        let mut audio = Reader::open(path, file);
+    fn new(
+        path: &Path,
+        mut p: Parser,
+        mut audio: Option<(Reader, u64)>,
+        origin: Option<usize>,
+        inside: bool,
+    ) -> Option<Self> {
+        let heard = audio.as_ref().map(|a| a.0.first_ms);
+        let seen = p.first_ms?;
+        let origin = origin.unwrap_or(heard.map_or(seen, |t| t.min(seen)));
         if let Some((a, count)) = &mut audio {
-            a.delay = silent_samples(a.first_ms, p.first_ms?, a.rate)?;
+            a.delay = silent_samples(a.first_ms, origin, a.rate)?;
             *count = count.checked_add(a.delay as u64)?;
         }
-        let pictures = Pictures::new(&mut p, audio.as_ref().map(|a| a.0.first_ms))?;
-        let n = pictures.offsets.len();
+        let pictures = Pictures::new(&mut p, heard.filter(|_| !inside), origin)?;
         let input = BufReader::new(Elementary::open(path, p.track)?);
         let codec = pictures.codec.clone();
-        Some((
-            Self {
-                pictures,
-                input,
-                audio,
-                current: None,
-                decoded_from: 0,
-                codec,
-            },
-            n as u64,
-        ))
+        Some(Self {
+            pictures,
+            input,
+            audio,
+            current: None,
+            decoded_from: 0,
+            codec,
+            quick: None,
+        })
+    }
+    pub(crate) fn count(&self) -> usize {
+        self.pictures.offsets.len()
     }
     pub(crate) fn duration(&self, m: &Media) -> f64 {
-        self.pictures.timeline.duration(0, self.pictures.fps).max(
+        let known = self.pictures.timeline.duration(0, self.pictures.fps).max(
             self.audio
                 .as_ref()
                 .map_or(0., |a| a.1 as f64 / m.rate as f64),
-        )
+        );
+        self.quick.as_ref().map_or(known, |q| q.duration(known))
     }
     pub(crate) fn sample(&mut self, m: &mut Media, n: usize) -> Option<()> {
         if let Some((audio, count)) = &mut self.audio {
@@ -610,6 +784,7 @@ impl Video {
         Some(())
     }
     pub(crate) fn load(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        let n = n.min(self.count() - 1);
         let target = *self.pictures.offsets.get(*self.pictures.display.get(n)?)?;
         if self.current == Some(target.source) {
             return Some(());
@@ -664,16 +839,17 @@ impl Video {
     }
 }
 pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
-    let audio = Parser::parse(b, false);
+    let [video, audio] = Film::memory(b)?;
     let audio_start = audio.as_ref().and_then(Parser::audio_start);
     let mut ok = false;
     if let Some(a) = audio {
         sound(m, a, b)?;
         ok = true
     }
-    if let Some(mut p) = Parser::parse(b, true) {
+    if let Some(mut p) = video {
+        let seen = p.first_ms?;
         if let Some(t) = audio_start {
-            let delay = silent_samples(t, p.first_ms?, m.rate)?;
+            let delay = silent_samples(t, seen, m.rate)?;
             let size = m.samples.len().checked_add(delay)?;
             if size > LIMIT / 8 {
                 return None;
@@ -681,7 +857,11 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             m.samples.resize(size, [0.; 2]);
             m.samples.rotate_right(delay);
         }
-        let pictures = Pictures::new(&mut p, audio_start)?;
+        let pictures = Pictures::new(
+            &mut p,
+            audio_start,
+            audio_start.map_or(seen, |t| t.min(seen)),
+        )?;
         let mut data = Vec::new();
         for (i, &(start, pos, _)) in p.track.entries.iter().enumerate() {
             let end = p.track.entries.get(i + 1).map_or(p.track.length, |e| e.0);
@@ -716,17 +896,7 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
 mod tests {
     use super::*;
     fn parser() -> Parser {
-        Parser {
-            first_ms: None,
-            frame_prefix: None,
-            startup: [None; 3],
-            pictures: None,
-            id: 1,
-            fmt: vec![],
-            track: Track::default(),
-            remaining: 0,
-            size: 0,
-        }
+        Parser::new(1, vec![], false)
     }
     #[test]
     fn compressed_subpayloads() {

@@ -172,7 +172,10 @@ impl Start {
             Way::Nothing => None,
             Way::Search(seed, marks) => {
                 input.stride(1 << 16);
-                let place = search(input, &**seed, marks, self.end, time);
+                let limit = (input.len, self.end);
+                let place = search(marks, limit, time, 1., &mut |pos| {
+                    stamp(input, &**seed, pos)
+                });
                 input.read_ahead();
                 let place = place?;
                 Some((seed.enter(input, place)?, place > 0))
@@ -180,31 +183,34 @@ impl Start {
         }
     }
 }
-fn search(
-    input: &mut Input,
-    seed: &dyn Walk,
+/// The last known place before a time, once there is one that is close.
+/// `limit` is the end of the file, `second` that much time, and `stamp` finds
+/// the time at a place.
+pub(crate) fn search(
     marks: &mut Vec<(u64, f64)>,
-    end: f64,
+    limit: (u64, f64),
     time: f64,
+    second: f64,
+    stamp: &mut dyn FnMut(u64) -> Option<f64>,
 ) -> Option<u64> {
     for turn in 0.. {
         let i = marks.partition_point(|m| m.1 <= time);
         let Some(low) = i.checked_sub(1).map(|i| marks[i]) else {
             break;
         };
-        let high = marks.get(i).copied().unwrap_or((input.len, end));
+        let high = marks.get(i).copied().unwrap_or(limit);
         let room = high.0 - low.0;
-        if time - low.1 < 1. || room < 1 << 18 || turn == 24 {
+        if time - low.1 < second || room < 1 << 18 || turn == 24 {
             return Some(low.0);
         }
         // Where it should be if the rate were constant, or else the middle.
         let part = if turn % 3 == 2 {
             0.5
         } else {
-            ((time - 0.5 - low.1) / (high.1 - low.1)).clamp(0.02, 0.98)
+            ((time - second / 2. - low.1) / (high.1 - low.1)).clamp(0.02, 0.98)
         };
         let pos = low.0 + (room as f64 * part) as u64;
-        let found = stamp(input, seed, pos);
+        let found = stamp(pos);
         index::active()?;
         marks.insert(i, (pos, found.unwrap_or(high.1).clamp(low.1, high.1)))
     }

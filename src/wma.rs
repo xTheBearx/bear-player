@@ -689,6 +689,23 @@ impl Track {
         }
         Some((active, first_active))
     }
+    /// The first sample that begins in the block with this byte.
+    pub(crate) fn at(&self, byte: u64) -> Option<usize> {
+        let block = usize::try_from(byte / self.stride as u64).ok()?;
+        let frame = match self.starts.is_empty() {
+            true => block,
+            false => self.starts.get(block)?.0,
+        };
+        Some(frame * self.n)
+    }
+    /// Take over the states that are known for a part of this stream, which
+    /// begins at a byte.
+    pub(crate) fn resume(&mut self, part: &Self, byte: u64) {
+        let block = (byte / self.stride as u64) as usize;
+        let known = part.checkpoints.iter();
+        self.checkpoints
+            .extend(known.map(|(i, h)| (i + block, h.clone())))
+    }
     pub(crate) fn count(&self) -> usize {
         (self.frames - 1) * self.n
     }

@@ -84,14 +84,8 @@ impl Stream {
                 (Layout::Audio(Box::new(c)), 0, 1, count as u64)
             }
             [0x30, 0x26, 0xb2, 0x75] => {
-                file.rewind().ok()?;
-                if let Some((v, n)) = asf::Video::open(path, &mut file) {
-                    (Layout::Wmv(Box::new(v)), 0, 1, n)
-                } else {
-                    file.rewind().ok()?;
-                    let (a, n) = asf::Reader::open(path, &mut file)?;
-                    (Layout::Asf(Box::new(a)), 0, 1, n)
-                }
+                let mut input = demux::Input::new(Box::new(File::open(path).ok()?))?;
+                return Self::film(path, &mut input);
             }
             b"OggS" => {
                 let head = read(&mut file, 0, end.min(4096) as usize)?;
@@ -197,7 +191,42 @@ impl Stream {
             count: (len / stride as u64) as usize,
         })
     }
+    /// A film or sound in an ASF file.
+    fn film(path: &Path, input: &mut demux::Input) -> Option<Self> {
+        let (layout, count) = match asf::open(path, input)? {
+            asf::Known::Video(v) => {
+                let count = v.count();
+                (Layout::Wmv(v), count)
+            }
+            asf::Known::Audio(a, n) => (Layout::Asf(a), usize::try_from(n).ok()?),
+        };
+        Self::known(path, layout, count)
+    }
+    fn known(path: &Path, layout: Layout, count: usize) -> Option<Self> {
+        (count > 0).then_some(Self {
+            file: BufReader::new(File::open(path).ok()?),
+            layout,
+            base: 0,
+            stride: 1,
+            count,
+        })
+    }
+    pub(super) fn wmv(&self) -> Option<&asf::Video> {
+        match &self.layout {
+            Layout::Wmv(v) => Some(v),
+            _ => None,
+        }
+    }
+    pub(super) fn wmv_mut(&mut self) -> Option<&mut asf::Video> {
+        match &mut self.layout {
+            Layout::Wmv(v) => Some(v),
+            _ => None,
+        }
+    }
     fn fill(&mut self, m: &mut Media, n: usize) -> Option<()> {
+        if let Layout::Wmv(v) = &mut self.layout {
+            return v.load(m, n);
+        }
         let n = n.min(self.count - 1);
         if let Layout::Voice(t) = &mut self.layout {
             return t.load(m, n);
@@ -207,9 +236,6 @@ impl Stream {
         }
         if let Layout::Wma(t) = &mut self.layout {
             return t.load(&mut self.file, self.base, m, n);
-        }
-        if let Layout::Wmv(v) = &mut self.layout {
-            return v.load(m, n);
         }
         if let Layout::Asf(a) = &mut self.layout {
             return a.load(m, n);
@@ -284,6 +310,31 @@ impl Stream {
     }
 }
 impl Media {
+    /// A film in an ASF file, of which only a part may be known.
+    pub(super) fn wmv(path: &Path, video: asf::Video) -> Option<Self> {
+        let count = video.count();
+        let mut s = Stream::known(path, Layout::Wmv(Box::new(video)), count)?;
+        let mut m = Self::default();
+        s.fill(&mut m, 0)?;
+        m.stream = Some(s);
+        Some(m)
+    }
+    pub(super) fn into_wmv(self) -> Option<Box<asf::Video>> {
+        match self.stream?.layout {
+            Layout::Wmv(v) => Some(v),
+            _ => None,
+        }
+    }
+    /// All of an ASF file, read without haste.
+    pub(super) fn wmv_whole(path: &Path) -> Option<Self> {
+        let mut input = demux::Input::new(Box::new(File::open(path).ok()?))?;
+        input.be_gentle();
+        let mut s = Stream::film(path, &mut input)?;
+        let mut m = Self::default();
+        s.fill(&mut m, 0)?;
+        m.stream = Some(s);
+        Some(m)
+    }
     pub fn playback(path: &Path) -> Result<Self, String> {
         if let Some(mut s) = Stream::probe(path) {
             let mut m = Self::default();

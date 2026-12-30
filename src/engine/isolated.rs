@@ -1068,7 +1068,9 @@ mod part_tests {
         };
         let folder = path.parent().unwrap();
         assert_eq!(facts.details.get("File", "Folder"), folder.to_str());
-        assert!(facts.details.get("Video", "Pictures").is_some());
+        // Films in ASF files are not counted.
+        let counted = path.extension().is_none_or(|e| e != "wmv");
+        assert!(!counted || facts.details.get("Video", "Pictures").is_some());
         assert_eq!(m.duration(), end);
         // The timeline of the whole file arrives with the next part.
         for from in [1., end * 0.8, end * 0.5] {

@@ -52,7 +52,7 @@ python tests/codecs.py
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. `tests/matrix.py` checks wrapper and codec combinations. `tests/codecs.py` compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
 
-`tests/quick.py` compares Matroska films that start before they have been read completely with a complete reading, picture by picture. `tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
+`tests/quick.py` compares films that start before they have been read completely with a complete reading, picture by picture, for each container that can do so. `tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
@@ -453,9 +453,22 @@ The Linux suite exercises pause, forward and backward seek, resume, and track sw
 
 When playback falls behind, the player presents successive frames without the normal loop delay and limits queued audio lead. Sustained overload can slow playback or interrupt audio. A loader thread indexes media. A separate worker owns the active decoder. New open and seek requests replace pending ones and discard stale results. Large scans check for cancellation between blocks. An individual decode or file read can still delay a replacement. This is local playback only. Supported MKV and WebM files can exceed 512 MiB. The index accepts unknown-length segments and clusters, Xiph, fixed-size and EBML audio lacing, Motion JPEG video and PCM audio. `Media::open` uses indexed playback for large files. Whole-file decoding retains separate 512 MiB input, sample and frame limits. Use trusted files. Validation is incomplete, memory usage can exceed those limits, and unusual content can produce audible artifacts at extreme speeds.
 
-### Quick start of Matroska films
+### Quick start of films
 
-Matroska and WebM films of 16 MB and more start before all of the file has been read. The player begins with the first seconds, jumps by the seek table of the file, and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done. Files without a seek table, damaged files, partial downloads and files whose sound begins later than the picture are read completely first. The [restricted decoder](src/engine/isolated.rs) does the same: it sends what becomes known with the next part of the film, and the desktop asks it for the rest every quarter of a second, also while the film is paused.
+Films of 16 MB and more start before all of the file has been read. The player begins with the first seconds and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done.
+
+| Container | How a jump finds its place before the rest is known |
+| --- | --- |
+| Matroska, WebM | Seek table of the file |
+| AVI | Index at the end of the file or its OpenDML parts, after some entries were checked |
+| MPEG-TS, M2TS, MPEG-PS, VOB, FLV, Ogg | Time stamps, by looking at a few places in the file |
+| WMV, ASF | Time stamps as well |
+
+MP4 has a complete index and needs none of this. [demux/start.rs](src/demux/start.rs) finds the places, and [movie/quick.rs](src/movie/quick.rs) puts more and more of the file in place of what was known before without a visible change. [asf/quick.rs](src/asf/quick.rs) does the same for ASF, which has a reader of its own.
+
+A jump waits for the rest of the file if the time stamps start anew somewhere, as in recordings that were joined, if the file has no usable index, or if the sound needs its beginning, like WMA 1 and WMA Professional. Damaged files, partial downloads and files whose sound begins later than the picture are read completely first.
+
+The [restricted decoder](src/engine/isolated.rs) starts films in the same way: it sends what becomes known with the next part of the film, and the desktop asks it for the rest every quarter of a second, also while the film is paused.
 
 ### Partly downloaded files
 

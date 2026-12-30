@@ -3,7 +3,10 @@
 // other in the same order as in the whole file, so the complete list can take
 // their place later without anybody noticing.
 use super::*;
-use crate::demux::start::{Start, Walk, begin};
+use crate::{
+    asf,
+    demux::start::{Start, Walk, begin},
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -451,15 +454,56 @@ impl Movie {
         None
     }
 }
+/// Open all of a file on another thread until `stop` is set.
+pub(crate) fn rest(
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    open: impl FnOnce() -> Result<Media, String> + Send + 'static,
+) -> Option<(Receiver<Box<Media>>, Receiver<Facts>)> {
+    let (send, whole) = mpsc::channel();
+    let (tell, facts) = mpsc::channel();
+    let work = move || {
+        let done = index::interruptible(stop, || {
+            let mut m = open()?;
+            let facts = Facts {
+                duration: m.duration(),
+                tracks: m.audio_tracks(),
+                captions: m.subtitle_tracks().to_vec(),
+                languages: m.languages().to_vec(),
+                chapters: m.chapters().to_vec(),
+                fonts: m.take_fonts(),
+                missing: m.missing().to_vec(),
+                notice: m.notice().map(String::from),
+                details: crate::details(&path, Some(&mut m)),
+            };
+            Ok((facts, m))
+        });
+        if let Ok((facts, m)) = done {
+            let _ = send.send(Box::new(m));
+            let _ = tell.send(facts);
+        }
+    };
+    let thread = std::thread::Builder::new().name("bear-index".into());
+    thread.stack_size(8 << 20).spawn(work).ok()?;
+    Some((whole, facts))
+}
 impl Media {
     /// Open a file for playback, by a part of it if possible. Then `reach` has
     /// to come before each jump, and `follow` before each picture.
     pub fn playback_soon(path: &Path, track: usize) -> Result<Self, String> {
         Self::soon(path, track, LEAST)
     }
-    pub(crate) fn soon(path: &Path, track: usize, least: u64) -> Result<Self, String> {
+    /// The same for files of at least so many bytes. Tests have small ones.
+    #[doc(hidden)]
+    pub fn soon(path: &Path, track: usize, least: u64) -> Result<Self, String> {
         if !network::remote(path)
             && let Some(m) = Movie::quick(path, track, least)
+        {
+            return Ok(m);
+        }
+        if track == 0
+            && !network::remote(path)
+            && let Some(m) = asf::quick(path, least)
         {
             return Ok(m);
         }
@@ -469,6 +513,10 @@ impl Media {
     /// Whether only a part of the file is known.
     pub fn partly(&self) -> bool {
         self.movie.as_ref().is_some_and(|a| a.quick.is_some())
+            || self
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.wmv().is_some_and(asf::partly))
     }
     /// The captions that are known by now, if there are others than before.
     pub fn fresh_captions(&mut self) -> Option<Vec<Vec<text::Cue>>> {
@@ -478,40 +526,26 @@ impl Media {
     }
     /// Read the rest of the file on another thread until `stop` is set.
     pub fn read_rest(&mut self, stop: Arc<AtomicBool>) -> Option<Receiver<Facts>> {
+        if let Some(s) = &mut self.stream {
+            return asf::read_rest(s.wmv_mut()?, stop);
+        }
         let a = self.movie.as_mut()?;
         let q = a.quick.as_mut()?;
         q.stop = stop.clone();
         let (path, selected, origin) = (q.path.clone(), q.selected, a.origin);
-        let (send, whole) = mpsc::channel();
-        let (tell, facts) = mpsc::channel();
-        let work = move || {
-            let done = index::interruptible(stop, || {
-                let mut m = Movie::whole(&path, selected, origin, true)?;
-                let facts = Facts {
-                    duration: m.duration(),
-                    tracks: m.audio_tracks(),
-                    captions: m.subtitle_tracks().to_vec(),
-                    languages: m.languages().to_vec(),
-                    chapters: m.chapters().to_vec(),
-                    fonts: m.take_fonts(),
-                    missing: m.missing().to_vec(),
-                    notice: m.notice().map(String::from),
-                    details: crate::details(&path, Some(&mut m)),
-                };
-                Ok((facts, m))
-            });
-            if let Ok((facts, m)) = done {
-                let _ = send.send(Box::new(m));
-                let _ = tell.send(facts);
-            }
-        };
-        let thread = std::thread::Builder::new().name("bear-index".into());
-        thread.stack_size(8 << 20).spawn(work).ok()?;
+        let (whole, facts) = rest(q.path.clone(), stop, move || {
+            Movie::whole(&path, selected, origin, true)
+        })?;
         q.whole = Some(whole);
         Some(facts)
     }
     /// Prepare for playback from a time on. The timeline may be another then.
     pub fn reach(&mut self, time: f64) -> Result<(), String> {
+        if let Some(mut s) = self.stream.take() {
+            let done = s.wmv_mut().map_or(Ok(()), |v| asf::reach(v, self, time));
+            self.stream = Some(s);
+            return done;
+        }
         let Some(mut a) = self.movie.take() else {
             return Ok(());
         };
@@ -522,6 +556,12 @@ impl Media {
     /// Prepare for a picture, the next one and the sound from `sample` on.
     /// Returns how many places all pictures have moved on the timeline.
     pub fn follow(&mut self, frame: usize, sample: usize) -> Result<isize, String> {
+        if let Some(mut s) = self.stream.take() {
+            let video = s.wmv_mut();
+            let done = video.map_or(Ok(0), |v| asf::follow(v, self, frame, sample));
+            self.stream = Some(s);
+            return done;
+        }
         let Some(mut a) = self.movie.take() else {
             return Ok(0);
         };
@@ -531,6 +571,16 @@ impl Media {
     }
 }
 
+#[cfg(test)]
+impl Media {
+    fn late(&mut self) -> &mut Option<Receiver<Box<Media>>> {
+        match (&mut self.movie, &mut self.stream) {
+            (Some(a), _) => &mut a.quick.as_mut().unwrap().whole,
+            (_, Some(s)) => asf::late(s.wmv_mut().unwrap()),
+            _ => unreachable!(),
+        }
+    }
+}
 /// A file named by the environment has the same pictures and sound at the same
 /// times, wherever playback begins and whenever the rest of it becomes known.
 #[test]
@@ -539,7 +589,13 @@ fn parts_equal_the_whole() {
     let path = PathBuf::from(std::env::var_os("BEAR_FILM").unwrap());
     let mut whole = Media::playback(&path).unwrap();
     whole.enable_recovery();
-    let count = whole.movie.as_ref().unwrap().frame_count();
+    let (count, heard) = match (&whole.movie, &whole.stream) {
+        (Some(a), _) => (a.frame_count(), a.audio.is_some()),
+        (_, s) => {
+            let v = s.as_ref().unwrap().wmv().unwrap();
+            (v.count(), asf::audible(v))
+        }
+    };
     let film = whole.timeline.clone();
     let (fps, rate, end) = (whole.fps, whole.rate as f64, whole.duration());
     let sum = |b: &[u8]| {
@@ -548,6 +604,9 @@ fn parts_equal_the_whole() {
     };
     // How much later the packet at a sample begins in the whole file.
     let offset = |m: &Media, whole: &Media, sample: i64| {
+        if let (Some(a), Some(b)) = (&whole.stream, &m.stream) {
+            return -asf::offset(a.wmv().unwrap(), b.wmv().unwrap());
+        }
         let find = |m: &Media, place: Option<(u64, u64)>| {
             let a = m.movie.as_ref()?;
             let e = a.audio.as_ref()?;
@@ -574,6 +633,8 @@ fn parts_equal_the_whole() {
     } else {
         900
     };
+    // Some films need the rest for a jump.
+    let waits = std::env::var_os("BEAR_WAITS").is_some();
     // Never, at once, and after some pictures the rest is known.
     for late in [None, Some(0), Some(9), Some(70)] {
         let mut m = Media::soon(&path, 0, 0).unwrap();
@@ -584,17 +645,16 @@ fn parts_equal_the_whole() {
         }
         assert!(m.partly(), "not opened by a part");
         assert!(
-            (m.duration() - end).abs() < 0.2,
+            // It is an estimate if the time stamps are no guide.
+            (m.duration() - end).abs() < if waits { end / 2. } else { 0.2 },
             "{} instead of {end}",
             m.duration()
         );
         let facts = late.and_then(|_| m.read_rest(Arc::default()));
-        let mut facts = facts.map(|rx| (rx.recv().unwrap(), m.movie.as_mut().unwrap()));
+        let facts = facts.map(|rx| rx.recv().unwrap());
         // Hold it back until its time has come.
-        let mut held = facts
-            .as_mut()
-            .and_then(|(_, a)| a.quick.as_mut().unwrap().whole.take());
-        if let Some((f, _)) = &facts {
+        let mut held = m.late().take();
+        if let Some(f) = &facts {
             assert_eq!(f.duration, end);
             assert_eq!(f.captions, whole.subtitle_tracks())
         }
@@ -607,8 +667,8 @@ fn parts_equal_the_whole() {
             let mut real = film.frame(time, fps);
             let mut sample = (time * rate) as usize;
             for i in 0..if n == 0 { 400 } else { 90 } {
-                if late.is_some_and(|l| i == l && n == 3) {
-                    m.movie.as_mut().unwrap().quick.as_mut().unwrap().whole = held.take()
+                if late.is_some_and(|l| i == l && n == 3) && m.partly() {
+                    *m.late() = held.take()
                 }
                 let moved = m.follow(frame, sample).unwrap();
                 frame = frame.checked_add_signed(moved).unwrap();
@@ -627,7 +687,7 @@ fn parts_equal_the_whole() {
                 let mut wrong = 0f32;
                 let off = offset(&m, &whole, sample as i64);
                 assert!(off.abs() <= rate as i64 / slack, "sound is {off} off");
-                while whole.movie.as_ref().unwrap().audio.is_some() && sample < next {
+                while heard && sample < next {
                     // The times in the file are rounded.
                     let near = (sample as i64 + off).max(0) as usize;
                     let (a, b) = (m.sample(sample).unwrap(), whole.sample(near).unwrap());
@@ -645,6 +705,6 @@ fn parts_equal_the_whole() {
                 }
             }
         }
-        assert_eq!(m.partly(), late.is_none());
+        assert!(waits || m.partly() == late.is_none());
     }
 }

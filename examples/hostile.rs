@@ -197,6 +197,48 @@ fn beside(folder: &Path, file: &Path) -> PathBuf {
     }
     folder.join(file.file_name().unwrap())
 }
+/// Plays a film before all of it is known, as the player does with large ones.
+fn part(path: &Path) -> Result<(), String> {
+    let Ok(mut m) = Media::soon(path, 0, 0) else {
+        return Ok(());
+    };
+    let start = Instant::now();
+    if !m.partly() {
+        return Ok(());
+    }
+    m.enable_recovery();
+    let mut rest = None;
+    for (i, at) in [0., 0.7, 0.2, 0.95, 0.4].into_iter().enumerate() {
+        if i == 3 {
+            rest = m.read_rest(Arc::default())
+        }
+        let time = m.duration() * at;
+        m.reach(time)?;
+        let mut frame = m.timeline.frame(time, m.fps);
+        let mut sample = (time * m.rate as f64) as usize;
+        for turn in 0..12 {
+            if i == 4
+                && turn == 6
+                && let Some(rest) = rest.take()
+            {
+                let _ = rest.recv_timeout(Duration::from_secs(5));
+            }
+            // Huge pictures take their time, as some headers claim them.
+            if start.elapsed() > Duration::from_secs(2) {
+                return Ok(());
+            }
+            let moved = m.follow(frame, sample)?;
+            frame = frame.saturating_add_signed(moved);
+            m.prepare(frame)?;
+            for _ in 0..m.rate / 25 {
+                m.sample(sample)?;
+                sample += 1
+            }
+            frame += 1
+        }
+    }
+    Ok(())
+}
 /// Plays some of a file and returns how many pictures and samples there were.
 fn play(path: &Path) -> Result<(usize, usize), String> {
     let (mut pictures, mut samples) = (0, 0);
@@ -244,6 +286,7 @@ fn play(path: &Path) -> Result<(usize, usize), String> {
         }
         _ => (),
     }
+    let _ = part(path);
     let mut m = Media::playback_track(path, 0)?;
     let _: Details = bear_player::details(path, Some(&mut m));
     m.enable_recovery();

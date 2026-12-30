@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Films that start before all of the file is known must show the same pictures
 and play the same sound as after a complete reading, from any place and
-whenever the rest becomes known. The last film is played by the restricted
-process of the desktop. Needs ffmpeg. Takes about two minutes."""
+whenever the rest becomes known. The last films are played by the restricted
+process of the desktop. Needs ffmpeg. Takes about three minutes."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -25,6 +25,8 @@ JOBS = {
     "hevc.m2ts": f"{FILM} {TONE} -c:v libx265 -preset ultrafast -x265-params log-level=0:keyint=120 -c:a ac3",
     # The time stamps pass their limit after some seconds.
     "wrap.ts": f"{FILM} {TONE} -c:v mpeg2video -b:v 2M -bf 2 -g 15 -c:a mp2 -output_ts_offset 95420",
+    # The same again behind it, so that the time stamps start anew.
+    "joined.ts": f"{FILM} {TONE} {X264} -g 50 -c:a aac",
     "dvd.vob": f"{FILM} {TONE} -c:v mpeg2video -b:v 3M -bf 2 -g 15 -c:a ac3 -f vob",
     "old.mpg": f"{FILM} {TONE} -c:v mpeg1video -b:v 2M -bf 2 -g 12 -c:a mp2",
     "avc.flv": f"{FILM} {TONE} {X264} -g 100 -c:a aac",
@@ -35,13 +37,24 @@ JOBS = {
     "avc.avi": f"{FILM} {TONE} {X264} -g 100 -c:a ac3",
     "camera.avi": f"{FILM} {TONE} -c:v mjpeg -q:v 5 -pix_fmt yuvj420p -c:a pcm_s16le",
     "mpeg4.mkv": f"{FILM} {TONE} -c:v mpeg4 -bf 2 -q:v 4 -g 100 -c:a ac3",
+    "wmv2.wmv": f"{FILM} {TONE} -c:v wmv2 -q:v 4 -g 100 -c:a wmav2 -b:a 192k",
+    "wmv1.wmv": f"{FILM} {TONE} -c:v wmv1 -q:v 5 -g 60 -c:a wmav1 -b:a 192k",
+    "mp3.asf": f"{FILM} {TONE} -c:v wmv2 -q:v 5 -g 80 -c:a libmp3lame",
+    "pcm.wmv": f"{FILM} {TONE} -c:v wmv2 -q:v 5 -g 80 -c:a pcm_s16le",
+    "silent.wmv": f"{FILM} -c:v wmv2 -q:v 5 -g 80",
     "uneven.mkv": f"{FILM} {TONE} -vf select='not(mod(n\\,7))+lt(mod(n\\,50)\\,20)' -fps_mode vfr {X264} -g 60 -c:a libmp3lame",
 }
 
 
+# These have to be known completely for a jump.
+WAITS = ["joined.ts", "wmv1.wmv"]
 # Only films of 16 MB and more start by a part there.
-ISOLATED = "isolated.mkv"
-JOBS[ISOLATED] = f"{FILM} {TONE} {X264} -b:v 5M -minrate 5M -maxrate 5M -bufsize 5M -nal-hrd cbr -g 100 -c:a flac"
+ISOLATED = {
+    "isolated.mkv": f"{FILM} {TONE} {X264} -b:v 5M -minrate 5M -maxrate 5M -bufsize 5M -nal-hrd cbr -g 100 -c:a flac",
+    "isolated.ts": f"{FILM} {TONE} {X264} -g 100 -c:a aac -muxrate 4M",
+    "isolated.wmv": f"{FILM} {TONE} -c:v wmv2 -b:v 5M -minrate 5M -g 100 -c:a pcm_s16le",
+}
+JOBS.update(ISOLATED)
 
 
 def tests(kind):
@@ -64,9 +77,13 @@ def main():
             path = pathlib.Path(folder, name)
             command = JOBS[name].replace("'", "").replace("TEXT", str(text)).split()
             subprocess.run(["ffmpeg", "-v", "error", "-y", *command, path], check=True)
+            if name.startswith("joined"):
+                path.write_bytes(path.read_bytes() * 2)
             late = {"BEAR_LATE": "1"} if name.startswith("late") else {}
+            if name in WAITS:
+                late = {"BEAR_WAITS": "1"}
             test = [program, "parts_equal_the_whole"]
-            if name == ISOLATED:
+            if name in ISOLATED:
                 test = [desktop, "worker_starts_by_a_part"]
                 late = {"BEAR_TEST_WORKER": player}
             run = subprocess.run([*test, "--ignored", "--nocapture"],

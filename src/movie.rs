@@ -235,7 +235,8 @@ impl View {
             }
             _ => (),
         }
-        if m.w * m.h > 1 << 26 {
+        // One side may be missing while the other is absurd.
+        if m.w.max(m.h) > 16888 || m.w * m.h > 1 << 26 {
             return None;
         }
         let fps = m.fps;
