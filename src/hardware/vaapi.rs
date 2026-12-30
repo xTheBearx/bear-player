@@ -445,6 +445,9 @@ unsafe fn sheet(m: &Image, data: *const u8, wide: bool, depth: usize, h: usize) 
 /// # Safety
 /// `from` must have as many bytes as `to`.
 unsafe fn copy(from: *const u8, to: &mut [u8]) {
+    #[cfg(not(target_arch = "x86_64"))]
+    let at = 0;
+    #[cfg(target_arch = "x86_64")]
     let mut at = 0;
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("sse4.1") {

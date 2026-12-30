@@ -8,7 +8,7 @@ Run the raw check again to see current locations after subsequent edits.
 | Measurement | Before | Adopted |
 |---|---:|---:|
 | Files scanned | 353 | 445 |
-| Repeated lines | 5080 / 158078 (3.214%) | 4622 / 160005 (2.889%) |
+| Repeated lines | 5080 / 158078 (3.214%) | 4622 / 160008 (2.889%) |
 | Compiler warnings | 37 | 0 |
 | Clippy warnings | 357 | 334 |
 | **Required** | **3,343** | **378** |
@@ -33,6 +33,11 @@ Run the raw check again to see current locations after subsequent edits.
 | Missing description | 40 | 0 |
 | **Advisory** | **41** | **23** |
 | File above 1,000 lines | 41 | 23 |
+
+The warning counts cover all Cargo targets on Linux x86-64. The additional
+Linux ARM64 library check identified an unnecessary mutable variable on
+targets without the x86-64 copy path. Only the x86-64 version needs to
+advance that offset before copying the remaining bytes.
 
 A function can have several measurements. Splitting the codec tests and
 the playback code increased the number of smaller functions that exceed
