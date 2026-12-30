@@ -313,3 +313,55 @@ describe one operation with an invariant callers can check.
 | [src/vvc/tree.rs#355](../src/vvc/tree.rs#L355) | `node` | 29 | 137 | – | – |
 | [src/vvc/unit.rs#183](../src/vvc/unit.rs#L183) | `unit` | 64 | 137 | – | – |
 | [src/vvc/unit.rs#368](../src/vvc/unit.rs#L368) | `luma_mode` | 25 | – | – | – |
+
+## Local verification at adoption
+
+These results are for Linux x86-64 with dummy SDL drivers. They describe
+one environment. The [quality guide](QUALITY.md) gives the commands.
+
+| Check | Observation |
+|---|---|
+| Rust unit and integration tests | 340 passed in debug and 340 in release. Each had 22 ignored tests, some exercised separately by the local drivers. |
+| Toolchain and targets | Rust 1.93.0 checked all host targets. The Linux ARM64 library cross-check also passed. No ARM64 device was used. |
+| Project checks | Nine Python regression tests, code map, Bear Design with parsers, rustfmt and the Clippy comparison passed. |
+| Playback | Three process isolation tests, 30 quick-start cases, 16 stall cases and eight menu and focus runs passed. |
+| Independent comparisons | All 111 lossless files, the codec script, 19 lifetime checks, the playback matrix and 21 timing comparisons passed. |
+| Generated compatibility survey | 352 passed and one x265 encode was skipped on the first run. The two-slice case passed separately with an explicit two-thread pool. Stream inspection confirmed two slices in each of 50 frames. |
+| PCM reference | Three passes of 71,972 stereo frames each matched exactly. |
+| Partial recordings | All checks passed, including expected refusals for missing headers. |
+| Coverage | No coverage percentage was collected. |
+
+### Results that need follow-up
+
+- **Timing under load.** During concurrent runs one damaged-file case
+  exceeded the four-second limit. Another run with one worker exceeded it
+  on two different inputs. All 3,000 cases completed without faults in a
+  separate run using the original limit. The loopback RTP test timed out
+  once. The complete network suite passed separately. Track both as
+  intermittent until the cause is confirmed. To reproduce, run
+  `python tests/local.py "hostile files" network` and compare the per-step
+  logs with a run during a CPU-intensive build.
+- **Unavailable integrations.** This machine denied Unix socket creation,
+  preventing D-Bus from starting. Docker distribution checks, the Windows
+  build and Wine tests lacked their platform tools. The SDL focus exercise
+  does not cover physical display, audio hotplug or native Windows Alt+Tab.
+- **HEVC repair.** The default repair suite passed 91 of 96 available
+  cases. FFmpeg lacked libopenh264 and libkvazaar for four other inputs.
+  The five failures were reproduced individually. On identical damaged
+  inputs, both the original `1dbd9d0` executable and the new one reported
+  that no settings fit without a reference. The recording with gaps
+  recovered ten seconds in three parts on both builds when supplied a
+  healthy clip. Keep these as open repair failures. The test now reports
+  the decoder error directly when no output exists.
+
+To repeat the five comparisons, build the repair example on each revision
+and use the same FFmpeg build for both. The `alone` cases have no healthy
+recording, `search` tests missing settings and `islands` tests separated
+pieces with and without a healthy file.
+
+```sh
+cargo build --locked --release --example repair
+python tests/repair.py alone hevc-aac.mp4 hevc-pcm.mov
+python tests/repair.py search hevc-1080p25 hevc-2160p24-10
+python tests/repair.py islands hevc-aac.mp4
+```
