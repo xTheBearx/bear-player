@@ -124,13 +124,20 @@ fn speakers(system: &AudioSubsystem, name: Option<&str>) -> u8 {
         _ => 2,
     }
 }
+/// Stereo sound always plays, whatever a device says of itself.
+fn open(system: &AudioSubsystem, name: Option<&str>, wanted: u8) -> Result<Line, String> {
+    match wanted {
+        0 => device(system, name, speakers(system, name)).or_else(|_| device(system, name, 2)),
+        n => device(system, name, n),
+    }
+}
 impl Output {
     /// The default device. Without one, the player stays silent.
     pub fn start(ctx: &Sdl) -> Self {
         let system = ctx.audio().ok();
         let line = system
             .as_ref()
-            .and_then(|s| device(s, None, speakers(s, None)).ok())
+            .and_then(|s| open(s, None, 0).ok())
             .unwrap_or_else(|| Line::Silent(Silent::new(2, system)));
         Self {
             ctx: ctx.clone(),
@@ -147,11 +154,7 @@ impl Output {
     /// Change to a device. The current output stays if that fails.
     pub fn switch(&mut self, name: Option<&str>, wanted: u8) -> Result<(), String> {
         let system = self.system().map_or_else(|| self.ctx.audio(), Ok)?;
-        let channels = match wanted {
-            0 => speakers(&system, name),
-            n => n,
-        };
-        let line = device(&system, name, channels)?;
+        let line = open(&system, name, wanted)?;
         self.wanted = wanted;
         self.pause();
         self.line = line;

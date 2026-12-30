@@ -96,7 +96,7 @@ Files with the same extension can use different audio and video formats. If a fi
 
 ### Desktop
 
-Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a full-width picture or **Compact** (**3**) for a small preview above the list. Switch layouts without losing your place. Use **View** to change the theme or accent color.
+Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a full-width picture or **Compact** (**3**) for a small preview above the list. Switch layouts without losing your place. Use **View** to change the theme or accent color, and **View → Interface size** to make everything larger or smaller.
 
 ### Picture and chapters
 
