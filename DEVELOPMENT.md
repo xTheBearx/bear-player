@@ -416,6 +416,10 @@ Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.
 
 Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
+### Sleep
+
+A playing video keeps the screen on. Music, and the repair of a file, keep only the computer awake, so the screen may turn off. A paused or stopped player asks for neither. After a pause of 30 seconds it also closes the sound device, because Windows does not sleep while one is open, and opens it again when something plays. See `src/desktop/awake.rs`. On Linux the desktop is asked through `org.freedesktop.PowerManagement` or the session manager of GNOME, and `tests/mpris.sh` checks both.
+
 ### Graphics
 
 The isolated decoder has no access to the graphics card, so hardware decoding applies to the in-process path only. Use `--compatibility` only with trusted test material. Color conversion works in both: each request to the decoder process names what the card converts, and the reply holds either RGB or the planes with their tag. `read_picture` in `src/engine/isolated.rs` accepts only the exact length for the size of the video and only formats that were asked for. To compare the speed of both paths with a film, run `BEAR_FILM=film.mkv BEAR_TEST_WORKER=$PWD/target/release/bear-player cargo test --release --bin bear-player pictures_per_second -- --ignored --nocapture`. On four cores, a 4K HDR film went from 8 to 44 pictures per second when the planes were passed on, against 57 in-process.

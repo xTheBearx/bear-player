@@ -75,15 +75,21 @@ impl Player {
     }
     /// Take a device that has just arrived if nothing can be heard so far.
     fn revive(&mut self) {
-        let channels = self.audio.spec().channels;
-        if self.audio.lost()
-            && (self.audio.switch(self.device.as_deref(), channels).is_ok()
-                || self.device.take().is_some() && self.audio.switch(None, channels).is_ok())
-        {
-            let msg = std::mem::take(&mut self.msg);
-            self.seek(self.pos);
-            self.msg = msg;
+        if self.audio.lost() && self.connect() {
+            self.seek_quietly()
         }
+    }
+    /// Open the chosen device, or the default one.
+    fn connect(&mut self) -> bool {
+        let channels = self.audio.spec().channels;
+        self.audio.switch(self.device.as_deref(), channels).is_ok()
+            || self.device.take().is_some() && self.audio.switch(None, channels).is_ok()
+    }
+    /// Take up the sound again from the same place.
+    fn seek_quietly(&mut self) {
+        let msg = std::mem::take(&mut self.msg);
+        self.seek(self.pos);
+        self.msg = msg;
     }
     /// The picture follows the sound. When the device stops taking any, go on
     /// without it.
@@ -318,7 +324,15 @@ impl Player {
         }
         if !self.playing {
             self.audio.pause();
+            if self.audio.tired() {
+                self.audio.sleep();
+                // What had waited in the device is gone.
+                self.seek_quietly()
+            }
             return Ok(());
+        }
+        if self.audio.asleep() && !self.connect() {
+            self.audio.hush()
         }
         if self.audio.due() {
             self.revive();
@@ -671,6 +685,9 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     // The click that brings the window to the front counts as well. Otherwise
     // a double click there is only a single one if another program was active.
     sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    // What the desktop says about who keeps the screen on.
+    sdl2::hint::set("SDL_APP_NAME", "Bear Player");
+    sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
     let mut window = ctx
         .video()?

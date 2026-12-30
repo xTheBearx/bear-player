@@ -7,6 +7,11 @@ use std::sync::{
 };
 #[derive(Default)]
 pub(super) struct Mend(Option<Job>);
+impl Mend {
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+}
 struct Job {
     result: Receiver<Result<(PathBuf, String), String>>,
     damaged: PathBuf,

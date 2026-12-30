@@ -1,6 +1,7 @@
 use super::*;
 use bear_player::system::read_text;
 mod associations;
+mod awake;
 mod bindings;
 mod captions;
 mod capture;
@@ -1380,6 +1381,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     let mut checkpoint = last;
     let mut drawn = false;
     let mut controls = integration::Controls::start(private);
+    let mut awake = awake::Awake::default();
     loop {
         let cycle = Instant::now();
         #[cfg(test)]
@@ -1387,6 +1389,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         if !controls.tick(&mut p, &mut c) {
             return Ok(());
         }
+        awake.update(p.need(), &video);
         let (w, h) = c.output_size().unwrap_or(c.window().size());
         p.poll_sidecars();
         p.refresh_folder();
@@ -1868,6 +1871,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     p.ingest(vec![dir.clone()], true);
     p.wait_ready();
     modal::exercise(ctx, c.window().id());
+    awake::exercise(p, ctx);
     assert_eq!(p.list.len(), 3);
     picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);

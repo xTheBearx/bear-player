@@ -117,6 +117,10 @@ wait_property CanGoNext false
 call_player org.mpris.MediaPlayer2.Quit
 wait "$second"
 kill "$monitor"
+trap 'rm -rf "$work"' EXIT
+if [[ -n "$tray" ]]; then
+    "$tray" tests/awake.py target/debug/bear-player
+fi
 # The film goes on when the bus ends.
 { read -r address; read -r daemon; } < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
 DBUS_SESSION_BUS_ADDRESS=$address target/debug/bear-player --private "$work/hidden.y4m" &

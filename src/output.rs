@@ -21,7 +21,13 @@ pub struct Output {
     again: Option<Instant>,
     /// How often in a row a device had stopped.
     stops: u32,
+    /// Since when it pauses.
+    paused: Option<Instant>,
+    /// The device is closed until something plays again.
+    asleep: bool,
 }
+/// A paused device plays silence, and Windows does not sleep while one plays.
+const REST: Duration = Duration::from_secs(30);
 /// Notices that a device no longer takes any sound, although it reports no
 /// error. The picture would wait for it for ever.
 #[derive(Default)]
@@ -104,6 +110,8 @@ impl Output {
             given: 0,
             again: None,
             stops: 0,
+            paused: Some(Instant::now()),
+            asleep: false,
         }
     }
     /// Change to a device. The current output stays if that fails.
@@ -112,6 +120,7 @@ impl Output {
         let line = device(&system, name, channels)?;
         self.pause();
         self.line = line;
+        self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
         Ok(())
@@ -127,11 +136,26 @@ impl Output {
     pub fn hush(&mut self) {
         let (channels, system) = (self.spec().channels, self.system());
         self.line = Line::Silent(Silent::new(channels, system));
+        self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
         // Less and less often, as every try is a short interruption.
         self.stops = (self.stops + 1).min(6);
         self.again = Some(Instant::now() + Duration::from_secs(3 << (self.stops - 1)));
+    }
+    /// Whether the device has paused for so long that it can be closed.
+    pub fn tired(&self) -> bool {
+        matches!(self.line, Line::Device(_)) && self.paused.is_some_and(|t| t.elapsed() > REST)
+    }
+    /// Close the device. What waits in it is lost.
+    pub fn sleep(&mut self) {
+        let (channels, system) = (self.spec().channels, self.system());
+        self.line = Line::Silent(Silent::new(channels, system));
+        self.given = 0;
+        self.asleep = true
+    }
+    pub fn asleep(&self) -> bool {
+        self.asleep
     }
     /// Whether it is time to look for a device again.
     pub fn due(&mut self) -> bool {
@@ -143,13 +167,13 @@ impl Output {
         self.silent()
     }
     pub fn silent(&self) -> bool {
-        matches!(self.line, Line::Silent(_))
+        matches!(self.line, Line::Silent(_)) && !self.asleep
     }
     /// Whether nothing can be heard, also because the device was unplugged.
     pub fn lost(&self) -> bool {
         match &self.line {
             Line::Device(q) => q.status() == AudioStatus::Stopped,
-            Line::Silent(_) => true,
+            Line::Silent(_) => !self.asleep,
         }
     }
     pub fn system(&self) -> Option<AudioSubsystem> {
@@ -189,6 +213,7 @@ impl Output {
         }
     }
     pub fn pause(&mut self) {
+        self.paused.get_or_insert_with(Instant::now);
         self.watch = Watch::default();
         match &mut self.line {
             Line::Device(q) => q.pause(),
@@ -196,6 +221,7 @@ impl Output {
         }
     }
     pub fn resume(&mut self) {
+        self.paused = None;
         match &mut self.line {
             Line::Device(q) => q.resume(),
             Line::Silent(s) => s.set(s.left(), true),
@@ -298,6 +324,25 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     p.audio.again = Some(Instant::now());
     p.tick(0.01).unwrap();
     assert!(!p.audio.silent() && p.pos >= 0.5);
+    p.playing = false;
+
+    // A long pause closes the device, and playing opens it again.
+    p.tick(0.).unwrap();
+    assert!(!p.audio.tired());
+    let (place, msg) = (p.pos, p.msg.clone());
+    p.audio.paused = Instant::now().checked_sub(REST + Duration::from_secs(1));
+    p.tick(0.).unwrap();
+    assert!(p.audio.asleep() && !p.audio.silent() && !p.audio.lost() && !p.audio.tired());
+    p.revive();
+    assert!(p.audio.asleep() && p.pos == place && p.msg == msg);
+    p.playing = true;
+    let start = Instant::now();
+    while p.pos < place + 0.1 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        p.tick(0.01).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(p.audio.line, Line::Device(_)) && p.audio.paused.is_none());
     p.playing = false;
     p.media = None;
 }
