@@ -1,11 +1,13 @@
 // A map of the parts of a file that hold media data, whatever its name or
 // its first bytes say. Damaged files can hold hours of zeros, noise or
 // pieces of deleted files in front of, between and after them.
+mod matroska;
 use crate::{
-    be, containers,
+    be,
     demux::{Codec, Input, frames, number},
     index,
 };
+use matroska::{cluster, element};
 use std::{collections::BTreeMap, ops::Range, path::Path, sync::atomic::Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,35 +141,6 @@ fn pack(b: &[u8]) -> Option<usize> {
         0xbb..=0xff => Some(6 + number(b.get(4..6)?) as usize).filter(|&n| n > 6),
         _ => None,
     }
-}
-/// Length of an element of a cluster. Others end the walk.
-fn element(b: &[u8]) -> Option<u64> {
-    let mut s = b;
-    let id = containers::vint(&mut s, true)?;
-    let n = containers::vint(&mut s, false)? as u64;
-    let head = (b.len() - s.len()) as u64;
-    let fine = match id {
-        0xa3 => {
-            let track = s.first()?;
-            track & 128 != 0 && track & 127 != 0 && s.get(3)? & 0x70 == 0 && n > 4
-        }
-        0xa0 => s.starts_with(&[0xa1]) || s.starts_with(&[0x9b]) || s.starts_with(&[0xfb]),
-        0xe7 => (1..=8).contains(&n),
-        0xa7 | 0xab => (1..=8).contains(&n),
-        0xbf => n == 4,
-        0xec => true,
-        _ => false,
-    };
-    (fine && n < 1 << 26).then_some(head + n)
-}
-fn cluster(b: &[u8]) -> Option<usize> {
-    if !b.starts_with(&[0x1f, 0x43, 0xb6, 0x75]) {
-        return None;
-    }
-    let mut s = &b[4..];
-    containers::vint(&mut s, false)?;
-    element(s)?;
-    Some(b.len() - s.len())
 }
 /// Length of a chunk of AVI data.
 fn chunk(b: &[u8]) -> Option<u64> {
@@ -426,12 +399,17 @@ impl Scanner {
     fn record(&mut self, codec: Codec, pos: u64) -> Option<u64> {
         let n = be(self.walk.get(pos.checked_sub(4)?, 4)?, 0)?;
         if (16..1 << 14).contains(&n) && self.map.records.len() < 256 {
-            let data = self.walk.get(pos + 4, n - 8)?.to_vec();
-            self.map.records.push((codec, data))
+            let data = super::depth::record(&mut self.walk, pos, n, &codec)?;
+            self.map.records.push((codec, data));
         }
         None
     }
 }
+// Most probes need lookahead. A torn hvcC can end at the fixed fields.
+fn recognizable(rest: &[u8]) -> bool {
+    rest.len() >= 32 || rest.starts_with(b"hvcC\x01")
+}
+
 fn blank(b: &[u8]) -> bool {
     let (words, rest) = b.as_chunks::<64>();
     words.iter().all(|w| w.iter().fold(0, |a, &v| a | v) == 0) && rest.iter().all(|&v| v == 0)
@@ -478,7 +456,7 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
                 };
                 i += k;
                 let rest = &b[i..];
-                if rest.len() < 32 {
+                if !recognizable(rest) {
                     i += 1;
                     continue;
                 }

@@ -6,7 +6,10 @@
 mod avc;
 mod boxes;
 mod clips;
+mod depth;
 mod guess;
+mod settings;
+pub use depth::{RepairDepth, RepairOptions, RepairResult, repair_with_depth};
 mod hevc;
 mod matroska;
 mod measure;
@@ -148,13 +151,11 @@ struct Job<'a> {
     out: &'a Path,
     input: Input,
     map: Map,
+    depth: depth::State,
     /// Takes a line about what is being done.
     report: &'a (dyn Fn(String) + Sync),
 }
-/// Write a playable copy of what is left of `damaged` and describe the
-/// result. Without a healthy file the settings are searched for. The copy is
-/// `out`, with another extension if the kind of file does not match it.
-/// `report` hears about the progress.
+/// Write a playable copy of a damaged recording using automatic detection.
 pub fn repair(
     damaged: &Path,
     healthy: Option<&Path>,
@@ -162,32 +163,15 @@ pub fn repair(
     cancel: Arc<AtomicBool>,
     report: &(dyn Fn(String) + Sync),
 ) -> Done {
-    if out.exists() {
-        return Err(format!("{} exists already", out.display()));
-    }
-    index::interruptible(cancel, || {
-        let input = open(damaged)?;
-        // Files of other kinds have their settings elsewhere.
-        let model = healthy.map(|p| learn(&mut open(p)?)).transpose();
-        let told = std::sync::atomic::AtomicU64::new(u64::MAX);
-        let map = scan::scan(damaged, &|done, all| {
-            let part = done * 100 / all.max(1);
-            if told.swap(part, std::sync::atomic::Ordering::Relaxed) != part {
-                report(format!("Searching the file… {part}%"))
-            }
-        });
-        let mut job = Job {
-            path: damaged,
-            out,
-            input,
-            map: map.ok_or(STOP)?,
-            report,
-        };
-        let result = job.run(healthy, model);
-        index::active().ok_or(STOP)?;
-        result
-    })
+    let options = RepairOptions {
+        depth: RepairDepth::Auto,
+        cancel,
+        report,
+    };
+    let result = repair_with_depth(damaged, healthy, out, options)?;
+    Ok((result.path, result.text))
 }
+
 impl Job<'_> {
     /// The kinds of data in the file, those that explain most first.
     fn shapes(&self) -> Vec<Shape> {
@@ -229,15 +213,8 @@ impl Job<'_> {
             return self.other(s, healthy);
         }
         if healthy.is_some() && model.is_err() {
-            // What looks like one kind of data may be another by chance.
-            let mut result = Err(NOTHING.into());
-            for s in shapes.into_iter().filter(|s| !s.boxed()).take(3) {
-                result = self.other(s, healthy);
-                if result.is_ok() || index::active().is_none() {
-                    break;
-                }
-            }
-            return if result.is_ok() {
+            let result = self.try_others(shapes, healthy);
+            return if result.is_ok() || self.depth.stop() {
                 result
             } else {
                 model.and(result)
@@ -254,17 +231,35 @@ impl Job<'_> {
             let shape = shapes.into_iter().find(has);
             return self.movie(shape, Some(m));
         }
+        self.try_shapes(shapes)
+    }
+
+    fn try_others(&mut self, shapes: Vec<Shape>, good: Option<&Path>) -> Done {
+        // What looks like one kind of data may be another by chance.
+        let mut result = Err(NOTHING.into());
+        for s in shapes.into_iter().filter(|s| !s.boxed()).take(3) {
+            self.depth.reset();
+            result = self.other(s, good);
+            if result.is_ok() || self.depth.stop() {
+                break;
+            }
+        }
+        result
+    }
+
+    fn try_shapes(&mut self, shapes: Vec<Shape>) -> Done {
         let mut result = Err(NOTHING.into());
         // What looks like one kind of data may be another by chance.
         let mut list: Vec<_> = shapes.into_iter().take(3).map(Some).collect();
         // Sound alone may leave no trace that is sure.
         list.push(None);
         for shape in list {
+            self.depth.reset();
             result = match shape {
                 Some(s) if !s.boxed() => self.other(s, None),
                 _ => self.movie(shape, None),
             };
-            if result.is_ok() || index::active().is_none() {
+            if result.is_ok() || self.depth.stop() {
                 break;
             }
         }
@@ -335,83 +330,6 @@ impl Job<'_> {
         };
         self.finish(source, &ranges, start)
     }
-    /// Find settings that fit.
-    fn settings(
-        &mut self,
-        codec: Option<&Codec>,
-        samples: &[Sample],
-        ranges: &[Range<u64>],
-    ) -> Result<Source, String> {
-        (self.report)("Looking for settings that fit…".into());
-        if let Some(s) = self.index(codec, samples) {
-            return Ok(s);
-        }
-        let sound = guess::sound(&mut self.input, codec, samples, ranges);
-        index::active().ok_or(STOP)?;
-        let mut backup = None;
-        // Settings inside the file fit best, then those of other recordings.
-        let own = codec.and_then(|c| guess::own(c, samples, &self.map));
-        if own.is_none() {
-            for path in near::list(self.path, near::MOVIES) {
-                index::active().ok_or(STOP)?;
-                let source = open(&path).and_then(|mut i| learn(&mut i));
-                let Ok(mut s) = source else { continue };
-                let video = s.parts.iter().find(|p| !p.track.codec.audio());
-                let fits = match (codec, video) {
-                    (Some(c), Some(p)) => {
-                        p.track.codec == *c && samples.iter().any(|s| s.fits(&p.track))
-                    }
-                    (None, None) => sound.is_some(),
-                    _ => false,
-                };
-                if !fits {
-                    continue;
-                }
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                s.origin = format!("using the settings of {name}");
-                let own = s.parts.iter().find(|p| p.track.codec.audio());
-                if guess::alike(own, sound.as_ref()) {
-                    return Ok(s);
-                }
-                backup.get_or_insert(s);
-            }
-        }
-        // The pictures of another recording, with sound of its own.
-        if let Some(mut s) = backup {
-            s.parts.retain(|p| !p.track.codec.audio());
-            s.parts.extend(sound.map(|v| v.part()));
-            return Ok(s);
-        }
-        let found = match (codec, own) {
-            (None, _) => None,
-            (_, Some(v)) => Some(v),
-            (Some(c), None) => {
-                Some(guess::video(c, samples, &self.map.notes, self.report).ok_or(NOTHING)?)
-            }
-        };
-        index::active().ok_or(STOP)?;
-        guess::source(&mut self.input, found, sound, &self.map).ok_or(NOTHING.into())
-    }
-    /// An index that survived somewhere in the file.
-    fn index(&mut self, codec: Option<&Codec>, samples: &[Sample]) -> Option<Source> {
-        for &pos in &self.map.indexes {
-            let n = be(self.input.get(pos, 4)?, 0)? as u64;
-            let Some(data) = self.input.get(pos, n as usize) else {
-                continue;
-            };
-            let mut alone = Input::new(Box::new(std::io::Cursor::new(data.to_vec())))?;
-            let Ok(mut s) = learn(&mut alone) else {
-                continue;
-            };
-            let part = s.parts.iter().find(|p| Some(&p.track.codec) == codec);
-            let fits = |s: &Sample| part.is_some_and(|p| s.fits(&p.track));
-            if codec.is_none() || samples.iter().any(fits) {
-                s.origin = "using the index in the file".into();
-                return Some(s);
-            }
-        }
-        None
-    }
     /// Collect the packets and write the new file.
     fn finish(&mut self, source: Source, ranges: &[Range<u64>], start: u64) -> Done {
         let Source {
@@ -436,10 +354,7 @@ impl Job<'_> {
             return Err(NOTHING.into());
         }
         let out = self.target(near::MOVIES, "mp4")?;
-        let file = self.fresh()?;
-        write(&mut self.input, &moov, &parts, file.as_file(), self.report)?;
-        index::active().ok_or(STOP)?;
-        file.persist_noclobber(&out).map_err(|e| e.to_string())?;
+        self.save_movie(&moov, &mut parts, &out)?;
         let video = parts.iter().map(|p| &p.track).find(|t| !t.codec.audio());
         let sound = parts.iter().map(|p| &p.track).find(|t| t.codec.audio());
         let total = Total {

@@ -87,7 +87,7 @@ impl Player {
             | A::Skip(_)
             | A::Track(_)
             | A::Reload
-            | A::Repair
+            | A::Repair(_)
             | A::Clear
             | A::Remove => self.queue_action(a),
             A::Seek | A::Hide | A::Volume => (),
@@ -586,7 +586,7 @@ impl Player {
                 }
             }
             Action::Reload => self.reload(),
-            Action::Repair => self.mend(None),
+            Action::Repair(choice) => self.mend(choice),
             Action::Clear => self.clear(),
             Action::Remove if !self.list.is_empty() => {
                 self.remember();

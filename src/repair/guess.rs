@@ -21,8 +21,20 @@ pub struct Video {
     /// Pictures per second, if anything tells.
     pub fps: Option<f64>,
     pub origin: String,
+    /// Rebuild both sets of depth-dependent headers from the same plan.
+    pub inferred: Option<Box<crate::hevc::probe::Plan>>,
 }
 impl Video {
+    pub fn avc(sets: Vec<Vec<u8>>, origin: &str) -> Self {
+        Self {
+            codec: Codec::Avc,
+            sets,
+            fps: None,
+            origin: origin.into(),
+            inferred: None,
+        }
+    }
+
     /// The settings as a record in front of a track.
     pub fn track(&self) -> Option<Track> {
         let mut t = Track::new(self.codec.clone(), "");
@@ -36,27 +48,25 @@ impl Video {
 }
 /// Parameter sets among the pictures, or in what is left of an index.
 pub fn own(codec: &Codec, samples: &[Sample], map: &Map) -> Option<Video> {
-    let mut lists: Vec<(Vec<Vec<u8>>, &str)> = vec![];
-    for s in samples {
-        lists.push((s.sets.clone(), "using settings found in the file"))
-    }
-    for (c, data) in &map.records {
-        if c == codec {
-            lists.push((raw::sets(c, data), "using what is left of the index"))
-        }
-    }
+    let text = "using settings found in the file";
+    let local = |s: &Sample| (s.sets.clone(), text);
+    let records = map.records.iter().filter(|r| r.0 == *codec);
+    let origin = "using what is left of the index";
+    let index = records.map(|(c, data)| (raw::sets(c, data), origin));
+    let lists = samples.iter().map(local).chain(index);
     let mut found: Vec<(Video, Track)> = vec![];
-    for (sets, origin) in lists {
+    for (mut sets, origin) in lists {
+        sets.retain(|s| !s.is_empty());
         for sets in groups(codec, sets) {
             let v = Video {
                 codec: codec.clone(),
                 sets,
                 fps: None,
                 origin: origin.into(),
+                inferred: None,
             };
-            let known = found.iter().any(|f| f.0.sets == v.sets);
             if let Some(t) = v.track()
-                && !known
+                && !found.iter().any(|f| f.0.sets == v.sets)
                 && samples.iter().any(|s| s.fits(&t))
             {
                 found.push((v, t))
@@ -377,7 +387,7 @@ fn stretch<'a>(list: impl IntoIterator<Item = &'a mut Packet>, factor: f64) {
         p.length *= factor as f32
     }
 }
-fn model(p: &Part) -> Option<Vec<u8>> {
+pub(super) fn model(p: &Part) -> Option<Vec<u8>> {
     let t = &p.track;
     Some(match t.codec {
         Codec::Avc => {

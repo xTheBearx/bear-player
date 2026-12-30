@@ -32,7 +32,8 @@ pub struct Beat {
 }
 static BEAT: Mutex<Option<Beat>> = Mutex::new(None);
 /// The menus that were open so far, and how many file dialogs.
-static SEEN: Mutex<(Vec<u8>, usize, bool)> = Mutex::new((vec![], 0, false));
+type Seen = (Vec<std::mem::Discriminant<Menu>>, usize, bool);
+static SEEN: Mutex<Seen> = Mutex::new((vec![], 0, false));
 static OVER: AtomicBool = AtomicBool::new(false);
 /// A film to open, as if it was dropped on the window.
 static DROP: Mutex<Option<String>> = Mutex::new(None);
@@ -44,7 +45,7 @@ pub fn beat(p: &mut Player) {
     let round = last.as_ref().map_or(0, |b| b.round + 1);
     let m = p.media.as_ref();
     let mut seen = SEEN.lock().unwrap();
-    if let Some(menu) = p.ui.menu.map(|m| m as u8)
+    if let Some(menu) = p.ui.menu.as_ref().map(std::mem::discriminant)
         && !seen.0.contains(&menu)
     {
         seen.0.push(menu)

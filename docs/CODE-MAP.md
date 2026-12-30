@@ -14,7 +14,8 @@
 | Resolve playlist entries and subtitles | `src/text.rs` in `parse_playlist` and `subtitles` |
 | Open a network stream | `src/network.rs` in `fetch` and `open` |
 | Repair an incomplete recording | `src/repair.rs` in `repair` and `write` |
-| Recover HEVC settings | `src/repair/hevc.rs` in `search`, `src/repair/hevc/x265.rs` and `tests/repair.py` |
+| Recover HEVC settings | `src/repair/settings.rs`, `src/repair/hevc.rs` in `search`, `src/repair/hevc/x265.rs` and `tests/repair.py` |
+| Decide HEVC bit depth and save alternatives | `src/repair/depth.rs`, `src/repair/depth/evidence.rs`, `src/hevc/evidence.rs`, `src/desktop/mend.rs` and `tests/repair_depth.py` |
 | Add a reference comparison | `tests/codecs.py` in `main`, the stream family in `tests/codec_cases/` and `Reference` in `reference.py` |
 | Reproduce WMA Voice calibration | [Table guide](WMA-TABLES.md) and the three calibration scripts in `tests/` |
 | Extend verification or packaging | `tests/local.py` in `STEPS`, `packaging/linux.py` and `packaging/windows.ps1` |
@@ -44,7 +45,7 @@ changing an opening description. Edit the source for changes below.
 | [`examples/pcm.rs`](../examples/pcm.rs) | Write decoded PCM to standard output for sample comparisons. |
 | [`examples/recovery.rs`](../examples/recovery.rs) | Integration check with deliberately damaged, independently muxed packets. |
 | [`examples/remote.rs`](../examples/remote.rs) | Compare network playback with the corresponding local recording. |
-| [`examples/repair.rs`](../examples/repair.rs) | Usage: repair DAMAGED [HEALTHY] OUTPUT |
+| [`examples/repair.rs`](../examples/repair.rs) | Repair a damaged recording, optionally specifying missing HEVC depth. |
 | [`examples/rgb.rs`](../examples/rgb.rs) | Stream RGB frames for comparison with reference pictures. |
 | [`examples/seek.rs`](../examples/seek.rs) | Compare the bounded desktop playback path with a complete decode of short fixtures. |
 | [`examples/survey.rs`](../examples/survey.rs) | Play a file from start to end through the bounded playback path and report how far it got. |
@@ -185,6 +186,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
+| [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
 | [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
@@ -231,6 +233,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hardware/vaapi.rs`](../src/hardware/vaapi.rs) | The Video Acceleration API of Linux. |
 | [`src/hevc/cabac.rs`](../src/hevc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.265 9.3.4.3. |
 | [`src/hevc/context.rs`](../src/hevc/context.rs) | HEVC normative initial probability parameters, ITU-T H.265 Tables 9-5 to 9-31. |
+| [`src/hevc/evidence.rs`](../src/hevc/evidence.rs) | Check a proposed HEVC reconstruction against decoded picture hash SEI. |
 | [`src/hevc/filter.rs`](../src/hevc/filter.rs) | Deblocking and sample adaptive offset, H.265 8.7. |
 | [`src/hevc/hardware.rs`](../src/hevc/hardware.rs) | Description of pictures for decoding by a graphics card. |
 | [`src/hevc/intra.rs`](../src/hevc/intra.rs) | Intra sample prediction, H.265 8.4.4.2. |
@@ -287,6 +290,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
 | [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
 | [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
+| [`src/picture_digest.rs`](../src/picture_digest.rs) | Checksums of reconstructed planes for HEVC and VVC conformance. |
 | [`src/pieces.rs`](../src/pieces.rs) | Present scattered track segments as one seekable stream. |
 | [`src/planar.rs`](../src/planar.rs) | Decoded pictures held as planes of 16 bit samples, and their delivery. |
 | [`src/png.rs`](../src/png.rs) | RGB8 noninterlaced PNG with a zlib stream of stored DEFLATE blocks. |
@@ -297,7 +301,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
 | [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
+| [`src/repair/depth/evidence.rs`](../src/repair/depth/evidence.rs) | Resolve depth using key-frame evidence, surviving headers and trial decodes. |
+| [`src/repair/depth/output.rs`](../src/repair/depth/output.rs) | Stage both interpretations before publishing either file. |
+| [`src/repair/depth/quality.rs`](../src/repair/depth/quality.rs) | Compare interpretations over the same pictures. |
+| [`src/repair/depth.rs`](../src/repair/depth.rs) | Carry HEVC depth decisions with one repair, never across recordings. |
 | [`src/repair/guess.rs`](../src/repair/guess.rs) | Tracks described from settings that were found rather than given: in the media data, in its remains, or by trying. |
+| [`src/repair/hevc/header.rs`](../src/repair/hevc/header.rs) | Read HEVC bit depth even if only the start of the SPS survives. |
 | [`src/repair/hevc/x265/tests.rs`](../src/repair/hevc/x265/tests.rs) | Recover synthetic x265 slices with the metadata and index removed. |
 | [`src/repair/hevc/x265.rs`](../src/repair/hevc/x265.rs) | Recover x265 settings from surviving notes or verified key pictures. |
 | [`src/repair/hevc.rs`](../src/repair/hevc.rs) | Find the parameters of HEVC pictures from the pictures alone, in the same way as for H.264. |
@@ -307,8 +316,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/parts.rs`](../src/repair/parts.rs) | The packets of media data without an index, recognised by their own structure, and the stretches of a file in which all of them are present. |
 | [`src/repair/reel.rs`](../src/repair/reel.rs) | The pictures of a sample, decoded with one set of parameters after the other to find out which of them fits. |
 | [`src/repair/sample.rs`](../src/repair/sample.rs) | A few pictures of a stretch, on which settings are tried. |
+| [`src/repair/scan/matroska.rs`](../src/repair/scan/matroska.rs) | Recognize Matroska blocks and their boundaries in damaged files. |
 | [`src/repair/scan.rs`](../src/repair/scan.rs) | A map of the parts of a file that hold media data, whatever its name or its first bytes say. |
+| [`src/repair/settings.rs`](../src/repair/settings.rs) | Choose matching track descriptions before collecting movie packets. |
 | [`src/repair/sound.rs`](../src/repair/sound.rs) | Recognise sound between pictures, or in a file of its own. |
+| [`src/repair/wrap/output.rs`](../src/repair/wrap/output.rs) | Keep the selected track's HEVC decision with both Matroska writers. |
+| [`src/repair/wrap/pictures.rs`](../src/repair/wrap/pictures.rs) | Reconstruct video descriptions for packets that lost their container header. |
 | [`src/repair/wrap.rs`](../src/repair/wrap.rs) | Collect what is left of files that mark their packets: transport and program streams, Matroska, AVI and Flash files, and bare streams. |
 | [`src/repair.rs`](../src/repair.rs) | Give a movie file whose index was never written a new one, and collect what is left of a file that was damaged in other ways. |
 | [`src/rtcp.rs`](../src/rtcp.rs) | RFC 3550 sections 6.4 and 6.5. |
@@ -455,6 +468,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/playback.rs`](../tests/playback.rs) | Exercise media decoding, captions and playback state transitions. |
 | [`tests/quick.py`](../tests/quick.py) | Films that start before all of the file is known must show the same pictures and play the same sound as after a complete reading, from any place and whenever the rest becomes known. |
 | [`tests/repair.py`](../tests/repair.py) | Repair damaged movies and compare them with the originals. |
+| [`tests/repair_depth.py`](../tests/repair_depth.py) | Check HEVC bit depth and packet preservation after index loss. |
 | [`tests/restless.py`](../tests/restless.py) | Open menus at random, move over others, choose, and switch to other programs and back, and see whether the window always answers and the film goes on. |
 | [`tests/robustness.rs`](../tests/robustness.rs) | Small deterministic corpus for decoder regression tests. |
 | [`tests/rtp_video.py`](../tests/rtp_video.py) | Serve H.264 over RTP/UDP and RTSP interleaved TCP on the loopback interface. |

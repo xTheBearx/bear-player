@@ -18,6 +18,8 @@ pub struct Sample {
     pub sets: Vec<Vec<u8>>,
     /// What the encoder wrote about itself.
     pub notes: Vec<String>,
+    /// Suffix SEI directly following a key slice and its index in units.
+    pub checks: Vec<(usize, Vec<u8>)>,
     /// Pieces between the units, where sound may be.
     pub between: Vec<Range<u64>>,
 }
@@ -130,8 +132,14 @@ impl Sample {
     /// A sample from units that were found in another way.
     pub fn of(codec: &Codec, units: impl Iterator<Item = Vec<u8>>) -> Self {
         let mut s = Self::default();
+        let mut key = false;
         for data in units.take(1200) {
-            match role(codec, &data) {
+            let kind = role(codec, &data);
+            if key {
+                s.suffix(codec, &data);
+            }
+            key = kind == Role::Key;
+            match kind {
                 Role::Set if !s.sets.contains(&data) => s.sets.push(data),
                 Role::Key | Role::Slice => s.units.push(Unit { data }),
                 _ if s.notes.is_empty() => s.notes.extend(note(&data)),
@@ -193,7 +201,6 @@ impl Sample {
             if end > edge.end || end > edge.start && !known {
                 break;
             }
-            last = Some(head[4]);
             let kind = role(codec, &head[4..]);
             if *keys > 3 && kind == Role::Key && s.units.len() > 100 || n > *room {
                 return false;
@@ -201,24 +208,52 @@ impl Sample {
             let Some(data) = input.get(*pos + 4, n) else {
                 return false;
             };
-            match kind {
-                Role::Set if s.sets.len() < 64 => {
-                    if !s.sets.iter().any(|v| v == data) {
-                        s.sets.push(data.to_vec())
-                    }
-                }
-                Role::Key | Role::Slice => {
-                    *room -= n;
-                    let data = data.to_vec();
-                    *keys += (kind == Role::Key && leads(codec, &data)) as usize;
-                    s.units.push(Unit { data })
-                }
-                _ if s.notes.is_empty() => s.notes.extend(note(data)),
-                _ => (),
+            if last.is_some_and(|v| matches!(v >> 1, 16..=21)) {
+                s.suffix(codec, data);
             }
+            last = Some(head[4]);
+            s.record(codec, data, kind, (room, keys));
             *pos += 4 + n as u64
         }
         true
+    }
+    fn suffix(&mut self, codec: &Codec, data: &[u8]) {
+        if *codec != Codec::Hevc || data.first() != Some(&80) {
+            return;
+        }
+        let Some(u) = self.units.last() else { return };
+        if self.checks.len() < 4
+            && data.len() <= 4096
+            && role(codec, &u.data) == Role::Key
+            && leads(codec, &u.data)
+        {
+            self.checks.push((self.units.len() - 1, data.to_vec()));
+        }
+    }
+
+    fn record(
+        &mut self,
+        codec: &Codec,
+        data: &[u8],
+        kind: Role,
+        (room, keys): (&mut usize, &mut usize),
+    ) {
+        match kind {
+            Role::Set if self.sets.len() < 64 => {
+                if !self.sets.iter().any(|v| v == data) {
+                    self.sets.push(data.to_vec());
+                }
+            }
+            Role::Key | Role::Slice => {
+                *room -= data.len();
+                *keys += (kind == Role::Key && leads(codec, data)) as usize;
+                self.units.push(Unit {
+                    data: data.to_vec(),
+                });
+            }
+            _ if self.notes.is_empty() => self.notes.extend(note(data)),
+            _ => (),
+        }
     }
     /// Pictures from the first key picture on, with the lengths in front.
     pub fn pictures(&self, codec: &Codec, count: usize) -> Vec<Vec<u8>> {

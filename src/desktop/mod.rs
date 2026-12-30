@@ -1,5 +1,4 @@
 //! Own desktop state, queue operations and file selection for the player.
-
 use super::*;
 use bear_player::system::read_text;
 mod commands;
@@ -100,6 +99,7 @@ enum Menu {
     Network,
     Playlist,
     Files,
+    Hevc(mend::Prompt),
     Library,
     Continue,
     Search,
@@ -194,8 +194,8 @@ enum Action {
     Details,
     Copy,
     Reload,
-    /// Write a playable copy of the damaged file.
-    Repair,
+    /// The requested depth and playback generation when the menu opened.
+    Repair(mend::Choice),
     Remember(bool),
     Card,
     Decode,
@@ -681,7 +681,7 @@ impl Player {
                     .err()
                     .unwrap_or_else(|| "Playlist saved".into())
             }
-            Ok(mut v) if d == Dialog::Healthy => self.mend_file(file, Some(v.remove(0))),
+            Ok(mut v) if d == Dialog::Healthy => self.repair(file, v.remove(0)),
             Ok(mut v) if d == Dialog::Compare => {
                 self.msg = if self.media.as_ref().is_some_and(|m| m.video) {
                     self.ui.compare.open(v.remove(0));

@@ -49,6 +49,7 @@ impl Reel {
             sets,
             fps: None,
             origin: String::new(),
+            inferred: None,
         };
         Viewer::new(&video.track()?)
     }

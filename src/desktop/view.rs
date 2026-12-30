@@ -53,18 +53,18 @@ fn isolated_playback_disables_only_the_decode_option() {
 
 /// The title that a menu belongs to.
 pub(super) fn home(menu: super::Menu) -> super::Menu {
-    use super::Menu as M;
+    use super::Menu::*;
     match menu {
-        M::Main => M::Main,
-        M::Disc => M::Disc,
-        M::Network | M::Playlist | M::Servers | M::Updates | M::Files => M::Files,
-        M::View | M::Color | M::Size => M::View,
-        M::Chapters | M::Play => M::Play,
-        M::Audio | M::Sound | M::Devices => M::Audio,
-        M::Subtitles | M::Style | M::Secondary | M::Find | M::Align => M::Subtitles,
-        M::Video => M::Video,
-        M::Recent | M::Continue => M::Recent,
-        _ => M::Library,
+        Main => Main,
+        Disc => Disc,
+        Network | Playlist | Servers | Updates | Files | Hevc(_) => Files,
+        View | Color | Size => View,
+        Chapters | Play => Play,
+        Audio | Sound | Devices => Audio,
+        Subtitles | Style | Secondary | Find | Align => Subtitles,
+        Video => Video,
+        Recent | Continue => Recent,
+        _ => Library,
     }
 }
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {

@@ -386,6 +386,28 @@ of about 290 expected pictures. Every recovered picture matched the
 original and sound stayed in sync.
 
 The 4K comparison allows an approximate match when the bit depth is
-unknown. Without a reference, the 10-bit source yielded 72 frames at
+unknown. At `770a8cf`, the 10-bit source without a reference yielded 72 frames at
 24 fps in 8 bits. With a separate 10-bit recording made using the same
 settings, all 72 decoded frames matched the original at 10 bits.
+
+## HEVC bit depth without a reference
+
+The [depth regression suite](../tests/repair_depth.py) uses a separate
+directory for each damaged recording. The original is available to the
+comparison code only. FFmpeg reports the decoded pixel format and a
+checksum for every frame. The tests also check the compressed packet
+bytes, so converting the video to the expected format cannot pass.
+
+On Linux with FFmpeg 7.1.6, a 10-bit x265 clip with no surviving index
+was identified automatically with each of the three decoded picture
+hash formats. A matching picture hash took precedence over stale 8-bit
+encoder notes from another recording of the same size. A separate test
+kept only the fixed fields of the MP4 decoder configuration at the end
+of the recording and recovered the correct depth.
+
+The 3840×2160 sample with its settings and encoder notes removed has
+two plausible interpretations. Automatic repair reported uncertainty.
+With **Save both if uncertain**, the 10-bit copy matched all 72 original
+decoded frames. The 8-bit copy decoded all 72 but matched none. On the
+1920×1080 8-bit sample the 8-bit copy matched all 125 original frames.
+These comparisons show why automatic repair offers a second copy.

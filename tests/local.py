@@ -103,6 +103,7 @@ STEPS = [
     ("lossless", [PY, "tests/lossless.py"], FFMPEG, True, {}),
     ("partial files", [PY, "tests/partial.py"], FFMPEG, False, {}),
     ("repair", [PY, "tests/repair.py"], FFMPEG, False, {}),
+    ("repair depth", [PY, "tests/repair_depth.py"], FFMPEG, True, {}),
     ("hostile files", [PY, "tests/hostile.py"], None, True, {}),
     ("matrix", [PY, "tests/matrix.py"], FFMPEG, False, {}),
     ("synchronization", [PY, "tests/sync.py"], FFMPEG, False, {}),

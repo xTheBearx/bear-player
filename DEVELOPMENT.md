@@ -524,15 +524,68 @@ intact frames of the intended one. Repair checks the visible crop against
 the decoded edges and validates the settings against other available
 pictures. The general search retains its original limits.
 
-With sample adaptive offset disabled, 8-bit and 10-bit settings may both
-decode the same slices. The inferred preset favours 8 bits in a tie. Use
-a matching healthy file to preserve the original bit depth and colours.
+#### Detecting and preserving bit depth
 
-Run the regression tests and compare recovered recordings with FFmpeg.
+A usable original track description, complete parameter sets or
+a supplied reference can provide the depth directly. When rebuilding HEVC
+settings, repair compares 8-bit and 10-bit interpretations of the same
+compressed pictures. It uses the following evidence in order.
+
+1. A decoded picture hash in suffix SEI can identify one interpretation.
+   Check up to four single-slice key pictures with nearby messages. Verify
+   MD5, CRC or checksum on all coded planes after in-loop filtering and
+   before cropping or conversion to RGB. A mismatch alone proves nothing.
+2. Read the depth from a surviving sequence parameter set (SPS) with the
+   matching coded dimensions. Otherwise check x265 `bitdepth=` notes and
+   the fixed part of an MP4 `hvcC` record, even when its arrays were lost.
+   Ignore other resolutions and conflicting hints of equal priority.
+3. Decode the same short sequence at both depths. A clear difference in
+   successful decodes can eliminate one candidate. When both work, compare
+   block edges across at least four displayed frames. A substantial
+   improvement can guide the first choice, but remains uncertain. A tie
+   keeps the search preset's depth, usually 8 bits. Too few valid pictures
+   can prevent a comparison.
+
+This ambiguity is possible with sample adaptive offset disabled. A clean
+decode alone cannot establish the original depth. Repair copies recovered
+packets and changes the reconstructed decoder configuration. It does not
+convert an 8-bit recording to 10 bits or restore missing HDR information.
+
+The desktop uses **File → This file → HEVC repair…** for a per-file choice.
+The library entry point `repair` keeps automatic selection. Use
+`repair_with_depth` with `RepairOptions` to choose a `RepairDepth` and
+obtain both paths, the chosen depth and uncertainty in `RepairResult`.
+The repair example accepts `--depth auto|8|10|both` before the damaged
+file, optional healthy file and output path.
+
+```sh
+cargo build --locked --release --example repair
+target/release/examples/repair --depth 10 cut.mp4 restored.mp4
+target/release/examples/repair --depth both cut.mkv restored.mkv
+```
+
+Explicit choices apply to missing settings. A conflict with recovered
+settings stops the operation. Automatic mode can also use a suitable
+recording in the same directory. The other modes skip that lookup for
+HEVC. With `both`, two plausible interpretations produce two files. The
+second name includes its depth and a number if needed. Both outputs are
+staged before publication. Existing files are never replaced. If publishing
+the second fails, the error identifies the already saved first copy.
+
+Run the regression tests and compare recovered recordings with FFmpeg
+and ffprobe. The depth suite requires libx265 with 8-bit and 10-bit input.
+It generates short MP4 and Matroska recordings, separates the damaged
+files from their sources and compares packet bytes and decoded frames.
+The 4K Main 10 case also checks every AAC packet in both repaired copies.
+See the [measured results](docs/MEASUREMENTS.md#hevc-bit-depth-without-a-reference).
 
 ```sh
 cargo test --locked --lib repair::hevc::x265
+cargo test --locked --lib repair::depth
+cargo test --locked --lib hevc::evidence
+cargo test --locked --bin bear-player mend
 cargo build --locked --release --example repair
+python3 tests/repair_depth.py -v
 python3 tests/repair.py hevc -v
 ```
 

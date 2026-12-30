@@ -142,11 +142,23 @@ Press **Ctrl+R** to reload newly downloaded parts. Some videos need the beginnin
 
 Choose **File → This file → Repair**. Bear Player looks for intact sections and saves a separate copy with **(repaired)** in the name beside the original. The original stays unchanged.
 
-If an H.265 (HEVC) recording has lost its video settings, Bear Player can
-often recover them from intact frames. Colours may differ when the original
-bit depth is unknown. For the closest match, choose **Repair with a healthy
-file…** and select a working recording made with the same settings. Missing
-footage cannot be recreated.
+For H.265 (HEVC) recordings, automatic repair looks for the original bit
+depth in surviving video settings, encoder notes and picture checksums.
+It copies the recovered video without re-encoding it.
+
+If Bear Player reports **Bit depth uncertain**, both 8-bit and 10-bit
+copies may play, but the colours or fine detail can look different. You
+can save the other copy when prompted, or reopen the damaged file and
+choose **File → This file → HEVC repair…**.
+
+- Choose **8-bit** or **10-bit** if you know how the video was recorded.
+- Choose **Save both if uncertain** to compare both copies in the queue.
+  Allow enough disk space for two copies. If the depth is known, Bear
+  Player saves one copy.
+
+These choices apply only to the current repair. If you have a working
+recording made with the same settings, **Repair with a healthy file…**
+can supply missing information. Repair cannot recreate missing footage.
 
 ## Open network media
 

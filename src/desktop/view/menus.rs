@@ -5,6 +5,8 @@ use Action::*;
 use dials::{Dial, Side};
 use files::Dialog as D;
 
+mod repair;
+
 pub(super) type Row = (String, Action, bool);
 
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
@@ -20,7 +22,7 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
         | M::Name
         | M::Bookmark => library_rows(menu, p, &mut items),
         M::Playlist | M::Network | M::Servers => network_rows(menu, p, &mut items),
-        M::Updates | M::Files => file_rows(menu, p, &mut items),
+        M::Hevc(_) | M::Updates | M::Files => file_rows(menu, p, &mut items),
         M::View => view_rows(b, p, show, &mut items),
         M::Play => play_rows(p, &mut items),
         M::Recent | M::Continue => recent_rows(menu, p, &mut items),
@@ -185,6 +187,7 @@ fn file_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
+        M::Hevc(prompt) => repair::rows(items, prompt, &ui.mend),
         M::Updates => {
             item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Hide);
             item(&ui.updates.message, Hide);
@@ -207,11 +210,8 @@ fn file_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             item("", Keep);
             item("Default apps…", Menu(M::Defaults));
             item("Check for updates…", CheckUpdate);
-            items.push((
-                "Scan before playback".into(),
-                Scan,
-                crate::antivirus::enabled(),
-            ));
+            let scan = crate::antivirus::enabled();
+            items.push(("Scan before playback".into(), Scan, scan));
         }
 
         _ => unreachable!("not a file menu"),
@@ -561,13 +561,7 @@ pub(super) fn side_rows(side: Side, ui: &Desktop) -> Vec<Row> {
             row("Network address…    Ctrl+N", Menu(M::Network)),
             row("Local media servers…", Browse(None)),
         ],
-        Side::This => vec![
-            row("File details    Ctrl+I", Details),
-            row("Reload    Ctrl+R", Reload),
-            row("Repair", Repair),
-            row("Repair with a healthy file…", Dialog(D::Healthy)),
-            row("Load subtitles…", Dialog(D::Subtitle)),
-        ],
+        Side::This => repair::this_file(ui.generation),
         Side::Lists => vec![
             row("Open playlist…", Dialog(D::Playlist)),
             row("Save playlist…    Ctrl+S", Dialog(D::Save)),

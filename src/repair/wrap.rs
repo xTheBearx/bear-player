@@ -3,7 +3,7 @@
 // stretch is read as a file of its own behind a header that fits. The parts
 // that can be shown go to a new Matroska file.
 use super::{
-    Done, Job, NOTHING, STOP, boxes, clips, guess, hevc, matroska, near,
+    Done, Job, NOTHING, STOP, boxes, clips, depth, guess, hevc, matroska, near,
     sample::{self, Sample},
     scan::Shape,
     sound, units,
@@ -22,6 +22,9 @@ use std::{
     ops::Range,
     path::Path,
 };
+mod output;
+mod pictures;
+
 /// Bytes in memory followed by a stretch of a file.
 struct Joint {
     front: Vec<u8>,
@@ -77,6 +80,8 @@ struct Front {
     rates: Vec<f64>,
     /// Some streams have no description.
     partial: bool,
+    /// Guesses belong to one proposed header and one stream within it.
+    inferred: Vec<(usize, depth::State)>,
 }
 /// Matroska: everything up to the first cluster, or the track list alone.
 fn matroska_front(input: &mut Input, pos: u64) -> Option<Front> {
@@ -152,6 +157,7 @@ fn avi_front(input: &mut Input, pos: u64) -> Option<Front> {
         partial: raw.iter().filter(|r| !r.1.is_empty()).count() < count,
         raw,
         rates,
+        ..Front::default()
     })
 }
 const FLASH: &[u8] = b"FLV\x01\x05\0\0\0\x09\0\0\0\0";
@@ -601,8 +607,8 @@ fn streams(input: &mut Input, shape: Shape) -> Option<Vec<Lost>> {
 fn describe(
     input: &mut Input,
     lost: &mut Lost,
-    notes: &[String],
-    report: &(dyn Fn(String) + Sync),
+    job: &Job,
+    decision: &mut depth::State,
 ) -> Option<()> {
     let mut data = vec![];
     let mut room = 48usize << 20;
@@ -614,7 +620,7 @@ fn describe(
         room -= n;
         data.push(input.get(r.start, n)?.to_vec())
     }
-    if let Some(t) = pictures(&data, notes, report) {
+    if let Some(t) = pictures::describe(&data, job, decision) {
         lost.track = t;
         return Some(());
     }
@@ -738,61 +744,6 @@ fn part_2(data: &[Vec<u8>]) -> Option<Track> {
             (known && scan.refused().is_none()).then_some(t)
         })
 }
-/// The description of pictures made of units.
-fn pictures(data: &[Vec<u8>], notes: &[String], report: &(dyn Fn(String) + Sync)) -> Option<Track> {
-    if let Some(t) = part_2(data) {
-        return Some(t);
-    }
-    let most = |test: &dyn Fn(&[u8]) -> bool| {
-        data.iter().filter(|b| test(b)).count() * 10 > data.len() * 8
-    };
-    let lengths = |codec: &Codec, b: &[u8]| {
-        let mut at = 0;
-        let mut picture = false;
-        while at < b.len() && frames::plausible(codec, &b[at..]) {
-            picture |= frames::slice(codec, &b[at..]);
-            at += 4 + number(&b[at..at + 4]) as usize
-        }
-        at == b.len() && picture
-    };
-    let codes = |b: &[u8]| b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]);
-    let whole = [Codec::Avc, Codec::Hevc].into_iter();
-    let (codec, nal) = match whole.clone().find(|c| most(&|b| lengths(c, b))) {
-        Some(c) => (c, 4),
-        None if most(&codes) => {
-            // Codes above those of slices belong to MPEG-2.
-            let mpeg = |b: &[u8]| {
-                let mut list = b.windows(4).filter(|w| w[..3] == [0, 0, 1]);
-                list.next().is_some_and(|w| matches!(w[3], 0 | 0xb3 | 0xb8))
-            };
-            if most(&mpeg) {
-                return Some(Track::new(Codec::Mpeg, ""));
-            }
-            let hevc = |b: &[u8]| {
-                let mut list = crate::hevc::units(b).filter(|u| u.len() > 5);
-                list.next().is_some_and(|u| u[0] & 129 == 0 && u[1] == 1)
-            };
-            (if most(&hevc) { Codec::Hevc } else { Codec::Avc }, 0)
-        }
-        None => return None,
-    };
-    let sample = Sample::of(&codec, data.iter().flat_map(|b| split(b, nal)));
-    let mut t = Track::new(codec.clone(), "");
-    t.nal = nal;
-    let sets = if sample.fits(&t) {
-        sample.sets.clone()
-    } else {
-        guess::video(&codec, &[sample], notes, report)?.sets
-    };
-    t.private = match nal {
-        0 => sets
-            .iter()
-            .flat_map(|s| [&[0, 0, 0, 1], &s[..]].concat())
-            .collect(),
-        _ => record(&codec, &sets)?,
-    };
-    Some(t)
-}
 fn record(codec: &Codec, sets: &[Vec<u8>]) -> Option<Vec<u8>> {
     match codec {
         Codec::Avc => boxes::avc(sets),
@@ -811,45 +762,29 @@ fn split(b: &[u8], nal: usize) -> Vec<Vec<u8>> {
 fn invent(
     input: &mut Input,
     shape: Shape,
-    notes: &[String],
-    known: &[Front],
-    report: &(dyn Fn(String) + Sync),
+    partial_headers: &[Front],
+    job: &Job<'_>,
 ) -> Option<Front> {
-    let mut tracks: Vec<Lost> = vec![];
+    let mut tracks = vec![];
+    let mut inferred = vec![];
     for mut s in streams(input, shape)? {
         index::active()?;
-        if borrow(input, &mut s, known).is_some()
-            || describe(input, &mut s, notes, report).is_some()
+        let mut decision = job.depth.fresh();
+        if borrow(input, &mut s, partial_headers).is_none()
+            && describe(input, &mut s, job, &mut decision).is_none()
         {
-            tracks.push(s)
+            continue;
         }
+        if s.track.codec == Codec::Hevc {
+            inferred.push((s.id, decision))
+        }
+        tracks.push(s)
     }
     if tracks.is_empty() {
         return None;
     }
-    for s in &mut tracks {
-        let t = &mut s.track;
-        if t.codec.video()
-            && t.size[0] == 0
-            && let Some(mut v) = clips::Viewer::new(t)
-        {
-            for r in s.list.iter().take(300) {
-                let data = input.get(r.start, (r.end - r.start) as usize)?.to_vec();
-                v.intact(&data);
-                if let Some(size) = sample::size(&t.codec, &data) {
-                    t.size = size;
-                    break;
-                }
-                if v.size()[0] > 0 {
-                    break;
-                }
-            }
-            if t.size[0] == 0 {
-                t.size = v.size()
-            }
-        }
-    }
-    match shape {
+    pictures::dimensions(input, &mut tracks)?;
+    let mut front = match shape {
         Shape::Matroska => {
             let mut raw = vec![];
             for s in &tracks {
@@ -914,7 +849,9 @@ fn invent(
                 ..Front::default()
             })
         }
-    }
+    }?;
+    front.inferred = inferred;
+    Some(front)
 }
 /// Pictures of AVI files have no times. Find the rate at which they last as
 /// long as the sound.
@@ -1175,27 +1112,15 @@ impl Job<'_> {
         // How many of the largest stretches a header fits, and how much there
         // is to see with it.
         let list = &list[..list.len().min(3)];
-        let rate = |job: &Self, front: &Front| {
+        let rate = |job: &Self, front: &Front, neighbor: bool| {
             let mut sum = (0, 0.);
             for r in list {
                 let Some(s) = job.stretch(r, front, shape) else {
                     continue;
                 };
-                let known = |t: &Track| !shows(t) || t.packets.is_empty();
-                let blind = s.layout.tracks.iter().all(known) && !front.raw.is_empty();
-                // The header of another file may have another size.
-                let own = s
-                    .layout
-                    .tracks
-                    .iter()
-                    .find(|t| shows(t) && !t.packets.is_empty());
-                let own = own.map_or([0; 2], |t| t.size);
-                let near = |c: &&Clip| {
-                    let mut pairs = own.iter().zip(c.size);
-                    own[0] == 0 || pairs.all(|(a, b)| a.abs_diff(b) <= 16)
-                };
-                let length: f64 = s.clips.iter().filter(near).map(|c| c.length).sum();
-                if !blind && length > 0. {
+                let allow_hevc = !neighbor || job.depth.automatic();
+                let length = pictures::duration(&s, front, allow_hevc);
+                if length > 0. {
                     sum = (sum.0 + 1, sum.1 + length)
                 }
             }
@@ -1203,7 +1128,8 @@ impl Job<'_> {
         };
         if let Some(path) = good {
             let front = healthy(path, shape)?;
-            return (rate(self, &front).0 > 0).then_some((front, String::new()));
+            let fits = rate(self, &front, false).0 > 0;
+            return fits.then_some((front, String::new()));
         }
         // Pieces of other files may have headers as well. One that fits most
         // stretches is enough.
@@ -1217,7 +1143,7 @@ impl Job<'_> {
                     known.push(f);
                     continue;
                 }
-                let own = rate(self, &f);
+                let own = rate(self, &f, false);
                 if own.1 > best.0.1 {
                     best = (own, f, String::new())
                 }
@@ -1232,7 +1158,7 @@ impl Job<'_> {
             let Some(f) = healthy(&path, shape) else {
                 continue;
             };
-            let own = rate(self, &f);
+            let own = rate(self, &f, true);
             if own.1 > best.0.1 {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 best = (own, f, format!("using the settings of {name}"));
@@ -1244,10 +1170,10 @@ impl Job<'_> {
         for r in list {
             index::active()?;
             let mut input = Joint::open(self.path, &[], r.clone())?;
-            let Some(f) = invent(&mut input, shape, &self.map.notes, &known, self.report) else {
+            let Some(f) = invent(&mut input, shape, &known, self) else {
                 continue;
             };
-            let own = rate(self, &f);
+            let own = rate(self, &f, false);
             if own.1 > best.0.1 {
                 best = (own, f, "with settings derived from its contents".into());
                 if enough(own.0) {
@@ -1319,19 +1245,7 @@ impl Job<'_> {
             .max_by_key(|(_, (r, _))| r.end - r.start);
         let best = best.ok_or(NOTHING)?.0;
         let s = &mut all[best].1;
-        let mut targets = vec![];
-        let mut order: Vec<usize> = (0..s.layout.tracks.len()).collect();
-        order.sort_by_key(|&i| !shows(&s.layout.tracks[i]));
-        let mut seen = false;
-        for i in order {
-            let t = &s.layout.tracks[i];
-            let picture = shows(t);
-            if t.packets.is_empty() || picture && seen || !picture && !t.codec.audio() {
-                continue;
-            }
-            seen |= picture;
-            targets.extend(target(s, i, &front, shape, own.1))
-        }
+        let targets = self.targets(s, &front, shape)?;
         if targets.is_empty() {
             return Err("Files with these codecs cannot be repaired yet".into());
         }
@@ -1351,13 +1265,12 @@ impl Job<'_> {
             },
             "mkv",
         )?;
-        let file = self.fresh()?;
+        let files = output::Copies::new(self)?;
         let web = out
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("webm"));
         let fail = |e: io::Error| e.to_string();
-        let entries: Vec<_> = targets.iter().map(|t| t.entry.clone()).collect();
-        let mut o = matroska::Output::new(file.as_file(), web, &entries).map_err(fail)?;
+        let mut writers = files.writers(web, &targets)?;
         let mut at = 0.;
         let mut total = super::Total::default();
         let count = all.len();
@@ -1395,15 +1308,21 @@ impl Job<'_> {
                     }
                     let flags = (p.key as u8) << 7 | (p.hidden as u8) << 3;
                     total.used += b.len() as u64;
-                    o.add(j, at + p.time, p.length as f64, flags, &b, picture)
-                        .map_err(fail)?
+                    let add = |w: &mut matroska::Output| {
+                        let time = at + p.time;
+                        let len = p.length as f64;
+                        w.add(j, time, len, flags, &b, picture)
+                    };
+                    writers.iter_mut().try_for_each(add).map_err(fail)?
                 }
                 at += length;
                 total.parts += 1
             }
         }
-        o.finish().map_err(fail)?;
-        file.persist_noclobber(&out).map_err(|e| e.to_string())?;
+        for writer in writers {
+            writer.finish().map_err(fail)?;
+        }
+        files.publish(self, &out)?;
         total.seconds = at;
         let codec = |sound: bool| {
             let mut list = targets.iter().filter(|t| t.codec.audio() == sound);

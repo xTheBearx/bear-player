@@ -2,6 +2,7 @@
 // The base layer of multilayer streams plays; other layers are skipped.
 mod cabac;
 mod context;
+pub(crate) mod evidence;
 mod filter;
 mod hardware;
 mod intra;
@@ -977,7 +978,6 @@ impl Current {
         }
         Some(shot)
     }
-    /// Decode a slice segment. Returns the number of bytes used.
     /// Decode a slice segment. Returns the number of bytes used.
     fn decode(
         &mut self,

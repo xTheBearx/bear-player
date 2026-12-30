@@ -14,7 +14,9 @@ use crate::{
 };
 use std::time::Instant;
 
+mod header;
 mod x265;
+pub use header::{depth, details};
 
 /// Samples of the largest pictures that are tried.
 const ROOM: usize = 4096 * 2304;
@@ -105,19 +107,21 @@ fn candidates(sample: &Sample) -> Option<(Vec<Unit>, Plan)> {
     Some((units, base))
 }
 
+fn done(plan: Plan, origin: &str) -> Option<Video> {
+    Some(Video {
+        codec: Codec::Hevc,
+        sets: plan.sets(),
+        fps: None,
+        origin: origin.into(),
+        inferred: Some(Box::new(plan)),
+    })
+}
+
 pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
     let deep = search.deep;
     let (units, base) = candidates(sample)?;
-    let done = |plan: Plan, origin: &str| {
-        Some(Video {
-            codec: Codec::Hevc,
-            sets: plan.sets(),
-            fps: None,
-            origin: origin.into(),
-        })
-    };
     if let Some(p) = x265::from_notes(sample, &units, &base, notes) {
-        return done(p, "using what the encoder wrote about its settings");
+        return done(p, "using the encoder settings");
     }
     index::active()?;
     (search.report)("Trying settings of HEVC…".into());
@@ -126,7 +130,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
     }
     index::active()?;
     if let Some(p) = x265::ultrafast(sample, &units, &base, search) {
-        return done(p, "with inferred x265 settings, colours may vary");
+        return done(p, "with inferred x265 settings");
     }
     index::active()?;
     // Bits of the counts first.
@@ -224,7 +228,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
                         continue;
                     }
                     if let Some(p) = refine(sample, &units, plan, false) {
-                        return done(p, "with guessed settings, so colours may be slightly off");
+                        return done(p, "with guessed settings");
                     }
                     index::active()?;
                     if search.late() {
@@ -666,36 +670,4 @@ fn stills(units: &[Unit]) -> Vec<&Unit> {
     })
     .take(6)
     .collect()
-}
-pub fn depth(sets: &[Vec<u8>]) -> Option<usize> {
-    use crate::bits::Bits;
-    let sps = sets.iter().find(|s| s[0] >> 1 == 33)?;
-    let mut b = vec![];
-    super::plain(sps, &mut b);
-    let mut r = Bits::new(b.get(2..)?);
-    r.get(4)?;
-    let layers = r.get(3)?;
-    r.skip(1 + 96)?;
-    let mut skip = 0;
-    if layers > 0 {
-        for i in 0..8 {
-            let (a, b) = (r.flag()?, r.flag()?);
-            if i < layers {
-                skip += a as usize * 88 + b as usize * 8
-            }
-        }
-        r.skip(skip)?
-    }
-    r.ue()?;
-    if r.ue()? == 3 {
-        r.skip(1)?
-    }
-    r.ue()?;
-    r.ue()?;
-    if r.flag()? {
-        for _ in 0..4 {
-            r.ue()?;
-        }
-    }
-    Some(8 + r.ue()?).filter(|d| *d <= 16)
 }

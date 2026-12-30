@@ -267,12 +267,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
                     } else {
                         "with guessed settings, so colours may be slightly off"
                     };
-                    return Some(Video {
-                        codec: Codec::Avc,
-                        sets: p.sets(),
-                        fps: None,
-                        origin: from.into(),
-                    });
+                    return Some(Video::avc(p.sets(), from));
                 }
                 index::active()?;
                 if search.late() {

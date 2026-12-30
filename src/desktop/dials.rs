@@ -438,7 +438,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     };
     // Every menu beside the File menu keeps it open until something is chosen.
     p.action(Action::Menu(Menu::Files), c).unwrap();
-    for (side, rows) in [(Side::From, 2), (Side::This, 5), (Side::Lists, 4)] {
+    for (side, rows) in [(Side::From, 2), (Side::This, 6), (Side::Lists, 4)] {
         draw(p, c);
         let row =
             p.ui.buttons
