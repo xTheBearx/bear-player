@@ -8,7 +8,7 @@ Run the raw check again to see current locations after subsequent edits.
 | Measurement | Before | Adopted |
 |---|---:|---:|
 | Files scanned | 353 | 445 |
-| Repeated lines | 5080 / 158078 (3.214%) | 4622 / 160008 (2.889%) |
+| Repeated lines | 5080 / 158078 (3.214%) | 4598 / 160030 (2.873%) |
 | Compiler warnings | 37 | 0 |
 | Clippy warnings | 357 | 334 |
 | **Required** | **3,343** | **378** |
@@ -20,14 +20,14 @@ Run the raw check again to see current locations after subsequent edits.
 | Type or implementation lines | 3 | 0 |
 | Line width | 2,836 | 0 |
 | Consecutive blank lines | 1 | 0 |
-| **Recommended** | **9,321** | **9,659** |
+| **Recommended** | **9,321** | **9,654** |
 | Cyclomatic complexity | 485 | 642 |
-| Function lines | 1,026 | 1,262 |
+| Function lines | 1,026 | 1,261 |
 | Control nesting | 343 | 393 |
 | Parameters | 297 | 349 |
 | File lines | 113 | 126 |
 | Type or implementation lines | 55 | 60 |
-| Line width | 6,953 | 6,825 |
+| Line width | 6,953 | 6,821 |
 | Consecutive blank lines | 8 | 2 |
 | Repeated lines | 1 | 0 |
 | Missing description | 40 | 0 |

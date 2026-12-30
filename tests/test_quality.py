@@ -15,6 +15,7 @@ from codec_cases.reference import Reference
 import lint
 import pcm_reference
 import quality
+import repair
 
 
 class MapTests(unittest.TestCase):
@@ -51,6 +52,33 @@ class MapTests(unittest.TestCase):
         self.assertEqual(list(code_map.sources(self.root)), [])
         with self.assertRaises(ValueError):
             code_map.render(self.root, "no marker")
+
+
+class RepairChecks(unittest.TestCase):
+    def test_failed_repair_retains_decoder_message(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(repair, "record"),
+            patch.object(repair, "cut"),
+            patch.object(repair, "repair", return_value=(1, "no match", 1)),
+            patch.object(repair, "run") as probe,
+        ):
+            probe.return_value.stdout = ""
+            faults, _ = repair.search("hevc-1080p25", Path(folder))
+            self.assertEqual(faults, ["no match"])
+            probe.assert_not_called()
+
+    def test_probe_rate_and_invalid_output(self):
+        with patch.object(repair, "run") as probe:
+            probe.return_value.returncode = 0
+            probe.return_value.stdout = "1920,1080,30000/1001\n"
+            size, rate = repair.video_format("test")
+            self.assertEqual(size, "1920,1080")
+            self.assertAlmostEqual(float(rate), 30000 / 1001)
+            for raw in ("", "1920,1080,0/0", "1920,1080,0", "malformed"):
+                probe.return_value.stdout = raw
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    repair.video_format("test")
 
 
 class QualityTests(unittest.TestCase):

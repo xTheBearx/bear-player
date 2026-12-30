@@ -20,7 +20,7 @@ when the depth of colours has to be guessed they may differ a little.
 """
 
 import os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile, time
-from collections import Counter
+from fractions import Fraction
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,14 +28,10 @@ TOOL = ROOT / "target/release/examples/repair"
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
 X265 = [
-    "-c:v",
-    "libx265",
-    "-preset",
-    "ultrafast",
-    "-pix_fmt",
-    "yuv420p",
-    "-x265-params",
-    "log-level=error",
+    "-c:v", "libx265",
+    "-preset", "ultrafast",
+    "-pix_fmt", "yuv420p",
+    "-x265-params", "log-level=error",
 ]
 AAC = ["-c:a", "aac"]
 CASES = {
@@ -370,14 +366,10 @@ def digest(path, stream):
         "-nostdin",
         "-v",
         "error",
-        "-threads",
-        "2",
-        "-flags",
-        "+bitexact",
-        "-i",
-        path,
-        "-map",
-        stream,
+        "-threads", "2",
+        "-flags", "+bitexact",
+        "-i", path,
+        "-map", stream,
         "-fps_mode",
         "passthrough",
         "-f",
@@ -519,40 +511,46 @@ def recovery(mode, name, folder):
     return faults, notes
 
 
+def video_format(path):
+    probe = run(
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,avg_frame_rate",
+        "-of", "csv=p=0", path,
+    )
+    if probe.returncode:
+        raise ValueError(f"Cannot probe {path}: {probe.stderr.strip()}")
+    try:
+        size, raw = probe.stdout.strip().rsplit(",", 1)
+        pace = Fraction(raw)
+        if pace <= 0:
+            raise ValueError
+    except (ValueError, ZeroDivisionError) as exc:
+        raise ValueError(f"Missing or invalid video rate for {path}") from exc
+    return size, pace
+
+
 def search(name, folder):
     size, fps, rate, options = SEARCH[name]
     seconds = 3 if size.startswith("3840") else 5
     place = folder / f"search-{name}"
     place.mkdir()
-    whole, bad, out = folder / f"{name}-whole.mp4", place / "bad.mp4", folder / f"{name}-out.mp4"
+    whole = folder / f"{name}-whole.mp4"
+    out = folder / f"{name}-out.mp4"
+    bad = place / "bad.mp4"
     record(whole, 2, seconds, options, size, fps, rate)
     cut(whole, bad)
     code, text, took = repair(bad, None, out)
-    faults = (
-        [text]
-        if code
-        else compare(whole, out, 1.0, options, seconds, "yuv420p10le" in options or "bare" in name)
-    )
-    rates = [
-        run(
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v",
-            "-show_entries",
-            "stream=width,height,avg_frame_rate",
-            "-of",
-            "csv=p=0",
-            p,
-        ).stdout.strip()
-        for p in [whole, out]
-    ]
-    # Short recordings do not tell rates apart that differ by a thousandth.
-    size, pace = [[r.rsplit(",", 1)[0] for r in rates], [eval(r.rsplit(",", 1)[1]) for r in rates]]
-    if not faults and (size[0] != size[1] or abs(pace[0] / pace[1] - 1) > 0.0015):
-        faults.append(f"{rates[1]} instead of {rates[0]}")
-    return faults, [f"{took:.1f} s: {text}"]
+    notes = [f"{took:.1f} s: {text}"]
+    if code:
+        return [text], notes
+    guess = "yuv420p10le" in options or "bare" in name
+    faults = compare(whole, out, 1.0, options, seconds, guess)
+    if not faults:
+        before, after = video_format(whole), video_format(out)
+        # Short recordings can hide differences of a thousandth.
+        if before[0] != after[0] or abs(before[1] / after[1] - 1) > 0.0015:
+            faults.append(f"{after} instead of {before}")
+    return faults, notes
 
 
 def packets(path, stream):
@@ -870,4 +868,5 @@ def main():
     sys.exit(failed > 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
