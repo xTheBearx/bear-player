@@ -7,7 +7,8 @@
 examples/hostile.rs damages small files at random and plays them. The numbers
 stand for the same damage each time, so a fault can be looked at again with
 --first NUMBER --cases 1. The seeds are the files in tests/fixtures and
-tests/graphics, and those of the folders given.
+tests/graphics, those of the folders given, and some films made by ffmpeg if
+it is there, which are long enough to start before all of them is known.
 """
 
 import argparse
@@ -16,6 +17,7 @@ import collections
 import concurrent.futures
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,16 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # A case may be stopped by its own watch after 20 seconds.
 STEP = 200
+AVC = "-c:v libx264 -preset veryfast -bf 2 -g 20"
+FILMS = {
+    "film.mkv": f"{AVC} -c:a aac",
+    "film.ts": f"{AVC} -c:a aac",
+    "film.flv": f"{AVC} -c:a aac",
+    "film.mpg": "-c:v mpeg2video -b:v 200k -bf 2 -g 12 -c:a mp2",
+    "film.avi": "-c:v mpeg4 -bf 2 -g 20 -c:a libmp3lame",
+    "film.ogv": "-c:v libtheora -g 20 -c:a libvorbis",
+    "film.wmv": "-c:v wmv2 -g 20 -c:a wmav2",
+}
 
 
 def seeds(folder, more):
@@ -35,9 +47,19 @@ def seeds(folder, more):
         if p.is_file() and not p.name.startswith("speed"):
             found.append(p)
     found += others(folder)
+    if shutil.which("ffmpeg"):
+        found += films(folder)
     for f in more:
         found += sorted(p for p in pathlib.Path(f).iterdir() if p.is_file())
     return found
+
+
+def films(folder):
+    scene = "-f lavfi -i testsrc2=s=96x64:r=25:d=14 -f lavfi -i sine=r=44100:d=14 -pix_fmt yuv420p"
+    for name, options in FILMS.items():
+        command = ["ffmpeg", "-v", "error", *scene.split(), *options.split(), folder / name]
+        subprocess.run(command, check=True)
+    return [folder / name for name in FILMS]
 
 
 def segment(kind, seconds, data):

@@ -4,7 +4,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Track {
     pub length: u64,
     /// Offset in the stream, position of the piece in the file, and bytes to
@@ -27,6 +27,18 @@ impl Elementary {
             cache: Vec::new(),
             base: 0,
         })
+    }
+    /// Where a byte of the stream is in the file.
+    pub fn place(&self, pos: u64) -> Option<u64> {
+        let i = self.track.entries.partition_point(|e| e.0 <= pos);
+        let e = self.track.entries.get(i.checked_sub(1)?)?;
+        Some(e.1 + e.2 as u64 + pos - e.0)
+    }
+    /// The byte of the stream that is at a place in the file.
+    pub fn find(&self, place: u64) -> Option<u64> {
+        let i = self.track.entries.partition_point(|e| e.1 <= place);
+        let e = self.track.entries.get(i.checked_sub(1)?)?;
+        Some(e.0 + (place - e.1).checked_sub(e.2 as u64)?)
     }
     fn refill(&mut self) -> Option<()> {
         let entries = &self.track.entries;

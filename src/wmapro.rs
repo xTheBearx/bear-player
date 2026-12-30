@@ -435,6 +435,16 @@ fn packet_group<'a>(
 
 impl Track {
     pub(crate) fn new(fmt: &[u8], len: u64, r: &mut (impl Read + Seek), base: u64) -> Option<Self> {
+        Self::known(fmt, len, r, base, false)
+    }
+    /// The stream goes on after what is known of it if it is `open`.
+    pub(crate) fn known(
+        fmt: &[u8],
+        len: u64,
+        r: &mut (impl Read + Seek),
+        base: u64,
+        open: bool,
+    ) -> Option<Self> {
         let drc = short(fmt, 32)? & 0x80 != 0;
         let stride = short(fmt, 12)?;
         let rate = le(fmt, 4)?;
@@ -535,6 +545,10 @@ impl Track {
                 // is set on ordinary packets from the Windows encoder.
                 bits.skip(6)?;
                 let declared = bits.get(width)?;
+                if open && declared == stride * 8 && packet + 1 == packets {
+                    // Only the next packet tells what this means.
+                    break;
+                }
                 // The encoder uses the whole packet size as a sentinel
                 // for the last continuation, including unused tail space.
                 let final_fill = !lossless && declared == stride * 8 && packet + 1 == packets;
@@ -650,6 +664,9 @@ impl Track {
                     }
                 }
             }
+        }
+        if open && pending.take().is_some() {
+            starts.pop()?;
         }
         if pending.is_some()
             || starts.len() <= usize::from(!lossless)

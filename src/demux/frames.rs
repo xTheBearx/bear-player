@@ -127,6 +127,7 @@ pub fn sync(
 }
 /// Splits joined sound data into frames while it passes by. Positions refer
 /// to the joined stream.
+#[derive(Clone)]
 pub struct Splitter {
     codec: Codec,
     /// In a stream of constant rate only the first time counts.
@@ -297,6 +298,10 @@ impl Splitter {
         self.buffer.drain(..at);
         self.base += at as u64
     }
+    /// Nothing follows.
+    pub fn flush(&mut self) {
+        self.split(true)
+    }
     pub fn finish(mut self, t: &mut Track) -> Option<()> {
         self.split(true);
         let (rate, _) = self.format?;
@@ -381,6 +386,8 @@ enum Scanner {
     Vvc(Box<vvc::Decoder>),
     Mpeg,
     Part2(Box<Scan>),
+    /// The pictures are known already. Why they cannot be decoded, if so.
+    Done(Option<&'static str>),
 }
 /// Splits a byte stream into pictures while it passes by. Positions refer to
 /// the joined stream. Only the beginning of each unit is kept.
@@ -406,7 +413,7 @@ pub struct Framer {
     pub interlaced: bool,
     mpeg: Mpeg,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Mpeg {
     kind: usize,
     count: usize,
@@ -444,6 +451,34 @@ impl Framer {
             interlaced: false,
             mpeg: Mpeg::default(),
         })
+    }
+    /// Nothing follows.
+    pub fn flush(&mut self) -> Option<()> {
+        self.close(self.pos)
+    }
+    /// The complete pictures so far. The last one of them may still grow.
+    pub fn part(&self) -> Self {
+        Self {
+            scanner: Scanner::Done(match &self.scanner {
+                Scanner::Part2(s) => s.refused(),
+                Scanner::Done(name) => *name,
+                _ => None,
+            }),
+            pos: self.pos,
+            tail: self.tail,
+            unit: None,
+            want: 0,
+            open: None,
+            units: self.units.clone(),
+            group: self.group,
+            marks: Default::default(),
+            broken: false,
+            sets: self.sets.clone(),
+            fps: self.fps,
+            size: self.size,
+            interlaced: self.interlaced,
+            mpeg: self.mpeg.clone(),
+        }
     }
     /// Learn parameter sets that are kept apart from the pictures. Returns the
     /// position where the stream goes on.
@@ -634,13 +669,14 @@ impl Framer {
             }
             Scanner::Mpeg => return self.mpeg(from, end, &head),
             Scanner::Part2(_) => return self.part_2(from, end, &head),
+            Scanner::Done(_) => return None,
         }
         if self.size[0] == 0 {
             let shape = match &self.scanner {
                 Scanner::Avc(d) => d.shape(),
                 Scanner::Hevc(d) => d.shape(),
                 Scanner::Vvc(d) => d.shape(),
-                Scanner::Mpeg | Scanner::Part2(_) => None,
+                _ => None,
             };
             if let Some((size, fps)) = shape {
                 self.size = size;
@@ -857,8 +893,10 @@ impl Framer {
             t.size = self.size
         }
         t.interlaced |= self.interlaced;
-        if let Scanner::Part2(s) = &self.scanner {
-            refuse(t, s)
+        match &self.scanner {
+            Scanner::Part2(s) => refuse(t, s.refused()),
+            Scanner::Done(name) => refuse(t, *name),
+            _ => (),
         }
         settle(&mut self.units, t.fps);
         // Repeated parameter sets need no change.
@@ -998,8 +1036,8 @@ pub fn lead(input: &mut Input, t: &mut Track) -> Option<()> {
     Some(())
 }
 /// Tell which kind of MPEG-4 cannot be decoded.
-fn refuse(t: &mut Track, scan: &Scan) {
-    if let Some(name) = scan.refused() {
+fn refuse(t: &mut Track, reason: Option<&str>) {
+    if let Some(name) = reason {
         t.codec = Codec::Other(name.into());
         // A size marks the track as one with pictures.
         t.size = t.size.map(|v| v.max(1))
@@ -1008,7 +1046,7 @@ fn refuse(t: &mut Track, scan: &Scan) {
 /// The same for MPEG-4 Part 2 and its relatives. A B picture may share the
 /// packet of the reference before it, and then an empty picture follows.
 fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()> {
-    let mut scan = Scan::new(flavour, &t.private);
+    let mut scan = Scan::new(flavour, t.first(&t.private));
     let read = |input: &mut Input, p: &Packet, n: usize| match &t.joined {
         Some(j) => j.read(input, p.pos, n).unwrap_or_default(),
         None => [&t.prefix, input.peek(p.pos, n)].concat(),
@@ -1044,7 +1082,7 @@ fn order_mpeg4(input: &mut Input, t: &mut Track, flavour: Flavour) -> Option<()>
     if let Some(s) = scan.stream.ready.then_some(&scan.stream) {
         t.interlaced |= s.interlaced
     }
-    refuse(t, &scan);
+    refuse(t, scan.refused());
     let times: Vec<f64> = t.packets.iter().map(|p| p.time).collect();
     let mut order = vec![];
     let mut waiting = None;
@@ -1108,6 +1146,9 @@ pub fn order(input: &mut Input, t: &mut Track) -> Option<()> {
     let sets = !matches!(framer.scanner, Scanner::Mpeg | Scanner::Part2(_));
     if sets && t.private.len() > 6 {
         framer.prime(raw::sets(&t.codec, &t.private))?;
+    } else if sets && !t.start.is_empty() {
+        framer.push(&t.start)?;
+        framer.prime(vec![])?;
     }
     let mut units: Vec<Unit> = vec![];
     for (i, p) in t.packets.iter().enumerate() {
@@ -1172,7 +1213,7 @@ pub fn unshown(input: &mut Input, t: &mut Track) -> Option<()> {
         };
         let first = t.packets[0];
         scan.read(&read(input, &first, 1 << 12));
-        refuse(t, &scan);
+        refuse(t, scan.refused());
         let last = t.packets.len() - 1;
         for i in 0..last {
             let p = t.packets[i];

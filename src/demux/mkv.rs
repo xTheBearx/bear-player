@@ -1,7 +1,10 @@
 // Matroska and WebM. Clusters are walked block by block, so neither an index
 // nor known sizes are needed, and the walk resumes at the next cluster after
 // missing data.
-use super::*;
+use super::{
+    start::{Index, Walk},
+    *,
+};
 use crate::{
     chapters,
     containers::{element, elements, vint},
@@ -379,8 +382,52 @@ impl Reader {
             gaps: 0,
         }
     }
-    /// Read one element. False at the end of the file.
-    pub fn step(&mut self, input: &mut Input) -> Option<bool> {
+    fn finish(self) -> Option<Layout> {
+        let Self {
+            mut layout,
+            states,
+            end,
+            clusters,
+            last,
+            ..
+        } = self;
+        for (t, s) in layout.tracks.iter_mut().zip(&states) {
+            t.skip = s.delay;
+            // The Opus header repeats the delay for files without the element.
+            if t.codec == Codec::Opus && s.delay == 0. {
+                t.skip = t
+                    .private
+                    .get(10..12)
+                    .map_or(0., |b| u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.);
+                for p in &mut t.packets {
+                    p.time -= t.skip
+                }
+            }
+        }
+        if clusters == 0 {
+            return None;
+        }
+        if layout.duration > 0. && layout.expected > end {
+            layout.duration = layout.duration.max(last)
+        } else if layout.duration < last || layout.duration > last + 60. && !layout.damaged {
+            layout.duration = 0.
+        }
+        let missing_start = layout
+            .tracks
+            .iter()
+            .flat_map(|t| t.packets.first())
+            .all(|p| p.time > 1.);
+        layout.origin = (layout.damaged && missing_start).then_some(0.);
+        layout
+            .tracks
+            .iter()
+            .any(|t| !t.packets.is_empty())
+            .then_some(layout)
+    }
+}
+impl Walk for Reader {
+    /// Read one element.
+    fn step(&mut self, input: &mut Input) -> Option<bool> {
         if self.pos >= self.end {
             return Some(false);
         }
@@ -472,7 +519,8 @@ impl Reader {
                 }
                 0x1654ae6b if layout.tracks.is_empty() || self.states.is_empty() => {
                     for (_, track) in elements(&data).filter(|x| x.0 == 0xae) {
-                        if let Some((t, s)) = describe(track) {
+                        if let Some((mut t, s)) = describe(track) {
+                            t.id = layout.tracks.len();
                             layout.tracks.push(t);
                             self.states.push(s)
                         }
@@ -699,54 +747,17 @@ impl Reader {
         }
         Some(true)
     }
-    /// The latest time so far.
-    pub fn last(&self) -> f64 {
+    fn last(&self) -> f64 {
         self.last
     }
-    pub fn damaged(&self) -> bool {
+    fn place(&self) -> u64 {
+        self.pos
+    }
+    fn damaged(&self) -> bool {
         self.layout.damaged
     }
-    pub fn finish(self) -> Option<Layout> {
-        let Self {
-            mut layout,
-            states,
-            end,
-            clusters,
-            last,
-            ..
-        } = self;
-        for (t, s) in layout.tracks.iter_mut().zip(&states) {
-            t.skip = s.delay;
-            // The Opus header repeats the delay for files without the element.
-            if t.codec == Codec::Opus && s.delay == 0. {
-                t.skip = t
-                    .private
-                    .get(10..12)
-                    .map_or(0., |b| u16::from_le_bytes([b[0], b[1]]) as f64 / 48000.);
-                for p in &mut t.packets {
-                    p.time -= t.skip
-                }
-            }
-        }
-        if clusters == 0 {
-            return None;
-        }
-        if layout.duration > 0. && layout.expected > end {
-            layout.duration = layout.duration.max(last)
-        } else if layout.duration < last || layout.duration > last + 60. && !layout.damaged {
-            layout.duration = 0.
-        }
-        let missing_start = layout
-            .tracks
-            .iter()
-            .flat_map(|t| t.packets.first())
-            .all(|p| p.time > 1.);
-        layout.origin = (layout.damaged && missing_start).then_some(0.);
-        layout
-            .tracks
-            .iter()
-            .any(|t| !t.packets.is_empty())
-            .then_some(layout)
+    fn layout(&self, _: &mut Input) -> Option<Layout> {
+        self.clone().finish()
     }
 }
 /// What an undamaged file tells before its first cluster and in its cues, so
@@ -803,25 +814,22 @@ impl Head {
         cues.sort_by(|a, b| a.0.total_cmp(&b.0));
         (!cues.is_empty()).then_some(Self { start, cues })
     }
-    pub fn duration(&self) -> f64 {
-        self.start.layout.duration
-    }
-    pub fn tracks(&self) -> &[Track] {
-        &self.start.layout.tracks
-    }
     /// Reads from the first cluster on.
     pub fn first(&self) -> Reader {
         self.start.clone()
     }
-    /// Reads from the last key picture before a time on, if that is not in the
-    /// first cluster.
-    pub fn from(&self, time: f64) -> Option<Reader> {
+}
+impl Index for Head {
+    fn from(&self, _: &mut Input, time: f64) -> Option<(Box<dyn Walk>, bool)> {
         let n = self.cues.partition_point(|c| c.0 <= time);
-        let pos = self.cues[..n].last()?.1;
-        (pos > self.start.pos).then(|| Reader {
-            pos,
-            ..self.start.clone()
-        })
+        let place = self.cues[..n].last().map_or(0, |c| c.1);
+        let mut reader = self.first();
+        let inside = place > reader.pos;
+        reader.pos = reader.pos.max(place);
+        Some((Box::new(reader), inside))
+    }
+    fn end(&self) -> f64 {
+        self.start.layout.duration
     }
 }
 pub fn parse(input: &mut Input) -> Option<Layout> {

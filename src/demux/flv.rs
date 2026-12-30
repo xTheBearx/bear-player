@@ -1,6 +1,6 @@
 // Flash Video: AVC, HEVC, VVC, AV1 and VP9 pictures with AAC, MP3 and PCM sound,
 // including the extended tags of Enhanced RTMP.
-use super::*;
+use super::{start::Walk, *};
 use crate::mix;
 fn plausible(b: &[u8]) -> bool {
     b.len() >= 15 && matches!(b[0], 8 | 9 | 18) && b[8..11] == [0, 0, 0] && number(&b[1..4]) > 0
@@ -39,49 +39,80 @@ fn script(layout: &mut Layout, b: &[u8]) {
         i += 2 + n
     }
 }
-pub fn parse(input: &mut Input) -> Option<Layout> {
-    let mut layout = Layout::new("Flash Video");
-    let end = input.len;
-    let mut pos = match input.peek(0, 9) {
-        h if h.starts_with(b"FLV") && h.len() == 9 => number(&h[5..9]) + 4,
-        _ => 0,
-    };
-    let mut gaps = 0;
-    let mut wide = 0i64;
-    // Track numbers of sound and pictures and the gaps each has seen.
-    let (mut audio, mut video) = (None, None);
-    let mut last = [0i64; 2];
-    let mut count = 0;
-    while pos + 11 < end {
-        index::active()?;
-        let h = input.peek(pos, 32).to_vec();
+/// Reads a file tag by tag, from any of them on.
+#[derive(Clone)]
+pub struct Reader {
+    layout: Layout,
+    pos: u64,
+    end: u64,
+    gaps: usize,
+    /// What the time stamps lack once they have passed their limit.
+    wide: i64,
+    /// Track numbers of sound and pictures and the gaps each has seen.
+    audio: Option<(usize, usize)>,
+    video: Option<(usize, usize)>,
+    /// The latest time stamps of sound and pictures.
+    last: [i64; 2],
+    count: usize,
+}
+impl Reader {
+    pub fn new(input: &mut Input) -> Self {
+        Self {
+            layout: Layout::new("Flash Video"),
+            pos: match input.peek(0, 9) {
+                h if h.starts_with(b"FLV") && h.len() == 9 => number(&h[5..9]) + 4,
+                _ => 0,
+            },
+            end: input.len,
+            gaps: 0,
+            wide: 0,
+            audio: None,
+            video: None,
+            last: [0; 2],
+            count: 0,
+        }
+    }
+    fn tag(&mut self, input: &mut Input) -> Option<()> {
+        let end = self.end;
+        let Self {
+            layout,
+            pos,
+            gaps,
+            wide,
+            audio,
+            video,
+            last,
+            count,
+            ..
+        } = self;
+        let h = input.peek(*pos, 32).to_vec();
         if !plausible(&h) {
             layout.damaged = true;
-            gaps += 1;
-            match input.find(pos + 1, end, 32, |b| {
+            *gaps += 1;
+            match input.find(*pos + 1, end, 32, |b| {
                 plausible(b) && matches!(b[0], 8 | 9) && number(&b[1..4]) > 4
             }) {
-                Some(p) => pos = p,
-                None => break,
+                Some(p) => *pos = p,
+                None => *pos = end,
             }
-            continue;
+            return Some(());
         }
         let n = number(&h[1..4]);
-        let body = pos + 11;
-        pos = body + n + 4;
+        let body = *pos + 11;
+        *pos = body + n + 4;
         if body + n > end {
             layout.damaged = true;
-            break;
+            return Some(());
         }
-        count += 1;
-        if count > COUNT {
+        *count += 1;
+        if *count > COUNT {
             return None;
         }
         let stamp = (h[7] as i64) << 24 | number(&h[4..7]) as i64;
         let kind = (h[0] == 9) as usize;
-        let mut ms = stamp + wide;
+        let mut ms = stamp + *wide;
         if ms < last[kind] - (1 << 30) {
-            wide += 1 << 32;
+            *wide += 1 << 32;
             ms += 1 << 32
         }
         last[kind] = ms;
@@ -89,8 +120,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         let first = h[11];
         if h[0] == 18 {
             let b = input.get(body, n as usize)?.to_vec();
-            script(&mut layout, &b);
-            continue;
+            script(layout, &b);
+            return Some(());
         }
         if h[0] == 9 {
             // Frame type, codec or packet type, and where its data begins.
@@ -127,7 +158,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 (codec, format!("{}", first & 15), packet, at)
             };
             if first >> 4 & 7 == 5 {
-                continue;
+                return Some(());
             }
             let (i, seen) = *video.get_or_insert_with(|| {
                 layout.tracks.push(Track::new(codec.clone(), tag));
@@ -135,7 +166,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             });
             let t = &mut layout.tracks[i];
             if t.codec != codec {
-                continue;
+                return Some(());
             }
             if let (Codec::Vp6(_), 0) = (&codec, t.packets.len()) {
                 t.private = vec![h[12]]
@@ -165,13 +196,13 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 1 | 3 if size > 0 => {
                     let mut p = Packet::new(body + at, size as usize, time + shift as f64 / 1000.);
                     p.key = key;
-                    p.broken = seen != gaps;
-                    video = Some((i, gaps));
+                    p.broken = seen != *gaps;
+                    *video = Some((i, *gaps));
                     t.packets.push(p)
                 }
                 _ => (),
             }
-            continue;
+            return Some(());
         }
         let format = first >> 4;
         let (codec, packet, at) = match format {
@@ -195,6 +226,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         };
         let (i, seen) = *audio.get_or_insert_with(|| {
             let mut t = Track::new(codec.clone(), format!("{format}"));
+            t.id = 1;
             t.rate = [5512, 11025, 22050, 44100][(first >> 2 & 3) as usize];
             t.channels = 1 + (first & 1) as usize;
             if codec == Codec::Pcm {
@@ -217,7 +249,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
         });
         let t = &mut layout.tracks[i];
         if t.codec != codec || n <= at {
-            continue;
+            return Some(());
         }
         let size = (n - at) as usize;
         if packet == 0 {
@@ -227,27 +259,88 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     t.private.drain(..8.min(t.private.len()));
                 }
             }
-            continue;
+            return Some(());
         }
         let mut p = Packet::new(body + at, size, time);
         p.key = true;
-        p.broken = seen != gaps;
+        p.broken = seen != *gaps;
         if let Some(f) = &t.pcm {
             p.length = (size / f.stride * f.unit) as f32 / f.rate as f32
         } else if let Some(v) = frames::length(t, input.peek(body + at, size.min(16))) {
             p.length = v as f32
         }
-        audio = Some((i, gaps));
-        t.packets.push(p)
+        *audio = Some((i, *gaps));
+        t.packets.push(p);
+        Some(())
     }
-    let latest = last[0].max(last[1]) as f64 / 1000.;
-    layout.damaged |= layout.duration > latest + 5.;
-    if !layout.damaged {
-        layout.duration = 0.
+    fn finish(mut self) -> Option<Layout> {
+        let latest = self.last();
+        let layout = &mut self.layout;
+        // Not all of it need have been read.
+        if self.pos + 11 >= self.end {
+            layout.damaged |= layout.duration > latest + 5.
+        }
+        if !layout.damaged {
+            layout.duration = 0.
+        }
+        let mut tracks = layout.tracks.iter();
+        tracks.any(|t| !t.packets.is_empty()).then_some(self.layout)
     }
-    layout
-        .tracks
-        .iter()
-        .any(|t| !t.packets.is_empty())
-        .then_some(layout)
+}
+impl Walk for Reader {
+    fn step(&mut self, input: &mut Input) -> Option<bool> {
+        index::active()?;
+        if self.pos + 11 >= self.end {
+            return Some(false);
+        }
+        self.tag(input)?;
+        Some(true)
+    }
+    fn last(&self) -> f64 {
+        if self.count == 0 {
+            return f64::NAN;
+        }
+        self.last[0].max(self.last[1]) as f64 / 1000.
+    }
+    fn place(&self) -> u64 {
+        self.pos
+    }
+    fn damaged(&self) -> bool {
+        self.layout.damaged
+    }
+    fn layout(&self, _: &mut Input) -> Option<Layout> {
+        self.clone().finish()
+    }
+    fn enter(&self, input: &mut Input, mut pos: u64) -> Option<Box<dyn Walk>> {
+        let mut new = self.clone();
+        if pos == 0 {
+            new.pos = Self::new(input).pos
+        } else {
+            // The size of a tag follows it once more.
+            loop {
+                pos = input.find(pos, self.end, 32, plausible)?;
+                let n = 11 + number(&input.get(pos + 1, 3)?.to_vec());
+                if input.get(pos + n, 4).is_some_and(|b| number(b) == n) {
+                    break;
+                }
+                pos += 1
+            }
+            new.pos = pos
+        }
+        new.layout.damaged = false;
+        for t in &mut new.layout.tracks {
+            t.packets.clear();
+            t.changes.clear()
+        }
+        for seen in [&mut new.audio, &mut new.video].into_iter().flatten() {
+            seen.1 = new.gaps
+        }
+        (new.wide, new.last, new.count) = (0, [0; 2], 0);
+        Some(Box::new(new))
+    }
+}
+pub fn parse(input: &mut Input) -> Option<Layout> {
+    let mut reader = Reader::new(input);
+    while reader.step(input)? {}
+    reader.finish()
 }

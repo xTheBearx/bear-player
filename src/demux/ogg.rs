@@ -1,13 +1,14 @@
 // Ogg with video, sound and OGM headers. Pages are checked and damaged ones
 // passed over; the positions they carry give the times after a gap.
-use super::*;
+use super::{start::Walk, *};
 use crate::{details, flac, le, short, theora, vorbis};
+#[derive(Clone)]
 enum Kind {
     /// Bits that count the pictures since a complete one, and whether
     /// positions begin at zero.
     Theora(usize, bool),
     Vp8,
-    Vorbis(Box<vorbis::Decoder>),
+    Vorbis(std::sync::Arc<vorbis::Decoder>),
     /// Samples to drop at the start.
     Opus(usize),
     Flac,
@@ -16,6 +17,7 @@ enum Kind {
     Text,
     Other,
 }
+#[derive(Clone)]
 struct State {
     serial: usize,
     track: Option<usize>,
@@ -39,6 +41,8 @@ struct State {
     offset: f64,
     before: usize,
     closed: bool,
+    /// Reading began in the middle.
+    entered: bool,
 }
 /// Whether the first pages announce video.
 pub fn video(head: &[u8]) -> bool {
@@ -90,6 +94,7 @@ impl State {
             offset: 0.,
             before: 0,
             closed: false,
+            entered: false,
         }
     }
     /// Describe the track once its headers are complete.
@@ -121,7 +126,7 @@ impl State {
             t.rate = rate as usize;
             t.channels = first[11] as usize;
             self.rate = rate as f64;
-            self.kind = Kind::Vorbis(Box::new(d));
+            self.kind = Kind::Vorbis(std::sync::Arc::new(d));
             return Some(t);
         }
         if first.starts_with(b"OpusHead") {
@@ -282,34 +287,61 @@ impl State {
         }
     }
 }
-pub fn parse(input: &mut Input) -> Option<Layout> {
-    let mut layout = Layout::new("Ogg");
-    let mut states: Vec<State> = vec![];
-    // Whether streams begin after pages of others, as links of a chain do.
-    let (mut begun, mut chained) = (false, false);
-    // Where the links that begin now start, in seconds.
-    let mut joint = None;
-    let mut pos = 0;
-    let mut total = 0;
-    while pos + 27 <= input.len {
-        index::active()?;
-        let page = read(input, pos);
+/// Reads a file page by page, from any of them on.
+#[derive(Clone)]
+pub struct Reader {
+    layout: Layout,
+    states: Vec<State>,
+    pos: u64,
+    end: u64,
+    /// Whether streams begin after pages of others, as links of a chain do.
+    begun: bool,
+    chained: bool,
+    /// Where the links that begin now start, in seconds.
+    joint: Option<f64>,
+    total: usize,
+}
+impl Reader {
+    pub fn new(input: &Input) -> Self {
+        Self {
+            layout: Layout::new("Ogg"),
+            states: vec![],
+            pos: 0,
+            end: input.len,
+            begun: false,
+            chained: false,
+            joint: None,
+            total: 0,
+        }
+    }
+    fn page(&mut self, input: &mut Input) -> Option<()> {
+        let Self {
+            layout,
+            states,
+            pos,
+            begun,
+            chained,
+            joint,
+            total,
+            ..
+        } = self;
+        let page = read(input, *pos);
         let Some(page) = page else {
-            layout.damaged |= pos > 0;
+            layout.damaged |= *pos > 0;
             let end = input.len;
-            match input.find(pos + 1, end, 4, |b| b.starts_with(b"OggS")) {
-                Some(p) => pos = p,
-                None => break,
+            match input.find(*pos + 1, end, 4, |b| b.starts_with(b"OggS")) {
+                Some(p) => *pos = p,
+                None => *pos = end,
             }
-            continue;
+            return Some(());
         };
         let offset = 27 + page[26] as usize;
-        let body = pos + offset as u64;
-        pos += page.len() as u64;
+        let body = *pos + offset as u64;
+        *pos += page.len() as u64;
         let id = le(&page, 14)?;
         let first = page[5] & 2 != 0;
         if first && !states.iter().any(|s| s.serial == id && !s.closed) {
-            chained |= begun;
+            *chained |= *begun;
             if states.len() < 256 {
                 let mut s = State::new(&page[offset..]);
                 s.serial = id;
@@ -318,10 +350,10 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             }
         }
         let Some(s) = states.iter_mut().rev().find(|s| s.serial == id) else {
-            continue;
+            return Some(());
         };
         let sequence = le(&page, 18)?;
-        if s.sequence != Some(sequence) {
+        if s.sequence != Some(sequence) && !std::mem::take(&mut s.entered) {
             s.open = None;
             s.broken = !s.heads.is_empty();
             if s.broken && s.heads.len() == s.need {
@@ -367,7 +399,7 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 let head = load(input, n, &mut s.chunks)?;
                 s.heads.push(head);
                 if s.heads.len() == s.need {
-                    let Some(t) = s.describe(&mut layout) else {
+                    let Some(mut t) = s.describe(layout) else {
                         s.need = 0;
                         continue;
                     };
@@ -375,8 +407,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                     let old = |o: &Track| {
                         o.codec == t.codec && (t.codec.video() || o.private == t.private)
                     };
-                    if !chained {
+                    if !*chained {
                         s.track = Some(layout.tracks.len());
+                        t.id = id;
                         layout.tracks.push(t)
                     } else if let Some(i) = layout.tracks.iter().position(old) {
                         let o = &mut layout.tracks[i];
@@ -392,8 +425,8 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 continue;
             }
             let Some(i) = s.track else { continue };
-            total += 1;
-            if total > COUNT {
+            *total += 1;
+            if *total > COUNT {
                 return None;
             }
             let head = load(input, n.min(16), &mut s.chunks)?;
@@ -469,9 +502,9 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
             }
         }
         if !first {
-            begun = true;
-            joint = None
-        } else if chained {
+            *begun = true;
+            *joint = None
+        } else if *chained {
             // A chain begins where everything before it ended.
             let end = layout
                 .tracks
@@ -487,33 +520,101 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
                 s.offset = end
             }
         }
+        Some(())
     }
-    let mut chunks: Vec<Vec<(u64, u64, u32)>> = vec![vec![]; layout.tracks.len()];
-    for s in &mut states {
-        let Some(i) = s.track else { continue };
-        let t = &mut layout.tracks[i];
-        if s.pending < t.packets.len() && !s.closed {
-            s.place(t, None, false)
-        }
-        chunks[i].append(&mut s.chunks)
-    }
-    for (t, chunks) in layout.tracks.iter_mut().zip(chunks) {
-        if t.codec.text() {
-            let joined = Joined::Chunks(chunks);
-            for p in std::mem::take(&mut t.packets) {
-                let text = joined.read(input, p.pos, p.size as usize)?;
-                let text = String::from_utf8_lossy(&text);
-                let text = text.trim_matches(['\0', ' ', '\r', '\n']);
-                if !text.is_empty() {
-                    let end = p.time + p.length as f64;
-                    t.cues.push((p.time, end, text.to_owned()))
-                }
+    fn finish(self, input: &mut Input) -> Option<Layout> {
+        let Self {
+            mut layout,
+            mut states,
+            ..
+        } = self;
+        let mut chunks: Vec<Vec<(u64, u64, u32)>> = vec![vec![]; layout.tracks.len()];
+        for s in &mut states {
+            let Some(i) = s.track else { continue };
+            let t = &mut layout.tracks[i];
+            if s.pending < t.packets.len() && !s.closed {
+                s.place(t, None, false)
             }
-        } else {
-            t.joined = Some(Joined::Chunks(chunks))
+            chunks[i].append(&mut s.chunks)
         }
+        for (t, chunks) in layout.tracks.iter_mut().zip(chunks) {
+            if t.codec.text() {
+                let joined = Joined::Chunks(chunks);
+                for p in std::mem::take(&mut t.packets) {
+                    let text = joined.read(input, p.pos, p.size as usize)?;
+                    let text = String::from_utf8_lossy(&text);
+                    let text = text.trim_matches(['\0', ' ', '\r', '\n']);
+                    if !text.is_empty() {
+                        let end = p.time + p.length as f64;
+                        t.cues.push((p.time, end, text.to_owned()))
+                    }
+                }
+            } else {
+                t.joined = Some(Joined::Chunks(chunks))
+            }
+        }
+        (!layout.tracks.is_empty()).then_some(layout)
     }
-    (!layout.tracks.is_empty()).then_some(layout)
+}
+impl Walk for Reader {
+    fn step(&mut self, input: &mut Input) -> Option<bool> {
+        index::active()?;
+        if self.pos + 27 > self.end {
+            return Some(false);
+        }
+        self.page(input)?;
+        Some(true)
+    }
+    fn last(&self) -> f64 {
+        let clocks = self.states.iter().filter(|s| s.track.is_some());
+        let clocks = clocks.filter_map(|s| Some(s.offset + s.clock? as f64 / s.rate));
+        clocks.fold(f64::NAN, f64::max)
+    }
+    fn place(&self) -> u64 {
+        self.pos
+    }
+    fn damaged(&self) -> bool {
+        self.layout.damaged
+    }
+    fn steady(&self) -> bool {
+        !self.chained
+    }
+    fn layout(&self, input: &mut Input) -> Option<Layout> {
+        self.clone().finish(input)
+    }
+    fn enter(&self, input: &mut Input, mut pos: u64) -> Option<Box<dyn Walk>> {
+        if pos == 0 {
+            return Some(Box::new(Self::new(input)));
+        }
+        loop {
+            pos = input.find(pos, self.end, 4, |b| b.starts_with(b"OggS"))?;
+            if read(input, pos).is_some() {
+                break;
+            }
+            pos += 1
+        }
+        let mut new = self.clone();
+        new.pos = pos;
+        new.layout.damaged = false;
+        for t in &mut new.layout.tracks {
+            t.packets.clear();
+            t.changes.clear();
+            t.end = f64::INFINITY
+        }
+        for s in &mut new.states {
+            s.entered = true;
+            s.chunks.clear();
+            (s.sequence, s.open, s.clock) = (None, None, None);
+            (s.broken, s.closed) = (false, false);
+            (s.pending, s.before) = (0, 0)
+        }
+        Some(Box::new(new))
+    }
+}
+pub fn parse(input: &mut Input) -> Option<Layout> {
+    let mut reader = Reader::new(input);
+    while reader.step(input)? {}
+    reader.finish(input)
 }
 /// A complete page whose checksum is right.
 fn read(input: &mut Input, pos: u64) -> Option<Vec<u8>> {

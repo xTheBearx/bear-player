@@ -830,12 +830,18 @@ impl Decoder {
         Some(())
     }
     // Allocate a frame, or continue one with its other field.
-    fn begin(&mut self) -> Option<Current> {
+    // `bytes` is how much there is for it.
+    fn begin(&mut self, bytes: usize) -> Option<Current> {
         self.refit()?;
         let s = self.sequence.as_ref()?;
         let p = &self.p;
         let field = p.structure != FRAME;
         let rows = if field { s.rows / 2 } else { s.rows };
+        // An intra macroblock takes some 30 bits at least. A damaged header can
+        // claim a size that takes a second to fill with nothing.
+        if p.kind == 1 && bytes * 8 < s.columns * rows * 2 {
+            return None;
+        }
         let filled = vec![false; s.columns * rows];
         if let Some(mut c) = self.current.take()
             && c.fields == FRAME - p.structure
@@ -1083,7 +1089,7 @@ impl Decoder {
             match id {
                 1..=175 => {
                     if current.is_none() {
-                        current = Some(self.begin()?)
+                        current = Some(self.begin(data.len())?)
                     }
                     let c = current.as_mut()?;
                     let coded = self.coded()?;
@@ -1190,7 +1196,7 @@ impl Decoder {
                     // The second field continues the frame of the first one.
                     self.current = frame.take();
                     let more = self.current.is_some();
-                    let c = self.begin()?;
+                    let c = self.begin(data.len())?;
                     refs = self.refs.clone();
                     if more != (c.fields != 0) {
                         return None;

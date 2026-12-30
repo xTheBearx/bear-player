@@ -10,6 +10,7 @@ pub(crate) mod mp4;
 pub(crate) mod mxf;
 pub(crate) mod ogg;
 pub(crate) mod raw;
+pub(crate) mod start;
 pub(crate) mod ts;
 use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue, vp6::Form};
 use std::io::{Read, Seek, SeekFrom};
@@ -46,6 +47,10 @@ impl Input {
     /// Read in long stretches, as most of it is needed anyway.
     pub fn read_ahead(&mut self) {
         self.step = 1 << 20
+    }
+    /// How much to read at once while going through the file.
+    pub fn stride(&mut self, n: usize) {
+        self.step = n
     }
     pub fn be_gentle(&mut self) {
         self.read_ahead();
@@ -461,6 +466,10 @@ pub(crate) struct Track {
     /// The container's own name of the codec.
     pub tag: String,
     pub private: Vec<u8>,
+    /// The container's number of the stream.
+    pub id: usize,
+    /// Headers at the start of the stream, for packets from its middle.
+    pub start: Vec<u8>,
     /// Other descriptions and the first packet each applies to.
     pub changes: Vec<(usize, Vec<u8>)>,
     /// Bytes removed from the front of every packet by the container.
@@ -501,6 +510,8 @@ impl Track {
             codec,
             tag: tag.into(),
             private: vec![],
+            id: 0,
+            start: vec![],
             changes: vec![],
             prefix: vec![],
             ordered: false,
@@ -523,6 +534,24 @@ impl Track {
             interlaced: false,
             cues: vec![],
         }
+    }
+    /// Headers for a parser that has not seen the start of the stream.
+    fn first<'a>(&'a self, private: &'a [u8]) -> &'a [u8] {
+        if private.is_empty() {
+            &self.start
+        } else {
+            private
+        }
+    }
+    /// Where the data of a packet begins in the file.
+    pub fn place(&self, p: &Packet) -> (u64, u64) {
+        let Some(joined) = &self.joined else {
+            return (p.pos, 0);
+        };
+        let entries = joined.entries();
+        let i = entries.partition_point(|e| e.0 <= p.pos);
+        let near = i.checked_sub(1).map(|i| entries[i]);
+        near.map_or((0, p.pos), |e| (e.1, p.pos - e.0))
     }
     /// The data of a packet, or nothing if part of it is absent.
     pub fn data(&self, input: &mut Input, p: &Packet) -> Option<Vec<u8>> {
