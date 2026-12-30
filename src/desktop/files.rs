@@ -197,6 +197,8 @@ pub struct History {
     pub card: bool,
     /// The graphics card may decode video.
     pub decode: bool,
+    /// Size of the interface in percent, or as large as the desktop says.
+    pub(super) size: Option<usize>,
     /// A list from before it became optional still exists.
     pub(super) leftover: bool,
     pub file: Option<PathBuf>,
@@ -211,6 +213,7 @@ impl Default for History {
             skip: true,
             card: true,
             decode: false,
+            size: None,
             leftover: false,
             file: None,
         }
@@ -262,6 +265,7 @@ impl History {
                 ("skip", v) => self.skip = v != "off",
                 ("card", v) => self.card = v != "off",
                 ("decode", v) => self.decode = v == "on",
+                ("size", v) => self.size = v.parse().ok().filter(|v| zoom::SIZES.contains(v)),
                 _ => (),
             }
         }
@@ -328,6 +332,9 @@ impl History {
         if let Some(i) = self.accent {
             s.push_str(&format!("accent={i}\n"))
         }
+        if let Some(v) = self.size {
+            s.push_str(&format!("size={v}\n"))
+        }
         atomic(&path, &s)
     }
     /// Turn the list on or off. Off also deletes what was stored.
@@ -367,6 +374,7 @@ fn preferences() {
     h.record(Path::new("secret.mkv"), 5.);
     h.look = Look::Light;
     h.accent = Some(2);
+    h.size = Some(150);
     h.write().unwrap();
     h.save().unwrap();
     assert!(!file.exists());
@@ -375,6 +383,7 @@ fn preferences() {
     let mut read = new();
     read.restore(&text);
     assert!(read.look == Look::Light && read.accent == Some(2) && !read.keep);
+    assert_eq!(read.size, Some(150));
     // Turned on, the list survives and stays limited.
     h.remember(true).unwrap();
     for i in 0..30 {
@@ -393,8 +402,8 @@ fn preferences() {
     // Lists of earlier versions had a colour in front and a skin behind.
     fs::write(&file, "2\n12.5\tmovie.mkv\nskin=Swiss Modern\n").unwrap();
     let mut old = new();
-    old.restore("look=unknown\naccent=99\n");
-    assert!(old.look == Look::Dark && old.accent.is_none());
+    old.restore("look=unknown\naccent=99\nsize=7\n");
+    assert!(old.look == Look::Dark && old.accent.is_none() && old.size.is_none());
     old.remember(true).unwrap();
     assert_eq!(old.recent, [(PathBuf::from("movie.mkv"), 12.5)]);
     fs::remove_dir_all(dir).unwrap()

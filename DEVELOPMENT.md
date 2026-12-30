@@ -416,6 +416,12 @@ Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.
 
 Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
+### Size of the interface
+
+**View → Interface size** makes everything in the window larger, except the picture. At first it is as large as the desktop asks for: on Windows by the scale of the screen that the window is on, under X11 by the resource `Xft.dpi`, and under Wayland by the pixels that the window has. It never gets so large that the smallest window no longer fits on the screen. The setting is `size=150` in settings.txt.
+
+In the program all places are counted in units, which are pixels at 100%. `src/desktop/zoom.rs` turns them into pixels where something is drawn, and turns the place of the mouse into units.
+
 ### Sleep
 
 A playing video keeps the screen on. Music, and the repair of a file, keep only the computer awake, so the screen may turn off. A paused or stopped player asks for neither. After a pause of 30 seconds it also closes the sound device, because Windows does not sleep while one is open, and opens it again when something plays. See `src/desktop/awake.rs`. On Linux the desktop is asked through `org.freedesktop.PowerManagement` or the session manager of GNOME, and `tests/mpris.sh` checks both.

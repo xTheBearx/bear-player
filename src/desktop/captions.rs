@@ -198,7 +198,7 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
                         dest.set_bottom(h - 4)
                     }
                     if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
-                        let _ = c.copy(&tex, None, dest);
+                        let _ = c.copy(&tex, None, zoom::area(dest));
                     }
                 }
             }
@@ -253,12 +253,7 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
             rows[place] += line * lines.len() as i32;
             for (i, s) in lines.into_iter().enumerate() {
                 let y = base + line * i as i32 + size as i32;
-                let width = s
-                    .chars()
-                    .take(300)
-                    .map(|ch| font.metrics(ch, size).advance_width.round() as i32)
-                    .sum::<i32>()
-                    .min(w - 30);
+                let width = zoom::width(font, s.chars().take(300), size).min(w - 30);
                 if width <= 0 {
                     continue;
                 }

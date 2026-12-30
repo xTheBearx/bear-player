@@ -582,7 +582,7 @@ impl Player {
 }
 fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
     c.set_draw_color(col);
-    let _ = c.fill_rect(r);
+    let _ = c.fill_rect(desktop::zoom::area(r));
 }
 fn label(
     c: &mut WindowCanvas,
@@ -599,6 +599,14 @@ fn label(
     if width <= 0 || s.is_empty() {
         return;
     }
+    // Everything from here on is counted in pixels.
+    use desktop::zoom;
+    let (x, y, width, size) = (
+        zoom::at(x),
+        zoom::at(y),
+        zoom::at(width),
+        size * zoom::get(),
+    );
     let height = (size * 1.6) as usize;
     let baseline = (size * 1.15) as i32;
     let mut rgba = vec![0u8; width as usize * height * 4];
@@ -620,7 +628,7 @@ fn label(
                 rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
             }
         }
-        pen += m.advance_width.round() as i32;
+        pen += zoom::advance(m);
     }
     let creator = c.texture_creator();
     if let Ok(mut tex) =
@@ -685,19 +693,20 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     // The click that brings the window to the front counts as well. Otherwise
     // a double click there is only a single one if another program was active.
     sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    // Windows would otherwise draw the window small and stretch it.
+    sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
     // What the desktop says about who keeps the screen on.
     sdl2::hint::set("SDL_APP_NAME", "Bear Player");
     sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
-    let mut window = ctx
-        .video()?
-        .window("Bear Player", 1100, 680)
+    let video = ctx.video()?;
+    let (w, h) = desktop::zoom::first(&video);
+    let mut window = video
+        .window("Bear Player", w, h)
         .position_centered()
         .resizable()
+        .allow_highdpi()
         .build()
-        .map_err(|e| e.to_string())?;
-    window
-        .set_minimum_size(860, 480)
         .map_err(|e| e.to_string())?;
     // Windows takes the icon of the program file, which has more sizes.
     #[cfg(not(windows))]

@@ -27,6 +27,7 @@ mod signature;
 mod updates;
 mod upnp;
 mod view;
+pub(crate) mod zoom;
 use files::{Dialog, History};
 /// The picture of the program.
 #[cfg(not(windows))]
@@ -111,6 +112,7 @@ enum Menu {
     Video,
     Chapters,
     Color,
+    Size,
     View,
     Play,
     Defaults,
@@ -178,6 +180,7 @@ enum Action {
     Jump(usize),
     Sync(usize),
     Accent(Option<usize>),
+    Size(Option<usize>),
     SelectLook(Look),
     Details,
     Copy,
@@ -273,6 +276,7 @@ pub struct Desktop {
     /// Left end, width and top of the seek bar as last drawn.
     track: (i32, i32, i32),
     mend: mend::Mend,
+    fit: zoom::Fit,
     /// Size and time of a file with missing parts when it was opened.
     stamp: Option<(u64, Option<std::time::SystemTime>)>,
     tried: Option<(f64, Instant)>,
@@ -933,9 +937,8 @@ impl Player {
                 use sdl2::video::WindowPos::Positioned;
                 let window = c.window_mut();
                 if let Some(((w, h), (x, y), pin)) = self.ui.pip.take() {
-                    window
-                        .set_minimum_size(860, 480)
-                        .map_err(|e| e.to_string())?;
+                    self.ui.fit.update(c, self.ui.history.size, false);
+                    let window = c.window_mut();
                     window.set_size(w, h).map_err(|e| e.to_string())?;
                     window.set_position(Positioned(x), Positioned(y));
                     window.set_always_on_top(pin);
@@ -943,10 +946,10 @@ impl Player {
                     window.set_fullscreen(FullscreenType::Off)?;
                     self.ui.pip =
                         Some((window.size(), window.position(), window.is_always_on_top()));
-                    window
-                        .set_minimum_size(200, 120)
-                        .map_err(|e| e.to_string())?;
-                    window.set_size(400, 225).map_err(|e| e.to_string())?;
+                    self.ui.fit.update(c, self.ui.history.size, true);
+                    let window = c.window_mut();
+                    let (w, h) = zoom::mini();
+                    window.set_size(w, h).map_err(|e| e.to_string())?;
                     window.set_always_on_top(true);
                 }
                 self.ui.hidden = self.ui.pip.is_some();
@@ -1061,6 +1064,11 @@ impl Player {
             }
             Action::Accent(i) => {
                 self.ui.history.accent = i;
+                self.store()
+            }
+            Action::Size(v) => {
+                self.ui.history.size = v;
+                self.ui.menu = Some(Menu::Size);
                 self.store()
             }
             Action::SkipMissing => {
@@ -1390,7 +1398,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             return Ok(());
         }
         awake.update(p.need(), &video);
-        let (w, h) = c.output_size().unwrap_or(c.window().size());
+        p.ui.fit
+            .update(&mut c, p.ui.history.size, p.ui.pip.is_some());
+        let (w, h) = zoom::size(&c).unwrap_or((1100, 680));
         p.poll_sidecars();
         p.refresh_folder();
         p.ui.servers.poll();
@@ -1404,7 +1414,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         if let Some(message) = p.ui.defaults.poll() {
             p.msg = message;
         }
-        p.update_capture(w as i32, h as i32);
+        p.update_capture(w, h);
         p.update_mend();
         p.answer();
         let typing = matches!(
@@ -1449,7 +1459,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             }
         });
         let mut outputs_changed = false;
-        for e in list {
+        for e in list.into_iter().map(zoom::event) {
             let before = (activity, p.ui.hidden);
             if matches!(
                 e,
@@ -2123,10 +2133,26 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         Menu::Chapters,
         Menu::Color,
         Menu::View,
+        Menu::Size,
         Menu::Play,
     ] {
         p.action(Action::Menu(m), &mut c).unwrap();
         view::draw(&mut c, &font, p).unwrap();
+        // Everything keeps its place when the interface is larger. Letters
+        // may be a little narrower.
+        let small: Vec<_> = p.ui.buttons.iter().map(|b| b.0).collect();
+        c.window_mut().set_size(1500, 870).unwrap();
+        zoom::with(1.5, || view::draw(&mut c, &font, p)).unwrap();
+        assert_eq!(small.len(), p.ui.buttons.len());
+        for (a, (b, _)) in small.into_iter().zip(&p.ui.buttons) {
+            let far = |a: i32, b: i32| (a - b).abs() > 12;
+            assert!(
+                !far(a.x(), b.x()) && !far(a.right(), b.right()),
+                "{a:?} {b:?}"
+            );
+            assert_eq!((a.y(), a.height()), (b.y(), b.height()));
+        }
+        c.window_mut().set_size(1000, 580).unwrap();
     }
     let has_marker = |p: &Player, key| {
         p.ui.buttons

@@ -50,7 +50,7 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
         M::Main => M::Main,
         M::Disc => M::Disc,
         M::Network | M::Playlist | M::Servers | M::Updates | M::Files => M::Files,
-        M::View | M::Color => M::View,
+        M::View | M::Color | M::Size => M::View,
         M::Chapters | M::Play => M::Play,
         M::Audio | M::Sound | M::Devices => M::Audio,
         M::Subtitles | M::Style | M::Secondary | M::Find | M::Align => M::Subtitles,
@@ -130,13 +130,15 @@ fn stage(
     theme: Theme,
 ) -> Result<(), String> {
     let accent = theme.accent;
+    let inside = c.viewport().size();
+    let inside = (inside.0 as i32, inside.1 as i32);
     if let Some(m) = &p.media {
         if m.frames.is_empty() && m.video {
             // Keep the picture until the one at the new position is ready.
             if let Some((path, area, place, program)) = &surface.last
                 && p.list.get(p.idx) == Some(path)
-                && area.right() <= w
-                && area.bottom() <= h
+                && area.right() <= inside.0
+                && area.bottom() <= inside.1
             {
                 match (&surface.cached, &surface.program) {
                     (_, Some(card)) if *program => card.draw(c, *place, *area)?,
@@ -169,16 +171,13 @@ fn stage(
                     ) {
                         let scale = size as f64 / art.w.max(art.h) as f64;
                         if upload(&mut tex, &art.data, art.w * 3).is_ok() {
-                            let _ = c.copy(
-                                &tex,
-                                None,
-                                rect(
-                                    24,
-                                    h / 3 - size / 2,
-                                    (art.w as f64 * scale) as i32,
-                                    (art.h as f64 * scale) as i32,
-                                ),
+                            let place = rect(
+                                24,
+                                h / 3 - size / 2,
+                                (art.w as f64 * scale) as i32,
+                                (art.h as f64 * scale) as i32,
                             );
+                            let _ = c.copy(&tex, None, zoom::area(place));
                             left += size + 12;
                         }
                     }
@@ -251,9 +250,16 @@ fn stage(
                 }
             }
         } else {
-            let full = w;
+            let (full, units) = (w, h);
             let reference = p.ui.compare.reference.as_ref();
-            let w = if reference.is_some() { w / 2 } else { w };
+            let half = if reference.is_some() { w / 2 } else { w };
+            // The picture takes every pixel of the screen, whatever the size
+            // of the interface.
+            let (w, h) = if reference.is_some() {
+                (zoom::at(half), inside.1)
+            } else {
+                inside
+            };
             let (data, width, height, ratio) =
                 p.ui.picture
                     .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
@@ -359,9 +365,9 @@ fn stage(
             {
                 surface.last = Some((p.list[p.idx].clone(), area, place, program.is_some()))
             }
-            inspect(c, f, p, m, rect((w - a) / 2, (h - b) / 2, a, b));
+            inspect(c, f, p, m, zoom::units(area));
             if let Some(r) = reference {
-                fill(c, rect(w - 1, 0, 2, h), GRAY);
+                fill(c, rect(half - 1, 0, 2, units), GRAY);
                 if p.ui.compare.ready
                     && let Some(pixels) = r.frames.first()
                 {
@@ -388,14 +394,14 @@ fn stage(
                     c.copy(
                         &*tex,
                         None,
-                        rect(w + (full - w - rw) / 2, (h - rh) / 2, rw, rh),
+                        rect(w + (inside.0 - w - rw) / 2, (h - rh) / 2, rw, rh),
                     )?;
                 }
                 for (x, title, i) in [
                     (0, filename(&p.list[p.idx]), m.shown),
-                    (w, p.ui.compare.title.clone(), r.shown),
+                    (half, p.ui.compare.title.clone(), r.shown),
                 ] {
-                    fill(c, rect(x, 0, w, 25), PANEL);
+                    fill(c, rect(x, 0, half, 25), PANEL);
                     label(
                         c,
                         f,
@@ -404,7 +410,7 @@ fn stage(
                         4,
                         14.,
                         WHITE,
-                        w - 16,
+                        half - 16,
                     )
                 }
             } else {
@@ -437,26 +443,22 @@ fn stage(
     }
     Ok(())
 }
-/// Width of a text in pixels.
+/// Width of a text in units.
 fn measure(f: &Font, s: &str, px: f32) -> i32 {
-    let advance = |ch| f.metrics(ch, px).advance_width.round() as i32;
-    s.chars().take(300).map(advance).sum()
+    zoom::width(f, s.chars().take(300), px)
 }
 /// Break a text into lines of a limited width, between words if possible.
 fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut used = 0;
     for word in s.split_inclusive(' ').take(2000) {
-        let n: i32 = word
-            .chars()
-            .map(|ch| f.metrics(ch, px).advance_width.round() as i32)
-            .sum();
+        let n = zoom::width(f, word.chars(), px);
         if used > 0 && used + n > width {
             lines.push(String::new());
             used = 0
         }
         for ch in word.chars() {
-            let n = f.metrics(ch, px).advance_width.round() as i32;
+            let n = zoom::width(f, std::iter::once(ch), px);
             if used + n > width {
                 lines.push(String::new());
                 used = 0
@@ -1138,8 +1140,7 @@ pub(super) fn present(
     f: &Font,
     p: &mut Player,
 ) -> Result<(), String> {
-    let (w, h) = c.output_size()?;
-    let (w, h) = (w as i32, h as i32);
+    let (w, h) = zoom::size(c)?;
     if w < 100 || h < 100 {
         return Ok(());
     }
@@ -1175,7 +1176,7 @@ pub(super) fn present(
         bottom - top
     };
     let film = rect(0, top, w - side, vh);
-    c.set_viewport(film);
+    c.set_viewport(zoom::area(film));
     let bar = floating_bar(w, h);
     let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
     stage(surface, c, f, p, w - side, vh, lift, theme)?;
@@ -1385,7 +1386,8 @@ pub(super) fn present(
         upload(&mut tex, &tile.data, 224 * 3)?;
         fill(b.c, rect(x - 3, floor - 160, 230, 156), theme.panel);
         look::frame(b.c, rect(x - 4, floor - 161, 232, 158), theme.edge);
-        b.c.copy(&tex, None, rect(x, floor - 157, 224, 126))?;
+        let place = rect(x, floor - 157, 224, 126);
+        b.c.copy(&tex, None, zoom::area(place))?;
         label(
             b.c,
             f,
@@ -1603,6 +1605,7 @@ pub(super) fn present(
                     ))
                 }
                 items.push(("Accent colour…".into(), Menu(super::Menu::Color), false));
+                items.push(("Interface size…".into(), Menu(super::Menu::Size), false));
                 items.push(("Full screen    F".into(), Key(K::F), full));
                 items.push((
                     "Picture in picture    Y".into(),
@@ -1874,6 +1877,14 @@ pub(super) fn present(
                 }
                 w - 332
             }
+            super::Menu::Size => {
+                let own = ui.history.size;
+                items.push(("As the desktop".into(), Size(None), own.is_none()));
+                for v in zoom::SIZES {
+                    items.push((format!("{v}%"), Size(Some(v)), own == Some(v)))
+                }
+                w - 332
+            }
             super::Menu::Color => {
                 items.push(("Blue".into(), Accent(None), ui.history.accent.is_none()));
                 for (i, s) in ["Amber", "Mint", "Sky", "Violet", "Rose", "Lime"]
@@ -1974,20 +1985,23 @@ pub(super) fn present(
                 }
             }
             if let Some((_, _, tex)) = &surface.disc
-                && b.c.copy(tex, None, rect(left, top, dx, dy)).is_ok()
+                && b.c
+                    .copy(tex, None, zoom::area(rect(left, top, dx, dy)))
+                    .is_ok()
             {
                 for &(index, bounds) in &pic.buttons {
                     let area = area_for(bounds);
                     let hover = area.contains_point(b.mouse);
-                    b.c.set_draw_color(if hover { accent } else { WHITE });
-                    b.c.draw_rect(area)?;
+                    let color = if hover { accent } else { WHITE };
+                    look::frame(b.c, area, color);
                     if hover {
-                        b.c.draw_rect(rect(
+                        let around = rect(
                             area.x() - 1,
                             area.y() - 1,
                             area.width() as i32 + 2,
                             area.height() as i32 + 2,
-                        ))?;
+                        );
+                        look::frame(b.c, around, color)
                     }
                     b.buttons.push((area, DiscButton(index)));
                 }
@@ -2135,8 +2149,7 @@ fn inspect(c: &mut WindowCanvas, f: &Font, p: &Player, m: &Playback, area: Rect)
                 let cell = rect(l, t, r - l, b - t);
                 if mode == 3 {
                     let q = (block.qp.clamp(0, 51) * 5) as u8;
-                    c.set_draw_color(Color::RGB(q, 255 - q, 90));
-                    let _ = c.draw_rect(cell);
+                    look::frame(c, cell, Color::RGB(q, 255 - q, 90))
                 }
                 if mode == 2 {
                     for (list, v) in block.motion.iter().enumerate() {
@@ -2145,19 +2158,17 @@ fn inspect(c: &mut WindowCanvas, f: &Font, p: &Player, m: &Playback, area: Rect)
                             let z = (t + b) / 2;
                             let u = (a + scale(*dx, w, 4 * m.w)).clamp(x, x + w - 1);
                             let v = (z + scale(*dy, h, 4 * m.h)).clamp(y, y + h - 1);
-                            c.set_draw_color(if list == 0 {
+                            let color = if list == 0 {
                                 Color::RGB(58, 244, 239)
                             } else {
                                 GOLD
-                            });
-                            let _ = c.draw_line((a, z), (u, v));
-                            let _ = c.draw_point((u, v));
+                            };
+                            look::line(c, (a, z), (u, v), color)
                         }
                     }
                 }
                 if cell.contains_point(p.ui.mouse) {
-                    c.set_draw_color(WHITE);
-                    let _ = c.draw_rect(cell);
+                    look::frame(c, cell, WHITE);
                     let mv = |m: Option<[i32; 2]>| {
                         m.map_or_else(
                             || "–".to_string(),
