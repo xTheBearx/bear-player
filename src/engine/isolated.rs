@@ -152,11 +152,11 @@ impl Inspector {
             _ => return Err(bad()),
         };
         let mut blocks = Vec::with_capacity(self.count);
-        let mut raw = bytes(src, self.count * 20)?;
+        let raw = bytes(src, self.count * 20)?;
         if raw.len() != self.count * 20 {
             return Err(bad());
         }
-        for row in raw.chunks_exact_mut(20) {
+        for row in raw.as_chunks::<20>().0 {
             let qp = i16::from_le_bytes([row[0], row[1]]);
             let motion = std::array::from_fn(|i| {
                 if row[3] & (1 << i) == 0 {
@@ -193,8 +193,12 @@ fn read_timeline(src: &mut dyn Read, end: f64) -> ResultIo<bear_player::Timeline
     if times.len() % 8 != 0 {
         return Err(bad());
     }
-    let times = times.chunks_exact(8);
-    let starts = times.map(|b| f64::from_le_bytes(b.try_into().unwrap()));
+    let starts = times
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .copied()
+        .map(f64::from_le_bytes);
     bear_player::Timeline::from_display_times(starts.collect(), end).ok_or_else(bad)
 }
 fn read_news(news: News, src: &mut dyn Read) -> ResultIo<Known> {
@@ -325,8 +329,11 @@ fn part(src: &mut dyn Read, size: Option<(usize, usize)>, card: Card) -> ResultI
         return Err(bad());
     }
     let numbers = |raw: &[u8]| -> ResultIo<Vec<f32>> {
-        raw.chunks_exact(4)
-            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .map(|v| v.is_finite().then_some(v).ok_or_else(bad))
             .collect()
     };
@@ -438,6 +445,31 @@ pub(crate) fn serve(
 ) -> Result<(), String> {
     serve_inner(file, &mut input, &mut out).map_err(|e| e.to_string())
 }
+fn serve_cover(file: fs::File, out: &mut dyn Write) -> ResultIo<()> {
+    let cover = read_cover(file);
+    write_json(out, &cover.as_ref().map(|a| (a.w, a.h)), 128)?;
+    if let Some(a) = cover {
+        write_bytes(out, &a.data, MAX_PIXELS * 3)?;
+    }
+    out.flush()
+}
+
+fn opening_failed(out: &mut dyn Write, details: Details, err: String) -> ResultIo<()> {
+    write_json(
+        out,
+        &Opened {
+            details,
+            soon: false,
+            description: Err(err),
+            end: 0.,
+            replay: 0.,
+            art: None,
+        },
+        MAX_HEADER,
+    )?;
+    out.flush()
+}
+
 fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> ResultIo<()> {
     let Start::Media {
         name,
@@ -446,12 +478,7 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
         rest,
     } = read_json(input, 4096)?
     else {
-        let cover = read_cover(file);
-        write_json(out, &cover.as_ref().map(|a| (a.w, a.h)), 128)?;
-        if let Some(a) = cover {
-            write_bytes(out, &a.data, MAX_PIXELS * 3)?;
-        }
-        return out.flush();
+        return serve_cover(file, out);
     };
     let path = Path::new(&name);
     if path.file_name() != Some(path.as_os_str()) || bear_player::network::remote(path) {
@@ -463,26 +490,14 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
     let mut m = match opened {
         Ok(m) => m,
         Err(err) => {
-            write_json(
-                out,
-                &Opened {
-                    details,
-                    soon: false,
-                    description: Err(err),
-                    end: 0.,
-                    replay: 0.,
-                    art: None,
-                },
-                MAX_HEADER,
-            )?;
-            return out.flush();
+            return opening_failed(out, details, err);
         }
     };
     let still = slide_time(&mut m, path, slide);
     let meta = Description::new(&m, still);
     validate(&meta)?;
     let size = (m.w, m.h);
-    let has = (meta.video, meta.audio);
+    let (video, audio) = (meta.video, meta.audio);
     let duration = meta.duration;
     let art = if !meta.video && meta.audio {
         embedded_cover(path)
@@ -521,23 +536,21 @@ fn serve_inner(file: fs::File, input: &mut dyn Read, out: &mut dyn Write) -> Res
         let (time, delay) = seek.take().ok_or_else(bad)?;
         // What was sent for the time before may never have arrived.
         let mut told = Told::default();
-        let result = produce_segment(
-            &mut m,
-            has,
+        let segment = producer::Segment {
+            video,
+            audio,
             size,
-            &mut span,
             time,
             delay,
-            0,
-            false,
-            &wish,
-            |mut chunk| {
-                told.check(&mut chunk);
-                send_part(out, chunk).map_err(|e| e.to_string())?;
-                seek = wanted(input, out, &mut facts, &wish).map_err(|e| e.to_string())?;
-                Ok(seek.is_none())
-            },
-        );
+            base: 0,
+            live: false,
+        };
+        let result = segment.produce_segment(&mut m, &mut span, &wish, |mut chunk| {
+            told.check(&mut chunk);
+            send_part(out, chunk).map_err(|e| e.to_string())?;
+            seek = wanted(input, out, &mut facts, &wish).map_err(|e| e.to_string())?;
+            Ok(seek.is_none())
+        });
         if let Err(e) = result {
             write_json(out, &Err::<Part, _>(e), MAX_INFO)?;
             out.flush()?;
@@ -686,19 +699,21 @@ fn sibling_cover(job: &Request) -> Option<Art> {
             .flatten()
     })
 }
+fn is_dvd(path: &Path) -> bool {
+    // Disc titles span multiple VOBs. Live transports own sockets and
+    // cannot be represented by a single read-only file.
+    extension(path) == "ifo"
+        || (extension(path) == "dvd"
+            && path
+                .parent()
+                .is_some_and(|p| extension(p) == "ifo" && p.is_file()))
+}
+
 /// `more` is false for a reader of a few pictures.
 pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bool) -> OpenResult {
     use bear_player::network::{self, Source};
     let remote = network::remote(&job.path);
-    // Disc titles span multiple VOBs. Live transports own sockets and
-    // cannot be represented by a single read-only file.
-    let dvd = !remote
-        && (extension(&job.path) == "ifo"
-            || (extension(&job.path) == "dvd"
-                && job
-                    .path
-                    .parent()
-                    .is_some_and(|p| extension(p) == "ifo" && p.is_file())));
+    let dvd = !remote && is_dvd(&job.path);
     if crate::antivirus::enabled() && dvd {
         return Err("Scan before playback needs a complete file".into());
     }

@@ -26,7 +26,6 @@ PRO = {
     "pro-96000-2ch-24-384k": (2, 131072),
 }
 
-
 LOSSLESS = {
     "ll-44100-2ch-16": (2, 16384),
     "ll-44100-2ch-16-dup": (2, 16384),
@@ -35,7 +34,6 @@ LOSSLESS = {
     "ll-44100-2ch-24-pad": (2, 16384),
     "ll-48000-6ch-24": (6, 8192),
 }
-
 
 # Smaller packet sizes chosen to put a complete continuation packet
 # between the first and last bits of at least one Windows frame.
@@ -51,18 +49,19 @@ SPAN_STRIDES = {
 }
 
 
-def reframe(path, size):
-    wav = subprocess.check_output(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-c:a", "copy", "-f", "wav", "-"],
-        timeout=60)
-    fmt = wav[20:20+int.from_bytes(wav[16:20], "little")]
-    if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
-        # WAV wraps multichannel and high-resolution formats in WAVEFORMATEXTENSIBLE.
-        fmt = fmt[24:26]+fmt[2:16]+pack("<H", 18)+fmt[40:]
-    if len(fmt) != 36 or fmt[:2] != b"\x62\x01":
-        raise ValueError("expected WMA Pro WAVEFORMATEX")
-    raw = wav[wav.index(b"data\xff\xff\xff\xff", 56)+8:]
-    stride = int.from_bytes(fmt[12:14], "little")
+def saturated_tail(path, final, carry, length, joined):
+    if (path.stem != "pro-44100-6ch-16-128k-long" or carry != length
+            or not final):
+        raise ValueError("unexpected saturated continuation")
+    # Measured length including prefix and trailer, from section
+    # 4.4 of WaxFlow's docs/notes/wma-pro-bitstream.md.
+    length = 50294
+    if len(joined) < length or "1" in joined[length:]:
+        raise ValueError("unexpected 5.1 tail or padding")
+    return length
+
+
+def split_frames(path, raw, stride):
     width = (stride*8).bit_length()
     frames = []
     pending = ""
@@ -79,14 +78,7 @@ def reframe(path, size):
             if len(joined) < length:
                 raise ValueError("incomplete frame")
             if length == stride*8:
-                if (path.stem != "pro-44100-6ch-16-128k-long" or carry != length
-                        or offset+stride != len(raw)):
-                    raise ValueError("unexpected saturated continuation")
-                # Measured length including prefix and trailer, from section
-                # 4.4 of WaxFlow's docs/notes/wma-pro-bitstream.md.
-                length = 50294
-                if len(joined) < length or "1" in joined[length:]:
-                    raise ValueError("unexpected 5.1 tail or padding")
+                length = saturated_tail(path, offset+stride == len(raw), carry, length, joined)
                 saturated = True
             frames.append(joined[width:length-1])
             pending = ""
@@ -106,7 +98,10 @@ def reframe(path, size):
             payload = payload[length:]
     if pending:
         raise ValueError("missing final packet")
+    return frames, saturated
 
+
+def repack(frames, saturated, size):
     # Rewrite only the size and next-frame flag. Preserve all audio bits.
     width = (size*8).bit_length()
     capacity = size*8-6-width
@@ -130,6 +125,23 @@ def reframe(path, size):
         header = f"{i%16:04b}10{carry:0{width}b}"
         packet = header+bits[start:start+capacity].ljust(capacity, "0")
         data.extend(int(packet, 2).to_bytes(size, "big"))
+    return data
+
+
+def reframe(path, size):
+    wav = subprocess.check_output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-c:a", "copy", "-f", "wav", "-"],
+        timeout=60)
+    fmt = wav[20:20+int.from_bytes(wav[16:20], "little")]
+    if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
+        # WAV wraps multichannel and high-resolution formats in WAVEFORMATEXTENSIBLE.
+        fmt = fmt[24:26]+fmt[2:16]+pack("<H", 18)+fmt[40:]
+    if len(fmt) != 36 or fmt[:2] != b"\x62\x01":
+        raise ValueError("expected WMA Pro WAVEFORMATEX")
+    raw = wav[wav.index(b"data\xff\xff\xff\xff", 56)+8:]
+    stride = int.from_bytes(fmt[12:14], "little")
+    frames, saturated = split_frames(path, raw, stride)
+    data = repack(frames, saturated, size)
     fmt = fmt[:12]+pack("<H", size)+fmt[14:]
     body = b"WAVEfmt "+pack("<I", len(fmt))+fmt+b"data"+pack("<I", len(data))+data
     return b"RIFF"+pack("<I", len(body))+body
@@ -159,7 +171,8 @@ def check(path, examples, channels, frames):
         out.byteswap()
         ref.byteswap()
     if len(out) != frames*2 or len(ref) != frames*channels:
-        raise ValueError(f"{path.name} expected {frames} frames, got {len(out)//2} and {len(ref)//channels}")
+        raise ValueError(f"{path.name} expected {frames} frames, "
+                         f"got {len(out)//2} and {len(ref)//channels}")
     if not all(map(math.isfinite, out)) or not all(map(math.isfinite, ref)) or not any(ref):
         raise ValueError(f"{path.name} invalid PCM")
     error = max(abs(a-b) for a, b in zip(out, stereo(ref, channels), strict=True))
@@ -178,7 +191,8 @@ def check(path, examples, channels, frames):
                 split.write_bytes(reframe(path, size))
                 if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
                     raise ValueError(f"{path.name} split PCM mismatch at {size} bytes")
-                subprocess.run([examples/("seek"+suffix), "--exact-audio", split], check=True, timeout=60)
+                subprocess.run([examples/("seek"+suffix), "--exact-audio", split],
+                               check=True, timeout=60)
                 print(f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK", flush=True)
     print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
 
@@ -186,7 +200,8 @@ def check(path, examples, channels, frames):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--examples", type=Path, default=Path(__file__).resolve().parents[1]/"target/release/examples")
+    parser.add_argument("--examples", type=Path,
+                        default=Path(__file__).resolve().parents[1]/"target/release/examples")
     parser.add_argument("--lossless", action="store_true")
     args = parser.parse_args()
     for stem, (channels, frames) in (LOSSLESS if args.lossless else PRO).items():

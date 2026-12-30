@@ -16,3 +16,60 @@ mod base;
 pub use base::*;
 mod range;
 pub use range::*;
+
+// A context with no initial preference has equally likely symbols and no
+// observations. Keep these values explicit for the two alphabet sizes.
+const FOUR_WAY: [u16; 5] = [8192, 16384, 24576, 32768, 0];
+const BINARY: [u16; 3] = [16384, 32768, 0];
+
+/// Complete the unused suffix of a context table at compile time.
+const fn padded<const W: usize, const N: usize, const USED: usize>(
+    rows: [[u16; W]; USED],
+    uniform: [u16; W],
+) -> [[u16; W]; N] {
+    let mut all = [uniform; N];
+    let mut i = 0;
+    while i < USED {
+        all[i] = rows[i];
+        i += 1;
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn coefficient_defaults_preserve_every_context() {
+        // The three unpacked tables from 1dbd9d0, in specification order.
+        // Include unused entries and counters, independent of host byte order.
+        let mut digest = Sha256::new();
+        for table in [
+            COEFF_BASE
+                .as_flattened()
+                .as_flattened()
+                .as_flattened()
+                .as_flattened(),
+            COEFF_BR
+                .as_flattened()
+                .as_flattened()
+                .as_flattened()
+                .as_flattened(),
+            EOB_EXTRA
+                .as_flattened()
+                .as_flattened()
+                .as_flattened()
+                .as_flattened(),
+        ] {
+            for value in table {
+                digest.update(value.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "c3c61ec9edceebad7d1958a68ff6a17d5c6dbf83c15f3a0bd42daa159fe82382"
+        );
+    }
+}

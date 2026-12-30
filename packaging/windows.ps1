@@ -1,10 +1,12 @@
+# Package and sign the Windows player and installer.
 param([switch]$SelfSign, [switch]$ReleaseSign)
 $ErrorActionPreference = "Stop"
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 $newCompiler = Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"
 if (Test-Path $newCompiler) { $compiler = $newCompiler }
 if (!(Test-Path $compiler)) { $compiler = (Get-Command iscc.exe).Source }
-$version = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matches[0].Groups[1].Value
+$versionLine = Get-Content Cargo.toml | Select-String '^version = "([^"]+)"'
+$version = $versionLine.Matches[0].Groups[1].Value
 $options = @("/DVersion=$version")
 $binary = 'target\release\bear-player.exe'
 $installer = 'target\release\bear-player-setup.exe'
@@ -32,10 +34,13 @@ $keyPath = $rootPath = $pfxPath = $null
 try {
     if ($signing) {
         if ($ReleaseSign) {
-            $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
-                Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+            $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe"
+            $tool = Get-ChildItem $sdk |
+                Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
             if (!$tool) { throw 'Windows SDK signing tool missing' }
-            if (!$env:BEAR_PFX_BASE64 -or !$env:BEAR_PFX_PASSWORD -or $env:BEAR_CERT_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+            if (!$env:BEAR_PFX_BASE64 -or !$env:BEAR_PFX_PASSWORD -or
+                $env:BEAR_CERT_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
                 throw 'Missing release signing credentials or certificate fingerprint'
             }
             $timestamp = @('/tr','http://timestamp.digicert.com','/td','SHA256')
@@ -43,13 +48,15 @@ try {
             $password = ConvertTo-SecureString $env:BEAR_PFX_PASSWORD -AsPlainText -Force
             [IO.File]::WriteAllBytes($pfxPath,[Convert]::FromBase64String($env:BEAR_PFX_BASE64))
             Remove-Item Env:BEAR_PFX_BASE64, Env:BEAR_PFX_PASSWORD
-            $cert = Import-PfxCertificate -FilePath $pfxPath -Password $password -CertStoreLocation Cert:\CurrentUser\My
+            $cert = Import-PfxCertificate -FilePath $pfxPath -Password $password `
+                -CertStoreLocation Cert:\CurrentUser\My
             $keyPath = "Cert:\CurrentUser\My\$($cert.Thumbprint)"
             Remove-Item $pfxPath -Force
             $password.Dispose()
             $pfxPath = $null
             if (@($cert).Count -ne 1 -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or
-                $cert.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $env:BEAR_CERT_SHA256) {
+                $cert.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne
+                $env:BEAR_CERT_SHA256) {
                 throw 'Incorrect or expired release signing certificate'
             }
         } else {
@@ -57,12 +64,14 @@ try {
             $subject = 'CN=Bear Player (Self-Signed)'
             $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
                 Where-Object { $_.Subject -eq $subject -and $_.Issuer -eq $subject -and
-                    $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date) } |
+                    $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and
+                    $_.NotAfter -gt (Get-Date) } |
                 Sort-Object NotAfter -Descending | Select-Object -First 1
             if (!$cert) {
                 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject `
                     -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable `
-                    -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(3)
+                    -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
+                    -NotAfter (Get-Date).AddYears(3)
             }
         }
         $id = $cert.Thumbprint
@@ -70,7 +79,8 @@ try {
         Get-FileHash target\release\Bear-Player.cer -Algorithm SHA256 | Format-List
         if ($ReleaseSign) {
             # Trust only the pinned public leaf in this disposable runner for WinVerifyTrust.
-            $root = Import-Certificate -FilePath target\release\Bear-Player.cer -CertStoreLocation Cert:\LocalMachine\Root
+            $root = Import-Certificate -FilePath target\release\Bear-Player.cer `
+                -CertStoreLocation Cert:\LocalMachine\Root
             $rootPath = "Cert:\LocalMachine\Root\$($root.Thumbprint)"
         }
         # Sign a copy so Cargo's cached binary isn't modified.
@@ -80,7 +90,10 @@ try {
         & $tool sign /s My /sha1 $id /fd SHA256 @timestamp $binary
         if ($LASTEXITCODE -ne 0) { throw "Player signing failed" }
         Assert-Signer $binary $id
-        $options += '/DSignedBuild', '/DWindowsSigner', ('/SBearSign=$q' + $tool + '$q sign /s My /sha1 ' + $id + ' /fd SHA256 ' + ($timestamp -join ' ') + ' $f')
+        $options += '/DSignedBuild', '/DWindowsSigner', (
+            '/SBearSign=$q' + $tool + '$q sign /s My /sha1 ' + $id +
+            ' /fd SHA256 ' + ($timestamp -join ' ') + ' $f'
+        )
     }
 
     & $compiler @options packaging\windows.iss
@@ -94,19 +107,26 @@ try {
     }
 
     # An existing installation shares the AppId. Don't replace its uninstall registration.
-    if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BearPlayer.xTheBearx_is1') {
+    $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    $registration += '\BearPlayer.xTheBearx_is1'
+    if (Test-Path $registration) {
         if ($ReleaseSign) { throw "Release runner must be clean" }
         Write-Warning 'Skipping installation test because Bear Player is already installed.'
         return
     }
     $testDir = Join-Path $env:TEMP ("bear-check-" + [guid]::NewGuid().ToString())
-    $setup = Start-Process $installer -ArgumentList "/VERYSILENT /NOICONS /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDir`"" -Wait -PassThru
+    $setupArgs = "/VERYSILENT /NOICONS /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDir`""
+    $setup = Start-Process $installer -ArgumentList $setupArgs -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Installation failed" }
     $expected = (Get-FileHash $binary).Hash
     $actual = (Get-FileHash "$testDir\bear-player.exe").Hash
     if ($signing) { Assert-Signer "$testDir\unins000.exe" $id }
-    $uninstall = Start-Process "$testDir\unins000.exe" -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
-    if ($expected -ne $actual -or $uninstall.ExitCode -ne 0 -or (Test-Path "$testDir\bear-player.exe")) { throw "Installer verification failed" }
+    $uninstall = Start-Process "$testDir\unins000.exe" `
+        -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
+    if ($expected -ne $actual -or $uninstall.ExitCode -ne 0 -or
+        (Test-Path "$testDir\bear-player.exe")) {
+        throw "Installer verification failed"
+    }
 } finally {
     if ($pfxPath) { Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue }
     if ($keyPath) { Remove-Item -LiteralPath $keyPath -DeleteKey -Force }

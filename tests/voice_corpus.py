@@ -14,6 +14,36 @@ import math
 import array
 
 
+def packet_frames(path, stride):
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0",
+                                   "-c", "copy", "-f", "data", "-"], timeout=60)
+    assert len(raw) % stride == 0
+    packets = []
+    for i in range(0, len(raw), stride):
+        bits = f"{int.from_bytes(raw[i:i+stride], 'big'):0{8*stride}b}"
+        end = 11 + (8*stride-1).bit_length()
+        count = int(bits[5:11], 2)
+        carry = int(bits[11:end], 2)
+        assert 0 < count < 63
+        if carry:
+            packets[-1][2] += bits[end:end+carry]
+        packets.append([bits[4], count, bits[end+carry:]])
+    return packets
+
+
+def payload_bits(mode, span, limit):
+    if mode < 2:
+        return (8, 28)[mode]
+    if mode == 2:
+        return (span-1).bit_length() + 54
+    blocks = 2 if mode <= 4 else 4 if mode <= 7 else 2 << ((mode-8)//3)
+    count_pos = 5 + (0, 2, 5)[(mode+1)%3]
+    size = blocks * (12 + count_pos * (6-blocks.bit_length()))
+    if mode < 8:
+        return size + (span-1).bit_length()
+    return size + (limit-1).bit_length() + (blocks-1)*(((span>>7)<<5)-1).bit_length()
+
+
 def repack_voice(path):
     # Only for the original short Windows ASF test signals. Extract the
     # encoded packets without decoding. Keep the encoder's private data.
@@ -31,19 +61,6 @@ def repack_voice(path):
         while slot in codes:
             slot += 1
         codes[slot] = mode
-    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0",
-                                   "-c", "copy", "-f", "data", "-"], timeout=60)
-    assert len(raw) % stride == 0
-    packets = []
-    for i in range(0, len(raw), stride):
-        bits = f"{int.from_bytes(raw[i:i+stride], 'big'):0{8*stride}b}"
-        end = 11 + (8*stride-1).bit_length()
-        count = int(bits[5:11], 2)
-        carry = int(bits[11:end], 2)
-        assert 0 < count < 63
-        if carry:
-            packets[-1][2] += bits[end:end+carry]
-        packets.append([bits[4], count, bits[end+carry:]])
 
     # Use one superframe per packet. No speech, gain or spectral fields
     # change. This avoids the reference decoder's large-tail limitation.
@@ -52,7 +69,7 @@ def repack_voice(path):
     span = high - low
     limit = high + span*44//64 + 2*(span*25//64) - 4*low
     data = bytearray()
-    for residual, count, bits in packets:
+    for residual, count, bits in packet_frames(path, stride):
         pos = 0
         for number in range(count):
             if number:
@@ -74,18 +91,7 @@ def repack_voice(path):
                     if pair < 3:
                         break
                 mode = codes[code]
-                if mode < 2:
-                    pos += (8, 28)[mode]
-                elif mode == 2:
-                    pos += (span-1).bit_length() + 54
-                else:
-                    blocks = 2 if mode <= 4 else 4 if mode <= 7 else 2 << ((mode-8)//3)
-                    count_pos = 5 + (0, 2, 5)[(mode+1)%3]
-                    pos += blocks * (12 + count_pos * (6-blocks.bit_length()))
-                    if mode < 8:
-                        pos += (span-1).bit_length()
-                    else:
-                        pos += (limit-1).bit_length() + (blocks-1)*(((span>>7)<<5)-1).bit_length()
+                pos += payload_bits(mode, span, limit)
             assert pos <= len(bits)
             header = f"{len(data)//160%16:04b}{residual}000001" + "0"*11
             packet = header + bits[start:pos]
@@ -145,7 +151,8 @@ def check(path, frames, examples, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--examples", type=Path, default=Path(__file__).resolve().parents[1]/"target/release/examples")
+    parser.add_argument("--examples", type=Path,
+                        default=Path(__file__).resolve().parents[1]/"target/release/examples")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         for stem, frames in SIGNALS.items():

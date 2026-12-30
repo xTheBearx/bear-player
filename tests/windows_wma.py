@@ -25,7 +25,6 @@ CASES = {
     "legacy": (0x160, 44100, 2, 0, 0),
 }
 
-
 # Keep the original default fixture set compatible with earlier runs.
 DEFAULT_CASES = tuple(CASES)
 CASES.update({
@@ -295,10 +294,12 @@ def replay(directory, examples, case):
                 result["seek"] = True
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             result[tool+"_error"] = str(error)
-    result["passed"] = bool(result["profile"] == case[:3] and result.get("matches") and result.get("seek")
+    result["passed"] = bool(result["profile"] == case[:3] and result.get("matches")
+                            and result.get("seek")
                             and result.get("reference_matches_source", True))
     # A close match on a quiet input cannot prove reconstruction.
-    if result.get("extension_word") == "0x20c6" or "pro-base-only" in result.get("observed_modes", []):
+    if (result.get("extension_word") == "0x20c6"
+            or "pro-base-only" in result.get("observed_modes", [])):
         result.update(passed=False, limitation="base audio only")
     check_class(result)
     return result
@@ -332,7 +333,7 @@ def coverage(report, required):
                 untraced=[name for name, case in report.items() if "observed_modes" not in case])
 
 
-def self_test(examples, required=()):
+def check_profiles():
     pro = struct.pack("<HHIIHHHHIIII", 0x162, 2, 32000, 4000, 1536, 16, 18, 16, 3, 0, 0, 0x20c60060)
     wrapped = (struct.pack("<H", 0xfffe)+pro[2:16]+struct.pack("<HHI", 40, 16, 3)
                +bytes.fromhex("6201000000001000800000aa00389b71")+pro[18:])
@@ -352,10 +353,14 @@ def self_test(examples, required=()):
         check_class(record)
         if record["passed"]:
             raise ValueError("mode detection overrode a failed decoder comparison")
+
+
+def check_surround():
     for name in ("pro51", "pro71"):
         _, rate, channels = CASES[name][:3]
         samples = source(rate, channels)
-        if len(samples) != 16384*channels*2 or len(set(struct.unpack_from("<"+"h"*channels, samples))) < 2:
+        if (len(samples) != 16384*channels*2
+                or len(set(struct.unpack_from("<"+"h"*channels, samples))) < 2):
             raise ValueError("invalid surround source")
         # Excite each speaker alone, including an LFE-only frame.
         ref = b"".join(struct.pack("<h", 8192 if i == j else 0)
@@ -369,6 +374,9 @@ def self_test(examples, required=()):
                 or compare(raw[:-8], ref, channels, False)["matches"]
                 or compare(raw[8:]+raw[:8], ref, channels, False)["matches"]):
             raise ValueError("incorrect surround downmix or length comparison")
+
+
+def check_bands():
     # Two independent channels, one below and one above 8 kHz.
     # Remove only the high tone, then only the low tone.
     tones = [(round(8000*math.sin(math.pi*i/8)), round(8000*math.sin(7*math.pi*i/8)))
@@ -382,6 +390,184 @@ def self_test(examples, required=()):
                 or band_errors(raw[:-8], ref) is not None):
             raise ValueError(f"incorrect frequency separation {stats}")
 
+
+def check_capture(directory, examples):
+    # Stand in for the native reader with the existing test waveform.
+    # Exercise capture bookkeeping and replay without invoking a Windows SDK.
+    from unittest.mock import patch
+    capture = directory/"captured"
+    capture.mkdir()
+
+    def stand_in(command, cwd):
+        if command[1:] != ["--reference", "44100", "2"]:
+            raise ValueError("unexpected reader options")
+        shutil.copyfile(directory/"reference.s16", cwd/"reference.s16")
+        return b"portable test"
+
+    with patch(__name__+".invoke", stand_in):
+        catalog = capture_fixture(capture, "legacy", directory/"sample.wma")
+    if not run_cases(capture, examples, ["legacy"], catalog)["legacy"]["passed"]:
+        raise ValueError("portable capture replay failed")
+    for filename in ("sample.wma", "reference.s16"):
+        path = capture/"legacy"/filename
+        original = path.read_bytes()
+        path.write_bytes(original[:-1])
+        result = run_cases(capture, examples, ["legacy"], catalog)["legacy"]
+        if result["passed"] or filename not in result.get("error", ""):
+            raise ValueError("changed capture was accepted")
+        path.write_bytes(original)
+    try:
+        capture_fixture(capture, "pro32", directory/"sample.wma")
+    except ValueError:
+        pass
+    else:
+        raise ValueError("wrong profile accepted for capture")
+
+
+def check_inventory(directory, examples, ff, pcm):
+    # Exercise the inventory/replay contract with independent WMA1
+    # files. These synthetic SDK rows check ordering, not Windows output.
+    rows = format_rows("codec 2 format 3 tag 0160 rate 44100 channels 2 bytes/sec 16000\n"
+                       "codec 2 format 7 tag 0160 rate 44100 channels 2 bytes/sec 24000\n",
+                       CASES["legacy"])
+    catalog = {"legacy": {"formats": rows}, "voice8": {"formats": []}}
+    for i, entry in enumerate(rows):
+        dest = directory/("legacy" if not i else "legacy-format-1")
+        dest.mkdir()
+        (dest/"generated.json").write_text(json.dumps(entry), encoding="utf-8")
+        if i == 0:
+            for file in ("sample.wma", "reference.s16"):
+                (dest/file).write_bytes((directory/file).read_bytes())
+        else:
+            invoke(ff+["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "../source.s16",
+                       "-c:a", "wmav1", "-b:a", "192k", "sample.wma"], dest)
+            invoke(ff+["-i", "sample.wma", "-f", "s16le", "reference.s16"], dest)
+    results = run_cases(directory, examples, catalog, catalog)
+    if ([x["stage"] for x in results.values()] != ["verified", "verified", "unavailable"]
+            or results["legacy-format-1"]["encoder"]["format"] != 7):
+        raise ValueError(f"unexpected inventory results {results}")
+    # Matching PCM and a matching media tag are insufficient if both
+    # the sample and reference came from another encoder selection.
+    swapped = dict(rows[1], bytes_per_second=rows[0]["bytes_per_second"])
+    (dest/"generated.json").write_text(json.dumps(swapped), encoding="utf-8")
+    other = {"legacy": {"formats": [rows[0], swapped]}}
+    mismatch = run_cases(directory, examples, ["legacy"], other)["legacy-format-1"]
+    if (mismatch["passed"] or not mismatch["matches"]
+            or "byte rate" not in mismatch.get("error", "")):
+        raise ValueError(f"wrong CBR selection accepted {mismatch}")
+    (dest/"source.s16").write_bytes(pcm)
+    (dest/"profile.txt").write_text("encoder test", encoding="ascii")
+    metadata = dict(rows[1], sha256=fixture_digests(dest))
+    (dest/"generated.json").write_text(json.dumps(metadata), encoding="utf-8")
+    if not run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]["passed"]:
+        raise ValueError("generated fixture digests rejected")
+    for filename in metadata["sha256"]:
+        path = dest/filename
+        original = path.read_bytes()
+        path.write_bytes(original[:-1])
+        damaged = run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]
+        if damaged["passed"] or "checksum" not in damaged.get("error", ""):
+            raise ValueError(f"changed {filename} accepted")
+        path.write_bytes(original)
+    (dest/"generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
+    (directory/"legacy"/"reference.s16").unlink()
+    broken = run_cases(directory, examples, ["legacy"], catalog)
+    if [x["stage"] for x in broken.values()] != ["fixture", "generation"]:
+        raise ValueError("incomplete or mismatched fixture accepted")
+
+
+def check_rejections(directory, examples):
+    missed = coverage({"bad": dict(passed=False, observed_modes=["pro-long-span"])},
+                      ["pro-custom-stereo", "pro-long-span"])
+    if (missed["never_observed"] != ["pro-custom-stereo"] or missed["verified_by"]
+            or missed["observed_in_failures"] != {"pro-long-span": ["bad"]}
+            or len(missed["missing"]) != 2):
+        raise ValueError("unverified modes counted as coverage")
+    wrong = replay(directory, examples, CASES["pro"])
+    if wrong["passed"]:
+        raise ValueError("wrong codec unexpectedly accepted")
+    (directory/"sample.wma").write_bytes(b"truncated")
+    invalid = replay(directory, examples, CASES["legacy"])
+    if invalid["passed"] or "pcm_error" not in invalid or "seek_error" not in invalid:
+        raise ValueError("truncated fixture unexpectedly accepted")
+
+
+def check_invalid_modes(directory, examples, width, data):
+    # Turn on reset and arithmetic coding in the first frame. The
+    # truncated predictor description must never count as coverage.
+    offset = 6 + 2*width + 2
+    for bit in (offset, offset+1):
+        data[bit//8] |= 128 >> (bit%8)
+    wave = bytearray((directory/"literal.wav").read_bytes())
+    wave[-len(data):] = data
+    (directory/"invalid.wav").write_bytes(wave)
+    observed = {}
+    try:
+        tool = "pcm.exe" if os.name == "nt" else "pcm"
+        invoke([examples/tool, "invalid.wav", "--wma-modes"], directory, observed)
+    except RuntimeError:
+        if observed.get("observed_modes") != ["lossless-arithmetic"]:
+            raise ValueError(f"missing arithmetic diagnostic {observed}")
+    else:
+        raise ValueError("invalid predictor unexpectedly accepted")
+    # A valid Voice packet header followed by a music marker
+    # with no valid payload must never count as verified coverage.
+    private = bytearray(46)
+    groups = "".join(f"{j//3:03b}" for j in range(17))
+    private[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
+    fmt = struct.pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, 46) + private
+    packet = int("00000000001".ljust(480, "0"), 2).to_bytes(60, "big")
+    body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
+            +b"data"+struct.pack("<I", len(packet))+packet)
+    (directory/"music-marker.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
+    observed = {}
+    try:
+        invoke([examples/tool, "music-marker.wav", "--wma-modes"], directory, observed)
+    except RuntimeError:
+        if observed.get("observed_modes") != ["voice-music"]:
+            raise ValueError(f"missing music diagnostic {observed}")
+    else:
+        raise ValueError("invalid music payload unexpectedly accepted")
+
+
+def check_lossless(directory, examples, pcm, ff):
+    # Encode known literal blocks locally. The remuxer only wraps ASF.
+    n = 2048
+    stride = n*4+32
+    width = (stride*8).bit_length()
+    fmt = struct.pack("<HHIIHHHHIIII", 0x163, 2, 44100, stride*44100//n,
+                      stride, 16, 18, 16, 3, 0, 0, 64)
+    audio = pcm[44100*4:44100*4+4*n*4]
+    data = bytearray()
+    for i in range(4):
+        frame = struct.unpack_from("<4096H", audio, i*n*4)
+        bits = "00010"+"".join(f"{v:016b}" for v in frame[::2]+frame[1::2])+"00"
+        packet = f"{i:04b}00"+"0"*width+f"{len(bits)+width:0{width}b}"+bits
+        data.extend(int(packet.ljust(stride*8, "0"), 2).to_bytes(stride, "big"))
+    body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
+            +b"data"+struct.pack("<I", len(data))+data)
+    (directory/"literal.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
+    (directory/"source.s16").write_bytes(audio)
+    (directory/"reference.s16").write_bytes(audio)
+    invoke(ff+["-y", "-i", "literal.wav", "-c", "copy",
+               "-bsf:a", "setts=ts=N*2048/44100/TB_OUT", "sample.wma"], directory)
+    lossless = replay(directory, examples, CASES["lossless"])
+    print(json.dumps(lossless))
+    if not lossless["passed"]:
+        raise ValueError("literal lossless comparison failed")
+    (directory/"reference.s16").write_bytes(audio[:-2])
+    short = replay(directory, examples, CASES["lossless"])
+    if short["passed"]:
+        raise ValueError("short reference unexpectedly accepted")
+    if "observed_modes" in lossless:
+        check_invalid_modes(directory, examples, width, data)
+    return lossless, short
+
+
+def self_test(examples, required=()):
+    check_profiles()
+    check_surround()
+    check_bands()
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         pcm = source(44100, 2)
@@ -401,167 +587,16 @@ def self_test(examples, required=()):
         print(json.dumps(valid))
         if not valid["passed"]:
             raise ValueError("independent WMA1 comparison failed")
-        # Stand in for the native reader with the existing test waveform.
-        # Exercise capture bookkeeping and replay without invoking a Windows SDK.
-        from unittest.mock import patch
-        capture = directory/"captured"
-        capture.mkdir()
-
-        def stand_in(command, cwd):
-            if command[1:] != ["--reference", "44100", "2"]:
-                raise ValueError("unexpected reader options")
-            shutil.copyfile(directory/"reference.s16", cwd/"reference.s16")
-            return b"portable test"
-
-        with patch(__name__+".invoke", stand_in):
-            catalog = capture_fixture(capture, "legacy", directory/"sample.wma")
-        if not run_cases(capture, examples, ["legacy"], catalog)["legacy"]["passed"]:
-            raise ValueError("portable capture replay failed")
-        for filename in ("sample.wma", "reference.s16"):
-            path = capture/"legacy"/filename
-            original = path.read_bytes()
-            path.write_bytes(original[:-1])
-            result = run_cases(capture, examples, ["legacy"], catalog)["legacy"]
-            if result["passed"] or filename not in result.get("error", ""):
-                raise ValueError("changed capture was accepted")
-            path.write_bytes(original)
-        try:
-            capture_fixture(capture, "pro32", directory/"sample.wma")
-        except ValueError:
-            pass
-        else:
-            raise ValueError("wrong profile accepted for capture")
-        # Exercise the inventory/replay contract with independent WMA1
-        # files. These synthetic SDK rows check ordering, not Windows output.
-        rows = format_rows("codec 2 format 3 tag 0160 rate 44100 channels 2 bytes/sec 16000\n"
-                           "codec 2 format 7 tag 0160 rate 44100 channels 2 bytes/sec 24000\n",
-                           CASES["legacy"])
-        catalog = {"legacy": {"formats": rows}, "voice8": {"formats": []}}
-        for i, entry in enumerate(rows):
-            dest = directory/("legacy" if not i else "legacy-format-1")
-            dest.mkdir()
-            (dest/"generated.json").write_text(json.dumps(entry), encoding="utf-8")
-            if i == 0:
-                for file in ("sample.wma", "reference.s16"):
-                    (dest/file).write_bytes((directory/file).read_bytes())
-            else:
-                invoke(ff+["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "../source.s16",
-                           "-c:a", "wmav1", "-b:a", "192k", "sample.wma"], dest)
-                invoke(ff+["-i", "sample.wma", "-f", "s16le", "reference.s16"], dest)
-        results = run_cases(directory, examples, catalog, catalog)
-        if ([x["stage"] for x in results.values()] != ["verified", "verified", "unavailable"]
-                or results["legacy-format-1"]["encoder"]["format"] != 7):
-            raise ValueError(f"unexpected inventory results {results}")
-        # Matching PCM and a matching media tag are insufficient if both
-        # the sample and reference came from another encoder selection.
-        swapped = dict(rows[1], bytes_per_second=rows[0]["bytes_per_second"])
-        (dest/"generated.json").write_text(json.dumps(swapped), encoding="utf-8")
-        other = {"legacy": {"formats": [rows[0], swapped]}}
-        mismatch = run_cases(directory, examples, ["legacy"], other)["legacy-format-1"]
-        if mismatch["passed"] or not mismatch["matches"] or "byte rate" not in mismatch.get("error", ""):
-            raise ValueError(f"wrong CBR selection accepted {mismatch}")
-        (dest/"source.s16").write_bytes(pcm)
-        (dest/"profile.txt").write_text("encoder test", encoding="ascii")
-        metadata = dict(rows[1], sha256=fixture_digests(dest))
-        (dest/"generated.json").write_text(json.dumps(metadata), encoding="utf-8")
-        if not run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]["passed"]:
-            raise ValueError("generated fixture digests rejected")
-        for filename in metadata["sha256"]:
-            path = dest/filename
-            original = path.read_bytes()
-            path.write_bytes(original[:-1])
-            damaged = run_cases(directory, examples, ["legacy"], catalog)["legacy-format-1"]
-            if damaged["passed"] or "checksum" not in damaged.get("error", ""):
-                raise ValueError(f"changed {filename} accepted")
-            path.write_bytes(original)
-        (dest/"generated.json").write_text(json.dumps(rows[0]), encoding="utf-8")
-        (directory/"legacy"/"reference.s16").unlink()
-        broken = run_cases(directory, examples, ["legacy"], catalog)
-        if [x["stage"] for x in broken.values()] != ["fixture", "generation"]:
-            raise ValueError("incomplete or mismatched fixture accepted")
-        missed = coverage({"bad": dict(passed=False, observed_modes=["pro-long-span"])},
-                          ["pro-custom-stereo", "pro-long-span"])
-        if (missed["never_observed"] != ["pro-custom-stereo"] or missed["verified_by"]
-                or missed["observed_in_failures"] != {"pro-long-span": ["bad"]}
-                or len(missed["missing"]) != 2):
-            raise ValueError("unverified modes counted as coverage")
-        wrong = replay(directory, examples, CASES["pro"])
-        if wrong["passed"]:
-            raise ValueError("wrong codec unexpectedly accepted")
-        (directory/"sample.wma").write_bytes(b"truncated")
-        invalid = replay(directory, examples, CASES["legacy"])
-        if invalid["passed"] or "pcm_error" not in invalid or "seek_error" not in invalid:
-            raise ValueError("truncated fixture unexpectedly accepted")
-
-        # Encode known literal blocks locally. The remuxer only wraps ASF.
-        n = 2048
-        stride = n*4+32
-        width = (stride*8).bit_length()
-        fmt = struct.pack("<HHIIHHHHIIII", 0x163, 2, 44100, stride*44100//n,
-                          stride, 16, 18, 16, 3, 0, 0, 64)
-        audio = pcm[44100*4:44100*4+4*n*4]
-        data = bytearray()
-        for i in range(4):
-            frame = struct.unpack_from("<4096H", audio, i*n*4)
-            bits = "00010"+"".join(f"{v:016b}" for v in frame[::2]+frame[1::2])+"00"
-            packet = f"{i:04b}00"+"0"*width+f"{len(bits)+width:0{width}b}"+bits
-            data.extend(int(packet.ljust(stride*8, "0"), 2).to_bytes(stride, "big"))
-        body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
-                +b"data"+struct.pack("<I", len(data))+data)
-        (directory/"literal.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
-        (directory/"source.s16").write_bytes(audio)
-        (directory/"reference.s16").write_bytes(audio)
-        invoke(ff+["-y", "-i", "literal.wav", "-c", "copy",
-                   "-bsf:a", "setts=ts=N*2048/44100/TB_OUT", "sample.wma"], directory)
-        lossless = replay(directory, examples, CASES["lossless"])
-        print(json.dumps(lossless))
-        if not lossless["passed"]:
-            raise ValueError("literal lossless comparison failed")
-        (directory/"reference.s16").write_bytes(audio[:-2])
-        short = replay(directory, examples, CASES["lossless"])
-        if short["passed"]:
-            raise ValueError("short reference unexpectedly accepted")
+        check_capture(directory, examples)
+        check_inventory(directory, examples, ff, pcm)
+        check_rejections(directory, examples)
+        lossless, short = check_lossless(directory, examples, pcm, ff)
         summary = coverage({"valid": valid, "lossless": lossless, "short": short}, required)
-        if "observed_modes" in lossless and summary["verified_by"] != {"lossless-literal": ["lossless"]}:
+        if ("observed_modes" in lossless
+                and summary["verified_by"] != {"lossless-literal": ["lossless"]}):
             raise ValueError(f"incorrect mode coverage {summary}")
         if summary["missing"]:
             raise ValueError(f"required modes missing {summary}")
-        # Turn on reset and arithmetic coding in the first frame. The
-        # truncated predictor description must never count as coverage.
-        if "observed_modes" in lossless:
-            offset = 6 + 2*width + 2
-            for bit in (offset, offset+1):
-                data[bit//8] |= 128 >> (bit%8)
-            wave = bytearray((directory/"literal.wav").read_bytes())
-            wave[-len(data):] = data
-            (directory/"invalid.wav").write_bytes(wave)
-            observed = {}
-            try:
-                tool = "pcm.exe" if os.name == "nt" else "pcm"
-                invoke([examples/tool, "invalid.wav", "--wma-modes"], directory, observed)
-            except RuntimeError:
-                if observed.get("observed_modes") != ["lossless-arithmetic"]:
-                    raise ValueError(f"missing arithmetic diagnostic {observed}")
-            else:
-                raise ValueError("invalid predictor unexpectedly accepted")
-            # A valid Voice packet header followed by a music marker
-            # with no valid payload must never count as verified coverage.
-            private = bytearray(46)
-            groups = "".join(f"{j//3:03b}" for j in range(17))
-            private[22:29] = int(groups.ljust(56, "0"), 2).to_bytes(7, "big")
-            fmt = struct.pack("<HHIIHHH", 10, 1, 8000, 1000, 60, 16, 46) + private
-            packet = int("00000000001".ljust(480, "0"), 2).to_bytes(60, "big")
-            body = (b"WAVEfmt "+struct.pack("<I", len(fmt))+fmt
-                    +b"data"+struct.pack("<I", len(packet))+packet)
-            (directory/"music-marker.wav").write_bytes(b"RIFF"+struct.pack("<I", len(body))+body)
-            observed = {}
-            try:
-                invoke([examples/tool, "music-marker.wav", "--wma-modes"], directory, observed)
-            except RuntimeError:
-                if observed.get("observed_modes") != ["voice-music"]:
-                    raise ValueError(f"missing music diagnostic {observed}")
-            else:
-                raise ValueError("invalid music payload unexpectedly accepted")
 
 
 def format_rows(log, case):
@@ -571,7 +606,8 @@ def format_rows(log, case):
         if line.startswith("requested WMA Voice class "):
             continue
         fields = line.split()
-        if fields[::2] != ["codec", "format", "tag", "rate", "channels", "bytes/sec"] or len(fields) != 12:
+        if (fields[::2] != ["codec", "format", "tag", "rate", "channels", "bytes/sec"]
+                or len(fields) != 12):
             raise ValueError(f"invalid encoder format row {line!r}")
         codec, index, tag, rate, channels, speed = (
             int(value, 16 if i == 2 else 10) for i, value in enumerate(fields[1::2]))
@@ -604,7 +640,8 @@ def generate_fixture(directory, case, expected):
     proc = subprocess.run(cmd, cwd=directory, capture_output=True, timeout=120)
     (directory/"profile.txt").write_bytes(proc.stdout+proc.stderr)
     if proc.returncode:
-        raise RuntimeError(f"SDK exited {proc.returncode} {proc.stderr[-1200:].decode(errors='replace')}")
+        detail = proc.stderr[-1200:].decode(errors="replace")
+        raise RuntimeError(f"SDK exited {proc.returncode} {detail}")
     if format_rows(proc.stdout.decode("ascii"), case) != [expected]:
         raise ValueError("selected encoder format changed after enumeration")
     metadata = dict(expected, sha256=fixture_digests(directory))
@@ -616,59 +653,76 @@ def fixture_digests(directory):
             ("sample.wma", "source.s16", "reference.s16", "profile.txt")}
 
 
+def saved_metadata(directory, expected):
+    if not isinstance(expected, dict):
+        raise ValueError("invalid encoder metadata")
+    saved = json.loads((directory/"generated.json").read_text(encoding="utf-8"))
+    if not isinstance(saved, dict):
+        raise ValueError("invalid generated fixture metadata")
+    checksums = saved.pop("sha256", None)
+    if saved != expected:
+        raise ValueError("fixture differs from format inventory")
+    return saved, checksums
+
+
+def verify_fixture(directory, saved, checksums):
+    if checksums is not None and checksums != fixture_digests(directory):
+        raise ValueError("generated fixture checksum mismatch")
+    if saved.get("source") == "windows-decoder":
+        for filename, field in (("sample.wma", "sample_sha256"),
+                                ("reference.s16", "reference_sha256")):
+            if digest(directory/filename) != saved.get(field):
+                raise ValueError(f"{filename} differs from Windows capture")
+
+
+def check_case(directory, examples, case, expected, generate, verify):
+    stage = "generation"
+    try:
+        if generate:
+            generate_fixture(directory, case, expected)
+        if verify:
+            saved, checksums = saved_metadata(directory, expected)
+            stage = "fixture"
+            verify_fixture(directory, saved, checksums)
+        stage = "fixture"
+        result = replay(directory, examples, case)
+        # For constant-rate formats the encoder's selected byte rate
+        # must survive muxing. VBR rates can change after encoding.
+        if (expected and not case[3] and "bytes_per_second" in expected
+                and result.get("bytes_per_second") != expected["bytes_per_second"]):
+            result.update(passed=False, error="ASF byte rate differs from encoder selection")
+        result["stage"] = "verified" if result["passed"] else "playback"
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        result = dict(passed=False, stage=stage, error=str(error))
+    result["encoder"] = expected
+    return result
+
+
 def run_cases(folder, examples, names, catalog, generate=False, verbose=False):
     report = {}
     for name in names:
         entry = catalog.get(name) if catalog is not None else {"formats": [None]}
         if not isinstance(entry, dict) or not isinstance(entry.get("formats"), list):
             reason = entry.get("error") if isinstance(entry, dict) else None
-            report[name] = dict(passed=False, stage="inventory", error=reason or "missing format list")
+            report[name] = dict(passed=False, stage="inventory",
+                                error=reason or "missing format list")
             continue
         if not entry["formats"]:
-            report[name] = dict(passed=False, stage="unavailable", error="no matching installed format")
+            report[name] = dict(passed=False, stage="unavailable",
+                                error="no matching installed format")
             continue
         for ordinal, expected in enumerate(entry["formats"]):
             case = (*CASES[name][:4], ordinal, *CASES[name][5:])
             key = name if not ordinal else f"{name}-format-{ordinal}"
             directory = folder/key
-            stage = "generation"
-            try:
-                if generate:
-                    generate_fixture(directory, case, expected)
-                if catalog is not None:
-                    if not isinstance(expected, dict):
-                        raise ValueError("invalid encoder metadata")
-                    saved = json.loads((directory/"generated.json").read_text(encoding="utf-8"))
-                    if not isinstance(saved, dict):
-                        raise ValueError("invalid generated fixture metadata")
-                    checksums = saved.pop("sha256", None)
-                    if saved != expected:
-                        raise ValueError("fixture differs from format inventory")
-                    stage = "fixture"
-                    if checksums is not None and checksums != fixture_digests(directory):
-                        raise ValueError("generated fixture checksum mismatch")
-                    if saved.get("source") == "windows-decoder":
-                        for filename, field in (("sample.wma", "sample_sha256"), ("reference.s16", "reference_sha256")):
-                            if digest(directory/filename) != saved.get(field):
-                                raise ValueError(f"{filename} differs from Windows capture")
-                stage = "fixture"
-                result = replay(directory, examples, case)
-                # For constant-rate formats the encoder's selected byte rate
-                # must survive muxing. VBR rates can change after encoding.
-                if (expected and not case[3] and "bytes_per_second" in expected
-                        and result.get("bytes_per_second") != expected["bytes_per_second"]):
-                    result.update(passed=False, error="ASF byte rate differs from encoder selection")
-                result["stage"] = "verified" if result["passed"] else "playback"
-            except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
-                result = dict(passed=False, stage=stage, error=str(error))
-            result["encoder"] = expected
+            result = check_case(directory, examples, case, expected, generate, catalog is not None)
             report[key] = result
             if verbose:
                 print(key, result, flush=True)
     return report
 
 
-def main():
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["generate", "capture", "replay", "self-test"])
     parser.add_argument("directory", nargs="?", type=Path)
@@ -689,21 +743,10 @@ def main():
         parser.error("--input requires capture")
     if args.all_formats and args.mode != "generate":
         parser.error("--all-formats applies to generation only, replay uses formats.json")
-    examples = args.examples.resolve()
-    if args.mode == "self-test":
-        self_test(examples, args.require_mode)
-        return 0
-    if not args.directory:
-        parser.error("specify a fixture directory")
-    folder = args.directory.resolve()
-    if args.mode in ("generate", "capture"):
-        if os.name != "nt":
-            parser.error("generation and capture need a Windows SDK Developer Command Prompt")
-        folder.mkdir(parents=True, exist_ok=False)
-        invoke(["cl", "/nologo", "/EHsc", "/std:c++17", "/O2",
-                Path(__file__).with_suffix(".cpp").resolve(), "wmvcore.lib", "ole32.lib"], folder)
-    elif not folder.is_dir():
-        parser.error("missing fixture directory")
+    return parser, args
+
+
+def open_inventory(parser, args, folder):
     names = tuple(dict.fromkeys(args.case or DEFAULT_CASES))
     catalog = None
     if args.mode == "generate":
@@ -722,6 +765,27 @@ def main():
             parser.error("invalid fixture inventory")
         if not args.case:
             names = tuple(catalog)
+    return names, catalog
+
+
+def main():
+    parser, args = arguments()
+    examples = args.examples.resolve()
+    if args.mode == "self-test":
+        self_test(examples, args.require_mode)
+        return 0
+    if not args.directory:
+        parser.error("specify a fixture directory")
+    folder = args.directory.resolve()
+    if args.mode in ("generate", "capture"):
+        if os.name != "nt":
+            parser.error("generation and capture need a Windows SDK Developer Command Prompt")
+        folder.mkdir(parents=True, exist_ok=False)
+        invoke(["cl", "/nologo", "/EHsc", "/std:c++17", "/O2",
+                Path(__file__).with_suffix(".cpp").resolve(), "wmvcore.lib", "ole32.lib"], folder)
+    elif not folder.is_dir():
+        parser.error("missing fixture directory")
+    names, catalog = open_inventory(parser, args, folder)
     report = run_cases(folder, examples, names, catalog, args.mode == "generate", verbose=True)
     for key, result in report.items():
         if result["stage"] in ("inventory", "unavailable"):

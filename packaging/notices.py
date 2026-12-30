@@ -87,7 +87,10 @@ def cargo(*words):
     return subprocess.check_output(["cargo", *words, "--locked"], cwd=root, text=True)
 
 
-packages = {(p["name"], p["version"]): p for p in json.loads(cargo("metadata", "--format-version", "1"))["packages"]}
+packages = {
+    (p["name"], p["version"]): p
+    for p in json.loads(cargo("metadata", "--format-version", "1"))["packages"]
+}
 used = set()
 for t in TARGETS:
     for line in cargo("tree", "-e", "normal", "--prefix", "none", "--target", t).splitlines():
@@ -99,7 +102,11 @@ for name, version in sorted(used):
     folder = Path(p["manifest_path"]).parent
     if folder == root:
         continue
-    files = [f for f in sorted(folder.iterdir()) if f.is_file() and f.name.upper().startswith(("LICENSE", "COPYING"))]
+    files = [
+        f
+        for f in sorted(folder.iterdir())
+        if f.is_file() and f.name.upper().startswith(("LICENSE", "COPYING"))
+    ]
     # Of several licenses to choose from, the shortest is enough.
     short = [f for f in files if "MIT" in f.name.upper()] or files
     if "AND" in p["license"]:

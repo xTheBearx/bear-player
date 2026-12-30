@@ -90,12 +90,12 @@ impl Bar<'_> {
             fill(self.c, r, theme.hover)
         }
         let base = y + 22;
-        label(self.c, self.f, name, x + 14, base, TEXT, theme.ink, n + 2);
+        label(self.c, self.f, name, (x + 14, base), TEXT, theme.ink, n + 2);
         theme.icon(self.c, Icon::Down, x + n + 26, y + 18, theme.ink);
         self.buttons.push((r, Action::Menu(Menu::Tabs)));
         let color = if filtered { theme.warn } else { theme.muted };
         let at = r.right() + 6;
-        label(self.c, self.f, &count, at, base, TEXT, color, more + 4);
+        label(self.c, self.f, &count, (at, base), TEXT, color, more + 4);
         let open = |m| ui.menu == Some(m);
         self.tool(tools, y, Icon::Plus, Menu::AddTo, open(Menu::AddTo));
         let search = open(Menu::Search) || !ui.lib.query.is_empty();
@@ -122,8 +122,7 @@ impl Bar<'_> {
                     self.c,
                     self.f,
                     line,
-                    x + 14,
-                    y,
+                    (x + 14, y),
                     TEXT,
                     theme.muted,
                     width - 20,
@@ -146,14 +145,22 @@ impl Bar<'_> {
             }
             let base = r.y() + 17;
             let number = (i + 1).to_string();
-            label(self.c, self.f, &number, x + 12, base, 11., theme.muted, 32);
+            label(
+                self.c,
+                self.f,
+                &number,
+                (x + 12, base),
+                11.,
+                theme.muted,
+                32,
+            );
             let name = match library::episode(path) {
                 Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
                 None => filename(path),
             };
             let end = r.right() - if long { 38 } else { 30 };
             let room = end - x - 46;
-            label(self.c, self.f, &name, x + 42, base, TEXT, theme.ink, room);
+            label(self.c, self.f, &name, (x + 42, base), TEXT, theme.ink, room);
             self.buttons.push((r, Action::Track(i)));
             self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
         }

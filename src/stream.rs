@@ -1,6 +1,6 @@
+// Access fixed-stride streams by absolute sample or frame number.
 use crate::system::MediaFile as File;
-// Random access for fixed-stride streams. Keep time in absolute sample/frame
-// numbers so a seek never depends on the previously decoded window.
+// Absolute positions keep seeks independent of the previous window.
 pub(super) use super::packets::Compressed;
 use super::*;
 use std::{

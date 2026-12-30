@@ -1,4 +1,5 @@
 #!/bin/bash
+# Exercise media keys and the Linux tray in a private D-Bus session.
 set -euo pipefail
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 work=$(mktemp -d)
@@ -9,20 +10,23 @@ from desktop_check import fixture, Path
 fixture(Path(sys.argv[1]).with_name('cue.avi'))
 open(sys.argv[1],"wb").write(b"YUV4MPEG2 W16 H16 F10:1 C420\n"+(b"FRAME\n"+bytes([128])*384)*500)
 PY
-gdbus monitor --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /org/mpris/MediaPlayer2 > "$work/signals" &
+gdbus monitor --session --dest org.mpris.MediaPlayer2.bearplayer \
+        --object-path /org/mpris/MediaPlayer2 > "$work/signals" &
 monitor=$!
 target/debug/bear-player --private "$work/hidden.y4m" "$work/cue.avi" &
 pid=$!
 trap 'kill "$pid" "$monitor" 2>/dev/null || true; rm -rf "$work"' EXIT
 call_player(){
-    gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /org/mpris/MediaPlayer2 --method "$@" --timeout 5
+    gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer \
+        --object-path /org/mpris/MediaPlayer2 --method "$@" --timeout 5
 }
 prop=org.freedesktop.DBus.Properties
 player=org.mpris.MediaPlayer2.Player
 wait_property(){
     local value=""
     for n in $(seq 1 100); do
-        if value=$(call_player "$prop.Get" "$player" "$1" 2>/dev/null) && [[ "$value" == *"$2"* ]]; then
+        if value=$(call_player "$prop.Get" "$player" "$1" 2>/dev/null) &&
+            [[ "$value" == *"$2"* ]]; then
             echo "$value"
             return 0
         fi
@@ -39,8 +43,11 @@ call_player "$player.SetPosition" /org/mpris/MediaPlayer2/track/0 12000000
 wait_property Position 12000000
 call_player "$prop.Set" "$player" Volume '<0.25>'
 wait_property Volume 0.25
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
-gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap | grep -q '(32, 32, \[byte 0x00'
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem \
+    --method org.kde.StatusNotifierItem.SecondaryActivate 0 0
+gdbus call --session --dest org.mpris.MediaPlayer2.bearplayer --object-path /StatusNotifierItem \
+    --method "$prop.Get" org.kde.StatusNotifierItem IconPixmap |
+    grep -q '(32, 32, \[byte 0x00'
 wait_property PlaybackStatus Playing
 # Verify command routing on the same stereo/visual cue used on real devices.
 call_player "$player.Next"
@@ -122,7 +129,9 @@ if [[ -n "$tray" ]]; then
     "$tray" tests/awake.py target/debug/bear-player
 fi
 # The film goes on when the bus ends.
-{ read -r address; read -r daemon; } < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+{ read -r address; read -r daemon; } < <(
+    dbus-daemon --session --fork --print-address=1 --print-pid=1
+)
 DBUS_SESSION_BUS_ADDRESS=$address target/debug/bear-player --private "$work/hidden.y4m" &
 pid=$!
 trap 'kill "$pid" "$daemon" 2>/dev/null || true; rm -rf "$work"' EXIT

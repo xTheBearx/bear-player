@@ -31,7 +31,10 @@ def main():
             folder = pathlib.Path(folder)
             film, other = folder / "film.mp4", folder / "other.mkv"
             for path, s, r, d in ((film, "640x360", 25, 30), (other, "320x240", 24, 12)):
-                make = f"-f lavfi -i testsrc2=s={s}:r={r}:d={d} -f lavfi -i sine=d={d} -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"
+                make = (
+                    f"-f lavfi -i testsrc2=s={s}:r={r}:d={d} -f lavfi -i sine=d={d} "
+                    "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"
+                )
                 subprocess.run(["ffmpeg", "-v", "error", *make.split(), path], check=True)
             tools = folder / "tools"
             tools.mkdir()
@@ -40,9 +43,17 @@ def main():
                 tool.write_text(DIALOG.format(film=other) if name == "zenity" else NOTHING)
                 tool.chmod(0o755)
             drivers = {} if "BEAR_SCREEN" in os.environ else {"SDL_VIDEODRIVER": "dummy"}
-            environ = dict(os.environ, HOME=str(folder), XDG_CONFIG_HOME=str(folder), SDL_AUDIODRIVER="dummy",
-                           PATH=f"{tools}:/usr/bin:/bin", BEAR_PLAY=str(film), BEAR_SEED=str(seed),
-                           BEAR_SECONDS=str(args.seconds), **drivers)
+            environ = dict(
+                os.environ,
+                HOME=str(folder),
+                XDG_CONFIG_HOME=str(folder),
+                SDL_AUDIODRIVER="dummy",
+                PATH=f"{tools}:/usr/bin:/bin",
+                BEAR_PLAY=str(film),
+                BEAR_SEED=str(seed),
+                BEAR_SECONDS=str(args.seconds),
+                **drivers,
+            )
             environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
             run = subprocess.run([program, "restless", "--ignored", "--nocapture"], env=environ,
                                  capture_output=True, text=True)

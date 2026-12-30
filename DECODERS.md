@@ -862,7 +862,7 @@ and identifies adjacent windows by six matching coefficients. It
 requires all 840 positions and checks the fit across all 160 samples
 of every window. Run `python tests/voice_calibration.py --check` with
 `OPENBLAS_NUM_THREADS=1` to compare all eight generated arrays with
-src/wmavoice_tables.rs. Add `--comfort-only` for the shorter noise check.
+src/generated/wmavoice_tables.rs. Add `--comfort-only` for the shorter noise check.
 The calibration reduces the least-squares system in chunks of 32,768
 rows using QR factorization. This bounds the matrix workspace while
 retaining all observations. The check tolerates last-digit differences
@@ -880,7 +880,7 @@ at 8 and 16 kHz. The Windows checks above also cover mixed input.
 
 The companion tests/voice_residual_calibration.py estimates
 both interpolation banks and the shared residual corrections. It
-reproduces src/wmavoice_residual.rs. The fit is approximate. Among 500
+reproduces src/generated/wmavoice_residual.rs. The fit is approximate. Among 500
 held-out groups per configuration the 95th percentile of the maximum
 angle error stayed below 0.000002 radians, with a worst case of 0.011
 radians. Eight separate synthetic audio comparisons cover both orders,

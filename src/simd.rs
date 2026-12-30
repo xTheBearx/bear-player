@@ -3,7 +3,8 @@
 /// Define a function compiled twice: once for the baseline of the target and
 /// once with AVX2, chosen when the processor has it. Both give equal results.
 macro_rules! vectorized {
-    ($($(#[$meta:meta])* $vis:vis fn $name:ident $(<const $g:ident: usize>)? ($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block)*) => {$(
+    ($($(#[$meta:meta])* $vis:vis fn $name:ident $(<const $g:ident: usize>)?
+        ($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block)*) => {$(
         $(#[$meta])*
         #[allow(clippy::too_many_arguments)]
         $vis fn $name $(<const $g: usize>)? ($($arg: $ty),*) $(-> $ret)? {

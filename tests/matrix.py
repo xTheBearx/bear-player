@@ -7,7 +7,9 @@ def encode(*args):
     sp.run(["ffmpeg", "-loglevel", "error", *args], check=True, cwd=root)
 
 def check(name):
-    row = sp.check_output(["cargo", "run", "--quiet", "--example", "check", "--", root / name], text=True)
+    row = sp.check_output(
+        ["cargo", "run", "--quiet", "--example", "check", "--", root / name], text=True
+    )
     assert row.startswith(str(root / name)), row
     return list(map(int, row.rsplit(maxsplit=5)[1:]))
 
@@ -35,6 +37,16 @@ with tempfile.TemporaryDirectory() as folder:
         assert result[2] == 13 and result[3] == reference[3] and result[4] != 0
     for ext in ["mov","mp4","mkv"]:
         name = "mj." + ext
-        encode("-i","mjpeg.avi","-c:v","copy","-c:a","copy" if ext=="mov" else "flac","-strict","-2",name)
+        encode(
+            "-i",
+            "mjpeg.avi",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy" if ext == "mov" else "flac",
+            "-strict",
+            "-2",
+            name,
+        )
         assert check(name) == result, name
     print("15 synthetic playback fixtures and corrupt FLAC rejection passed")

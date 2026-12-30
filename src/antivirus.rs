@@ -227,7 +227,9 @@ mod tests {
                 Ok(cmd)
             })
         };
-        let mut audio=b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xc0".to_vec();
+        let mut audio = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\
+            \x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xc0"
+            .to_vec();
         std::fs::write(&path, &audio).unwrap();
         scan().unwrap();
         audio.extend_from_slice(marker);

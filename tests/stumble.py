@@ -17,13 +17,22 @@ JOBS = {
     "slow": f"{source(r=5)} {X264} -c:a flac",
     "high-rate": f"{source(r=10, a=192000)} {X264} -c:a pcm_s24le",
     "seconds": f"{source(r=1, a=96000)} {X264} -c:a flac",
-    "uneven": f"{source(r=30)} -vf select='not(mod(n\\,7))+lt(mod(n\\,40)\\,6)' -fps_mode vfr {X264} -bf 2 -c:a ac3",
+    "uneven": (
+        f"{source(r=30)} -vf select='not(mod(n\\,7))+lt(mod(n\\,40)\\,6)' "
+        f"-fps_mode vfr {X264} -bf 2 -c:a ac3"
+    ),
     "same-time": f"{source()} {X264} -bf 0 -bsf:v setts=ts=floor(N/2)*2/24/TB -c:a aac",
     "sound-ends": f"{source(l=2)} {X264} -c:a libopus",
     "picture-ends": f"{source(d=2, l=6)} {X264} -c:a libopus",
-    "sound-later": f"-f lavfi -i testsrc2=s=320x180:r=24:d=6 -itsoffset 2 -f lavfi -i sine=d=4 {X264} -c:a aac",
+    "sound-later": (
+        "-f lavfi -i testsrc2=s=320x180:r=24:d=6 "
+        f"-itsoffset 2 -f lavfi -i sine=d=4 {X264} -c:a aac"
+    ),
     "large": f"{source(s='3840x2160', d=3)} {X264} -c:a ac3",
-    "heavy": f"{source(s='3840x2160', r=60, d=3, a=96000)} -c:v libx265 -preset ultrafast -x265-params log-level=error -c:a flac",
+    "heavy": (
+        f"{source(s='3840x2160', r=60, d=3, a=96000)} -c:v libx265 "
+        "-preset ultrafast -x265-params log-level=error -c:a flac"
+    ),
     "vp9": f"{source()} -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -c:a libopus",
     "hevc": f"{source()} -c:v libx265 -preset ultrafast -x265-params log-level=error -c:a aac",
     "damaged": f"{source()} {X264} -g 12 -c:a aac",
@@ -63,7 +72,9 @@ def main():
             subprocess.run(command, check=True)
             harm(name, path)
             test = [program, "keeps_playing", "--ignored", "--nocapture"]
-            run = subprocess.run(test, env=dict(environ, BEAR_PLAY=str(path)), capture_output=True, text=True)
+            run = subprocess.run(
+                test, env=dict(environ, BEAR_PLAY=str(path)), capture_output=True, text=True
+            )
             text = run.stdout + run.stderr
             found = re.search(r".*rounds of.*|stands still.*|.*panicked.*\n.*", text)
             return name, run.returncode == 0, found.group(0) if found else text[-400:]

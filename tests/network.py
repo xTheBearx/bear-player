@@ -18,21 +18,73 @@ with tempfile.TemporaryDirectory() as tmp:
         "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1")
     serve=root/"www"
     serve.mkdir()
-    run("ffmpeg","-loglevel","error","-f","lavfi","-i","testsrc2=s=160x120:d=2:r=25","-f","lavfi","-i",
-        "sine=sample_rate=48000:duration=2","-c:v","libx264","-bf","0","-g","25","-c:a","aac",
-        "-f","hls","-hls_time","1","-hls_list_size","0","www/show.m3u8")
+    run(
+        "ffmpeg",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=160x120:d=2:r=25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=sample_rate=48000:duration=2",
+        "-c:v",
+        "libx264",
+        "-bf",
+        "0",
+        "-g",
+        "25",
+        "-c:a",
+        "aac",
+        "-f",
+        "hls",
+        "-hls_time",
+        "1",
+        "-hls_list_size",
+        "0",
+        "www/show.m3u8",
+    )
     segments=sorted(serve.glob("show*.ts"))
     assert len(segments)==2
     (serve/"movie.ts").write_bytes(b"".join(p.read_bytes() for p in segments))
     (serve/"master.m3u8").write_text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nshow.m3u8\n")
-    run("ffmpeg","-loglevel","error","-f","lavfi","-i","testsrc2=s=160x120:d=2:r=25","-f","lavfi","-i",
-        "sine=sample_rate=48000:duration=2","-c:v","libx264","-g","25","-c:a","aac","-seg_duration","1","-f","dash","www/main.mpd")
+    run(
+        "ffmpeg",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=160x120:d=2:r=25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=sample_rate=48000:duration=2",
+        "-c:v",
+        "libx264",
+        "-g",
+        "25",
+        "-c:a",
+        "aac",
+        "-seg_duration",
+        "1",
+        "-f",
+        "dash",
+        "www/main.mpd",
+    )
     files=[]
     for n in [0,1]:
         files.extend([serve/f"init-stream{n}.m4s",*sorted(serve.glob(f"chunk-stream{n}-*.m4s"))])
     (root/"fragments.mp4").write_bytes(b"".join(p.read_bytes() for p in files))
     # Start with just one chunk, then publish the second on a playlist reload.
-    (serve/"adaptive.m3u8").write_text("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=160x120\nhigh.m3u8\n")
+    (serve / "adaptive.m3u8").write_text(
+        (
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120\nlow.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=160x120\nhigh.m3u8\n"
+        )
+    )
     prefix="#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:35\n#EXTINF:1,\nshow0.ts\n"
     (serve/"low.m3u8").write_text(prefix)
     (serve/"high.m3u8").write_text(prefix+"#EXTINF:1,\nshow1.ts\n#EXT-X-ENDLIST\n")
@@ -41,7 +93,11 @@ with tempfile.TemporaryDirectory() as tmp:
         def do_GET(self):
             hits.append(self.path)
             if self.path=="/refresh.m3u8":
-                (serve/"refresh.m3u8").write_text(prefix if hits.count(self.path)==1 else prefix+"#EXTINF:1,\nshow1.ts\n#EXT-X-ENDLIST\n")
+                (serve / "refresh.m3u8").write_text(
+                    prefix
+                    if hits.count(self.path) == 1
+                    else prefix + "#EXTINF:1,\nshow1.ts\n#EXT-X-ENDLIST\n"
+                )
             super().do_GET()
     handler=functools.partial(Handler,directory=serve)
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as http:
@@ -53,17 +109,55 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             env=dict(os.environ,CURL_CA_BUNDLE=str(root/"ca.crt"),TMPDIR=tmp,NO_PROXY="127.0.0.1")
             radio=serve/"radio.eac3"
-            radio.write_bytes(base64.decodebytes((Path(__file__).parent/"fixtures"/"dependent.eac3.b64").read_bytes())*35)
-            subprocess.run(["target/release/examples/remote",f"radio+https://127.0.0.1:{http.server_port}/radio.eac3",radio],
-                           check=True,env=env,timeout=30)
+            radio.write_bytes(
+                base64.decodebytes(
+                    (Path(__file__).parent / "fixtures" / "dependent.eac3.b64").read_bytes()
+                )
+                * 35
+            )
+            subprocess.run(
+                [
+                    "target/release/examples/remote",
+                    f"radio+https://127.0.0.1:{http.server_port}/radio.eac3",
+                    radio,
+                ],
+                check=True,
+                env=env,
+                timeout=30,
+            )
             for name in ["movie.ts","master.m3u8","main.mpd"]:
-                subprocess.run(["target/release/examples/remote",f"https://127.0.0.1:{http.server_port}/{name}",
-                                root/"fragments.mp4" if name=="main.mpd" else serve/"movie.ts"],check=True,env=env,timeout=30)
+                subprocess.run(
+                    [
+                        "target/release/examples/remote",
+                        f"https://127.0.0.1:{http.server_port}/{name}",
+                        root / "fragments.mp4" if name == "main.mpd" else serve / "movie.ts",
+                    ],
+                    check=True,
+                    env=env,
+                    timeout=30,
+                )
                 assert not list(root.glob("bear-net-*"))
             for name in ["adaptive.m3u8","refresh.m3u8"]:
                 hits.clear()
-                env.update(BEAR_HLS=f"https://127.0.0.1:{http.server_port}/{name}",BEAR_EXPECT=str(serve/"movie.ts"))
-                subprocess.run(["cargo","test","--locked","--bin","bear-player","live_segments","--","--ignored"],check=True,env=env,timeout=90)
+                env.update(
+                    BEAR_HLS=f"https://127.0.0.1:{http.server_port}/{name}",
+                    BEAR_EXPECT=str(serve / "movie.ts"),
+                )
+                subprocess.run(
+                    [
+                        "cargo",
+                        "test",
+                        "--locked",
+                        "--bin",
+                        "bear-player",
+                        "live_segments",
+                        "--",
+                        "--ignored",
+                    ],
+                    check=True,
+                    env=env,
+                    timeout=90,
+                )
                 assert hits.count("/show1.ts")==1 and hits.count("/show0.ts")==1
                 if name.startswith("adaptive"):
                     assert "/high.m3u8" in hits
@@ -75,7 +169,21 @@ with tempfile.TemporaryDirectory() as tmp:
             env["BEAR_HLS"]=f"https://127.0.0.1:{http.server_port}/low.m3u8"
             hits.clear()
             env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-            subprocess.run(["cargo","test","--locked","--bin","bear-player","cancel_hls","--","--ignored"],check=True,env=env,timeout=30)
+            subprocess.run(
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "--bin",
+                    "bear-player",
+                    "cancel_hls",
+                    "--",
+                    "--ignored",
+                ],
+                check=True,
+                env=env,
+                timeout=30,
+            )
             assert hits.count("/show0.ts")==2, hits
             assert not list(root.glob("bear-net-*"))
         finally:

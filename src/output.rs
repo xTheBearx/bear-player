@@ -284,7 +284,6 @@ impl Output {
 #[cfg(test)]
 pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     use sdl2::hint::{Hint, set_with_priority};
-    use std::time::Duration;
     let driver = |name| assert!(set_with_priority("SDL_AUDIODRIVER", name, &Hint::Override));
     // SDL looks for a driver only once nobody uses the last one.
     p.audio.line = Line::Silent(Silent::new(2, None));
@@ -295,6 +294,51 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     p.output(None, 2);
     assert!(p.audio.silent() && p.msg.starts_with("Could not switch output"));
 
+    play_silently(p);
+    driver("dummy");
+    p.revive();
+    assert!(!p.audio.silent() && !p.audio.lost());
+    assert_eq!(p.pos, 0.3);
+    play_on_device(p);
+    recover_after_stall(p);
+    reopen_after_pause(p);
+}
+
+#[test]
+fn watchdog_discounts_sleep_and_idle_time() {
+    // A device that no longer takes sound is noticed after a while.
+    let (mut watch, start) = (Watch::default(), Instant::now());
+    let at = |ms| start + Duration::from_millis(ms);
+    for ms in (0..3000).step_by(100) {
+        assert!(!watch.stuck(800, true, at(ms)))
+    }
+    assert!(watch.stuck(800, true, at(3100)));
+    // The computer slept, or a menu held the program up.
+    assert!(!watch.stuck(800, true, at(60000)));
+    for ms in (60000..70000).step_by(100) {
+        assert!(!watch.stuck(ms, true, at(ms)) && !watch.stuck(ms, false, at(ms)))
+    }
+}
+
+#[test]
+fn watchdog_restarts_on_progress_and_after_a_gap() {
+    let mut watch = Watch::default();
+    let start = Instant::now();
+    let mut tick =
+        |millis, played| watch.stuck(played, true, start + Duration::from_millis(millis));
+    for t in (0..=3000).step_by(500) {
+        assert!(!tick(t, 1));
+    }
+    assert!(!tick(3100, 2));
+    assert!(!tick(3601, 2));
+    for t in (4101..=6601).step_by(500) {
+        assert!(!tick(t, 2));
+    }
+    assert!(tick(6602, 2));
+}
+
+#[cfg(test)]
+fn play_silently(p: &mut crate::Player) {
     // One second of a tone, as a WAV file.
     let mut wave = b"RIFF\xa4\xbb\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
     wave.extend(24000u32.to_le_bytes());
@@ -322,26 +366,10 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     assert!(left > 0 && left == p.audio.size());
     p.seek(0.3);
     assert_eq!(p.audio.size(), 0);
+}
 
-    // A device that no longer takes sound is noticed after a while.
-    let (mut watch, start) = (Watch::default(), Instant::now());
-    let at = |ms| start + Duration::from_millis(ms);
-    for ms in (0..3000).step_by(100) {
-        assert!(!watch.stuck(800, true, at(ms)))
-    }
-    assert!(watch.stuck(800, true, at(3100)));
-    // The computer slept, or a menu held the program up.
-    assert!(!watch.stuck(800, true, at(60000)));
-    for ms in (60000..70000).step_by(100) {
-        assert!(!watch.stuck(ms, true, at(ms)) && !watch.stuck(ms, false, at(ms)))
-    }
-
-    // A device arrives.
-    driver("dummy");
-    p.revive();
-    assert!(!p.audio.silent() && !p.audio.lost());
-    assert_eq!(p.pos, 0.3);
-
+#[cfg(test)]
+fn play_on_device(p: &mut crate::Player) {
     // One that works is left alone.
     p.playing = true;
     let start = Instant::now();
@@ -354,7 +382,10 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     }
     assert!(!p.audio.silent());
     p.seek(0.3);
+}
 
+#[cfg(test)]
+fn recover_after_stall(p: &mut crate::Player) {
     // It stops. The picture goes on, and later the sound comes back.
     p.playing = true;
     p.tick(0.01).unwrap();
@@ -370,7 +401,10 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     p.tick(0.01).unwrap();
     assert!(!p.audio.silent() && p.pos >= 0.5);
     p.playing = false;
+}
 
+#[cfg(test)]
+fn reopen_after_pause(p: &mut crate::Player) {
     // A long pause closes the device, and playing opens it again.
     p.tick(0.).unwrap();
     assert!(!p.audio.tired());

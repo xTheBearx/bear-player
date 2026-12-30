@@ -263,7 +263,8 @@ pub(super) static LINEAR: [[i16; 8]; 8] = {
     }
     t
 };
-/// Predict the macroblock at column x and row y. `out` starts at row `first`. The reference has a size of `size` luma samples.
+/// Predict the macroblock at column x and row y. `out` starts at row `first`. The reference
+/// has a size of `size` luma samples.
 pub(super) fn inter(
     (out, first): (&mut Canvas, usize),
     from: &Frame,

@@ -1,39 +1,43 @@
+//! Parse the keyboard and wheel commands allowed in bindings.txt.
+
 use super::*;
 #[derive(Default)]
 pub struct Bindings {
     keys: Vec<(K, bool, Action)>,
     wheel: [Option<Action>; 2],
 }
+
+const COMMANDS: &[(&str, Action)] = &[
+    ("pause", Action::Key(K::Space)),
+    ("stop", Action::Key(K::S)),
+    ("next", Action::Key(K::N)),
+    ("previous", Action::Key(K::P)),
+    ("volume_up", Action::Key(K::Up)),
+    ("volume_down", Action::Key(K::Down)),
+    ("seek_forward", Action::Key(K::Right)),
+    ("seek_backward", Action::Key(K::Left)),
+    ("frame_forward", Action::Key(K::Period)),
+    ("frame_backward", Action::Key(K::Comma)),
+    ("fullscreen", Action::Key(K::F)),
+    ("mute", Action::Key(K::M)),
+    ("captions", Action::Key(K::C)),
+    ("screenshot", Action::Key(K::F8)),
+    ("queue", Action::ToggleQueue),
+    ("details", Action::Details),
+    ("reload", Action::Reload),
+    ("slower", Action::Key(K::Minus)),
+    ("faster", Action::Key(K::Equals)),
+    ("open", Action::Dialog(Dialog::Open)),
+    ("repeat", Action::Key(K::R)),
+    ("shuffle", Action::Key(K::X)),
+    ("picture_in_picture", Action::Key(K::Y)),
+    ("bookmark", Action::Menu(Menu::Bookmark)),
+    ("search", Action::Menu(Menu::Search)),
+    ("disabled", Action::Hide),
+];
+
 fn action(s: &str) -> Option<Action> {
-    Some(match s {
-        "pause" => Action::Key(K::Space),
-        "stop" => Action::Key(K::S),
-        "next" => Action::Key(K::N),
-        "previous" => Action::Key(K::P),
-        "volume_up" => Action::Key(K::Up),
-        "volume_down" => Action::Key(K::Down),
-        "seek_forward" => Action::Key(K::Right),
-        "seek_backward" => Action::Key(K::Left),
-        "frame_forward" => Action::Key(K::Period),
-        "frame_backward" => Action::Key(K::Comma),
-        "fullscreen" => Action::Key(K::F),
-        "mute" => Action::Key(K::M),
-        "captions" => Action::Key(K::C),
-        "screenshot" => Action::Key(K::F8),
-        "queue" => Action::ToggleQueue,
-        "details" => Action::Details,
-        "reload" => Action::Reload,
-        "slower" => Action::Key(K::Minus),
-        "faster" => Action::Key(K::Equals),
-        "open" => Action::Dialog(Dialog::Open),
-        "repeat" => Action::Key(K::R),
-        "shuffle" => Action::Key(K::X),
-        "picture_in_picture" => Action::Key(K::Y),
-        "bookmark" => Action::Menu(Menu::Bookmark),
-        "search" => Action::Menu(Menu::Search),
-        "disabled" => Action::Hide,
-        _ => return None,
-    })
+    COMMANDS.iter().find(|(name, _)| s == *name).map(|v| v.1)
 }
 impl Bindings {
     pub(super) fn parse(s: &str) -> Result<Self, String> {

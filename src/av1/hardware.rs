@@ -119,55 +119,8 @@ impl Task {
             (*kind as usize, m, bad)
         })
     }
-    fn va(&self, order: &Order) -> Vec<Buffer> {
-        let (s, h) = (&*self.s, &self.h);
-        let mut b = Bytes::default();
-        b.b(s.profile).b(s.order_bits.saturating_sub(1));
-        b.b((s.depth - 8) / 2);
-        b.b(s.color.map_or(2, |c| c[2] as usize));
-        b.d(pack(&[
-            (s.still as usize, 1),
-            (s.sb128 as usize, 1),
-            (s.filter_intra as usize, 1),
-            (s.intra_edge as usize, 1),
-            (s.interintra as usize, 1),
-            (s.masked as usize, 1),
-            (s.dual_filter as usize, 1),
-            ((s.order_bits > 0) as usize, 1),
-            (s.jnt_comp as usize, 1),
-            (s.cdef as usize, 1),
-            (s.mono as usize, 1),
-            (s.full as usize, 1),
-            (s.sx, 1),
-            (s.sy, 1),
-        ]));
-        b.d(order.frame.name()).d(order.frame.name());
-        b.b(0).align(8).skip(8);
-        b.w(h.upscaled as i32 - 1).w(h.height as i32 - 1).w(0).w(0);
-        for f in &order.refs {
-            b.d(f.as_ref().map_or(u32::MAX, |f| f.name()));
-        }
-        h.ref_idx.iter().for_each(|&i| drop(b.b(i)));
-        b.b(h.primary.unwrap_or(7)).b(h.order).align(4);
-        // Segments.
-        b.d(pack(&[
-            (h.seg_enabled as usize, 1),
-            (h.seg_update_map as usize, 1),
-            (h.seg_temporal as usize, 1),
-            (h.seg_data as usize, 1),
-        ]));
-        self.features(&mut b, false);
-        b.skip(16);
-        // No film grain.
-        b.skip(176);
-        let [cols, rows] = self.tile_sizes();
-        b.b(cols.len()).b(rows.len());
-        for sizes in [&cols, &rows] {
-            (0..63).for_each(|i| drop(b.w(sizes.get(i).map_or(0, |&v| v as i32 - 1))));
-        }
-        // The number of tiles counts for lists of tiles only.
-        b.w(0);
-        b.w(h.context_tile as i32).align(4);
+    fn va_coding_parameters(&self, b: &mut Bytes) {
+        let h = &self.h;
         b.d(pack(&[
             (h.kind as usize, 2),
             (h.show as usize, 1),
@@ -186,10 +139,16 @@ impl Task {
             (h.warped as usize, 1),
         ]));
         b.b(h.denom).b(h.filter as usize);
-        h.lf_level.iter().for_each(|&v| drop(b.b(v)));
+        h.lf_level.iter().for_each(|&v| {
+            b.b(v);
+        });
         b.b(h.lf_sharp | (h.lf_delta as usize) << 3 | (h.lf_update as usize) << 4);
-        h.lf_ref.iter().for_each(|&v| drop(b.i(v as i32)));
-        h.lf_mode.iter().for_each(|&v| drop(b.i(v as i32)));
+        h.lf_ref.iter().for_each(|&v| {
+            b.i(v as i32);
+        });
+        h.lf_mode.iter().for_each(|&v| {
+            b.i(v as i32);
+        });
         b.b(h.q).i(h.delta_q[0][0]);
         for v in h.delta_q[1].iter().chain(&h.delta_q[2]) {
             b.i(*v);
@@ -230,10 +189,67 @@ impl Task {
         b.align(4);
         for (kind, m, bad) in self.warps() {
             b.d(kind as u32);
-            m.iter().for_each(|&v| drop(b.d(v as u32)));
+            m.iter().for_each(|&v| {
+                b.d(v as u32);
+            });
             b.skip(8).b(bad as usize).align(4).skip(16);
         }
         b.skip(32).align(8);
+    }
+    fn va(&self, order: &Order) -> Vec<Buffer> {
+        let (s, h) = (&*self.s, &self.h);
+        let mut b = Bytes::default();
+        b.b(s.profile).b(s.order_bits.saturating_sub(1));
+        b.b((s.depth - 8) / 2);
+        b.b(s.color.map_or(2, |c| c[2] as usize));
+        b.d(pack(&[
+            (s.still as usize, 1),
+            (s.sb128 as usize, 1),
+            (s.filter_intra as usize, 1),
+            (s.intra_edge as usize, 1),
+            (s.interintra as usize, 1),
+            (s.masked as usize, 1),
+            (s.dual_filter as usize, 1),
+            ((s.order_bits > 0) as usize, 1),
+            (s.jnt_comp as usize, 1),
+            (s.cdef as usize, 1),
+            (s.mono as usize, 1),
+            (s.full as usize, 1),
+            (s.sx, 1),
+            (s.sy, 1),
+        ]));
+        b.d(order.frame.name()).d(order.frame.name());
+        b.b(0).align(8).skip(8);
+        b.w(h.upscaled as i32 - 1).w(h.height as i32 - 1).w(0).w(0);
+        for f in &order.refs {
+            b.d(f.as_ref().map_or(u32::MAX, |f| f.name()));
+        }
+        h.ref_idx.iter().for_each(|&i| {
+            b.b(i);
+        });
+        b.b(h.primary.unwrap_or(7)).b(h.order).align(4);
+        // Segments.
+        b.d(pack(&[
+            (h.seg_enabled as usize, 1),
+            (h.seg_update_map as usize, 1),
+            (h.seg_temporal as usize, 1),
+            (h.seg_data as usize, 1),
+        ]));
+        self.features(&mut b, false);
+        b.skip(16);
+        // No film grain.
+        b.skip(176);
+        let [cols, rows] = self.tile_sizes();
+        b.b(cols.len()).b(rows.len());
+        for sizes in [&cols, &rows] {
+            (0..63).for_each(|i| {
+                b.w(sizes.get(i).map_or(0, |&v| v as i32 - 1));
+            });
+        }
+        // The number of tiles counts for lists of tiles only.
+        b.w(0);
+        b.w(h.context_tile as i32).align(4);
+        self.va_coding_parameters(&mut b);
         let picture = b.done(1160);
         let mut out = vec![Buffer::one(0, picture)];
         for (i, t) in self.tiles.iter().enumerate() {
@@ -263,6 +279,55 @@ impl Task {
             masks(b)
         }
     }
+    fn dxva_filters_and_segments(&self, b: &mut Bytes) {
+        let h = &self.h;
+        h.lf_level.iter().for_each(|&v| {
+            b.b(v);
+        });
+        b.b(h.lf_sharp).b(pack(&[
+            (h.lf_delta as usize, 1),
+            (h.lf_update as usize, 1),
+            (h.delta_lf_multi as usize, 1),
+            (h.delta_lf_res.is_some() as usize, 1),
+        ]) as usize);
+        h.lf_ref.iter().for_each(|&v| {
+            b.i(v as i32);
+        });
+        h.lf_mode.iter().for_each(|&v| {
+            b.i(v as i32);
+        });
+        b.b(h.delta_lf_res.unwrap_or(0));
+        h.lr_type.iter().for_each(|&v| {
+            b.b(v as usize);
+        });
+        let restored = h.lr_type != [header::NONE; 3];
+        for shift in h.lr_shift {
+            b.w(if restored { shift as i32 } else { 8 });
+        }
+        b.w(0);
+        b.b(h.delta_q_res.is_some() as usize | h.delta_q_res.unwrap_or(0) << 1);
+        let [y, u, v] = h.delta_q;
+        b.b(h.q).i(y[0]).i(u[0]).i(v[0]).i(u[1]).i(v[1]);
+        (h.qm.unwrap_or([255; 3]).iter()).for_each(|&v| {
+            b.b(v);
+        });
+        b.w(0);
+        b.b((h.cdef_damping as usize - 3) | h.cdef_bits << 2);
+        for plane in 0..2 {
+            for [first, second] in self.strengths(plane) {
+                b.b(first | second << 6);
+            }
+        }
+        b.b(h.filter as usize);
+        b.b(pack(&[
+            (h.seg_enabled as usize, 1),
+            (h.seg_update_map as usize, 1),
+            (h.seg_data as usize, 1),
+            (h.seg_temporal as usize, 1),
+        ]) as usize);
+        b.skip(3);
+        self.features(b, true);
+    }
     fn dxva(&self, order: &Order) -> Vec<Buffer> {
         let (s, h) = (&*self.s, &self.h);
         let mut b = Bytes::default();
@@ -273,7 +338,9 @@ impl Task {
         let [cols, rows] = self.tile_sizes();
         b.b(cols.len()).b(rows.len()).w(h.context_tile as i32);
         for sizes in [&cols, &rows] {
-            (0..64).for_each(|i| drop(b.w(sizes.get(i).map_or(0, |&v| v as i32))));
+            (0..64).for_each(|i| {
+                b.w(sizes.get(i).map_or(0, |&v| v as i32));
+            });
         }
         b.d(pack(&[
             (s.sb128 as usize, 1),
@@ -316,7 +383,9 @@ impl Task {
             let f = self.refs[i].as_ref();
             b.d(f.map_or(0, |f| f.header.upscaled as u32));
             b.d(f.map_or(0, |f| f.header.height as u32));
-            m.iter().for_each(|&v| drop(b.d(v as u32)));
+            m.iter().for_each(|&v| {
+                b.d(v as u32);
+            });
             b.b(bad as usize | kind << 1);
             // The place among the kept frames, not that of the picture.
             b.b(f.map_or(255, |_| h.ref_idx[i])).w(0);
@@ -324,42 +393,7 @@ impl Task {
         for f in &order.refs {
             b.b(f.as_ref().map_or(255, |f| f.name() as usize));
         }
-        h.lf_level.iter().for_each(|&v| drop(b.b(v)));
-        b.b(h.lf_sharp).b(pack(&[
-            (h.lf_delta as usize, 1),
-            (h.lf_update as usize, 1),
-            (h.delta_lf_multi as usize, 1),
-            (h.delta_lf_res.is_some() as usize, 1),
-        ]) as usize);
-        h.lf_ref.iter().for_each(|&v| drop(b.i(v as i32)));
-        h.lf_mode.iter().for_each(|&v| drop(b.i(v as i32)));
-        b.b(h.delta_lf_res.unwrap_or(0));
-        h.lr_type.iter().for_each(|&v| drop(b.b(v as usize)));
-        let restored = h.lr_type != [header::NONE; 3];
-        for shift in h.lr_shift {
-            b.w(if restored { shift as i32 } else { 8 });
-        }
-        b.w(0);
-        b.b(h.delta_q_res.is_some() as usize | h.delta_q_res.unwrap_or(0) << 1);
-        let [y, u, v] = h.delta_q;
-        b.b(h.q).i(y[0]).i(u[0]).i(v[0]).i(u[1]).i(v[1]);
-        (h.qm.unwrap_or([255; 3]).iter()).for_each(|&v| drop(b.b(v)));
-        b.w(0);
-        b.b((h.cdef_damping as usize - 3) | h.cdef_bits << 2);
-        for plane in 0..2 {
-            for [first, second] in self.strengths(plane) {
-                b.b(first | second << 6);
-            }
-        }
-        b.b(h.filter as usize);
-        b.b(pack(&[
-            (h.seg_enabled as usize, 1),
-            (h.seg_update_map as usize, 1),
-            (h.seg_data as usize, 1),
-            (h.seg_temporal as usize, 1),
-        ]) as usize);
-        b.skip(3);
-        self.features(&mut b, true);
+        self.dxva_filters_and_segments(&mut b);
         // No film grain.
         b.skip(158).d(0).d(crate::hardware::report());
         let picture = b.done(912);

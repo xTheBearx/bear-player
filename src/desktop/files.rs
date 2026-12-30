@@ -1,3 +1,5 @@
+//! Open file dialogs and persist settings, recent files and playlists.
+
 use super::*;
 #[cfg(not(windows))]
 use std::process::Command;
@@ -18,92 +20,106 @@ pub enum Dialog {
     Compare,
 }
 
+#[cfg(windows)]
+fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
+    let spec = match d {
+        Dialog::Folder | Dialog::AddFolder => {
+            "$d=New-Object System.Windows.Forms.FolderBrowserDialog"
+        }
+        Dialog::Save => {
+            "$d=New-Object System.Windows.Forms.SaveFileDialog; \
+                 $d.Filter='M3U8|*.m3u8|M3U|*.m3u|PLS|*.pls'; \
+                 $d.DefaultExt='m3u8'"
+        }
+        Dialog::Playlist => {
+            "$d=New-Object System.Windows.Forms.OpenFileDialog; \
+                 $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
+        }
+        Dialog::Healthy => {
+            "$d=New-Object System.Windows.Forms.OpenFileDialog; \
+                 $d.Title='Choose a healthy file from the same camera or program'; \
+                 $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp;*.mkv;*.webm;*.avi;*.flv'"
+        }
+        Dialog::Compare => {
+            "$d=New-Object System.Windows.Forms.OpenFileDialog; \
+                 $d.Title='Choose a video to compare with'"
+        }
+        Dialog::Subtitle => {
+            "$d=New-Object System.Windows.Forms.OpenFileDialog; \
+                 $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
+        }
+        _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
+    };
+    let field = if matches!(d, Dialog::Folder | Dialog::AddFolder) {
+        "SelectedPath"
+    } else if many {
+        "FileNames"
+    } else {
+        "FileName"
+    };
+    let script = format!(
+        "$ErrorActionPreference='Stop';\
+             [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);\
+             Add-Type -AssemblyName System.Windows.Forms;{spec};\
+             if($d.ShowDialog() -eq 'OK'){{$d.{field}}}"
+    );
+    bear_player::system::program("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .output()
+}
+#[cfg(not(windows))]
+fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
+    let mut z = Command::new("zenity");
+    z.arg("--file-selection");
+    if many {
+        z.args(["--multiple", "--separator=\n"]);
+    }
+    match d {
+        Dialog::Folder | Dialog::AddFolder => {
+            z.arg("--directory");
+        }
+        Dialog::Save => {
+            z.args(["--save", "--confirm-overwrite", "--filename=Playlist.m3u8"]);
+        }
+        Dialog::Playlist => {
+            z.arg("--file-filter=Playlists | *.m3u *.m3u8 *.pls");
+        }
+        Dialog::Healthy => {
+            z.args([
+                "--title=Choose a healthy file from the same camera or program",
+                "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp \
+                     *.mkv *.webm *.avi *.flv *.MP4 *.MOV *.AVI",
+            ]);
+        }
+        Dialog::Compare => {
+            z.arg("--title=Choose a video to compare with");
+        }
+        Dialog::Subtitle => {
+            z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");
+        }
+        _ => (),
+    }
+    z.output().or_else(|_| {
+        let mut k = Command::new("kdialog");
+        k.arg(match d {
+            Dialog::Folder | Dialog::AddFolder => "--getexistingdirectory",
+            Dialog::Save => "--getsavefilename",
+            _ => "--getopenfilename",
+        });
+        if many {
+            k.args(["--multiple", "--separate-output"]);
+        }
+        if d == Dialog::Save {
+            k.arg("Playlist.m3u8");
+        }
+        k.output()
+    })
+}
+/// Open a native picker, returning selected paths or an empty list on cancel.
+/// Reports launch errors and invalid text from the external program.
 pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
     let many = matches!(d, Dialog::Open | Dialog::Add);
-    #[cfg(target_os = "windows")]
-    let output = {
-        let spec = match d {
-            Dialog::Folder | Dialog::AddFolder => {
-                "$d=New-Object System.Windows.Forms.FolderBrowserDialog"
-            }
-            Dialog::Save => {
-                "$d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='M3U8|*.m3u8|M3U|*.m3u|PLS|*.pls'; $d.DefaultExt='m3u8'"
-            }
-            Dialog::Playlist => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Playlists|*.m3u;*.m3u8;*.pls'"
-            }
-            Dialog::Healthy => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a healthy file from the same camera or program'; $d.Filter='Movies|*.mp4;*.mov;*.m4v;*.m4a;*.3gp;*.mkv;*.webm;*.avi;*.flv'"
-            }
-            Dialog::Compare => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Choose a video to compare with'"
-            }
-            Dialog::Subtitle => {
-                "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
-            }
-            _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
-        };
-        let field = if matches!(d, Dialog::Folder | Dialog::AddFolder) {
-            "SelectedPath"
-        } else if many {
-            "FileNames"
-        } else {
-            "FileName"
-        };
-        let script = format!(
-            "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{spec};if($d.ShowDialog() -eq 'OK'){{$d.{field}}}"
-        );
-        bear_player::system::program("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .output()
-    };
-    #[cfg(not(target_os = "windows"))]
-    let output = {
-        let mut z = Command::new("zenity");
-        z.arg("--file-selection");
-        if many {
-            z.args(["--multiple", "--separator=\n"]);
-        }
-        match d {
-            Dialog::Folder | Dialog::AddFolder => {
-                z.arg("--directory");
-            }
-            Dialog::Save => {
-                z.args(["--save", "--confirm-overwrite", "--filename=Playlist.m3u8"]);
-            }
-            Dialog::Playlist => {
-                z.arg("--file-filter=Playlists | *.m3u *.m3u8 *.pls");
-            }
-            Dialog::Healthy => {
-                z.args([
-                    "--title=Choose a healthy file from the same camera or program",
-                    "--file-filter=Movies | *.mp4 *.mov *.m4v *.m4a *.3gp *.mkv *.webm *.avi *.flv *.MP4 *.MOV *.AVI",
-                ]);
-            }
-            Dialog::Compare => {
-                z.arg("--title=Choose a video to compare with");
-            }
-            Dialog::Subtitle => {
-                z.arg("--file-filter=Subtitles | *.srt *.vtt *.ssa *.ass *.sup *.idx *.sub");
-            }
-            _ => (),
-        }
-        z.output().or_else(|_| {
-            let mut k = Command::new("kdialog");
-            k.arg(match d {
-                Dialog::Folder | Dialog::AddFolder => "--getexistingdirectory",
-                Dialog::Save => "--getsavefilename",
-                _ => "--getopenfilename",
-            });
-            if many {
-                k.args(["--multiple", "--separate-output"]);
-            }
-            if d == Dialog::Save {
-                k.arg("Playlist.m3u8");
-            }
-            k.output()
-        })
-    };
+    let output = native_dialog(d, many);
     let out = output
         .map_err(|_| "File dialog unavailable. On Linux install zenity or kdialog.".to_owned())?;
     if !out.status.success() && !out.stderr.is_empty() {

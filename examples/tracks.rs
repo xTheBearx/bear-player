@@ -1,3 +1,4 @@
+// Inspect audio and video track selection in a recording.
 use bear_player::Media;
 fn main() {
     for path in std::env::args().skip(1) {

@@ -95,6 +95,51 @@ fn part(input: &mut Input, reader: &dyn Walk, inside: bool, done: bool) -> Optio
 fn nothing() -> Input {
     Input::new(Box::new(std::io::Cursor::new(vec![]))).unwrap()
 }
+impl Ear {
+    fn adopt(&mut self, new: Option<Ear>, at: Option<usize>, rate: u32) {
+        match new {
+            Some(b) => {
+                self.track = b.track;
+                self.cursor = at.map_or(usize::MAX, |at| self.cursor.saturating_add(at));
+                // The sound goes on where it is.
+                let i = self.starts.len().saturating_sub(1);
+                let by = at.map_or(0, |at| self.starts[i] - b.starts[at + i]);
+                let by = if by.abs() < rate as i64 / 16 { by } else { 0 };
+                self.starts = b.starts.iter().map(|s| s + by).collect();
+                self.counts = b.counts;
+                self.total = b.total.saturating_add_signed(by as isize)
+            }
+            None => {
+                self.starts.clear();
+                self.counts.clear();
+                self.total = 0;
+                self.cursor = usize::MAX
+            }
+        }
+    }
+}
+
+impl View {
+    /// Shift buffered pictures and work in flight onto the complete index.
+    fn rebase(&mut self, film: &Track, at: usize, by: isize) {
+        let applied = |packet: usize| film.changes.partition_point(|c| c.0 < packet);
+        let to = |i: usize| i.wrapping_add_signed(by);
+        self.cursor += at;
+        self.next += at;
+        for f in &mut self.flights {
+            f.packet += at;
+            f.applied = applied(f.packet)
+        }
+        self.applied = applied(self.next);
+        self.shown = self.shown.map(to);
+        self.pending = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(i, p)| (to(i), p))
+            .collect();
+        self.failed = self.failed.iter().map(|&i| to(i)).collect();
+    }
+}
+
 impl Movie {
     /// Open a file by its first seconds. None if that is not possible.
     fn quick(path: &Path, selected: usize, least: u64) -> Option<Media> {
@@ -210,24 +255,10 @@ impl Movie {
             let new = &new.layout.tracks[new.audio.as_ref()?.track];
             place(a, new).filter(|_| !seek)
         });
-        let changes = film.changes.clone();
-        let applied = |packet: usize| changes.partition_point(|c| c.0 < packet);
+
         let mut n = new.video.take()?;
         let shift = if let Some((at, by)) = moved {
-            let to = |i: usize| i.wrapping_add_signed(by);
-            v.cursor += at;
-            v.next += at;
-            for f in &mut v.flights {
-                f.packet += at;
-                f.applied = applied(f.packet)
-            }
-            v.applied = applied(v.next);
-            v.shown = v.shown.map(to);
-            v.pending = std::mem::take(&mut v.pending)
-                .into_iter()
-                .map(|(i, p)| (to(i), p))
-                .collect();
-            v.failed = v.failed.iter().map(|&i| to(i)).collect();
+            v.rebase(film, at, by);
             by
         } else {
             // Begin anew at the picture for the same time.
@@ -250,25 +281,7 @@ impl Movie {
         v.lost = n.lost;
         v.track = n.track;
         if let Some(a) = &mut self.audio {
-            match (new.audio.take(), places) {
-                (Some(b), at) => {
-                    a.track = b.track;
-                    a.cursor = at.map_or(usize::MAX, |at| a.cursor.saturating_add(at));
-                    // The sound goes on where it is.
-                    let i = a.starts.len().saturating_sub(1);
-                    let by = at.map_or(0, |at| a.starts[i] - b.starts[at + i]);
-                    let by = if by.abs() < m.rate as i64 / 16 { by } else { 0 };
-                    a.starts = b.starts.iter().map(|s| s + by).collect();
-                    a.counts = b.counts;
-                    a.total = b.total.saturating_add_signed(by as isize)
-                }
-                (None, _) => {
-                    a.starts.clear();
-                    a.counts.clear();
-                    a.total = 0;
-                    a.cursor = usize::MAX
-                }
-            }
+            a.adopt(new.audio.take(), places, m.rate);
             if seek {
                 m.samples.clear()
             }
@@ -581,6 +594,42 @@ impl Media {
         }
     }
 }
+#[cfg(test)]
+fn picture_sum(b: &[u8]) -> u64 {
+    b.iter()
+        .fold(7u64, |a, &v| a.wrapping_mul(31).wrapping_add(v as u64))
+}
+#[cfg(test)]
+fn sample_offset(m: &Media, whole: &Media, sample: i64) -> i64 {
+    if let (Some(a), Some(b)) = (&whole.stream, &m.stream) {
+        return -asf::offset(a.wmv().unwrap(), b.wmv().unwrap());
+    }
+    let find = |m: &Media, place: Option<(u64, u64)>| {
+        let a = m.movie.as_ref()?;
+        let e = a.audio.as_ref()?;
+        let t = &a.layout.tracks[e.track];
+        let i = match place {
+            Some(place) => t.packets.partition_point(|p| t.place(p) < place),
+            None => e.starts.partition_point(|&s| s <= sample).saturating_sub(1),
+        };
+        Some((t.place(t.packets.get(i)?), *e.starts.get(i)?))
+    };
+    let known = find(m, None);
+    known.map_or(0, |(place, start)| {
+        find(whole, Some(place)).unwrap().1 - start
+    })
+}
+
+#[cfg(test)]
+fn count_frames(whole: &Media) -> (usize, bool) {
+    match (&whole.movie, &whole.stream) {
+        (Some(a), _) => (a.frame_count(), a.audio.is_some()),
+        (_, s) => {
+            let v = s.as_ref().unwrap().wmv().unwrap();
+            (v.count(), asf::audible(v))
+        }
+    }
+}
 /// A file named by the environment has the same pictures and sound at the same
 /// times, wherever playback begins and whenever the rest of it becomes known.
 #[test]
@@ -589,39 +638,10 @@ fn parts_equal_the_whole() {
     let path = PathBuf::from(std::env::var_os("BEAR_FILM").unwrap());
     let mut whole = Media::playback(&path).unwrap();
     whole.enable_recovery();
-    let (count, heard) = match (&whole.movie, &whole.stream) {
-        (Some(a), _) => (a.frame_count(), a.audio.is_some()),
-        (_, s) => {
-            let v = s.as_ref().unwrap().wmv().unwrap();
-            (v.count(), asf::audible(v))
-        }
-    };
+
+    let (count, heard) = count_frames(&whole);
     let film = whole.timeline.clone();
     let (fps, rate, end) = (whole.fps, whole.rate as f64, whole.duration());
-    let sum = |b: &[u8]| {
-        b.iter()
-            .fold(7u64, |a, &v| a.wrapping_mul(31).wrapping_add(v as u64))
-    };
-    // How much later the packet at a sample begins in the whole file.
-    let offset = |m: &Media, whole: &Media, sample: i64| {
-        if let (Some(a), Some(b)) = (&whole.stream, &m.stream) {
-            return -asf::offset(a.wmv().unwrap(), b.wmv().unwrap());
-        }
-        let find = |m: &Media, place: Option<(u64, u64)>| {
-            let a = m.movie.as_ref()?;
-            let e = a.audio.as_ref()?;
-            let t = &a.layout.tracks[e.track];
-            let i = match place {
-                Some(place) => t.packets.partition_point(|p| t.place(p) < place),
-                None => e.starts.partition_point(|&s| s <= sample).saturating_sub(1),
-            };
-            Some((t.place(t.packets.get(i)?), *e.starts.get(i)?))
-        };
-        let known = find(m, None);
-        known.map_or(0, |(place, start)| {
-            find(whole, Some(place)).unwrap().1 - start
-        })
-    };
     let mut seed = 11u64;
     let mut random = move |n: usize| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -680,12 +700,12 @@ fn parts_equal_the_whole() {
                 m.prepare(frame).unwrap();
                 whole.prepare(real).unwrap();
                 assert!(
-                    sum(&m.frames[0]) == sum(&whole.frames[0]),
+                    picture_sum(&m.frames[0]) == picture_sum(&whole.frames[0]),
                     "picture {real} for {late:?} in run {n} after {i}"
                 );
                 let next = ((film.start(real + 1, fps).min(end)) * rate) as usize;
                 let mut wrong = 0f32;
-                let off = offset(&m, &whole, sample as i64);
+                let off = sample_offset(&m, &whole, sample as i64);
                 assert!(off.abs() <= rate as i64 / slack, "sound is {off} off");
                 while heard && sample < next {
                     // The times in the file are rounded.

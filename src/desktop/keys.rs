@@ -8,6 +8,9 @@ impl Player {
         let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
         let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
+        if ctrl && let Some(action) = self.control_shortcut(k) {
+            return action;
+        }
         match k {
             K::Left | K::Right => {
                 let seconds = match (ctrl, alt, shift) {
@@ -19,20 +22,7 @@ impl Player {
                 };
                 Action::Skip(if k == K::Left { -seconds } else { seconds })
             }
-            K::K if ctrl => Action::Menu(Menu::View),
-            K::I | K::J if ctrl => Action::Details,
-            K::R if ctrl => Action::Reload,
-            K::L if ctrl => Action::Menu(Menu::Library),
-            K::F if ctrl => Action::Menu(Menu::Search),
-            K::B if ctrl => Action::Menu(Menu::Bookmark),
-            K::T if ctrl => Action::Tab(None),
-            K::Tab if ctrl => Action::Tab(Some(self.ui.lib.following())),
-            K::N if ctrl => Action::Menu(Menu::Network),
-            K::O if ctrl => Action::Dialog(Dialog::Open),
-            K::S | K::Y if ctrl => Action::Dialog(Dialog::Save),
-            K::D if ctrl => Action::Dialog(Dialog::Folder),
-            K::A if ctrl => Action::Dialog(Dialog::Add),
-            K::E if ctrl => Action::Menu(Menu::Sound),
+
             K::N if shift => Action::Key(K::PageDown),
             K::P if shift => Action::Key(K::PageUp),
             K::S if shift => Action::Key(K::F8),
@@ -43,6 +33,31 @@ impl Player {
             K::L => Action::Key(K::R),
             K::Plus | K::KpPlus => Action::Key(K::Equals),
             K::KpMinus => Action::Key(K::Minus),
+            _ => self.view_shortcut(k),
+        }
+    }
+    fn control_shortcut(&self, k: K) -> Option<Action> {
+        Some(match k {
+            K::K => Action::Menu(Menu::View),
+            K::I | K::J => Action::Details,
+            K::R => Action::Reload,
+            K::L => Action::Menu(Menu::Library),
+            K::F => Action::Menu(Menu::Search),
+            K::B => Action::Menu(Menu::Bookmark),
+            K::T => Action::Tab(None),
+            K::Tab => Action::Tab(Some(self.ui.lib.following())),
+            K::N => Action::Menu(Menu::Network),
+            K::O => Action::Dialog(Dialog::Open),
+            K::S | K::Y => Action::Dialog(Dialog::Save),
+            K::D => Action::Dialog(Dialog::Folder),
+            K::A => Action::Dialog(Dialog::Add),
+            K::E => Action::Menu(Menu::Sound),
+
+            _ => return None,
+        })
+    }
+    fn view_shortcut(&self, k: K) -> Action {
+        match k {
             K::B => {
                 let count = self.media.as_ref().map_or(0, Playback::audio_tracks);
                 if count > 1 {
@@ -85,36 +100,7 @@ impl Player {
 }
 #[cfg(test)]
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
-    let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
-    for (held, seconds) in [
-        (none, 5),
-        (shift, 3),
-        (alt, 10),
-        (ctrl, 60),
-        (ctrl | alt, 300),
-    ] {
-        assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
-        assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
-    }
-    for (k, held, want) in [
-        (K::S, none, K::S),
-        (K::S, shift, K::F8),
-        (K::N, none, K::N),
-        (K::N, shift, K::PageDown),
-        (K::P, shift, K::PageUp),
-        (K::E, none, K::Period),
-        (K::E, shift, K::Comma),
-        (K::V, shift, K::C),
-        (K::L, none, K::R),
-        (K::F11, none, K::F),
-        (K::KpPlus, none, K::Equals),
-        (K::Up, ctrl, K::Up),
-    ] {
-        assert!(
-            matches!(p.shortcut(k, held), Action::Key(v) if v == want),
-            "{k}"
-        );
-    }
+    shortcut_keys(p);
     let creator = c.texture_creator();
     let mut surface = view::Surface::new(&creator);
     let mut draw = |p: &mut Player, c: &mut WindowCanvas| {
@@ -198,6 +184,50 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.hidden = true;
     draw(p, c);
     assert!(p.on_film(w / 2 - 340, h - 30));
+
+    volume_overlay(p, c, font, w);
+    p.ui.loud = None;
+    p.ui.hidden = false;
+    p.ui.full = false;
+    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
+    draw(p, c);
+}
+
+#[cfg(test)]
+fn shortcut_keys(p: &Player) {
+    let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
+    for (held, seconds) in [
+        (none, 5),
+        (shift, 3),
+        (alt, 10),
+        (ctrl, 60),
+        (ctrl | alt, 300),
+    ] {
+        assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
+        assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
+    }
+    for (k, held, want) in [
+        (K::S, none, K::S),
+        (K::S, shift, K::F8),
+        (K::N, none, K::N),
+        (K::N, shift, K::PageDown),
+        (K::P, shift, K::PageUp),
+        (K::E, none, K::Period),
+        (K::E, shift, K::Comma),
+        (K::V, shift, K::C),
+        (K::L, none, K::R),
+        (K::F11, none, K::F),
+        (K::KpPlus, none, K::Equals),
+        (K::Up, ctrl, K::Up),
+    ] {
+        assert!(
+            matches!(p.shortcut(k, held), Action::Key(v) if v == want),
+            "{k}"
+        );
+    }
+}
+#[cfg(test)]
+fn volume_overlay(p: &mut Player, c: &mut WindowCanvas, font: &Font, w: i32) {
     // A change of the volume shows for a while over the picture alone, to the
     // left of an open panel, and not in the window, which has its slider.
     let mut plate = |p: &mut Player, x: i32, full, over| {
@@ -215,9 +245,4 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.volume = 1.2;
     p.watch_volume(false);
     assert_ne!(plate(p, w - 24, true, None), bare);
-    p.ui.loud = None;
-    p.ui.hidden = false;
-    p.ui.full = false;
-    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
-    draw(p, c);
 }

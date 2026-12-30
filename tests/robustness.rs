@@ -129,7 +129,8 @@ fn incomplete_y4m_keeps_only_complete_frames() {
 #[test]
 fn pcm_requires_a_sample_rate_and_complete_samples() {
     // Two mono 16-bit samples at 8 kHz, +0.5 and -0.5.
-    let mut wav = *b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xc0";
+    let mut wav = *b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\
+        \x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\x40\0\xc0";
     assert_eq!(Media::decode(&wav).unwrap().samples, [[0.5; 2], [-0.5; 2]]);
     assert_eq!(
         Media::decode(&wav[..wav.len() - 1]).unwrap().samples,

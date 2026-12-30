@@ -96,7 +96,8 @@ vectorized! {
                     }
                     let m = &mi[r * h.cols + c];
                     let moving = m.mode >= super::block::NEAREST && m.mode != ZERO;
-                    let level = h.levels[m.segment as usize & 7][m.refs[0] as usize & 3][moving as usize];
+                    let level =
+                        h.levels[m.segment as usize & 7][m.refs[0] as usize & 3][moving as usize];
                     if level == 0 {
                         continue;
                     }
@@ -112,7 +113,8 @@ vectorized! {
                     }
                     // Position along the filter direction in units of 8 luma samples.
                     let (at, last) = [(c, h.cols - 1), (r, h.rows - 1)][pass];
-                    let side = [WIDE, HIGH][pass][if sub == 1 { m.size.max(6) } else { m.size } as usize];
+                    let side =
+                        [WIDE, HIGH][pass][if sub == 1 { m.size.max(6) } else { m.size } as usize];
                     let inside = !m.skip || !m.inter();
                     let origin = ((r * 8) >> sy) * stride + ((c * 8) >> sx);
                     for half in 0..2 {

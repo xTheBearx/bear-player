@@ -344,7 +344,8 @@ impl Piece {
             parts,
         })
     }
-    /// The count of a picture, unless it is not shown, and how many lists of references its slices use,
+    /// The count of a picture, unless it is not shown, and how many lists of references its
+    /// slices use,
     /// in the terms of `Head::lists`.
     pub fn count(&self, parsed: &Parsed, prev: i32) -> Option<(i32, usize)> {
         let sets = |_| Some((&*parsed.s, &*parsed.p));

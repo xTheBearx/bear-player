@@ -232,7 +232,9 @@ fn mix(old: i16, new: i16, i: usize, sub: usize) -> i32 {
     round(old as i32 * a + new as i32 * b, 5)
 }
 vectorized! {
-    fn add(line: &mut [u16], by: Option<&[u16]>, grain: &[i16], table: &[u8], shift: u32, range: [i32; 2]) {
+    fn add(line: &mut [u16],
+        by: Option<&[u16]>,
+        grain: &[i16], table: &[u8], shift: u32, range: [i32; 2]) {
         let half = 1 << shift >> 1;
         let mask = table.len() - 1;
         for (i, (v, g)) in line.iter_mut().zip(grain).enumerate() {

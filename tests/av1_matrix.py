@@ -9,7 +9,8 @@ import sys
 import tempfile
 
 
-def check(root, width, height, bits, quality, lookahead, delta=False, motion=None):
+def check(root, size, bits, quality, lookahead, delta=False, motion=None):
+    width, height = size
     suffix = ".exe" if os.name == "nt" else ""
     examples = Path("target/release/examples")
     ff = ["ffmpeg", "-nostdin", "-v", "error"]
@@ -51,7 +52,8 @@ if __name__ == "__main__":
     parser.add_argument("--full", action="store_true", help="Include 320x240 and 640x360")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--motion", action="store_true", help="Test rotation, zoom and pan")
-    group.add_argument("--delta-lf", action="store_true", help="Test superblock loop-filter adjustments")
+    group.add_argument("--delta-lf", action="store_true",
+                       help="Test superblock loop-filter adjustments")
     args = parser.parse_args()
     subprocess.run(["cargo", "build", "--locked", "--release", "--example", "conform",
                     "--example", "seek"], check=True)
@@ -61,8 +63,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         if args.motion:
             for effect in ("rotate", "zoom", "pan"):
-                check(Path(directory), 320, 240, 8, 32, True, motion=effect)
+                check(Path(directory), (320, 240), 8, 32, True, motion=effect)
             sys.exit(0)
         modes = [True] if args.delta_lf else [False, True]
         for size, bits, quality, ahead in itertools.product(sizes, [8, 10, 12], [25, 45], modes):
-            check(Path(directory), *size, bits, quality, ahead, args.delta_lf)
+            check(Path(directory), size, bits, quality, ahead, args.delta_lf)

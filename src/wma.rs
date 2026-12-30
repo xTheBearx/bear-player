@@ -6,6 +6,10 @@
 use crate::{LIMIT, Media, aac, bits::Bits, le, short};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
+mod block;
+mod setup;
+#[cfg(test)]
+mod tests;
 #[derive(Default, Clone)]
 struct History {
     noise_pos: usize,
@@ -293,58 +297,6 @@ fn short_bands(rate: usize, n: usize) -> Option<&'static [usize]> {
         _ => return None,
     })
 }
-// One cycle of normalized WMA dither in our inverse transform's polarity.
-static NOISE: std::sync::LazyLock<Vec<f64>> = std::sync::LazyLock::new(|| {
-    let mut seed = 1u32;
-    (0..8192)
-        .map(|_| {
-            seed = seed.wrapping_mul(314159).wrapping_add(1);
-            -(seed as i32 as f64) * 3f64.sqrt() / 2147483648.
-        })
-        .collect()
-});
-// Substituted bands occupy no run/level positions. Restore them while
-// reading the compacted values from right to left, then add dither at
-// the absolute transform bin. Gain is relative to the last replaced band.
-fn substitute(
-    spectrum: &mut [f64],
-    stop: usize,
-    bands: &[(usize, usize, i32)],
-    start: usize,
-    level: f64,
-    normalization: f64,
-    dither: f64,
-    scale: impl Fn(usize) -> f64,
-) {
-    let energy = |&(a, b, _): &(usize, usize, i32)| {
-        (a..b).map(|i| scale(i).powi(2)).sum::<f64>() / (b - a) as f64
-    };
-    let reference = bands.last().map(energy).unwrap_or(1.);
-    let mut source = stop - bands.iter().map(|(a, b, _)| b - a).sum::<usize>();
-    let noise = |j: usize| NOISE[(start + j) % 8192];
-    let mut j = stop;
-    for band in bands.iter().rev() {
-        let &(a, b, gain) = band;
-        while j > b {
-            j -= 1;
-            source -= 1;
-            spectrum[j] = (spectrum[source] + noise(j) * dither) * level * scale(j);
-        }
-        let weight =
-            (energy(band) / reference).sqrt() * 10f64.powf(gain as f64 / 20.) * normalization;
-        while j > a {
-            j -= 1;
-            spectrum[j] = noise(j) * weight * scale(j)
-        }
-    }
-    for (i, x) in spectrum[..j].iter_mut().enumerate() {
-        *x = (*x + noise(i) * dither) * level * scale(i);
-    }
-    let tail = level * scale(stop - 1) * dither;
-    for (i, x) in spectrum[stop..].iter_mut().enumerate() {
-        *x = noise(i + stop) * tail
-    }
-}
 pub(crate) struct Track {
     book: usize,
     noise: Option<usize>,
@@ -376,176 +328,6 @@ pub(crate) fn frame_samples(rate: usize, v1: bool) -> Option<usize> {
     })
 }
 impl Track {
-    pub(crate) fn new(
-        fmt: &[u8],
-        bytes: u64,
-        r: &mut (impl Read + Seek),
-        base: u64,
-    ) -> Option<Self> {
-        let v1 = short(fmt, 0)? == 0x160;
-        let channels = short(fmt, 2)?;
-        let rate = le(fmt, 4)?;
-        let stride = short(fmt, 12)?;
-        // Some fixed-window LSP streams carry just WAVEFORMAT or
-        // WAVEFORMATEX without codec data. A partial extension must
-        // still fail instead of being mistaken for the default mode.
-        let flags = if fmt.len() == 16 || (fmt.len() == 18 && short(fmt, 16)? == 0) {
-            0
-        } else {
-            let extra = short(fmt, 16)?;
-            let options = short(fmt.get(18..18 + extra)?, if v1 { 2 } else { 4 })?;
-            // With extended WMA2 codec data, 0x0d signals fixed VLC
-            // blocks. The compact six-byte form uses variable blocks.
-            if !v1 && extra >= 8 && options == 0x0d {
-                1
-            } else if options & 4 == 0 {
-                options & 3
-            } else {
-                // Higher bits do not change the format.
-                options & 31
-            }
-        };
-        if !(1..=2).contains(&channels) || stride == 0 || !bytes.is_multiple_of(stride as u64) {
-            return None;
-        }
-        let n = frame_samples(rate, v1)?;
-        let bitrate = le(fmt, 8)? as u64 * 8;
-        // WMA selects a pair of run/level tables using the bit budget
-        // per channel, with a stereo allowance for mid/side coding.
-        let budget = bitrate * if channels == 2 { 80 } else { 100 };
-        let hz = rate as u64;
-        if bitrate < 8000 {
-            return None;
-        }
-        let book = if rate < 32000 || budget >= 116 * hz {
-            89
-        } else if budget >= 72 * hz {
-            110
-        } else {
-            108
-        };
-        // Start of the first replaceable band, as a percentage of Nyquist.
-        // WMA2 groups nearby rates. Version 1 uses exact rate matches.
-        let noise_rate = if v1 {
-            rate
-        } else {
-            match rate {
-                12000 => 11025,
-                24000 | 32000 => 22050,
-                48000 => 44100,
-                _ => rate,
-            }
-        };
-        let noise = match noise_rate {
-            8000 if bitrate * 8 <= 5 * hz * channels as u64 => Some(50),
-            8000 if bitrate * 4 <= 3 * hz * channels as u64 => Some(65),
-            11025 => Some(70),
-            16000 if bitrate * 2 <= hz * channels as u64 => Some(30),
-            16000 => Some(50),
-            22050 if budget < 116 * hz => Some(if budget >= 72 * hz { 70 } else { 60 }),
-            12000 | 24000 | 32000 | 48000 if bitrate * 5 < 3 * hz * channels as u64 => Some(50),
-            12000 | 24000 | 32000 | 48000 if bitrate * 5 < 4 * hz * channels as u64 => Some(60),
-            12000 | 24000 | 32000 | 48000 => Some(75),
-            44100 if budget < 61 * hz => Some(40),
-            _ => None,
-        };
-        let packets = usize::try_from(bytes / stride as u64).ok()?;
-        if packets < 2 || packets.checked_mul(n).is_none() {
-            return None;
-        }
-        let mut starts = Vec::new();
-        let mut header_bits = 0;
-        let mut frames = packets;
-        if flags & 2 != 0 {
-            // The continuation length is in bits. Its width depends on the
-            // nominal frame size, independently of the ASF packet layout.
-            let units = 8 * (rate * channels) as u64;
-            let average = (bitrate * n as u64 + units / 2) / units;
-            let width = average.ilog2() as usize + 5;
-            header_bits = 8 + width;
-            if width > 32 || stride * 8 <= header_bits || packets > 4_000_000 {
-                return None;
-            }
-            let mut buf = [0; 5];
-            frames = 0;
-            for i in 0..packets {
-                crate::index::active()?;
-                r.seek(SeekFrom::Start(base.checked_add((i * stride) as u64)?))
-                    .ok()?;
-                r.read_exact(&mut buf[..header_bits.div_ceil(8)]).ok()?;
-                let mut b = Bits::new(&buf);
-                b.skip(4)?;
-                let count = b.get(4)?;
-                let start = header_bits + b.get(width)?;
-                // A first packet with one start may contain only the head of
-                // the first frame. The continuation is read from packet two.
-                if count == 0 || start > stride * 8 {
-                    return None;
-                }
-                starts.push((frames, start));
-                // The last frame starting in each packet is completed in
-                // the next packet. The final unfinished tail is discarded.
-                frames += count;
-            }
-            frames -= 1;
-            if frames < 2 || frames.checked_mul(n).is_none() {
-                return None;
-            }
-        }
-        let max_shift = if flags & 4 == 0 {
-            0
-        } else {
-            ((flags >> 3)
-                + if bitrate / channels as u64 >= 32000 {
-                    3
-                } else {
-                    1
-                })
-            .min(n.ilog2() as usize - 7)
-        };
-        let mut track = Self {
-            compact_noise: false,
-            probe_at: None,
-            alternate: Vec::new(),
-            book,
-            noise,
-            lsp: flags & 1 == 0,
-            n,
-            channels,
-            rate,
-            stride,
-            frames,
-            starts,
-            header_bits,
-            v1,
-            bands: (0..=max_shift)
-                .map(|shift| {
-                    let size = n >> shift;
-                    if shift > 0 && !v1 {
-                        if let Some(edges) = short_bands(rate, size) {
-                            return edges.to_vec();
-                        }
-                    }
-                    grid(rate, size, v1)
-                })
-                .collect(),
-            windows: (0..=max_shift)
-                .map(|s| aac::window(n >> s, false))
-                .collect(),
-            size_bits: if max_shift == 0 {
-                0
-            } else {
-                max_shift.ilog2() as usize + 1
-            },
-            checkpoints: Default::default(),
-        };
-        if v1 && (!track.lsp || noise.is_some()) && max_shift > 0 {
-            r.seek(SeekFrom::Start(base)).ok()?;
-            track.select_layout(r, 0, &History::default())?;
-        }
-        Some(track)
-    }
-
     // A long silent introduction is identical in both WMA1 layouts.
     // Bound each lookahead, deferring the next one until playback reaches
     // the first packet for which no decision has been made.
@@ -750,224 +532,6 @@ impl Track {
         }
         Some(out)
     }
-    fn block(
-        &self,
-        b: &mut Bits,
-        h: &mut History,
-        n: usize,
-        render: bool,
-    ) -> Option<Vec<[f64; 2]>> {
-        let stereo = self.channels == 2;
-        let ms = stereo && b.flag()?;
-        let used = [b.flag()?, stereo && b.flag()?];
-        let mut out = vec![[0.; 2]; if render { n * 2 } else { 0 }];
-        if !used.contains(&true) {
-            return Some(out);
-        }
-        h.active_blocks = h.active_blocks.wrapping_add(1);
-        let mut gain = 1;
-        loop {
-            let part = b.get(7)?;
-            gain += part;
-            if gain > 255 {
-                return None;
-            }
-            if part != 127 {
-                break;
-            }
-        }
-        let width = match gain {
-            1..=14 => 13,
-            15..=31 => 12,
-            32..=39 => 11,
-            40..=44 => 10,
-            _ => 9,
-        };
-        let normalization = if self.v1 { (n as f64 / 2.).sqrt() } else { 1. } / 32768.;
-        let level = 10f64.powf(gain as f64 / 20.) * normalization;
-        let scales = &mut h.scales;
-        // Noise flags always follow the current window's frequency
-        // grid, independent of which exponent envelope is in use.
-        let shift = (self.n / n).ilog2() as usize;
-        let bands = self.bands.get(shift)?;
-        let envelope_bands = self.alternate.get(shift).unwrap_or(bands);
-        // The upper coded bin is rounded once at full resolution.
-        let stop = (self.n - self.n * 9 / 100) / (self.n / n);
-        let compact = self.compact_noise && n < self.n;
-        #[cfg(feature = "wma-trace")]
-        if render && self.v1 && n < self.n {
-            crate::wma_trace::record(if self.lsp {
-                "wma1-short-lsp"
-            } else {
-                "wma1-short-vlc"
-            });
-            if compact {
-                crate::wma_trace::record("wma1-compact-noise");
-            }
-            if !self.alternate.is_empty() {
-                crate::wma_trace::record("wma1-alternate-vlc");
-            }
-        }
-        let coded = if compact {
-            (n * self.noise? + 50) / 100
-        } else {
-            stop
-        };
-        let filled = coded + (n - stop);
-        let mut high = [vec![], vec![]];
-        if let Some(percent) = self.noise.filter(|_| !compact) {
-            for c in 0..self.channels {
-                if used[c] {
-                    let mut start = (n * percent + 50) / 100;
-                    for &end in bands {
-                        let end = end.min(stop);
-                        if start < end {
-                            if b.flag()? {
-                                high[c].push((start, end, 0i32))
-                            }
-                            start = end;
-                        }
-                    }
-                }
-            }
-            for group in &mut high {
-                let mut value = 0;
-                for (i, (_, _, v)) in group.iter_mut().enumerate() {
-                    value = if i == 0 {
-                        b.get(7)? as i32 - 19
-                    } else {
-                        value + b.code(112)? as i32 - 18
-                    };
-                    *v = value;
-                }
-            }
-        }
-        let fresh = n == self.n || b.flag()?;
-        for c in 0..self.channels {
-            if !used[c] || !fresh {
-                continue;
-            }
-            scales[c].clear();
-            if self.lsp {
-                envelope(b, self.n, n, &mut scales[c])?;
-                continue;
-            }
-            let mut exp = 36i32;
-            for &end in envelope_bands {
-                if self.v1 && scales[c].is_empty() {
-                    exp = b.get(5)? as i32 + 10
-                } else {
-                    exp += b.code(17)? as i32 - 60;
-                }
-                if !(-60..=95).contains(&exp) {
-                    return None;
-                }
-                scales[c].resize(end, 10f32.powf(exp as f32 / 16.));
-            }
-        }
-        for c in 0..self.channels {
-            if used[c] {
-                let peak = scales[c].iter().copied().reduce(f32::max)? as f64;
-                let reconstruct = render || self.compact_noise;
-                let mut spectrum = vec![0.; if reconstruct { n } else { 0 }];
-                let mut k = if self.v1 { 3 } else { 0 };
-                let stop = coded - high[c].iter().map(|&(a, b, _)| b - a).sum::<usize>();
-                while k < stop {
-                    let (run, mag) = match b.code(self.book + usize::from(ms && c == 1))? {
-                        0 => break,
-                        1 => {
-                            let mag = b.get(width)?;
-                            // The escape field keeps its full-frame width
-                            // even for a short transform. The position is
-                            // still bounded by this block's coded bins.
-                            (b.get(self.n.ilog2() as usize)?, mag)
-                        }
-                        symbol if self.book >= 108 => ((symbol - 1) >> 9, (symbol - 1) & 511),
-                        symbol => ((symbol - 1) >> 8, (symbol - 1) & 255),
-                    };
-                    k += run;
-                    if k >= stop {
-                        return None;
-                    }
-                    let sign = if b.flag()? { -1. } else { 1. };
-                    if reconstruct {
-                        spectrum[k] = sign * mag as f64;
-                    }
-                    k += 1;
-                }
-                let start = h.noise_pos;
-                if self.noise.is_some() {
-                    h.noise_pos = (start + filled) % 8192;
-                }
-                if reconstruct {
-                    // With no noise bands, WMA1 starts the scale envelope
-                    // at its first coded bin, after the three omitted bins.
-                    let scale = |j: usize| {
-                        scales[c][(if self.v1 && self.noise.is_none() {
-                            j.saturating_sub(3)
-                        } else {
-                            j
-                        }) * scales[c].len()
-                            / n] as f64
-                            / peak
-                    };
-                    if self.noise.is_some() {
-                        substitute(
-                            &mut spectrum[..filled],
-                            coded,
-                            &high[c],
-                            start,
-                            level,
-                            normalization,
-                            if self.lsp { 0.04 } else { 0.02 },
-                            scale,
-                        );
-                    } else {
-                        for (i, x) in spectrum.iter_mut().enumerate() {
-                            *x *= level * scale(i)
-                        }
-                    }
-                    if self.compact_noise {
-                        // After a transition to a shorter block the bins
-                        // beyond its noise tail keep the most recent values
-                        // at those positions. Only short windows read them.
-                        let prior = &mut h.retained[c];
-                        prior.resize(self.n / 2, 0.);
-                        if filled < n {
-                            // The inverse transform divides by its length.
-                            // Store normalized values across size changes.
-                            for (dst, &src) in spectrum[filled..].iter_mut().zip(&prior[filled..n])
-                            {
-                                *dst = src * n as f64;
-                            }
-                        }
-                        let keep = filled.min(prior.len());
-                        for (dst, &src) in prior[..keep].iter_mut().zip(&spectrum) {
-                            *dst = src / n as f64;
-                        }
-                    }
-                }
-                if render {
-                    for (j, x) in aac::inverse(&spectrum).into_iter().enumerate() {
-                        out[j][c] = x * 2.;
-                    }
-                }
-            }
-            // In v1 stereo, each channel ends at the next byte boundary
-            // in the original packet, including its superframe header.
-            if self.v1 && stereo {
-                b.skip((8 - b.pos % 8) % 8)?
-            }
-        }
-        for x in &mut out {
-            if ms {
-                *x = [x[0] + x[1], x[0] - x[1]]
-            } else if !stereo {
-                x[1] = x[0]
-            }
-        }
-        Some(out)
-    }
     pub(crate) fn load(
         &mut self,
         r: &mut (impl Read + Seek),
@@ -976,6 +540,27 @@ impl Track {
         sample: usize,
     ) -> Option<()> {
         self.range(r, base, m, sample / self.n, 16)
+    }
+
+    fn checkpoint(&self, first: usize) -> (usize, History) {
+        // Two startup blocks are discarded. Each retained block overlaps
+        // exactly one predecessor. At EOF only its windowed tail remains.
+        let target = if self.starts.is_empty() {
+            first + 1
+        } else {
+            self.starts
+                .partition_point(|&(f, _)| f <= first + 1)
+                .saturating_sub(1)
+        };
+        if self.size_bits == 0 && self.noise.is_none() {
+            (target, History::default())
+        } else {
+            self.checkpoints
+                .range(..=target)
+                .next_back()
+                .map(|(&i, h)| (i, h.clone()))
+                .unwrap_or_default()
+        }
     }
     fn range(
         &mut self,
@@ -991,24 +576,8 @@ impl Track {
         m.rate = self.rate as u32;
         m.origin = first * self.n;
         m.samples.clear();
-        // Two startup blocks are discarded. Each retained block overlaps
-        // exactly one predecessor. At EOF only its windowed tail remains.
-        let target = if self.starts.is_empty() {
-            first + 1
-        } else {
-            self.starts
-                .partition_point(|&(f, _)| f <= first + 1)
-                .saturating_sub(1)
-        };
-        let (mut packet, mut history) = if self.size_bits == 0 && self.noise.is_none() {
-            (target, History::default())
-        } else {
-            self.checkpoints
-                .range(..=target)
-                .next_back()
-                .map(|(&i, h)| (i, h.clone()))
-                .unwrap_or_default()
-        };
+
+        let (mut packet, mut history) = self.checkpoint(first);
         let mut frame = if self.starts.is_empty() {
             packet
         } else {
@@ -1077,190 +646,4 @@ pub(crate) fn decode(m: &mut Media, fmt: &[u8], audio: &[u8]) -> Option<()> {
         return None;
     }
     track.range(&mut Cursor::new(audio), 0, m, 0, track.frames)
-}
-
-#[test]
-fn reject_incompatible_headers() {
-    let mut fmt = [0u8; 28];
-    fmt[..4].copy_from_slice(&[0x61, 1, 2, 0]);
-    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
-    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
-    fmt[12..14].copy_from_slice(&743u16.to_le_bytes());
-    for size in [16, 18] {
-        let t = Track::new(&fmt[..size], 743 * 8, &mut Cursor::new([]), 0).unwrap();
-        assert!(t.lsp && t.starts.is_empty() && t.size_bits == 0);
-    }
-    for size in [15, 17, 19] {
-        assert!(Track::new(&fmt[..size], 743 * 8, &mut Cursor::new([]), 0).is_none());
-    }
-    fmt[16] = 2;
-    assert!(Track::new(&fmt[..20], 743 * 8, &mut Cursor::new([]), 0).is_none());
-    fmt[16] = 10;
-    fmt[22] = 1;
-    let t = Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).unwrap();
-    assert_eq!(t.count(), 7 * 2048);
-    assert!(
-        t.frame(&mut Bits::new(&[255]), &mut History::default(), true)
-            .is_none()
-    );
-    assert!(Track::new(&fmt, 743 * 8 - 1, &mut Cursor::new([]), 0).is_none());
-    for flags in [2, 3, 7, 255] {
-        fmt[22] = flags;
-        assert!(Track::new(&fmt, 743 * 8, &mut Cursor::new([]), 0).is_none());
-    }
-}
-
-#[test]
-fn reservoir_bounds() {
-    let mut fmt = [0u8; 28];
-    fmt[..4].copy_from_slice(&[0x61, 1, 2, 0]);
-    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
-    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
-    fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
-    fmt[16] = 10;
-    fmt[22] = 3;
-    let mut data = [0u8; 32];
-    data[0] = 2;
-    data[16] = 1;
-    let parse = |d: &[u8]| Track::new(&fmt, 32, &mut Cursor::new(d), 0);
-    assert_eq!(parse(&data).unwrap().count(), 2048);
-    // One frame start in the first packet is enough when a later
-    // packet completes it. The final unfinished frame is discarded.
-    data[0] = 1;
-    assert!(parse(&data).is_none());
-    data[16] = 2;
-    assert_eq!(parse(&data).unwrap().count(), 2048);
-    data[0] = 2;
-    data[16] = 1;
-    assert!(parse(&data[..18]).is_none());
-    data[17] = 255;
-    assert!(parse(&data).is_none());
-    data[17] = 0;
-    data[16] = 0;
-    assert!(parse(&data).is_none());
-}
-
-#[test]
-fn wma2_extended_vlc_marker() {
-    let mut fmt = [0u8; 28];
-    fmt[..4].copy_from_slice(&[0x61, 1, 1, 0]);
-    fmt[4..8].copy_from_slice(&44100u32.to_le_bytes());
-    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
-    fmt[12..14].copy_from_slice(&743u16.to_le_bytes());
-    for (tag, extra, flags, width) in [
-        (0x61, 6, 13, 3),
-        (0x61, 7, 13, 3),
-        (0x61, 8, 13, 0),
-        (0x61, 10, 13, 0),
-        (0x61, 10, 21, 3),
-        (0x60, 10, 13, 3),
-    ] {
-        fmt[0] = tag;
-        fmt[16] = extra;
-        fmt[if tag == 0x60 { 20 } else { 22 }] = flags;
-        let track = Track::new(
-            &fmt[..18 + extra as usize],
-            743 * 8,
-            &mut Cursor::new([0u8; 743 * 8]),
-            0,
-        )
-        .unwrap();
-        assert_eq!(track.size_bits, width);
-        assert!(!track.lsp);
-    }
-}
-
-#[test]
-fn legacy_noise_layout_requires_consistent_packets() {
-    let mut fmt = [0u8; 22];
-    fmt[..4].copy_from_slice(&[0x60, 1, 1, 0]);
-    fmt[4..8].copy_from_slice(&16000u32.to_le_bytes());
-    fmt[8..12].copy_from_slice(&16000u32.to_le_bytes());
-    fmt[12..14].copy_from_slice(&16u16.to_le_bytes());
-    fmt[16] = 4;
-    fmt[20] = 12;
-    let build = |packets: &[&str]| {
-        let mut data = Vec::new();
-        for (i, body) in packets.iter().enumerate() {
-            let header = if i == 0 { "0101" } else { "" };
-            let bits = format!("{header}{body}");
-            data.extend(
-                u128::from_str_radix(&format!("{bits:0<128}"), 2)
-                    .unwrap()
-                    .to_be_bytes(),
-            );
-        }
-        let mut input = Cursor::new(data);
-        let track = Track::new(&fmt, input.get_ref().len() as u64, &mut input, 0).unwrap();
-        (track, input)
-    };
-    let probe = |packets: &[&str]| build(packets).0.compact_noise;
-    let silent = "010010";
-    let block = |flags: &str| {
-        format!(
-            "0110101000{flags}1{}{}011110010",
-            "0".repeat(37),
-            "000".repeat(8)
-        )
-    };
-    let compact = block("");
-    let ordinary = block("0000");
-    assert!(!probe(&[silent, silent]));
-    assert!(!probe(&[silent, &compact]));
-    assert!(!probe(&[&ordinary, &ordinary]));
-    assert!(probe(&[&compact, silent, &compact]));
-    assert!(!probe(&[&compact, &compact, "111"]));
-    let mut delayed = vec![silent; 40];
-    delayed.extend([compact.as_str(), compact.as_str()]);
-    assert!(probe(&delayed));
-    for lead in [255, 256, 513] {
-        let mut delayed = vec![silent; lead];
-        delayed.extend([compact.as_str(), compact.as_str(), silent]);
-        let (mut track, mut input) = build(&delayed);
-        assert!(!track.compact_noise);
-        assert_eq!(input.position(), 256 * 16);
-        let mut media = Media::default();
-        track
-            .load(&mut input, 0, &mut media, (lead - 1) * 512)
-            .unwrap();
-        assert!(track.compact_noise);
-        assert_eq!(track.probe_at, None);
-        let decoded = media.samples.clone();
-        track.load(&mut input, 0, &mut media, 0).unwrap();
-        assert!(media.samples.iter().flatten().all(|&x| x == 0.));
-        track
-            .load(&mut input, 0, &mut media, (lead - 1) * 512)
-            .unwrap();
-        assert_eq!(media.samples, decoded);
-    }
-
-    // A long silent stream must not cause an unbounded read. Supply
-    // only the prefix at a nonzero stream offset, with no trailing data.
-    for (stride, count) in [(16u16, 256usize), (32768, 32)] {
-        fmt[12..14].copy_from_slice(&stride.to_le_bytes());
-        let end = 17 + usize::from(stride) * count;
-        let mut input = Cursor::new(vec![0u8; end]);
-        let bytes = u64::from(stride) * 1000;
-        let track = Track::new(&fmt, bytes, &mut input, 17).unwrap();
-        assert!(!track.compact_noise);
-        assert_eq!(input.position(), end as u64);
-    }
-}
-
-#[test]
-fn alternate_exponent_edges() {
-    let full = alternate_grid(44100, 2048, 0, 4);
-    assert_eq!(full[..8], [1, 5, 6, 10, 11, 12, 16, 17]);
-    assert_eq!(full[125..], [544, 2048]);
-    for (shift, bands) in [127, 102, 77, 52, 27].into_iter().enumerate() {
-        let edges = alternate_grid(44100, 2048, shift, 4);
-        assert_eq!(edges.len(), bands);
-        assert_eq!(edges.last(), Some(&(2048 >> shift)));
-        assert!(edges.windows(2).all(|pair| pair[0] < pair[1]));
-    }
-    assert_eq!(alternate_grid(8000, 512, 0, 2).len(), 114);
-    assert_eq!(
-        alternate_grid(16000, 512, 2, 2),
-        (4..=128).step_by(4).collect::<Vec<_>>()
-    );
 }

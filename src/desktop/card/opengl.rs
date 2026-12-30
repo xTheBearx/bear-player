@@ -31,8 +31,12 @@ functions! {
     bind_texture: c"glBindTexture"(c_uint, c_uint);
     active_texture: c"glActiveTexture"(c_uint);
     tex_parameter: c"glTexParameteri"(c_uint, c_uint, c_int);
-    tex_image: c"glTexImage2D"(c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void);
-    tex_sub_image: c"glTexSubImage2D"(c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void);
+    tex_image: c"glTexImage2D"(
+        c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void
+    );
+    tex_sub_image: c"glTexSubImage2D"(
+        c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void
+    );
     level: c"glGetTexLevelParameteriv"(c_uint, c_int, c_uint, *mut c_int);
     pixel_store: c"glPixelStorei"(c_uint, c_int);
     push: c"glPushAttrib"(c_uint);

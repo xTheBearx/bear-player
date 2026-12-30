@@ -169,6 +169,111 @@ fn pace(starts: &[f64]) -> Option<f64> {
     let fps = regular.len() as f64 / regular.iter().sum::<f64>();
     (0.001..=1000.).contains(&fps).then_some(fps)
 }
+fn select_video(
+    m: &mut Media,
+    input: &mut Input,
+    layout: &Layout,
+    notice: &mut Option<String>,
+) -> Result<(Option<View>, Vec<f64>), String> {
+    let mut video = None;
+    // A single picture beside sound is a cover rather than a film.
+    let candidates = layout.tracks.iter().enumerate();
+    let choice = candidates
+        .filter(|(_, t)| t.codec.video() && !t.packets.is_empty())
+        .min_by_key(|(_, t)| t.packets.len() == 1)
+        .map(|v| v.0);
+    let mut starts = vec![];
+    if let Some(i) = choice {
+        match View::new(m, input, &layout.tracks[i], &layout.holes, i) {
+            Some((v, s)) => (video, starts) = (Some(v), s),
+            None => {
+                index::active().ok_or("Open cancelled")?;
+                *notice = Some(format!(
+                    "The {} video in this file is damaged",
+                    layout.tracks[i].codec.name()
+                ))
+            }
+        }
+    } else if let Some(t) = layout
+        .tracks
+        .iter()
+        .find(|t| matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0)
+    {
+        *notice = Some(format!(
+            "This file's video is {}, which cannot be decoded",
+            t.codec.name()
+        ))
+    }
+
+    Ok((video, starts))
+}
+
+fn select_audio(
+    m: &mut Media,
+    input: &mut Input,
+    layout: &Layout,
+    selected: usize,
+    notice: &mut Option<String>,
+) -> Result<(Option<Ear>, usize), String> {
+    let sounds: Vec<usize> = (0..layout.tracks.len())
+        .filter(|&i| layout.tracks[i].codec.audio() && !layout.tracks[i].packets.is_empty())
+        .collect();
+    if selected >= sounds.len().max(1) {
+        return Err("Could not open audio track".into());
+    }
+    let mut audio = None;
+    if let Some(&i) = sounds.get(selected) {
+        match Ear::new(input, &layout.tracks[i], i, layout.open) {
+            Some((e, rate)) => {
+                m.rate = rate as u32;
+                audio = Some(e)
+            }
+            None => {
+                index::active().ok_or("Open cancelled")?;
+                notice.get_or_insert(format!(
+                    "The {} sound in this file cannot be decoded",
+                    layout.tracks[i].codec.name()
+                ));
+            }
+        }
+    } else if let Some(t) = layout
+        .tracks
+        .iter()
+        .find(|t| matches!(&t.codec, Codec::Other(_)) && t.channels > 0)
+    {
+        notice.get_or_insert(format!(
+            "This file's sound is {}, which cannot be decoded",
+            t.codec.name()
+        ));
+    }
+
+    Ok((audio, sounds.len()))
+}
+
+fn origin(layout: &Layout, video: Option<&View>, audio: Option<&Ear>, starts: &[f64]) -> f64 {
+    // Everything counts from the first picture or sound.
+    let begin = audio.and_then(|a| {
+        let t = &layout.tracks[a.track];
+        let mut heard = t.packets.iter().zip(&a.counts);
+        let first = heard.find(|(p, n)| p.time.is_finite() && **n > 0)?.0;
+        Some(first.time + t.skip)
+    });
+    layout.origin.unwrap_or_else(|| {
+        let mut picture = starts.first().copied();
+        if let Some(v) = video.filter(|_| layout.damaged) {
+            // The first picture counts even if it cannot be shown.
+            let first = layout.tracks[v.track].packets.iter().take(32);
+            let first = first.map(|p| p.time).fold(f64::NAN, f64::min);
+            picture = picture.map(|t| t.min(first))
+        }
+        match (picture, begin) {
+            (Some(v), Some(a)) if layout.lead => v.min(a),
+            (Some(v), _) => v,
+            (_, a) => a.unwrap_or(0.),
+        }
+    })
+}
+
 impl Movie {
     fn new(
         m: &mut Media,
@@ -179,90 +284,12 @@ impl Movie {
         let tolerant = layout.damaged || layout.holes.any();
         m.recovery |= tolerant;
         let mut notice = None;
-        let mut video = None;
-        // A single picture beside sound is a cover rather than a film.
-        let candidates = layout.tracks.iter().enumerate();
-        let choice = candidates
-            .filter(|(_, t)| t.codec.video() && !t.packets.is_empty())
-            .min_by_key(|(_, t)| t.packets.len() == 1)
-            .map(|v| v.0);
-        let mut starts = vec![];
-        if let Some(i) = choice {
-            match View::new(m, &mut input, &layout.tracks[i], &layout.holes, i) {
-                Some((v, s)) => (video, starts) = (Some(v), s),
-                None => {
-                    index::active().ok_or("Open cancelled")?;
-                    notice = Some(format!(
-                        "The {} video in this file is damaged",
-                        layout.tracks[i].codec.name()
-                    ))
-                }
-            }
-        } else if let Some(t) = layout
-            .tracks
-            .iter()
-            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.size[0] > 0)
-        {
-            notice = Some(format!(
-                "This file's video is {}, which cannot be decoded",
-                t.codec.name()
-            ))
-        }
-        let sounds: Vec<usize> = (0..layout.tracks.len())
-            .filter(|&i| layout.tracks[i].codec.audio() && !layout.tracks[i].packets.is_empty())
-            .collect();
-        if selected >= sounds.len().max(1) {
-            return Err("Could not open audio track".into());
-        }
-        let mut audio = None;
-        if let Some(&i) = sounds.get(selected) {
-            match Ear::new(&mut input, &layout.tracks[i], i, layout.open) {
-                Some((e, rate)) => {
-                    m.rate = rate as u32;
-                    audio = Some(e)
-                }
-                None => {
-                    index::active().ok_or("Open cancelled")?;
-                    notice.get_or_insert(format!(
-                        "The {} sound in this file cannot be decoded",
-                        layout.tracks[i].codec.name()
-                    ));
-                }
-            }
-        } else if let Some(t) = layout
-            .tracks
-            .iter()
-            .find(|t| matches!(&t.codec, Codec::Other(_)) && t.channels > 0)
-        {
-            notice.get_or_insert(format!(
-                "This file's sound is {}, which cannot be decoded",
-                t.codec.name()
-            ));
-        }
+        let (video, mut starts) = select_video(m, &mut input, &layout, &mut notice)?;
+        let (mut audio, tracks) = select_audio(m, &mut input, &layout, selected, &mut notice)?;
         if video.is_none() && audio.is_none() {
             return Err(notice.unwrap_or_else(|| "The file has no playable track".into()));
         }
-        // Everything counts from the first picture or sound.
-        let begin = audio.as_ref().and_then(|a| {
-            let t = &layout.tracks[a.track];
-            let mut heard = t.packets.iter().zip(&a.counts);
-            let first = heard.find(|(p, n)| p.time.is_finite() && **n > 0)?.0;
-            Some(first.time + t.skip)
-        });
-        let origin = layout.origin.unwrap_or_else(|| {
-            let mut picture = starts.first().copied();
-            if let Some(v) = video.as_ref().filter(|_| layout.damaged) {
-                // The first picture counts even if it cannot be shown.
-                let first = layout.tracks[v.track].packets.iter().take(32);
-                let first = first.map(|p| p.time).fold(f64::NAN, f64::min);
-                picture = picture.map(|t| t.min(first))
-            }
-            match (picture, begin) {
-                (Some(v), Some(a)) if layout.lead => v.min(a),
-                (Some(v), _) => v,
-                (_, a) => a.unwrap_or(0.),
-            }
-        });
+        let origin = origin(&layout, video.as_ref(), audio.as_ref(), &starts);
         if let Some(a) = &mut audio {
             a.place(&layout.tracks[a.track], origin, m.rate as usize);
             if a.total == 0 {
@@ -302,7 +329,7 @@ impl Movie {
             layout,
             video,
             audio,
-            tracks: sounds.len(),
+            tracks,
             captions,
             languages,
             chapters,
@@ -447,24 +474,10 @@ impl Movie {
         let blank = m.w == 0;
         let mut ok = v.show(m, &mut self.input, t, 0).is_some() && m.w > 0 && m.h > 0;
         if (!ok || v.failed.contains(&0)) && (m.recovery || v.places.len() > 1) {
-            // A damaged beginning need not spoil the rest.
             let recovery = std::mem::replace(&mut m.recovery, true);
-            let later: Vec<u32> = v.keys.iter().skip(1).take(8).copied().collect();
-            for k in later {
-                index::active().ok_or("Open cancelled")?;
-                let rank = v.ranks[k as usize];
-                if rank == NONE {
-                    continue;
-                }
-                if blank && !ok {
-                    (m.w, m.h) = (0, 0)
-                }
-                let done = v.show(m, &mut self.input, t, rank as usize).is_some();
-                if done && m.w > 0 && !v.failed.contains(&(rank as usize)) {
-                    self.tolerant = true;
-                    ok = true;
-                    break;
-                }
+            if v.recover_start(m, &mut self.input, t, blank && !ok)? {
+                self.tolerant = true;
+                ok = true;
             }
             m.recovery = recovery | (self.tolerant && ok);
             if ok {

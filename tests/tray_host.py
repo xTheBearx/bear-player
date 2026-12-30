@@ -67,7 +67,11 @@ def session():
             return call(sender, PATH, PROPERTIES, "Get", "(ss)", PLAYER, key)[0]
 
         props = call(sender, "/StatusNotifierItem", PROPERTIES, "GetAll", "(s)", ITEM)[0]
-        if (props["Id"], props["Status"], props["Title"]) != ("bear-player", "Active", "Bear Player"):
+        if (props["Id"], props["Status"], props["Title"]) != (
+            "bear-player",
+            "Active",
+            "Bear Player",
+        ):
             raise ValueError(f"unexpected tray metadata {props}")
         # Without a name, a tray shows the pictures.
         sizes = [(w, h, len(data)) for w, h, data in props["IconPixmap"]]

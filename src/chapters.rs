@@ -1,3 +1,4 @@
+// Read chapter markers and names from media containers.
 use crate::containers::{atom, element, elements};
 pub(crate) fn mp4(b: &[u8]) -> Option<Vec<(f64, String)>> {
     let data = atom(atom(b, b"udta")?, b"chpl")?;

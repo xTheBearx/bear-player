@@ -1,3 +1,4 @@
+// Select container readers and configure picture decoding for Media.
 use super::*;
 // Conformance checks compare decoder output before colour conversion.
 static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

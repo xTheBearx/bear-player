@@ -1,3 +1,4 @@
+// Check sample and frame accuracy across stream seeks.
 use bear_player::Media;
 use std::{
     fs::{File, remove_file},

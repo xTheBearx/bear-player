@@ -1,3 +1,4 @@
+// Stream RGB frames for comparison with reference pictures.
 use std::io::{Write, stdout};
 fn main() {
     let m =

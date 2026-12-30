@@ -1,3 +1,5 @@
+//! Draw text and bitmap caption tracks with user-selected styles and timing.
+
 use super::*;
 #[derive(Default)]
 pub(super) struct Captions {
@@ -174,34 +176,7 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
                 .get(index)
                 .and_then(|(name, _)| p.ui.bitmaps.get(name))
         {
-            for f in frames
-                .iter()
-                .filter(|f| f.start <= now && now < f.end)
-                .take(64)
-            {
-                let creator = c.texture_creator();
-                if let Ok(mut tex) = creator.create_texture_streaming(
-                    PixelFormatEnum::RGBA32,
-                    f.w as u32,
-                    f.h as u32,
-                ) {
-                    tex.set_blend_mode(sdl2::render::BlendMode::Blend);
-                    let scale = (w as f64 / f.canvas.0 as f64).min(full as f64 / f.canvas.1 as f64);
-                    let mut dest = Rect::new(
-                        (w - (f.canvas.0 as f64 * scale) as i32) / 2 + (f.x as f64 * scale) as i32,
-                        (full - (f.canvas.1 as f64 * scale) as i32) / 2
-                            + (f.y as f64 * scale) as i32,
-                        ((f.w as f64 * scale) as u32).max(1),
-                        ((f.h as f64 * scale) as u32).max(1),
-                    );
-                    if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
-                        dest.set_bottom(h - 4)
-                    }
-                    if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
-                        let _ = c.copy(&tex, None, zoom::area(dest));
-                    }
-                }
-            }
+            bitmap_rows(c, frames, (w, full), lift, now);
             continue;
         }
         for (_, _, s) in cues
@@ -209,83 +184,134 @@ pub fn draw(p: &Player, c: &mut WindowCanvas, default: &Font, w: i32, full: i32,
             .filter(|(a, b, _)| *a <= now && now < *b)
             .take(5)
         {
-            let (st, txt) = dialogue(s);
-            let font = cc
-                .font
-                .checked_sub(1)
-                .and_then(|n| cc.fonts.get(n))
-                .or_else(|| {
-                    cc.fonts.iter().find(|f| {
-                        !st.face.is_empty()
-                            && f.name()
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&st.face))
-                    })
-                })
-                .map(|f| f.as_ref())
-                .unwrap_or(default);
-            let size = (if cc.size == 0 {
-                st.size.unwrap_or(21.)
-            } else {
-                SIZES[cc.size] as f32
-            })
-            .clamp(10., 64.);
-            let color = if cc.color == 0 {
-                st.color.unwrap_or(if secondary { GOLD } else { WHITE })
-            } else {
-                COLORS[cc.color].1
-            };
-            let line = (size * 1.45) as i32;
-            let place = if secondary {
-                if cc.position == 1 { 0 } else { 2 }
-            } else {
-                match cc.position {
-                    1 => 2,
-                    2 => 0,
-                    _ => st.align.saturating_sub(1) / 3,
-                }
-            };
-            let lines = txt.lines().take(5).collect::<Vec<_>>();
-            let base = match place {
-                0 => h - rows[0] - line * lines.len() as i32 - 8,
-                1 => h / 2 + rows[1] - line * lines.len() as i32 / 2,
-                _ => rows[2] + 6,
-            };
-            rows[place] += line * lines.len() as i32;
-            for (i, s) in lines.into_iter().enumerate() {
-                let y = base + line * i as i32 + size as i32;
-                let width = zoom::width(font, s.chars().take(300), size).min(w - 30);
-                if width <= 0 {
-                    continue;
-                }
-                let x = match st.align {
-                    1 | 4 | 7 => 16,
-                    3 | 6 | 9 => w - width - 16,
-                    _ => (w - width) / 2,
-                };
-                let alpha = [190, 255, 0, 102][cc.background];
-                if alpha > 0 {
-                    fill(
-                        c,
-                        Rect::new(x - 6, y - size as i32 - 3, (width + 12) as u32, line as u32),
-                        Color::RGBA(0, 0, 0, alpha),
-                    );
-                }
-                let r = if cc.outline == 0 {
-                    st.outline.unwrap_or(0)
-                } else {
-                    cc.outline
-                } as i32;
-                if r > 0 {
-                    for (dx, dy) in [(-r, 0), (r, 0), (0, -r), (0, r)] {
-                        label(c, font, s, x + dx, y + dy, size, Color::BLACK, width + 6);
-                    }
-                }
-                if st.bold {
-                    label(c, font, s, x + 1, y, size, color, width + 6);
-                }
-                label(c, font, s, x, y, size, color, width + 6);
+            draw_text(c, cc, default, (w, h), secondary, s, &mut rows);
+        }
+    }
+}
+
+fn bitmap_rows(
+    c: &mut WindowCanvas,
+    frames: &[bear_player::bitmap::Bitmap],
+    (w, full): (i32, i32),
+    lift: i32,
+    now: f64,
+) {
+    let h = full - lift;
+    for f in frames
+        .iter()
+        .filter(|f| f.start <= now && now < f.end)
+        .take(64)
+    {
+        let creator = c.texture_creator();
+        if let Ok(mut tex) =
+            creator.create_texture_streaming(PixelFormatEnum::RGBA32, f.w as u32, f.h as u32)
+        {
+            tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
+            let scale = (w as f64 / f.canvas.0 as f64).min(full as f64 / f.canvas.1 as f64);
+            let mut dest = Rect::new(
+                (w - (f.canvas.0 as f64 * scale) as i32) / 2 + (f.x as f64 * scale) as i32,
+                (full - (f.canvas.1 as f64 * scale) as i32) / 2 + (f.y as f64 * scale) as i32,
+                ((f.w as f64 * scale) as u32).max(1),
+                ((f.h as f64 * scale) as u32).max(1),
+            );
+            if lift > 0 && dest.bottom() > h && dest.top() > h / 2 {
+                dest.set_bottom(h - 4)
+            }
+            if upload(&mut tex, &f.rgba(), f.w * 4).is_ok() {
+                let _ = c.copy(&tex, None, zoom::area(dest));
             }
         }
+    }
+}
+
+fn face<'a>(cc: &'a Captions, default: &'a Font, st: &Style) -> &'a Font {
+    cc.font
+        .checked_sub(1)
+        .and_then(|n| cc.fonts.get(n))
+        .or_else(|| {
+            cc.fonts.iter().find(|f| {
+                !st.face.is_empty()
+                    && f.name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&st.face))
+            })
+        })
+        .map(|f| f.as_ref())
+        .unwrap_or(default)
+}
+
+fn draw_text(
+    c: &mut WindowCanvas,
+    cc: &Captions,
+    default: &Font,
+    (w, h): (i32, i32),
+    secondary: bool,
+    s: &str,
+    rows: &mut [i32; 3],
+) {
+    let (st, txt) = dialogue(s);
+
+    let font = face(cc, default, &st);
+    let size = (if cc.size == 0 {
+        st.size.unwrap_or(21.)
+    } else {
+        SIZES[cc.size] as f32
+    })
+    .clamp(10., 64.);
+    let color = if cc.color == 0 {
+        st.color.unwrap_or(if secondary { GOLD } else { WHITE })
+    } else {
+        COLORS[cc.color].1
+    };
+    let line = (size * 1.45) as i32;
+    let place = if secondary {
+        if cc.position == 1 { 0 } else { 2 }
+    } else {
+        match cc.position {
+            1 => 2,
+            2 => 0,
+            _ => st.align.saturating_sub(1) / 3,
+        }
+    };
+    let lines = txt.lines().take(5).collect::<Vec<_>>();
+    let base = match place {
+        0 => h - rows[0] - line * lines.len() as i32 - 8,
+        1 => h / 2 + rows[1] - line * lines.len() as i32 / 2,
+        _ => rows[2] + 6,
+    };
+    rows[place] += line * lines.len() as i32;
+    for (i, s) in lines.into_iter().enumerate() {
+        let y = base + line * i as i32 + size as i32;
+        let width = zoom::width(font, s.chars().take(300), size).min(w - 30);
+        if width <= 0 {
+            continue;
+        }
+        let x = match st.align {
+            1 | 4 | 7 => 16,
+            3 | 6 | 9 => w - width - 16,
+            _ => (w - width) / 2,
+        };
+        let alpha = [190, 255, 0, 102][cc.background];
+        if alpha > 0 {
+            fill(
+                c,
+                Rect::new(x - 6, y - size as i32 - 3, (width + 12) as u32, line as u32),
+                Color::RGBA(0, 0, 0, alpha),
+            );
+        }
+        let r = if cc.outline == 0 {
+            st.outline.unwrap_or(0)
+        } else {
+            cc.outline
+        } as i32;
+        if r > 0 {
+            for (dx, dy) in [(-r, 0), (r, 0), (0, -r), (0, r)] {
+                label(c, font, s, (x + dx, y + dy), size, Color::BLACK, width + 6);
+            }
+        }
+        if st.bold {
+            label(c, font, s, (x + 1, y), size, color, width + 6);
+        }
+        label(c, font, s, (x, y), size, color, width + 6);
     }
 }
 #[test]

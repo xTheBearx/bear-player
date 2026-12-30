@@ -341,11 +341,19 @@ macro_rules! versions {
         }
     };
 }
-versions!(luma, luma_any, luma_wide, (s: &Source<P>, x: i32, y: i32, size: (usize, usize), out: &mut Block<P>, max: i32));
-versions!(chroma, chroma_any, chroma_wide, (s: &Source<P>, x: i32, y: i32, size: (usize, usize), out: &mut Block<P>));
+versions!(luma, luma_any, luma_wide,
+    (s: &Source<P>, x: i32, y: i32,
+    size: (usize, usize), out: &mut Block<P>, max: i32));
+versions!(chroma, chroma_any, chroma_wide,
+    (s: &Source<P>, x: i32, y: i32,
+    size: (usize, usize), out: &mut Block<P>));
 versions!(both, both_any, both_wide, (a: &mut Block<P>, b: &Block<P>, w: usize, h: usize));
-versions!(single, single_any, single_wide, (a: &mut Block<P>, size: (usize, usize), by: (i32, u32, i32), max: i32));
-versions!(double, double_any, double_wide, (a: &mut Block<P>, b: &Block<P>, size: (usize, usize), by: (i32, i32, u32, i32), max: i32));
+versions!(single, single_any, single_wide,
+    (a: &mut Block<P>,
+    size: (usize, usize), by: (i32, u32, i32), max: i32));
+versions!(double, double_any, double_wide,
+    (a: &mut Block<P>, b: &Block<P>,
+    size: (usize, usize), by: (i32, i32, u32, i32), max: i32));
 
 #[test]
 fn literal_interpolation() {

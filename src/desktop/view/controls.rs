@@ -45,8 +45,7 @@ impl Bar<'_> {
                         self.c,
                         self.f,
                         name,
-                        x + 27,
-                        y + h - 7,
+                        (x + 27, y + h - 7),
                         11.,
                         theme.muted,
                         width,
@@ -79,8 +78,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             "Open with Bear Player",
-            x + 22,
-            y + 34,
+            (x + 22, y + 34),
             21.,
             self.theme.ink,
             748,
@@ -94,12 +92,15 @@ impl Bar<'_> {
             self.c,
             self.f,
             hint,
-            x + 22,
-            y + 60,
+            (x + 22, y + 60),
             15.,
             self.theme.muted,
             750,
         );
+        self.select_types((x, y), picker);
+        self.apply_types((x, y), picker);
+    }
+    fn select_types(&mut self, (x, y): (i32, i32), picker: &associations::Picker) {
         for (i, name) in associations::GROUPS.iter().enumerate() {
             self.button(
                 rect(x + 22 + i as i32 * 190, y + 77, 184, 32),
@@ -136,12 +137,13 @@ impl Bar<'_> {
                 selected,
             );
         }
+    }
+    fn apply_types(&mut self, (x, y): (i32, i32), picker: &associations::Picker) {
         label(
             self.c,
             self.f,
             "Only selected types are applied. Other defaults stay unchanged.",
-            x + 22,
-            y + 365,
+            (x + 22, y + 365),
             14.,
             self.theme.muted,
             750,
@@ -193,8 +195,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             s,
-            r.x() + inset,
-            y,
+            (r.x() + inset, y),
             TEXT,
             fg,
             width - inset - 4,
@@ -229,8 +230,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             s,
-            x + 31,
-            y + 18,
+            (x + 31, y + 18),
             TEXT,
             color,
             r.width() as i32 - 31,
@@ -329,7 +329,7 @@ impl Bar<'_> {
         };
         let n = measure(self.f, &text, 14.);
         let x = r.right() - 16 - n;
-        label(self.c, self.f, &text, x, y + 5, 14., theme.ink, n + 4)
+        label(self.c, self.f, &text, (x, y + 5), 14., theme.ink, n + 4)
     }
     pub(super) fn volume(&mut self, x: i32, y: i32, width: i32, p: &Player) {
         let theme = self.theme;
@@ -360,8 +360,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             "CC",
-            x,
-            r.center().y + 4,
+            (x, r.center().y + 4),
             TEXT,
             color,
             n + 2,
@@ -411,18 +410,18 @@ impl Bar<'_> {
         self.glass(r);
         let menu = Action::Menu(super::Menu::Main);
         self.flat(rect(18, 18, 38, 36), Icon::Menu, menu, false);
-        label(self.c, self.f, &title, 62, 41, 13., theme.ink, n + 2);
+        label(self.c, self.f, &title, (62, 41), 13., theme.ink, n + 2);
         let x = 62 + n + gap;
-        label(self.c, self.f, count, x, 41, TEXT, theme.muted, more + 4);
+        label(self.c, self.f, count, (x, 41), TEXT, theme.muted, more + 4);
 
         self.glass(bar);
         let (x, y, width) = (bar.x(), bar.y(), bar.width() as i32);
         let (now, end) = time(p);
         let side = measure(self.f, &now, 13.).max(measure(self.f, &end, 13.)) + 30;
-        label(self.c, self.f, &now, x + 18, y + 26, 13., theme.ink, side);
+        label(self.c, self.f, &now, (x + 18, y + 26), 13., theme.ink, side);
         let n = measure(self.f, &end, 13.);
         let right = x + width - 18 - n;
-        label(self.c, self.f, &end, right, y + 26, 13., theme.ink, n + 4);
+        label(self.c, self.f, &end, (right, y + 26), 13., theme.ink, n + 4);
         self.position((x + side, width - 2 * side, y + 6), p);
         let y = y + 60;
         self.volume(x + 12, y, 92, p);
@@ -458,7 +457,7 @@ impl Bar<'_> {
             look::glass(self.c, r);
             let color = if notable(p) { theme.warn } else { theme.ink };
             let (x, y) = (r.x() + 14, r.y() + 19);
-            label(self.c, self.f, &status, x, y, TEXT, color, n + 4)
+            label(self.c, self.f, &status, (x, y), TEXT, color, n + 4)
         }
         scroll
     }
@@ -480,8 +479,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             name.trim(),
-            r.x() + 26,
-            y,
+            (r.x() + 26, y),
             TEXT,
             theme.ink,
             width - 40 - n,
@@ -490,8 +488,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             more,
-            r.right() - n - 12,
-            y,
+            (r.right() - n - 12, y),
             TEXT,
             theme.muted,
             n + 4,
@@ -511,8 +508,7 @@ impl Bar<'_> {
                 self.c,
                 self.f,
                 text,
-                x + 14,
-                y + 22,
+                (x + 14, y + 22),
                 TEXT,
                 theme.muted,
                 w - 28,
@@ -540,8 +536,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             title,
-            x + 14,
-            y + 21,
+            (x + 14, y + 21),
             TEXT,
             theme.name,
             w - 104,
@@ -553,17 +548,24 @@ impl Bar<'_> {
         for (i, (head, name, value)) in lines.iter().skip(scroll).take(rows).enumerate() {
             let y = y + 18 + i as i32 * 18;
             if *head {
-                label(self.c, self.f, value, x + 14, y, 11., theme.muted, w - 28);
+                label(self.c, self.f, value, (x + 14, y), 11., theme.muted, w - 28);
                 look::line(self.c, (x + 14, y + 5), (x + w - 15, y + 5), theme.edge);
                 continue;
             }
-            label(self.c, self.f, name, x + 14, y, TEXT, theme.muted, NAME - 6);
+            label(
+                self.c,
+                self.f,
+                name,
+                (x + 14, y),
+                TEXT,
+                theme.muted,
+                NAME - 6,
+            );
             label(
                 self.c,
                 self.f,
                 value,
-                x + NAME + 14,
-                y,
+                (x + NAME + 14, y),
                 TEXT,
                 theme.ink,
                 w - NAME - 20,

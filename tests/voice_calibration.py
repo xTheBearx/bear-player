@@ -233,10 +233,16 @@ def generate(comfort_only):
     fixed_tables()
 
 
-def check_tables(generated, source, comfort_only):
+GENERATED = Path(__file__).resolve().parents[1] / "src" / "generated"
+
+
+def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10):
     def parse(text):
         arrays = re.findall(r"const (\w+): [^=]+ = (\[.*?\]);", text, re.S)
-        return {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
+        parsed = {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
+        if len(parsed) != len(arrays):
+            raise ValueError("duplicate constant in WMA Voice calibration")
+        return parsed
 
     actual = parse(generated)
     expected = parse(source)
@@ -249,19 +255,27 @@ def check_tables(generated, source, comfort_only):
             raise ValueError(f"invalid coefficients for {name}")
         # Rounding in different least-squares implementations can move
         # estimates across a last-digit boundary in the printed tables.
-        np.testing.assert_allclose(values, reference, atol=2e-10, rtol=2e-9, err_msg=name)
+        np.testing.assert_allclose(values, reference, atol=atol, rtol=rtol, err_msg=name)
         print(name, values.size, "maximum absolute difference", np.max(abs(values-reference)))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--comfort-only", action="store_true")
+def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):
+    """Print one bank or regenerate it in memory and check its coefficients."""
+    parser = argparse.ArgumentParser(description=description)
+    if table == "tables":
+        parser.add_argument("--comfort-only", action="store_true")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    if args.check:
-        with contextlib.redirect_stdout(io.StringIO()) as generated:
-            generate(args.comfort_only)
-        source = Path(__file__).resolve().parents[1]/"src"/"wmavoice_tables.rs"
-        check_tables(generated.getvalue(), source.read_text(encoding="utf-8"), args.comfort_only)
-    else:
-        generate(args.comfort_only)
+    options = [args.comfort_only] if table == "tables" else []
+    if not args.check:
+        generate(*options)
+        return
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        generate(*options)
+    path = GENERATED / f"wmavoice_{table}.rs"
+    source = path.read_text(encoding="utf-8")
+    check_tables(output.getvalue(), source, *options, rtol=rtol, atol=atol)
+
+
+if __name__ == "__main__":
+    run_calibration(__doc__, generate, "tables")

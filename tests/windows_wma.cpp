@@ -32,7 +32,8 @@ static WAVEFORMATEX wave(IWMMediaProps* props, DWORD* mask = nullptr) {
     if (type->formattype != WMFORMAT_WaveFormatEx ||
         !type->pbFormat || type->cbFormat < sizeof(WAVEFORMATEX)) throw E_INVALIDARG;
     auto fmt = *reinterpret_cast<WAVEFORMATEX*>(type->pbFormat);
-    if (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE && type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE)) {
+    if (fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE
+        && type->cbFormat >= sizeof(WAVEFORMATEXTENSIBLE)) {
         auto ext = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(type->pbFormat);
         fmt.wFormatTag = static_cast<WORD>(ext->SubFormat.Data1);
         if (mask) *mask = ext->dwChannelMask;
@@ -169,7 +170,8 @@ static void voice_class(IWMStreamConfig* config, const char* mode) {
     std::printf("requested WMA Voice class %s\n", mode);
 }
 
-static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, bool list, const char* mode) {
+static int generate(int tag, DWORD rate, WORD channels, bool vbr,
+                    DWORD index, bool list, const char* mode) {
     if (!channels || channels > 8 || (mode && tag != 10)) throw E_INVALIDARG;
     ComPtr<IWMProfileManager> manager;
     CHECK(WMCreateProfileManager(&manager));
@@ -194,10 +196,12 @@ static int generate(int tag, DWORD rate, WORD channels, bool vbr, DWORD index, b
             ComPtr<IWMMediaProps> props;
             CHECK(config.As(&props));
             auto fmt = wave(props.Get());
-            if (fmt.wFormatTag != tag || fmt.nSamplesPerSec != rate || fmt.nChannels != channels) continue;
+            if (fmt.wFormatTag != tag || fmt.nSamplesPerSec != rate
+                    || fmt.nChannels != channels) continue;
             if (!list && index) { --index; continue; }
             std::printf("codec %lu format %lu tag %04x rate %lu channels %u bytes/sec %lu\n",
-                i, j, static_cast<unsigned>(tag), rate, static_cast<unsigned>(channels), fmt.nAvgBytesPerSec);
+                i, j, static_cast<unsigned>(tag), rate, static_cast<unsigned>(channels),
+                fmt.nAvgBytesPerSec);
             if (list) continue;
             std::fflush(stdout);
             if (mode) voice_class(config.Get(), mode);
@@ -222,12 +226,14 @@ int main(int argc, char** argv) {
             reference(std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])));
             status = 0;
         } else {
-            status = generate(std::atoi(argv[1]), std::atoi(argv[2]), static_cast<WORD>(std::atoi(argv[3])),
+            status = generate(std::atoi(argv[1]), std::atoi(argv[2]),
+                static_cast<WORD>(std::atoi(argv[3])),
                 std::atoi(argv[4]) != 0, std::atoi(argv[5]), !std::strcmp(argv[5], "list"),
                 argc == 7 ? argv[6] : nullptr);
         }
     } catch (HRESULT hr) {
-        std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n", static_cast<unsigned long>(hr));
+        std::fprintf(stderr, "Windows Media fixture failed (0x%08lX)\n",
+                     static_cast<unsigned long>(hr));
     }
     CoUninitialize();
     return status;

@@ -1,3 +1,4 @@
+// Verify random access in large containers using two VP8 keyframes.
 use bear_player::Media;
 use std::io::{Seek, SeekFrom, Write};
 

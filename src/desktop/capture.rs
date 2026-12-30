@@ -1,3 +1,5 @@
+//! Save contact sheets and frame images and schedule seek previews.
+
 use super::*;
 use std::{
     path::Path,
@@ -177,7 +179,8 @@ impl Player {
             let _ = tx.send(result);
         });
     }
-    pub(super) fn update_capture(&mut self, w: i32, h: i32) {
+
+    fn poll_export(&mut self) {
         let cap = &mut self.ui.capture;
         if let Some(rx) = &cap.export {
             match rx.try_recv() {
@@ -192,6 +195,8 @@ impl Player {
                 _ => (),
             }
         }
+    }
+    fn preview_position(&self, w: i32, h: i32) -> Option<f64> {
         let (x, y) = self.ui.mouse;
         let (left, width, top) = self.ui.track;
         if self.ui.hidden
@@ -201,6 +206,17 @@ impl Player {
             || h < 300
             || !(top..top + 28).contains(&y)
             || !(left..left + width).contains(&x)
+        {
+            return None;
+        }
+        Some((x - left) as f64 / width as f64)
+    }
+
+    pub(super) fn update_capture(&mut self, w: i32, h: i32) {
+        self.poll_export();
+        let position = self.preview_position(w, h);
+        let cap = &mut self.ui.capture;
+        if position.is_none()
             || !self.media.as_ref().is_some_and(|m| m.video)
             || self
                 .list
@@ -213,7 +229,7 @@ impl Player {
             return;
         }
         let m = self.media.as_ref().unwrap();
-        let t = (x - left) as f64 / width as f64 * m.duration();
+        let t = position.unwrap() * m.duration();
         // The timeline may not reach that far yet.
         let index = (t * m.fps) as usize;
         if cap.requested.is_none_or(|(n, _)| n != index) {

@@ -150,7 +150,9 @@ vectorized! {
         for d in [1, 3, 5, 7] {
             let p = &partial[d];
             cost[d] = p[3..8].iter().map(|v| v * v).sum::<i32>() * DIV[8]
-                + (0..3).map(|i| (p[i] * p[i] + p[10 - i] * p[10 - i]) * DIV[2 * i + 2]).sum::<i32>();
+                + (0..3)
+                    .map(|i| (p[i] * p[i] + p[10 - i] * p[10 - i]) * DIV[2 * i + 2])
+                    .sum::<i32>();
         }
         let (mut best, mut dir) = (0, 0);
         for (i, &c) in cost.iter().enumerate() {
@@ -161,7 +163,9 @@ vectorized! {
         (dir, (best - cost[(dir + 4) & 7]) >> 10)
     }
     /// Filter a block whose source starts two rows and columns before it.
-    fn block(src: &[u16], stride: usize, out: &mut [u16], out_stride: usize, w: usize, h: usize, f: Filter) {
+    fn block(src: &[u16],
+        stride: usize,
+        out: &mut [u16], out_stride: usize, w: usize, h: usize, f: Filter) {
         if w == 8 {
             lines::<8>(src, stride, out, out_stride, h, f);
         } else {

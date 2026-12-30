@@ -1,13 +1,12 @@
 """Optional WMA Voice joint spectral calibration, using synthetic WAVs.
 
 Requires the dependencies of voice_calibration.py. Run with
-OPENBLAS_NUM_THREADS=1 and compare stdout to src/wmavoice_residual.rs.
+OPENBLAS_NUM_THREADS=1 and --check to verify the residual coefficients.
 No stored reference audio or third-party decoder code is used.
 """
-from pathlib import Path
 import sys
 
-from voice_calibration import np, ss, sl, pcm, lags
+from voice_calibration import GENERATED, run_calibration, np, ss, sl, pcm, lags
 
 
 def probe(values, flags):
@@ -49,7 +48,7 @@ def fixture(wide):
     # Use well-spaced anchors to isolate residuals from gap enforcement.
     rng = np.random.default_rng(3421)
     v = rng.integers(1 << (34 if wide else 24), size=20000)
-    path = Path(__file__).resolve().parents[1]/"src"/"wmavoice_tables.rs"
+    path = GENERATED / "wmavoice_tables.rs"
     marker = "const WIDE:" if wide else "const BOOK:"
     body = path.read_text().split(marker)[1].split(" = [")[1].split("];")[0]
     table = np.array([np.fromstring(line.strip()[1:-2], sep=",")
@@ -111,6 +110,10 @@ def emit(a,b):
     print("];")
 
 
-if __name__ == "__main__":
+def generate():
     for mode in (0, 4096):
         emit(fit(mode), fit(mode+8192))
+
+
+if __name__ == "__main__":
+    run_calibration(__doc__, generate, "residual", rtol=2e-8, atol=5e-10)

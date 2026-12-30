@@ -1,3 +1,5 @@
+//! Apply picture geometry, tone controls and display conversions.
+
 use super::*;
 #[derive(Clone, Copy)]
 pub enum Adjustment {
@@ -322,6 +324,87 @@ fn blocks(tag: [u8; 6], w: usize, h: usize) -> (bear_player::Planes, Vec<u8>) {
     out.extend([0; 2]);
     (bear_player::Planes::read(&out, w, h).unwrap(), out)
 }
+
+#[cfg(test)]
+fn picture_cases() -> Vec<([u8; 6], usize, usize, usize)> {
+    // Turned, mirrored and cropped in every way.
+    let mut list: Vec<([u8; 6], usize, usize, usize)> = vec![];
+    for tag in [
+        [8, 1, 0, 6, 6, 6],
+        [8, 1, 0, 1, 1, 1],
+        [8, 1, 1, 6, 6, 5],
+        [10, 1, 0, 9, 16, 9],
+    ] {
+        list.extend((0..4 * 2 * 5 * 3).map(|case| (tag, 96, 64, case)))
+    }
+    // Stored in every way.
+    for layout in 0..8 {
+        for depth in [8, 10, 12, 16] {
+            for (full, light, matrix) in [
+                (0, 1, 1),
+                (1, 1, 1),
+                (0, 1, 4),
+                (0, 1, 7),
+                (1, 1, 8),
+                (0, 14, 9),
+                (0, 16, 9),
+                (1, 16, 9),
+                (0, 18, 9),
+                (0, 18, 1),
+            ] {
+                let matrix = if layout == 7 { 0 } else { matrix };
+                let first = if matrix == 1 { 1 } else { 9 };
+                let tag = [depth, layout, full, first, light, matrix];
+                list.push((tag, 95, 63, 0))
+            }
+        }
+    }
+
+    list
+}
+
+#[cfg(test)]
+fn verify_pixels(
+    want: &[u8],
+    have: &[u8],
+    (dw, dh): (usize, usize),
+    software: bool,
+    tag: [u8; 6],
+    case: usize,
+) -> u8 {
+    let mut most = 0;
+    // Edges of blocks may be filtered or lie between two pixels. What
+    // is outside of a cropped picture counts as well.
+    let far = if matches!(tag[1], 4 | 5) { 4 } else { 2 };
+    let near = |i: usize| {
+        let [x, y] = [i % dw, i / dw];
+        // The software renderer rounds places.
+        if (software || case >= 8) && (x < 2 || y < 2 || x + 2 >= dw || y + 2 >= dh) {
+            return false;
+        }
+        let around = |x: usize, y: usize| &want[3 * (y * dw + x)..][..3];
+        let own = around(x, y);
+        (x.saturating_sub(far)..(x + far + 1).min(dw))
+            .all(|x| (y.saturating_sub(far)..(y + far + 1).min(dh)).all(|y| around(x, y) == own))
+    };
+    let mut seen = 0;
+    for i in (0..dw * dh).filter(|&i| near(i)) {
+        seen += 1;
+        for k in 3 * i..3 * i + 3 {
+            let off = want[k].abs_diff(have[k]);
+            most = most.max(off);
+            assert!(
+                off < 4,
+                "{tag:?} {case} {dw}x{dh} {i}: {:?} {:?}",
+                &want[3 * i..][..3],
+                &have[3 * i..][..3]
+            )
+        }
+    }
+    assert!(seen > dw * dh / 8, "{tag:?} {case} {seen}");
+
+    most
+}
 /// What the card draws equals what the processor makes, for colours that are
 /// flat in blocks.
 #[cfg(test)]
@@ -340,40 +423,8 @@ pub fn card_draws_the_same(video: &sdl2::VideoSubsystem) {
         println!("{} {card:?}", c.info().name);
         let creator = c.texture_creator();
         let mut program = (card == bear_player::Card::Any).then(|| card::Card::new(&c).unwrap());
-        // Turned, mirrored and cropped in every way.
-        let mut list: Vec<([u8; 6], usize, usize, usize)> = vec![];
-        for tag in [
-            [8, 1, 0, 6, 6, 6],
-            [8, 1, 0, 1, 1, 1],
-            [8, 1, 1, 6, 6, 5],
-            [10, 1, 0, 9, 16, 9],
-        ] {
-            list.extend((0..4 * 2 * 5 * 3).map(|case| (tag, 96, 64, case)))
-        }
-        // Stored in every way.
-        for layout in 0..8 {
-            for depth in [8, 10, 12, 16] {
-                for (full, light, matrix) in [
-                    (0, 1, 1),
-                    (1, 1, 1),
-                    (0, 1, 4),
-                    (0, 1, 7),
-                    (1, 1, 8),
-                    (0, 14, 9),
-                    (0, 16, 9),
-                    (1, 16, 9),
-                    (0, 18, 9),
-                    (0, 18, 1),
-                ] {
-                    let matrix = if layout == 7 { 0 } else { matrix };
-                    let first = if matrix == 1 { 1 } else { 9 };
-                    let tag = [depth, layout, full, first, light, matrix];
-                    list.push((tag, 95, 63, 0))
-                }
-            }
-        }
         let mut most = 0;
-        for (tag, w, h, case) in list {
+        for (tag, w, h, case) in picture_cases() {
             let (planes, data) = blocks(tag, w, h);
             let rgb = planes.rgb(&data, w, h).unwrap();
             let mut p = Picture {
@@ -425,36 +476,8 @@ pub fn card_draws_the_same(video: &sdl2::VideoSubsystem) {
             assert_eq!(around(18, 28), [1, 2, 3]);
             let place = Rect::new(27, 41, dw as u32, dh as u32);
             let have = c.read_pixels(place, PixelFormatEnum::RGB24).unwrap();
-            // Edges of blocks may be filtered or lie between two pixels. What
-            // is outside of a cropped picture counts as well.
-            let far = if matches!(tag[1], 4 | 5) { 4 } else { 2 };
-            let near = |i: usize| {
-                let [x, y] = [i % dw, i / dw];
-                // The software renderer rounds places.
-                if (software || case >= 8) && (x < 2 || y < 2 || x + 2 >= dw || y + 2 >= dh) {
-                    return false;
-                }
-                let around = |x: usize, y: usize| &want[3 * (y * dw + x)..][..3];
-                let own = around(x, y);
-                (x.saturating_sub(far)..(x + far + 1).min(dw)).all(|x| {
-                    (y.saturating_sub(far)..(y + far + 1).min(dh)).all(|y| around(x, y) == own)
-                })
-            };
-            let mut seen = 0;
-            for i in (0..dw * dh).filter(|&i| near(i)) {
-                seen += 1;
-                for k in 3 * i..3 * i + 3 {
-                    let off = want[k].abs_diff(have[k]);
-                    most = most.max(off);
-                    assert!(
-                        off < 4,
-                        "{tag:?} {case} {dw}x{dh} {i}: {:?} {:?}",
-                        &want[3 * i..][..3],
-                        &have[3 * i..][..3]
-                    )
-                }
-            }
-            assert!(seen > dw * dh / 8, "{tag:?} {case} {seen}")
+
+            most = most.max(verify_pixels(&want, &have, (dw, dh), software, tag, case));
         }
         println!("largest difference {most}")
     }

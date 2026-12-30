@@ -419,7 +419,14 @@ fn dvd_fields() {
     packet[1] = packet.len() as u8;
     let mut pes = vec![0, 0, 1, 0xbd, 0, packet.len() as u8 + 4, 128, 0, 0, 0x20];
     pes.extend(packet);
-    let f=vobsub("size: 2x2\npalette: 000000, ff0000, 00ff00\nid: en, index: 0\ntimestamp: 00:00:02:500, filepos: 000000000",&pes).unwrap();
+    let f = vobsub(
+        "size: 2x2\n\
+        palette: 000000, ff0000, 00ff00\n\
+        id: en, index: 0\n\
+        timestamp: 00:00:02:500, filepos: 000000000",
+        &pes,
+    )
+    .unwrap();
     assert_eq!(f[0].start, 2.5);
     assert_eq!(
         f[0].rgba(),

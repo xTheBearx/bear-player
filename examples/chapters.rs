@@ -1,3 +1,4 @@
+// Print the chapter list for each input file.
 fn main() {
     for name in std::env::args().skip(1) {
         let m = bear_player::Media::playback(std::path::Path::new(&name)).unwrap();

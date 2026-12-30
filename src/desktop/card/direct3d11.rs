@@ -51,8 +51,10 @@ impl Device {
         }
         text += "};\n";
         let vertex = text.clone()
-            + "void main(uint i : SV_VertexID, out float4 to : SV_Position, out float2 at : TEXCOORD0) {
-                float4 v = lerp(lerp(corner_a, corner_b, i == 1), lerp(corner_c, corner_d, i == 3), i > 1);
+            + "void main(uint i : SV_VertexID, out float4 to : SV_Position,
+                out float2 at : TEXCOORD0) {
+                float4 v = lerp(lerp(corner_a, corner_b, i == 1),
+                    lerp(corner_c, corner_d, i == 3), i > 1);
                 to = float4(v.xy, 0., 1.);
                 at = v.zw;
             }";
@@ -95,7 +97,12 @@ impl Device {
             // Written by the processor for every use.
             let buffer = [SIZE, 2, 4, 0x10000, 0, 0];
             let values = object(
-                |out| call!(d, 3, buffer.as_ptr() => *const u32, null() => *const c_void, out => *mut Pointer),
+                |out| {
+                    call!(
+                        d, 3, buffer.as_ptr() => *const u32,
+                        null() => *const c_void, out => *mut Pointer
+                    )
+                },
                 "store values",
             )?;
             // Linear, without coordinates beyond the edges.
@@ -165,13 +172,19 @@ impl Device {
                 // SAFETY: as above.
                 let texture = object(
                     |out| unsafe {
-                        call!(d, 5, form.as_ptr() => *const u32, null() => *const c_void, out => *mut Pointer)
+                        call!(
+                            d, 5, form.as_ptr() => *const u32,
+                            null() => *const c_void, out => *mut Pointer
+                        )
                     },
                     "store planes",
                 )?;
                 let view = object(
                     |out| unsafe {
-                        call!(d, 7, texture.0 => Pointer, null() => *const c_void, out => *mut Pointer)
+                        call!(
+                            d, 7, texture.0 => Pointer,
+                            null() => *const c_void, out => *mut Pointer
+                        )
                     },
                     "show planes",
                 )?;

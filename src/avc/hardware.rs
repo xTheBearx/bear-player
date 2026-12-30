@@ -115,6 +115,39 @@ impl Current {
             Some(m)
         })
     }
+    fn va_weights(b: &mut Bytes, t: &Task) {
+        let (h, pps) = (&t.work.h, &t.work.pps);
+        // Weights are complete even where the slice has none. Those which
+        // follow from the distances have 5 binary digits.
+        let implied = h.kind == Kind::B && pps.bipred == 2;
+        let shift = if implied { [5; 2] } else { h.shift };
+        b.b(shift[0] as usize).b(shift[1] as usize);
+        for (k, &n) in h.active.iter().enumerate() {
+            let unit = [1i16 << shift[0], 1 << shift[1]];
+            let table = match &h.weights {
+                Some(w) => w[k][..n].to_vec(),
+                None => vec![[(unit[0], 0), (unit[1], 0), (unit[1], 0)]; n],
+            };
+            let luma = table.iter().any(|w| w[0] != (unit[0], 0));
+            let chroma = table.iter().any(|w| w[1..] != [(unit[1], 0); 2]);
+            b.b(luma as usize).align(2);
+            let get = |i: usize| table.get(i).copied().unwrap_or_default();
+            (0..32).for_each(|i| {
+                b.w(get(i)[0].0 as i32);
+            });
+            (0..32).for_each(|i| {
+                b.w(get(i)[0].1 as i32);
+            });
+            b.b(chroma as usize).align(2);
+            (0..64).for_each(|i| {
+                b.w(get(i / 2)[1 + i % 2].0 as i32);
+            });
+            (0..64).for_each(|i| {
+                b.w(get(i / 2)[1 + i % 2].1 as i32);
+            });
+        }
+        b.align(4).skip(16);
+    }
     fn va(&self, frame: &Frame, tasks: &[Task], before: &Before) -> Vec<Buffer> {
         let (sps, h) = (&*self.sps, &tasks[0].work.h);
         let pps = &*tasks[0].work.pps;
@@ -204,28 +237,7 @@ impl Current {
                     none(&mut b)
                 }
             }
-            // Weights are complete even where the slice has none. Those which
-            // follow from the distances have 5 binary digits.
-            let implied = h.kind == Kind::B && pps.bipred == 2;
-            let shift = if implied { [5; 2] } else { h.shift };
-            b.b(shift[0] as usize).b(shift[1] as usize);
-            for (k, &n) in h.active.iter().enumerate() {
-                let unit = [1i16 << shift[0], 1 << shift[1]];
-                let table = match &h.weights {
-                    Some(w) => w[k][..n].to_vec(),
-                    None => vec![[(unit[0], 0), (unit[1], 0), (unit[1], 0)]; n],
-                };
-                let luma = table.iter().any(|w| w[0] != (unit[0], 0));
-                let chroma = table.iter().any(|w| w[1..] != [(unit[1], 0); 2]);
-                b.b(luma as usize).align(2);
-                let get = |i: usize| table.get(i).copied().unwrap_or_default();
-                (0..32).for_each(|i| drop(b.w(get(i)[0].0 as i32)));
-                (0..32).for_each(|i| drop(b.w(get(i)[0].1 as i32)));
-                b.b(chroma as usize).align(2);
-                (0..64).for_each(|i| drop(b.w(get(i / 2)[1 + i % 2].0 as i32)));
-                (0..64).for_each(|i| drop(b.w(get(i / 2)[1 + i % 2].1 as i32)));
-            }
-            b.align(4).skip(16);
+            Self::va_weights(&mut b, t);
             out.push(Buffer::one(4, b.done(3128)));
             out.push(Buffer::one(5, t.raw.clone()))
         }
@@ -304,7 +316,9 @@ impl Current {
         b.i(pps.qs - 26).i(pps.chroma[0]).i(pps.chroma[1]);
         b.b(1).i(pps.qp - 26);
         b.b(pps.active[0] - 1).b(pps.active[1] - 1).b(0);
-        (0..16).for_each(|i| drop(b.w(frame_at(i).map_or(0, Frame::index))));
+        (0..16).for_each(|i| {
+            b.w(frame_at(i).map_or(0, Frame::index));
+        });
         b.d(fields).w(0).w(h.number);
         b.b(sps.frame_bits - 4).b(sps.poc_type as usize);
         b.b(sps.poc_bits.max(4) - 4);

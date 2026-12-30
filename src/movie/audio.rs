@@ -69,9 +69,7 @@ impl Ear {
         for (i, p) in t.packets.iter().enumerate() {
             if p.time.is_finite() {
                 let want = ((p.time - origin) * rate as f64).round() as i64;
-                if silent {
-                    pos = want
-                } else if want - pos > slack || p.broken && want > pos {
+                if silent || want - pos > slack || p.broken && want > pos {
                     pos = want
                 }
             }

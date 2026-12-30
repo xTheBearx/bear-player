@@ -1,3 +1,4 @@
 # Test data stays as it is on every system. One file is signed.
 tests/fixtures/** -text
 *.cer binary
+tests/codec_cases/vectors/*.ivf binary

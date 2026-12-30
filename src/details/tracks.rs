@@ -10,28 +10,42 @@ pub(crate) fn layout(
     m: Option<(&Media, f64)>,
     missing: &[(f64, f64)],
 ) {
-    let end = |t: &Track| {
-        let p = t.packets.iter().rev().take(32);
-        let p = p.filter(|p| p.time.is_finite());
-        p.map(|p| p.time + p.length as f64).fold(0., f64::max)
-    };
-    let start = |t: &Track| {
-        let p = t.packets.iter().take(32).filter(|p| p.time.is_finite());
-        p.map(|p| p.time).fold(f64::MAX, f64::min)
-    };
     let duration = match m {
         Some((_, d)) => d,
         None => l.duration.max(l.tracks.iter().map(end).fold(0., f64::max)),
     };
     let m = m.map(|m| m.0);
-    let s = out.sections.first_mut().unwrap();
+
+    describe_file(&mut out.sections[0], l, input.len, duration, missing);
+    let mut counts = [0; 2];
+    let mut parts = Vec::new();
+    for t in &l.tracks {
+        let stream = Stream::read(t, input, &mut counts);
+        out.sections.push(stream.section(m, l.open, &mut parts));
+    }
+    metadata(out, l);
+    parts.retain(|v| !v.is_empty());
+    out.summary = parts
+}
+
+fn end(t: &Track) -> f64 {
+    let p = t.packets.iter().rev().take(32);
+    let p = p.filter(|p| p.time.is_finite());
+    p.map(|p| p.time + p.length as f64).fold(0., f64::max)
+}
+fn start(t: &Track) -> f64 {
+    let p = t.packets.iter().take(32).filter(|p| p.time.is_finite());
+    p.map(|p| p.time).fold(f64::MAX, f64::min)
+}
+
+fn describe_file(s: &mut Section, l: &Layout, len: u64, duration: f64, missing: &[(f64, f64)]) {
     s.row("Container", l.format);
     if duration > 0. {
         s.row("Duration", clock(duration));
-        s.row("Overall bit rate", pace(input.len as f64 * 8. / duration));
+        s.row("Overall bit rate", pace(len as f64 * 8. / duration));
     }
     let lost: u64 = l.holes.ranges().iter().map(|r| r.end - r.start).sum();
-    let whole = l.expected.max(input.len);
+    let whole = l.expected.max(len);
     if lost > 0 {
         s.row(
             "Missing data",
@@ -53,6 +67,9 @@ pub(crate) fn layout(
     if l.damaged && lost == 0 {
         s.row("Condition", "Damaged. Unreadable parts are passed over");
     }
+}
+
+fn metadata(out: &mut Details, l: &Layout) {
     let mut origin = Section {
         title: "Origin".into(),
         rows: vec![],
@@ -83,9 +100,29 @@ pub(crate) fn layout(
         };
         to.row(key, value.as_str());
     }
-    let mut counts = [0; 2];
-    let mut parts = vec![];
-    for t in &l.tracks {
+    if !l.chapters.is_empty() {
+        tags.row("Chapters", l.chapters.len().to_string());
+    }
+    if !l.fonts.is_empty() {
+        tags.row("Attached fonts", l.fonts.len().to_string());
+    }
+    for s in [origin, tags] {
+        if !s.rows.is_empty() {
+            out.sections.push(s)
+        }
+    }
+}
+
+struct Stream<'a> {
+    track: &'a Track,
+    kind: &'static str,
+    main: bool,
+    unknown: bool,
+    heads: Vec<Vec<u8>>,
+}
+
+impl<'a> Stream<'a> {
+    fn read(t: &'a Track, input: &mut Input, counts: &mut [usize; 2]) -> Self {
         let (kind, unknown) = match &t.codec {
             c if c.video() => ("Video", false),
             c if c.audio() => ("Audio", false),
@@ -103,85 +140,119 @@ pub(crate) fn layout(
         if i < 2 && !unknown {
             counts[i] += 1
         }
-        let mut s = Section {
-            title: kind.into(),
-            rows: vec![],
-        };
         let mut heads: Vec<Vec<u8>> = vec![];
         for p in t.packets.iter().take(3) {
             heads.push(read(input, t, p))
         }
-        let first = heads.first().map_or(&[][..], |v| v);
-        let note = if unknown { " (cannot be played)" } else { "" };
-        match kind {
-            "Video" => {
-                let (name, profile) = video(t, first);
-                let m = m.filter(|_| main);
-                s.row("Codec", name.clone() + note);
-                s.row("Profile", profile);
-                if t.codec == Codec::Prores
-                    && let Some(f) = prores::header(first)
-                {
-                    let name = String::from_utf8_lossy(&f.vendor);
-                    s.row("Encoder", name.trim_matches(['\0', ' ']));
-                }
-                let [w, h] = m.map_or(t.size, |m| [m.w, m.h]);
-                if w > 0 {
-                    s.row("Picture size", format!("{w} × {h}"));
-                }
-                let pixel = crate::shape::pixel(t, &heads, [w, h]);
-                if pixel != 1. {
-                    let whole = (w as f64 * pixel).round();
-                    s.row("Shown as", format!("{whole} × {h}"));
-                }
-                let fps = m.map_or(t.fps, |m| m.fps);
-                if fps > 0. {
-                    s.row("Frame rate", format!("{} fps", trim(fps)));
-                }
-                if let Some((depth, chroma, signal)) = m.and_then(|m| m.native) {
-                    s.row("Samples", format!("{depth} bit {}", samples(chroma)));
-                    if chroma != Chroma::Rgb {
-                        color(&mut s, signal)
-                    }
-                }
-                if t.interlaced {
-                    s.row("Scan", "Interlaced");
-                }
-                if t.rotation != 0 {
-                    s.row("Rotation", format!("{}°", t.rotation));
-                }
-                if main {
-                    parts.push(name);
-                    parts.push(format!("{w} × {h}"));
-                    if fps > 0. {
-                        parts.push(format!("{} fps", trim(fps)))
-                    }
-                }
-            }
-            "Audio" => {
-                let output = m.filter(|_| main).map_or(0, |m| m.rate as usize);
-                let (name, profile, rate, channels) = sound(t, first, output);
-                s.row("Codec", name.clone() + note);
-                s.row("Profile", profile);
-                s.row("Channels", channels.clone());
-                let rate = if rate > 0 { rate } else { output };
-                if rate > 0 {
-                    s.row("Sample rate", format!("{} kHz", trim(rate as f64 / 1000.)));
-                }
-                if main {
-                    parts.push(format!("{name} {channels}"))
-                }
-            }
+
+        Self {
+            track: t,
+            kind,
+            main,
+            unknown,
+            heads,
+        }
+    }
+    fn note(&self) -> &'static str {
+        if self.unknown {
+            " (cannot be played)"
+        } else {
+            ""
+        }
+    }
+    fn first(&self) -> &[u8] {
+        self.heads.first().map_or(&[], Vec::as_slice)
+    }
+
+    fn section(&self, m: Option<&Media>, open: bool, parts: &mut Vec<String>) -> Section {
+        let t = self.track;
+        let mut s = Section {
+            title: self.kind.into(),
+            rows: vec![],
+        };
+        let m = m.filter(|_| self.main);
+        match self.kind {
+            "Video" => self.picture(&mut s, m, parts),
+            "Audio" => self.sound(&mut s, m, parts),
             _ => {
-                s.row(
-                    "Format",
-                    t.codec.name().to_string() + if i == 2 && unknown { "" } else { note },
-                );
-                if !t.cues.is_empty() && !l.open {
+                s.row("Format", t.codec.name().to_string());
+                if !t.cues.is_empty() && !open {
                     s.row("Entries", t.cues.len().to_string());
                 }
             }
         }
+        self.statistics(&mut s, open);
+        self.encoders(&mut s);
+        s.row("Code in the file", t.tag.as_str());
+        s
+    }
+
+    fn picture(&self, s: &mut Section, m: Option<&Media>, parts: &mut Vec<String>) {
+        let t = self.track;
+        let first = self.first();
+        let (name, profile) = video(t, first);
+
+        s.row("Codec", name.clone() + self.note());
+        s.row("Profile", profile);
+        if t.codec == Codec::Prores
+            && let Some(f) = prores::header(first)
+        {
+            let name = String::from_utf8_lossy(&f.vendor);
+            s.row("Encoder", name.trim_matches(['\0', ' ']));
+        }
+        let [w, h] = m.map_or(t.size, |m| [m.w, m.h]);
+        if w > 0 {
+            s.row("Picture size", format!("{w} × {h}"));
+        }
+        let pixel = crate::shape::pixel(t, &self.heads, [w, h]);
+        if pixel != 1. {
+            let whole = (w as f64 * pixel).round();
+            s.row("Shown as", format!("{whole} × {h}"));
+        }
+        let fps = m.map_or(t.fps, |m| m.fps);
+        if fps > 0. {
+            s.row("Frame rate", format!("{} fps", trim(fps)));
+        }
+        if let Some((depth, chroma, signal)) = m.and_then(|m| m.native) {
+            s.row("Samples", format!("{depth} bit {}", samples(chroma)));
+            if chroma != Chroma::Rgb {
+                color(s, signal)
+            }
+        }
+        if t.interlaced {
+            s.row("Scan", "Interlaced");
+        }
+        if t.rotation != 0 {
+            s.row("Rotation", format!("{}°", t.rotation));
+        }
+        if self.main {
+            parts.push(name);
+            parts.push(format!("{w} × {h}"));
+            if fps > 0. {
+                parts.push(format!("{} fps", trim(fps)))
+            }
+        }
+    }
+
+    fn sound(&self, s: &mut Section, m: Option<&Media>, parts: &mut Vec<String>) {
+        let t = self.track;
+        let first = self.first();
+        let output = m.map_or(0, |m| m.rate as usize);
+        let (name, profile, rate, channels) = sound(t, first, output);
+        s.row("Codec", name.clone() + self.note());
+        s.row("Profile", profile);
+        s.row("Channels", channels.clone());
+        let rate = if rate > 0 { rate } else { output };
+        if rate > 0 {
+            s.row("Sample rate", format!("{} kHz", trim(rate as f64 / 1000.)));
+        }
+        if self.main {
+            parts.push(format!("{name} {channels}"))
+        }
+    }
+
+    fn statistics(&self, s: &mut Section, open: bool) {
+        let t = self.track;
         if t.language != "und" {
             s.row("Language", t.language.as_str());
         }
@@ -192,10 +263,10 @@ pub(crate) fn layout(
             s.row("Title", t.name.as_str());
         }
         let time = end(t) - start(t);
-        if i < 2 && time > 0.5 && t.packets.len() > 1 && !l.open {
+        if matches!(self.kind, "Video" | "Audio") && time > 0.5 && t.packets.len() > 1 && !open {
             s.row("Bit rate", pace(t.bytes() as f64 * 8. / time));
         }
-        if i == 0 && !t.packets.is_empty() && !l.open {
+        if self.kind == "Video" && !t.packets.is_empty() && !open {
             let shown = t.packets.iter().filter(|p| !p.hidden).count();
             s.row("Pictures", shown.to_string());
             let keys = t.packets.iter().filter(|p| p.key).count();
@@ -206,32 +277,42 @@ pub(crate) fn layout(
                 );
             }
         }
+    }
+
+    fn encoders(&self, s: &mut Section) {
+        let t = self.track;
         let mut names: Vec<String> = vec![];
-        for b in std::iter::once(&t.private).chain(&heads) {
+        for b in std::iter::once(&t.private).chain(&self.heads) {
             if let Some(text) = signature(b).filter(|t| !names.contains(t)) {
                 names.push(text)
             }
         }
         for text in &names {
-            encoder(&mut s, text)
+            encoder(s, text)
         }
-        if let Some(v) = part_2(t, &heads) {
+        if let Some(v) = part_2(t, &self.heads) {
             s.row("Encoder", v.encoder.name());
         }
-        s.row("Code in the file", t.tag.as_str());
-        out.sections.push(s)
     }
-    if !l.chapters.is_empty() {
-        tags.row("Chapters", l.chapters.len().to_string());
-    }
-    if !l.fonts.is_empty() {
-        tags.row("Attached fonts", l.fonts.len().to_string());
-    }
-    for s in [origin, tags] {
-        if !s.rows.is_empty() {
-            out.sections.push(s)
-        }
-    }
-    parts.retain(|v| !v.is_empty());
-    out.summary = parts
+}
+
+#[test]
+fn unplayable_tracks_do_not_displace_the_main_audio_summary() {
+    let mut l = Layout::new("Test");
+    let mut other = Track::new(Codec::Other("Mystery".to_string()), "");
+    other.channels = 6;
+    let mut pcm = Track::new(Codec::Pcm, "");
+    pcm.channels = 2;
+    pcm.rate = 48000;
+    l.tracks.extend([other, pcm, Track::new(Codec::Pcm, "")]);
+    let mut out = Details::default();
+    out.section("File");
+    let mut input = Input::new(Box::new(std::io::Cursor::new(vec![0u8]))).unwrap();
+    layout(&mut out, &mut input, &l, None, &[]);
+    assert_eq!(
+        out.get("Audio", "Codec"),
+        Some("Mystery (cannot be played)")
+    );
+    assert_eq!(out.summary, [format!("{} Stereo", Codec::Pcm.name())]);
+    assert_eq!(out.get("Audio", "Sample rate"), Some("48 kHz"));
 }

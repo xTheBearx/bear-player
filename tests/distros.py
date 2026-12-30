@@ -19,7 +19,9 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SYSTEMS = [f"ubuntu:{v}.04" for v in (16, 18, 20, 22, 24, 26)] + [f"debian:{v}" for v in range(8, 14)]
+SYSTEMS = [f"ubuntu:{v}.04" for v in (16, 18, 20, 22, 24, 26)] + [
+    f"debian:{v}" for v in range(8, 14)
+]
 SCRIPT = r"""
 export DEBIAN_FRONTEND=noninteractive
 rm -f /etc/apt/sources.list.d/*esm*
@@ -30,7 +32,8 @@ if [ "$ID" = debian ] && [ "${VERSION_ID%%.*}" -le 11 ]; then
     safe=$name/updates
     [ "$name" = bullseye ] && safe=$name-security
     rm -f /etc/apt/sources.list.d/*
-    printf 'deb [trusted=yes] http://archive.debian.org/%s main\n' "debian $name" "debian-security $safe" > /etc/apt/sources.list
+    printf 'deb [trusted=yes] http://archive.debian.org/%s main\n' \
+        "debian $name" "debian-security $safe" > /etc/apt/sources.list
 fi
 apt-get -o Acquire::Check-Valid-Until=false update >/tmp/log 2>&1 || { tail -5 /tmp/log; exit 3; }
 # The first apt that installs files came with 1.1.
@@ -38,7 +41,9 @@ if ! apt-get install -qy --no-install-recommends /test/player.deb >/tmp/log 2>&1
     dpkg -i /test/player.deb >>/tmp/log 2>&1
     apt-get install -qyf --no-install-recommends >>/tmp/log 2>&1
 fi
-dpkg -s bear-player 2>/dev/null | grep -q 'Status: install ok installed' || { tail -5 /tmp/log; exit 4; }
+dpkg -s bear-player 2>/dev/null | grep -q 'Status: install ok installed' || {
+    tail -5 /tmp/log; exit 4
+}
 echo "glibc $(ldd --version | head -1 | grep -o '[0-9.]*$')"
 timeout -k 3 "$SECONDS_TO_PLAY" bear-player /test/film.mp4 2>&1 | head -5
 exit $((PIPESTATUS[0] == 124 ? 0 : 5))
@@ -58,21 +63,50 @@ def main():
         args.screens.mkdir(parents=True, exist_ok=True)
 
     def run(at, system, folder):
-        command = ["docker", "run", "--rm", "--quiet", "--network", "host", "-v", f"{folder}:/test:ro", "-e", "SDL_AUDIODRIVER=dummy"]
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--quiet",
+            "--network",
+            "host",
+            "-v",
+            f"{folder}:/test:ro",
+            "-e",
+            "SDL_AUDIODRIVER=dummy",
+        ]
         screen = None
         if args.screens:
-            screen = subprocess.Popen(["Xvfb", f":{150 + at}", "-ac", "-screen", "0", "1100x680x24"], stderr=subprocess.DEVNULL)
-            command += ["-v", "/tmp/.X11-unix:/tmp/.X11-unix", "-e", f"DISPLAY=:{150 + at}", "-e", "SECONDS_TO_PLAY=12"]
+            screen = subprocess.Popen(
+                ["Xvfb", f":{150 + at}", "-ac", "-screen", "0", "1100x680x24"],
+                stderr=subprocess.DEVNULL,
+            )
+            command += [
+                "-v",
+                "/tmp/.X11-unix:/tmp/.X11-unix",
+                "-e",
+                f"DISPLAY=:{150 + at}",
+                "-e",
+                "SECONDS_TO_PLAY=12",
+            ]
         else:
             command += ["-e", "SDL_VIDEODRIVER=dummy", "-e", "SECONDS_TO_PLAY=6"]
-        process = subprocess.Popen([*command, system, "timeout", "-k", "5", "400", "bash", "-c", SCRIPT], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(
+            [*command, system, "timeout", "-k", "5", "400", "bash", "-c", SCRIPT],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
         text = ""
         for line in process.stdout:
             text += line
             if screen and line.startswith("glibc"):
                 time.sleep(8)
                 name = args.screens / (system.replace(":", "-").replace("/", "-") + ".png")
-                subprocess.run(["import", "-window", "root", name], env=dict(os.environ, DISPLAY=f":{150 + at}"))
+                subprocess.run(
+                    ["import", "-window", "root", name],
+                    env=dict(os.environ, DISPLAY=f":{150 + at}"),
+                )
         code = process.wait()
         if screen:
             screen.terminate()
@@ -82,7 +116,10 @@ def main():
         folder = pathlib.Path(folder)
         folder.chmod(0o755)
         (folder / "player.deb").write_bytes(package.read_bytes())
-        make = "-f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi -i sine=d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac"
+        make = (
+            "-f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi "
+            "-i sine=d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac"
+        )
         subprocess.run(["ffmpeg", "-v", "error", *make.split(), folder / "film.mp4"], check=True)
         bad = 0
         with cf.ThreadPoolExecutor(args.jobs) as pool:

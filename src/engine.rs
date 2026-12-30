@@ -12,7 +12,7 @@ use bear_player::{
 };
 pub(crate) use metadata::for_preview;
 use metadata::{cover_files, embedded_cover, extras, prepare, read_cover, slide_time};
-use producer::{planes, produce, produce_segment};
+use producer::{planes, produce};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
@@ -551,74 +551,9 @@ impl Playback {
     /// Buffer ahead of the mix cursor, keeping PCM back to the audible time.
     pub fn poll_retaining(&mut self, time: f64, audible: f64) -> Result<bool, String> {
         let played = (time * self.rate as f64) as usize;
-        while self.failure.is_none()
-            && !self.end
-            && self.queue.len() < self.capacity
-            && self.origin + self.samples.len() < played + 32768
-        {
-            let mut chunk = match self.rx.try_recv() {
-                Ok(Ok(v)) => v,
-                Ok(Err(e)) => {
-                    self.failure = Some(e);
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(_) => return Err("Decode worker stopped unexpectedly".into()),
-            };
-            if let Some(Known {
-                timeline,
-                fps,
-                moved,
-                captions,
-            }) = chunk.known
-            {
-                (self.timeline, self.fps) = (timeline, fps);
-                // Those of the whole file are better.
-                if let Some(captions) = captions.filter(|_| !self.learned) {
-                    self.captions = captions;
-                    self.fresh = true
-                }
-                let queued = self.queue.iter_mut().map(|image| &mut image.index);
-                for i in queued.chain(&mut self.shown) {
-                    *i = i.saturating_add_signed(moved)
-                }
-            }
-            self.wide |= chunk.pcm.wide();
-            self.samples.append(&mut chunk.pcm);
-            self.recovered = chunk.recovered;
-            self.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
-            if let Some(image) = chunk.image {
-                self.queue.push_back(image)
-            }
-            self.end = chunk.last;
-            if self.live && self.end {
-                self.duration = if self.video {
-                    self.queue
-                        .back()
-                        .map(|im| im.index)
-                        .or(self.shown)
-                        .map_or(0., |i| (i + 1) as f64 / self.fps)
-                } else {
-                    (self.origin + self.samples.len()) as f64 / self.rate as f64
-                }
-            }
-        }
+        self.receive_pending(played)?;
         let target = self.timeline.frame(time, self.fps);
-        while self
-            .queue
-            .front()
-            .is_some_and(|image| image.index <= target)
-        {
-            let image = self.queue.pop_front().unwrap();
-            if let Some(last) = self.shown {
-                self.dropped += image.index.saturating_sub(last + 1) as u64;
-            }
-            self.info = image.info;
-            self.shown = Some(image.index);
-            self.first_field = image.field;
-            self.planes = image.planes;
-            self.frames = vec![image.pixels];
-        }
+        self.show_through(target);
         // A picture that is a little ahead of the time stays. It does not come
         // again, so waiting for the one before it would never end.
         let ready = (!self.video || self.shown >= Some(target) || self.end && self.shown.is_some())
@@ -639,6 +574,83 @@ impl Playback {
             self.origin += consumed
         }
         Ok(ready)
+    }
+
+    fn receive_pending(&mut self, played: usize) -> Result<(), String> {
+        while self.failure.is_none()
+            && !self.end
+            && self.queue.len() < self.capacity
+            && self.origin + self.samples.len() < played + 32768
+        {
+            let chunk = match self.rx.try_recv() {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => {
+                    self.failure = Some(e);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(_) => return Err("Decode worker stopped unexpectedly".into()),
+            };
+            self.accept(chunk);
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, mut chunk: Chunk) {
+        if let Some(Known {
+            timeline,
+            fps,
+            moved,
+            captions,
+        }) = chunk.known
+        {
+            (self.timeline, self.fps) = (timeline, fps);
+            // Those of the whole file are better.
+            if let Some(captions) = captions.filter(|_| !self.learned) {
+                self.captions = captions;
+                self.fresh = true
+            }
+            let queued = self.queue.iter_mut().map(|image| &mut image.index);
+            for i in queued.chain(&mut self.shown) {
+                *i = i.saturating_add_signed(moved)
+            }
+        }
+        self.wide |= chunk.pcm.wide();
+        self.samples.append(&mut chunk.pcm);
+        self.recovered = chunk.recovered;
+        self.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
+        if let Some(image) = chunk.image {
+            self.queue.push_back(image)
+        }
+        self.end = chunk.last;
+        if self.live && self.end {
+            self.duration = if self.video {
+                self.queue
+                    .back()
+                    .map(|im| im.index)
+                    .or(self.shown)
+                    .map_or(0., |i| (i + 1) as f64 / self.fps)
+            } else {
+                (self.origin + self.samples.len()) as f64 / self.rate as f64
+            }
+        }
+    }
+    fn show_through(&mut self, target: usize) {
+        while self
+            .queue
+            .front()
+            .is_some_and(|image| image.index <= target)
+        {
+            let image = self.queue.pop_front().unwrap();
+            if let Some(last) = self.shown {
+                self.dropped += image.index.saturating_sub(last + 1) as u64;
+            }
+            self.info = image.info;
+            self.shown = Some(image.index);
+            self.first_field = image.field;
+            self.planes = image.planes;
+            self.frames = vec![image.pixels];
+        }
     }
 }
 pub struct Art {

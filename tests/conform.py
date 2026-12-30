@@ -27,7 +27,10 @@ def reference(path):
     exact = bool(LOOSE & set(codec))
     # Versions of FFmpeg differ in what they can decode.
     tool = "" if FFMPEG == "ffmpeg" else FFMPEG
-    key = hashlib.sha256((b"opaque" if "vp6a" in codec else b"exact" if exact else b"unrotated") + f"{tool}{path}:{path.stat().st_size}".encode()).hexdigest()[:20]
+    key = hashlib.sha256(
+        (b"opaque" if "vp6a" in codec else b"exact" if exact else b"unrotated")
+        + f"{tool}{path}:{path.stat().st_size}".encode()
+    ).hexdigest()[:20]
     saved = CACHE / key
     if saved.exists():
         return saved.read_text().split()
@@ -69,7 +72,9 @@ def check(path):
     if not error and want and all(any(a == b for b in rest) for a in want):
         return path, None, len(want), len(want)
     if not error:
-        first = next((i for i, (a, b) in enumerate(zip(want, have)) if a != b), min(len(want), len(have)))
+        first = next(
+            (i for i, (a, b) in enumerate(zip(want, have)) if a != b), min(len(want), len(have))
+        )
         extra = sum((collections.Counter(want) & collections.Counter(have)).values())
         error = f"{len(have)} pictures, first difference {first}, {extra} match in any order"
     return path, error, same, len(want)

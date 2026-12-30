@@ -3,6 +3,7 @@
 use super::*;
 use look::{Icon, Theme};
 mod controls;
+mod menus;
 mod panel;
 mod present;
 mod queue;
@@ -159,7 +160,8 @@ fn status(p: &Player) -> String {
         && let Some(m) = &p.media
     {
         format!(
-            "{:.1} ms decode   {} frames   {:.1} MiB ready   {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
+            "{:.1} ms decode   {} frames   {:.1} MiB ready   \
+             {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
             m.decode_ms,
             m.buffered(),
             m.bytes() as f64 / 1048576.,

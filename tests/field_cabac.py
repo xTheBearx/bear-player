@@ -10,7 +10,6 @@ def table(name):
 
 INIT, RANGE, TRANS = map(table, ('INIT', 'RANGE', 'TRANS'))
 
-
 SIG, LAST = table('SIG')[1], table('LAST')
 
 
@@ -52,13 +51,40 @@ class Encoder:
             self.put(85+4*category+neighbors, 1)
         pos = (seed*7)%62 if category==5 else seed % (3 if category == 3 else 13)
         for i in range(pos+1):
-            self.put(436+SIG[i] if category==5 else [277,292,306,321,324][category]+i, int(i == pos))
+            context = 436+SIG[i] if category == 5 else [277,292,306,321,324][category]+i
+            self.put(context, int(i == pos))
         self.put(451+LAST[pos] if category==5 else [338,353,367,382,385][category]+pos, 1)
         base = [227,237,247,257,266,426][category]
         self.put(base+1, 1)
         self.put(base+5, 0)
         self.low = 2*self.low + (seed % 2)*self.width
         self.bits += 1
+
+
+def header(put, kind, left, top, large):
+    """Select the macroblock prediction and transform modes."""
+    intra = kind == 2
+    count = left + top
+    if intra:
+        put(3+count, 1)
+        put(None, 0)
+        for i, value in enumerate([1,1,1,1,0]):
+            put(6+i, value)
+        put(64, 0)
+    else:
+        put((24 if kind else 11)+count, 0)
+        if kind:
+            put(27, 0)  # B_Direct_16x16
+        else:
+            for ctx in [14,15,16,40,47]:
+                put(ctx, 0)  # P_L0_16x16 with zero motion difference
+        for _ in range(4):
+            put(73, 1)
+        put(77+left+2*top, 1)
+        put(81+left+2*top, 1)
+        if large:
+            put(399+count, 1)
+    put(60, 0)
 
 
 def payload(kind, side, large):
@@ -69,41 +95,25 @@ def payload(kind, side, large):
         if mb:
             put(None, 0)  # preceding macroblock did not terminate the slice
         left, top = int(mb%10 != 0), int(mb >= 10)
-        count = left + top
-        if intra:
-            put(3+count, 1)
-            put(None, 0)
-            for i, value in enumerate([1,1,1,1,0]):
-                put(6+i, value)
-            put(64, 0)
-        else:
-            put((24 if kind else 11)+count, 0)
-            if kind:
-                put(27, 0)  # B_Direct_16x16
-            else:
-                for ctx in [14,15,16,40,47]:
-                    put(ctx, 0)  # P_L0_16x16 with zero motion difference
-            for _ in range(4):
-                put(73, 1)
-            put(77+left+2*top, 1)
-            put(81+left+2*top, 1)
-            if large:
-                put(399+count, 1)
-        put(60, 0)
+        header(put, kind, left, top, large)
         seed = mb + side + 3*kind
         if intra:
             enc.block(0, 3, seed)
-        for block in range(4 if large and not intra else 16):
-            if large and not intra:
-                enc.block(5, 0, seed+block)
-                continue
-            x = block%2 + 2*(block//4%2)
-            y = block//2%2 + 2*(block//8)
-            ctx = int(intra or left or x>0) + 2*int(intra or top or y>0)
-            enc.block(1 if intra else 2, ctx, seed+block)
+        luma_blocks(enc, intra, left, top, seed, large)
         for j in range(2):
             enc.block(3, 3 if intra else left+2*top, seed+j)
         for j in range(8):
             ctx = int(intra or left or j%2) + 2*int(intra or top or j%4>=2)
             enc.block(4, ctx, seed+j)
     return enc.finish()
+
+
+def luma_blocks(enc, intra, left, top, seed, large):
+    for block in range(4 if large and not intra else 16):
+        if large and not intra:
+            enc.block(5, 0, seed+block)
+            continue
+        x = block%2 + 2*(block//4%2)
+        y = block//2%2 + 2*(block//8)
+        ctx = int(intra or left or x>0) + 2*int(intra or top or y>0)
+        enc.block(1 if intra else 2, ctx, seed+block)

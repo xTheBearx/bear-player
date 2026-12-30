@@ -1,3 +1,5 @@
+//! Manage queue tabs, filters, saved lists and bookmarks.
+
 use super::*;
 use std::path::Path;
 #[derive(Default)]
@@ -621,6 +623,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     assert!(!p.ui.append);
     p.action(Action::Hide, c).unwrap();
 
+    queue_history(p, c, &files);
+}
+
+#[cfg(test)]
+fn queue_history(p: &mut Player, c: &mut WindowCanvas, files: &[PathBuf]) {
     // Path-based history must not leak a seek into a different queue.
     let dir = tempfile::tempdir().unwrap();
     p.ui.history.file = Some(dir.path().join("history.txt"));

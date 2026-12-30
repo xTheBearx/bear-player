@@ -290,7 +290,7 @@ impl Player {
         }
     }
     fn prepare_video(&mut self) -> Result<(), String> {
-        let card = Some(self.ui.card).filter(|_| self.ui.history.card);
+        let card = self.ui.history.card.then_some(self.ui.card);
         self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
         let plain = !self.ui.picture.toned() && !self.ui.compare.active();
         let card = card.filter(|_| plain);
@@ -320,8 +320,7 @@ fn label(
     c: &mut WindowCanvas,
     font: &Font,
     s: &str,
-    x: i32,
-    y: i32,
+    (x, y): (i32, i32),
     size: f32,
     col: Color,
     width: i32,
@@ -366,7 +365,7 @@ fn label(
     if let Ok(mut tex) =
         creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
     {
-        tex.set_blend_mode(sdl2::render::BlendMode::Blend);
+        tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
         if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
             let _ = c.copy(
                 &tex,
@@ -454,7 +453,7 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
         window.set_icon(s)
     }
     let mut c = window.into_canvas().build().map_err(|e| e.to_string())?;
-    c.set_blend_mode(sdl2::render::BlendMode::Blend);
+    c.set_blend_mode(sdl2::render::BlendMode::BLEND);
     let audio = output::Output::start(&ctx);
     let p = Player {
         ui: Default::default(),

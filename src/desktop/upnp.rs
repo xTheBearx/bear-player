@@ -202,8 +202,18 @@ fn browse(target: Target) -> Result<Page, String> {
         _ => return Err("Expected a folder".into()),
     };
     let body = format!(
-        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:Browse xmlns:u="{TYPE}1"><ObjectID>{}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>{offset}</StartingIndex><RequestedCount>100</RequestedCount><SortCriteria/></u:Browse></s:Body></s:Envelope>"#,
-        escape(&id)
+        concat!(
+            r#"<?xml version="1.0"?>"#,
+            r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" "#,
+            r#"s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">"#,
+            r#"<s:Body><u:Browse xmlns:u="{}1"><ObjectID>{}</ObjectID>"#,
+            "<BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter>",
+            "<StartingIndex>{}</StartingIndex><RequestedCount>100</RequestedCount>",
+            "<SortCriteria/></u:Browse></s:Body></s:Envelope>",
+        ),
+        TYPE,
+        escape(&id),
+        offset
     );
     let xml = request(&control, Some(body))?;
     let didl = field(&xml, "Result").ok_or("Missing directory listing")?;
@@ -336,7 +346,8 @@ fn loopback_directory() {
         let (_, peer) = udp.recv_from(&mut buf).unwrap();
         for host in ["http://192.168.1.99", &base] {
             let msg = format!(
-                "HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\nLocation: {host}/server.xml\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\
+                 Location: {host}/server.xml\r\n\r\n"
             );
             udp.send_to(msg.as_bytes(), peer).unwrap();
         }
@@ -357,7 +368,8 @@ fn loopback_directory() {
             }
             let body = match step {
                 0 => format!(
-                    "<service><serviceType>{TYPE}2</serviceType><controlURL>/browse</controlURL></service>"
+                    "<service><serviceType>{TYPE}2</serviceType>\
+                     <controlURL>/browse</controlURL></service>"
                 ),
                 1 => {
                     assert!(req.starts_with("POST /browse"));
@@ -369,9 +381,12 @@ fn loopback_directory() {
                 _ => {
                     assert!(req.contains("<ObjectID>a&amp;b</ObjectID>"));
                     format!(
-                        "<Result>{}</Result><NumberReturned>1</NumberReturned><TotalMatches>4</TotalMatches>",
+                        "<Result>{}</Result><NumberReturned>1</NumberReturned>\
+                         <TotalMatches>4</TotalMatches>",
                         escape(&format!(
-                            "<item><dc:title>Track</dc:title><res>http://192.168.1.99/bad</res><res>{base}/track.mp3?a=1&amp;b=2</res></item>"
+                            "<item><dc:title>Track</dc:title>\
+                             <res>http://192.168.1.99/bad</res>\
+                             <res>{base}/track.mp3?a=1&amp;b=2</res></item>"
                         ))
                     )
                 }

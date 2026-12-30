@@ -29,6 +29,24 @@ impl Adaptive {
             raw
         }
     }
+
+    fn blend_fields(&mut self, keep: usize, h: usize, stride: usize, src: &[u8]) {
+        for y in 0..h {
+            if self.mode == 2 && y % 2 == keep {
+                continue;
+            }
+            let a = if y == 0 { 1.min(h - 1) } else { y - 1 };
+            let b = if y + 1 == h { a } else { y + 1 };
+            for x in 0..stride {
+                let sum = src[a * stride + x] as u16 + src[b * stride + x] as u16;
+                self.output[y * stride + x] = if self.mode == 2 {
+                    sum.div_ceil(2) as u8
+                } else {
+                    ((sum + 2 * src[y * stride + x] as u16 + 2) / 4) as u8
+                };
+            }
+        }
+    }
     pub fn update(&mut self, index: usize, order: Option<usize>, w: usize, h: usize, src: &[u8]) {
         let Some(keep) = order.filter(|_| self.mode != 1) else {
             self.reset();
@@ -43,21 +61,7 @@ impl Adaptive {
         self.output.extend_from_slice(src);
         let stride = 3 * w;
         if self.mode >= 2 {
-            for y in 0..h {
-                if self.mode == 2 && y % 2 == keep {
-                    continue;
-                }
-                let a = if y == 0 { 1.min(h - 1) } else { y - 1 };
-                let b = if y + 1 == h { a } else { y + 1 };
-                for x in 0..stride {
-                    let sum = src[a * stride + x] as u16 + src[b * stride + x] as u16;
-                    self.output[y * stride + x] = if self.mode == 2 {
-                        ((sum + 1) / 2) as u8
-                    } else {
-                        ((sum + 2 * src[y * stride + x] as u16 + 2) / 4) as u8
-                    };
-                }
-            }
+            self.blend_fields(keep, h, stride, src);
             self.last = Some(index);
             return;
         }

@@ -1,5 +1,5 @@
+// Present scattered track segments as one seekable stream.
 use crate::system::MediaFile as File;
-// A stream scattered over a file, readable as if it were one.
 use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,

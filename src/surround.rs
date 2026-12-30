@@ -156,16 +156,16 @@ impl PartialEq<Vec<Pair>> for Pcm {
 #[test]
 fn channels_stay_with_their_pairs() {
     let all = |v: f32| -> Mixed { std::array::from_fn(|i| if i < 2 { v / 2. } else { v }) };
-    let check = |p: &Pcm, want: &[f32]| {
+    fn check(p: &Pcm, want: &[f32]) {
         assert_eq!(p.len(), want.len());
         for (i, &v) in want.iter().enumerate() {
             // Stereo parts count twice here to tell them apart.
             match p.full(i).unwrap_or(front(p[i])) {
-                [l, .., s] if s == 0. => assert_eq!((l * 2., p[i][0] * 2.), (v, v)),
+                [l, .., 0.] => assert_eq!((l * 2., p[i][0] * 2.), (v, v)),
                 [.., s] => assert_eq!((s, p[i][0] * 2.), (v, v)),
             }
         }
-    };
+    }
     let mut p = Pcm::default();
     p.extend_from_slice(&[[1.; 2], [2.; 2]]);
     assert!(!p.wide());
@@ -189,4 +189,21 @@ fn channels_stay_with_their_pairs() {
     assert!(q.is_empty() && !q.wide());
     q.add(false, [all(1.)]);
     assert!(q.len() == 1 && !q.wide());
+}
+
+#[test]
+fn stereo_between_surround_chunks_keeps_front_left_and_right() {
+    let mut pcm = Pcm::default();
+    pcm.push_full([1., -1.], [0.5; SPEAKERS]);
+    pcm.push([0.2, -0.3]);
+    let mut tail = Pcm::default();
+    tail.push_full([0., 0.], [0.75; SPEAKERS]);
+    pcm.append(&mut tail);
+    assert_eq!(pcm.full(1), Some(front([0.2, -0.3])));
+    assert_eq!(pcm.full(2), Some([0.75; SPEAKERS]));
+    assert_eq!(
+        pcm.part(1..3).unwrap().into_pairs(),
+        [[0.2, -0.3], [0., 0.]]
+    );
+    assert!(tail.is_empty() && !tail.wide());
 }

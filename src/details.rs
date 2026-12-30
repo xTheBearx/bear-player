@@ -241,10 +241,10 @@ pub fn details(path: &Path, media: Option<&mut Media>) -> Details {
     let mut out = Details::default();
     let s = out.section("File");
     s.location(path);
-    if !crate::network::remote(path) {
-        if let Ok(meta) = File::open(path).and_then(|f| f.metadata()) {
-            s.row("Size", bytes(meta.len()));
-        }
+    if !crate::network::remote(path)
+        && let Ok(meta) = File::open(path).and_then(|f| f.metadata())
+    {
+        s.row("Size", bytes(meta.len()));
     }
     let mut media = media;
     if let Some(m) = &mut media

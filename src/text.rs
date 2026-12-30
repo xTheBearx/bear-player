@@ -1,3 +1,4 @@
+// Parse subtitle cues, styles and local or remote playlist entries.
 use std::path::{Path, PathBuf};
 pub type Cue = (f64, f64, String);
 fn time(s: &str) -> Option<f64> {
@@ -149,6 +150,10 @@ pub(crate) fn styles(text: &str) -> std::collections::HashMap<String, String> {
 }
 #[test]
 fn named_style() {
-    let text = "[V4+ Styles]\nFormat: Name,Fontsize,PrimaryColour,Alignment\nStyle: Talk,28,&H00FFFF00,8\n[Events]\nDialogue: 0,0:00:01.25,0:00:02.50,Talk,,0,0,0,,Hello";
+    let text = "[V4+ Styles]\n\
+        Format: Name,Fontsize,PrimaryColour,Alignment\n\
+        Style: Talk,28,&H00FFFF00,8\n\
+        [Events]\n\
+        Dialogue: 0,0:00:01.25,0:00:02.50,Talk,,0,0,0,,Hello";
     assert_eq!(subtitles(text)[0].2, r"{\fs28\an8\1c&H00FFFF00}Hello");
 }

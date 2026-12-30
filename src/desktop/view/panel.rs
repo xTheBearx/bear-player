@@ -69,7 +69,7 @@ impl Bar<'_> {
                 x = r.x() + 31
             }
             let y = r.center().y + 4;
-            label(self.c, self.f, s, x, y, TEXT, color, n + 4);
+            label(self.c, self.f, s, (x, y), TEXT, color, n + 4);
             self.buttons.push((*r, *a))
         }
         width
@@ -98,10 +98,29 @@ impl Bar<'_> {
     /// The equalizer as a line across the frequencies, with a point for every
     /// band. Behind it stands the sound, before and after.
     fn line(&mut self, r: Rect, p: &Player) {
-        let (theme, sound) = (self.theme, &p.sound);
+        let sound = &p.sound;
         let (width, height) = (r.width() as f32, r.height() as f32);
         // The first and the last bar need more room than their points.
         let plate = rect(r.x() - 6, r.y(), r.width() as i32 + 12, r.height() as i32);
+        let level = |db: f32| r.y() as f32 + height * (12. - db) / 24.;
+        self.axes(r, plate);
+        let points = (0..sound.bands()).map(|i| {
+            let x = r.x() as f32 + width * across(sound.frequency(i));
+            (x, level(sound.band(i) as f32))
+        });
+        let points = points.collect::<Vec<_>>();
+        let rate = p.audio.spec().freq as f32;
+        let live = !sound.ear.quiet();
+
+        self.levels(r, p, rate, live);
+        self.curve(plate, &points);
+        self.markers(r, p, &points);
+        self.legend(r, p, rate, live);
+    }
+
+    fn axes(&mut self, r: Rect, plate: Rect) {
+        let theme = self.theme;
+        let (width, height) = (r.width() as f32, r.height() as f32);
         fill(self.c, plate, theme.window);
         let level = |db: f32| r.y() as f32 + height * (12. - db) / 24.;
         for db in [12, 6, 0, -6, -12] {
@@ -114,8 +133,7 @@ impl Bar<'_> {
                 self.c,
                 self.f,
                 &s,
-                plate.x() - 6 - n,
-                y + 4,
+                (plate.x() - 6 - n, y + 4),
                 11.,
                 theme.muted,
                 n + 4,
@@ -126,7 +144,7 @@ impl Bar<'_> {
             let s = signed(db);
             let n = measure(self.f, &s, 11.);
             let (x, y) = (r.x() - 36 + WIDE - n, loud(db as f32).round() as i32 + 4);
-            label(self.c, self.f, &s, x, y, 11., theme.muted, n + 4)
+            label(self.c, self.f, &s, (x, y), 11., theme.muted, n + 4)
         }
         for (hz, s) in [
             (20., "20"),
@@ -144,15 +162,14 @@ impl Bar<'_> {
             fill(self.c, rect(x, r.y(), 1, r.height() as i32), theme.edge);
             let n = measure(self.f, s, 11.);
             let y = r.bottom() + 16;
-            label(self.c, self.f, s, x - n / 2, y, 11., theme.muted, n + 4)
+            label(self.c, self.f, s, (x - n / 2, y), 11., theme.muted, n + 4)
         }
-        let points = (0..sound.bands()).map(|i| {
-            let x = r.x() as f32 + width * across(sound.frequency(i));
-            (x, level(sound.band(i) as f32))
-        });
-        let points = points.collect::<Vec<_>>();
-        let rate = p.audio.spec().freq as f32;
-        let live = !sound.ear.quiet();
+    }
+
+    fn levels(&mut self, r: Rect, p: &Player, rate: f32, live: bool) {
+        let (theme, sound) = (self.theme, &p.sound);
+        let (width, height) = (r.width() as f32, r.height() as f32);
+        let loud = |db: f32| r.y() as f32 + height * (db / FLOOR).clamp(0., 1.);
         for (i, &hz) in BANDS.iter().enumerate().filter(|_| live) {
             let before = sound.ear.level(i);
             let after = before + sound.response(hz, rate);
@@ -169,6 +186,9 @@ impl Bar<'_> {
                 look::frame(self.c, rect(x, a, 9, b - a), theme.muted)
             }
         }
+    }
+    fn curve(&mut self, plate: Rect, points: &[(f32, f32)]) {
+        let theme = self.theme;
         // Column by column, with soft edges, on a wider dark one.
         for (wide, color) in [(3., theme.window), (1., theme.accent)] {
             for x in plate.x()..plate.right() {
@@ -179,7 +199,7 @@ impl Bar<'_> {
                         (a.1 + slope * (x as f32 - a.0), slope)
                     }
                     (Some(a), None) => (a.1, 0.),
-                    (None, b) => (b.map_or(r.y() as f32, |b| b.1), 0.),
+                    (None, b) => (b.map_or(plate.y() as f32, |b| b.1), 0.),
                 };
                 let half = wide * (1. + slope * slope).sqrt();
                 let (mut a, mut b) = (y + 0.5 - half, y + 0.5 + half);
@@ -198,9 +218,12 @@ impl Bar<'_> {
                 }
             }
         }
+    }
+    fn markers(&mut self, r: Rect, p: &Player, points: &[(f32, f32)]) {
+        let (theme, sound) = (self.theme, &p.sound);
         let spot = |v: (f32, f32)| (v.0.round() as i32, v.1.round() as i32);
         let size = if sound.fine { 2 } else { 4 };
-        for &v in &points {
+        for &v in points {
             let (x, y) = spot(v);
             if !sound.fine {
                 look::round(self.c, rect(x - 6, y - 6, 13, 13), 6, theme.window)
@@ -217,6 +240,10 @@ impl Bar<'_> {
         let color = if focus { theme.ink } else { theme.muted };
         look::round(self.c, rect(x - 7, y - 7, 15, 15), 7, color);
         look::round(self.c, rect(x - 5, y - 5, 11, 11), 5, theme.accent);
+    }
+    fn legend(&mut self, r: Rect, p: &Player, rate: f32, live: bool) {
+        let band = p.band();
+        let (theme, sound) = (self.theme, &p.sound);
         let y = r.bottom() + 38;
         let (hz, db) = (sound.frequency(band), sound.band(band) as i32);
         let mut s = format!("{}   {} dB", hertz(hz), signed(db));
@@ -234,7 +261,7 @@ impl Bar<'_> {
                     fill(self.c, mark, color)
                 }
                 let n = measure(self.f, name, TEXT);
-                label(self.c, self.f, name, x + 15, y, TEXT, theme.muted, n + 4);
+                label(self.c, self.f, name, (x + 15, y), TEXT, theme.muted, n + 4);
                 x += n + 29
             }
             let i = if sound.fine { band } else { 3 * band + 2 };
@@ -245,11 +272,11 @@ impl Bar<'_> {
             }
         } else {
             let hint = "Drag a point, or draw across the frequencies";
-            label(self.c, self.f, hint, x, y, TEXT, theme.muted, 320)
+            label(self.c, self.f, hint, (x, y), TEXT, theme.muted, 320)
         }
         let n = measure(self.f, &s, TEXT);
         let x = r.x() - 36 + WIDE - n;
-        label(self.c, self.f, &s, x, y, TEXT, theme.ink, n + 4);
+        label(self.c, self.f, &s, (x, y), TEXT, theme.ink, n + 4);
         let r = rect(
             r.x() - 8,
             r.y() - 8,
@@ -269,10 +296,10 @@ impl Bar<'_> {
             _ => signed(v),
         };
         let y = r.center().y;
-        label(self.c, self.f, name, r.x(), y + 4, TEXT, theme.ink, room);
+        label(self.c, self.f, name, (r.x(), y + 4), TEXT, theme.ink, room);
         let n = measure(self.f, &value, TEXT);
         let x = r.right() - n;
-        label(self.c, self.f, &value, x, y + 4, TEXT, theme.ink, n + 4);
+        label(self.c, self.f, &value, (x, y + 4), TEXT, theme.ink, n + 4);
         let size = r.width() as i32 - room - 72;
         self.track(dial, (r.x() + room, y, size), p)
     }
@@ -288,7 +315,7 @@ impl Bar<'_> {
         if active {
             look::tick(self.c, x + 3, y + 12, theme.accent)
         }
-        label(self.c, self.f, s, x + 22, y + 16, TEXT, theme.ink, n + 4);
+        label(self.c, self.f, s, (x + 22, y + 16), TEXT, theme.ink, n + 4);
         self.buttons.push((r, a));
         r.width() as i32
     }
@@ -304,7 +331,7 @@ impl Bar<'_> {
         self.buttons.push((area, Action::Keep));
         let (x, right) = (x + 18, x + 18 + WIDE);
         let title = "Equalizer and effects";
-        label(self.c, self.f, title, x, y + 27, 13., theme.ink, 300);
+        label(self.c, self.f, title, (x, y + 27), 13., theme.ink, 300);
         let n = measure(self.f, "Reset sound", TEXT) + 24;
         let reset = Action::Sound(Control::Reset);
         self.button(rect(right - n, y + 10, n, 25), "Reset sound", reset, false);
@@ -326,8 +353,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             "Equalizer, dB",
-            x,
-            top + 16,
+            (x, top + 16),
             TEXT,
             theme.ink,
             200,
@@ -345,8 +371,7 @@ impl Bar<'_> {
             self.c,
             self.f,
             "Dynamics",
-            x,
-            top + 26,
+            (x, top + 26),
             TEXT,
             theme.ink,
             200,

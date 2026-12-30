@@ -88,7 +88,8 @@ fn scan(mut m: Media, start: Instant) -> Result<(), String> {
     }
     let elapsed = t.elapsed().as_secs_f64();
     println!(
-        "{frames} frames, {samples} sample pairs, {elapsed:.3}s elapsed, {:.2} fps, {:.2}x real time",
+        "{frames} frames, {samples} sample pairs, {elapsed:.3}s elapsed, \
+            {:.2} fps, {:.2}x real time",
         frames as f64 / elapsed,
         duration / elapsed
     );

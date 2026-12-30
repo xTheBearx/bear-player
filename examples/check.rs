@@ -1,3 +1,4 @@
+// Report the dimensions, sample rate and decoded lengths of local media.
 use bear_player::Media;
 fn main() {
     for p in std::env::args().skip(1) {

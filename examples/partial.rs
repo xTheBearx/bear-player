@@ -83,7 +83,8 @@ fn main() {
         println!(
             "{}",
             serde_json::json!({
-                "file": name, "error": error, "kept": kept.max(same) as f64 / steps as f64, "video": same as f64 / steps as f64,
+                "file": name, "error": error, "kept": kept.max(same) as f64 / steps as f64,
+                    "video": same as f64 / steps as f64,
                 "audio": heard as f64 / steps as f64, "duration": part.duration(),
                 "whole": duration, "missing": part.missing(), "map": good,
                 "notice": part.notice(),

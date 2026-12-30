@@ -111,7 +111,9 @@ pub fn estimate(b: &Block, samples: &[[i32; 4]]) -> Option<[i32; 6]> {
 vectorized! {
     /// Predict 8x8 samples from 15 rows of 15 reference samples. The result
     /// keeps `14 - round[0] - round[1]` fractional bits.
-    pub fn block(src: &[u16], stride: usize, frac: [i32; 2], s: Shear, round: [u32; 2], out: &mut [[i32; 8]; 8]) {
+    pub fn block(src: &[u16],
+        stride: usize,
+        frac: [i32; 2], s: Shear, round: [u32; 2], out: &mut [[i32; 8]; 8]) {
         let mut middle = [[0i32; 8]; 15];
         let half = 1 << round[0] >> 1;
         for (y, line) in middle.iter_mut().enumerate() {

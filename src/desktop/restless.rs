@@ -66,7 +66,8 @@ pub fn beat(p: &mut Player) {
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
         about: format!(
-            "menu {:?} scrub {} drag {:?} dial {:?} waiting {:?} busy {} compare {}/{} asking {} silent {} marks {:?} speed {} msg {:?}",
+            "menu {:?} scrub {} drag {:?} dial {:?} waiting {:?} busy {} \
+             compare {}/{} asking {} silent {} marks {:?} speed {} msg {:?}",
             p.ui.menu,
             p.ui.scrub,
             p.ui.drag,

@@ -1,3 +1,4 @@
+// Open remote media and stream radio packets through bounded buffers.
 #[path = "dash.rs"]
 mod dash;
 // curl provides HTTP and TLS transport only. All media parsing, indexing

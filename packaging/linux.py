@@ -19,8 +19,11 @@ binary = Path(sys.argv[1]) if sys.argv[1:] else target / "bear-player"
 # The program starts only with a C library that has all versions it names, even
 # if weak symbols alone use one. Only a version that is itself weak may be missing.
 versions = subprocess.check_output(["readelf", "--version-info", "--wide", binary], text=True)
-needs = [tuple(map(int, v.split("."))) for v, flags in
-         re.findall(r"Name: GLIBC_([0-9.]+)\s+Flags: (.*?)\s+Version:", versions) if "WEAK" not in flags]
+needs = [
+    tuple(map(int, v.split(".")))
+    for v, flags in re.findall(r"Name: GLIBC_([0-9.]+)\s+Flags: (.*?)\s+Version:", versions)
+    if "WEAK" not in flags
+]
 libc = ".".join(map(str, max(needs)))
 if sys.argv[1:] and max(needs) > (2, 19):
     raise SystemExit(f"The package for old systems would need glibc {libc}")
@@ -33,12 +36,23 @@ else:
     # What SDL opens when the player starts. It uses Wayland only if asked to, or
     # if there is no X11, and the graphics card if it can. The libXi of Ubuntu
     # 14.04 never gives back a lock, which stops the player at its first window.
-    screen = ("libx11-6, libxext6, libxcursor1, libxi6 (>= 2:1.7.4), libxfixes3, libxrandr2, libxss1, "
-              "libasound2 | libasound2t64, libpulse0")
-    more = ", libgl1 | libgl1-mesa-glx, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0"
+    screen = (
+        "libx11-6, libxext6, libxcursor1, libxi6 (>= 2:1.7.4), libxfixes3, libxrandr2, libxss1, "
+        "libasound2 | libasound2t64, libpulse0"
+    )
+    more = (
+        ", libgl1 | libgl1-mesa-glx, libwayland-client0, "
+        "libwayland-cursor0, libwayland-egl1, libxkbcommon0"
+    )
 with tempfile.TemporaryDirectory() as tmp:
     staging = Path(tmp) / "stage"
-    for name in ("DEBIAN", "usr/bin", "usr/share/applications", "usr/share/icons/hicolor/256x256/apps", "usr/share/doc/bear-player"):
+    for name in (
+        "DEBIAN",
+        "usr/bin",
+        "usr/share/applications",
+        "usr/share/icons/hicolor/256x256/apps",
+        "usr/share/doc/bear-player",
+    ):
         (staging / name).mkdir(parents=True)
     (staging / "DEBIAN/control").write_text(f"""Package: bear-player
 Version: {version}
@@ -46,7 +60,8 @@ Architecture: {arch}
 Maintainer: Bear Player project <noreply@github.com>
 Section: video
 Priority: optional
-Depends: {screen}, fonts-dejavu-core, libglib2.0-bin, shared-mime-info, curl, ca-certificates, libc6 (>= {libc}), libgcc-s1 | libgcc1
+Depends: {screen}, fonts-dejavu-core, libglib2.0-bin, shared-mime-info, curl, \
+ca-certificates, libc6 (>= {libc}), libgcc-s1 | libgcc1
 Recommends: zenity | kdialog{more}
 Description: Rust desktop media player with local playlists and captions
 """)
@@ -60,9 +75,20 @@ Terminal=false
 Categories=AudioVideo;Player;
 MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mpegurl;
 """)
-    shutil.copy(root / "packaging/icon.png", staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png")
+    shutil.copy(
+        root / "packaging/icon.png",
+        staging / "usr/share/icons/hicolor/256x256/apps/bear-player.png",
+    )
     shutil.copy2(binary, staging / "usr/bin/bear-player")
-    for file in ("README.md", "DECODERS.md", "STANDARDS.md", "ROADMAP.md", "LICENSE", "THIRD-PARTY.txt", "packaging/bindings.txt"):
+    for file in (
+        "README.md",
+        "DECODERS.md",
+        "STANDARDS.md",
+        "ROADMAP.md",
+        "LICENSE",
+        "THIRD-PARTY.txt",
+        "packaging/bindings.txt",
+    ):
         shutil.copy(root / file, staging / "usr/share/doc/bear-player")
     (staging / "usr/share/doc/bear-player/copyright").write_text("""Bear Player
 Copyright (C) 2026 xTheBearx and contributors
@@ -73,7 +99,18 @@ is in /usr/share/common-licenses/GPL-3. The notices of others are in
 THIRD-PARTY.txt beside this file.
 """)
     # Older systems cannot read what newer ones write by themselves.
-    subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--no-uniform-compression", "--build", staging, dest], check=True)
+    subprocess.run(
+        [
+            "dpkg-deb",
+            "--root-owner-group",
+            "-Zxz",
+            "--no-uniform-compression",
+            "--build",
+            staging,
+            dest,
+        ],
+        check=True,
+    )
     check = Path(tmp) / "verify"
     subprocess.run(["dpkg-deb", "--extract", dest, check], check=True)
     assert (check / "usr/bin/bear-player").read_bytes() == binary.read_bytes()

@@ -1,3 +1,4 @@
+// Decode spectral band replication and parametric stereo for AAC.
 mod ps;
 // MPEG-4 Audio SBR. Frequency boundaries use 64-channel QMF bins.
 use super::{

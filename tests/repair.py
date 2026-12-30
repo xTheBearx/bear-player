@@ -18,6 +18,7 @@ Groups, of which a WORD selects one, or the cases whose names contain it:
 A repaired file must decode to the same pictures and sound with FFmpeg. Only
 when the depth of colours has to be guessed they may differ a little.
 """
+
 import os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -26,12 +27,30 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "target/release/examples/repair"
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
-X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error"]
+X265 = [
+    "-c:v",
+    "libx265",
+    "-preset",
+    "ultrafast",
+    "-pix_fmt",
+    "yuv420p",
+    "-x265-params",
+    "log-level=error",
+]
 AAC = ["-c:a", "aac"]
 CASES = {
     "avc-aac.mp4": [*X264, *AAC],
     "avc-mono.mp4": [*X264, *AAC, "-ac", "1"],
-    "avc-bframes.mov": [*X264, "-bf", "4", "-x264-params", "b-pyramid=normal:ref=4:slices=3", *AAC, "-ac", "6"],
+    "avc-bframes.mov": [
+        *X264,
+        "-bf",
+        "4",
+        "-x264-params",
+        "b-pyramid=normal:ref=4:slices=3",
+        *AAC,
+        "-ac",
+        "6",
+    ],
     "avc-fields.mp4": [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *AAC],
     "avc-pcm.mov": [*X264, "-bf", "0", "-c:a", "pcm_s16le"],
     "avc-pcm24.mov": [*X264, "-c:a", "pcm_s24be", "-ac", "2"],
@@ -41,7 +60,18 @@ CASES = {
     "avc-silent.mp4": [*X264, "-an"],
     "avc-timecode.mov": [*X264, "-timecode", "01:00:00:00", *AAC],
     "hevc-aac.mp4": [*X265, *AAC],
-    "hevc-pcm.mov": ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:bframes=3", "-c:a", "pcm_s16le"],
+    "hevc-pcm.mov": [
+        "-c:v",
+        "libx265",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p10le",
+        "-x265-params",
+        "log-level=error:bframes=3",
+        "-c:a",
+        "pcm_s16le",
+    ],
     "prores-pcm.mov": ["-c:v", "prores_ks", "-profile:v", "1", "-c:a", "pcm_s16le"],
     "jpeg-pcm.mov": ["-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"],
     "aac.m4a": ["-vn", *AAC],
@@ -52,31 +82,204 @@ BARE = ["-bsf:v", "filter_units=remove_types=6"]
 BARE5 = ["-bsf:v", "filter_units=remove_types=39"]
 SEARCH = {
     "avc-1080p25": ("1920x1080", 25, 48000, [*X264, *BARE, *AAC]),
-    "avc-1080p30-medium": ("1920x1080", "30000/1001", 48000, ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", *BARE, *AAC]),
+    "avc-1080p30-medium": (
+        "1920x1080",
+        "30000/1001",
+        48000,
+        ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", *BARE, *AAC],
+    ),
     "avc-720p60-44k": ("1280x720", 60, 44100, [*X264, *BARE, *AAC]),
-    "avc-2160p24": ("3840x2160", 24, 48000, ["-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p", *BARE, *AAC]),
+    "avc-2160p24": (
+        "3840x2160",
+        24,
+        48000,
+        ["-c:v", "libx264", "-preset", "superfast", "-pix_fmt", "yuv420p", *BARE, *AAC],
+    ),
     "avc-portrait-main": ("1080x1920", 30, 44100, [*X264, "-profile:v", "main", *BARE, *AAC]),
     "avc-480p-baseline": ("640x480", 25, 48000, [*X264, "-profile:v", "baseline", *BARE, *AAC]),
     "avc-480p-cavlc-high": ("640x480", 30, 48000, [*X264, "-x264-params", "cabac=0", *BARE, *AAC]),
     "avc-720p-nob-bitrate": ("1280x720", 30, 48000, [*X264, "-bf", "0", "-b:v", "3M", *BARE, *AAC]),
-    "avc-720p-slow": ("1280x720", 25, 48000, ["-c:v", "libx264", "-preset", "slow", "-pix_fmt", "yuv420p", *BARE, *AAC]),
-    "avc-1080i": ("1920x1080", 25, 48000, [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *BARE, *AAC]),
-    "avc-576i-slices": ("720x576", 25, 48000, [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:slices=4", *BARE, *AAC]),
+    "avc-720p-slow": (
+        "1280x720",
+        25,
+        48000,
+        ["-c:v", "libx264", "-preset", "slow", "-pix_fmt", "yuv420p", *BARE, *AAC],
+    ),
+    "avc-1080i": (
+        "1920x1080",
+        25,
+        48000,
+        [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1", *BARE, *AAC],
+    ),
+    "avc-576i-slices": (
+        "720x576",
+        25,
+        48000,
+        [*X264, "-flags", "+ildct+ilme", "-x264-params", "interlaced=1:slices=4", *BARE, *AAC],
+    ),
     "avc-odd-size": ("854x480", 30, 48000, [*X264, *BARE, *AAC]),
-    "openh264-720p": ("1280x720", 30, 48000, ["-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v", "3M", *BARE, *AAC]),
-    "openh264-1080p-cabac": ("1920x1080", 30, 44100, ["-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v", "6M", "-coder", "cabac", *BARE, *AAC]),
+    "openh264-720p": (
+        "1280x720",
+        30,
+        48000,
+        ["-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v", "3M", *BARE, *AAC],
+    ),
+    "openh264-1080p-cabac": (
+        "1920x1080",
+        30,
+        44100,
+        [
+            "-c:v",
+            "libopenh264",
+            "-pix_fmt",
+            "yuv420p",
+            "-b:v",
+            "6M",
+            "-coder",
+            "cabac",
+            *BARE,
+            *AAC,
+        ],
+    ),
     "hevc-1080p25": ("1920x1080", 25, 48000, [*X265, *BARE5, *AAC]),
-    "hevc-720p30-medium": ("1280x720", 30, 48000, ["-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", *BARE5, *AAC]),
-    "hevc-2160p24-10": ("3840x2160", 24, 48000, ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error", *BARE5, *AAC]),
-    "hevc-portrait-nowpp": ("1080x1920", 30, 44100, ["-c:v", "libx265", "-preset", "fast", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error:wpp=0", *BARE5, *AAC]),
-    "hevc-480p-slow": ("640x480", 25, 48000, ["-c:v", "libx265", "-preset", "slow", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", *BARE5, *AAC]),
-    "kvazaar-720p": ("1280x720", 30, 48000, ["-c:v", "libkvazaar", "-pix_fmt", "yuv420p", *BARE5, *AAC]),
-    "kvazaar-720p-bare": ("1280x720", 30, 48000, ["-c:v", "libkvazaar", "-pix_fmt", "yuv420p", "-bsf:v", "filter_units=remove_types=32-34|39", *AAC]),
-    "avc-inband": ("1280x720", 25, 48000, [*X264, "-tag:v", "avc3", "-bsf:v", "filter_units=remove_types=6,dump_extra=freq=keyframe", *AAC]),
-    "hevc-inband": ("1280x720", 25, 48000, [*X265, "-tag:v", "hev1", "-bsf:v", "filter_units=remove_types=39,dump_extra=freq=keyframe", *AAC]),
-    "avc-told": ("1280x720", 25, 48000, ["-c:v", "libx264", "-preset", "slower", "-pix_fmt", "yuv420p", *AAC]),
-    "hevc-told": ("1280x720", 25, 48000, ["-c:v", "libx265", "-preset", "slow", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error",
-                                           "-bsf:v", "dump_extra=freq=keyframe,filter_units=remove_types=32-34", *AAC]),
+    "hevc-720p30-medium": (
+        "1280x720",
+        30,
+        48000,
+        [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "medium",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+            *BARE5,
+            *AAC,
+        ],
+    ),
+    "hevc-2160p24-10": (
+        "3840x2160",
+        24,
+        48000,
+        [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-x265-params",
+            "log-level=error",
+            *BARE5,
+            *AAC,
+        ],
+    ),
+    "hevc-portrait-nowpp": (
+        "1080x1920",
+        30,
+        44100,
+        [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "fast",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error:wpp=0",
+            *BARE5,
+            *AAC,
+        ],
+    ),
+    "hevc-480p-slow": (
+        "640x480",
+        25,
+        48000,
+        [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "slow",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+            *BARE5,
+            *AAC,
+        ],
+    ),
+    "kvazaar-720p": (
+        "1280x720",
+        30,
+        48000,
+        ["-c:v", "libkvazaar", "-pix_fmt", "yuv420p", *BARE5, *AAC],
+    ),
+    "kvazaar-720p-bare": (
+        "1280x720",
+        30,
+        48000,
+        [
+            "-c:v",
+            "libkvazaar",
+            "-pix_fmt",
+            "yuv420p",
+            "-bsf:v",
+            "filter_units=remove_types=32-34|39",
+            *AAC,
+        ],
+    ),
+    "avc-inband": (
+        "1280x720",
+        25,
+        48000,
+        [
+            *X264,
+            "-tag:v",
+            "avc3",
+            "-bsf:v",
+            "filter_units=remove_types=6,dump_extra=freq=keyframe",
+            *AAC,
+        ],
+    ),
+    "hevc-inband": (
+        "1280x720",
+        25,
+        48000,
+        [
+            *X265,
+            "-tag:v",
+            "hev1",
+            "-bsf:v",
+            "filter_units=remove_types=39,dump_extra=freq=keyframe",
+            *AAC,
+        ],
+    ),
+    "avc-told": (
+        "1280x720",
+        25,
+        48000,
+        ["-c:v", "libx264", "-preset", "slower", "-pix_fmt", "yuv420p", *AAC],
+    ),
+    "hevc-told": (
+        "1280x720",
+        25,
+        48000,
+        [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "slow",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error",
+            "-bsf:v",
+            "dump_extra=freq=keyframe,filter_units=remove_types=32-34",
+            *AAC,
+        ],
+    ),
 }
 XVID = ["-c:v", "libxvid", "-bf", "2", "-g", "30", "-q:v", "4"]
 DIVX3 = ["-c:v", "msmpeg4", "-g", "30", "-q:v", "4"]
@@ -87,12 +290,34 @@ ISLANDS = {
     "avc-aac.mp4": [*X264, "-g", "30", *AAC],
     "avc-pcm.mov": [*X264, "-g", "25", "-c:a", "pcm_s16le"],
     "hevc-aac.mp4": [*X265, "-g", "30", *AAC],
-    "avc-inband.mp4": [*X264, "-g", "30", "-tag:v", "avc3", "-bsf:v", "dump_extra=freq=keyframe", *AAC],
+    "avc-inband.mp4": [
+        *X264,
+        "-g",
+        "30",
+        "-tag:v",
+        "avc3",
+        "-bsf:v",
+        "dump_extra=freq=keyframe",
+        *AAC,
+    ],
     "avc-aac.ts": [*X264, "-g", "30", *AAC],
     "mpeg2-ac3.ts": ["-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "ac3"],
     "mpeg2-mp2.mpg": ["-c:v", "mpeg2video", "-q:v", "4", "-g", "15", "-c:a", "mp2"],
     "avc-aac.mkv": [*X264, "-g", "30", *AAC],
-    "vp9-opus.webm": ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "2M", "-g", "30", "-c:a", "libopus"],
+    "vp9-opus.webm": [
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-b:v",
+        "2M",
+        "-g",
+        "30",
+        "-c:a",
+        "libopus",
+    ],
     "jpeg-pcm.avi": ["-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"],
     "avc-mp3.avi": [*X264, "-g", "30", "-bf", "0", "-c:a", "libmp3lame"],
     "xvid-mp3.avi": [*XVID, "-c:a", "libmp3lame"],
@@ -117,16 +342,50 @@ def run(*command):
 
 def record(path, seed, seconds, options, size="640x360", fps=30, rate=48000):
     # Motion, detail and noise that are the same for every encoder.
-    r = run(FFMPEG, "-nostdin", "-v", "error", "-y",
-            "-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d={seconds},rotate={seed}*0.1,noise=alls=6:all_seed={seed}",
-            "-f", "lavfi", "-i", f"anoisesrc=r={rate}:a=0.2:seed={seed}:d={seconds},aformat=channel_layouts=stereo",
-            *options, "-threads", "2", path)
+    r = run(
+        FFMPEG,
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc2=s={size}:r={fps}:d={seconds},rotate={seed}*0.1,noise=alls=6:all_seed={seed}",
+        "-f",
+        "lavfi",
+        "-i",
+        f"anoisesrc=r={rate}:a=0.2:seed={seed}:d={seconds},aformat=channel_layouts=stereo",
+        *options,
+        "-threads",
+        "2",
+        path,
+    )
     assert path.exists() and path.stat().st_size, r.stderr
 
 
 def digest(path, stream):
-    r = run("ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-flags", "+bitexact", "-i", path, "-map", stream,
-            "-fps_mode", "passthrough", "-f", "framehash", "-hash", "crc32", "-")
+    r = run(
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-threads",
+        "2",
+        "-flags",
+        "+bitexact",
+        "-i",
+        path,
+        "-map",
+        stream,
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "framehash",
+        "-hash",
+        "crc32",
+        "-",
+    )
     rows = [l.split(",") for l in r.stdout.splitlines() if l and l[0] != "#"]
     return [x[-1].strip() for x in rows], r.stderr.strip()[:200]
 
@@ -134,9 +393,9 @@ def digest(path, stream):
 def boxes(data):
     pos = 0
     while pos + 8 <= len(data):
-        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        size, kind = struct.unpack(">I4s", data[pos : pos + 8])
         if size == 1:
-            size = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+            size = struct.unpack(">Q", data[pos + 8 : pos + 16])[0]
         yield kind, pos, size
         pos += max(size, 8)
 
@@ -146,19 +405,33 @@ def cut(source, target, keep=1.0):
     data = source.read_bytes()
     parts = {kind: pos for kind, pos, _ in boxes(data)}
     place = parts[b"mdat"]
-    data = bytearray(data[:parts[b"moov"]])
-    data[place:place + 4] = bytes(4)
-    target.write_bytes(data[:int(place + (len(data) - place) * keep)])
+    data = bytearray(data[: parts[b"moov"]])
+    data[place : place + 4] = bytes(4)
+    target.write_bytes(data[: int(place + (len(data) - place) * keep)])
 
 
 def seconds_of(path, stream):
-    r = run("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "stream=duration", "-of", "csv=p=0", path)
+    r = run(
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        stream,
+        "-show_entries",
+        "stream=duration",
+        "-of",
+        "csv=p=0",
+        path,
+    )
     return float(r.stdout.split()[0].strip(",") or 0) if r.stdout.split() else 0
 
 
 def likeness(whole, out):
     """How close the pictures are, in decibels."""
-    form = "[0:v]settb=1/25,setpts=N,format=yuv420p[a];[1:v]settb=1/25,setpts=N,format=yuv420p[b];[a][b]psnr=shortest=1"
+    form = (
+        "[0:v]settb=1/25,setpts=N,format=yuv420p[a];"
+        "[1:v]settb=1/25,setpts=N,format=yuv420p[b];[a][b]psnr=shortest=1"
+    )
     r = run("ffmpeg", "-nostdin", "-i", whole, "-i", out, "-lavfi", form, "-f", "null", "-")
     found = re.findall(r"average:([0-9.inf]+)", r.stderr)
     return float(found[-1]) if found else 0
@@ -179,11 +452,13 @@ def compare(whole, out, keep, options, seconds, close=False):
         if kind == "v":
             n = round(len(want) * keep)
             # The last ones may lack their references.
-            same = have[:-4] == want[:len(have) - 4]
+            same = have[:-4] == want[: len(have) - 4]
             near = likeness(whole, out) if close and not same else 0
             if not same and near < 25 or len(have) < n * 0.9 - 8:
                 equal = sum(a == b for a, b in zip(want, have))
-                faults.append(f"{keep} v: {len(have)} of {n} pictures, {equal} equal, {near:.0f} dB")
+                faults.append(
+                    f"{keep} v: {len(have)} of {n} pictures, {equal} equal, {near:.0f} dB"
+                )
         elif "pcm" in str(options):
             found = seconds_of(out, "a")
             if abs(found - seconds * keep) > 1:
@@ -203,7 +478,12 @@ def compare(whole, out, keep, options, seconds, close=False):
 def repair(bad, good, out):
     start = time.time()
     try:
-        r = subprocess.run([str(c) for c in [TOOL, bad, *([good] if good else []), out]], capture_output=True, text=True, timeout=200)
+        r = subprocess.run(
+            [str(c) for c in [TOOL, bad, *([good] if good else []), out]],
+            capture_output=True,
+            text=True,
+            timeout=200,
+        )
     except subprocess.TimeoutExpired:
         return 1, "no result after 200 s", 200
     return r.returncode, r.stdout.strip() + r.stderr.strip()[-300:], time.time() - start
@@ -233,7 +513,9 @@ def recovery(mode, name, folder):
         if code:
             faults.append(f"{keep}: {text}")
         else:
-            faults += compare(whole, out, keep, options, 6, mode == "alone" and "yuv420p10le" in options)
+            faults += compare(
+                whole, out, keep, options, 6, mode == "alone" and "yuv420p10le" in options
+            )
     return faults, notes
 
 
@@ -246,9 +528,26 @@ def search(name, folder):
     record(whole, 2, seconds, options, size, fps, rate)
     cut(whole, bad)
     code, text, took = repair(bad, None, out)
-    faults = [text] if code else compare(whole, out, 1.0, options, seconds, "yuv420p10le" in options or "bare" in name)
-    rates = [run("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height,avg_frame_rate",
-                 "-of", "csv=p=0", p).stdout.strip() for p in [whole, out]]
+    faults = (
+        [text]
+        if code
+        else compare(whole, out, 1.0, options, seconds, "yuv420p10le" in options or "bare" in name)
+    )
+    rates = [
+        run(
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate",
+            "-of",
+            "csv=p=0",
+            p,
+        ).stdout.strip()
+        for p in [whole, out]
+    ]
     # Short recordings do not tell rates apart that differ by a thousandth.
     size, pace = [[r.rsplit(",", 1)[0] for r in rates], [eval(r.rsplit(",", 1)[1]) for r in rates]]
     if not faults and (size[0] != size[1] or abs(pace[0] / pace[1] - 1) > 0.0015):
@@ -258,20 +557,62 @@ def search(name, folder):
 
 def packets(path, stream):
     """Position, time, key and digest of the packets of a file."""
-    r = run("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
-            "packet=pts_time,pos,size,flags,data_hash", "-show_data_hash", "crc32", "-of", "csv=p=0", path)
+    r = run(
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        stream,
+        "-show_entries",
+        "packet=pts_time,pos,size,flags,data_hash",
+        "-show_data_hash",
+        "crc32",
+        "-of",
+        "csv=p=0",
+        path,
+    )
     out = []
     for line in r.stdout.splitlines():
         f = line.split(",")
         if len(f) >= 5:
-            out.append((float(f[0]) if f[0] != "N/A" else float("nan"), int(f[1]), int(f[2]) if f[2] != "N/A" else None, "K" in f[3], f[4]))
+            out.append(
+                (
+                    float(f[0]) if f[0] != "N/A" else float("nan"),
+                    int(f[1]),
+                    int(f[2]) if f[2] != "N/A" else None,
+                    "K" in f[3],
+                    f[4],
+                )
+            )
     return out
 
 
 def pictures(path):
     """Digests of the pictures with their times."""
-    r = run("ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-flags", "+bitexact", "-i", path, "-map", "0:v",
-            "-fps_mode", "passthrough", "-copyts", "-enc_time_base", "1:90000", "-f", "framehash", "-hash", "crc32", "-")
+    r = run(
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-threads",
+        "2",
+        "-flags",
+        "+bitexact",
+        "-i",
+        path,
+        "-map",
+        "0:v",
+        "-fps_mode",
+        "passthrough",
+        "-copyts",
+        "-enc_time_base",
+        "1:90000",
+        "-f",
+        "framehash",
+        "-hash",
+        "crc32",
+        "-",
+    )
     rows = [l.split(",") for l in r.stdout.splitlines() if l and l[0] != "#"]
     return [(int(x[2]) / 90000, x[-1].strip()) for x in rows], r.stderr.strip()[:200]
 
@@ -285,26 +626,20 @@ def noise(kind, n, other, rng):
     out = b""
     while len(out) < n:
         i = rng.randrange(0, max(1, len(other) - 65536), 4096)
-        out += other[i:i + 4096 * rng.randint(4, 16)]
+        out += other[i : i + 4096 * rng.randint(4, 16)]
     return out[:n]
 
 
-def islands(name, folder):
-    """Short stretches between other data."""
+def damaged_islands(name, whole, other, rng):
     options = ISLANDS[name]
     end = pathlib.Path(name).suffix
-    rng = random.Random(name)
-    whole, other, good = (folder / f"i-{name}-{n}{end}" for n in ["whole", "other", "good"])
-    record(whole, 2, 20, options)
-    record(other, 5, 6, options, "480x270", 25)
-    record(good, 1, 3, options)
     data, stale = whole.read_bytes(), other.read_bytes()
     limits = [0, len(data)]
     if end in (".mp4", ".mov"):
         media = next((p, n) for k, p, n in boxes(data) if k == b"mdat")
         limits = [media[0] + 16, sum(media)]
         i, n = next((p, n) for k, p, n in boxes(stale) if k == b"mdat")
-        stale = stale[i + 16:i + n]
+        stale = stale[i + 16 : i + n]
     if "-vn" in options or "-an" in options:
         # Without a container, pieces of another file are as good as the rest.
         stale = rng.randbytes(len(stale))
@@ -314,7 +649,7 @@ def islands(name, folder):
     # The islands lie far apart after long damage.
     damaged = b"" if rng.random() < 0.5 else data[:300]
     if "-front" in name:
-        damaged = data[:data.index(b"movi") + 4]
+        damaged = data[: data.index(b"movi") + 4]
     elif name in BLIND:
         damaged = b""
     elif "-torn" in name:
@@ -327,6 +662,12 @@ def islands(name, folder):
         damaged += data[a:b]
         places.append((a, b))
     damaged += noise(0, 5_000_000, stale, rng)
+    return damaged, places, n
+
+
+def island_reference(name, whole, folder, places):
+    options = ISLANDS[name]
+    end = pathlib.Path(name).suffix
     # A new file has other headers around the sound of streams.
     plain = whole
     if end in (".ts", ".mpg"):
@@ -342,6 +683,57 @@ def islands(name, folder):
         inside = [p for p in source if p[2] is not None and a <= p[2] < b - p[1] * 1.1 - 400]
         keys = [i for i, p in enumerate(inside) if p[3]]
         expected += len(inside) - keys[0] if keys else 0
+    return shown, sound, expected
+
+
+def check_packets(out, sound, share, label):
+    have = [p[4] for p in packets(out, "a")]
+    wrong = sum(h not in sound for h in have)
+    if wrong > 6 or not 0.9 < len(have) / len(sound) / share < 1.05:
+        return f"{label}: {len(have)} of {len(sound) * share:.0f} packets, {wrong} wrong"
+    return None
+
+
+def check_pictures(out, shown, expected, places, label):
+    faults = []
+    have, errors = pictures(out)
+    if errors:
+        faults.append(f"{label}: {errors}")
+    # Every picture is one of the original, in order. The last ones
+    # before a join may lack their references.
+    known = {h: t for t, h in shown}
+    wrong = sum(h not in known for _, h in have)
+    times = [(t, known[h]) for t, h in have if h in known]
+    if (
+        wrong > 2 * len(places)
+        or len(have) < expected * 0.9
+        or any(a[1] > b[1] for a, b in zip(times, times[1:]))
+    ):
+        faults.append(f"{label}: {len(have)} pictures of about {expected}, {wrong} wrong")
+    return faults, times, len(have), wrong
+
+
+def sound_shifts(out, sound, times):
+    # Sound must keep its distance to the pictures.
+    shifts = []
+    for t, _, _, _, h in packets(out, "a"):
+        if h in sound and times:
+            near = min(times, key=lambda p: abs(p[0] - t))
+            shifts.append((t - sound[h]) - (near[0] - near[1]))
+    return sorted(shifts)
+
+
+def islands(name, folder):
+    """Short stretches between other data."""
+    options = ISLANDS[name]
+    end = pathlib.Path(name).suffix
+    rng = random.Random(name)
+    whole, other, good = (folder / f"i-{name}-{n}{end}" for n in ["whole", "other", "good"])
+    record(whole, 2, 20, options)
+    record(other, 5, 6, options, "480x270", 25)
+    record(good, 1, 3, options)
+    damaged, places, n = damaged_islands(name, whole, other, rng)
+    shown, sound, expected = island_reference(name, whole, folder, places)
     faults, notes = [], []
     for healthy in [None, good]:
         place = folder / f"i-{name}-{'given' if healthy else 'alone'}"
@@ -362,33 +754,22 @@ def islands(name, folder):
         if not out.exists():
             out = next(p for p in place.iterdir() if p.stem.startswith("out"))
         if "-vn" in options:
-            have = [p[4] for p in packets(out, "a")]
-            wrong = sum(h not in sound for h in have)
             share = sum(b - a for a, b in places) / n
-            if wrong > 6 or not 0.9 < len(have) / len(sound) / share < 1.05:
-                faults.append(f"{label}: {len(have)} of {len(sound) * share:.0f} packets, {wrong} wrong")
+            issue = check_packets(out, sound, share, label)
+            if issue:
+                faults.append(issue)
             continue
-        have, errors = pictures(out)
-        if errors:
-            faults.append(f"{label}: {errors}")
-        # Every picture is one of the original, in order. The last ones
-        # before a join may lack their references.
-        known = {h: t for t, h in shown}
-        wrong = sum(h not in known for _, h in have)
-        times = [(t, known[h]) for t, h in have if h in known]
-        if wrong > 2 * len(places) or len(have) < expected * 0.9 or any(a[1] > b[1] for a, b in zip(times, times[1:])):
-            faults.append(f"{label}: {len(have)} pictures of about {expected}, {wrong} wrong")
-        # Sound must keep its distance to the pictures.
-        shifts = []
-        for t, _, _, _, h in packets(out, "a"):
-            if h in sound and times:
-                near = min(times, key=lambda p: abs(p[0] - t))
-                shifts.append((t - sound[h]) - (near[0] - near[1]))
+        issues, times, count, wrong = check_pictures(out, shown, expected, places, label)
+        faults.extend(issues)
+        shifts = sound_shifts(out, sound, times)
         if shifts:
-            shifts.sort()
-            if max(abs(shifts[len(shifts) // 20]), abs(shifts[-1 - len(shifts) // 20])) > 0.08:
-                faults.append(f"{label}: sound is off by {shifts[len(shifts) // 20]:.3f} to {shifts[-1 - len(shifts) // 20]:.3f} s")
-            notes.append(f"{label}: {len(have)} of {expected} pictures, {wrong} wrong, sound off by {shifts[len(shifts) // 2]:.3f} s")
+            low, high = shifts[len(shifts) // 20], shifts[-1 - len(shifts) // 20]
+            if max(abs(low), abs(high)) > 0.08:
+                faults.append(f"{label}: sound is off by {low:.3f} to {high:.3f} s")
+            notes.append(
+                f"{label}: {count} of {expected} pictures, {wrong} wrong, "
+                f"sound off by {shifts[len(shifts) // 2]:.3f} s"
+            )
         elif "pcm" not in str(options) and "-an" not in options:
             faults.append(f"{label}: no sound")
     return faults, notes
@@ -407,8 +788,8 @@ def large(name, folder):
     with open(bad, "wb") as f:
         block = rng.randbytes(64 << 20)
         for i in range(20):
-            f.write(block[i * 7919:])
-        f.write(data[place + 16:place + size])
+            f.write(block[i * 7919 :])
+        f.write(data[place + 16 : place + size])
         f.seek(1 << 30, 1)
         f.write(block[:9_999_999])
     length = bad.stat().st_size
@@ -433,20 +814,31 @@ GROUPS = {
 }
 
 
-def main():
-    words = sys.argv[1:]
-    verbose = "-v" in words
+def select_jobs(words):
     words = [w for w in words if w != "-v"]
     groups = [w for w in words if w in GROUPS] or [g for g in GROUPS if g != "large"]
     words = [w for w in words if w not in GROUPS]
     jobs = [(g, n) for g in groups for n in GROUPS[g][0] if not words or any(w in n for w in words)]
+    return available_jobs(jobs)
+
+
+def available_jobs(jobs):
     # Few builds of FFmpeg have every encoder.
-    known = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout.split()
+    known = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True
+    ).stdout.split()
     for encoder in ("libopenh264", "libkvazaar"):
         lost = [j for j in jobs if encoder[3:] in j[1] and encoder not in known]
         if lost:
             jobs = [j for j in jobs if j not in lost]
             print(f"skip  {len(lost)} files, as FFmpeg has no {encoder}")
+    return jobs
+
+
+def main():
+    words = sys.argv[1:]
+    verbose = "-v" in words
+    jobs = select_jobs(words)
     folder = pathlib.Path(tempfile.mkdtemp())
     failed = 0
 
@@ -455,6 +847,7 @@ def main():
             return *job, *GROUPS[job[0]][1](job[1], folder)
         except Exception as e:
             return *job, [f"{type(e).__name__}: {e}"], []
+
     try:
         if any(g == "near" for g, _ in jobs):
             record(folder / "other0.mp4", 7, 2, [*X264, "-preset", "slow", *AAC], "480x270")
@@ -462,7 +855,15 @@ def main():
         with ThreadPoolExecutor(2) as pool:
             for group, name, faults, notes in pool.map(work, jobs):
                 failed += bool(faults)
-                print("FAIL" if faults else "ok  ", group, name, *faults, *(notes if verbose or faults else []), sep="  ", flush=True)
+                print(
+                    "FAIL" if faults else "ok  ",
+                    group,
+                    name,
+                    *faults,
+                    *(notes if verbose or faults else []),
+                    sep="  ",
+                    flush=True,
+                )
     finally:
         shutil.rmtree(folder)
     print(f"{len(jobs) - failed} of {len(jobs)} repaired")

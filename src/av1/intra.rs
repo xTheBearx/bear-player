@@ -293,7 +293,9 @@ vectorized! {
             }
         }
     }
-    fn paeth(out: &mut [u16], stride: usize, w: usize, h: usize, above: &[u16], left: &[u16], corner: u16) {
+    fn paeth(out: &mut [u16],
+        stride: usize,
+        w: usize, h: usize, above: &[u16], left: &[u16], corner: u16) {
         let c = corner as i32;
         for (line, &l) in out.chunks_mut(stride).zip(&left[..h]) {
             let l = l as i32;
@@ -490,12 +492,16 @@ fn angular(
 }
 vectorized! {
     /// Project samples from one edge, each line further along it.
-    fn slant(out: &mut [u16], stride: usize, w: usize, h: usize, edge: &[u16], step: i32, up: bool) {
+    fn slant(out: &mut [u16],
+        stride: usize,
+        w: usize, h: usize, edge: &[u16], step: i32, up: bool) {
         for (i, line) in out.chunks_mut(stride).take(h).enumerate() {
             let at = (i as i32 + 1) * step;
             let base = (at >> (6 - up as i32)) as usize;
             let shift = (((at << up as i32) >> 1) & 31) as u32;
-            let mix = |a: u16, b: u16| ((a as u32 * (32 - shift) + b as u32 * shift + 16) >> 5) as u16;
+            let mix = |a: u16, b: u16| {
+                ((a as u32 * (32 - shift) + b as u32 * shift + 16) >> 5) as u16
+            };
             let line = &mut line[..w];
             if up {
                 let edge = &edge[base..][..2 * w];
@@ -525,7 +531,8 @@ vectorized! {
                 let at = (i << 6) - (j as i32 + 1) * dy;
                 let base = (AT as i32 + (at >> (6 - u))) as usize;
                 let shift = (((at << u) >> 1) & 31) as u32;
-                *v = ((side[base] as u32 * (32 - shift) + side[base + 1] as u32 * shift + 16) >> 5) as u16;
+                *v = ((side[base] as u32 * (32 - shift)
+                    + side[base + 1] as u32 * shift + 16) >> 5) as u16;
             }
             if first == w {
                 continue;
@@ -534,7 +541,9 @@ vectorized! {
             let at = ((first as i32) << 6) - from;
             let base = (AT as i32 + (at >> (6 - u))) as usize;
             let shift = (((at << u) >> 1) & 31) as u32;
-            let mix = |a: u16, b: u16| ((a as u32 * (32 - shift) + b as u32 * shift + 16) >> 5) as u16;
+            let mix = |a: u16, b: u16| {
+                ((a as u32 * (32 - shift) + b as u32 * shift + 16) >> 5) as u16
+            };
             let line = &mut line[first..w];
             if up[0] {
                 for (v, e) in line.iter_mut().zip(top[base..].chunks_exact(2)) {

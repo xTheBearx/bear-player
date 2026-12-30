@@ -1,3 +1,4 @@
+// Check font parsing, layout and glyph rendering.
 use super::*;
 /// A font with one table each. All letters are glyph 1.
 fn font(glyphs: &[Vec<u8>], units: u16) -> Vec<u8> {

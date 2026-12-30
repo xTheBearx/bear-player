@@ -15,7 +15,42 @@ fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
     }
     None
 }
+
+/// The picture requested and the closest substitute seen before it.
+struct Search {
+    index: usize,
+    last: Option<Pixels>,
+    absent: bool,
+}
+
 impl View {
+    pub(super) fn recover_start(
+        &mut self,
+        m: &mut Media,
+        input: &mut Input,
+        t: &Track,
+        clear_size: bool,
+    ) -> Result<bool, String> {
+        // A damaged beginning need not spoil the rest.
+
+        let later: Vec<u32> = self.keys.iter().skip(1).take(8).copied().collect();
+        for k in later {
+            index::active().ok_or("Open cancelled")?;
+            let rank = self.ranks[k as usize];
+            if rank == NONE {
+                continue;
+            }
+            if clear_size {
+                (m.w, m.h) = (0, 0)
+            }
+            let done = self.show(m, input, t, rank as usize).is_some();
+            if done && m.w > 0 && !self.failed.contains(&(rank as usize)) {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
     /// Decoder and display order. Returns the times of the pictures as well.
     pub(super) fn new(
         m: &mut Media,
@@ -331,19 +366,13 @@ impl View {
             self.shown = Some(index);
             return Some(());
         }
-        let key = self.key(index);
-        let wish = m.hardware && self.refusals < REFUSALS && !self.resting;
-        if !self.started
-            || wish != self.card.is_some()
-            || self.shown.is_some_and(|s| index < s)
-            || key > self.cursor
-            || (self.places[index] as usize) < self.cursor
-        {
-            self.resting = false;
-            self.begin(m, t, key)
-        }
-        self.pending.retain(|&k, _| k >= index);
-        let mut absent = false;
+
+        let key = self.restart_if_needed(m, t, index);
+        let mut search = Search {
+            index,
+            last,
+            absent: false,
+        };
         while self.cursor < t.packets.len() {
             let i = self.cursor;
             if self.lost[i] {
@@ -364,7 +393,7 @@ impl View {
                 // Begin again without the card.
                 self.refusals += 1;
                 self.resting = true;
-                last = None;
+                search.last = None;
                 self.begin(m, t, key);
                 continue;
             }
@@ -380,52 +409,94 @@ impl View {
             if rank == NONE as usize {
                 continue;
             }
-            let shot = shot.unwrap_or_default();
-            m.info = None;
-            if let Some(pixels) = shot.pixels {
-                m.first_field = shot.field;
-                if rank < index {
-                    m.info = shot.info;
-                    last = Some(pixels)
-                } else {
-                    let d = pixels.draw()?;
-                    m.native = d.native;
-                    if rank == index {
-                        m.frames = vec![d.pixels];
-                        m.info = shot.info;
-                        self.shown = Some(index);
-                        self.hurry(m, input, t, index, on);
-                        return Some(());
-                    }
-                    if absent && last.is_none() {
-                        last = Some(Pixels::Ready(Drawn {
-                            pixels: d.pixels.clone(),
-                            ..d
-                        }))
-                    }
-                    let room = LIMIT / (m.w * m.h * 3).max(1);
-                    if self.pending.len() >= room.clamp(2, 32) {
-                        // Times that contradict the coding order.
-                        if !m.recovery {
-                            return None;
-                        }
-                        self.pending.pop_last();
-                    }
-                    self.pending
-                        .insert(rank, (d.pixels, m.first_field, shot.info));
-                }
-            } else {
-                // One that leads the key picture where decoding began only
-                // lacks what comes before that.
-                if rank >= self.ranks[self.entry] as usize || self.ranks[self.entry] == NONE {
-                    self.failed.insert(rank);
-                }
-                absent |= rank == index
+
+            if self.store(m, &mut search, rank, shot.unwrap_or_default())? {
+                self.hurry(m, input, t, index, on);
+                return Some(());
             }
-            if absent && last.is_some() {
+            if search.absent && search.last.is_some() {
                 break;
             }
         }
+        self.repeat_neighbour(m, index, search.last)
+    }
+
+    fn restart_if_needed(&mut self, m: &mut Media, t: &Track, index: usize) -> usize {
+        let key = self.key(index);
+        let wish = m.hardware && self.refusals < REFUSALS && !self.resting;
+        if !self.started
+            || wish != self.card.is_some()
+            || self.shown.is_some_and(|s| index < s)
+            || key > self.cursor
+            || (self.places[index] as usize) < self.cursor
+        {
+            self.resting = false;
+            self.begin(m, t, key)
+        }
+        self.pending.retain(|&k, _| k >= index);
+
+        key
+    }
+
+    /// Returns true when this shot supplied the picture we want.
+    fn store(
+        &mut self,
+        m: &mut Media,
+        search: &mut Search,
+        rank: usize,
+        shot: Shot,
+    ) -> Option<bool> {
+        let index = search.index;
+        m.info = None;
+        if let Some(pixels) = shot.pixels {
+            m.first_field = shot.field;
+            if rank < index {
+                m.info = shot.info;
+                search.last = Some(pixels)
+            } else {
+                let d = pixels.draw()?;
+                m.native = d.native;
+                if rank == index {
+                    m.frames = vec![d.pixels];
+                    m.info = shot.info;
+                    self.shown = Some(index);
+                    return Some(true);
+                }
+                if search.absent && search.last.is_none() {
+                    search.last = Some(Pixels::Ready(Drawn {
+                        pixels: d.pixels.clone(),
+                        ..d
+                    }))
+                }
+                let room = LIMIT / (m.w * m.h * 3).max(1);
+                if self.pending.len() >= room.clamp(2, 32) {
+                    // Times that contradict the coding order.
+                    if !m.recovery {
+                        return None;
+                    }
+                    self.pending.pop_last();
+                }
+                self.pending
+                    .insert(rank, (d.pixels, m.first_field, shot.info));
+            }
+        } else {
+            // One that leads the key picture where decoding began only
+            // lacks what comes before that.
+            if rank >= self.ranks[self.entry] as usize || self.ranks[self.entry] == NONE {
+                self.failed.insert(rank);
+            }
+            search.absent |= rank == index
+        }
+
+        Some(false)
+    }
+
+    fn repeat_neighbour(
+        &mut self,
+        m: &mut Media,
+        index: usize,
+        last: Option<Pixels>,
+    ) -> Option<()> {
         let last = match last {
             Some(p) => {
                 let d = p.draw()?;

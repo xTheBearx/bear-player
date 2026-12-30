@@ -1,3 +1,4 @@
+// Exercise media decoding, captions and playback state transitions.
 use bear_player::{Media, text::*};
 use std::path::Path;
 

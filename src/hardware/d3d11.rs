@@ -331,9 +331,10 @@ impl Device for One {
             if !found {
                 return None;
             }
-            let decoder = object(
-                |out| call!(v, 3, &want => *const Want, &config => *const Config, out => *mut Pointer),
-            )?;
+            let decoder = object(|out| {
+                call!(v, 3, &want => *const Want, &config => *const Config,
+                    out => *mut Pointer)
+            })?;
             let size = [shape.w, shape.h].map(|v| v.next_multiple_of(unit) as u32);
             let pictures = card.texture(size, count as u32, format, false)?;
             let view = |slot| {
@@ -342,9 +343,10 @@ impl Device for One {
                     dimension: 1,
                     slice: slot as u32,
                 };
-                object(
-                    |out| call!(v, 7, pictures.0 => Pointer, &want => *const View, out => *mut Pointer),
-                )
+                object(|out| {
+                    call!(v, 7, pictures.0 => Pointer, &want => *const View,
+                        out => *mut Pointer)
+                })
             };
             let views = (0..count).map(view).collect::<Option<Vec<_>>>()?;
             let blocks = match shape.format {

@@ -1,3 +1,4 @@
+// Compare network playback with the corresponding local recording.
 use bear_player::Media;
 use std::path::Path;
 fn main() {

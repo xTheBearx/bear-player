@@ -1,3 +1,5 @@
+//! Dispatch desktop media commands and publish playback state.
+
 use super::*;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -103,6 +105,23 @@ impl Controls {
     }
 }
 
+fn toggle_window(c: &mut WindowCanvas) {
+    if c.window().is_minimized() || c.window().window_flags() & 8 != 0 {
+        c.window_mut().show();
+        c.window_mut().restore();
+        c.window_mut().raise()
+    } else {
+        c.window_mut().minimize()
+    }
+}
+
+fn open(p: &mut Player, url: String) {
+    if bear_player::network::remote(std::path::Path::new(&url)) {
+        p.ingest(vec![url.into()], true)
+    } else if let Some(path) = file_uri(&url) {
+        p.ingest(vec![path], true)
+    }
+}
 fn dispatch(
     commands: impl IntoIterator<Item = Command>,
     p: &mut Player,
@@ -119,15 +138,7 @@ fn dispatch(
                 c.window_mut().restore();
                 c.window_mut().raise()
             }
-            Command::ToggleWindow => {
-                if c.window().is_minimized() || c.window().window_flags() & 8 != 0 {
-                    c.window_mut().show();
-                    c.window_mut().restore();
-                    c.window_mut().raise()
-                } else {
-                    c.window_mut().minimize()
-                }
-            }
+            Command::ToggleWindow => toggle_window(c),
             Command::Toggle => p.key(K::Space),
             Command::Play if !p.playing => p.key(K::Space),
             Command::Pause if p.playing => p.key(K::Space),
@@ -159,13 +170,7 @@ fn dispatch(
                 p.repeat = one;
                 p.ui.repeat_all = all
             }
-            Command::Open(url) => {
-                if bear_player::network::remote(std::path::Path::new(&url)) {
-                    p.ingest(vec![url.into()], true)
-                } else if let Some(path) = file_uri(&url) {
-                    p.ingest(vec![path.into()], true)
-                }
-            }
+            Command::Open(url) => open(p, url),
             _ => (),
         }
     }

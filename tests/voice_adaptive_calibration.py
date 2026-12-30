@@ -1,9 +1,9 @@
 """Fit WMA Voice adaptive gain and phase tables from synthetic pulses.
 
-Use OPENBLAS_NUM_THREADS=1 with NumPy, SciPy and FFmpeg. Compare stdout
-to src/wmavoice_adaptive.rs. FFmpeg is solely a measurement oracle.
+Use OPENBLAS_NUM_THREADS=1 with NumPy, SciPy and FFmpeg. Pass --check to
+verify the adaptive coefficients. FFmpeg is solely a measurement oracle.
 """
-from voice_calibration import np, ss, sl, pcm, pack, sp, lags
+from voice_calibration import run_calibration, np, ss, sl, pcm, pack, sp, lags
 
 
 def pulse_frame(mode, pitch, gains):
@@ -149,9 +149,13 @@ def emit_asymmetric(taps):
     print("];")
 
 
-if __name__ == "__main__":
+def generate():
     gain = adaptive_gain()
     first, phase = phases(gain)
     model = factors(gain, first)
     emit(gain, *model, phase)
     emit_asymmetric(asymmetric(gain, *model))
+
+
+if __name__ == "__main__":
+    run_calibration(__doc__, generate, "adaptive")

@@ -17,7 +17,9 @@ mod x86 {
     use super::*;
     use std::arch::x86_64::*;
     macro_rules! kernel {
-        ($name:ident,$feature:literal,$n:literal,$wide:ident,$splat:ident,$mul:ident,$add:ident,$sub:ident,$shift:ident,$min:ident,$max:ident,$left:ident) => {
+        ($name:ident,$feature:literal,$n:literal,$wide:ident,$splat:ident,
+            $mul:ident,$add:ident,$sub:ident,$shift:ident,
+            $min:ident,$max:ident,$left:ident) => {
             #[target_feature(enable=$feature)]
             pub(super) unsafe fn $name(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
                 let mut i = 0;

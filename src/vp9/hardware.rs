@@ -123,7 +123,9 @@ impl Decoder {
                 (feature(2).unwrap_or(0) as usize, 2),
                 (feature(3).is_some() as usize, 1),
             ]) as i32);
-            h.levels[k].iter().for_each(|l| drop(b.many(l)));
+            h.levels[k].iter().for_each(|l| {
+                b.many(l);
+            });
             let [luma, chroma] = h.steps[k];
             b.w(luma[1]).w(luma[0]).w(chroma[1]).w(chroma[0]);
             b.align(4).skip(16);
@@ -168,20 +170,32 @@ impl Decoder {
             let f = f.as_ref().filter(|f| known(f));
             f.map_or(255, |f| f.name() as usize)
         };
-        self.refs.iter().for_each(|f| drop(b.b(name(f))));
+        self.refs.iter().for_each(|f| {
+            b.b(name(f));
+        });
         for size in [|f: &Frame| f.planes[0].w, |f: &Frame| f.planes[0].h] {
             for f in &self.refs {
                 b.d(f.as_ref().map_or(0, |f| size(f)) as u32);
             }
         }
-        t.refs.iter().for_each(|f| drop(b.b(name(f))));
-        h.bias.iter().for_each(|&v| drop(b.b(v as usize)));
+        t.refs.iter().for_each(|f| {
+            b.b(name(f));
+        });
+        h.bias.iter().for_each(|&v| {
+            b.b(v as usize);
+        });
         b.b(h.level as usize).b(h.sharp as usize);
         b.b(h.deltas as usize | (h.new_deltas as usize) << 1 | (t.old_mi.is_some() as usize) << 2);
-        h.lf_ref.iter().for_each(|&v| drop(b.i(v)));
-        h.lf_mode.iter().for_each(|&v| drop(b.i(v)));
+        h.lf_ref.iter().for_each(|&v| {
+            b.i(v);
+        });
+        h.lf_mode.iter().for_each(|&v| {
+            b.i(v);
+        });
         b.w(h.q);
-        h.delta_q.iter().for_each(|&v| drop(b.i(v)));
+        h.delta_q.iter().for_each(|&v| {
+            b.i(v);
+        });
         b.b(pack(&[
             (h.seg.enabled as usize, 1),
             (h.seg.update_map as usize, 1),
@@ -192,7 +206,9 @@ impl Decoder {
         b.many(&tree).many(&predict);
         let feature = |k: u8, i: usize| h.seg.feature(k, i);
         for k in 0..8 {
-            (0..4).for_each(|i| drop(b.w(feature(k, i).unwrap_or(0) as i32)))
+            (0..4).for_each(|i| {
+                b.w(feature(k, i).unwrap_or(0) as i32);
+            })
         }
         for k in 0..8 {
             b.b((0..4).fold(0, |m, i| m | (feature(k, i).is_some() as usize) << i));

@@ -1,3 +1,4 @@
+// Exercise VVC picture decoding and recovery with reference streams.
 use super::*;
 fn streams() -> Vec<std::path::PathBuf> {
     let filter = std::env::var("BEAR_VVC_ONLY").unwrap_or_default();
@@ -87,7 +88,8 @@ fn checksums() {
         whole += ok as usize;
         all += 1;
         println!(
-            "{} {} pictures {} sent {sent} equal {equal} broken {broken} bad {bad} {:.1}s first {:?}",
+            "{} {} pictures {} sent {sent} equal {equal} \
+                broken {broken} bad {bad} {:.1}s first {:?}",
             if ok { "ok  " } else { "FAIL" },
             path.file_name().unwrap().display(),
             r.len(),

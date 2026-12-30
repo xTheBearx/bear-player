@@ -240,7 +240,8 @@ vectorized! {
             squares[..n_wide].fill(0);
             sums[..n_wide].fill(0);
             for line in src[top * WIDE..].chunks_exact(WIDE).take(2 * R + 1) {
-                for ((q, s), &v) in squares[..n_wide].iter_mut().zip(&mut sums[..n_wide]).zip(&line[..n_wide]) {
+                for ((q, s), &v) in squares[..n_wide]
+                    .iter_mut().zip(&mut sums[..n_wide]).zip(&line[..n_wide]) {
                     *q += v as u32 * v as u32;
                     *s += v as u32;
                 }
@@ -300,7 +301,8 @@ vectorized! {
         }
     }
     fn combine(
-        src: &[u16; WIDE * HIGH], filtered: &[[i32; WIDE * HIGH]; 2], used: [bool; 2], weights: [i32; 2],
+        src: &[u16; WIDE * HIGH], filtered: &[[i32; WIDE * HIGH]; 2],
+            used: [bool; 2], weights: [i32; 2],
         out: &mut [u16], stride: usize, w: usize, h: usize, depth: u32,
     ) {
         let max = (1 << depth) - 1;

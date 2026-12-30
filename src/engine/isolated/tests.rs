@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn rejects_incomplete_or_oversized_worker_messages() {
     for n in [0, 2, 5, u32::MAX] {
-        let data = (n as u32).to_le_bytes();
+        let data = n.to_le_bytes();
         assert!(part(&mut &data[..], Some((1, 1)), Card::Nothing).is_err());
     }
     let mut data = Vec::new();

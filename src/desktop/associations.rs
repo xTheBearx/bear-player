@@ -222,9 +222,36 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
     files::atomic(
         &apps.join(launcher),
         &format!(
-            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\nIcon=bear-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
+            "[Desktop Entry]\nType=Application\nName=Bear Player\nNoDisplay=true\n\
+             Icon=bear-player\nExec=\"{escaped}\" %F\nMimeType={types};\n"
         ),
     )?;
+    install_patterns(&home, items)?;
+    let mut failed = Vec::new();
+    for mime in items.iter().flat_map(|v| v.mimes.split_whitespace()) {
+        if !Command::new("gio")
+            .args(["mime", mime, launcher])
+            .output()?
+            .status
+            .success()
+        {
+            failed.push(mime)
+        }
+    }
+    if !failed.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "Could not set {}",
+            failed.join(", ")
+        )));
+    }
+    Ok(format!(
+        "Bear Player is the default for {} selected file types",
+        items.len()
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn install_patterns(home: &Path, items: &[Format]) -> std::io::Result<()> {
     // Supply missing raw-stream filename patterns only for requested formats.
     let mut refresh = false;
     for item in items {
@@ -261,8 +288,12 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
             let dir = home.join("mime/packages");
             fs::create_dir_all(&dir)?;
             let xml = format!(
-                r#"<?xml version="1.0"?><mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info"><mime-type type="{}">{globs}</mime-type></mime-info>"#,
-                item.mimes
+                concat!(
+                    r#"<?xml version="1.0"?>"#,
+                    r#"<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">"#,
+                    r#"<mime-type type="{}">{}</mime-type></mime-info>"#,
+                ),
+                item.mimes, globs
             );
             files::atomic(
                 &dir.join(format!("bear-player-{}.xml", item.mimes.replace('/', "-"))),
@@ -282,27 +313,8 @@ fn apply(exe: &Path, items: &[Format]) -> std::io::Result<String> {
             "Could not update the user MIME database",
         ));
     }
-    let mut failed = Vec::new();
-    for mime in items.iter().flat_map(|v| v.mimes.split_whitespace()) {
-        if !Command::new("gio")
-            .args(["mime", mime, launcher])
-            .output()?
-            .status
-            .success()
-        {
-            failed.push(mime)
-        }
-    }
-    if !failed.is_empty() {
-        return Err(std::io::Error::other(format!(
-            "Could not set {}",
-            failed.join(", ")
-        )));
-    }
-    Ok(format!(
-        "Bear Player is the default for {} selected file types",
-        items.len()
-    ))
+
+    Ok(())
 }
 #[cfg(not(any(target_os = "linux", windows)))]
 fn apply(_: &Path, _: &[Format]) -> std::io::Result<String> {

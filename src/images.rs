@@ -1,3 +1,4 @@
+// Decode bitmap and compressed images into player frames.
 use super::*;
 fn word(b: &[u8], offset: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(offset..offset + 2)?.try_into().ok()?) as usize)

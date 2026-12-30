@@ -498,6 +498,15 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.mouse = (r.center().x, r.center().y);
     assert!(p.roll(-1));
     assert_eq!(p.sound.delay, 1000);
+
+    equalizer(p, c, font);
+    c.window_mut().set_size(size.0, size.1).unwrap();
+    p.wait_ready()
+}
+
+#[cfg(test)]
+fn equalizer(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    let draw = |p: &mut Player, c: &mut WindowCanvas| view::draw(c, font, p).unwrap();
     // The line has a point for every band, wherever the mouse comes from.
     for fine in [false, true] {
         p.action(Action::Sound(Control::Bands(fine)), c).unwrap();
@@ -582,6 +591,4 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.listen(Instant::now());
     assert!(!p.sound.ear.on);
     p.ui.mouse = (0, 0);
-    c.window_mut().set_size(size.0, size.1).unwrap();
-    p.wait_ready()
 }

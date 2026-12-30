@@ -1,3 +1,4 @@
+// Check remote playback, playlists and streaming with local servers.
 use bear_player::{Media, text};
 use std::{
     io::{Read, Write},
@@ -145,7 +146,8 @@ fn rtsp_interleaved() {
                 ""
             };
             let extra = if i == 1 {
-                "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\nSession: bear-test;timeout=60\r\n"
+                "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\n\
+                    Session: bear-test;timeout=60\r\n"
             } else {
                 ""
             };
