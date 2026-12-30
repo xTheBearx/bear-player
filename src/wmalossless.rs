@@ -1,6 +1,6 @@
 // Lossless frames use the WMA Professional packet index but contribute
 // samples immediately, without a transform window or a priming frame.
-use crate::bits::Bits;
+use crate::{bits::Bits, surround::Mixed};
 
 fn signed(b: &mut Bits, width: usize) -> Option<i32> {
     let sign = 1i32 << (width - 1);
@@ -292,7 +292,9 @@ fn restore(plane: &mut [i32], scale: i64, half: i64) -> Option<()> {
     Some(())
 }
 
-fn mix_plane(samples: &mut [[f32; 2]], values: &[i32], width: usize, weights: [f64; 2]) {
+/// Gains of a channel in what `samples` hold.
+type Weights = [f64; 10];
+fn mix_plane(samples: &mut [Mixed], values: &[i32], width: usize, weights: Weights) {
     let scale = 1. / (1u32 << (width - 1)) as f64;
     for (sample, &x) in samples.iter_mut().zip(values) {
         for (dest, weight) in sample.iter_mut().zip(weights) {
@@ -379,9 +381,9 @@ pub(crate) fn decode_frame(
     b: &mut Bits,
     frame_width: usize,
     shift: usize,
-    mix: &[[f64; 2]],
+    mix: &[Weights],
     depth: usize,
-    samples: &mut [[f32; 2]],
+    samples: &mut [Mixed],
 ) -> Option<usize> {
     let start = b.pos;
     let end = start.checked_add(b.get(frame_width)?)?;
@@ -409,9 +411,9 @@ pub(crate) fn payload(
     state: &mut State,
     b: &mut Bits,
     shift: usize,
-    mix: &[[f64; 2]],
+    mix: &[Weights],
     depth: usize,
-    samples: &mut [[f32; 2]],
+    samples: &mut [Mixed],
     windows: bool,
 ) -> Option<(bool, usize)> {
     let plan = layout(b, samples.len(), shift, mix.len(), windows)?;
@@ -426,7 +428,7 @@ pub(crate) fn payload(
             // Each distinct interval has one payload, in channel order.
             // Read every coded plane for prediction, routing only members
             // of the interval to the output.
-            let mut routing = [[0.; 2]; 8];
+            let mut routing = [[0.; 10]; 8];
             for (i, &weights) in mix.iter().enumerate() {
                 if plan.sizes[i][start] == size {
                     routing[i] = weights;
@@ -453,9 +455,9 @@ fn decode_block(
     b: &mut Bits,
     reset: bool,
     windows: bool,
-    mix: &[[f64; 2]],
+    mix: &[Weights],
     depth: usize,
-    samples: &mut [[f32; 2]],
+    samples: &mut [Mixed],
 ) -> Option<()> {
     if reset {
         if b.flag()? {
@@ -758,20 +760,20 @@ mod tests {
     fn reject_truncated_or_nonliteral_frames() {
         // Five-bit length, 0001 literal, no omitted bits, one signed word.
         let bytes = 0xE0A00000u32.to_be_bytes();
-        let mut samples = [[0.; 2]; 1];
+        let mut samples = [[0.; 10]; 1];
         assert!(
             decode_frame(
                 &mut State::default(),
                 &mut Bits::new(&bytes),
                 5,
                 0,
-                &[[1.; 2]],
+                &[[1.; 10]],
                 16,
                 &mut samples
             )
             .is_some()
         );
-        assert_eq!(samples, [[-1.; 2]]);
+        assert_eq!(samples, [[-1.; 10]]);
         for limit in 0..28 {
             let mut b = Bits::new(&bytes);
             b.end = limit;
@@ -781,7 +783,7 @@ mod tests {
                     &mut b,
                     5,
                     0,
-                    &[[1.; 2]],
+                    &[[1.; 10]],
                     16,
                     &mut samples
                 )
@@ -796,7 +798,7 @@ mod tests {
                 &mut Bits::new(&invalid),
                 5,
                 0,
-                &[[1.; 2]],
+                &[[1.; 10]],
                 16,
                 &mut samples
             )

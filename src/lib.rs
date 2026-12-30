@@ -82,6 +82,8 @@ mod shape;
 #[allow(unsafe_code)]
 mod simd;
 mod stream;
+pub mod surround;
+use surround::{Full, Pcm};
 #[allow(unsafe_code)]
 pub mod system;
 pub mod text;
@@ -143,7 +145,7 @@ pub struct Media {
     card: color::Card,
     /// A graphics card may decode.
     hardware: bool,
-    pub samples: Vec<[f32; 2]>,
+    pub samples: Pcm,
     pub first_field: Option<usize>,
     pub frames: Vec<Vec<u8>>,
     pub w: usize,
@@ -228,7 +230,7 @@ impl Default for Media {
             native: None,
             card: color::Card::Nothing,
             hardware: false,
-            samples: vec![],
+            samples: Pcm::default(),
             first_field: None,
             frames: vec![],
             w: 0,

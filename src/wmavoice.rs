@@ -508,7 +508,7 @@ impl Synth {
         &mut self,
         g: &Group,
         alternate: bool,
-        mut out: Option<&mut Vec<[f32; 2]>>,
+        mut out: Option<&mut crate::Pcm>,
     ) -> Option<()> {
         let vectors = filters(g, &self.previous, self.order, alternate, self.second);
         let mut adaptive = g.adaptive.iter();

@@ -13,7 +13,7 @@ pub(crate) struct Info {
     limit: u32,
     pub channels: usize,
     pub rate: usize,
-    weights: Vec<[f32; 2]>,
+    weights: Vec<mix::Gains>,
 }
 /// Channels in the order of the elements of a packet.
 fn order(channels: usize) -> &'static [Speaker] {
@@ -119,22 +119,26 @@ impl Info {
         }
         Some((b, planes))
     }
-    pub fn packet(&self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn packet(&self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
         let planes = self.planes(data)?.1;
         let n = planes.first()?.len();
         if planes.len() != self.channels || planes.iter().any(|p| p.len() != n) {
             return None;
         }
         let scale = 1. / (1u64 << (self.depth - 1)) as f32;
-        out.extend((0..n).map(|i| {
-            let mut sum = [0f32; 2];
-            for (p, w) in planes.iter().zip(&self.weights) {
-                let v = p[i] as f32 * scale;
-                sum[0] += v * w[0];
-                sum[1] += v * w[1]
-            }
-            sum
-        }));
+        out.add(
+            mix::wide(&self.weights),
+            (0..n).map(|i| {
+                let mut sum = mix::Gains::default();
+                for (p, w) in planes.iter().zip(&self.weights) {
+                    let v = p[i] as f32 * scale;
+                    for (sum, w) in sum.iter_mut().zip(w) {
+                        *sum += v * w
+                    }
+                }
+                sum
+            }),
+        );
         Some(())
     }
     /// One channel, or two that may be stored as sum and difference.
@@ -348,14 +352,14 @@ mod tests {
         for i in 0..data.len() * 8 {
             let mut b = data.clone();
             b[i / 8] ^= 1 << (i % 8);
-            info.packet(&b, &mut vec![]);
-            info.packet(&b[..i / 8], &mut vec![]);
+            info.packet(&b, &mut crate::Pcm::default());
+            info.packet(&b[..i / 8], &mut crate::Pcm::default());
         }
         for i in 0..private.len() * 8 {
             let mut b = private.clone();
             b[i / 8] ^= 1 << (i % 8);
             if let Some(info) = Info::new(&b) {
-                info.packet(&data, &mut vec![]);
+                info.packet(&data, &mut crate::Pcm::default());
             }
         }
     }

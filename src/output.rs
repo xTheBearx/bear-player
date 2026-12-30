@@ -14,6 +14,8 @@ pub struct Spec {
 pub struct Output {
     ctx: Sdl,
     line: Line,
+    /// Channels to open a device with, or as many as it has speakers.
+    wanted: u8,
     watch: Watch,
     /// Bytes that the line was given since it was last cleared.
     given: u64,
@@ -21,7 +23,13 @@ pub struct Output {
     again: Option<Instant>,
     /// How often in a row a device had stopped.
     stops: u32,
+    /// Since when it pauses.
+    paused: Option<Instant>,
+    /// The device is closed until something plays again.
+    asleep: bool,
 }
+/// A paused device plays silence, and Windows does not sleep while one plays.
+const REST: Duration = Duration::from_secs(30);
 /// Notices that a device no longer takes any sound, although it reports no
 /// error. The picture would wait for it for ever.
 #[derive(Default)]
@@ -89,32 +97,78 @@ fn device(system: &AudioSubsystem, name: Option<&str>, channels: u8) -> Result<L
     };
     system.open_queue(name, &desired).map(Line::Device)
 }
+/// How many speakers a device has, if that is a number that sound is mixed for.
+fn speakers(system: &AudioSubsystem, name: Option<&str>) -> u8 {
+    use sdl2::sys;
+    let index = name.map(|name| {
+        let count = system.num_audio_playback_devices().unwrap_or(0);
+        (0..count).find(|&i| {
+            system
+                .audio_playback_device_name(i)
+                .is_ok_and(|n| n == name)
+        })
+    });
+    // SDL fills in the description, and `system` keeps it running.
+    #[allow(unsafe_code)]
+    let (done, spec) = unsafe {
+        let mut spec: sys::SDL_AudioSpec = std::mem::zeroed();
+        let done = match index {
+            Some(Some(i)) => sys::SDL_GetAudioDeviceSpec(i as i32, 0, &mut spec),
+            Some(None) => -1,
+            None => sys::SDL_GetDefaultAudioInfo(std::ptr::null_mut(), &mut spec, 0),
+        };
+        (done == 0, spec)
+    };
+    match spec.channels {
+        n @ (6 | 8) if done => n,
+        _ => 2,
+    }
+}
+/// Stereo sound always plays, whatever a device says of itself.
+fn open(system: &AudioSubsystem, name: Option<&str>, wanted: u8) -> Result<Line, String> {
+    match wanted {
+        0 => device(system, name, speakers(system, name)).or_else(|_| device(system, name, 2)),
+        n => device(system, name, n),
+    }
+}
 impl Output {
     /// The default device. Without one, the player stays silent.
     pub fn start(ctx: &Sdl) -> Self {
         let system = ctx.audio().ok();
         let line = system
             .as_ref()
-            .and_then(|s| device(s, None, 2).ok())
+            .and_then(|s| open(s, None, 0).ok())
             .unwrap_or_else(|| Line::Silent(Silent::new(2, system)));
         Self {
             ctx: ctx.clone(),
             line,
+            wanted: 0,
             watch: Watch::default(),
             given: 0,
             again: None,
             stops: 0,
+            paused: Some(Instant::now()),
+            asleep: false,
         }
     }
     /// Change to a device. The current output stays if that fails.
-    pub fn switch(&mut self, name: Option<&str>, channels: u8) -> Result<(), String> {
+    pub fn switch(&mut self, name: Option<&str>, wanted: u8) -> Result<(), String> {
         let system = self.system().map_or_else(|| self.ctx.audio(), Ok)?;
-        let line = device(&system, name, channels)?;
+        let line = open(&system, name, wanted)?;
+        self.wanted = wanted;
         self.pause();
         self.line = line;
+        self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
         Ok(())
+    }
+    pub fn wanted(&self) -> u8 {
+        self.wanted
+    }
+    /// Whether stereo sound shall come from all speakers.
+    pub fn spread(&self) -> bool {
+        self.wanted > 2
     }
     /// Whether the device has stopped. Only while sound is meant to play.
     pub fn stuck(&mut self) -> bool {
@@ -127,11 +181,26 @@ impl Output {
     pub fn hush(&mut self) {
         let (channels, system) = (self.spec().channels, self.system());
         self.line = Line::Silent(Silent::new(channels, system));
+        self.asleep = false;
         self.given = 0;
         self.watch = Watch::default();
         // Less and less often, as every try is a short interruption.
         self.stops = (self.stops + 1).min(6);
         self.again = Some(Instant::now() + Duration::from_secs(3 << (self.stops - 1)));
+    }
+    /// Whether the device has paused for so long that it can be closed.
+    pub fn tired(&self) -> bool {
+        matches!(self.line, Line::Device(_)) && self.paused.is_some_and(|t| t.elapsed() > REST)
+    }
+    /// Close the device. What waits in it is lost.
+    pub fn sleep(&mut self) {
+        let (channels, system) = (self.spec().channels, self.system());
+        self.line = Line::Silent(Silent::new(channels, system));
+        self.given = 0;
+        self.asleep = true
+    }
+    pub fn asleep(&self) -> bool {
+        self.asleep
     }
     /// Whether it is time to look for a device again.
     pub fn due(&mut self) -> bool {
@@ -143,13 +212,13 @@ impl Output {
         self.silent()
     }
     pub fn silent(&self) -> bool {
-        matches!(self.line, Line::Silent(_))
+        matches!(self.line, Line::Silent(_)) && !self.asleep
     }
     /// Whether nothing can be heard, also because the device was unplugged.
     pub fn lost(&self) -> bool {
         match &self.line {
             Line::Device(q) => q.status() == AudioStatus::Stopped,
-            Line::Silent(_) => true,
+            Line::Silent(_) => !self.asleep,
         }
     }
     pub fn system(&self) -> Option<AudioSubsystem> {
@@ -189,6 +258,7 @@ impl Output {
         }
     }
     pub fn pause(&mut self) {
+        self.paused.get_or_insert_with(Instant::now);
         self.watch = Watch::default();
         match &mut self.line {
             Line::Device(q) => q.pause(),
@@ -196,6 +266,7 @@ impl Output {
         }
     }
     pub fn resume(&mut self) {
+        self.paused = None;
         match &mut self.line {
             Line::Device(q) => q.resume(),
             Line::Silent(s) => s.set(s.left(), true),
@@ -298,6 +369,25 @@ pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
     p.audio.again = Some(Instant::now());
     p.tick(0.01).unwrap();
     assert!(!p.audio.silent() && p.pos >= 0.5);
+    p.playing = false;
+
+    // A long pause closes the device, and playing opens it again.
+    p.tick(0.).unwrap();
+    assert!(!p.audio.tired());
+    let (place, msg) = (p.pos, p.msg.clone());
+    p.audio.paused = Instant::now().checked_sub(REST + Duration::from_secs(1));
+    p.tick(0.).unwrap();
+    assert!(p.audio.asleep() && !p.audio.silent() && !p.audio.lost() && !p.audio.tired());
+    p.revive();
+    assert!(p.audio.asleep() && p.pos == place && p.msg == msg);
+    p.playing = true;
+    let start = Instant::now();
+    while p.pos < place + 0.1 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        p.tick(0.01).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(p.audio.line, Line::Device(_)) && p.audio.paused.is_none());
     p.playing = false;
     p.media = None;
 }

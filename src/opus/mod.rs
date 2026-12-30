@@ -431,7 +431,7 @@ impl Decoder {
         Some(out)
     }
 }
-use crate::{Media, vorbis::Ogg};
+use crate::{Media, Pcm, vorbis::Ogg};
 use std::io::{Read, Seek, SeekFrom};
 
 // RFC 6716 section 3.2. Decode the framing before indexing any bytes.
@@ -541,7 +541,7 @@ fn streams(mut data: &[u8], count: usize) -> Option<Vec<Frames<'_>>> {
 
 // RFC 7845 section 5.1.1.2, in Vorbis speaker order. Fold duplicate
 // and silent output mappings into a stereo matrix per coded stream.
-type Mix = [[f64; 2]; 2];
+type Mix = [[f64; 2]; 10];
 fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
     let channels = *b.get(9)? as usize;
     let (count, coupled, map): (_, _, &[u8]) = match (*b.get(18)?, channels) {
@@ -558,14 +558,14 @@ fn mapping(b: &[u8]) -> Option<Vec<Mix>> {
         return None;
     }
     let weights = crate::mix::weights(crate::mix::vorbis_order(channels));
-    let mut mix = vec![[[0.; 2]; 2]; count];
+    let mut mix = vec![Mix::default(); count];
     for (&code, w) in map.iter().zip(weights) {
         let w = w.map(f64::from);
         let k = code as usize;
         if k == 255 {
             continue;
         }
-        for c in 0..2 {
+        for c in 0..10 {
             if k < coupled * 2 {
                 mix[k / 2][c][k % 2] += w[c];
             } else {
@@ -798,17 +798,19 @@ impl Stream {
     pub(super) fn reset(&mut self) {
         self.decoders.fill(Decoder::default())
     }
-    pub(super) fn packet(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub(super) fn packet(&mut self, data: &[u8], out: &mut Pcm) -> Option<()> {
         let packets = streams(data, self.mix.len())?;
-        let mut output = vec![[0.; 2]; packets.first()?.2];
+        let mut output = vec![[0f64; 10]; packets.first()?.2];
         for ((decoder, matrix), packet) in self.decoders.iter_mut().zip(&self.mix).zip(packets) {
             for (pair, [l, r]) in output.iter_mut().zip(decoder.packet(packet)?) {
-                for c in 0..2 {
+                for c in 0..10 {
                     pair[c] += matrix[c][0] * l + matrix[c][1] * r;
                 }
             }
         }
-        out.extend(
+        let wide = |m: &Mix| m[2..].iter().any(|w| *w != [0.; 2]);
+        out.add(
+            self.mix.iter().any(wide),
             output
                 .into_iter()
                 .map(|v| v.map(|x| (x * self.gain).clamp(-1., 1.) as f32)),
@@ -933,22 +935,22 @@ impl Link {
                 data.resize(i + len, 0);
                 r.read_exact(&mut data[i..]).ok()?;
             }
-            let mut decoded = vec![];
+            let mut decoded = Pcm::default();
             if n == 0 {
                 // Silence in place of missing packets.
                 self.stream.reset();
-                decoded.resize(stop - before, [0.; 2])
+                decoded.resize(stop - before)
             } else if self.stream.packet(&data, &mut decoded).is_none() {
                 if !m.recovery {
                     return None;
                 }
-                decoded.resize(duration(&data)?, [0.; 2]);
+                decoded.resize(duration(&data)?);
                 m.recovered += 1;
             }
             self.cursor += 1;
             if stop > from {
                 let base = stop - decoded.len();
-                m.samples.extend_from_slice(decoded.get(
+                m.samples.append(&mut decoded.part(
                     from.saturating_sub(base)..stop.min(self.samples()? + self.stream.skip) - base,
                 )?);
             }
@@ -1003,7 +1005,7 @@ impl Track {
         if start >= end {
             return None;
         }
-        let mut out = Vec::with_capacity(end - start);
+        let mut out = Pcm::with_capacity(end - start);
         let mut base = 0;
         for link in &mut self.links {
             let n = link.samples()?;
@@ -1053,7 +1055,7 @@ fn stream_packets() {
     let head = b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0";
     let mut s = Stream::new(head).unwrap();
     assert_eq!(s.skip, 312);
-    let mut out = vec![];
+    let mut out = Pcm::default();
     s.packet(&[8], &mut out).unwrap();
     assert_eq!(out, vec![[0.; 2]; 960]);
     assert!(s.packet(&[], &mut out).is_none());
@@ -1103,11 +1105,11 @@ fn channel_mapping() {
     let mut b = [0; 23];
     b[9] = 2;
     b[18..].copy_from_slice(&[1, 1, 1, 1, 0]);
-    assert_eq!(mapping(&b).unwrap()[0], [[0., 1.], [1., 0.]]);
+    assert_eq!(mapping(&b).unwrap()[0][..2], [[0., 1.], [1., 0.]]);
     b[21..].copy_from_slice(&[255, 1]);
-    assert_eq!(mapping(&b).unwrap()[0], [[0., 0.], [0., 1.]]);
+    assert_eq!(mapping(&b).unwrap()[0][..2], [[0., 0.], [0., 1.]]);
     b[21] = 1;
-    assert_eq!(mapping(&b).unwrap()[0], [[0., 1.], [0., 1.]]);
+    assert_eq!(mapping(&b).unwrap()[0][..2], [[0., 1.], [0., 1.]]);
     b[21] = 2;
     assert!(mapping(&b).is_none());
     b[20] = 2;

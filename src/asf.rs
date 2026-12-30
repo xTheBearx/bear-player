@@ -774,7 +774,8 @@ impl Video {
                 if n < audio.delay {
                     m.rate = audio.rate;
                     m.origin = n;
-                    m.samples = vec![[0.; 2]; 32768.min(audio.delay - n)];
+                    m.samples.clear();
+                    m.samples.resize(32768.min(audio.delay - n));
                 } else {
                     audio.load(m, n - audio.delay)?;
                     m.origin = m.origin.checked_add(audio.delay)?;
@@ -854,8 +855,7 @@ pub(crate) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
             if size > LIMIT / 8 {
                 return None;
             }
-            m.samples.resize(size, [0.; 2]);
-            m.samples.rotate_right(delay);
+            m.samples.delay(delay);
         }
         let pictures = Pictures::new(
             &mut p,

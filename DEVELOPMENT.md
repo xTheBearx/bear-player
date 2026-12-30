@@ -44,6 +44,7 @@ On Windows, play a film and open **Audio → Output and channels**. Switch away 
 ```sh
 cargo test --locked
 python tests/matrix.py
+python tests/channels.py
 python tests/stumble.py
 python tests/quick.py
 python tests/restless.py
@@ -416,9 +417,19 @@ Copy [bindings.txt](packaging/bindings.txt) into the same directory as settings.
 
 Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `volume_down`, `seek_forward`, `seek_backward`, `frame_forward`, `frame_backward`, `fullscreen`, `mute`, `captions`, `screenshot`, `queue`, `details`, `reload`, `slower`, `faster`, `open`, `repeat`, `shuffle`, `picture_in_picture`, `bookmark`, `search` and `disabled`. Play, stop, next and previous media keys work when SDL receives those events.
 
+### Size of the interface
+
+**View → Interface size** makes everything in the window larger, except the picture. At first it is as large as the desktop asks for: on Windows by the scale of the screen that the window is on, under X11 by the resource `Xft.dpi`, and under Wayland by the pixels that the window has. It never gets so large that the smallest window no longer fits on the screen. The setting is `size=150` in settings.txt.
+
+In the program all places are counted in units, which are pixels at 100%. `src/desktop/zoom.rs` turns them into pixels where something is drawn, and turns the place of the mouse into units.
+
+### Sleep
+
+A playing video keeps the screen on. Music, and the repair of a file, keep only the computer awake, so the screen may turn off. A paused or stopped player asks for neither. After a pause of 30 seconds it also closes the sound device, because Windows does not sleep while one is open, and opens it again when something plays. See `src/desktop/awake.rs`. On Linux the desktop is asked through `org.freedesktop.PowerManagement` or the session manager of GNOME, and `tests/mpris.sh` checks both.
+
 ### Graphics
 
-Isolated file playback uses software decoding and sends RGB frames to the desktop for display. SDL can still scale and present those frames. The following decoder and color conversion options apply to the in-process path. Use `--compatibility` only with trusted test material.
+The isolated decoder has no access to the graphics card, so hardware decoding applies to the in-process path only. Use `--compatibility` only with trusted test material. Color conversion works in both: each request to the decoder process names what the card converts, and the reply holds either RGB or the planes with their tag. `read_picture` in `src/engine/isolated.rs` accepts only the exact length for the size of the video and only formats that were asked for. To compare the speed of both paths with a film, run `BEAR_FILM=film.mkv BEAR_TEST_WORKER=$PWD/target/release/bear-player cargo test --release --bin bear-player pictures_per_second -- --ignored --nocapture`. On four cores, a 4K HDR film went from 8 to 44 pictures per second when the planes were passed on, against 57 in-process.
 
 The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, which SDL chooses by default on Windows, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
 
@@ -490,7 +501,11 @@ The volume goes up to 150%, and the slider has a mark at 100%. Beyond the mark, 
 
 Use the sound delay controls for 50 ms adjustments up to five seconds. Audio outside the playback interval becomes silence. Speed changes use waveform similarity overlap-add for pitch preservation. This works best on sustained signals and can smear sharp transients.
 
-**Audio → Output and channels** selects an SDL device or requests mono, stereo, 5.1 or 7.1 output. Surround is a stereo matrix upmix with a silent LFE channel. This does not decode discrete surround sources. The previous output stays active if the device rejects the new configuration.
+**Audio → Output and channels** selects an SDL device and how many channels it is opened with. At first these are as many as SDL reports for the device, if that is 6 or 8, and otherwise two. The setting is `channels=6` in settings.txt.
+
+Each decoder makes the stereo mix and, if the source has more than two channels, also keeps them all in `surround::Pcm`. A rear pair without a side pair counts as the side pair. With 6 or 8 output channels, all of them pass through the equalizer, the speed control and the volume. For 5.1 the rear pair of 7.1 is added to the side pair 3 dB lower. The stereo mix does not depend on any of this. If 5.1 or 7.1 is chosen by hand, stereo sources are spread by a matrix with a silent LFE channel. `python3 tests/channels.py` compares each channel with FFmpeg and also what the player sends to the device.
+
+The previous output stays active if the device rejects the new configuration.
 
 Ordered audio-only queues preload the next entry at normal speed with zero audio offset and no A–B loop. Ready tracks share the output queue across the transition. Press Z to cycle through 1, 3 or 5 seconds of linear crossfade and off. The overlap is limited to half of either track. A slow open, encoder padding or an unavailable successor can still produce gaps.
 

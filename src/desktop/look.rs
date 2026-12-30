@@ -134,15 +134,61 @@ pub(super) fn glass(c: &mut WindowCanvas, r: Rect) {
     round(c, r, 6, Color::RGBA(20, 22, 26, 219))
 }
 pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Color) {
+    let z = zoom::get();
+    if z == 1. {
+        c.set_draw_color(color);
+        let _ = c.draw_line(a, b);
+        return;
+    }
+    let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+    if dx == 0 || dy == 0 {
+        let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+        return fill(c, Rect::new(x, y, dx as u32 + 1, dy as u32 + 1), color);
+    }
+    // Along its longer side a leaning line looks thinner than it is.
+    let across = dx >= dy;
+    let turn = |p: (i32, i32)| if across { p } else { (p.1, p.0) };
+    let (a, b) = (turn(a), turn(b));
+    let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let slope = (b.1 - a.1) as f32 / (b.0 - a.0) as f32;
+    let width = (z * 1.35).round() as u32;
+    let dots: Vec<_> = (zoom::at(a.0)..zoom::at(b.0 + 1))
+        .map(|along| {
+            let from = (along as f32 + 0.5) / z - 0.5 - a.0 as f32;
+            let middle = (a.1 as f32 + 0.5 + slope * from) * z;
+            let start = (middle - width as f32 / 2.).round() as i32;
+            if across {
+                Rect::new(along, start, 1, width)
+            } else {
+                Rect::new(start, along, width, 1)
+            }
+        })
+        .collect();
     c.set_draw_color(color);
-    let _ = c.draw_line(a, b);
+    let _ = c.fill_rects(&dots);
 }
 pub(super) fn frame(c: &mut WindowCanvas, r: Rect, color: Color) {
     c.set_draw_color(color);
-    let _ = c.draw_rect(r);
+    let (r, t) = (zoom::area(r), zoom::thick(1));
+    if t == 1 || r.width() <= 2 * t || r.height() <= 2 * t {
+        let _ = c.draw_rect(r);
+        return;
+    }
+    let (right, bottom) = (r.right() - t as i32, r.bottom() - t as i32);
+    let inner = r.height() - 2 * t;
+    let _ = c.fill_rects(&[
+        Rect::new(r.x(), r.y(), r.width(), t),
+        Rect::new(r.x(), bottom, r.width(), t),
+        Rect::new(r.x(), r.y() + t as i32, t, inner),
+        Rect::new(right, r.y() + t as i32, t, inner),
+    ]);
 }
 pub(super) fn round(c: &mut WindowCanvas, r: Rect, radius: i32, color: Color) {
-    let d = radius.min(r.width() as i32 / 2).min(r.height() as i32 / 2);
+    let r = zoom::area(r);
+    let d = zoom::at(radius)
+        .min(r.width() as i32 / 2)
+        .min(r.height() as i32 / 2);
+    c.set_draw_color(color);
     for y in 0..r.height() as i32 {
         let from = d - y.min(r.height() as i32 - 1 - y);
         let inset = if from > 0 {
@@ -151,21 +197,17 @@ pub(super) fn round(c: &mut WindowCanvas, r: Rect, radius: i32, color: Color) {
         } else {
             0
         };
-        line(
-            c,
+        let _ = c.draw_line(
             (r.left() + inset, r.top() + y),
             (r.right() - 1 - inset, r.top() + y),
-            color,
         );
     }
 }
 /// The mark of what is on. The place is its left end.
 pub(super) fn tick(c: &mut WindowCanvas, x: i32, y: i32, color: Color) {
-    for i in 0..3 {
-        line(c, (x + i, y + i), (x + i, y + 1 + i), color)
-    }
-    for i in 0..6 {
-        line(c, (x + 3 + i, y + 2 - i), (x + 3 + i, y + 3 - i), color)
+    for y in [y, y + 1] {
+        line(c, (x, y), (x + 2, y + 2), color);
+        line(c, (x + 3, y + 2), (x + 8, y - 3), color)
     }
 }
 impl Theme {
@@ -186,7 +228,7 @@ impl Theme {
             round(
                 c,
                 Rect::new(x - r, y - r, 2 * r as u32 + 1, 2 * r as u32 + 1),
-                r,
+                r + 1,
                 color,
             )
         };
@@ -195,9 +237,19 @@ impl Theme {
     }
     pub fn icon(self, c: &mut WindowCanvas, icon: Icon, x: i32, y: i32, color: Color) {
         let triangle = |c: &mut WindowCanvas, x: i32, size: i32, dir: i32| {
-            for j in -size..=size {
-                let n = (size - j.abs()) * 3 / 2;
-                line(c, (x, y + j), (x + n * dir, y + j), color)
+            let z = zoom::get();
+            for row in zoom::at(y - size)..zoom::at(y + size + 1) {
+                let away = ((row as f32 + 0.5) / z - 0.5 - y as f32).abs();
+                let n = (size as f32 - away).max(0.) * 1.5;
+                let n = (if z == 1. { n.floor() } else { n } * z) as i32;
+                let width = n + zoom::thick(1) as i32;
+                let left = if dir > 0 {
+                    zoom::at(x)
+                } else {
+                    zoom::at(x + 1) - width
+                };
+                c.set_draw_color(color);
+                let _ = c.fill_rect(Rect::new(left, row, width as u32, 1));
             }
         };
         let block = |c: &mut WindowCanvas, dx: i32, dy: i32, w: u32, h: u32| {
@@ -246,8 +298,16 @@ impl Theme {
             }
             Icon::Volume | Icon::Muted => {
                 block(c, -7, -2, 3, 5);
-                for i in 0..5 {
-                    line(c, (x - 4 + i, y - 2 - i), (x - 4 + i, y + 2 + i), color)
+                let z = zoom::get();
+                let (left, right) = (zoom::at(x - 4), zoom::at(x + 1));
+                for column in left..right {
+                    let part = (column - left) as f32 / z;
+                    let high = ((2. + part + 0.5) * z) as i32;
+                    let middle = zoom::at(y) + (z / 2.) as i32;
+                    let top = if z == 1. { y - high } else { middle - high };
+                    let height = 2 * high as u32 + (z == 1.) as u32;
+                    c.set_draw_color(color);
+                    let _ = c.fill_rect(Rect::new(column, top, 1, height));
                 }
                 if icon == Icon::Muted {
                     line(c, (x + 3, y - 3), (x + 8, y + 3), color);

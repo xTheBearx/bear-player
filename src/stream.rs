@@ -278,7 +278,7 @@ impl Stream {
                 .ok()?;
             f.decode(&data, &mut m.samples)?;
             // Damaged blocks may be short.
-            m.samples.resize((blocks * f.unit).min(left), [0.; 2]);
+            m.samples.resize((blocks * f.unit).min(left));
             return Some(());
         }
         let bytes = read(
@@ -417,6 +417,10 @@ impl Media {
             .get(index.saturating_sub(self.origin))
             .copied()
             .unwrap_or_default())
+    }
+    /// All channels of a sample that `sample` gave, if it has more than two.
+    pub fn full(&self, index: usize) -> Option<Full> {
+        self.samples.full(index.checked_sub(self.origin)?)
     }
     pub(super) fn stream_duration(&self) -> Option<f64> {
         let s = self.stream.as_ref()?;

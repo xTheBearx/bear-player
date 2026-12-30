@@ -230,7 +230,10 @@ impl Compressed {
                 let Some((at, n)) = s.locate(f, p) else {
                     break;
                 };
-                if s.ad.adts(&read(f, at, n)?, &mut vec![]).is_some() {
+                if s.ad
+                    .adts(&read(f, at, n)?, &mut crate::Pcm::default())
+                    .is_some()
+                {
                     break;
                 }
                 p = at + n as u64;
@@ -294,7 +297,7 @@ impl Compressed {
                     return None;
                 }
                 m.samples.truncate(before);
-                m.samples.resize(before + self.unit, [0.; 2]);
+                m.samples.resize(before + self.unit);
                 m.recovered += 1;
                 // Keep the MP3 bit reservoir for subsequent dependent frames.
                 let mut mp = std::mem::take(&mut self.mp);
@@ -307,7 +310,7 @@ impl Compressed {
         }
         let first = target * self.unit;
         m.samples
-            .drain(..self.skip.saturating_sub(first).min(m.samples.len()));
+            .remove_front(self.skip.saturating_sub(first).min(m.samples.len()));
         m.origin = first.saturating_sub(self.skip);
         m.samples.truncate(self.count().saturating_sub(m.origin));
         (!m.samples.is_empty()).then_some(())
@@ -434,7 +437,7 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     if s.count() > LIMIT / 8 {
         return None;
     }
-    let mut all = Vec::with_capacity(s.count());
+    let mut all = crate::Pcm::with_capacity(s.count());
     while all.len() < s.count() {
         s.load(&mut r, m, all.len())?;
         all.append(&mut m.samples);

@@ -127,7 +127,18 @@ fn group(b: &mut Bits) -> Option<[usize; 4]> {
 
 // Speaker order follows ascending WAVE speaker bits. Fold to the player's
 // stereo bus before synthesis. LFE does not feed the main speakers.
-fn speakers(channels: usize, mask: usize) -> Option<Vec<[f64; 2]>> {
+fn speakers(channels: usize, mask: usize) -> Option<Vec<[f64; 10]>> {
+    let pairs = pairs(channels, mask)?;
+    let bits: Vec<_> = (0..11).filter(|i| mask >> i & 1 != 0).collect();
+    let spots = crate::mix::weights(&bits);
+    let all = pairs.iter().enumerate().map(|(i, pair)| {
+        // One or two channels have no places of their own.
+        let spots = spots.get(i).copied().unwrap_or_default();
+        std::array::from_fn(|k| if k < 2 { pair[k] } else { spots[k] as f64 })
+    });
+    Some(all.collect())
+}
+fn pairs(channels: usize, mask: usize) -> Option<Vec<[f64; 2]>> {
     use std::f64::consts::FRAC_1_SQRT_2 as side;
     if channels == 1 && matches!(mask, 0 | 4) {
         return Some(vec![[1.; 2]]);
@@ -341,7 +352,7 @@ pub(crate) struct Track {
     prediction: std::sync::Mutex<crate::wmalossless::Cache>,
     rate: usize,
     channels: usize,
-    mix: Vec<[f64; 2]>,
+    mix: Vec<[f64; 10]>,
     n: usize,
     edges: Vec<Vec<usize>>,
     depth: i32,
@@ -509,7 +520,7 @@ impl Track {
         if unprefixed {
             let mut packet = 0;
             let mut state = Default::default();
-            let mut pcm = vec![[0.; 2]; n];
+            let mut pcm = vec![[0.; 10]; n];
             while packet < packets {
                 let (next, mut bits) = packet_group(r, base, packet, packets, stride, &mut data)?;
                 loop {
@@ -518,7 +529,7 @@ impl Track {
                         return None;
                     }
                     let offset = bits.pos as u32;
-                    pcm.fill([0.; 2]);
+                    pcm.fill([0.; 10]);
                     let info = crate::wmalossless::payload(
                         &mut state,
                         &mut bits,
@@ -1040,11 +1051,11 @@ impl Track {
     // between packets. The shorter transform determines the taper length.
     fn overlap(
         &self,
-        out: &mut [[f64; 2]],
+        out: &mut [[f64; 10]],
         center: usize,
         prev: &[f64],
         next: &[f64],
-        mix: [f64; 2],
+        mix: [f64; 10],
     ) {
         let width = prev.len().min(next.len());
         let taper = &self.window[(self.n / width).ilog2() as usize];
@@ -1057,7 +1068,7 @@ impl Track {
                     continue;
                 }
                 let weight = taper.get(j - pad).copied().unwrap_or(1.);
-                for side in 0..2 {
+                for side in 0..10 {
                     out[start + i][side] += 2. * sample * weight * mix[side]
                 }
             }
@@ -1092,8 +1103,9 @@ impl Track {
         let mut cached = None;
         let mut group_end = 0;
         let mut previous = vec![vec![0.; self.n]; self.channels];
-        let mut out = vec![[0.; 2]; 2 * self.n];
+        let mut out = vec![[0.; 10]; 2 * self.n];
         let mut primed = false;
+        let wide = self.mix.iter().any(|w| w[2..] != [0.; 8]);
         let limit = (first + count + usize::from(!self.lossless)).min(self.starts.len());
         let (start, mut state) = if self.lossless {
             let reset = self.resets[..self.resets.partition_point(|&i| i <= first)]
@@ -1184,8 +1196,7 @@ impl Track {
             if self.lossless {
                 let mut frame = Bits::new(&data);
                 frame.pos = pos;
-                let begin = m.samples.len();
-                m.samples.resize(begin + self.n, [0.; 2]);
+                let mut all = vec![[0.; 10]; self.n];
                 let kept = if self.unprefixed {
                     frame.end = group_end;
                     crate::wmalossless::payload(
@@ -1194,7 +1205,7 @@ impl Track {
                         self.window.len() - 1,
                         &self.mix,
                         self.depth as usize,
-                        &mut m.samples[begin..],
+                        &mut all,
                         true,
                     )?
                     .1
@@ -1206,14 +1217,16 @@ impl Track {
                         self.window.len() - 1,
                         &self.mix,
                         self.depth as usize,
-                        &mut m.samples[begin..],
+                        &mut all,
                     )?
                 };
                 if kept != self.origin(index + 1) - self.origin(index) {
                     return None;
                 }
-                m.samples
-                    .truncate(if index < first { begin } else { begin + kept });
+                if index >= first {
+                    all.truncate(kept);
+                    m.samples.add(wide, all)
+                }
                 let next = index + 1;
                 if next == limit || next.is_multiple_of(128) {
                     self.prediction
@@ -1243,11 +1256,11 @@ impl Track {
                     return None;
                 }
                 m.samples
-                    .extend(out[decoded.keep].iter().map(|v| v.map(|x| x as f32)))
+                    .add(wide, out[decoded.keep].iter().map(|v| v.map(|x| x as f32)))
             }
             primed = true;
             out.copy_within(self.n.., 0);
-            out[self.n..].fill([0.; 2]);
+            out[self.n..].fill([0.; 10]);
         }
         Some(())
     }

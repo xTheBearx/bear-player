@@ -1,6 +1,6 @@
 // Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun
 // audio. Parsing works on any reader so that whole files and streams agree.
-use crate::{LIMIT, Media, be, le, mix, mix::Speaker, short, wave_format};
+use crate::{LIMIT, Media, Pcm, be, le, mix, mix::Speaker, short, wave_format};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Sample layout of one interleaved frame or of one ADPCM block.
@@ -12,7 +12,7 @@ pub(super) struct Format {
     size: usize,
     tag: usize,
     big: bool,
-    weights: Vec<[f32; 2]>,
+    weights: Vec<mix::Gains>,
     /// Bytes and sample frames read at once.
     pub stride: usize,
     pub unit: usize,
@@ -65,7 +65,7 @@ impl Format {
         first: usize,
     ) -> Option<Self> {
         let mut f = Self::new(rate, bits, tag, big, &mix::mask_order(0, channels))?;
-        f.weights = vec![[0.; 2]; channels];
+        f.weights = vec![mix::Gains::default(); channels];
         f.weights.get_mut(first)?[0] = 1.;
         match f.weights.get_mut(first + 1) {
             Some(w) => w[1] = 1.,
@@ -132,12 +132,12 @@ impl Format {
         Self::new(rate, bits, tag, false, &speakers)
     }
     /// Append every complete frame or block of `data`.
-    pub fn decode(&self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub fn decode(&self, data: &[u8], out: &mut Pcm) -> Option<()> {
         if out.len() + data.len() / self.stride * self.unit > LIMIT / 8 {
             return None;
         }
         if self.split {
-            let (mut left, mut right) = (vec![], vec![]);
+            let (mut left, mut right) = (Pcm::default(), Pcm::default());
             let (a, b) = data.split_at(data.len() / 2);
             let one = Self {
                 split: false,
@@ -145,7 +145,7 @@ impl Format {
             };
             one.decode(a, &mut left)?;
             one.decode(b, &mut right)?;
-            out.extend(left.iter().zip(&right).map(|(l, r)| [l[0], r[0]]));
+            out.extend(left.iter().zip(right.iter()).map(|(l, r)| [l[0], r[0]]));
             return Some(());
         }
         if self.unit > 1 {
@@ -157,7 +157,7 @@ impl Format {
         fn run<const N: usize>(
             f: &Format,
             data: &[u8],
-            out: &mut Vec<[f32; 2]>,
+            out: &mut Pcm,
             sample: impl Fn([u8; N]) -> f32,
         ) {
             let load = |b: &[u8]| {
@@ -173,15 +173,19 @@ impl Format {
                     data.chunks_exact(2 * N)
                         .map(|b| [load(&b[..N]), load(&b[N..])]),
                 ),
-                n => out.extend(data.chunks_exact(n * N).map(|b| {
-                    let mut sum = [0.; 2];
-                    for (b, w) in b.chunks_exact(N).zip(&f.weights) {
-                        let v = load(b);
-                        sum[0] += v * w[0];
-                        sum[1] += v * w[1];
-                    }
-                    sum
-                })),
+                n => out.add(
+                    mix::wide(&f.weights),
+                    data.chunks_exact(n * N).map(|b| {
+                        let mut sum = mix::Gains::default();
+                        for (b, w) in b.chunks_exact(N).zip(&f.weights) {
+                            let v = load(b);
+                            for (sum, w) in sum.iter_mut().zip(w) {
+                                *sum += v * w
+                            }
+                        }
+                        sum
+                    }),
+                ),
             }
         }
         let clean = |v: f32| if v.is_finite() { v.clamp(-1., 1.) } else { 0. };
@@ -211,14 +215,14 @@ impl Format {
     }
     // A short final block yields fewer frames. A block which does not hold
     // its own header is silent.
-    fn block(&self, b: &[u8], out: &mut Vec<[f32; 2]>) {
+    fn block(&self, b: &[u8], out: &mut Pcm) {
         let c = self.channels;
-        let start = out.len();
+        let mut all = vec![];
         let mut put = |i: usize, ch: usize, v: i32| {
-            if out.len() <= start + i {
-                out.resize(start + i + 1, [0.; 2])
+            if all.len() <= i {
+                all.resize(i + 1, mix::Gains::default())
             }
-            for (o, w) in out[start + i].iter_mut().zip(self.weights[ch]) {
+            for (o, w) in all[i].iter_mut().zip(self.weights[ch]) {
                 *o += v as f32 / 32768. * w
             }
         };
@@ -279,6 +283,7 @@ impl Format {
                 }
             }
         }
+        out.add(mix::wide(&self.weights), all)
     }
 }
 const COEFFICIENTS: [[i32; 2]; 7] = [
@@ -621,7 +626,7 @@ fn adpcm_blocks() {
     // A steady state decodes to the header value plus known steps.
     let f = Format::adpcm(8000, IMA, 8, &[mix::FC]).unwrap();
     assert_eq!(f.unit, 9);
-    let mut out = vec![];
+    let mut out = Pcm::default();
     f.decode(&[0, 1, 0, 0, 0, 0, 0, 0], &mut out).unwrap();
     assert_eq!(out, [[256. / 32768.; 2]; 9]);
     out.clear();

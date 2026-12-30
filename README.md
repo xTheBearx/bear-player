@@ -96,7 +96,7 @@ Files with the same extension can use different audio and video formats. If a fi
 
 ### Desktop
 
-Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a full-width picture or **Compact** (**3**) for a small preview above the list. Switch layouts without losing your place. Use **View** to change the theme or accent color.
+Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**) for a full-width picture or **Compact** (**3**) for a small preview above the list. Switch layouts without losing your place. Use **View** to change the theme or accent color, and **View → Interface size** to make everything larger or smaller.
 
 ### Picture and chapters
 
@@ -106,7 +106,7 @@ Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** resto
 
 ### Audio
 
-Press **A** for audio options or **B** to cycle through available tracks. Choose **Audio → Output and channels** to switch speakers or headphones. The 5.1 and 7.1 settings expand stereo sound across more speakers.
+Press **A** for audio options or **B** to cycle through available tracks. Choose **Audio → Output and channels** to switch speakers or headphones. Films with surround sound play each channel from its own speaker if the device has 5.1 or 7.1 speakers, and as a stereo mix otherwise. Stereo sound stays in front unless you choose 5.1 or 7.1 there, which spreads it over all speakers.
 
 Press **Ctrl+E** for the equalizer and night mode. If voices don't match the picture, adjust **Sound delay**. Double-click the slider to reset it.
 

@@ -338,7 +338,7 @@ impl Radio {
         }
         Ok(true)
     }
-    fn read(&mut self) -> Result<Option<Vec<[f32; 2]>>, String> {
+    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
         if self.pos >= 32768 {
             self.bytes.drain(..self.pos);
             self.pos = 0
@@ -370,7 +370,7 @@ impl Radio {
         }
         let data = &self.bytes[self.pos..self.pos + len];
         self.pos += len;
-        let mut pcm = Vec::new();
+        let mut pcm = crate::Pcm::default();
         if let Some((i, n, start, _)) = aac::header(data) {
             self.aac
                 .packet(&data[start..], i, n, &mut pcm)
@@ -402,12 +402,12 @@ impl Media {
     pub fn is_radio(&self) -> bool {
         self.radio.is_some() || self.rtp.is_some()
     }
-    pub fn radio_packet(&mut self) -> Result<Option<Vec<[f32; 2]>>, String> {
+    pub fn radio_packet(&mut self) -> Result<Option<crate::Pcm>, String> {
         if !self.samples.is_empty() {
             return Ok(Some(std::mem::take(&mut self.samples)));
         }
         if let Some(s) = &mut self.rtp {
-            return s.read();
+            return Ok(s.read()?.map(crate::Pcm::from));
         }
         self.radio.as_mut().ok_or("Radio closed")?.read()
     }

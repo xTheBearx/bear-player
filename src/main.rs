@@ -63,27 +63,33 @@ impl Player {
     fn queued(&self) -> u32 {
         self.audio.size() / (4 * self.audio.spec().channels as u32)
     }
-    fn output(&mut self, device: Option<String>, channels: u8) {
-        match self.audio.switch(device.as_deref(), channels) {
+    fn output(&mut self, device: Option<String>, wanted: u8) {
+        match self.audio.switch(device.as_deref(), wanted) {
             Ok(()) => {
                 self.device = device;
                 self.seek(self.pos);
-                self.msg = format!("Output · {} channels", channels);
+                self.msg = format!("Output · {} channels", self.audio.spec().channels);
             }
             Err(e) => self.msg = format!("Could not switch output · {e}"),
         }
     }
     /// Take a device that has just arrived if nothing can be heard so far.
     fn revive(&mut self) {
-        let channels = self.audio.spec().channels;
-        if self.audio.lost()
-            && (self.audio.switch(self.device.as_deref(), channels).is_ok()
-                || self.device.take().is_some() && self.audio.switch(None, channels).is_ok())
-        {
-            let msg = std::mem::take(&mut self.msg);
-            self.seek(self.pos);
-            self.msg = msg;
+        if self.audio.lost() && self.connect() {
+            self.seek_quietly()
         }
+    }
+    /// Open the chosen device, or the default one.
+    fn connect(&mut self) -> bool {
+        let channels = self.audio.wanted();
+        self.audio.switch(self.device.as_deref(), channels).is_ok()
+            || self.device.take().is_some() && self.audio.switch(None, channels).is_ok()
+    }
+    /// Take up the sound again from the same place.
+    fn seek_quietly(&mut self) {
+        let msg = std::mem::take(&mut self.msg);
+        self.seek(self.pos);
+        self.msg = msg;
     }
     /// The picture follows the sound. When the device stops taking any, go on
     /// without it.
@@ -318,7 +324,15 @@ impl Player {
         }
         if !self.playing {
             self.audio.pause();
+            if self.audio.tired() {
+                self.audio.sleep();
+                // What had waited in the device is gone.
+                self.seek_quietly()
+            }
             return Ok(());
+        }
+        if self.audio.asleep() && !self.connect() {
+            self.audio.hush()
         }
         if self.audio.due() {
             self.revive();
@@ -344,6 +358,8 @@ impl Player {
         } else {
             let step = self.speed / self.audio.spec().freq as f64;
             let mut data = Vec::new();
+            let channels = self.audio.spec().channels;
+            let wide = channels > 2 && m.wide;
             // Keep audio within a bounded lead when rendering falls behind.
             let mut horizon = if m.frames.is_empty() {
                 m.duration()
@@ -358,29 +374,34 @@ impl Player {
                     self.head = self.head.max(horizon);
                     break;
                 }
-                let Some(pair) = self.stretch.next(
+                let Some(x) = self.stretch.next(
                     self.head,
                     self.speed,
                     m.rate,
                     self.audio.spec().freq as u32,
-                    |i| m.sample(i),
+                    |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
                 ) else {
                     break;
                 };
-                let pair = self.next.mix(
-                    pair,
+                let x = self.next.mix(
+                    x,
+                    wide,
                     m.duration() - self.head,
                     (self.fade as f64).min(m.duration() * 0.5),
                     step,
                 );
-                let pair = self.sound.process(
-                    pair.map(|v| if v.is_finite() { v } else { 0. }),
+                let x = self.sound.process(
+                    dsp::Now {
+                        x: x.map(|v| if v.is_finite() { v } else { 0. }),
+                        wide,
+                    },
                     self.audio.spec().freq as f32,
                 );
                 dsp::route(
                     self.boost
-                        .apply(pair, self.volume, self.audio.spec().freq as f32),
-                    self.audio.spec().channels,
+                        .apply(x, self.volume, self.audio.spec().freq as f32),
+                    channels,
+                    self.audio.spread(),
                     &mut data,
                 );
                 self.head += step
@@ -568,7 +589,7 @@ impl Player {
 }
 fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
     c.set_draw_color(col);
-    let _ = c.fill_rect(r);
+    let _ = c.fill_rect(desktop::zoom::area(r));
 }
 fn label(
     c: &mut WindowCanvas,
@@ -585,6 +606,14 @@ fn label(
     if width <= 0 || s.is_empty() {
         return;
     }
+    // Everything from here on is counted in pixels.
+    use desktop::zoom;
+    let (x, y, width, size) = (
+        zoom::at(x),
+        zoom::at(y),
+        zoom::at(width),
+        size * zoom::get(),
+    );
     let height = (size * 1.6) as usize;
     let baseline = (size * 1.15) as i32;
     let mut rgba = vec![0u8; width as usize * height * 4];
@@ -606,7 +635,7 @@ fn label(
                 rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
             }
         }
-        pen += m.advance_width.round() as i32;
+        pen += zoom::advance(m);
     }
     let creator = c.texture_creator();
     if let Ok(mut tex) =
@@ -671,16 +700,20 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     // The click that brings the window to the front counts as well. Otherwise
     // a double click there is only a single one if another program was active.
     sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    // Windows would otherwise draw the window small and stretch it.
+    sdl2::hint::set("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+    // What the desktop says about who keeps the screen on.
+    sdl2::hint::set("SDL_APP_NAME", "Bear Player");
+    sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
-    let mut window = ctx
-        .video()?
-        .window("Bear Player", 1100, 680)
+    let video = ctx.video()?;
+    let (w, h) = desktop::zoom::first(&video);
+    let mut window = video
+        .window("Bear Player", w, h)
         .position_centered()
         .resizable()
+        .allow_highdpi()
         .build()
-        .map_err(|e| e.to_string())?;
-    window
-        .set_minimum_size(860, 480)
         .map_err(|e| e.to_string())?;
     // Windows takes the icon of the program file, which has more sizes.
     #[cfg(not(windows))]

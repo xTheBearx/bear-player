@@ -2,7 +2,10 @@
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
 pub(crate) mod isolated;
-use bear_player::{Card, Details, Facts, Planes};
+use bear_player::{
+    Card, Details, Facts, Planes,
+    surround::{Full, Pcm, front},
+};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{
@@ -167,7 +170,7 @@ struct Chunk {
     known: Option<Known>,
     recovered: u64,
     image: Option<Image>,
-    pcm: Vec<[f32; 2]>,
+    pcm: Pcm,
     elapsed: Duration,
     last: bool,
 }
@@ -240,7 +243,9 @@ pub struct Playback {
     /// The colours of the picture, unless it is RGB.
     pub planes: Option<Planes>,
     wish: Arc<Mutex<Wish>>,
-    pub samples: Vec<[f32; 2]>,
+    pub samples: Pcm,
+    /// Whether the sound has more than two channels.
+    pub wide: bool,
     /// Stretches of time without data in the file.
     pub missing: Vec<(f64, f64)>,
     pub notice: Option<String>,
@@ -354,7 +359,8 @@ impl Playback {
             languages: media.languages,
             fonts,
             first_field: None,
-            samples: vec![],
+            samples: Pcm::default(),
+            wide: false,
             frames: vec![],
             planes: None,
             wish: Arc::default(),
@@ -478,6 +484,7 @@ impl Playback {
         self.origin = (time * self.rate as f64) as usize;
         self.queue.clear();
         self.samples.clear();
+        self.wide = false;
         self.frames.clear();
         self.planes = None;
         self.shown = None;
@@ -496,21 +503,25 @@ impl Playback {
     pub fn bytes(&self) -> usize {
         let queue = self.queue.iter().map(|image| &image.pixels);
         let pixels: usize = self.frames.iter().chain(queue).map(Vec::len).sum();
-        pixels + self.samples.len() * 8
+        pixels + self.samples.bytes()
     }
     pub fn sample(&self, index: usize) -> Option<[f32; 2]> {
         self.samples.get(index.checked_sub(self.origin)?).copied()
+    }
+    /// The channels of a sample in the order of WAVE files: all of them, or
+    /// else the stereo mix in front.
+    pub fn channels(&self, index: usize, wide: bool) -> Option<Full> {
+        let i = index.checked_sub(self.origin)?;
+        self.samples
+            .full(i)
+            .filter(|_| wide)
+            .or_else(|| self.samples.get(i).copied().map(front))
     }
     /// Pictures may come with the colours they were stored in, for this card
     /// to convert. One that is there already is converted if it is not able.
     pub fn keep_planes(&mut self, card: Card) {
         self.wish.lock().unwrap().card = card;
-        let able = |p: &mut Planes| match card {
-            Card::Nothing => false,
-            Card::Fixed => p.basic().is_some(),
-            Card::Any => true,
-        };
-        if let Some(planes) = self.planes.take_if(|p| !able(p))
+        if let Some(planes) = self.planes.take_if(|p| !p.fits(card))
             && let Some(data) = self.frames.first_mut()
             && let Some(rgb) = planes.rgb(data, self.w, self.h)
         {
@@ -536,7 +547,7 @@ impl Playback {
             && self.queue.len() < self.capacity
             && self.origin + self.samples.len() < played + 32768
         {
-            let chunk = match self.rx.try_recv() {
+            let mut chunk = match self.rx.try_recv() {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
                     self.failure = Some(e);
@@ -563,7 +574,8 @@ impl Playback {
                     *i = i.saturating_add_signed(moved)
                 }
             }
-            self.samples.extend(chunk.pcm);
+            self.wide |= chunk.pcm.wide();
+            self.samples.append(&mut chunk.pcm);
             self.recovered = chunk.recovered;
             self.decode_ms = chunk.elapsed.as_secs_f64() * 1000.;
             if let Some(image) = chunk.image {
@@ -614,7 +626,7 @@ impl Playback {
         let first = (audible.min(time) * self.rate as f64) as usize;
         let consumed = first.saturating_sub(self.origin).min(self.samples.len());
         if ready && consumed >= 4096 {
-            self.samples.drain(..consumed);
+            self.samples.remove_front(consumed);
             self.origin += consumed
         }
         Ok(ready)
@@ -659,9 +671,9 @@ fn produce(
                 if n > media.rate as usize * 2 {
                     return Err("Invalid RTP video interval".into());
                 }
-                media.rtp_audio(n)?
+                media.rtp_audio(n)?.into()
             } else {
-                vec![]
+                Pcm::default()
             };
             if job
                 .output
@@ -750,7 +762,7 @@ fn produce(
             known: None,
             recovered: 0,
             image: None,
-            pcm: vec![],
+            pcm: Pcm::default(),
             elapsed: Duration::ZERO,
             last: true,
         }));
@@ -834,17 +846,20 @@ fn produce_segment(
         if audio {
             until = until.min((sample + 4096) as f64 / rate)
         }
-        let mut pcm = vec![];
+        let mut pcm = Pcm::default();
         if audio {
             let end = ((until * rate).ceil() as usize).min(sample + 4096);
-            pcm.reserve(end.saturating_sub(sample));
             while sample < end {
                 let source = sample as i64 - delay;
-                pcm.push(if source < 0 || source as f64 >= duration * rate {
-                    [0.; 2]
+                if source < 0 || source as f64 >= duration * rate {
+                    pcm.push([0.; 2])
                 } else {
-                    media.sample(source as usize)?
-                });
+                    let pair = media.sample(source as usize)?;
+                    match media.full(source as usize) {
+                        Some(all) => pcm.push_full(pair, all),
+                        None => pcm.push(pair),
+                    }
+                }
                 sample += 1;
             }
         }
@@ -1153,7 +1168,7 @@ fn clock_steps_back_behind_a_picture() {
     }
     let mut source = Media::decode(&raw).unwrap();
     source.rate = 192000;
-    source.samples = vec![[0.5; 2]; 4 * 192000];
+    source.samples = vec![[0.5; 2]; 4 * 192000].into();
     let mut p = Playback::new(source).unwrap();
     let start = Instant::now();
     while !p.poll(0.).unwrap() {

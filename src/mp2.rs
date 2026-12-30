@@ -94,7 +94,7 @@ fn triplet(b: &mut Bits, n: usize) -> Option<[f64; 3]> {
     }
     Some(result)
 }
-fn layer1(data: &[u8], banks: &mut [Bank; 2], out: &mut Vec<[f32; 2]>) -> Option<()> {
+fn layer1(data: &[u8], banks: &mut [Bank; 2], out: &mut crate::Pcm) -> Option<()> {
     let mut b = Bits::new(data);
     b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
     let mode = data[3] >> 6;
@@ -160,7 +160,7 @@ impl Decoder {
     pub(super) fn reset(&mut self) {
         *self = Self::default()
     }
-    pub(super) fn frame(&mut self, data: &[u8], out: &mut Vec<[f32; 2]>) -> Option<()> {
+    pub(super) fn frame(&mut self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
         let table = header(data)?.2;
         if table == 5 {
             layer1(data, &mut self.banks, out)
@@ -169,7 +169,7 @@ impl Decoder {
         }
     }
 }
-fn layer2(data: &[u8], table: usize, banks: &mut [Bank; 2], out: &mut Vec<[f32; 2]>) -> Option<()> {
+fn layer2(data: &[u8], table: usize, banks: &mut [Bank; 2], out: &mut crate::Pcm) -> Option<()> {
     let mut b = Bits::new(data);
     b.skip(if data[1] & 1 == 0 { 48 } else { 32 })?;
     let count = [27, 30, 8, 12, 30][table];
