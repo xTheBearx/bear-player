@@ -1,6 +1,6 @@
+use crate::system::MediaFile as File;
 // A stream scattered over a file, readable as if it were one.
 use std::{
-    fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };

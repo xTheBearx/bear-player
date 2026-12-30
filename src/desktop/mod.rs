@@ -1,5 +1,5 @@
 use super::*;
-use bear_player::system::{needs_consent, read_text};
+use bear_player::system::read_text;
 mod associations;
 mod bindings;
 mod captions;
@@ -17,6 +17,7 @@ mod look;
 mod mend;
 mod modal;
 pub(super) mod picture;
+mod playlist;
 #[cfg(test)]
 mod restless;
 use look::Look;
@@ -86,6 +87,7 @@ enum Menu {
     Disc,
     Servers,
     Network,
+    Playlist,
     Files,
     Library,
     Continue,
@@ -142,6 +144,8 @@ enum Action {
     Browse(Option<usize>),
     Back,
     Connect(bool),
+    Playlist(playlist::Choice),
+    Scan,
     Buffer,
     Adjust(picture::Adjustment),
     Key(K),
@@ -217,8 +221,7 @@ pub struct Desktop {
     bindings: bindings::Bindings,
     watch: library::Watch,
     lib: library::Library,
-    /// The playlist that wanted files of other computers.
-    distant: Option<PathBuf>,
+    pending_playlist: Option<playlist::Pending>,
     bitmaps: std::collections::HashMap<String, Vec<bear_player::bitmap::Bitmap>>,
     sidecars: sidecars::Sidecars,
     sub: captions::Captions,
@@ -566,46 +569,35 @@ impl Player {
         self.reset_order()
     }
     fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
-        let mut songs = vec![];
-        let mut subs = vec![];
-        let mut held = 0;
+        let mut batch = self.playlist_batch(replace);
         for path in paths {
             if bear_player::network::remote(&path) {
-                songs.push(path)
+                batch.files.push(path)
             } else if matches!(
                 extension(&path).as_str(),
                 "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup"
             ) {
-                subs.push(path)
+                batch.captions.push(path)
             } else if let Some(titles) = disc_entries(&path) {
-                songs.extend(titles)
+                batch.files.extend(titles)
             } else if path.is_dir() {
                 match files::folder(&path) {
-                    Ok(v) => songs.extend(v),
+                    Ok(v) => batch.files.extend(v),
                     Err(e) => self.msg = e,
                 }
             } else {
                 match extension(&path).as_str() {
                     "pls" | "m3u" | "m3u8" => match read_text(&path, 16 << 20) {
-                        Ok(s) => {
-                            let mut list = parse_playlist(&path, &s, true);
-                            // Who opens it once more agrees.
-                            if self.ui.distant.take().as_ref() != Some(&path) {
-                                let all = list.len();
-                                list.retain(|e| !needs_consent(e, &path));
-                                if list.len() < all {
-                                    held += all - list.len();
-                                    self.ui.distant = Some(path)
-                                }
-                            }
-                            songs.extend(list)
-                        }
+                        Ok(s) => batch.extend(&path, parse_playlist(&path, &s, true)),
                         Err(e) => self.msg = e,
                     },
-                    _ => songs.push(path),
+                    _ => batch.files.push(path),
                 }
             }
         }
+        self.review_playlist(batch)
+    }
+    fn add_files(&mut self, songs: Vec<PathBuf>, subs: Vec<PathBuf>, replace: bool) {
         if !songs.is_empty() {
             if replace {
                 self.ui.lib.filter = 0;
@@ -621,11 +613,6 @@ impl Player {
             }
         } else if subs.is_empty() {
             self.msg = "No playable entries found".into()
-        }
-        if held > 0 {
-            self.msg = format!(
-                "Left out {held} entries on other computers. Open the playlist again to add them"
-            )
         }
         for p in subs {
             self.open_caption(p);
@@ -728,10 +715,45 @@ impl Player {
         Ok(true)
     }
     fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
+        // Ignore an old button hit after a shortcut or drop has changed menus.
+        if matches!(a, Action::Scan) && self.ui.menu != Some(Menu::Files) {
+            return Ok(());
+        }
+        if matches!(a, Action::Decode) && crate::engine::isolated::enabled() {
+            self.msg = view::DECODE_UNAVAILABLE.into();
+            return Ok(());
+        }
         let page = self.ui.page;
         let old = self.ui.menu.take();
         self.ui.page = 0;
+        if old == Some(Menu::Playlist) && !matches!(a, Action::Keep | Action::Playlist(_)) {
+            self.ui.pending_playlist = None;
+        }
         match a {
+            Action::Playlist(choice) if old == Some(Menu::Playlist) => {
+                if let Some(batch) = self.ui.pending_playlist.take() {
+                    self.finish_playlist(batch, choice);
+                }
+            }
+            Action::Scan => {
+                let enabled = !crate::antivirus::enabled();
+                crate::antivirus::set(enabled);
+                // The next track may already have been buffered under the
+                // previous setting. Reopen it under the new scan policy.
+                self.next.cancel();
+                self.ui.capture.clear_preview();
+                if let Some(path) = self.list.get(self.idx) {
+                    self.loader.reopen_pending(path);
+                }
+                self.msg = if enabled {
+                    "Scan before playback is on for this session"
+                } else {
+                    "Scan before playback is off for this session"
+                }
+                .into();
+                self.ui.page = page;
+                self.ui.menu = old
+            }
             Action::Keep | Action::Slide(_) | Action::Line | Action::Beside(_) => {
                 if let Action::Beside(side) = a {
                     self.ui.beside.open = Some(side)
@@ -1145,7 +1167,12 @@ impl Player {
         let home = view::home(open);
         let stays = matches!(
             open,
-            Menu::Network | Menu::Find | Menu::Align | Menu::Sound | Menu::Defaults
+            Menu::Network
+                | Menu::Playlist
+                | Menu::Find
+                | Menu::Align
+                | Menu::Sound
+                | Menu::Defaults
         );
         if stays || !view::TITLES.iter().any(|t| t.0 == home) {
             return None;
@@ -1325,7 +1352,9 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
     }
     let args = std::env::args_os()
         .skip(1)
-        .filter(|s| s != "--private" && s != "--portable")
+        .filter(|s| {
+            s != "--private" && s != "--portable" && s != "--scan" && s != "--compatibility"
+        })
         // Those of a test are not for the player.
         .filter(|_| !cfg!(test))
         .map(PathBuf::from)
@@ -1438,6 +1467,24 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
                 }
             }
             let action = match e {
+                Event::KeyDown {
+                    keycode: Some(K::Escape),
+                    ..
+                } if p.ui.menu == Some(Menu::Playlist) => Action::Hide,
+                Event::KeyDown {
+                    keycode: Some(K::Return),
+                    ..
+                } if p.ui.menu == Some(Menu::Playlist) => {
+                    if p.ui
+                        .pending_playlist
+                        .as_ref()
+                        .is_some_and(playlist::Pending::has_local)
+                    {
+                        Action::Playlist(playlist::Choice::Local)
+                    } else {
+                        Action::Hide
+                    }
+                }
                 Event::TextInput { text, .. } if p.ui.menu == Some(Menu::Network) => {
                     if p.ui.url.len() + text.len() <= 8192 {
                         p.ui.url.push_str(&text)
@@ -1794,6 +1841,16 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
         .unwrap(),
     )
     .unwrap();
+    // The session scan setting belongs to the File menu alone.
+    let scan = crate::antivirus::enabled();
+    p.ui.menu = Some(Menu::Video);
+    p.action(Action::Scan, &mut c).unwrap();
+    assert!(p.ui.menu == Some(Menu::Video));
+    p.ui.menu = None;
+    p.action(Action::Scan, &mut c).unwrap();
+    assert_eq!(crate::antivirus::enabled(), scan);
+    assert!(bindings::Bindings::parse("Ctrl+J = scan").is_err());
+    assert!(bindings::Bindings::parse("WheelDown = scan").is_err());
     let path = dir.join("a.y4m");
     let mut data = b"YUV4MPEG2 W2 H1 Cmono F1:1\n".to_vec();
     for _ in 0..20 {
@@ -1941,12 +1998,18 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     press(p, &mut c, &|a| matches!(a, Action::Details));
     view::present(&mut surface, &mut c, &font, p).unwrap();
     p.action(Action::Decode, &mut c).unwrap();
-    p.wait_ready();
-    // Such video is not for a card, if there is one.
-    let facts = p.facts().unwrap();
-    assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
-    p.action(Action::Decode, &mut c).unwrap();
-    p.wait_ready();
+    if crate::engine::isolated::enabled() {
+        assert!(!p.ui.history.decode);
+        assert_eq!(p.msg, view::DECODE_UNAVAILABLE);
+        p.msg.clear();
+    } else {
+        p.wait_ready();
+        // Such video is not for a card, if there is one.
+        let facts = p.facts().unwrap();
+        assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
+        p.action(Action::Decode, &mut c).unwrap();
+        p.wait_ready();
+    }
     p.action(Action::Hide, &mut c).unwrap();
     assert_eq!(p.facts().unwrap().get("Video", "Decoded by"), None);
     assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));
@@ -2199,6 +2262,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert_eq!(p.idx, 1);
     let films = ["a", "b", "c"].map(|n| dir.join(format!("{n}.y4m")));
     library::exercise(p, &mut c, &font, films.to_vec());
+    playlist::exercise(p, &mut c, &font, &dir);
     p.clear();
     p.ui = Desktop::default();
     let wave = dir.join("song.wav");

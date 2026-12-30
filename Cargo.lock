@@ -23,10 +23,13 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "bear-player"
 version = "0.6.5"
 dependencies = [
+ "libc",
  "sdl2",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

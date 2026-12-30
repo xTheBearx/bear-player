@@ -56,6 +56,24 @@ Python integration tests require FFmpeg with libx264 and MP3 encoding available.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
+### Decoder isolation checks
+
+On Linux, run `python3 tests/local.py isolated` for the isolated playback check. To run the worker and transport tests directly, build the desktop executable first because the Rust test harness replaces the application's entry point. Use an absolute path to the executable if you have a custom Cargo target directory.
+
+```sh
+cargo build --locked --bin bear-player
+BEAR_TEST_WORKER="$PWD/target/debug/bear-player" \
+  cargo test --locked --bin bear-player isolated::process_tests -- --ignored
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BEAR_TEST_WORKER="$PWD/target/debug/bear-player" \
+  cargo test --locked --bin bear-player tests::transport
+```
+
+The first test command compares decoded frames and audio against the in-process decoder and checks seeking, malformed input, cancellation and the watchdog. The second runs the desktop transport test with the worker. Only test builds consult `BEAR_TEST_WORKER`. Ordinary unit tests cover the message size checks, playlist decisions and Linux scanner exit handling. The Linux isolation test checks the file and system call restrictions in a separate process.
+
+On Linux with ClamAV installed, run `cargo test --locked --bin bear-player clamscan_checks_the_supplied_file -- --ignored`. This uses a temporary database and a harmless test marker. Set `BEAR_TEST_CLAMSCAN` to an absolute executable path for a nonstandard installation.
+
+On native Windows, run `cargo test --locked --bin bear-player windows_decoder_isolation` to check the AppContainer token, inherited file permissions, job limits and cleanup. Wine cannot verify these restrictions. On each platform, open a known good local recording with `--scan` and an up-to-date scanner to check the installed scanner separately.
+
 ### Partial files and recovery
 
 `python3 tests/partial.py` damages 41 kinds of files in seven ways each and compares what is left with the whole file.
@@ -400,6 +418,8 @@ Supported commands include `pause`, `stop`, `next`, `previous`, `volume_up`, `vo
 
 ### Graphics
 
+Isolated file playback uses software decoding and sends RGB frames to the desktop for display. SDL can still scale and present those frames. The following decoder and color conversion options apply to the in-process path. Use `--compatibility` only with trusted test material.
+
 The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, which SDL chooses by default on Windows, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
 
 **Video → Decode on the graphics card** leaves the decoding of H.264, HEVC, VP9 and AV1 to the card as well. This is off at first. On Windows an AMD Radeon and a GeForce RTX 2060 gave exactly the pictures of the processor in H.264, HEVC and VP9. Intel cards, Linux drivers and AV1 have not been tried on real cards yet. It works with 8-bit 4:2:0 video, and with 10-bit video in HEVC, VP9 and AV1, as far as the card supports the codec. The processor decodes everything else, and takes over by itself when a card refuses a video. The details of the file show under **Decoded by** what is in use.
@@ -425,7 +445,7 @@ While a video is open, choose **Compare video** in the Video menu or press **F7*
 
 ### Large local files
 
-The desktop uses `Media::playback`. WAV, RF64, BW64, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
+The desktop file worker uses `Media::playback_track`. WAV, RF64, BW64, AU, fixed-header Y4M, native FLAC with a declared sample count, MP3, ADTS AAC, Annex B AVC, and supported AVC/AAC MP4 and Matroska tracks can play without decoding the entire file first. Audio and video windows are bounded. Index memory grows with packet count. Displayed audio waveforms cover the current window.
 
 There is no single file duration cap. MP4 indexes up to 4 million samples per track. At 30 fps and 48 kHz AAC-LC with 1,024 samples per packet, video alone reaches roughly 37 hours and audio roughly 23 hours 42 minutes. Matroska shares the packet limit across audio and video, or roughly 14 hours 27 minutes at those rates. Annex B counts up to 4 million NAL start codes. These are theoretical ceilings. Metadata size and available memory can limit playback earlier.
 
@@ -435,7 +455,7 @@ When playback falls behind, the player presents successive frames without the no
 
 ### Quick start of Matroska films
 
-Matroska and WebM films of 16 MB and more start before all of the file has been read. The player begins with the first seconds, jumps by the seek table of the file, and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done. Files without a seek table, damaged files, partial downloads and files whose sound begins later than the picture are read completely first.
+Matroska and WebM films of 16 MB and more start before all of the file has been read. The player begins with the first seconds, jumps by the seek table of the file, and reads the rest in the background with half of the disk's time. Details shows the bit rate and the number of pictures once that is done. Files without a seek table, damaged files, partial downloads and files whose sound begins later than the picture are read completely first. The [restricted decoder](src/engine/isolated.rs) does the same: it sends what becomes known with the next part of the film, and the desktop asks it for the rest every quarter of a second, also while the film is paused.
 
 ### Partly downloaded files
 
@@ -473,6 +493,8 @@ Ctrl+B records a named bookmark for a local file or a seekable network address. 
 
 For audio, the player looks for compatible embedded JPEG/PNG images near the beginning of ID3 or FLAC data, then common cover and folder image filenames. For video, hover over the timeline for thumbnails.
 
+The desktop holds local and saved playlist imports with network addresses outside the queue until the user makes a choice. On Windows this also covers UNC shares on a different host from the playlist. Approval applies to the entries already read. Reopening the playlist starts a new review. Explicitly supplied URLs and network manifests have separate handling.
+
 ### Slideshows
 
 Open a folder or add still images to the queue. Each image displays for five seconds. Press I to cycle through 10, 15, 30, 1, 2, 3 and 5 seconds. Use Space to hold the current image, P and N to move between slides, and Repeat all to loop. Animated GIFs use frame delays instead. Images are decoded in memory with an 8192-pixel limit on either axis and a 512 MiB decoded frame budget.
@@ -481,7 +503,7 @@ Open a folder or add still images to the queue. Each image displays for five sec
 
 Open **Video** or press V. The menu changes rotation, horizontal mirroring, centered crop, display aspect and zoom. Discs, tapes and cameras often store pictures narrower than they are meant to look, and the player widens them as the file asks. Zoom, brightness, contrast, saturation and gamma have sliders. Reset picture restores the original geometry and colors. Y turns the current window into a small pinned picture. Press Y or Escape to restore it. Window managers may ignore pinning.
 
-Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs.
+Hover over the timeline to preview a source frame without seeking. F8 saves the current filtered video pixels without captions or display scaling. F9 creates a 4 × 3 sheet of evenly spaced source frames. PNGs are saved beside the source using a timestamp. The directory needs to be writable. Wait for the save message before quitting. Previews and sheets open the media independently and may be slow on long GOPs. In isolated mode they require a single local file.
 
 Chapters appear on the timeline and in the J menu. The player reads MP4 chpl, top-level chapters from the first Matroska edition, and UTF-8 sidecars such as `movie.chapters`. Use one start time and title per line, for example `00:03:17.500 Opening credits`. A standalone number is in seconds.
 
@@ -530,7 +552,18 @@ The player provides native text controls for JumpTT, JumpVTS_TT and JumpVTS_PTT 
 
 ### File handling
 
-The [crate root](src/lib.rs) and platform modules define where unsafe operations are permitted, including sample processing, shared buffers, graphics and operating system calls. A decoder failure is handled at the file level. The player uses external tools for network transfers, file dialogs and user-requested updates. Hardware video decoding is opt-in and depends on the graphics driver.
+The [crate root](src/lib.rs) and platform modules define where unsafe operations are permitted, including sample processing, shared buffers, graphics and operating system calls. The player uses external tools for network transfers, file dialogs, optional antivirus scans and user-requested updates.
+
+For ordinary desktop playback, the parent opens a regular file read-only or first downloads a finite network source to a temporary file. It starts [a worker](src/isolation/mod.rs) with a read-only handle and two pipes. [The protocol](src/engine/isolated.rs) checks metadata, timestamps and lengths before the desktop accepts frames and audio. Each decoder has a 3 GiB limit. A monitor terminates the worker if the initial open exceeds 90 seconds or an individual decode request exceeds 20 seconds. Idle time between requests is unrestricted. A failed worker never triggers an automatic in-process retry.
+
+| System | Required isolation |
+|---|---|
+| [Linux](src/isolation/linux.rs), x86-64 and ARM64 | The worker sets `RLIMIT_AS` and `no_new_privs`, then installs a seccomp filter that excludes opening files, starting programs and creating sockets. Landlock adds filesystem restrictions where available. |
+| [Windows](src/isolation/windows.rs) | Each worker gets a fresh least-privilege AppContainer with no capabilities. A job object limits committed memory, allows one process and terminates it when the job closes. The temporary directory must support persistent access controls for the private copy of the executable. |
+
+A separate cover image gets its own read-only handle and worker. The parent handles network requests, playlist imports, separate captions, chapter files and repairs. Live streams and DVD titles use the in-process decoder. The library API and examples also run in-process. Starting the desktop with `--compatibility` opts out of worker isolation and its memory and time limits while scanning is off. Isolated playback skips the user’s disk seek cache and uses local subtitle fonts in place of embedded fonts.
+
+Enable [scanning](src/antivirus.rs) for the current session with `--scan` or **File → Scan before playback**. The player asks Microsoft Defender on Windows or ClamAV's `clamscan` on Linux to check each media file before decoding. It blocks playback for unsuccessful scans, a missing scanner, a timeout of 180 seconds or a detected change to the file during scanning. The Linux input limit is 2,047 MiB with scanning enabled. Scanning takes precedence over `--compatibility`. It requires isolated decoding for new files and blocks opening live streams and DVD titles. The scanner runs separately from the restricted decoder.
 
 On Linux, **Apply selected** registers MIME types. Aliases such as JPG and JPEG share a single choice. Bear Player creates a per-user launcher and adds missing raw media patterns under `XDG_DATA_HOME`. This requires GIO and shared-mime-info.
 

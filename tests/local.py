@@ -42,6 +42,8 @@ STEPS = [
     ("plain tests", ["cargo", *([OLD] if OLD else []), "test", "--locked"], None, True, {}),
     ("tests", ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"], None, True, {}),
     ("release build", ["cargo", "build", "--release", "--locked", "--bins", "--examples"], None, True, {}),
+    ("isolated playback", ["bash", "-c", 'cargo build --locked --release --bin bear-player && BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" cargo test --release --locked --bin bear-player isolated::process_tests -- --ignored'],
+     None if sys.platform == "linux" else "Linux", True, {}),
     ("codec survey", [PY, "tests/compat.py"], FFMPEG, False, {}),
     ("lossless", [PY, "tests/lossless.py"], FFMPEG, True, {}),
     ("partial files", [PY, "tests/partial.py"], FFMPEG, False, {}),

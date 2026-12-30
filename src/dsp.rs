@@ -358,7 +358,7 @@ fn response_is_what_the_filters_do() {
 // and ID3 user-text frames in Latin-1, UTF-8 and ASCII-range UTF-16.
 pub fn replay_db(path: &std::path::Path) -> Option<f32> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = bear_player::system::MediaFile::open(path).ok()?;
     let mut head = [0u8; 10];
     f.read_exact(&mut head).ok()?;
     let limit = if head.starts_with(b"ID3") {

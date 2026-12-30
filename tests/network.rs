@@ -78,6 +78,35 @@ fn network_paths() {
         vec![Path::new(&url)]
     );
 }
+#[test]
+fn scan_requires_a_complete_download_before_decoding() {
+    use bear_player::network::{Source, fetch};
+    for ended in [true, false] {
+        let mut playlist = b"#EXTM3U\n#EXTINF:1,\npart.mp3\n".to_vec();
+        if ended {
+            playlist.extend_from_slice(b"#EXT-X-ENDLIST\n");
+        }
+        // This is deliberately not audio. The caller must receive the
+        // untouched bytes for scanning before a media parser runs.
+        let part = b"data for scanner";
+        let (url, server) = serve(vec![("index.m3u8", playlist), ("part.mp3", part.to_vec())]);
+        let result = fetch(
+            Path::new(&format!("{url}/index.m3u8")),
+            0,
+            Default::default(),
+            true,
+        );
+        server.join().unwrap();
+        if ended {
+            let Source::File(temp) = result.unwrap() else {
+                panic!("expected a completed file")
+            };
+            assert_eq!(std::fs::read(temp.path()).unwrap(), part);
+        } else {
+            assert!(matches!(result,Err(e) if e.contains("complete file")));
+        }
+    }
+}
 fn rtp(seq: u16, time: u32, pt: u8) -> Vec<u8> {
     let mut pkt = vec![0x80, pt];
     pkt.extend(seq.to_be_bytes());

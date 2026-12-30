@@ -26,6 +26,10 @@ pub(super) struct Library {
     pub pending: Option<f64>,
 }
 type Bookmark = (String, PathBuf, f64);
+pub(super) struct Saved {
+    name: String,
+    rule: Option<(usize, String)>,
+}
 const MAX_BOOKMARKS: usize = 1000;
 
 fn read_bookmarks(file: &Path) -> Result<Vec<Bookmark>, String> {
@@ -292,6 +296,7 @@ impl Player {
             let roots = self
                 .list
                 .iter()
+                .filter(|p| !bear_player::network::remote(p))
                 .filter_map(|p| std::path::absolute(p).ok()?.parent().map(PathBuf::from))
                 .collect::<std::collections::BTreeSet<_>>();
             if roots.is_empty() {
@@ -316,42 +321,66 @@ impl Player {
     }
     pub(super) fn open_saved(&mut self, i: usize) -> Result<(), String> {
         let path = self.ui.lib.saved.get(i).ok_or("Missing playlist")?.clone();
-        let data = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let list = if extension(&path) == "smart" {
+        let data = read_text(&path, 16 << 20)?;
+        let (files, rule) = if extension(&path) == "smart" {
             let mut lines = data.lines();
             let filter = lines
                 .next()
                 .and_then(|s| s.parse::<usize>().ok())
                 .filter(|&n| n < 4)
                 .ok_or("Invalid rule")?;
+            let query = lines.next().ok_or("Missing filter")?.to_owned();
+            let folders = lines
+                .take(512)
+                .map(PathBuf::from)
+                .filter(|p| !bear_player::network::remote(p))
+                .collect();
+            (folders, Some((filter, query)))
+        } else {
+            (parse_playlist(&path, &data, true), None)
+        };
+        if files.is_empty() {
+            return Err("No matching tracks".into());
+        }
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut batch = playlist::Pending::new(true);
+        batch.saved = Some(Saved { name, rule });
+        batch.extend(&path, files);
+        self.review_playlist(batch);
+        Ok(())
+    }
+    // A smart playlist contains folders. Read them only after the user
+    // has had a chance to exclude network paths from the list.
+    pub(super) fn use_saved(&mut self, saved: Saved, entries: Vec<PathBuf>) {
+        let list = if let Some((filter, query)) = saved.rule {
             let rule = Library {
-                query: lines.next().ok_or("Missing filter")?.into(),
+                query,
                 filter,
                 ..Default::default()
             };
             let mut all = vec![];
-            for folder in lines.take(512) {
-                if let Ok(paths) = files::folder(Path::new(folder)) {
+            for folder in entries {
+                if let Ok(paths) = files::folder(&folder) {
                     all.extend(paths.into_iter().filter(|p| rule.accepts(p)));
                 }
             }
             all.sort_by_cached_key(|p| natural(p));
             all
         } else {
-            parse_playlist(&path, &data, true)
+            entries
         };
         if list.is_empty() {
-            return Err("No matching tracks".into());
+            self.msg = "No matching tracks".into();
+            return;
         }
         self.switch_tab(None);
-        self.ui.lib.name = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        self.ui.lib.name = saved.name;
         self.list = list;
         self.load(0);
-        Ok(())
     }
 }
 #[test]
@@ -385,6 +414,7 @@ impl Player {
         let Some(root) = self
             .list
             .get(self.idx)
+            .filter(|v| !bear_player::network::remote(v))
             .and_then(|v| std::path::absolute(v).ok())
             .and_then(|v| v.parent().map(PathBuf::from))
         else {
@@ -397,6 +427,7 @@ impl Player {
             seen: self
                 .list
                 .iter()
+                .filter(|p| !bear_player::network::remote(p))
                 .filter_map(|p| std::path::absolute(p).ok())
                 .collect(),
             ..Default::default()

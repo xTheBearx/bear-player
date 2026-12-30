@@ -44,6 +44,7 @@ impl Quick {
     }
 }
 /// What is known only after all of a file has been read.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Facts {
     pub duration: f64,
     pub tracks: usize,

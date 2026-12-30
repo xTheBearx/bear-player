@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Films that start before all of the file is known must show the same pictures
 and play the same sound as after a complete reading, from any place and
-whenever the rest becomes known. Needs ffmpeg. Takes about two minutes."""
-import concurrent.futures as cf, os, pathlib, re, subprocess, sys, tempfile
+whenever the rest becomes known. The last film is played by the restricted
+process of the desktop. Needs ffmpeg. Takes about two minutes."""
+import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILM = "-f lavfi -i testsrc2=s=320x180:r=24000/1001:d=60"
@@ -24,10 +25,23 @@ JOBS = {
 }
 
 
-def main():
-    build = ["cargo", "test", "--release", "--locked", "--lib", "--no-run"]
+# Only films of 16 MB and more start by a part there.
+ISOLATED = "isolated.mkv"
+JOBS[ISOLATED] = f"{FILM} {TONE} {X264} -b:v 5M -minrate 5M -maxrate 5M -bufsize 5M -nal-hrd cbr -g 100 -c:a flac"
+
+
+def tests(kind):
+    build = ["cargo", "test", "--release", "--locked", *kind, "--no-run"]
     out = subprocess.run(build, cwd=ROOT, capture_output=True, text=True, check=True).stderr
-    program = str(ROOT / re.findall(r"\(([^()]*bear_player-[^()]*)\)", out)[0])
+    return str(ROOT / re.findall(r"\(([^()]*bear_player-[^()]*)\)", out)[0])
+
+
+def main():
+    program = tests(["--lib"])
+    desktop = tests(["--bin", "bear-player"])
+    build = ["cargo", "build", "--release", "--locked", "--bin", "bear-player", "--message-format=json"]
+    out = subprocess.run(build, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    player = [m["executable"] for m in map(json.loads, out.splitlines()) if m.get("executable")][-1]
     with tempfile.TemporaryDirectory() as folder:
         text = pathlib.Path(folder, "text.srt")
         text.write_text(TEXT)
@@ -37,7 +51,11 @@ def main():
             command = JOBS[name].replace("'", "").replace("TEXT", str(text)).split()
             subprocess.run(["ffmpeg", "-v", "error", "-y", *command, path], check=True)
             late = {"BEAR_LATE": "1"} if name.startswith("late") else {}
-            run = subprocess.run([program, "parts_equal_the_whole", "--ignored", "--nocapture"],
+            test = [program, "parts_equal_the_whole"]
+            if name == ISOLATED:
+                test = [desktop, "worker_starts_by_a_part"]
+                late = {"BEAR_TEST_WORKER": player}
+            run = subprocess.run([*test, "--ignored", "--nocapture"],
                                  env=dict(os.environ, BEAR_FILM=str(path), **late), capture_output=True, text=True)
             found = re.search(r".*panicked.*\n.*", run.stdout + run.stderr)
             good = run.returncode == 0 and " 1 passed" in run.stdout

@@ -25,6 +25,7 @@ pub mod com;
 mod containers;
 mod demux;
 mod details;
+#[doc(hidden)]
 pub use color::{Basic, Card, Planes, Recipe};
 pub use containers::native_pictures;
 #[doc(hidden)]
@@ -113,7 +114,7 @@ mod wmapro;
 mod wmavoice;
 mod wmv;
 pub use timing::Timeline;
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct BlockInfo {
     pub qp: i16,
     pub motion: [Option<[i32; 2]>; 2],
@@ -268,7 +269,7 @@ impl Media {
     fn open_whole(path: &std::path::Path) -> Result<Self, String> {
         use std::io::Read;
         let mut b = Vec::new();
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let file = crate::system::MediaFile::open(path).map_err(|e| e.to_string())?;
         if file.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64) {
             return Err(format!(
                 "Cannot stream {}. The container or codec is unsupported or the file is damaged.",

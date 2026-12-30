@@ -638,7 +638,7 @@ pub(crate) fn number(b: &[u8]) -> u64 {
 }
 /// Whether parts of a file are missing.
 pub(crate) fn holes(path: &std::path::Path) -> Option<bool> {
-    let mut input = Input::new(Box::new(std::fs::File::open(path).ok()?))?;
+    let mut input = Input::new(Box::new(crate::system::MediaFile::open(path).ok()?))?;
     Some(Holes::scan(&mut input, false)?.any())
 }
 /// The description of a file, nothing for unknown formats, or the reason why

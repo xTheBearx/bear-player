@@ -7,25 +7,90 @@ pub struct Tile {
     pub data: Vec<u8>,
     pub time: f64,
 }
-fn tile(m: &mut Media, t: f64, width: usize, height: usize) -> Result<Vec<u8>, String> {
-    m.reach(t)?;
-    let index = m.timeline.frame(t, m.fps);
-    m.prepare(index)?;
-    let frame = m
-        .frames
-        .get(
-            index
-                .saturating_sub(m.origin())
-                .min(m.frames.len().saturating_sub(1)),
-        )
-        .ok_or("No frame")?;
-    let scale = (width as f64 / m.w as f64).min(height as f64 / m.h as f64);
-    let w = ((m.w as f64 * scale) as usize).max(1);
-    let h = ((m.h as f64 * scale) as usize).max(1);
+
+/// Preview and contact-sheet readers follow the same policy as playback.
+/// A failed worker must never trigger a second attempt in the UI process.
+enum Preview {
+    Isolated(Box<Playback>),
+    Direct(Box<Media>),
+}
+// Reopening a URL would start a second download just by hovering. A DVD
+// title needs multiple files and cannot use the single-file preview worker.
+fn local_preview(path: &Path) -> bool {
+    !bear_player::network::remote(path) && !matches!(extension(path).as_str(), "dvd" | "ifo")
+}
+impl Preview {
+    fn open(path: &Path) -> Result<Self, String> {
+        if engine::isolated::enabled() {
+            if !local_preview(path) {
+                return Err("Previews and contact sheets require a single local file".into());
+            }
+            let playback = engine::for_preview(path)?;
+            if !playback.video || playback.live {
+                return Err("A preview needs a seekable video or image".into());
+            }
+            return Ok(Self::Isolated(Box::new(playback)));
+        }
+        if crate::antivirus::enabled() {
+            if bear_player::network::remote(path) {
+                return Err("Scanning requires a complete local file".into());
+            }
+            crate::antivirus::checked_file(path, &std::sync::atomic::AtomicBool::new(false))?;
+        }
+        Ok(Self::Direct(Box::new(Media::playback_soon(path, 0)?)))
+    }
+    fn duration(&self) -> f64 {
+        match self {
+            Self::Isolated(m) => m.duration(),
+            Self::Direct(m) => m.duration(),
+        }
+    }
+    fn frame(&mut self, t: f64) -> Result<(&[u8], usize, usize), String> {
+        match self {
+            Self::Isolated(m) => {
+                let start = Instant::now();
+                m.seek(t);
+                while !m.poll(t)? {
+                    if start.elapsed() >= crate::isolation::STEP {
+                        return Err("Timed out waiting for a preview frame".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if m.planes.is_some() {
+                    return Err("Expected an RGB preview".into());
+                }
+                Ok((m.frames.first().ok_or("No frame")?, m.w, m.h))
+            }
+            Self::Direct(m) => {
+                m.reach(t)?;
+                let index = m.timeline.frame(t, m.fps);
+                m.prepare(index)?;
+                let offset = index
+                    .saturating_sub(m.origin())
+                    .min(m.frames.len().saturating_sub(1));
+                Ok((m.frames.get(offset).ok_or("No frame")?, m.w, m.h))
+            }
+        }
+    }
+}
+
+fn tile(m: &mut Preview, t: f64, width: usize, height: usize) -> Result<Vec<u8>, String> {
+    let (frame, source_w, source_h) = m.frame(t)?;
+    if frame.is_empty()
+        || source_w
+            .checked_mul(source_h)
+            .and_then(|n| n.checked_mul(3))
+            != Some(frame.len())
+    {
+        return Err("Unexpected preview size".into());
+    }
+    let scale = (width as f64 / source_w as f64).min(height as f64 / source_h as f64);
+    let w = ((source_w as f64 * scale) as usize).clamp(1, width);
+    let h = ((source_h as f64 * scale) as usize).clamp(1, height);
     let mut out = vec![0; width * height * 3];
     for y in 0..h {
         for x in 0..w {
-            let i = 3 * ((y * m.h / h) * m.w + x * m.w / w);
+            let i = 3 * ((y * source_h / h) * source_w + x * source_w / w);
             let j = 3 * ((y + (height - h) / 2) * width + x + (width - w) / 2);
             out[j..j + 3].copy_from_slice(&frame[i..i + 3]);
         }
@@ -49,7 +114,7 @@ fn save(path: &Path, kind: &str, w: usize, h: usize, data: &[u8]) -> Result<Stri
     Ok(format!("Saved {}", name.display()))
 }
 fn sheet(path: &Path) -> Result<String, String> {
-    let mut m = Media::playback_soon(path, 0)?;
+    let mut m = Preview::open(path)?;
     let mut pixels = vec![0; 1280 * 540 * 3];
     for i in 0..12 {
         let t = m.duration() * (i as f64 + 0.5) / 12.;
@@ -61,10 +126,15 @@ fn sheet(path: &Path) -> Result<String, String> {
     }
     save(path, "sheet", 1280, 540, &pixels)
 }
+struct Pending {
+    index: usize,
+    result: Receiver<Result<Tile, String>>,
+}
 #[derive(Default)]
 pub(super) struct Capture {
     export: Option<Receiver<Result<String, String>>>,
-    preview: Option<Receiver<Result<Tile, String>>>,
+    preview: Option<Pending>,
+    failed: Option<usize>,
     pub tile: Option<Tile>,
     requested: Option<(usize, Instant)>,
 }
@@ -72,6 +142,7 @@ impl Capture {
     pub fn clear_preview(&mut self) {
         self.tile = None;
         self.preview = None;
+        self.failed = None;
         self.requested = None;
     }
 }
@@ -131,8 +202,13 @@ impl Player {
             || !(top..top + 28).contains(&y)
             || !(left..left + width).contains(&x)
             || !self.media.as_ref().is_some_and(|m| m.video)
+            || self
+                .list
+                .get(self.idx)
+                .is_none_or(|path| engine::isolated::enabled() && !local_preview(path))
         {
             cap.tile = None;
+            cap.failed = None;
             cap.requested = None;
             return;
         }
@@ -142,10 +218,11 @@ impl Player {
         let index = (t * m.fps) as usize;
         if cap.requested.is_none_or(|(n, _)| n != index) {
             cap.requested = Some((index, Instant::now()));
+            cap.failed = None;
             cap.tile = None;
         }
-        if let Some(rx) = &cap.preview {
-            match rx.try_recv() {
+        if let Some(pending) = &cap.preview {
+            match pending.result.try_recv() {
                 Ok(Ok(tile)) => {
                     if tile.time == t {
                         cap.tile = Some(tile)
@@ -153,14 +230,23 @@ impl Player {
                     cap.preview = None
                 }
                 Err(TryRecvError::Empty) => return,
-                _ => {
+                error => {
+                    // Do not relaunch a failed decoder repeatedly while the
+                    // pointer is still hovering over the same frame.
+                    if pending.index == index {
+                        cap.failed = Some(index);
+                        self.msg = match error {
+                            Ok(Err(e)) => format!("Preview unavailable · {e}"),
+                            _ => "Preview interrupted".into(),
+                        };
+                    }
                     cap.preview = None;
-                    cap.requested = None;
                     return;
                 }
             }
         }
         if cap.tile.is_some()
+            || cap.failed == Some(index)
             || cap
                 .requested
                 .is_none_or(|(_, a)| a.elapsed() < Duration::from_millis(180))
@@ -169,14 +255,21 @@ impl Player {
         }
         let path = self.list[self.idx].clone();
         let (tx, rx) = mpsc::channel();
-        cap.preview = Some(rx);
+        cap.preview = Some(Pending { index, result: rx });
         std::thread::spawn(move || {
-            let result = Media::playback_soon(&path, 0)
+            let result = Preview::open(&path)
                 .and_then(|mut media| tile(&mut media, t, 224, 126))
                 .map(|data| Tile { time: t, data });
             let _ = tx.send(result);
         });
     }
+}
+#[test]
+fn isolated_previews_require_a_single_local_file() {
+    assert!(local_preview(Path::new("clip.mkv")));
+    assert!(!local_preview(Path::new("https://example.org/clip.mp4")));
+    assert!(!local_preview(Path::new("VIDEO_TS/VIDEO_TS.IFO")));
+    assert!(!local_preview(Path::new("VIDEO_TS/VIDEO_TS.IFO/1.dvd")));
 }
 #[test]
 fn contact_and_preview() {
@@ -190,8 +283,13 @@ fn contact_and_preview() {
     }
     fs::write(&path, data).unwrap();
     {
-        let mut m = Media::playback(&path).unwrap();
+        let mut m = Preview::open(&path).unwrap();
+        assert_eq!(
+            matches!(m, Preview::Isolated(_)),
+            engine::isolated::enabled()
+        );
         assert_eq!(tile(&mut m, 0.05, 2, 2).unwrap(), [255; 12]);
+        assert_eq!(tile(&mut m, 0., 2, 2).unwrap(), [0; 12]);
     }
     sheet(&path).unwrap();
     assert!(

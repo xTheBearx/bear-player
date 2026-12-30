@@ -1,6 +1,7 @@
 // SDL stays on the main thread. One indexer coalesces pending opens and
 // one decoder owns the active file, packet index and reference pictures.
 use super::*;
+pub(crate) mod isolated;
 use bear_player::{Card, Details, Facts, Planes};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -64,7 +65,18 @@ impl Loader {
                     while let Ok(newer) = rx.try_recv() {
                         job = newer
                     }
+                    // A failed open must not show details from a cancelled job.
+                    *report.lock().unwrap() = None;
                     let result = std::panic::catch_unwind(|| {
+                        if isolated::enabled() {
+                            return isolated::load(&job, &report, true);
+                        }
+                        if crate::antivirus::enabled() {
+                            if bear_player::network::remote(&job.path) {
+                                return Err("Scanning requires a complete local file".into());
+                            }
+                            crate::antivirus::checked_file(&job.path, &job.cancel)?;
+                        }
                         let cancel = job.cancel.clone();
                         let mut opened =
                             bear_player::open_interruptible(&job.path, job.track, cancel);
@@ -90,6 +102,11 @@ impl Loader {
             reply,
         });
         self.pending = Some((rx, track, restore));
+    }
+    pub fn reopen_pending(&mut self, path: &std::path::Path) {
+        if let Some((_, track, restore)) = &self.pending {
+            self.open(path.to_owned(), *track, *restore);
+        }
     }
     pub fn poll(&mut self) -> Option<(OpenResult, usize, bool)> {
         let (rx, track, restore) = self.pending.as_ref()?;
@@ -139,6 +156,12 @@ impl Known {
             captions: media.fresh_captions(),
         }
     }
+}
+/// How long the film is, and whether it was opened by a part, so that this
+/// and the timeline may change.
+struct Span {
+    duration: f64,
+    soon: bool,
 }
 struct Chunk {
     known: Option<Known>,
@@ -238,78 +261,134 @@ pub struct Playback {
     #[cfg(test)]
     streamed: bool,
 }
+/// Only data needed by the presentation side. No decoder state crosses IPC.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Description {
+    w: usize,
+    h: usize,
+    rate: u32,
+    fps: f64,
+    duration: f64,
+    tracks: usize,
+    live: bool,
+    audio: bool,
+    video: bool,
+    still: bool,
+    streamed: bool,
+    chapters: Vec<(f64, String)>,
+    languages: Vec<String>,
+    captions: Vec<Vec<Cue>>,
+    missing: Vec<(f64, f64)>,
+    notice: Option<String>,
+    turns: usize,
+    pixel: f64,
+}
+impl Description {
+    fn new(m: &Media, still: bool) -> Self {
+        let live = m.is_radio() || m.is_hls_live();
+        Self {
+            w: m.w,
+            h: m.h,
+            rate: m.rate,
+            fps: m.fps,
+            duration: if live { u32::MAX as f64 } else { m.duration() },
+            tracks: m.audio_tracks(),
+            live,
+            audio: !m.samples.is_empty() || m.has_rtp_audio(),
+            video: !m.frames.is_empty(),
+            still,
+            streamed: m.is_streaming(),
+            chapters: m.chapters().to_vec(),
+            languages: m.languages().to_vec(),
+            captions: m.subtitle_tracks().to_vec(),
+            missing: m.missing().to_vec(),
+            notice: m.notice().map(String::from),
+            turns: m.turns(),
+            pixel: m.pixel(),
+        }
+    }
+}
 impl Playback {
-    pub fn new(mut media: Media) -> OpenResult {
-        media.enable_recovery();
+    fn channel(
+        media: Description,
+        timeline: bear_player::Timeline,
+        fonts: Vec<Arc<Font>>,
+    ) -> (Self, Receiver<Seek>, Arc<AtomicBool>) {
         let size = (media.w, media.h);
         let capacity = (48 * 1024 * 1024 / (size.0 * size.1 * 3).max(1)).clamp(1, 6);
         let (tx, commands) = mpsc::channel::<Seek>();
         let stop = Arc::new(AtomicBool::new(false));
-        let facts = media.read_rest(stop.clone());
-        let mut state = Self {
-            facts,
+        let state = Self {
+            facts: None,
             learned: false,
             fresh: false,
-            brought: 0,
+            brought: fonts.len(),
             _stop: Stop(stop.clone()),
             tx,
             rx: mpsc::channel().1,
             capacity,
             origin: 0,
             queue: VecDeque::new(),
-            live: media.is_radio() || media.is_hls_live(),
-            duration: if media.is_radio() || media.is_hls_live() {
-                u32::MAX as f64
-            } else {
-                media.duration()
-            },
-            tracks: media.audio_tracks(),
-            captions: media.subtitle_tracks().to_vec(),
+            live: media.live,
+            duration: media.duration,
+            tracks: media.tracks,
+            captions: media.captions,
             shown: None,
             info: None,
             dropped: 0,
             recovered: 0,
             end: false,
             failure: None,
-            video: !media.frames.is_empty(),
-            still: false,
+            video: media.video,
+            still: media.still,
             art: None,
             replay: 0.,
             delay: 0,
-            audio: !media.samples.is_empty() || media.has_rtp_audio(),
+            audio: media.audio,
             rate: media.rate,
             w: media.w,
             h: media.h,
             fps: media.fps,
-            timeline: if media.is_hls_live() {
-                Default::default()
-            } else {
-                media.timeline.clone()
-            },
-            chapters: media.chapters().to_vec(),
-            languages: media.languages().to_vec(),
-            fonts: media
-                .take_fonts()
-                .into_iter()
-                .filter_map(Font::from_bytes)
-                .map(Arc::new)
-                .collect(),
+            timeline,
+            chapters: media.chapters,
+            languages: media.languages,
+            fonts,
             first_field: None,
             samples: vec![],
             frames: vec![],
             planes: None,
             wish: Arc::default(),
-            missing: media.missing().to_vec(),
-            notice: media.notice().map(String::from),
-            turns: media.turns(),
-            pixel: media.pixel(),
+            missing: media.missing,
+            notice: media.notice,
+            turns: media.turns,
+            pixel: media.pixel,
             decode_ms: 0.,
             stalls: 0,
             waiting: true,
             #[cfg(test)]
-            streamed: media.is_streaming(),
+            streamed: media.streamed,
         };
-        state.brought = state.fonts.len();
+        (state, commands, stop)
+    }
+
+    pub fn new(mut media: Media) -> OpenResult {
+        media.enable_recovery();
+        let size = (media.w, media.h);
+        let timeline = if media.is_hls_live() {
+            Default::default()
+        } else {
+            media.timeline.clone()
+        };
+        let fonts = media
+            .take_fonts()
+            .into_iter()
+            .filter_map(Font::from_bytes)
+            .map(Arc::new)
+            .collect();
+        let (mut state, commands, stop) =
+            Self::channel(Description::new(&media, false), timeline, fonts);
+        let soon = media.partly();
+        state.facts = media.read_rest(stop.clone());
         let (video, audio, duration) = (state.video, state.audio, state.duration);
         let wish = state.wish.clone();
         let working = Working::new();
@@ -319,14 +398,15 @@ impl Playback {
             .spawn(move || {
                 // The file is closed before the count goes down.
                 let _working = working;
-                let (mut media, mut duration) = (media, duration);
+                let mut media = media;
+                let mut span = Span { duration, soon };
                 while let Ok(mut job) = commands.recv() {
                     while let Ok(newer) = commands.try_recv() {
                         job = newer
                     }
                     let has = (video, audio);
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        produce(&mut media, &job, (has, size), &mut duration, &stop, &wish)
+                        produce(&mut media, &job, (has, size), &mut span, &stop, &wish)
                     }));
                     let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
                     if let Err(e) = result {
@@ -553,7 +633,7 @@ fn produce(
     media: &mut Media,
     job: &Seek,
     ((video, audio), size): ((bool, bool), (usize, usize)),
-    known: &mut f64,
+    known: &mut Span,
     stop: &Arc<AtomicBool>,
     wish: &Mutex<Wish>,
 ) -> Result<(), String> {
@@ -626,133 +706,167 @@ fn produce(
         } else {
             None
         };
-        let mut duration = if live && video {
+        let duration = if live && video {
             media.segment_frames() as f64 / media.fps
         } else if live {
             media.duration()
         } else {
-            *known
+            known.duration
         };
         if live {
             media.timeline = Default::default();
-        } else if media.partly() {
-            media.reach(job.time)?;
-            duration = media.duration();
-            *known = duration
         }
-        let rate = media.rate as f64;
-        let mut position = job.time;
-        let mut sample = (position * rate) as usize;
-        let mut frame = media.timeline.frame(position, media.fps);
-        let mut need_image = video;
-        // The last one may never have arrived.
-        let mut news = (!live).then(|| Known::new(media, 0));
-        loop {
-            let start = Instant::now();
-            if media.partly() {
-                let late = (-job.delay).max(0) as usize;
-                let moved = media.follow(frame, sample + late)?;
-                frame = frame.saturating_add_signed(moved);
-                news = Some(Known::new(media, moved));
-                duration = media.duration();
-                *known = duration
-            }
-            let image = if need_image {
-                let Wish { card, decode, .. } = *wish.lock().unwrap();
-                media.keep_planes(card);
-                media.decode_on_card(decode);
-                media.prepare(frame)?;
-                let device = media.decoding_device();
-                wish.lock().unwrap().device = device;
-                let index = frame.saturating_sub(media.origin()).min(
-                    media
-                        .frames
-                        .len()
-                        .checked_sub(1)
-                        .ok_or("Missing video frame")?,
-                );
-                Some(Image {
-                    index: base + frame,
-                    info: media.info.clone(),
-                    field: media.first_field,
-                    planes: planes(&media.frames[index], size)?,
-                    // Fixed-stride Y4M can always reload the same frame on a seek.
-                    pixels: if media.is_streaming()
-                        && media.frames.len() == 1
-                        && !audio
-                        && media.fixed_video()
-                    {
-                        media.frames.pop().unwrap()
-                    } else {
-                        media.frames[index].clone()
-                    },
-                })
-            } else {
-                None
-            };
-            let next_frame = if video {
-                media.timeline.start(frame + 1, media.fps)
-            } else {
-                duration
-            };
-            let mut until = next_frame.min(duration);
-            if audio {
-                until = until.min((sample + 4096) as f64 / rate)
-            }
-            let mut pcm = vec![];
-            if audio {
-                let end = ((until * rate).ceil() as usize).min(sample + 4096);
-                pcm.reserve(end.saturating_sub(sample));
-                while sample < end {
-                    let source = sample as i64 - job.delay;
-                    pcm.push(if source < 0 || source as f64 >= duration * rate {
-                        [0.; 2]
-                    } else {
-                        media.sample(source as usize)?
-                    });
-                    sample += 1;
-                }
-            }
-            let last = until >= duration;
-            let chunk = Chunk {
-                known: news.take(),
-                recovered: media.recovered,
-                image,
-                pcm,
-                elapsed: start.elapsed(),
-                last: last && !live,
-            };
-            if job.output.send(Ok(chunk)).is_err() {
-                return Ok(());
-            }
-            if last {
-                if !live {
-                    return Ok(());
-                }
-                base += media.segment_frames();
-                if let Some(next) = pending
-                    .unwrap()
-                    .join()
-                    .map_err(|_| "Segment worker failed")??
+        // One segment of a live stream is complete.
+        let mut segment = Span {
+            duration,
+            soon: false,
+        };
+        let span = if live { &mut segment } else { &mut *known };
+        let sent = produce_segment(
+            media,
+            (video, audio),
+            size,
+            span,
+            job.time,
+            job.delay,
+            base,
+            live,
+            wish,
+            |chunk| Ok(job.output.send(Ok(chunk)).is_ok()),
+        )?;
+        if !sent || !live {
+            return Ok(());
+        }
+        base += media.segment_frames();
+        if let Some(next) = pending
+            .unwrap()
+            .join()
+            .map_err(|_| "Segment worker failed")??
+        {
+            *media = next;
+            continue;
+        }
+        let _ = job.output.send(Ok(Chunk {
+            known: None,
+            recovered: 0,
+            image: None,
+            pcm: vec![],
+            elapsed: Duration::ZERO,
+            last: true,
+        }));
+        return Ok(());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn produce_segment(
+    media: &mut Media,
+    (video, audio): (bool, bool),
+    size: (usize, usize),
+    span: &mut Span,
+    time: f64,
+    delay: i64,
+    base: usize,
+    live: bool,
+    wish: &Mutex<Wish>,
+    mut emit: impl FnMut(Chunk) -> Result<bool, String>,
+) -> Result<bool, String> {
+    if media.partly() {
+        media.reach(time)?;
+        span.duration = media.duration()
+    }
+    let rate = media.rate as f64;
+    let mut position = time;
+    let mut sample = (position * rate) as usize;
+    let mut frame = media.timeline.frame(position, media.fps);
+    let mut need_image = video;
+    // The last one may never have arrived.
+    let mut news = span.soon.then(|| Known::new(media, 0));
+    loop {
+        let start = Instant::now();
+        if media.partly() {
+            let late = (-delay).max(0) as usize;
+            let moved = media.follow(frame, sample + late)?;
+            frame = frame.saturating_add_signed(moved);
+            news = Some(Known::new(media, moved));
+            span.duration = media.duration()
+        }
+        let duration = span.duration;
+        let image = if need_image {
+            let Wish { card, decode, .. } = *wish.lock().unwrap();
+            media.keep_planes(card);
+            media.decode_on_card(decode);
+            media.prepare(frame)?;
+            let device = media.decoding_device();
+            wish.lock().unwrap().device = device;
+            let index = frame.saturating_sub(media.origin()).min(
+                media
+                    .frames
+                    .len()
+                    .checked_sub(1)
+                    .ok_or("Missing video frame")?,
+            );
+            Some(Image {
+                index: base + frame,
+                info: media.info.clone(),
+                field: media.first_field,
+                planes: planes(&media.frames[index], size)?,
+                // Fixed-stride Y4M can always reload the same frame on a seek.
+                pixels: if media.is_streaming()
+                    && media.frames.len() == 1
+                    && !audio
+                    && media.fixed_video()
                 {
-                    *media = next;
-                    break;
-                }
-                let _ = job.output.send(Ok(Chunk {
-                    known: None,
-                    recovered: 0,
-                    image: None,
-                    pcm: vec![],
-                    elapsed: Duration::ZERO,
-                    last: true,
-                }));
-                return Ok(());
+                    media.frames.pop().unwrap()
+                } else {
+                    media.frames[index].clone()
+                },
+            })
+        } else {
+            None
+        };
+        let next_frame = if video {
+            media.timeline.start(frame + 1, media.fps)
+        } else {
+            duration
+        };
+        let mut until = next_frame.min(duration);
+        if audio {
+            until = until.min((sample + 4096) as f64 / rate)
+        }
+        let mut pcm = vec![];
+        if audio {
+            let end = ((until * rate).ceil() as usize).min(sample + 4096);
+            pcm.reserve(end.saturating_sub(sample));
+            while sample < end {
+                let source = sample as i64 - delay;
+                pcm.push(if source < 0 || source as f64 >= duration * rate {
+                    [0.; 2]
+                } else {
+                    media.sample(source as usize)?
+                });
+                sample += 1;
             }
-            position = until;
-            need_image = video && position >= next_frame;
-            if need_image {
-                frame += 1
-            }
+        }
+        let last = until >= duration;
+        let chunk = Chunk {
+            known: news.take(),
+            recovered: media.recovered,
+            image,
+            pcm,
+            elapsed: start.elapsed(),
+            last: last && !live,
+        };
+        if !emit(chunk)? {
+            return Ok(false);
+        }
+        if last {
+            return Ok(true);
+        }
+        position = until;
+        need_image = video && position >= next_frame;
+        if need_image {
+            frame += 1
         }
     }
 }
@@ -789,22 +903,34 @@ pub struct Art {
     pub h: usize,
 }
 /// Everything else that a player needs of an open file.
-fn prepare(mut m: Media, job: &Request) -> OpenResult {
+fn slide_time(m: &mut Media, path: &std::path::Path, seconds: f64) -> bool {
     let still = matches!(
-        extension(&job.path).as_str(),
+        extension(path).as_str(),
         "bmp" | "gif" | "png" | "jpg" | "jpeg"
     ) && m.frames.len() == 1
         && !m.is_streaming();
     if still {
         m.timeline = Default::default();
-        m.fps = 1. / job.slide;
+        m.fps = 1. / seconds;
     }
+    still
+}
+fn prepare(mut m: Media, job: &Request) -> OpenResult {
+    let still = slide_time(&mut m, &job.path, job.slide);
     let mut state = Playback::new(m)?;
     state.still = still;
     if state.audio && !state.video {
-        state.art = cover(&job.path);
+        state.art = embedded_cover(&job.path).or_else(|| {
+            if bear_player::network::remote(&job.path) || crate::antivirus::enabled() {
+                return None;
+            }
+            cover_files(&job.path).find_map(|p| read_cover(bear_player::system::open(&p).ok()?))
+        });
     }
     state.replay = crate::dsp::replay_db(&job.path).unwrap_or(0.);
+    Ok(extras(state, &job.path))
+}
+fn extras(mut state: Playback, source: &std::path::Path) -> Playback {
     static FALLBACK: std::sync::OnceLock<Option<Arc<Font>>> = std::sync::OnceLock::new();
     if let Some(f) = FALLBACK.get_or_init(|| {
         for path in std::env::var_os("BEAR_SUBTITLE_FONT")
@@ -825,32 +951,49 @@ fn prepare(mut m: Media, job: &Request) -> OpenResult {
     }) {
         state.fonts.push(f.clone());
     }
-    let path = job.path.with_extension("chapters");
-    if path.metadata().is_ok_and(|v| v.len() < 1 << 20)
-        && let Ok(s) = fs::read_to_string(path)
-    {
+    let path = source.with_extension("chapters");
+    if let Ok(s) = bear_player::system::read_text(&path, (1 << 20) - 1) {
         state.chapters.extend(bear_player::chapters::sidecar(&s));
     }
     state.sort_chapters();
-    Ok(state)
+    state
 }
-fn cover(path: &std::path::Path) -> Option<Art> {
+pub(crate) fn for_preview(path: &std::path::Path) -> OpenResult {
+    let job = Request {
+        slide: 5.,
+        cancel: Arc::default(),
+        path: path.to_owned(),
+        track: 0,
+        reply: mpsc::channel().0,
+    };
+    isolated::load(&job, &Mutex::default(), false)
+}
+fn read_cover(file: fs::File) -> Option<Art> {
     use std::io::Read;
-    fn image(bytes: &[u8]) -> Option<Art> {
-        if !bytes.starts_with(b"\x89PNG")
-            && !bytes.starts_with(&[255, 216, 255])
-            && !bytes.starts_with(b"BM")
-        {
-            return None;
-        }
-        let mut m = Media::decode(bytes)?;
-        Some(Art {
-            w: m.w,
-            h: m.h,
-            data: m.frames.pop()?,
-        })
+    let mut data = Vec::new();
+    file.take((8 << 20) + 1).read_to_end(&mut data).ok()?;
+    if data.len() > 8 << 20 {
+        return None;
     }
-    let mut f = fs::File::open(path).ok()?;
+    image(&data)
+}
+fn image(bytes: &[u8]) -> Option<Art> {
+    if !bytes.starts_with(b"\x89PNG")
+        && !bytes.starts_with(&[255, 216, 255])
+        && !bytes.starts_with(b"BM")
+    {
+        return None;
+    }
+    let mut m = Media::decode(bytes)?;
+    Some(Art {
+        w: m.w,
+        h: m.h,
+        data: m.frames.pop()?,
+    })
+}
+fn embedded_cover(path: &std::path::Path) -> Option<Art> {
+    use std::io::Read;
+    let mut f = bear_player::system::MediaFile::open(path).ok()?;
     let mut head = [0; 10];
     if f.read_exact(&mut head).is_ok() && (head.starts_with(b"ID3") || head.starts_with(b"fLaC")) {
         let mut data = head.to_vec();
@@ -876,23 +1019,23 @@ fn cover(path: &std::path::Path) -> Option<Art> {
             return Some(art);
         }
     }
-    for name in [
+    None
+}
+fn cover_files(path: &std::path::Path) -> impl Iterator<Item = PathBuf> + '_ {
+    [
         "cover.jpg",
         "cover.png",
         "folder.jpg",
         "folder.png",
         "cover.bmp",
         "Folder.jpg",
-    ] {
-        let file = path.with_file_name(name);
-        if file.metadata().is_ok_and(|m| m.len() <= 8 << 20)
-            && let Ok(bytes) = fs::read(file)
-            && let Some(art) = image(&bytes)
-        {
-            return Some(art);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .map(|name| path.with_file_name(name))
+    .filter(|file| {
+        file.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 8 << 20)
+    })
 }
 
 #[test]

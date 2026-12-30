@@ -1,9 +1,9 @@
+use crate::system::MediaFile as File;
 // Random access for fixed-stride streams. Keep time in absolute sample/frame
 // numbers so a seek never depends on the previously decoded window.
 pub(super) use super::packets::Compressed;
 use super::*;
 use std::{
-    fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };

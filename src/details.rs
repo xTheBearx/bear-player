@@ -1,3 +1,4 @@
+use crate::system::MediaFile as File;
 // What a file is and what made it, for display. Most of it comes from the
 // container. Encoders also leave their name in the streams themselves.
 use crate::{
@@ -7,20 +8,31 @@ use crate::{
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
     dts, le, mpeg4, short,
 };
-use std::{fs::File, path::Path};
+use std::path::Path;
 /// Titled groups of names and values.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Details {
     pub sections: Vec<Section>,
     /// The format of pictures and sound in a few words.
     pub summary: Vec<String>,
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Section {
     pub title: String,
     pub rows: Vec<(String, String)>,
 }
 impl Details {
+    /// Restore the original location without sending directory names or
+    /// network addresses to the worker.
+    pub fn set_location(&mut self, path: &Path) {
+        if let Some(file) = self.sections.first_mut().filter(|s| s.title == "File") {
+            file.rows
+                .retain(|(name, _)| !matches!(name.as_str(), "Address" | "Name" | "Folder"));
+            let old = std::mem::take(&mut file.rows);
+            file.location(path);
+            file.rows.extend(old);
+        }
+    }
     /// The first value with this name.
     pub fn get(&self, title: &str, name: &str) -> Option<&str> {
         let s = self.sections.iter().filter(|s| s.title == title);
@@ -49,6 +61,23 @@ impl Details {
     }
 }
 impl Section {
+    fn location(&mut self, path: &Path) {
+        if crate::network::remote(path) {
+            self.row("Address", path.to_string_lossy());
+        } else {
+            self.row(
+                "Name",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+            );
+            if let Some(folder) = std::path::absolute(path)
+                .ok()
+                .as_deref()
+                .and_then(Path::parent)
+            {
+                self.row("Folder", folder.to_string_lossy());
+            }
+        }
+    }
     fn row(&mut self, name: &str, value: impl Into<String>) -> &mut Self {
         let value: String = value.into();
         let value: String = value.chars().filter(|c| !c.is_control()).collect();
@@ -1129,21 +1158,9 @@ fn loose(out: &mut Details, input: &mut Input, m: Option<&Media>) {
 pub fn details(path: &Path, media: Option<&mut Media>) -> Details {
     let mut out = Details::default();
     let s = out.section("File");
-    if crate::network::remote(path) {
-        s.row("Address", path.to_string_lossy());
-    } else {
-        s.row(
-            "Name",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-        );
-        if let Some(folder) = std::path::absolute(path)
-            .ok()
-            .as_deref()
-            .and_then(Path::parent)
-        {
-            s.row("Folder", folder.to_string_lossy());
-        }
-        if let Ok(meta) = path.metadata() {
+    s.location(path);
+    if !crate::network::remote(path) {
+        if let Ok(meta) = File::open(path).and_then(|f| f.metadata()) {
             s.row("Size", bytes(meta.len()));
         }
     }
