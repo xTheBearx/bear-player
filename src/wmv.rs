@@ -1,4 +1,5 @@
-#[path = "vc1.rs"]
+// Shared WMV scan orders and the VC-1 decoder.
+#[path = "vc1/mod.rs"]
 pub(crate) mod vc1;
 // Scan orders of Windows Media Video 7 and 8, which VC-1 uses as well. The
 // decoder of the older versions is part of the MPEG-4 family.

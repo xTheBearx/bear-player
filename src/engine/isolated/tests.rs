@@ -1,0 +1,178 @@
+//! Verify decoder message limits, validation and round trips.
+
+use super::*;
+#[test]
+fn rejects_incomplete_or_oversized_worker_messages() {
+    for n in [0, 2, 5, u32::MAX] {
+        let data = (n as u32).to_le_bytes();
+        assert!(part(&mut &data[..], Some((1, 1)), Card::Nothing).is_err());
+    }
+    let mut data = Vec::new();
+    let chunk = Chunk {
+        known: None,
+        image: Some(Image {
+            info: None,
+            index: 0,
+            field: None,
+            planes: None,
+            pixels: vec![1, 2],
+        }),
+        recovered: 0,
+        pcm: Pcm::default(),
+        elapsed: Duration::ZERO,
+        last: true,
+    };
+    send_part(&mut data, chunk).unwrap();
+    assert!(part(&mut data.as_slice(), Some((1, 1)), Card::Nothing).is_err());
+}
+/// A picture of 2×2 pixels, 8 bits and 4:2:0 as BT.709.
+const PLANES: [u8; 14] = [16, 90, 160, 235, 100, 140, 8, 1, 0, 1, 1, 1, 0, 0];
+#[test]
+fn colours_come_only_as_the_card_takes_them() {
+    let read = |picture: &[u8], card| {
+        let mut data = Vec::new();
+        write_bytes(&mut data, picture, MAX_PICTURE).unwrap();
+        read_picture(&mut data.as_slice(), (2, 2), card)
+    };
+    let deep = |depth: u8| {
+        let mut data = vec![3; 12];
+        data.extend([depth, 1, 0, 9, 16, 9, 0, 0]);
+        data
+    };
+    use Card::*;
+    for card in [Nothing, Fixed, Any] {
+        assert!(read(&[7; 12], card).unwrap().1.is_none());
+        assert_eq!(read(&PLANES, card).is_ok(), card != Nothing);
+        assert_eq!(read(&deep(10), card).is_ok(), card == Any);
+        for depth in [0, 7, 17, 255] {
+            assert!(read(&deep(depth), card).is_err())
+        }
+        for n in [0, 1, 11, 13, 15, 32, 88, 89] {
+            assert!(read(&vec![9; n], card).is_err(), "{n}")
+        }
+    }
+}
+// The numbers for the card come from the worker, so none may be a problem.
+#[test]
+fn any_colours_of_a_worker_can_be_shown() {
+    for at in 2..6 {
+        for value in 0..=255 {
+            for (layout, n) in [(0, 4), (1, 6), (2, 8), (6, 12), (7, 12)] {
+                let mut data = vec![200; n * 2];
+                data.extend([12, layout, 1, 1, 1, 1, 0, 0]);
+                let tag = data.len() - 8;
+                data[tag + at] = value;
+                let planes = planes(&data, (2, 2)).unwrap().unwrap();
+                assert!(planes.fits(Card::Any));
+                let rows = planes.recipe().rows;
+                assert!(rows.as_flattened().iter().all(|v| v.is_finite()));
+                assert_eq!(planes.rgb(&data, 2, 2).unwrap().len(), 12);
+            }
+        }
+    }
+}
+#[test]
+fn rejects_impossible_news() {
+    let good = (25., 0, 1., vec![0., 0.5]);
+    let mut wrong = vec![good.clone(); 7];
+    wrong[0].0 = 0.;
+    wrong[1].0 = 1e9;
+    wrong[2].1 = isize::MIN;
+    wrong[3].1 = isize::MAX;
+    wrong[4].2 = -1.;
+    wrong[5].3 = vec![0.5, 0.];
+    wrong[6].3 = vec![0., 2.];
+    let read = |(fps, moved, end, starts): (f64, isize, f64, Vec<f64>)| {
+        let mut data = Vec::new();
+        write_times(&mut data, &starts).unwrap();
+        let captions = false;
+        let news = News {
+            fps,
+            end,
+            moved,
+            captions,
+        };
+        read_news(news, &mut data.as_slice())
+    };
+    assert!(read(good).is_ok());
+    for news in wrong {
+        assert!(read(news.clone()).is_err(), "{news:?}")
+    }
+}
+#[test]
+fn a_known_timeline_is_told_once() {
+    let chunk = |n: usize, moved| Chunk {
+        known: Some(Known {
+            timeline: bear_player::Timeline::from_display_times(vec![0.; n], 1.).unwrap(),
+            fps: 25.,
+            moved,
+            captions: None,
+        }),
+        image: None,
+        pcm: Pcm::default(),
+        recovered: 0,
+        elapsed: Duration::ZERO,
+        last: false,
+    };
+    let mut told = Told::default();
+    let sent = [(3, 0), (3, 0), (4, 0), (4, 2), (4, 0)].map(|(n, moved)| {
+        let mut c = chunk(n, moved);
+        told.check(&mut c);
+        c.known.is_some()
+    });
+    assert_eq!(sent, [true, false, true, true, false]);
+}
+#[test]
+fn playback_data_roundtrip() {
+    let mut b = Vec::new();
+    let info = bear_player::FrameInfo {
+        kind: "P",
+        cols: 1,
+        depth: 8,
+        crop: [0, 0],
+        bytes: 5,
+        blocks: vec![bear_player::BlockInfo {
+            qp: 20,
+            motion: [None, Some([21, -7])],
+            large: true,
+        }],
+    };
+    let c = Chunk {
+        known: Some(Known {
+            timeline: bear_player::Timeline::from_display_times(vec![0., 0.5], 1.).unwrap(),
+            fps: 2.,
+            moved: -3,
+            captions: Some(vec![vec![]]),
+        }),
+        image: Some(Image {
+            index: 7,
+            field: None,
+            info: Some(Arc::new(info)),
+            planes: None,
+            pixels: vec![8, 7, 6],
+        }),
+        pcm: {
+            let mut pcm = Pcm::from(vec![[0.25, -0.9]]);
+            pcm.push_full([0.5, 0.5], [0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]);
+            pcm
+        },
+        last: true,
+        recovered: 2,
+        elapsed: Duration::from_micros(43),
+    };
+    send_part(&mut b, c).unwrap();
+    let c = part(&mut b.as_slice(), Some((1, 1)), Card::Nothing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.pcm, [[0.25, -0.9], [0.5, 0.5]]);
+    assert_eq!(c.pcm.full(0), Some(front([0.25, -0.9])));
+    assert_eq!(c.pcm.full(1), Some([0.5, 0.5, 0.9, 0., 0., 0., 0.1, 0.2]));
+    let k = c.known.unwrap();
+    assert_eq!(k.timeline.display_times(), (&[0., 0.5][..], 1.));
+    assert_eq!((k.fps, k.moved, k.captions), (2., -3, Some(vec![vec![]])));
+    assert_eq!(
+        c.image.unwrap().info.unwrap().blocks[0].motion,
+        [None, Some([21, -7])]
+    );
+    assert!(c.last);
+}
