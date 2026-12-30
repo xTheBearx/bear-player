@@ -1,11 +1,11 @@
 //! Apply a desktop action and keep menu state in sync.
 
 use super::*;
+mod guard;
 
 impl Player {
     pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
-        // Ignore an old button hit after a shortcut or drop has changed menus.
-        if matches!(a, Action::Scan) && self.ui.menu != Some(Menu::Files) {
+        if guard::stale(a, self.ui.menu) {
             return Ok(());
         }
         if matches!(a, Action::Decode) && crate::engine::isolated::enabled() {

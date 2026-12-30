@@ -2,6 +2,7 @@
 use super::*;
 use RepairDepth::{Auto, Eight, Ten};
 use bear_player::{RepairDepth, RepairOptions, RepairResult, repair_with_depth};
+use bear_player::{RepairPreview, preview_repair};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{
@@ -10,25 +11,98 @@ use std::sync::{
     mpsc::{self, Receiver, TryRecvError},
 };
 
+mod activity;
+mod coordinator;
+#[cfg(test)]
+mod tests;
+use activity::{Activity, Plan};
+#[cfg(test)]
+pub(super) use tests::run as exercise;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Prompt {
     Choose(u64),
     Offer,
+    Advanced(u64),
+    Preview(u64),
+    Activity(usize),
+    Report(u64, usize),
+    Batch(u64),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
     Start(RepairDepth, u64),
     Also(u64),
+    Preview(u64),
+    Compare(u64),
+    PlanBatch,
+    BeginBatch(u64),
+    Cancel(u64),
+}
+
+impl Choice {
+    fn target(menu: Option<Menu>, depth: RepairDepth, id: u64) -> bool {
+        match menu {
+            Some(Menu::Files) => depth == Auto,
+            Some(Menu::Hevc(Prompt::Choose(generation))) => generation == id,
+            Some(Menu::Hevc(Prompt::Preview(_))) => true,
+            _ => false,
+        }
+    }
+
+    /// A stale button cannot confirm an override or a queued batch.
+    pub(super) fn shown(self, menu: Option<Menu>) -> bool {
+        use RepairDepth::{ForceEight, ForceTen};
+        match self {
+            Self::Start(ForceEight | ForceTen, id) => {
+                menu == Some(Menu::Hevc(Prompt::Advanced(id)))
+            }
+            Self::BeginBatch(id) => menu == Some(Menu::Hevc(Prompt::Batch(id))),
+            Self::Compare(_) => menu == Some(Menu::Hevc(Prompt::Offer)),
+            Self::Preview(id) => menu == Some(Menu::Hevc(Prompt::Choose(id))),
+            Self::Start(d, id) => Self::target(menu, d, id),
+            Self::PlanBatch => menu == Some(Menu::Files),
+            Self::Also(_) => {
+                let current = Some(Menu::Hevc(Prompt::Offer));
+                let show = matches!(menu, Some(Menu::Hevc(Prompt::Preview(_))));
+                menu == current || show
+            }
+            Self::Cancel(_) => {
+                matches!(menu, Some(Menu::Hevc(Prompt::Activity(_))))
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Mend {
     job: Option<Job>,
     pub(super) offer: Option<Offer>,
+    pub(super) ready: Option<Ready>,
+    pub(super) activity: Activity,
+    pub(super) plan: Option<Plan>,
+    pub(super) status: String,
+    pub(super) serial: u64,
+}
+
+pub(super) struct Ready {
+    pub(super) id: u64,
+    pub(super) generation: u64,
+    pub(super) comparison: bool,
+    pub(super) image: RepairPreview,
 }
 
 impl Mend {
+    pub(super) fn comparing(&self) -> bool {
+        let mode = self.job.as_ref().map(|j| &j.mode);
+        matches!(mode, Some(Mode::Preview(..)))
+    }
+
+    pub(super) fn current(&self) -> Option<&Path> {
+        self.job.as_ref().map(|j| j.damaged.as_path())
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -48,6 +122,8 @@ enum Mode {
     Normal(RepairDepth),
     Healthy(PathBuf),
     Additional(RepairDepth, PathBuf),
+    Preview(u64, bool),
+    Batch,
 }
 
 impl Mode {
@@ -55,6 +131,7 @@ impl Mode {
         match self {
             Self::Normal(d) | Self::Additional(d, _) => (None, *d),
             Self::Healthy(p) => (Some(p), Auto),
+            Self::Batch | Self::Preview(..) => (None, Auto),
         }
     }
 
@@ -63,7 +140,7 @@ impl Mode {
         from: &Path,
         cancel: Arc<AtomicBool>,
         report: &(dyn Fn(String) + Sync),
-    ) -> Result<RepairResult, String> {
+    ) -> Result<Outcome, String> {
         let (good, depth) = self.inputs();
         let label = match self {
             Self::Additional(Eight, _) => "repaired 8-bit",
@@ -75,11 +152,18 @@ impl Mode {
             cancel,
             report,
         };
-        repair_with_depth(from, good, &output(from, label), options)
+        if matches!(self, Self::Preview(..)) {
+            return preview_repair(from, options).map(Outcome::Preview);
+        }
+        let name = output(from, label, &options.cancel);
+        let out = name.ok_or("Repair cancelled")?;
+        let result = repair_with_depth(from, good, &out, options);
+        result.map(|r| Outcome::Saved(Box::new(r)))
     }
 
     fn other(&self, done: &RepairResult) -> Option<RepairDepth> {
-        if !matches!(self, Self::Normal(Auto)) || !done.uncertain {
+        let eligible = done.uncertain && done.can_compare;
+        if !matches!(self, Self::Normal(Auto)) || !eligible {
             return None;
         }
         match (done.selected, &done.alternate) {
@@ -90,8 +174,15 @@ impl Mode {
     }
 }
 
+enum Outcome {
+    Saved(Box<RepairResult>),
+    Preview(RepairPreview),
+}
+
+type Answer = Result<Outcome, String>;
+
 struct Job {
-    result: Receiver<Result<RepairResult, String>>,
+    result: Receiver<Answer>,
     damaged: PathBuf,
     mode: Mode,
     /// What is being done, until it was shown.
@@ -114,7 +205,8 @@ impl Job {
         let shown = progress.clone();
         let task = mode.clone();
         let working = engine::Working::new();
-        std::thread::spawn(move || {
+        // A spawn failure drops the sender and is reported by poll.
+        let _ = std::thread::Builder::new().spawn(move || {
             let _working = working;
             let report = |text| *shown.lock().unwrap() = Some(text);
             let run = || task.run(&from, flag, &report);
@@ -133,10 +225,11 @@ impl Job {
 }
 
 /// A free name beside the damaged file. The repair may choose another ending.
-fn output(path: &Path, label: &str) -> PathBuf {
+fn output(path: &Path, label: &str, cancel: &AtomicBool) -> Option<PathBuf> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let end = path.extension().unwrap_or_default().to_string_lossy();
     (1..)
+        .take_while(|_| !cancel.load(Ordering::Relaxed))
         .map(|i| match i {
             1 => format!("{stem} ({label}).{end}"),
             _ => format!("{stem} ({label} {i}).{end}"),
@@ -146,7 +239,6 @@ fn output(path: &Path, label: &str) -> PathBuf {
             let kinds = ["mp4", "mkv", "aac", "mp3", "ac3"];
             !p.exists() && kinds.iter().all(|e| !p.with_extension(e).exists())
         })
-        .unwrap()
 }
 
 /// Replace the original queue entry. Append the alternate at the end so
@@ -172,79 +264,18 @@ fn enqueue(
 }
 
 impl Player {
-    /// A manual choice belongs to the file the menu was opened for.
-    pub(super) fn mend(&mut self, choice: Choice) {
-        match choice {
-            Choice::Start(depth, id) if id == self.ui.generation => {
-                let path = self.list.get(self.idx).cloned();
-                self.mend_file(path, Mode::Normal(depth))
-            }
-            Choice::Start(..) => self.msg = "Reopen the repair menu".into(),
-            Choice::Also(id) => {
-                let Some(offer) = self.ui.mend.offer.take() else {
-                    return;
-                };
-                if offer.id != id || !self.list.contains(&offer.primary) {
-                    self.msg = "Reopen the original to repair it again.".into();
-                    return;
-                }
-                let mode = Mode::Additional(offer.other, offer.primary);
-                self.mend_file(Some(offer.original), mode)
-            }
-        }
-    }
-
     pub(super) fn repair(&mut self, file: Option<PathBuf>, model: PathBuf) {
         self.mend_file(file, Mode::Healthy(model))
     }
 
-    fn mend_file(&mut self, file: Option<PathBuf>, mode: Mode) {
-        let Some(damaged) = file else {
-            self.msg = "Open the damaged file first".into();
-            return;
-        };
-        if self.ui.mend.busy() {
-            self.msg = "A repair is already running".into();
-            return;
-        }
-        if mode.inputs().0 == Some(damaged.as_path()) {
-            self.msg = "Choose another file from the same camera or app".into();
-            return;
-        }
-        self.ui.mend.offer = None;
-        self.ui.mend.job = Some(Job::start(damaged, mode));
-        self.msg = "Repairing…".into()
-    }
-
-    pub(super) fn update_mend(&mut self) {
-        if self.ui.menu != Some(Menu::Hevc(Prompt::Offer)) {
-            self.ui.mend.offer = None;
-        }
-        let Some(job) = &self.ui.mend.job else { return };
-        let result = match job.result.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => {
-                if let Some(text) = job.progress.lock().unwrap().take() {
-                    self.msg = text
-                }
-                return;
-            }
-            Err(TryRecvError::Disconnected) => Err("The repair failed".into()),
-        };
-        let job = self.ui.mend.job.take().unwrap();
-        match result {
-            Ok(done) => self.show_repair(&job, done),
-            Err(e) => self.msg = e,
-        }
-    }
-
     fn show_repair(&mut self, job: &Job, done: RepairResult) {
+        let message = activity::message(&done);
         if let Mode::Additional(_, primary) = &job.mode {
             if self.list.contains(primary) {
                 self.list.push(done.path);
                 self.reset_order()
             }
-            self.msg = done.text;
+            self.msg = message;
             return;
         }
         let ask = job.mode.other(&done);
@@ -262,14 +293,16 @@ impl Player {
             }
         }
         self.msg = if both {
-            format!("Both bit depths added to the queue · {}", done.text)
+            format!("{message} · Both copies added to the queue")
         } else {
-            done.text
+            message
         }
     }
 
     fn offer_depth(&mut self, job: &Job, other: RepairDepth) {
-        if self.ui.menu.is_some() || self.ui.asking.is_some() {
+        let progress = Some(Menu::Hevc(Prompt::Activity(0)));
+        let blocked = self.ui.menu.is_some() && self.ui.menu != progress;
+        if blocked || self.ui.asking.is_some() {
             return;
         }
         self.ui.mend.offer = Some(Offer {
@@ -288,6 +321,10 @@ impl Player {
 fn free_names() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("a.b.mp4");
+    let cancel = AtomicBool::new(true);
+    assert!(output(&path, "repaired", &cancel).is_none());
+    cancel.store(false, Ordering::Relaxed);
+    let output = |p: &Path, s: &str| output(p, s, &cancel).unwrap();
     let first = output(&path, "repaired");
     assert!(first.ends_with("a.b (repaired).mp4"));
     std::fs::write(first, b"").unwrap();
@@ -344,9 +381,12 @@ fn only_an_uncertain_automatic_repair_offers_a_second_copy() {
         alternate: None,
         uncertain: false,
         selected: Some(Eight),
+        ..RepairResult::default()
     };
     assert_eq!(mode.other(&result), None);
     result.uncertain = true;
+    assert_eq!(mode.other(&result), None);
+    result.can_compare = true;
     assert_eq!(mode.other(&result), Some(Ten));
     result.selected = Some(Ten);
     assert_eq!(mode.other(&result), Some(Eight));

@@ -6,6 +6,7 @@ mod controls;
 mod menus;
 mod panel;
 mod present;
+mod preview;
 mod queue;
 mod stage;
 pub(super) use present::present;
@@ -86,6 +87,7 @@ pub(super) struct Surface<'a> {
     failed: bool,
     disc: Option<(u64, Option<usize>, sdl2::render::Texture<'a>)>,
     second: Option<sdl2::render::Texture<'a>>,
+    repair: Option<preview::Pair<'a>>,
 }
 /// The colours that the graphics card can convert.
 pub(super) fn capable(c: &WindowCanvas) -> bear_player::Card {
@@ -124,6 +126,7 @@ impl<'a> Surface<'a> {
             failed: false,
             disc: None,
             second: None,
+            repair: None,
         }
     }
 }

@@ -398,8 +398,8 @@ pub(in crate::desktop) fn present(
     } = frame.draw_controls(&mut b, p)?;
     let below = if full { 62 } else { 28 };
     match ui.menu {
-        Some(Menu::Defaults) => {
-            b.defaults(w, h, &ui.defaults);
+        Some(Menu::Defaults | Menu::Hevc(mend::Prompt::Preview(_))) => {
+            surface.overlay(&mut b, ui, (w, h));
             // It covers the menu bar.
             titles.clear();
             (p.ui.buttons, p.ui.titles) = (b.buttons, titles);

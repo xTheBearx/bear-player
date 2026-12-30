@@ -6,7 +6,6 @@ use dials::{Dial, Side};
 use files::Dialog as D;
 
 mod repair;
-
 pub(super) type Row = (String, Action, bool);
 
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
@@ -22,7 +21,7 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
         | M::Name
         | M::Bookmark => library_rows(menu, p, &mut items),
         M::Playlist | M::Network | M::Servers => network_rows(menu, p, &mut items),
-        M::Hevc(_) | M::Updates | M::Files => file_rows(menu, p, &mut items),
+        M::Hevc(_) | M::Updates | M::Files => file(menu, p, &mut items, b.f),
         M::View => view_rows(b, p, show, &mut items),
         M::Play => play_rows(p, &mut items),
         M::Recent | M::Continue => recent_rows(menu, p, &mut items),
@@ -183,22 +182,23 @@ fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     }
 }
 
-fn file_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
+fn update_rows(ui: &Desktop, mut item: impl FnMut(&str, Action)) {
+    item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Hide);
+    item(&ui.updates.message, Hide);
+    if ui.updates.tag().is_some() {
+        item("Open installer and quit", InstallUpdate);
+    }
+    if !ui.updates.busy() {
+        item("Check again", CheckUpdate);
+    }
+    item("Close    Esc", Hide);
+}
+fn file(menu: M, p: &Player, items: &mut Vec<Row>, f: &Font) {
     let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
-        M::Hevc(prompt) => repair::rows(items, prompt, &ui.mend),
-        M::Updates => {
-            item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Hide);
-            item(&ui.updates.message, Hide);
-            if ui.updates.tag().is_some() {
-                item("Open installer and quit", InstallUpdate);
-            }
-            if !ui.updates.busy() {
-                item("Check again", CheckUpdate);
-            }
-            item("Close    Esc", Hide);
-        }
+        M::Hevc(mode) => repair::rows(items, mode, &ui.mend, f),
+        M::Updates => update_rows(ui, item),
         M::Files => {
             item("Open files…    Ctrl+O", Dialog(D::Open));
             item("Open folder…    Ctrl+D", Dialog(D::Folder));
@@ -207,7 +207,7 @@ fn file_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             item("", Keep);
             item("This file    ›", Beside(Side::This));
             item("Queue and playlists    ›", Beside(Side::Lists));
-            item("", Keep);
+            item("Repair activity…", repair::activity(0));
             item("Default apps…", Menu(M::Defaults));
             item("Check for updates…", CheckUpdate);
             let scan = crate::antivirus::enabled();
@@ -562,12 +562,7 @@ pub(super) fn side_rows(side: Side, ui: &Desktop) -> Vec<Row> {
             row("Local media servers…", Browse(None)),
         ],
         Side::This => repair::this_file(ui.generation),
-        Side::Lists => vec![
-            row("Open playlist…", Dialog(D::Playlist)),
-            row("Save playlist…    Ctrl+S", Dialog(D::Save)),
-            row("Playlists and bookmarks…    Ctrl+L", Menu(M::Library)),
-            row("Remove all files", Clear),
-        ],
+        Side::Lists => repair::queue(),
         Side::Sort => {
             let mut all = vec![
                 row("Sort by name", Sort(0)),

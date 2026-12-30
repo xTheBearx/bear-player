@@ -5,7 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod evidence;
 mod output;
+mod preview;
 mod quality;
+mod report;
+pub(super) mod verify;
+pub use preview::{RepairPreview, preview_repair};
+pub use report::RepairConfidence;
+pub use verify::RepairStats;
 
 /// How to handle missing HEVC bit depth. This never converts pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,26 +25,42 @@ pub enum RepairDepth {
     Ten,
     /// Also save the other interpretation if both remain plausible.
     Both,
+    /// Ignore detached metadata and reconstruct as 8-bit after confirmation.
+    ForceEight,
+    /// Ignore detached metadata and reconstruct as 10-bit after confirmation.
+    ForceTen,
+    /// Preserve a known 12-bit stream. Never infer 12-bit from a tie.
+    Twelve,
 }
 
 impl RepairDepth {
+    pub(super) fn forced(self) -> bool {
+        matches!(self, Self::ForceEight | Self::ForceTen)
+    }
+
     fn requested(self) -> Option<usize> {
         match self {
-            Self::Eight => Some(8),
-            Self::Ten => Some(10),
+            Self::Eight | Self::ForceEight => Some(8),
+            Self::Ten | Self::ForceTen => Some(10),
+            Self::Twelve => Some(12),
             _ => None,
         }
     }
 }
 
 /// Files actually saved and the reason for the selected bit depth.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RepairResult {
     pub path: PathBuf,
     pub text: String,
     pub alternate: Option<PathBuf>,
     pub uncertain: bool,
     pub selected: Option<RepairDepth>,
+    pub confidence: RepairConfidence,
+    pub can_compare: bool,
+    pub stats: Option<RepairStats>,
+    pub discarded_bytes: u64,
+    pub evidence: String,
 }
 
 /// Controls and progress callback for one repair operation.
@@ -56,9 +78,7 @@ pub fn repair_with_depth(
     out: &Path,
     options: RepairOptions<'_>,
 ) -> Result<RepairResult, String> {
-    if out.exists() {
-        return Err(format!("{} exists already", out.display()));
-    }
+    check_output(out)?;
     let RepairOptions {
         depth,
         cancel,
@@ -79,6 +99,17 @@ pub fn repair_with_depth(
     })
 }
 
+fn check_output(out: &Path) -> Result<(), String> {
+    let dir = out.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(folder) = dir.filter(|p| !p.is_dir()) {
+        return Err(format!("Output folder unavailable · {}", folder.display()));
+    }
+    if out.exists() {
+        return Err(format!("{} exists already", out.display()));
+    }
+    Ok(())
+}
+
 fn scan_file(path: &Path, report: &(dyn Fn(String) + Sync)) -> Option<Map> {
     let last = AtomicU64::new(u64::MAX);
     scan::scan(path, &|done, all| {
@@ -91,13 +122,19 @@ fn scan_file(path: &Path, report: &(dyn Fn(String) + Sync)) -> Option<Map> {
 
 #[derive(Clone, Default)]
 pub(super) struct State {
-    mode: RepairDepth,
+    pub(super) mode: RepairDepth,
+    pub(super) stats: Option<RepairStats>,
+    pub(super) discarded_bytes: u64,
+    pub(super) origin: String,
+    proven: bool,
+    manual: bool,
+    comparable: bool,
     detail: String,
     uncertain: bool,
     selected: Option<RepairDepth>,
     pub(super) other: Option<(usize, Vec<u8>)>,
     alternate: Option<PathBuf>,
-    terminal: bool,
+    pub(super) terminal: bool,
 }
 
 impl State {
@@ -132,7 +169,15 @@ impl State {
         if let Some(other) = &self.alternate {
             text.push_str(&format!(". Also saved {}", other.display()));
         }
+        let evidence = [self.origin.as_str(), &self.detail];
+        let evidence = evidence.into_iter().filter(|t| !t.is_empty());
+        let evidence = evidence.collect::<Vec<_>>().join(" · ");
         RepairResult {
+            confidence: self.confidence(),
+            can_compare: self.comparable,
+            stats: self.stats,
+            discarded_bytes: self.discarded_bytes,
+            evidence,
             path,
             text,
             alternate: self.alternate,
@@ -168,6 +213,7 @@ impl State {
         self.selected = match bits {
             8 => Some(RepairDepth::Eight),
             10 => Some(RepairDepth::Ten),
+            12 => Some(RepairDepth::Twelve),
             _ => None,
         };
         if self.detail.is_empty() {

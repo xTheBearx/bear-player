@@ -22,8 +22,12 @@ use std::{
     ops::Range,
     path::Path,
 };
+mod assemble;
+mod bare;
 mod output;
 mod pictures;
+mod preview;
+pub(super) use preview::sample as preview_sample;
 
 /// Bytes in memory followed by a stretch of a file.
 struct Joint {
@@ -610,16 +614,7 @@ fn describe(
     job: &Job,
     decision: &mut depth::State,
 ) -> Option<()> {
-    let mut data = vec![];
-    let mut room = 48usize << 20;
-    for r in lost.list.iter().take(600) {
-        let n = (r.end - r.start) as usize;
-        if n > room {
-            break;
-        }
-        room -= n;
-        data.push(input.get(r.start, n)?.to_vec())
-    }
+    let data = preview::payload(input, lost)?;
     if let Some(t) = pictures::describe(&data, job, decision) {
         lost.track = t;
         return Some(());
@@ -1118,7 +1113,7 @@ impl Job<'_> {
                 let Some(s) = job.stretch(r, front, shape) else {
                     continue;
                 };
-                let allow_hevc = !neighbor || job.depth.automatic();
+                let allow_hevc = !neighbor;
                 let length = pictures::duration(&s, front, allow_hevc);
                 if length > 0. {
                     sum = (sum.0 + 1, sum.1 + length)
@@ -1265,65 +1260,7 @@ impl Job<'_> {
             },
             "mkv",
         )?;
-        let files = output::Copies::new(self)?;
-        let web = out
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("webm"));
-        let fail = |e: io::Error| e.to_string();
-        let mut writers = files.writers(web, &targets)?;
-        let mut at = 0.;
-        let mut total = super::Total::default();
-        let count = all.len();
-        for (n, (_, s)) in all.iter_mut().enumerate() {
-            (self.report)(format!("Writing the new file… {}%", n * 100 / count));
-            let map = partners(s, &targets);
-            for k in 0..s.clips.len() {
-                let mut list: Vec<(f64, usize, Packet)> = vec![];
-                let mut cuts = vec![];
-                for (j, i) in map.iter().enumerate() {
-                    let Some(i) = i else { continue };
-                    let mut packets = std::mem::take(&mut s.clips[k].lists[*i]);
-                    if shows(&s.layout.tracks[*i]) {
-                        cuts = pairs(s, *i, &mut packets)
-                    }
-                    // Pictures are stored before they are shown.
-                    let mut times: Vec<f64> = packets.iter().map(|p| p.time).collect();
-                    times.sort_by(f64::total_cmp);
-                    list.extend(times.into_iter().zip(packets).map(|(t, p)| (t, j, p)))
-                }
-                let length = s.clips[k].length;
-                list.sort_by(|a, b| a.0.total_cmp(&b.0));
-                for (_, j, p) in list {
-                    index::active().ok_or(STOP)?;
-                    let i = map[j].unwrap_or(0);
-                    let picture = shows(&s.layout.tracks[i]);
-                    let Some(mut b) = data(s, i, &p, &targets[j].form) else {
-                        continue;
-                    };
-                    if picture
-                        && cuts.contains(&p.pos)
-                        && let Some(at) = second(&b)
-                    {
-                        b.truncate(at)
-                    }
-                    let flags = (p.key as u8) << 7 | (p.hidden as u8) << 3;
-                    total.used += b.len() as u64;
-                    let add = |w: &mut matroska::Output| {
-                        let time = at + p.time;
-                        let len = p.length as f64;
-                        w.add(j, time, len, flags, &b, picture)
-                    };
-                    writers.iter_mut().try_for_each(add).map_err(fail)?
-                }
-                at += length;
-                total.parts += 1
-            }
-        }
-        for writer in writers {
-            writer.finish().map_err(fail)?;
-        }
-        files.publish(self, &out)?;
-        total.seconds = at;
+        let mut total = assemble::save(self, &out, &targets, &mut all)?;
         let codec = |sound: bool| {
             let mut list = targets.iter().filter(|t| t.codec.audio() == sound);
             list.next().map(|t| t.codec.name().to_string())
@@ -1346,37 +1283,12 @@ impl Job<'_> {
             _ => &["aac", "adts"],
         };
         let out = self.target(kinds, end)?;
-        let file = self.fresh()?;
-        let mut total = super::Total {
-            sound: Some(codec.name().into()),
-            ..Default::default()
-        };
-        let islands = self.map.islands.iter().filter(|i| i.shape == shape);
-        let list: Vec<_> = islands.map(|i| i.range.clone()).collect();
-        for r in list {
-            let mut pos = r.start;
-            total.parts += 1;
-            while pos < r.end {
-                index::active().ok_or(STOP)?;
-                // Frames alone, without what lies between them.
-                let b = self.input.peek(pos, 1 << 13).to_vec();
-                match frames::sync(&codec, &mut None, &b) {
-                    Some((rate, n, unit)) if n > 0 && pos + n as u64 <= r.end => {
-                        let data = self.input.get(pos, n).ok_or(STOP)?;
-                        io::Write::write_all(&mut file.as_file(), data)
-                            .map_err(|e| e.to_string())?;
-                        total.seconds += unit as f64 / rate as f64;
-                        total.used += n as u64;
-                        pos += n as u64
-                    }
-                    _ => pos += 1,
-                }
-            }
-        }
+        let file = self.audio_file(&out)?;
+        let (total, packets) = self.copy_audio(shape, codec, &file, &out)?;
         if total.seconds == 0. {
             return Err(NOTHING.into());
         }
-        file.persist_noclobber(&out).map_err(|e| e.to_string())?;
+        self.finish_audio(file, &out, &total, packets)?;
         Ok((out, self.describe(&total, "")))
     }
 }

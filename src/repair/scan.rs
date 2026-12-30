@@ -2,6 +2,7 @@
 // its first bytes say. Damaged files can hold hours of zeros, noise or
 // pieces of deleted files in front of, between and after them.
 mod matroska;
+mod units;
 use crate::{
     be,
     demux::{Codec, Input, frames, number},
@@ -82,11 +83,27 @@ pub struct Map {
     pub indexes: Vec<u64>,
     pub records: Vec<(Codec, Vec<u8>)>,
     pub heads: Vec<(Shape, u64)>,
+    /// Surviving MP4 colour and mastering boxes.
+    pub hdr: Vec<Vec<u8>>,
     /// What encoders say about their settings.
     pub notes: Vec<String>,
     pub len: u64,
     /// Bytes that are zero.
     pub blank: u64,
+}
+impl Map {
+    fn merge(&mut self, m: Map) {
+        self.indexes.extend(m.indexes);
+        self.records.extend(m.records);
+        self.hdr.extend(m.hdr);
+        self.heads.extend(m.heads);
+        for note in m.notes {
+            if !self.notes.contains(&note) {
+                self.notes.push(note)
+            }
+        }
+        self.blank += m.blank
+    }
 }
 /// Bytes that every test may look ahead.
 const AHEAD: usize = 2048;
@@ -96,7 +113,7 @@ const PART: u64 = 32 << 20;
 /// Values with which some structure can begin.
 static FIRST: [bool; 256] = {
     let mut t = [false; 256];
-    let list = b"\0Gahimx\x08\x09\x12\x1f\xa3RLOF\xff\x0b0123456789\x1a\x16";
+    let list = b"\0Gachimx\x08\x09\x12\x1f\xa3RLOF\xff\x0b0123456789\x1a\x16";
     let mut i = 0;
     while i < list.len() {
         t[list[i] as usize] = true;
@@ -111,23 +128,6 @@ fn frame(shape: Shape, b: &[u8]) -> Option<usize> {
         _ => Codec::Dolby,
     };
     Some(frames::sync(&codec, &mut None, b)?.1).filter(|&n| n > 16)
-}
-/// The kind of a unit behind a start code.
-fn coded(b: &[u8]) -> Option<Shape> {
-    let (a, c) = (*b.first()?, *b.get(1)?);
-    if matches!(a, 0x65 | 0x61 | 0x41 | 0x21 | 0x01 | 0x25 | 0x45) && c & 128 != 0
-        || matches!(a, 0x67 | 0x27) && matches!(c, 66 | 77 | 88 | 100 | 110 | 122 | 244)
-        || matches!(a, 0x68 | 0x28) && c & 128 != 0
-        || a == 9 && c & 31 == 16
-    {
-        return Some(Shape::AvcStream);
-    }
-    if a & 129 == 0 && c == 1 && matches!(a >> 1, 0..=9 | 16..=21 | 32..=35 | 39) {
-        return Some(Shape::HevcStream);
-    }
-    let slice = (1..=0xaf).contains(&a) && c >> 3 != 0;
-    (slice || matches!(a, 0xb3 | 0xb8) || a == 0xb5 && matches!(c >> 4, 1 | 2 | 8))
-        .then_some(Shape::MpegStream)
 }
 /// Length of the pack or packet of a program stream.
 fn pack(b: &[u8]) -> Option<usize> {
@@ -246,16 +246,11 @@ impl Scanner {
             0 if b[1] == 0 && b[2] == 1 => {
                 if pack(b).is_some() && b[3] != 0xb9 {
                     let size = |b: &[u8]| pack(b).map(|n| n as u64);
-                    return chain(self, pos, Shape::Program, &size);
+                    if let Some(end) = chain(self, pos, Shape::Program, &size) {
+                        return Some(end);
+                    }
                 }
-                let shape = coded(&b[3..])?;
-                // Fits a length of 256 to 511 as well.
-                let codec = Codec::Avc;
-                if frames::plausible(&codec, b) && self.unit(b, pos).is_some() {
-                    return Some(pos + 4 + number(&b[..4]));
-                }
-                self.hit(pos, pos + 4, shape, 1);
-                None
+                self.prefixed(b, pos)
             }
             0 => self.unit(b, pos),
             8 | 9 | 18 => {
@@ -308,6 +303,10 @@ impl Scanner {
                 if be(&head, 0)? > 16 && matches!(&head[12..16], b"mvhd" | b"cmov" | b"trak") {
                     self.map.indexes.push(pos - 4)
                 }
+                None
+            }
+            b'c' | b'm' if colour_box(b) => {
+                super::hdr::record(&mut self.map, &mut self.walk, pos)?;
                 None
             }
             b'a' if b.starts_with(b"avcC\x01") => self.record(Codec::Avc, pos),
@@ -384,13 +383,7 @@ impl Scanner {
                     continue;
                 }
             }
-            let mut head = b[..b.len().min(256)].to_vec();
-            if row {
-                // With the start of another unit behind it any size will do.
-                head[..4].copy_from_slice(&[0, 0, 16, 0])
-            }
-            let picture = frames::slice(&codec, &head);
-            if picture && next <= self.walk.len {
+            if units::picture(&codec, b, row) && next <= self.walk.len {
                 self.hit(pos, next, shape, 1)
             }
         }
@@ -405,9 +398,13 @@ impl Scanner {
         None
     }
 }
-// Most probes need lookahead. A torn hvcC can end at the fixed fields.
+fn colour_box(b: &[u8]) -> bool {
+    b.starts_with(b"colr") || b.starts_with(b"mdcv") || b.starts_with(b"clli")
+}
+
+// A torn hvcC or a small colour box may use the last bytes in the file.
 fn recognizable(rest: &[u8]) -> bool {
-    rest.len() >= 32 || rest.starts_with(b"hvcC\x01")
+    rest.len() >= 32 || rest.starts_with(b"hvcC\x01") || colour_box(rest)
 }
 
 fn blank(b: &[u8]) -> bool {
@@ -487,15 +484,7 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
     let mut hits = vec![];
     for (list, m) in lists {
         hits.extend(list);
-        map.indexes.extend(m.indexes);
-        map.records.extend(m.records);
-        map.heads.extend(m.heads);
-        for note in m.notes {
-            if !map.notes.contains(&note) {
-                map.notes.push(note)
-            }
-        }
-        map.blank += m.blank
+        map.merge(m);
     }
     map.islands = join(hits);
     Some(map)
@@ -532,7 +521,7 @@ fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
             let end = list[i].range.end;
             // Single units occur by chance at random distances.
             let alone = units && list[i].weight < 2 && h.weight < 2;
-            !alone || end <= start && start - end < gap / 64
+            !alone || units::spaced(end, start, gap)
         });
         // Chance makes long ones.
         let long = |i: usize| list[i].range.end - list[i].range.start;

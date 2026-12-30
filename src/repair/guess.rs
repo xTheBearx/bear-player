@@ -248,6 +248,7 @@ pub fn plain(track: Track, kind: Kind, step: f64) -> Part {
         step: if step > 0. { step } else { 1. },
         uneven: false,
         longest: 0,
+        pcm_tail: 0,
         open: step == 0.,
     }
 }
@@ -395,7 +396,7 @@ pub(super) fn model(p: &Part) -> Option<Vec<u8>> {
             boxes::picture(b"avc1", t.size, t.fps, &extra)
         }
         Codec::Hevc => {
-            let extra = boxes::boxed(b"hvcC", &[&t.private]);
+            let extra = super::hdr::entry(&t.private);
             boxes::picture(b"hvc1", t.size, t.fps, &extra)
         }
         Codec::Aac | Codec::Mpa | Codec::Dolby | Codec::Alac | Codec::Pcm => sound::model(t)?,

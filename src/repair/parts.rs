@@ -1,9 +1,8 @@
 // The packets of media data without an index, recognised by their own
 // structure, and the stretches of a file in which all of them are present.
-use super::sample::{Role, role};
+use super::sample::{Role, owner, role, trailer};
 use crate::{
     aac, alac,
-    bits::Bits,
     demux::{Codec, Input, Packet, Track, frames, number, raw},
     index,
 };
@@ -36,48 +35,37 @@ pub struct Part {
     pub uneven: bool,
     /// Longest run of plain samples between pictures, in bytes.
     pub longest: u64,
+    /// Bytes of trailing PCM in the reference, including delayed audio.
+    pub pcm_tail: u64,
     /// Whether the length of a packet is only assumed.
     pub open: bool,
     /// Numbers of the picture parameter sets, for units.
     pub ids: Vec<u32>,
-}
-/// Number of the picture parameter set of a slice, or of the set itself.
-fn owner(codec: &Codec, b: &[u8]) -> Option<u32> {
-    let mut data = vec![];
-    super::plain(b.get(..b.len().min(24))?, &mut data);
-    let mut r = Bits::new(&data);
-    if *codec == Codec::Avc {
-        match r.get(8)? & 31 {
-            1 | 5 => {
-                r.ue()?;
-                r.ue()?;
-            }
-            8 => (),
-            _ => return None,
-        }
-    } else {
-        let head = r.get(16)?;
-        let kind = head >> 9;
-        if head >> 3 & 63 > 0 {
-            return None;
-        }
-        match kind {
-            0..=9 => r.skip(1)?,
-            16..=21 => r.skip(2)?,
-            34 => (),
-            _ => return None,
-        }
-    }
-    Some(r.ue()? as u32)
 }
 pub fn divisor(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { divisor(b, a % b) }
 }
 /// Bytes looked at to recognise a packet.
 const HEAD: usize = 1 << 14;
+fn pcm_runs(packets: &[Packet]) -> Vec<(u64, u64)> {
+    let mut runs = vec![];
+    for p in packets {
+        let size = p.size as u64;
+        match runs.last_mut() {
+            Some((end, n)) if *end == p.pos => {
+                *end += size;
+                *n += size;
+            }
+            _ => runs.push((p.pos + size, size)),
+        }
+    }
+    runs
+}
+
 pub fn part(t: Track, model: &[u8]) -> Option<Part> {
     let sizes = || t.packets.iter().map(|p| p.size as usize);
     let mut longest = 0;
+    let mut pcm_tail = 0;
     let mut ids = vec![];
     let kind = match t.codec {
         Codec::Avc | Codec::Hevc => {
@@ -94,18 +82,10 @@ pub fn part(t: Track, model: &[u8]) -> Option<Part> {
         Codec::Mpa | Codec::Dolby | Codec::Dts => Kind::Frames,
         Codec::Pcm => {
             let f = t.pcm.as_ref()?;
-            // The last run is cut short.
-            let mut runs: Vec<(u64, u64)> = vec![];
-            for p in &t.packets {
-                match runs.last_mut() {
-                    Some((end, n)) if *end == p.pos => {
-                        *end += p.size as u64;
-                        *n += p.size as u64
-                    }
-                    _ => runs.push((p.pos + p.size as u64, p.size as u64)),
-                }
-            }
-            runs.pop();
+            let mut runs = pcm_runs(&t.packets);
+            // The final run can be partial or carry several frames of
+            // delayed audio. It does not tell us the interleaving grid.
+            pcm_tail = runs.pop().map_or(0, |r| r.1);
             longest = runs.iter().map(|r| r.1).max().unwrap_or(0);
             let grid = runs.iter().fold(0, |a, r| divisor(a, r.1)) as usize;
             Kind::Pcm(f.stride, f.unit, grid.max(f.stride))
@@ -133,6 +113,7 @@ pub fn part(t: Track, model: &[u8]) -> Option<Part> {
         step,
         uneven,
         longest,
+        pcm_tail,
         open: false,
         ids,
     })
@@ -148,6 +129,14 @@ pub fn names(t: &Track) -> Vec<u32> {
     sets.filter_map(|s| owner(&t.codec, s)).collect()
 }
 impl Part {
+    fn pcm_limit(&self, marked: bool, stride: usize, last: bool) -> u64 {
+        let tail = if last { self.pcm_tail } else { 0 };
+        match (marked, self.longest) {
+            (false, _) => u64::MAX,
+            (true, 0) => (self.track.rate * stride * 5 / 4) as u64,
+            (true, n) => n.saturating_mul(2).max(tail),
+        }
+    }
     /// Forget the packets found so far.
     fn clear(&mut self) -> Option<()> {
         self.track.packets.clear();
@@ -212,6 +201,21 @@ impl Part {
     /// Whether nothing else is likely to look like the start of a packet.
     pub fn distinct(&self) -> bool {
         !matches!(self.kind, Kind::Fixed(_) | Kind::Pcm(..))
+    }
+    /// A picture can survive even when its following audio is lost.
+    /// Keep a short HEVC suffix only if adjacent to a recovered unit.
+    fn picture(&self, pos: u64, head: &[u8]) -> bool {
+        let Kind::Units(_, chunks, _) = &self.kind else {
+            return false;
+        };
+        let codec = &self.track.codec;
+        if frames::slice(codec, head) {
+            return true;
+        }
+        let Some(&(_, start, size)) = chunks.last() else {
+            return false;
+        };
+        start + size as u64 == pos && trailer(codec, head)
     }
     pub fn add(&mut self, pos: u64, n: u64, head: &[u8]) -> Option<()> {
         if let Kind::Units(framer, chunks, base) = &mut self.kind {
@@ -437,8 +441,8 @@ fn scan(input: &mut Input, parts: &mut [Part], range: Range<u64>, found: &mut Fo
                 choice = Some((i, n));
                 break;
             }
-            let codec = &parts[i].track.codec;
-            if Some(i) == units && frames::slice(codec, &head) && choice.is_none() && inside < 3 {
+            let video = Some(i) == units && parts[i].picture(pos, &head);
+            if video && choice.is_none() && inside < 3 {
                 choice = Some((i, n))
             }
         }
@@ -507,13 +511,7 @@ fn scan(input: &mut Input, parts: &mut [Part], range: Range<u64>, found: &mut Fo
                 && !blank
             {
                 // More than that is damaged data.
-                let limit = if marked && p.longest > 0 {
-                    p.longest * 2
-                } else if marked {
-                    (p.track.rate * stride * 5 / 4) as u64
-                } else {
-                    u64::MAX
-                };
+                let limit = p.pcm_limit(marked, stride, next == end);
                 let stop = if next == end { limit } else { u64::MAX };
                 if next - pos > limit && next < end {
                     break;

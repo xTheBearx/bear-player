@@ -2,6 +2,8 @@
 use super::*;
 use guess::Video;
 
+type Recovery = Result<Source, String>;
+type Audio = Option<sound::Sound>;
 type VideoResult = Result<Option<Video>, String>;
 
 impl Job<'_> {
@@ -12,14 +14,21 @@ impl Job<'_> {
         ranges: &[Range<u64>],
     ) -> Result<Source, String> {
         (self.report)("Looking for settings that fit…".into());
-        if let Some(s) = self.index(codec, samples) {
+        let hevc = codec == Some(&Codec::Hevc);
+        let rebuild = hevc && self.depth.rebuild(samples);
+        if !rebuild && let Some(s) = self.index(codec, samples) {
             return Ok(s);
         }
         let sound = guess::sound(&mut self.input, codec, samples, ranges);
         index::active().ok_or(STOP)?;
-        let video = codec.and_then(|c| guess::own(c, samples, &self.map));
+        let local = Map::default();
+        let data = if rebuild { &local } else { &self.map };
+        let mut video = codec.and_then(|c| guess::own(c, samples, data));
         if let (Some(c), None) = (codec, &video) {
             return self.missing(c, samples, sound);
+        }
+        if hevc && let (Some(v), Some(s)) = (&mut video, samples.first()) {
+            hdr::enrich(&mut v.sets, s, &self.map);
         }
         self.source(video, sound)
     }
@@ -30,18 +39,45 @@ impl Job<'_> {
         samples: &[Sample],
         sound: Option<sound::Sound>,
     ) -> Result<Source, String> {
-        let codec = Some(c);
         let hevc = *c == Codec::Hevc;
-        let use_hints = hevc && self.depth.local(samples, &self.map);
-        if !use_hints && let Some(s) = self.neighbour(codec, samples, &sound)? {
+        let local = hevc && self.depth.local(samples, &self.map);
+        let near = if local {
+            None
+        } else {
+            self.neighbour(Some(c), samples, &sound)?
+        };
+        if let Some(s) = near.filter(|s| !hevc || needs_pcm(s)) {
+            if hevc {
+                self.depth.borrowed();
+            }
             return Ok(s);
         }
-        let inferred = self.infer(c, samples)?;
-        if inferred.is_none() && use_hints && self.depth.automatic() {
-            let near = self.neighbour(codec, samples, &sound)?;
-            return near.ok_or(NOTHING.into());
+        if let Some(video) = self.infer(c, samples)? {
+            return self.source(Some(video), sound);
         }
-        self.source(Some(inferred.ok_or(NOTHING)?), sound)
+        if !hevc {
+            return Err(NOTHING.into());
+        }
+        self.backup(samples, sound)
+    }
+
+    fn backup(&mut self, list: &[Sample], audio: Audio) -> Recovery {
+        if !self.depth.mode.forced() {
+            if let Some(v) = guess::own(&Codec::Hevc, list, &self.map) {
+                return self.source(Some(v), audio);
+            }
+            if let Some(s) = self.index(Some(&Codec::Hevc), list) {
+                return Ok(s);
+            }
+        }
+        if self.depth.automatic() {
+            let other = self.neighbour(Some(&Codec::Hevc), list, &audio)?;
+            if let Some(s) = other {
+                self.depth.borrowed();
+                return Ok(s);
+            }
+        }
+        Err(NOTHING.into())
     }
 
     fn source(
@@ -134,4 +170,10 @@ fn fits(s: &Source, c: Option<&Codec>, ss: &[Sample], audio: bool) -> bool {
         (None, None) => audio,
         _ => false,
     }
+}
+
+// Raw PCM has no synchronization markers. A matching track description
+// can be the only way to retain it, but its video depth is still a guess.
+fn needs_pcm(source: &Source) -> bool {
+    source.parts.iter().any(|p| p.track.codec == Codec::Pcm)
 }

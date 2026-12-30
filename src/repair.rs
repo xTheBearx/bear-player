@@ -9,7 +9,10 @@ mod clips;
 mod depth;
 mod guess;
 mod settings;
+pub use depth::{RepairConfidence, RepairStats};
 pub use depth::{RepairDepth, RepairOptions, RepairResult, repair_with_depth};
+pub use depth::{RepairPreview, preview_repair};
+mod hdr;
 mod hevc;
 mod matroska;
 mod measure;
@@ -37,6 +40,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 /// The new file and what it contains.
+type Destination = Result<PathBuf, String>;
 type Done = Result<(PathBuf, String), String>;
 const STOP: &str = "Repair cancelled";
 const NOTHING: &str = "No settings were found that fit. \
@@ -371,13 +375,14 @@ impl Job<'_> {
         Ok((out, text))
     }
     /// The place of the new file. Its name must end in one of `kinds`.
-    fn target(&self, kinds: &[&str], usual: &str) -> Result<PathBuf, String> {
+    fn target(&mut self, kinds: &[&str], usual: &str) -> Destination {
         let end = self.out.extension().unwrap_or_default().to_string_lossy();
         if kinds.iter().any(|k| end.eq_ignore_ascii_case(k)) {
             return Ok(self.out.to_path_buf());
         }
         let out = self.out.with_extension(usual);
         if out.exists() {
+            self.depth.terminal = true;
             return Err(format!("{} exists already", out.display()));
         }
         Ok(out)
@@ -388,12 +393,31 @@ impl Job<'_> {
         tempfile::NamedTempFile::new_in(folder.unwrap_or(Path::new("."))).map_err(|e| e.to_string())
     }
     /// The result in one line.
-    fn describe(&self, t: &Total, origin: &str) -> String {
-        let mut text = format!("Repaired {}", clock(t.seconds));
-        if t.parts > 1 {
-            text += &format!(" in {} parts", t.parts)
+    fn describe(&mut self, t: &Total, origin: &str) -> String {
+        let mut text = t.summary();
+        if !origin.is_empty() {
+            text += &format!(", {origin}")
         }
-        match (&t.video, &t.sound) {
+        self.depth.origin = origin.to_owned();
+        let used = t.used.saturating_add(self.map.blank);
+        let lost = self.map.len.saturating_sub(used);
+        self.depth.discarded_bytes = lost;
+        if lost * 50 > self.map.len {
+            text += &format!(
+                ". {}% of the file was unusable",
+                (lost * 100).div_ceil(self.map.len.max(1)).min(99)
+            )
+        }
+        text
+    }
+}
+impl Total {
+    fn summary(&self) -> String {
+        let mut text = format!("Repaired {}", clock(self.seconds));
+        if self.parts > 1 {
+            text += &format!(" in {} parts", self.parts)
+        }
+        match (&self.video, &self.sound) {
             (Some((codec, [w, h])), sound) => {
                 // Codecs have two names.
                 let short = |s: &str| s.split(" / ").next().unwrap_or(s).to_string();
@@ -406,76 +430,8 @@ impl Job<'_> {
             (None, Some(s)) => text += &format!(" of sound, {s}, no pictures"),
             _ => (),
         }
-        if !origin.is_empty() {
-            text += &format!(", {origin}")
-        }
-        // Zeros at the end are no loss.
-        let lost = self.map.len.saturating_sub(t.used + self.map.blank);
-        if lost * 50 > self.map.len {
-            text += &format!(
-                ". {}% of the file was unusable",
-                (lost * 100).div_ceil(self.map.len.max(1)).min(99)
-            )
-        }
         text
     }
-}
-fn write(
-    input: &mut Input,
-    moov: &[u8],
-    parts: &[Part],
-    file: &File,
-    report: &(dyn Fn(String) + Sync),
-) -> Result<(), String> {
-    let fail = |e: std::io::Error| e.to_string();
-    let mut file = BufWriter::with_capacity(1 << 20, file);
-    let brand = boxes::boxed(b"ftyp", &[b"isom\0\0\x02\0isomiso2mp41"]);
-    file.write_all(&brand).map_err(fail)?;
-    let mut order: Vec<(f64, usize, usize)> = vec![];
-    for (i, p) in parts.iter().enumerate() {
-        let mut times: Vec<f64> = p.track.packets.iter().map(|p| p.time).collect();
-        times.sort_by(f64::total_cmp);
-        order.extend(times.into_iter().enumerate().map(|(k, t)| (t, i, k)))
-    }
-    // Half a second of each track at a time keeps reading sequential.
-    order.sort_by_key(|&(t, i, k)| ((t * 2.) as u64, i, k));
-    let size: u64 = parts.iter().map(|p| p.track.bytes()).sum();
-    file.write_all(&[0, 0, 0, 1, b'm', b'd', b'a', b't'])
-        .map_err(fail)?;
-    file.write_all(&(16 + size).to_be_bytes()).map_err(fail)?;
-    let mut pos = brand.len() as u64 + 16;
-    let mut places = vec![vec![]; parts.len()];
-    let count = order.len().max(1);
-    for (done, (_, i, k)) in order.into_iter().enumerate() {
-        if done % 1024 == 0 {
-            report(format!("Writing the new file… {}%", done * 100 / count))
-        }
-        let packet = &parts[i].track.packets[k];
-        let data = if packet.pos == clips::SILENCE {
-            vec![0; packet.size as usize]
-        } else {
-            let data = parts[i].track.data(input, packet);
-            data.ok_or("The damaged file cannot be read")?
-        };
-        file.write_all(&data).map_err(fail)?;
-        places[i].push((pos, packet.size));
-        pos += packet.size as u64;
-        index::active().ok_or(STOP)?
-    }
-    let bad = "The healthy file has an unusual index";
-    let head = atom(moov, b"mvhd").ok_or(bad)?;
-    let scale = be(head, if head.first() == Some(&1) { 20 } else { 12 }).ok_or(bad)? as u64;
-    let length = parts.iter().map(Part::seconds).fold(0., f64::max);
-    let mut body = boxes::boxed(
-        b"mvhd",
-        &[&boxes::header(head, 4, (length * scale as f64) as u64).ok_or(bad)?],
-    );
-    for (p, places) in parts.iter().zip(&places) {
-        body.extend(boxes::describe(p, places, scale).ok_or(bad)?)
-    }
-    file.write_all(&boxes::boxed(b"moov", &[&body]))
-        .map_err(fail)?;
-    file.flush().map_err(fail)
 }
 #[test]
 fn sound_gets_a_new_index() {

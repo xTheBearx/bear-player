@@ -11,7 +11,7 @@ fn lengths(codec: &Codec, b: &[u8]) -> bool {
     at == b.len() && picture
 }
 
-fn format(data: &[Vec<u8>]) -> Option<(Codec, usize)> {
+pub(super) fn format(data: &[Vec<u8>]) -> Option<(Codec, usize)> {
     let most = |test: &dyn Fn(&[u8]) -> bool| {
         data.iter().filter(|b| test(b)).count() * 10 > data.len() * 8
     };

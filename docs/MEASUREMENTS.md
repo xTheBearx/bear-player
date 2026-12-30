@@ -411,3 +411,32 @@ With **Save both if uncertain**, the 10-bit copy matched all 72 original
 decoded frames. The 8-bit copy decoded all 72 but matched none. On the
 1920×1080 8-bit sample the 8-bit copy matched all 125 original frames.
 These comparisons show why automatic repair offers a second copy.
+
+### Damaged headers, audio gaps and verification
+
+On Linux with FFmpeg 7.1.6, a 320 × 180 Main 10 clip with a picture
+hash and a stale but complete 8-bit configuration produced zero matching
+frames out of 30 on `9e5461e`. With the hash checked first, all 30 match.
+With only an 8-bit neighbour and no decisive evidence, the repair reports
+uncertainty and offers a comparison. A damaged hash also leaves the result
+uncertain in this example.
+
+The [packet tests](../tests/repair_packets.py) keep all 30 video packets
+in decode order, their presentation times, every AAC packet and all
+decoded pictures. They cover MD5, CRC, checksum and a manual 10-bit
+choice. Replacing the AAC bytes with noise still leaves all 30 video
+packets intact, including their suffix messages.
+
+The [repair option tests](../tests/repair_options.py) use a separate
+healthy reference for six-channel 24-bit PCM at 48 kHz. The first test
+at 25 fps recovered only 18 of 25 video frames. Allowing wider gaps for
+aligned PCM blocks and accounting for delayed audio in the last run now
+preserves every frame and all 864,000 audio bytes. Comparisons at
+24000/1001 and 60000/1001 fps also match, including channel order.
+
+The [writer test](../src/repair/depth/output/tests.rs) counts reads for
+three separate input packets while saving two interpretations. It records
+three input reads and six key-picture checks across the reopened copies.
+This measures the write phase. Scanning and inferring settings require
+their own reads. The sparse-file test exercises offsets beyond 4 GiB
+without claiming a throughput measurement for a dense 4 GiB recording.

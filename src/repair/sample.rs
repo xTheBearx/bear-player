@@ -18,6 +18,8 @@ pub struct Sample {
     pub sets: Vec<Vec<u8>>,
     /// What the encoder wrote about itself.
     pub notes: Vec<String>,
+    /// HEVC prefix SEI that may describe HDR colour or luminance.
+    pub hdr: Vec<Vec<u8>>,
     /// Suffix SEI directly following a key slice and its index in units.
     pub checks: Vec<(usize, Vec<u8>)>,
     /// Pieces between the units, where sound may be.
@@ -52,6 +54,35 @@ pub fn role(codec: &Codec, b: &[u8]) -> Role {
             _ => Role::Other,
         }
     }
+}
+/// Number of the picture parameter set of a slice, or of the set itself.
+pub(super) fn owner(codec: &Codec, b: &[u8]) -> Option<u32> {
+    let mut data = vec![];
+    super::plain(b.get(..b.len().min(24))?, &mut data);
+    let mut r = Bits::new(&data);
+    if *codec == Codec::Avc {
+        match r.get(8)? & 31 {
+            1 | 5 => {
+                r.ue()?;
+                r.ue()?;
+            }
+            8 => (),
+            _ => return None,
+        }
+    } else {
+        let head = r.get(16)?;
+        let kind = head >> 9;
+        if head >> 3 & 63 > 0 {
+            return None;
+        }
+        match kind {
+            0..=9 => r.skip(1)?,
+            16..=21 => r.skip(2)?,
+            34 => (),
+            _ => return None,
+        }
+    }
+    Some(r.ue()? as u32)
 }
 /// Size of the pictures if this unit is a sequence parameter set.
 pub fn area(codec: &Codec, b: &[u8]) -> Option<[usize; 2]> {
@@ -118,8 +149,11 @@ pub fn leads(codec: &Codec, b: &[u8]) -> bool {
     b.get(at).is_some_and(|v| v & 128 != 0)
 }
 /// A short unit that only occurs behind a picture.
-fn trailer(codec: &Codec, b: &[u8]) -> bool {
-    *codec == Codec::Hevc && b[..3] == [0; 3] && matches!(b[4] >> 1, 36 | 37 | 40) && b[5] == 1
+pub(super) fn trailer(codec: &Codec, b: &[u8]) -> bool {
+    let [0, 0, 0, _, unit, 1, ..] = b else {
+        return false;
+    };
+    *codec == Codec::Hevc && matches!(unit >> 1, 36 | 37 | 40)
 }
 /// The options that x264 and x265 leave in a unit of their own.
 fn note(data: &[u8]) -> Option<String> {
@@ -135,6 +169,7 @@ impl Sample {
         let mut key = false;
         for data in units.take(1200) {
             let kind = role(codec, &data);
+            s.prefix(codec, &data);
             if key {
                 s.suffix(codec, &data);
             }
@@ -217,6 +252,16 @@ impl Sample {
         }
         true
     }
+    fn prefix(&mut self, codec: &Codec, data: &[u8]) {
+        if *codec == Codec::Hevc
+            && data.first() == Some(&78)
+            && data.len() <= 4096
+            && self.hdr.len() < 8
+        {
+            self.hdr.push(data.to_vec());
+        }
+    }
+
     fn suffix(&mut self, codec: &Codec, data: &[u8]) {
         if *codec != Codec::Hevc || data.first() != Some(&80) {
             return;
@@ -238,6 +283,7 @@ impl Sample {
         kind: Role,
         (room, keys): (&mut usize, &mut usize),
     ) {
+        self.prefix(codec, data);
         match kind {
             Role::Set if self.sets.len() < 64 => {
                 if !self.sets.iter().any(|v| v == data) {
@@ -322,4 +368,13 @@ fn key_pictures_tell_their_size() {
     let vp9 = [0x82, 0x49, 0x83, 0x42, 0x20, 0x27, 0xf0, 0x16, 0x70];
     assert_eq!(size(&Codec::Vp9, &vp9), Some([640, 360]));
     assert_eq!(size(&Codec::Vp9, &vp9[..6]), None);
+}
+
+#[test]
+fn prefix_samples_are_bounded_and_separate_from_suffixes() {
+    let mut units = vec![vec![80, 1], vec![78; 4097]];
+    units.extend((0..12).map(|n| vec![78, 1, n]));
+    let sample = Sample::of(&Codec::Hevc, units.iter().cloned());
+    assert_eq!(sample.hdr, units[2..10]);
+    assert!(Sample::of(&Codec::Avc, units.into_iter()).hdr.is_empty());
 }

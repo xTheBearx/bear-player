@@ -1,5 +1,6 @@
 // Decode slices with parameters that are only assumed, to find the ones that
 // a stream was made with after its parameter sets were lost.
+mod profile;
 use super::*;
 use crate::bits::Writer;
 
@@ -46,8 +47,8 @@ pub struct Plan {
     /// Strengths of the filter, unless it is off.
     pub deblock: Option<[i32; 2]>,
     pub lists: bool,
-    /// Primaries, transfer curve and matrix of the colours.
-    pub colours: Option<[usize; 3]>,
+    /// Primaries, transfer curve, matrix and full-range flag.
+    pub colours: Option<([usize; 3], bool)>,
     /// Pictures decoded ahead of their display, and pictures kept.
     pub reorder: usize,
     pub kept: usize,
@@ -136,9 +137,9 @@ impl Plan {
         }
         w.flag(false).flag(self.temporal).flag(self.strong);
         w.flag(self.colours.is_some());
-        if let Some(list) = self.colours {
-            // Neither shape nor overscan, but video of limited range.
-            w.put(2, 0).flag(true).put(3, 5).flag(false).flag(true);
+        if let Some((list, full)) = self.colours {
+            w.put(2, 0).flag(true).put(3, 5);
+            w.flag(full).flag(true);
             for v in list {
                 w.put(8, v);
             }
@@ -170,22 +171,6 @@ impl Plan {
             out.push(w.unit())
         }
         out
-    }
-    fn profile(&self, w: &mut Writer) {
-        let profile = if self.depth > 8 { 2 } else { 1 };
-        w.put(3, 0).put(5, profile);
-        w.put(32, 1 << (31 - profile) | 1 << 29);
-        w.put(4, 9).put(32, 0).put(12, 0);
-        // Thirty times the level, by the size of the pictures.
-        let area = self.size[0] * self.size[1];
-        let level = match area {
-            ..=552_960 => 90,
-            552_961..=983_040 => 93,
-            983_041..=2_228_224 => 123,
-            2_228_225..=8_912_896 => 153,
-            _ => 183,
-        };
-        w.put(8, level);
     }
     /// The same in the form that decoding needs.
     pub fn parsed(&self) -> Option<Parsed> {
@@ -524,4 +509,14 @@ fn plans_survive_their_sets() {
 pub fn area(set: &[u8]) -> Option<[usize; 2]> {
     let s = Sequence::parse(&mut Bits::new(set.get(2..)?))?.1;
     Some([s.window[2], s.window[3]])
+}
+
+/// Colour signal from the SPS, before any display conversion.
+pub fn signal(sps: &[u8]) -> Option<crate::color::Signal> {
+    if sps.first()? >> 1 != 33 {
+        return None;
+    }
+    let mut b = Vec::new();
+    unescape(sps.get(2..)?, &mut b);
+    Sequence::parse(&mut Bits::new(&b))?.1.signal
 }

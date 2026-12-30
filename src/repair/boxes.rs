@@ -253,7 +253,7 @@ pub fn hevc(list: &[Vec<u8>], depth: usize) -> Option<Vec<u8>> {
     let depth = 248 | (depth - 8) as u8;
     out.extend([0xf0, 0, 252, 253, depth, depth, 0, 0]);
     out.push(((plain[2] >> 1 & 7) + 1) << 3 | (plain[2] & 1) << 2 | 3);
-    let kinds: Vec<_> = [32, 33, 34]
+    let kinds: Vec<_> = [32, 33, 34, 39]
         .into_iter()
         .filter(|&k| !of(k).is_empty())
         .collect();

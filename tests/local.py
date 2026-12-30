@@ -104,6 +104,8 @@ STEPS = [
     ("partial files", [PY, "tests/partial.py"], FFMPEG, False, {}),
     ("repair", [PY, "tests/repair.py"], FFMPEG, False, {}),
     ("repair depth", [PY, "tests/repair_depth.py"], FFMPEG, True, {}),
+    ("repair packets", [PY, "tests/repair_packets.py"], FFMPEG, True, {}),
+    ("repair options", [PY, "tests/repair_options.py"], FFMPEG, True, {}),
     ("hostile files", [PY, "tests/hostile.py"], None, True, {}),
     ("matrix", [PY, "tests/matrix.py"], FFMPEG, False, {}),
     ("synchronization", [PY, "tests/sync.py"], FFMPEG, False, {}),

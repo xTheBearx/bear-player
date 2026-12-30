@@ -66,7 +66,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
     sidecars::exercise(p, &dir, &mut c);
-
+    mend::exercise(p, &mut c, &font);
     compare_video(p, &mut c, &font, &dir, data.clone());
     tracks_and_export(p, &mut c, &font, &dir);
     let creator = c.texture_creator();

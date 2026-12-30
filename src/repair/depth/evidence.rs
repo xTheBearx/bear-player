@@ -44,7 +44,14 @@ fn note(text: &str, size: [usize; 2]) -> Option<usize> {
     value.filter(|n| matches!(n, 8 | 10))
 }
 
-fn metadata(sample: &Sample, map: &Map, plan: &Plan) -> Option<Hint> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    Sps,
+    Detached,
+    Notes,
+}
+type Metadata = Option<(usize, Origin)>;
+fn metadata(sample: &Sample, map: &Map, plan: &Plan) -> Metadata {
     let [w, h] = plan.size;
     let size = [w - plan.crop[0], h - plan.crop[1]];
     let matching = sample.sets.iter().filter_map(|s| {
@@ -52,16 +59,16 @@ fn metadata(sample: &Sample, map: &Map, plan: &Plan) -> Option<Hint> {
         (coded == plan.size).then_some(bits)
     });
     if let Some(n @ (8 | 10)) = unique(matching) {
-        return Some((n, "sequence header"));
+        return Some((n, Origin::Sps));
     }
     let words = sample.notes.iter().chain(&map.notes);
     let notes = words.filter_map(|s| note(s, size));
     let headers = map.records.iter().filter(|r| r.0 == Codec::Hevc);
     let mut configs = headers.filter_map(|r| config(&r.1)).peekable();
     let why = if configs.peek().is_some() {
-        "HEVC configuration"
+        Origin::Detached
     } else {
-        "encoder notes"
+        Origin::Notes
     };
     Some((unique(notes.chain(configs))?, why))
 }
@@ -80,6 +87,12 @@ fn digest(sample: &Sample, plans: &[Plan; 2]) -> Option<Hint> {
     Some((unique(results)?, "verified picture hash"))
 }
 
+fn describe(plan: &Plan, s: &Sample, map: &Map) -> Vec<Vec<u8>> {
+    let mut sets = plan.sets();
+    hdr::enrich(&mut sets, s, map);
+    sets
+}
+
 fn plans(plan: &Plan) -> [Plan; 2] {
     [8, 10].map(|depth| Plan {
         depth,
@@ -88,6 +101,14 @@ fn plans(plan: &Plan) -> [Plan; 2] {
 }
 
 impl State {
+    /// A detached header can be a fragment of another recording. Compare
+    /// pictures before consulting it, even if the header appears complete.
+    pub(in crate::repair) fn rebuild(&self, samples: &[Sample]) -> bool {
+        self.mode.forced()
+            || self.mode == RepairDepth::Both
+            || samples.iter().any(|s| !s.checks.is_empty())
+    }
+
     pub(in crate::repair) fn local(&self, ss: &[Sample], map: &Map) -> bool {
         let hint = |s: &Sample| {
             let has_notes = s.notes.iter().any(|n| n.starts_with("x265"));
@@ -101,48 +122,85 @@ impl State {
 
     pub(in crate::repair) fn select(
         &mut self,
-        plan: Plan,
+        mut plan: Plan,
         sample: &Sample,
         map: &Map,
     ) -> Result<Vec<Vec<u8>>, String> {
+        hdr::apply(&mut plan, sample, map);
         if !matches!(plan.depth, 8 | 10) {
-            return Ok(plan.sets());
+            return Ok(describe(&plan, sample, map));
         }
         let options = plans(&plan);
-        let hash = digest(sample, &options);
-        let known = hash.or_else(|| metadata(sample, map, &plan));
-        let (bits, why) = match known {
-            Some(hint) => hint,
-            None => self.guess(sample, &options, plan.depth),
-        };
+        let (bits, why) = self.choose(sample, map, &options, &plan)?;
         index::active().ok_or(STOP)?;
-        let sets = options[usize::from(bits == 10)].sets();
-        if self.mode == RepairDepth::Both && self.uncertain {
+        let sets = describe(&options[usize::from(bits == 10)], sample, map);
+        if self.mode == RepairDepth::Both && self.comparable {
             let other = &options[usize::from(bits == 8)];
-            let record = boxes::hevc(&other.sets(), other.depth);
+            let data = describe(other, sample, map);
+            let record = boxes::hevc(&data, other.depth);
             self.other = Some((other.depth, record.ok_or(NOTHING)?));
         }
         self.detail = format!("{bits}-bit HEVC ({why})");
         Ok(sets)
     }
 
-    fn guess(&mut self, s: &Sample, plans: &[Plan; 2], default: usize) -> Hint {
-        let assessed = quality::assess(s, plans);
-        let score = assessed.unwrap_or(Preference::Insufficient);
-        if let Preference::Only(n) = score {
-            return (n, "only matching depth");
+    fn choose(
+        &mut self,
+        sample: &Sample,
+        map: &Map,
+        options: &[Plan; 2],
+        plan: &Plan,
+    ) -> Result<Hint, String> {
+        if let Some(hit) = digest(sample, options) {
+            self.proven = true;
+            return Ok(hit);
         }
-        if let Some(bits) = self.mode.requested() {
-            return (bits, "manual choice");
+        index::active().ok_or(STOP)?;
+        let hint = metadata(sample, map, plan);
+        if !self.mode.forced() && sample.checks.is_empty() {
+            match hint {
+                Some((n, Origin::Sps)) => return Ok((n, "sequence header")),
+                Some((n, Origin::Notes)) => return Ok((n, "encoder notes")),
+                _ => (),
+            }
         }
-        if score == Preference::Insufficient {
-            return (default, "too few intact pictures to compare");
+        let score = quality::assess(sample, options);
+        let score = score.unwrap_or(Preference::Insufficient);
+        if let Preference::Only(bits) = score {
+            return Ok((bits, "only matching depth"));
+        }
+        self.guess(score, hint.map(|h| h.0), plan.depth)
+    }
+
+    fn guess(
+        &mut self,
+        score: Preference,
+        hint: Option<usize>,
+        default: usize,
+    ) -> Result<Hint, String> {
+        if let Some(n) = self.mode.requested() {
+            if n == 12 {
+                return self.reject("Unverified 12-bit settings".into());
+            }
+            self.manual = true;
+            return Ok(if self.mode.forced() {
+                (n, "manual override")
+            } else {
+                (n, "manual choice")
+            });
         }
         self.uncertain = true;
-        match score {
+        self.comparable = score != Preference::Insufficient;
+        if !self.comparable {
+            return Ok((default, "uncertain, too few intact pictures"));
+        }
+        if let Some(n) = hint {
+            return Ok((n, "unverified metadata, uncertain"));
+        }
+        Ok(match score {
             Preference::Cleaner(n) => (n, "fewer block artifacts, uncertain"),
             _ => (default, "bit depth uncertain"),
-        }
+        })
     }
 }
 
@@ -168,7 +226,7 @@ mod tests {
         let map = Map::default();
         let mut plan = Plan::default();
         let hint = metadata(&sample, &map, &plan);
-        assert_eq!(hint, Some((10, "sequence header")));
+        assert_eq!(hint, Some((10, Origin::Sps)));
         plan.size = [640, 360];
         assert_eq!(metadata(&sample, &map, &plan), None);
     }
@@ -199,9 +257,20 @@ mod tests {
         assert_eq!(metadata(&sample, &map, &plan), None);
         map.records.push((Codec::Hevc, record));
         let hint = metadata(&sample, &map, &plan);
-        assert_eq!(hint, Some((10, "HEVC configuration")));
+        assert_eq!(hint, Some((10, Origin::Detached)));
         map.notes.push(format!("{note} input-res=1920x1080"));
         assert_eq!(metadata(&sample, &map, &plan), None);
+    }
+
+    #[test]
+    fn insufficient_evidence_is_uncertain_without_an_alternate() {
+        let mut s = State::new(RepairDepth::Both);
+        s.guess(Preference::Insufficient, None, 8).unwrap();
+        s.confirm_bits(8).unwrap();
+        let result = s.result("test.mp4".into(), String::new());
+        assert!(result.uncertain);
+        assert!(!result.can_compare);
+        assert_eq!(result.confidence, RepairConfidence::Uncertain);
     }
 
     #[test]

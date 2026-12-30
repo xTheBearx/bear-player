@@ -526,58 +526,110 @@ pictures. The general search retains its original limits.
 
 #### Detecting and preserving bit depth
 
-A usable original track description, complete parameter sets or
-a supplied reference can provide the depth directly. When rebuilding HEVC
-settings, repair compares 8-bit and 10-bit interpretations of the same
-compressed pictures. It uses the following evidence in order.
+An intact in-band sequence parameter set (SPS) or an explicitly supplied
+reference can provide the depth directly. Rebuilding missing settings
+uses the following evidence.
 
-1. A decoded picture hash in suffix SEI can identify one interpretation.
-   Check up to four single-slice key pictures with nearby messages. Verify
-   MD5, CRC or checksum on all coded planes after in-loop filtering and
-   before cropping or conversion to RGB. A mismatch alone proves nothing.
-2. Read the depth from a surviving sequence parameter set (SPS) with the
-   matching coded dimensions. Otherwise check x265 `bitdepth=` notes and
-   the fixed part of an MP4 `hvcC` record, even when its arrays were lost.
-   Ignore other resolutions and conflicting hints of equal priority.
-3. Decode the same short sequence at both depths. A clear difference in
-   successful decodes can eliminate one candidate. When both work, compare
-   block edges across at least four displayed frames. A substantial
-   improvement can guide the first choice, but remains uncertain. A tie
-   keeps the search preset's depth, usually 8 bits. Too few valid pictures
-   can prevent a comparison.
+1. Compare 8-bit and 10-bit decodes of up to four single-slice key
+   pictures with their suffix SEI picture hashes. Check MD5, CRC or
+   checksum on all coded planes after in-loop filtering and before
+   cropping or RGB conversion. A unique match takes precedence over a
+   detached MP4 `hvcC` record, even a complete one. A mismatch alone
+   proves nothing. Keep the suffix with the preceding slice.
+2. Check the SPS against the coded dimensions and x265 notes against
+   visible dimensions. Accept only consistent depth hints. A detached
+   `hvcC` can guide an ambiguous choice. A neighbouring file can supply
+   missing track settings such as PCM layout. Its depth alone cannot
+   establish the depth of the damaged recording.
+3. Decode the same short sequence at both depths. If only one works,
+   prefer it. Otherwise compare block edges across at least four
+   displayed frames. The cleaner result remains uncertain. A tie keeps
+   the preset depth, usually 8 bits. Insufficient evidence is uncertain
+   too, even when there is too little footage to compare the two.
 
-This ambiguity is possible with sample adaptive offset disabled. A clean
-decode alone cannot establish the original depth. Repair copies recovered
-packets and changes the reconstructed decoder configuration. It does not
-convert an 8-bit recording to 10 bits or restore missing HDR information.
+With sample adaptive offset disabled, both depths can produce a clean
+decode. Repair copies compressed packets and changes the reconstructed
+decoder configuration. It preserves known 12-bit settings when available.
+The trial decoder and side-by-side preview compare 8 and 10 bits only.
 
-The desktop uses **File → This file → HEVC repair…** for a per-file choice.
+For reconstructed settings, recover primaries, transfer, matrix and range
+from surviving SPS, MP4 colour boxes or matching x265 notes. Carry
+mastering display and content light level data from intact SEI messages
+or matching MP4 boxes. Write the reconstructed SPS and static metadata
+to the decoder configuration and emit corresponding MP4 `colr`, `mdcv`
+and `clli` boxes when known. A high bit depth alone cannot identify HDR.
+Lost dynamic metadata cannot be reconstructed.
+
+#### Repair controls and reports
+
+The desktop uses **File → This file → HEVC repair…** for a per-file
+choice. **File → Repair activity…** shows the current operation and
+the latest single-file or batch reports. Queue repair runs one worker
+at a time on a snapshot of unique local paths. Stopping cancels the
+active job and skips pending items. Playback and the queue stay intact.
+
 The library entry point `repair` keeps automatic selection. Use
-`repair_with_depth` with `RepairOptions` to choose a `RepairDepth` and
-obtain both paths, the chosen depth and uncertainty in `RepairResult`.
-The repair example accepts `--depth auto|8|10|both` before the damaged
-file, optional healthy file and output path.
+`repair_with_depth` with `RepairOptions` for the depth policy, progress
+callback and cancellation flag. `RepairResult` exposes output paths,
+evidence, estimated unused input bytes, `confidence`, `uncertain`,
+`can_compare` and verification statistics. Only a matching picture hash
+earns **Verified** for the depth. **Inferred** includes preserved settings
+and successful single-depth trials. **Manual** records a user choice.
+An uncertain result may or may not support a second copy.
+
+`preview_repair` returns the same key picture decoded both ways in RGB24,
+scaled to at most 1280 × 720 per side. It writes no files. The example
+can write a P6 PPM with 8 bits on the left and 10 on the right.
 
 ```sh
 cargo build --locked --release --example repair
-target/release/examples/repair --depth 10 cut.mp4 restored.mp4
-target/release/examples/repair --depth both cut.mkv restored.mkv
+tool=target/release/examples/repair
+"$tool" --json --depth auto cut.mp4 restored.mp4
+"$tool" --depth 10 cut.mov healthy.mov restored.mov
+"$tool" --depth both cut.mkv restored.mkv
+"$tool" --preview cut.mp4 comparison.ppm
+"$tool" --override 10 --confirm-override cut.mp4 manual.mp4
+mkdir -p repaired
+"$tool" --json --batch repaired cut.mp4 cut.mkv
 ```
 
-Explicit choices apply to missing settings. A conflict with recovered
-settings stops the operation. Automatic mode can also use a suitable
-recording in the same directory. The other modes skip that lookup for
-HEVC. With `both`, two plausible interpretations produce two files. The
-second name includes its depth and a number if needed. Both outputs are
-staged before publication. Existing files are never replaced. If publishing
-the second fails, the error identifies the already saved first copy.
+Use `--depth auto|8|10|both` before the damaged file, optional reference
+and output. Ordinary choices respect recovered settings. An advanced
+`--override 8|10` requires `--confirm-override`. It can bypass detached
+metadata during reconstruction. Conflicts with intact in-band settings
+or a verified picture hash still stop the operation. A wrong override can
+distort the picture. With `both`, a second plausible interpretation gets
+its own depth-labelled filename. Existing files are never replaced.
 
-Run the regression tests and compare recovered recordings with FFmpeg
-and ffprobe. The depth suite requires libx265 with 8-bit and 10-bit input.
-It generates short MP4 and Matroska recordings, separates the damaged
-files from their sources and compares packet bytes and decoded frames.
-The 4K Main 10 case also checks every AAC packet in both repaired copies.
-See the [measured results](docs/MEASUREMENTS.md#hevc-bit-depth-without-a-reference).
+The batch example takes an existing output folder followed by damaged
+files. It continues after individual errors and returns failure if any
+item failed. With `--json` each input produces one JSON line. Progress
+goes to standard error when `BEAR_VERBOSE` is set.
+
+#### Checking the saved copies
+
+MP4 and Matroska writers read the recovered media once for both copies.
+Before publishing either copy, reopen the staged containers and check
+packet bounds, counts, timings, PCM byte totals when applicable and HEVC
+depth. For 8-bit or 10-bit HEVC, decode up to three visible key pictures
+per file. Other codecs and known 12-bit HEVC receive structural checks.
+Bare audio uses a byte-count check. Cancellation before publication
+removes the temporary files. If publishing the second copy fails after
+the first was saved, the error gives the first path.
+
+Packet counts describe one output. The checked picture count spans both.
+The signed end difference is the last audio end minus the last video end.
+It cannot establish lip sync. Estimated unused bytes can include old
+container data. Neither this estimate nor the sample decode measures
+how much of the original footage survived.
+
+Run the regression tests using FFmpeg and ffprobe with libx265 8-bit
+and 10-bit support. The Main 12 test also needs 12-bit encoding. Tests
+generate MP4, MOV and Matroska recordings and compare compressed packets,
+decoded frames and audio. Cases include conflicting metadata, short
+slices, reordered pictures, interleaved audio, HDR10, HLG, output errors,
+cancellation and a sparse input past 4 GiB. See the
+[measurements](docs/MEASUREMENTS.md#hevc-bit-depth-without-a-reference).
 
 ```sh
 cargo test --locked --lib repair::hevc::x265
@@ -586,6 +638,8 @@ cargo test --locked --lib hevc::evidence
 cargo test --locked --bin bear-player mend
 cargo build --locked --release --example repair
 python3 tests/repair_depth.py -v
+python3 tests/repair_packets.py -v
+python3 tests/repair_options.py -v
 python3 tests/repair.py hevc -v
 ```
 

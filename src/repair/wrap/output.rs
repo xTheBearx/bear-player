@@ -1,5 +1,7 @@
 // Keep the selected track's HEVC decision with both Matroska writers.
 use super::*;
+use depth::verify::Expected;
+use std::cell::Cell;
 use tempfile::NamedTempFile;
 
 const PRIVATE: usize = 0x63a2;
@@ -66,6 +68,7 @@ impl Job<'_> {
 
 pub(super) struct Copies {
     main: NamedTempFile,
+    expected: Cell<Expected>,
     other: Option<(NamedTempFile, usize, Vec<u8>)>,
 }
 
@@ -82,12 +85,23 @@ fn writer<'a>(
 
 impl Copies {
     pub(super) fn new(job: &mut Job) -> Result<Self, String> {
-        let main = job.fresh()?;
+        job.begin_output();
+        let main = job.staged(job.out)?;
         let other = match job.depth.other.take() {
-            Some((bits, record)) => Some((job.fresh()?, bits, record)),
+            Some((bits, record)) => Some((job.staged(job.out)?, bits, record)),
             None => None,
         };
-        Ok(Self { main, other })
+        Ok(Self {
+            main,
+            other,
+            expected: Cell::new(Expected::default()),
+        })
+    }
+
+    pub(super) fn note(&self, codec: &Codec) {
+        let mut expected = self.expected.get();
+        expected.record(codec);
+        self.expected.set(expected);
     }
 
     pub(super) fn writers(
@@ -109,7 +123,7 @@ impl Copies {
 
     pub(super) fn publish(self, job: &mut Job, out: &Path) -> Saved {
         let other = self.other.map(|(file, bits, _)| (file, bits));
-        job.publish(self.main, other, out)
+        job.publish(self.main, other, out, self.expected.get())
     }
 }
 
@@ -182,6 +196,7 @@ mod tests {
         ];
         let files = Copies {
             main: NamedTempFile::new().unwrap(),
+            expected: Cell::default(),
             other: Some((NamedTempFile::new().unwrap(), 10, config(ten))),
         };
         let writers = files.writers(false, &targets).unwrap();

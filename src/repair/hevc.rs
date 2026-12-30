@@ -264,7 +264,7 @@ fn apple(sample: &Sample, units: &[Unit], base: &Plan) -> Option<Plan> {
                 qdepth: Some(2),
                 chroma,
                 // Recordings with 10 bits are HLG.
-                colours: (depth == 10).then_some([9, 18, 9]),
+                colours: (depth == 10).then_some(([9, 18, 9], false)),
                 sync: true,
                 across: false,
                 filter: false,

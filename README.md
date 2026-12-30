@@ -140,25 +140,46 @@ Press **Ctrl+R** to reload newly downloaded parts. Some videos need the beginnin
 
 ### Repair a recording
 
-Choose **File → This file → Repair**. Bear Player looks for intact sections and saves a separate copy with **(repaired)** in the name beside the original. The original stays unchanged.
+Choose **File → This file → Repair**. Bear Player looks for intact
+sections and saves a separate copy with **(repaired)** in the name beside
+the original. It leaves the original unchanged. A working recording made
+with the same settings can help. Choose **Repair with a healthy file…**
+to supply one.
 
-For H.265 (HEVC) recordings, automatic repair looks for the original bit
-depth in surviving video settings, encoder notes and picture checksums.
-It copies the recovered video without re-encoding it.
+For H.265 (HEVC), the player copies recovered video without re-encoding
+it. It preserves surviving colour and HDR information where possible.
+Open **File → Repair activity…** to see what was saved, how much audio
+and video was recovered and how Bear Player chose the bit depth.
 
-If Bear Player reports **Bit depth uncertain**, both 8-bit and 10-bit
-copies may play, but the colours or fine detail can look different. You
-can save the other copy when prompted, or reopen the damaged file and
+| Bit depth result | What it means |
+| --- | --- |
+| **Verified** | A picture checksum matched this bit depth. |
+| **Inferred** | Surviving settings or trial decodes pointed to this depth. |
+| **Uncertain** | There was too little evidence to settle the choice. |
+| **Manual** | The repair used the depth you selected. |
+
+If colours or fine details look wrong, reopen the damaged recording and
 choose **File → This file → HEVC repair…**.
 
-- Choose **8-bit** or **10-bit** if you know how the video was recorded.
-- Choose **Save both if uncertain** to compare both copies in the queue.
-  Allow enough disk space for two copies. If the depth is known, Bear
-  Player saves one copy.
+- **Preview 8-bit vs 10-bit…** shows the same frame side by side without
+  saving a copy. It needs a frame that can be read both ways.
+- Choose **8-bit** or **10-bit** if you know the original recording settings.
+- **Save both if uncertain** saves two copies when both interpretations
+  are plausible. Allow space for both. Too little footage can prevent a
+  comparison even when the depth is uncertain.
+- Use **Advanced override…** only if you know the saved metadata is wrong.
+  Confirm the warning first. The wrong choice can distort the picture.
 
-These choices apply only to the current repair. If you have a working
-recording made with the same settings, **Repair with a healthy file…**
-can supply missing information. Repair cannot recreate missing footage.
+For several recordings, add them to the queue and choose **File → Queue
+and playlists → Repair queued files…**. Review the count and start the
+batch. It uses automatic repair once per local path, skips web addresses
+and leaves the queue and playback alone. **Repair activity…** shows
+progress and individual results. Stopping keeps completed copies.
+
+Repair checks the saved structure and samples key pictures for 8-bit and
+10-bit HEVC. A successful check cannot guarantee every frame plays. Check
+the copy before deleting anything. Missing footage and lost HDR information
+cannot be recreated.
 
 ## Open network media
 
