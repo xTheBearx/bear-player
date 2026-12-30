@@ -146,7 +146,7 @@ CASES = [
     case("hevc-lossless.mkv", v=x265("lossless=1"), a=AAC),
     case("hevc-closedgop.mp4", v=x265("open-gop=0:keyint=20"), a=AAC),
     case("hevc-opengop.mp4", v=x265("open-gop=1:keyint=20:bframes=4"), a=AAC),
-    case("hevc-slices.mp4", v=x265("slices=2"), a=AAC, s="640x360"),
+    case("hevc-slices.mp4", v=x265("slices=2:pools=2"), a=AAC, s="640x360"),
     case("hevc-nowpp.mp4", v=x265("wpp=0"), a=AAC),
     case("hevc-weightb.mp4", v=x265("weightb=1:ref=5:bframes=8"), a=AAC),
     case("hevc-ctu16.mp4", v=x265("ctu=16"), a=AAC),
