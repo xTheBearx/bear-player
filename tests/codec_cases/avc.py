@@ -196,7 +196,7 @@ def lifetime(rig):
     # Measure decoder ownership independently of the desktop renderer and OS caches.
     import sync
     (rig.root/"timing").mkdir()
-    sync.check(rig.root/"timing")
+    sync.check(rig.root / "timing", rig.binary("sync"))
     print(rig.example("lifetime","movie.mp4","video.y4m","signal.wav","signal.flac",
           "44100.mp3","lc.aac","sample.ivf","vp9.webm","inter.mp4","inter.hevc",
           "noise-48000-2.ogg","pair-48000.ac3","pair-48000.eac3","48000-192.mp2",

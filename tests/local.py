@@ -9,13 +9,19 @@
 Steps whose tools are missing are reported as skipped, not as passed. FFmpeg is
 needed for the comparisons, mingw-w64 for the Windows build and Wine to run it.
 """
+
 import os, pathlib, shutil, subprocess as sp, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MSRV = "1.93.0"
 WINDOWS = "x86_64-pc-windows-gnu"
 ARM = "aarch64-unknown-linux-gnu"
-ENV = {**os.environ, "SDL_AUDIODRIVER": "dummy", "SDL_VIDEODRIVER": "dummy", "CMAKE_POLICY_VERSION_MINIMUM": "3.5"}
+ENV = {
+    **os.environ,
+    "SDL_AUDIODRIVER": "dummy",
+    "SDL_VIDEODRIVER": "dummy",
+    "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+}
 PY = sys.executable
 
 
@@ -29,21 +35,70 @@ def output(*args):
 TARGETS = output("rustup", "target", "list", "--installed").split()
 OLD = f"+{MSRV}" if MSRV in output("rustup", "toolchain", "list") else None
 FFMPEG = None if shutil.which("ffmpeg") else "FFmpeg"
-CROSS = None if WINDOWS in TARGETS and shutil.which("x86_64-w64-mingw32-gcc") else f"mingw-w64 or rustup target add {WINDOWS}"
+CROSS = (
+    None
+    if WINDOWS in TARGETS and shutil.which("x86_64-w64-mingw32-gcc")
+    else f"mingw-w64 or rustup target add {WINDOWS}"
+)
 WINE = CROSS or (None if shutil.which("wine") else "Wine")
 # Some builds of Wine crash when TMPDIR is set.
 wine = {"CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER": "env -u TMPDIR wine", "WINEDEBUG": "-all"}
-DOCKER = None if output("docker", "info", "--format", "{{.ServerVersion}}").strip() and OLD else f"Docker and Rust {MSRV}"
+DOCKER = (
+    None
+    if output("docker", "info", "--format", "{{.ServerVersion}}").strip() and OLD
+    else f"Docker and Rust {MSRV}"
+)
 # Name, command, what is missing, part of the quick run, further environment.
+ISOLATED = (
+    "cargo build --locked --release --bin bear-player && "
+    'BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" '
+    "cargo test --release --locked --bin bear-player isolated::process_tests -- --ignored"
+)
+DESIGN = pathlib.Path(os.getenv("BEAR_DESIGN", ROOT.parent / "bear-design"))
 STEPS = [
+    ("quality tests", [PY, "tests/test_quality.py"], None, True, {}),
+    ("code map", [PY, "tools/code_map.py"], None, True, {}),
+    (
+        "source standard",
+        [PY, "tools/quality.py", str(DESIGN)],
+        None if (DESIGN / "tools/check_standard.py").is_file()
+        else "Bear Design checkout (set BEAR_DESIGN)",
+        False,
+        {},
+    ),
+    (
+        "lint",
+        [PY, "tools/lint.py"],
+        None if shutil.which("cargo-clippy") else "Clippy",
+        False,
+        {},
+    ),
     ("format", ["cargo", "fmt", "--check"], None, True, {}),
     # Without optimization as in the release workflow, where functions need
     # far more of the stack.
     ("plain tests", ["cargo", *([OLD] if OLD else []), "test", "--locked"], None, True, {}),
-    ("tests", ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"], None, True, {}),
-    ("release build", ["cargo", "build", "--release", "--locked", "--bins", "--examples"], None, True, {}),
-    ("isolated playback", ["bash", "-c", 'cargo build --locked --release --bin bear-player && BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" cargo test --release --locked --bin bear-player isolated::process_tests -- --ignored'],
-     None if sys.platform == "linux" else "Linux", True, {}),
+    (
+        "tests",
+        ["cargo", *([OLD] if OLD else []), "test", "--locked", "--release"],
+        None,
+        True,
+        {},
+    ),
+    (
+        "release build",
+        ["cargo", "build", "--release", "--locked", "--bins", "--examples"],
+        None,
+        True,
+        {},
+    ),
+    (
+        "isolated playback",
+        ["bash", "-c", ISOLATED],
+        None if sys.platform == "linux" else "Linux",
+        True,
+        {},
+    ),
+    ("PCM reference", [PY, "tests/pcm_reference.py"], None, True, {}),
     ("codec survey", [PY, "tests/compat.py"], FFMPEG, False, {}),
     ("lossless", [PY, "tests/lossless.py"], FFMPEG, True, {}),
     ("partial files", [PY, "tests/partial.py"], FFMPEG, False, {}),
@@ -56,24 +111,52 @@ STEPS = [
     ("stumble", [PY, "tests/stumble.py"], FFMPEG, False, {}),
     ("restless", [PY, "tests/restless.py"], FFMPEG, False, {}),
     ("codecs", [PY, "tests/codecs.py"], FFMPEG, False, {}),
-    ("desktop bus", ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
-     None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus", False, {}),
+    (
+        "desktop bus",
+        ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
+        None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus",
+        False,
+        {},
+    ),
     ("linux package", ["packaging/linux-old.sh"], DOCKER, False, {}),
     ("linux systems", [PY, "tests/distros.py"], DOCKER or FFMPEG, False, {}),
-    ("arm", ["cargo", "check", "--locked", "--lib", "--target", ARM],
-     None if ARM in TARGETS else f"rustup target add {ARM}", False, {}),
-    ("windows build", ["cargo", "build", "--release", "--locked", "--target", WINDOWS], CROSS, False, {}),
+    (
+        "arm",
+        ["cargo", "check", "--locked", "--lib", "--target", ARM],
+        None if ARM in TARGETS else f"rustup target add {ARM}",
+        False,
+        {},
+    ),
+    (
+        "windows build",
+        ["cargo", "build", "--release", "--locked", "--target", WINDOWS],
+        CROSS,
+        False,
+        {},
+    ),
     ("windows plain", ["cargo", "test", "--locked", "--target", WINDOWS], WINE, False, wine),
-    ("windows tests", ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS], WINE, False, wine),
+    (
+        "windows tests",
+        ["cargo", "test", "--release", "--locked", "--lib", "--target", WINDOWS],
+        WINE,
+        False,
+        wine,
+    ),
 ]
 
 
 def main():
     words = [a for a in sys.argv[1:] if not a.startswith("-")]
-    chosen = [s for s in STEPS if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)]
+    chosen = [
+        s
+        for s in STEPS
+        if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)
+    ]
     if "--list" in sys.argv:
         for name, command, missing, _, _ in chosen:
-            print(f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else ""))
+            print(
+                f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else "")
+            )
         return 0
     if not OLD:
         print(f"Rust {MSRV} is not installed, so the current version is used")
@@ -88,7 +171,9 @@ def main():
         log = logs / (name.replace(" ", "-") + ".txt")
         began = time.time()
         with log.open("w") as f:
-            code = sp.run(command, cwd=ROOT, env={**ENV, **more}, stdout=f, stderr=sp.STDOUT).returncode
+            code = sp.run(
+                command, cwd=ROOT, env={**ENV, **more}, stdout=f, stderr=sp.STDOUT
+            ).returncode
         note = f"{time.time() - began:.0f} s"
         if code:
             note += f", see {log}"

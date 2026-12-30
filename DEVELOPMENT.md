@@ -6,6 +6,11 @@ For downloads and everyday use, see the [Bear Player user guide](README.md). For
 
 The repository contains the software decoders, container and playlist readers, and caption timing code. SDL2 handles windows, events, presentation and PCM output. Fontdue rasterizes interface text. Linux desktop integration uses zbus. See the [implementation checklist](ROADMAP.md), [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
 
+See the [task and source map](docs/CODE-MAP.md) to locate an implementation.
+Read the [contributor instructions](AGENTS.md) before dividing up work.
+The [quality guide](docs/QUALITY.md) covers the Bear Design revision,
+how to run the checks and how to read the existing-project baseline.
+
 ## Build and run
 
 Use 64-bit Rust 1.93 or newer with Cargo. Run commands from the repository root. The test and packaging scripts expect Cargo's default `target/` directory.
@@ -26,7 +31,10 @@ Use `cargo run --example details -- FILE` to print the same information as the *
 
 ## Verification
 
-Start with the quick check or run the full suite locally.
+Start with the quick check or run the full suite locally. Use Python 3.10+
+and complete the [checker setup](docs/QUALITY.md#setup) for the full run.
+The quick check includes code-map freshness and the seeded PCM comparison.
+The full run checks the source standard and Clippy, including test targets.
 
 ```sh
 python3 tests/local.py --quick
@@ -52,6 +60,12 @@ python tests/codecs.py
 ```
 
 Python integration tests require FFmpeg with libx264 and MP3 encoding available. `tests/matrix.py` checks wrapper and codec combinations. `tests/codecs.py` compares decoded samples and frames with an independent decoder and tests random access. FFmpeg is a test tool only.
+
+Codec cases live in `tests/codec_cases/`. The runner builds tracing examples
+under `target/codec-checks/` so a normal release build cannot replace the
+decoder during a comparison. Run the cases through `tests/codecs.py` because
+later cases consume streams made by earlier ones. See the
+[WMA table guide](docs/WMA-TABLES.md) for coefficient checks.
 
 `tests/quick.py` compares films that start before they have been read completely with a complete reading, picture by picture, for each container that can do so. `tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
 

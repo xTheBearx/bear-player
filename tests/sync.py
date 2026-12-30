@@ -1,5 +1,6 @@
 """Check synchronized flashes and pulses through the indexed player and test oracle."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import array
 import json
@@ -9,13 +10,21 @@ import tempfile
 import wave
 
 
-def check(root):
-    fixtures(root, [5, 15, 25], False)
+@dataclass(frozen=True)
+class SyncRun:
+    root: Path
+    program: Path
+
+
+def check(root, program=Path("target/release/examples/sync")):
+    run = SyncRun(root, program)
+    fixtures(run, [5, 15, 25], False)
     # Align the video flashes with 32 ms E-AC-3 packet boundaries.
-    fixtures(root, [4, 12, 20], True)
+    fixtures(run, [4, 12, 20], True)
 
 
-def fixtures(root, marks, hybrid):
+def fixtures(run, marks, hybrid):
+    root = run.root
     samples = array.array("h", [0]) * (48000 * 6 // 5)
     for index in marks:
         for n in range(480):
@@ -38,7 +47,7 @@ def fixtures(root, marks, hybrid):
         )
         cases = [("aht.mkv", "libx264", "copy", ["-bf", "0"])]
     for case in cases:
-        compare(root, marks, hybrid, case)
+        compare(run, marks, hybrid, case)
 
 
 def encodings():
@@ -121,12 +130,13 @@ def encodings():
     ]
 
 
-def compare(root, marks, hybrid, case):
+def compare(run, marks, hybrid, case):
     name, video, audio, flags = case
-    path = root / name
+    path = run.root / name
 
     def ff(*args):
-        return subprocess.check_output(["ffmpeg", "-y", "-loglevel", "error", *args], cwd=root)
+        command = ["ffmpeg", "-y", "-loglevel", "error", *args]
+        return subprocess.check_output(command, cwd=run.root)
 
     bitrate, channels = {
         "opus.webm": ("12k", 1),
@@ -139,49 +149,21 @@ def compare(root, marks, hybrid, case):
         channels = 1
         # The synthesized burst first crosses the threshold at sample 202.
         intentional = 202 / 48
-        ff(
-            "-i",
-            "flash.y4m",
-            "-f",
-            "eac3",
-            "-i",
-            "bursts.eac3",
-            "-threads",
-            "1",
-            "-c:v",
-            video,
-            "-c:a",
-            audio,
-            *flags,
-            name,
-        )
+        sound = ["-f", "eac3", "-i", "bursts.eac3"]
+        layout = []
     else:
-        ff(
-            "-i",
-            "flash.y4m",
-            "-itsoffset",
-            str(intentional / 1000),
-            "-i",
-            "clicks.wav",
-            "-threads",
-            "1",
-            "-c:v",
-            video,
-            "-c:a",
-            audio,
-            "-b:a",
-            bitrate,
-            "-ac",
-            str(channels),
-            *flags,
-            name,
-        )
-    verify(ff, (name, path), channels, marks, intentional)
+        sound = ["-itsoffset", str(intentional / 1000), "-i", "clicks.wav"]
+        layout = ["-b:a", bitrate, "-ac", str(channels)]
+    ff(
+        "-i", "flash.y4m", *sound, "-threads", "1", "-c:v", video,
+        "-c:a", audio, *layout, *flags, name,
+    )
+    verify(ff, (name, path, run.program), channels, marks, intentional)
 
 
 def verify(ff, source, channels, marks, intentional):
-    name, path = source
-    output = subprocess.check_output(["target/release/examples/sync", path], text=True)
+    name, path, program = source
+    output = subprocess.check_output([program, path], text=True)
 
     def times(tag):
         return [float(s.split()[1]) for s in output.splitlines() if s.startswith(tag)]

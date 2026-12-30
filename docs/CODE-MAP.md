@@ -1,0 +1,477 @@
+# Bear Player code map
+
+## Where to start
+
+| Task | Entry points |
+|---|---|
+| Launch the player or open a queue item | `src/main.rs` in `main` and `Player::start` |
+| Handle focus changes, Alt+Tab, drops or keys | `src/desktop/events.rs` in `run` and `handle` |
+| Add or change a menu command | `src/desktop/commands.rs` in `Player::action` and the row builders in `src/desktop/view/menus.rs` |
+| Change drawing, hit targets or overlays | `src/desktop/view/present.rs` in `present` and `layout` |
+| Debug transport, seeking or cancellation | `src/engine.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
+| Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
+| Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
+| Resolve playlist entries and subtitles | `src/text.rs` in `parse_playlist` and `subtitles` |
+| Open a network stream | `src/network.rs` in `fetch` and `open` |
+| Repair an incomplete recording | `src/repair.rs` in `repair` and `write` |
+| Add a reference comparison | `tests/codecs.py` in `main`, the stream family in `tests/codec_cases/` and `Reference` in `reference.py` |
+| Reproduce WMA Voice calibration | [Table guide](WMA-TABLES.md) and the three calibration scripts in `tests/` |
+| Extend verification or packaging | `tests/local.py` in `STEPS`, `packaging/linux.py` and `packaging/windows.ps1` |
+
+## Source index
+
+Run `python tools/code_map.py --write` after adding or moving code or
+changing an opening description. Edit the source for changes below.
+
+<!-- source index -->
+
+| File | Responsibility |
+|---|---|
+| [`build.rs`](../build.rs) | Gives the Windows program its icon, which Explorer, the task bar and the installer show. |
+| [`examples/benchmark.rs`](../examples/benchmark.rs) | Measure the bounded playback path without window or device pacing. |
+| [`examples/channels.rs`](../examples/channels.rs) | Write all channels of a file as 32-bit numbers, eight for each moment, in the order of WAVE files. |
+| [`examples/chapters.rs`](../examples/chapters.rs) | Print the chapter list for each input file. |
+| [`examples/check.rs`](../examples/check.rs) | Report the dimensions, sample rate and decoded lengths of local media. |
+| [`examples/compare_pcm.rs`](../examples/compare_pcm.rs) | Compare real encoder samples with a trusted PCM export without resampling, normalizing, trimming, or asking the reference decoder to run on this host. |
+| [`examples/conform.rs`](../examples/conform.rs) | Print a digest of every decoded picture before colour conversion. |
+| [`examples/details.rs`](../examples/details.rs) | Print what a file is and what made it. |
+| [`examples/hardware.rs`](../examples/hardware.rs) | Decode videos on the graphics card and compare every picture with what the processor makes of it. |
+| [`examples/hostile.rs`](../examples/hostile.rs) | Play files that were damaged at random, as the player does it, and report what must never happen: a crash, a panic, an endless loop, too much memory or a picture of the wrong size. |
+| [`examples/inspect.rs`](../examples/inspect.rs) | Print the same information carried by each desktop video queue entry. |
+| [`examples/lifetime.rs`](../examples/lifetime.rs) | Run separately from the parallel test harness. |
+| [`examples/partial.rs`](../examples/partial.rs) | Compare playback of a damaged or partly downloaded file with the whole one. |
+| [`examples/pcm.rs`](../examples/pcm.rs) | Write decoded PCM to standard output for sample comparisons. |
+| [`examples/recovery.rs`](../examples/recovery.rs) | Integration check with deliberately damaged, independently muxed packets. |
+| [`examples/remote.rs`](../examples/remote.rs) | Compare network playback with the corresponding local recording. |
+| [`examples/repair.rs`](../examples/repair.rs) | Usage: repair DAMAGED [HEALTHY] OUTPUT |
+| [`examples/rgb.rs`](../examples/rgb.rs) | Stream RGB frames for comparison with reference pictures. |
+| [`examples/seek.rs`](../examples/seek.rs) | Compare the bounded desktop playback path with a complete decode of short fixtures. |
+| [`examples/survey.rs`](../examples/survey.rs) | Play a file from start to end through the bounded playback path and report how far it got. |
+| [`examples/sync.rs`](../examples/sync.rs) | Report decoded flash and click onsets on the indexed playback timeline. |
+| [`examples/trace.rs`](../examples/trace.rs) | Print everything that playback of a file delivers, one line a picture: digests of the pixels and of the inspector's data, the field order and the number of passed over packets. |
+| [`examples/tracks.rs`](../examples/tracks.rs) | Inspect audio and video track selection in a recording. |
+| [`packaging/linux-old.sh`](../packaging/linux-old.sh) | Build the Linux package for old and new systems: in a container with the oldest one, with Rust and the sources of this computer, and with SDL inside the player. |
+| [`packaging/linux.py`](../packaging/linux.py) | Build and unpack-check a Debian package from a release binary. |
+| [`packaging/notices.py`](../packaging/notices.py) | Write THIRD-PARTY.txt: whose work Bear Player contains or refers to. |
+| [`packaging/update.ps1`](../packaging/update.ps1) | Write and sign the list of installers that the player checks before it installs an update. |
+| [`packaging/windows.ps1`](../packaging/windows.ps1) | Package and sign the Windows player and installer. |
+| [`src/aac.rs`](../src/aac.rs) | MPEG-4 AAC: Main, Low Complexity and Long Term Prediction profiles with 1024 or 960 coefficients and any channel arrangement. |
+| [`src/ac3/hybrid.rs`](../src/ac3/hybrid.rs) | ETSI TS 102 366, Annex E.2.4. |
+| [`src/ac3/spectral.rs`](../src/ac3/spectral.rs) | ETSI TS 102 366 E.1.2.4 and E.2.6. |
+| [`src/ac3/vectors.rs`](../src/ac3/vectors.rs) | ETSI TS 102 366 V1.4.1, Annex E.3. |
+| [`src/ac3.rs`](../src/ac3.rs) | ETSI TS 102 366, sections 4-7. |
+| [`src/alac.rs`](../src/alac.rs) | Apple Lossless. |
+| [`src/antivirus.rs`](../src/antivirus.rs) | Session-only, optional local scanning. |
+| [`src/asf/quick.rs`](../src/asf/quick.rs) | Start of an ASF film without reading all of the file first, like the start of other films in movie/quick.rs. |
+| [`src/asf.rs`](../src/asf.rs) | Map ASF payloads to a seekable elementary stream. |
+| [`src/av1/block/inter.rs`](../src/av1/block/inter.rs) | Inter prediction modes, reference frames and motion vectors. |
+| [`src/av1/block/intra.rs`](../src/av1/block/intra.rs) | Intra modes, segmentation, skip flags and block deltas. |
+| [`src/av1/block/palette.rs`](../src/av1/block/palette.rs) | Palette colours and token decoding for intra prediction. |
+| [`src/av1/block/restoration.rs`](../src/av1/block/restoration.rs) | Loop restoration unit syntax and filter parameters. |
+| [`src/av1/block/transform.rs`](../src/av1/block/transform.rs) | Block transform sizes and neighbour state. |
+| [`src/av1/block.rs`](../src/av1/block.rs) | Tile, partition and mode information syntax (sections 5.11.1 to 5.11.33). |
+| [`src/av1/cdef.rs`](../src/av1/cdef.rs) | Constrained directional enhancement (section 7.15 of the specification). |
+| [`src/av1/cdf.rs`](../src/av1/cdf.rs) | Adaptive probabilities of one frame (section 8.3 of the specification). |
+| [`src/av1/cdf_tables/base.rs`](../src/av1/cdf_tables/base.rs) | Base magnitudes indexed by transform and coefficient context. |
+| [`src/av1/cdf_tables/end.rs`](../src/av1/cdf_tables/end.rs) | End-of-block positions and extra bits. |
+| [`src/av1/cdf_tables/intra.rs`](../src/av1/cdf_tables/intra.rs) | Intra prediction, partitioning and transform sizes. |
+| [`src/av1/cdf_tables/motion.rs`](../src/av1/cdf_tables/motion.rs) | Motion vectors, references and palette symbols. |
+| [`src/av1/cdf_tables/prediction.rs`](../src/av1/cdf_tables/prediction.rs) | Transform choices, compound prediction and restoration. |
+| [`src/av1/cdf_tables/range.rs`](../src/av1/cdf_tables/range.rs) | Additional magnitude symbols for larger coefficients. |
+| [`src/av1/cdf_tables/sign.rs`](../src/av1/cdf_tables/sign.rs) | DC sign and final coefficient magnitudes. |
+| [`src/av1/cdf_tables/skip.rs`](../src/av1/cdf_tables/skip.rs) | Transform block skip probabilities by quantizer. |
+| [`src/av1/cdf_tables.rs`](../src/av1/cdf_tables.rs) | AV1 default probabilities (section 9.4), ending each CDF with its adaptation counter. |
+| [`src/av1/deblock.rs`](../src/av1/deblock.rs) | Deblocking (section 7.14 of the specification). |
+| [`src/av1/grain.rs`](../src/av1/grain.rs) | Film grain synthesis (section 7.18.3 of the specification). |
+| [`src/av1/hardware.rs`](../src/av1/hardware.rs) | Description of frames for decoding by a graphics card. |
+| [`src/av1/header.rs`](../src/av1/header.rs) | Sequence and frame headers (sections 5.5 and 5.9 of the specification). |
+| [`src/av1/inter.rs`](../src/av1/inter.rs) | Inter prediction (section 7.11.3 of the specification). |
+| [`src/av1/intra.rs`](../src/av1/intra.rs) | Intra prediction (sections 7.11.2, 7.11.4 and 7.11.5 of the specification). |
+| [`src/av1/mod.rs`](../src/av1/mod.rs) | AV1 decoder written from the AV1 bitstream specification. |
+| [`src/av1/mvpred.rs`](../src/av1/mvpred.rs) | Motion vector prediction (sections 7.9 and 7.10 of the specification). |
+| [`src/av1/paint.rs`](../src/av1/paint.rs) | Reconstruction of parsed blocks: prediction and residual. |
+| [`src/av1/post.rs`](../src/av1/post.rs) | The filters that follow the reconstruction of a frame. |
+| [`src/av1/residual.rs`](../src/av1/residual.rs) | Transform blocks: coefficient syntax and dequantisation (sections 5.11.34 to 5.11.41 and 7.12.3). |
+| [`src/av1/restore.rs`](../src/av1/restore.rs) | Super resolution and loop restoration (sections 7.16 and 7.17). |
+| [`src/av1/symbol.rs`](../src/av1/symbol.rs) | Arithmetic decoder of tile data (section 8.2 of the specification). |
+| [`src/av1/tables.rs`](../src/av1/tables.rs) | Constant tables of the AV1 specification. |
+| [`src/av1/transform.rs`](../src/av1/transform.rs) | Inverse transforms (section 7.13 of the specification). |
+| [`src/av1/warp.rs`](../src/av1/warp.rs) | Warped motion (sections 7.11.3.5 to 7.11.3.8 of the specification). |
+| [`src/avc/arith.rs`](../src/avc/arith.rs) | Arithmetic decoding engine and context models, ITU-T H.264 section 9.3. |
+| [`src/avc/deblock.rs`](../src/avc/deblock.rs) | Deblocking filter, ITU-T H.264 section 8.7. |
+| [`src/avc/frame.rs`](../src/avc/frame.rs) | Decoded frames with their motion data, picture order counts and the reference picture lists, ITU-T H.264 sections 8.2.1, 8.2.4 and 8.2.5. |
+| [`src/avc/hardware.rs`](../src/avc/hardware.rs) | Description of pictures for decoding by a graphics card. |
+| [`src/avc/header.rs`](../src/avc/header.rs) | Slice headers, ITU-T H.264 section 7.3.3. |
+| [`src/avc/inter.rs`](../src/avc/inter.rs) | Fractional sample interpolation and weighting, ITU-T H.264 section 8.4.2. |
+| [`src/avc/intra.rs`](../src/avc/intra.rs) | Intra prediction, ITU-T H.264 section 8.3. |
+| [`src/avc/mod.rs`](../src/avc/mod.rs) | ITU-T H.264 video. |
+| [`src/avc/motion.rs`](../src/avc/motion.rs) | Motion vector prediction, direct modes and motion compensation, ITU-T H.264 sections 8.4.1 and 8.4.2. |
+| [`src/avc/params.rs`](../src/avc/params.rs) | Sequence and picture parameter sets, ITU-T H.264 sections 7.3.2 and 7.4.2. |
+| [`src/avc/probe.rs`](../src/avc/probe.rs) | Decode slices with parameters that are only assumed, to find the ones that a stream was made with after its parameter sets were lost. |
+| [`src/avc/read.rs`](../src/avc/read.rs) | Bit reader over an unescaped payload. |
+| [`src/avc/recon.rs`](../src/avc/recon.rs) | Reconstruction of macroblocks from predictions and coefficients. |
+| [`src/avc/sample.rs`](../src/avc/sample.rs) | Sample storage for eight-bit and deeper pictures. |
+| [`src/avc/scan.rs`](../src/avc/scan.rs) | Finds pictures and their display order without decoding samples. |
+| [`src/avc/sets.rs`](../src/avc/sets.rs) | Parameter sets in use. |
+| [`src/avc/slice/motion.rs`](../src/avc/slice/motion.rs) | Motion partitions, reference indices and predictors for P and B slices. |
+| [`src/avc/slice/residual.rs`](../src/avc/slice/residual.rs) | Coefficient contexts and residual decoding for luma and chroma. |
+| [`src/avc/slice/syntax.rs`](../src/avc/slice/syntax.rs) | Entropy syntax for macroblock types, motion differences and quantizers. |
+| [`src/avc/slice.rs`](../src/avc/slice.rs) | Macroblock layer of a slice, ITU-T H.264 sections 7.3.4 and 7.3.5. |
+| [`src/avc/switching.rs`](../src/avc/switching.rs) | Switching pictures of the extended profile, sections 8.6.1 and 8.6.2. |
+| [`src/avc/tables.rs`](../src/avc/tables.rs) | H.264 section 9.3 initialization parameters and probability transitions. |
+| [`src/avc/tests.rs`](../src/avc/tests.rs) | Damaged streams and starts in the middle. |
+| [`src/avc/transform.rs`](../src/avc/transform.rs) | Inverse transforms, ITU-T H.264 section 8.5. |
+| [`src/avc/vlc.rs`](../src/avc/vlc.rs) | Variable length residual blocks, ITU-T H.264 section 9.2. |
+| [`src/bitmap.rs`](../src/bitmap.rs) | External bitmap subtitle tracks. |
+| [`src/bits.rs`](../src/bits.rs) | A leading one preserves the length of each prefix, including leading zeroes. |
+| [`src/camera/dct.rs`](../src/camera/dct.rs) | Inverse 8 × 8 DCT in the integer precisions common for these formats. |
+| [`src/camera/dv/tests.rs`](../src/camera/dv/tests.rs) | Digital Video frame geometry and sample extraction checks. |
+| [`src/camera/dv.rs`](../src/camera/dv.rs) | DV after IEC 61834, SMPTE 314M and 370M: 25, 50 and 100 Mb/s. |
+| [`src/camera/mod.rs`](../src/camera/mod.rs) | Formats of cameras and editing systems. |
+| [`src/camera/prores.rs`](../src/camera/prores.rs) | Apple ProRes after SMPTE RDD 36: the 4:2:2 profiles with ten bits and 4:4:4 with twelve. |
+| [`src/camera/vc3.rs`](../src/camera/vc3.rs) | VC-3 after SMPTE ST 2019-1, known as Avid DNxHD and DNxHR. |
+| [`src/chapters.rs`](../src/chapters.rs) | Read chapter markers and names from media containers. |
+| [`src/codec.rs`](../src/codec.rs) | One interface to all decoders. |
+| [`src/codec_tests.rs`](../src/codec_tests.rs) | Tests of the VP8, VP9 and AV1 decoders with small streams. |
+| [`src/coeff.rs`](../src/coeff.rs) | MPEG audio synthesis window and decoder coefficients. |
+| [`src/color.rs`](../src/color.rs) | Planar 4:2:0, limited-range BT.601. |
+| [`src/com.rs`](../src/com.rs) | What the interfaces of Direct3D have in common. |
+| [`src/containers.rs`](../src/containers.rs) | Select container readers and configure picture decoding for Media. |
+| [`src/dash.rs`](../src/dash.rs) | Static, single-period MPEG-DASH manifests. |
+| [`src/demux/avi.rs`](../src/demux/avi.rs) | RIFF AVI with OpenDML extensions. |
+| [`src/demux/dv.rs`](../src/demux/dv.rs) | DV and DNxHD without a container. |
+| [`src/demux/flv.rs`](../src/demux/flv.rs) | Flash Video: AVC, HEVC, VVC, AV1 and VP9 pictures with AAC, MP3 and PCM sound, including the extended tags of Enhanced RTMP. |
+| [`src/demux/frames.rs`](../src/demux/frames.rs) | Find packets inside elementary streams, and put pictures that only have decoding times into display order. |
+| [`src/demux/mkv.rs`](../src/demux/mkv.rs) | Matroska and WebM. |
+| [`src/demux/mod.rs`](../src/demux/mod.rs) | One description for every container: tracks of packets with times. |
+| [`src/demux/mp4.rs`](../src/demux/mp4.rs) | ISO 14496-12 base media and QuickTime files, whole or fragmented. |
+| [`src/demux/mxf/tests.rs`](../src/demux/mxf/tests.rs) | MXF headers, timecode and track pairing regressions. |
+| [`src/demux/mxf.rs`](../src/demux/mxf.rs) | MXF, SMPTE ST 377: files of cameras and editing systems. |
+| [`src/demux/ogg.rs`](../src/demux/ogg.rs) | Ogg with video, sound and OGM headers. |
+| [`src/demux/raw.rs`](../src/demux/raw.rs) | Streams without a container: byte streams with start codes, and IVF. |
+| [`src/demux/start.rs`](../src/demux/start.rs) | Films that play before all of the file has been read. |
+| [`src/demux/ts.rs`](../src/demux/ts.rs) | H.222.0 / ISO 13818-1 transport and program streams. |
+| [`src/desktop/associations.rs`](../src/desktop/associations.rs) | Keep folder ingestion and the default-app picker on one extension list. |
+| [`src/desktop/awake.rs`](../src/desktop/awake.rs) | Whether the computer may turn off the screen or sleep. |
+| [`src/desktop/bindings.rs`](../src/desktop/bindings.rs) | Parse the keyboard and wheel commands allowed in bindings.txt. |
+| [`src/desktop/captions.rs`](../src/desktop/captions.rs) | Draw text and bitmap caption tracks with user-selected styles and timing. |
+| [`src/desktop/capture.rs`](../src/desktop/capture.rs) | Save contact sheets and frame images and schedule seek previews. |
+| [`src/desktop/card/direct3d11.rs`](../src/desktop/card/direct3d11.rs) | Direct3D 11. |
+| [`src/desktop/card/direct3d9.rs`](../src/desktop/card/direct3d9.rs) | Direct3D 9, which SDL prefers on Windows. |
+| [`src/desktop/card/opengl.rs`](../src/desktop/card/opengl.rs) | OpenGL 2 or later. |
+| [`src/desktop/card.rs`](../src/desktop/card.rs) | Colours that SDL cannot convert, such as high dynamic range, are converted by a program on the graphics card. |
+| [`src/desktop/commands.rs`](../src/desktop/commands.rs) | Apply a desktop action and keep menu state in sync. |
+| [`src/desktop/compare.rs`](../src/desktop/compare.rs) | A second worker shares the primary media clock. |
+| [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
+| [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
+| [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
+| [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
+| [`src/desktop/files.rs`](../src/desktop/files.rs) | Open file dialogs and persist settings, recent files and playlists. |
+| [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
+| [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |
+| [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
+| [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
+| [`src/desktop/look.rs`](../src/desktop/look.rs) | Colours and controls of the interface. |
+| [`src/desktop/mend.rs`](../src/desktop/mend.rs) | Repair of a damaged movie, on a thread of its own. |
+| [`src/desktop/mod.rs`](../src/desktop/mod.rs) | Own desktop state, queue operations and file selection for the player. |
+| [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
+| [`src/desktop/picture.rs`](../src/desktop/picture.rs) | Apply picture geometry, tone controls and display conversions. |
+| [`src/desktop/playlist.rs`](../src/desktop/playlist.rs) | Keep playlist addresses outside the playback queue until the user chooses. |
+| [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
+| [`src/desktop/sidecars.rs`](../src/desktop/sidecars.rs) | A slow directory should not stop the event loop, or a manually opened track. |
+| [`src/desktop/signature.rs`](../src/desktop/signature.rs) | The signed list of the installers of a release. |
+| [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
+| [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
+| [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
+| [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
+| [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
+| [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
+| [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
+| [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
+| [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
+| [`src/desktop/view.rs`](../src/desktop/view.rs) | Share rendering state, geometry and text measurements between desktop views. |
+| [`src/desktop/windows.rs`](../src/desktop/windows.rs) | A hidden top-level window receives tray callbacks and the shell's TaskbarCreated broadcast. |
+| [`src/desktop/zoom.rs`](../src/desktop/zoom.rs) | The size of the interface. |
+| [`src/details/audio.rs`](../src/details/audio.rs) | Describe audio formats, sample rates and speaker layouts. |
+| [`src/details/loose.rs`](../src/details/loose.rs) | Describe media outside the demuxer including pictures and elementary streams. |
+| [`src/details/tags.rs`](../src/details/tags.rs) | Read tags and codec identifiers from standalone media files. |
+| [`src/details/tracks.rs`](../src/details/tracks.rs) | Build the Details sections from a parsed container and its tracks. |
+| [`src/details/video.rs`](../src/details/video.rs) | Identify stream profiles and levels from video headers. |
+| [`src/details.rs`](../src/details.rs) | What a file is and what made it, for display. |
+| [`src/dsp/ear.rs`](../src/dsp/ear.rs) | How loud the sound is around each frequency, for the equalizer. |
+| [`src/dsp.rs`](../src/dsp.rs) | Processing at the SDL output rate, of stereo sound or of all channels. |
+| [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
+| [`src/dts/core.rs`](../src/dts/core.rs) | The core: up to five full channels and a low frequency channel, and its extensions for more channels (XCH, XXCH), bits (XBR) and bands (X96). |
+| [`src/dts/express.rs`](../src/dts/express.rs) | DTS Express, the low bit rate coder: tones, a residual in 32 bands of 128 samples and a coded low frequency channel. |
+| [`src/dts/lossless.rs`](../src/dts/lossless.rs) | The lossless extension of DTS-HD Master Audio. |
+| [`src/dts/mod.rs`](../src/dts/mod.rs) | DTS and DTS-HD, ETSI TS 102 114. |
+| [`src/dts/substream.rs`](../src/dts/substream.rs) | The extension substream of DTS-HD: which components a frame has and where. |
+| [`src/dts/synth.rs`](../src/dts/synth.rs) | Filter banks of the core. |
+| [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
+| [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
+| [`src/engine/isolated/part_tests.rs`](../src/engine/isolated/part_tests.rs) | Check partial worker playback while the index grows. |
+| [`src/engine/isolated/process_tests.rs`](../src/engine/isolated/process_tests.rs) | Compare isolated playback with the local decoder on Linux. |
+| [`src/engine/isolated/speed_tests.rs`](../src/engine/isolated/speed_tests.rs) | Measure frame throughput in process and across the worker boundary. |
+| [`src/engine/isolated/tests.rs`](../src/engine/isolated/tests.rs) | Verify decoder message limits, validation and round trips. |
+| [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
+| [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
+| [`src/engine/producer.rs`](../src/engine/producer.rs) | Produce pictures and PCM for local playback and worker requests. |
+| [`src/engine/tests.rs`](../src/engine/tests.rs) | Exercise seeking, stalled playback and live streams. |
+| [`src/engine.rs`](../src/engine.rs) | SDL stays on the main thread. |
+| [`src/ffv1.rs`](../src/ffv1.rs) | FFV1 versions 0, 1 and 3, RFC 9043. |
+| [`src/flac.rs`](../src/flac.rs) | RFC 9639. |
+| [`src/font/tests.rs`](../src/font/tests.rs) | Check font parsing, layout and glyph rendering. |
+| [`src/font.rs`](../src/font.rs) | Letters of TrueType and OpenType fonts. |
+| [`src/generated/wmavoice_adaptive.rs`](../src/generated/wmavoice_adaptive.rs) | WMA Voice adaptive excitation. |
+| [`src/generated/wmavoice_residual.rs`](../src/generated/wmavoice_residual.rs) | Calibrated WMA Voice residuals. |
+| [`src/generated/wmavoice_tables.rs`](../src/generated/wmavoice_tables.rs) | WMA Voice spectral codebooks. |
+| [`src/hardware/d3d11.rs`](../src/hardware/d3d11.rs) | Decoding with Direct3D 11 on Windows. |
+| [`src/hardware/mod.rs`](../src/hardware/mod.rs) | Decoding by the graphics card. |
+| [`src/hardware/vaapi.rs`](../src/hardware/vaapi.rs) | The Video Acceleration API of Linux. |
+| [`src/hevc/cabac.rs`](../src/hevc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.265 9.3.4.3. |
+| [`src/hevc/context.rs`](../src/hevc/context.rs) | HEVC normative initial probability parameters, ITU-T H.265 Tables 9-5 to 9-31. |
+| [`src/hevc/filter.rs`](../src/hevc/filter.rs) | Deblocking and sample adaptive offset, H.265 8.7. |
+| [`src/hevc/hardware.rs`](../src/hevc/hardware.rs) | Description of pictures for decoding by a graphics card. |
+| [`src/hevc/intra.rs`](../src/hevc/intra.rs) | Intra sample prediction, H.265 8.4.4.2. |
+| [`src/hevc/mod.rs`](../src/hevc/mod.rs) | H.265 / HEVC base layer: Main, Main 10, Main 12 and the range extensions. |
+| [`src/hevc/motion.rs`](../src/hevc/motion.rs) | Motion vector prediction and inter blocks, H.265 7.3.8.6 and 8.5.3. |
+| [`src/hevc/params.rs`](../src/hevc/params.rs) | Sequence and picture parameter sets and slice segment headers, H.265 7.3. |
+| [`src/hevc/predict.rs`](../src/hevc/predict.rs) | Inter sample prediction, H.265 8.5.3.3. |
+| [`src/hevc/probe.rs`](../src/hevc/probe.rs) | Decode slices with parameters that are only assumed, to find the ones that a stream was made with after its parameter sets were lost. |
+| [`src/hevc/residual.rs`](../src/hevc/residual.rs) | Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3. |
+| [`src/hevc/transform.rs`](../src/hevc/transform.rs) | Inverse transforms, H.265 8.6.4. |
+| [`src/hevc/unit.rs`](../src/hevc/unit.rs) | Coding quadtree, coding units and transform units, H.265 7.3.8. |
+| [`src/hls.rs`](../src/hls.rs) | RFC 8216. |
+| [`src/huffyuv.rs`](../src/huffyuv.rs) | HuffYUV and FFVHUFF. |
+| [`src/idct.rs`](../src/idct.rs) | Integer inverse 8 x 8 DCT shared by MPEG video and JPEG: 14-bit cosines, rows first with three extra bits, then columns. |
+| [`src/images.rs`](../src/images.rs) | Decode bitmap and compressed images into player frames. |
+| [`src/index.rs`](../src/index.rs) | A cache miss always falls back to probing. |
+| [`src/inflate.rs`](../src/inflate.rs) | RFC 1951. |
+| [`src/isolation/linux.rs`](../src/isolation/linux.rs) | Linux decoder process. |
+| [`src/isolation/mod.rs`](../src/isolation/mod.rs) | A fresh copy of this executable per open file. |
+| [`src/isolation/windows.rs`](../src/isolation/windows.rs) | A fresh least-privilege AppContainer for each local decoder. |
+| [`src/jpeg/tests.rs`](../src/jpeg/tests.rs) | JPEG progressive scans and restart marker regressions. |
+| [`src/jpeg.rs`](../src/jpeg.rs) | ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion JPEG arrangements of AVI and QuickTime. |
+| [`src/lib.rs`](../src/lib.rs) | Whoever reads files must not be able to overwrite memory. |
+| [`src/main/tests.rs`](../src/main/tests.rs) | Exercise transport commands and audio devices through dummy SDL drivers. |
+| [`src/main/transport.rs`](../src/main/transport.rs) | Drive the audio queue, position and input controls on the SDL thread. |
+| [`src/main.rs`](../src/main.rs) | Start the SDL desktop player and connect commands to its playback state. |
+| [`src/mc.rs`](../src/mc.rs) | Motion compensation with filters of 8 taps, shared by VP8 and VP9. |
+| [`src/mdct.rs`](../src/mdct.rs) | Modified discrete cosine transforms of any even length whose half factors into two, three and five. |
+| [`src/mix.rs`](../src/mix.rs) | Stereo downmix shared by every codec. |
+| [`src/movie/audio.rs`](../src/movie/audio.rs) | Place audio packets on the movie clock and decode sample ranges. |
+| [`src/movie/quick.rs`](../src/movie/quick.rs) | Start of a film without reading all of the file first. |
+| [`src/movie/video.rs`](../src/movie/video.rs) | Decode packets in parallel and present pictures in display order. |
+| [`src/movie.rs`](../src/movie.rs) | Playback of any container described by `demux`. |
+| [`src/mp2.rs`](../src/mp2.rs) | Layer II. |
+| [`src/mp3.rs`](../src/mp3.rs) | MPEG-1/2/2.5 Layer III. |
+| [`src/mpeg/tests.rs`](../src/mpeg/tests.rs) | MPEG picture order, recovery and interlaced decoding cases. |
+| [`src/mpeg.rs`](../src/mpeg.rs) | ISO/IEC 11172-2 and 13818-2 (H.262) up to the 4:2:2 and High profiles without scalability. |
+| [`src/mpeg4/h263.rs`](../src/mpeg4/h263.rs) | H.263 with the annexes of its later versions, and Sorenson Spark. |
+| [`src/mpeg4/headers.rs`](../src/mpeg4/headers.rs) | Headers of MPEG-4 Part 2 streams, and what they tell about the encoder. |
+| [`src/mpeg4/layer.rs`](../src/mpeg4/layer.rs) | Macroblocks of MPEG-4 Part 2, whole or in partitions. |
+| [`src/mpeg4/mod.rs`](../src/mpeg4/mod.rs) | The family of video formats around H.263: MPEG-4 Part 2 (Xvid, DivX), H.263 with its later annexes, Sorenson Spark, and the MPEG-4 variants of Microsoft up to Windows Media Video 8. |
+| [`src/mpeg4/motion.rs`](../src/mpeg4/motion.rs) | Motion compensation: half and quarter sample filters, fields, overlapped blocks and global motion. |
+| [`src/mpeg4/ms.rs`](../src/mpeg4/ms.rs) | Microsoft's variants: MS-MPEG4 1 to 3 and Windows Media Video 7 and 8. |
+| [`src/mpeg4/scan.rs`](../src/mpeg4/scan.rs) | Kinds of pictures by their first bytes, for containers that do not tell. |
+| [`src/mpeg4/tables.rs`](../src/mpeg4/tables.rs) | Numbers that the formats prescribe. |
+| [`src/mpeg4/texture.rs`](../src/mpeg4/texture.rs) | Coefficients: their codes, prediction and scaling. |
+| [`src/mpeg4/transform.rs`](../src/mpeg4/transform.rs) | Inverse transforms of the MPEG-4 family. |
+| [`src/mpeg4/x8.rs`](../src/mpeg4/x8.rs) | The other kind of intra pictures in Windows Media Video 8, whose blocks are predicted from the pixels around them. |
+| [`src/network.rs`](../src/network.rs) | Open remote media and stream radio packets through bounded buffers. |
+| [`src/opus/celt.rs`](../src/opus/celt.rs) | RFC 6716 sections 4.1, 4.3. |
+| [`src/opus/mod.rs`](../src/opus/mod.rs) | RFC 6716 sections 4.1 and 4.2. |
+| [`src/opus/model.rs`](../src/opus/model.rs) | RFC 6716 section 4.3 and Appendix A. |
+| [`src/opus/tables.rs`](../src/opus/tables.rs) | RFC 6716, section 4.2.7, numeric SILK codebooks and probability masses. |
+| [`src/output.rs`](../src/output.rs) | Where the sound goes: a device, or nowhere at the same pace. |
+| [`src/packets.rs`](../src/packets.rs) | Self-framing sound: MPEG audio layers, ADTS and Dolby Digital. |
+| [`src/pcm.rs`](../src/pcm.rs) | Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun audio. |
+| [`src/pieces.rs`](../src/pieces.rs) | Present scattered track segments as one seekable stream. |
+| [`src/planar.rs`](../src/planar.rs) | Decoded pictures held as planes of 16 bit samples, and their delivery. |
+| [`src/png.rs`](../src/png.rs) | RGB8 noninterlaced PNG with a zlib stream of stored DEFLATE blocks. |
+| [`src/pool.rs`](../src/pool.rs) | Threads that decode pictures side by side. |
+| [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence. |
+| [`src/qmf.rs`](../src/qmf.rs) | Synthesis window and offset tables for quadrature mirror filtering. |
+| [`src/range.rs`](../src/range.rs) | Boolean decoder of VP8 (RFC 6386 section 7) and VP9 (section 9.2). |
+| [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
+| [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
+| [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
+| [`src/repair/guess.rs`](../src/repair/guess.rs) | Tracks described from settings that were found rather than given: in the media data, in its remains, or by trying. |
+| [`src/repair/hevc.rs`](../src/repair/hevc.rs) | Find the parameters of HEVC pictures from the pictures alone, in the same way as for H.264. |
+| [`src/repair/matroska.rs`](../src/repair/matroska.rs) | A small Matroska writer. |
+| [`src/repair/measure.rs`](../src/repair/measure.rs) | What the samples of a decoded picture tell about parameters that do not change how the data is read. |
+| [`src/repair/near.rs`](../src/repair/near.rs) | Healthy files beside the damaged one, the likeliest first. |
+| [`src/repair/parts.rs`](../src/repair/parts.rs) | The packets of media data without an index, recognised by their own structure, and the stretches of a file in which all of them are present. |
+| [`src/repair/reel.rs`](../src/repair/reel.rs) | The pictures of a sample, decoded with one set of parameters after the other to find out which of them fits. |
+| [`src/repair/sample.rs`](../src/repair/sample.rs) | A few pictures of a stretch, on which settings are tried. |
+| [`src/repair/scan.rs`](../src/repair/scan.rs) | A map of the parts of a file that hold media data, whatever its name or its first bytes say. |
+| [`src/repair/sound.rs`](../src/repair/sound.rs) | Recognise sound between pictures, or in a file of its own. |
+| [`src/repair/wrap.rs`](../src/repair/wrap.rs) | Collect what is left of files that mark their packets: transport and program streams, Matroska, AVI and Flash files, and bare streams. |
+| [`src/repair.rs`](../src/repair.rs) | Give a movie file whose index was never written a new one, and collect what is left of a file that was damaged in other ways. |
+| [`src/rtcp.rs`](../src/rtcp.rs) | RFC 3550 sections 6.4 and 6.5. |
+| [`src/rtp.rs`](../src/rtp.rs) | RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams. |
+| [`src/rtp_avc.rs`](../src/rtp_avc.rs) | RFC 6184 non-interleaved packetization. |
+| [`src/sbr/ps.rs`](../src/sbr/ps.rs) | MPEG-4 parametric stereo. |
+| [`src/sbr.rs`](../src/sbr.rs) | Decode spectral band replication and parametric stereo for AAC. |
+| [`src/shape.rs`](../src/shape.rs) | The shape of the pixels. |
+| [`src/simd.rs`](../src/simd.rs) | Runtime selection of wider vector instructions. |
+| [`src/stream.rs`](../src/stream.rs) | Access fixed-stride streams by absolute sample or frame number. |
+| [`src/surround.rs`](../src/surround.rs) | Decoded sound: a stereo mix, and next to it the channels of the file where it has more than two. |
+| [`src/system.rs`](../src/system.rs) | What a file from a stranger must not reach: programs and libraries that lie beside it, other computers, devices, and all of the memory. |
+| [`src/text.rs`](../src/text.rs) | Parse subtitle cues, styles and local or remote playlist entries. |
+| [`src/theora.rs`](../src/theora.rs) | Theora 3.2 and VP3.1, after the Theora specification. |
+| [`src/timing.rs`](../src/timing.rs) | Display time is independent of decode order. |
+| [`src/transition.rs`](../src/transition.rs) | Preload one successor. |
+| [`src/vc1/field.rs`](../src/vc1/field.rs) | Vector prediction and reconstruction for field pictures. |
+| [`src/vc1/filter.rs`](../src/vc1/filter.rs) | Smoothing and deblocking of reconstructed pictures. |
+| [`src/vc1/headers.rs`](../src/vc1/headers.rs) | Sequence, picture and entry point header parsing. |
+| [`src/vc1/index.rs`](../src/vc1/index.rs) | Seekable elementary stream and RCV access. |
+| [`src/vc1/inter.rs`](../src/vc1/inter.rs) | Prediction for progressive and interlaced P and B frames. |
+| [`src/vc1/mod.rs`](../src/vc1/mod.rs) | VC-1: Simple, Main and Advanced profiles of SMPTE ST 421, with progressive pictures, interlaced frames and field pairs. |
+| [`src/vc1/prediction.rs`](../src/vc1/prediction.rs) | Motion compensation for progressive and interlaced pictures. |
+| [`src/vc1/residual.rs`](../src/vc1/residual.rs) | Coefficient decoding, intra block reconstruction and residual transforms. |
+| [`src/vc1/tables.rs`](../src/vc1/tables.rs) | VC-1 codebooks, block shapes and scan order. |
+| [`src/vc1/tests.rs`](../src/vc1/tests.rs) | VC-1 prediction, codebook and header regression cases. |
+| [`src/vorbis.rs`](../src/vorbis.rs) | Xiph Vorbis I. |
+| [`src/vp6/dsp.rs`](../src/vp6/dsp.rs) | Transform, interpolation and edge filter. |
+| [`src/vp6/mod.rs`](../src/vp6/mod.rs) | On2 VP6 of Flash and AVI files: 8 by 8 transforms with adaptive models, coded by a boolean decoder or by Huffman codes made from the same models. |
+| [`src/vp6/tables.rs`](../src/vp6/tables.rs) | Numbers prescribed by the format. |
+| [`src/vp6/tests.rs`](../src/vp6/tests.rs) | VP6 playback, framing and damaged packet checks. |
+| [`src/vp8/filter.rs`](../src/vp8/filter.rs) | Loop filter (RFC 6386 section 15). |
+| [`src/vp8/mod.rs`](../src/vp8/mod.rs) | VP8 decoder written from RFC 6386. |
+| [`src/vp8/motion.rs`](../src/vp8/motion.rs) | Modes of predicted macroblocks and motion compensation (RFC 6386 sections 16 to 18). |
+| [`src/vp8/predict.rs`](../src/vp8/predict.rs) | Intra prediction (RFC 6386 section 12). |
+| [`src/vp8/residual.rs`](../src/vp8/residual.rs) | Coefficients (RFC 6386 section 13) and transforms (section 14). |
+| [`src/vp8/tables.rs`](../src/vp8/tables.rs) | Normative probability and quantizer constants, RFC 6386 §§11,13,14. |
+| [`src/vp9/block.rs`](../src/vp9/block.rs) | Tiles, partitions and block modes (sections 6.4 and 9.3). |
+| [`src/vp9/deblock.rs`](../src/vp9/deblock.rs) | Loop filter (section 8.8). |
+| [`src/vp9/hardware.rs`](../src/vp9/hardware.rs) | Description of frames for decoding by a graphics card. |
+| [`src/vp9/header.rs`](../src/vp9/header.rs) | Uncompressed frame header (section 6.2). |
+| [`src/vp9/inter.rs`](../src/vp9/inter.rs) | Motion compensation (section 8.5.2). |
+| [`src/vp9/intra.rs`](../src/vp9/intra.rs) | Intra prediction (section 8.5.1). |
+| [`src/vp9/mod.rs`](../src/vp9/mod.rs) | VP9 decoder written from the VP9 bitstream specification. |
+| [`src/vp9/probs.rs`](../src/vp9/probs.rs) | Probabilities and their adaptation (sections 6.3 and 8.4). |
+| [`src/vp9/residual.rs`](../src/vp9/residual.rs) | Coefficients and reconstruction (sections 6.4.21 to 6.4.26 and 8.6). |
+| [`src/vp9/tables.rs`](../src/vp9/tables.rs) | Normative constants from VP9 bitstream specification v0.7, sections 6, 8 and 10. |
+| [`src/vp9/transform.rs`](../src/vp9/transform.rs) | Inverse transforms (section 8.7). |
+| [`src/vvc/affine.rs`](../src/vvc/affine.rs) | Units with motion that varies inside them, H.266 8.5.5. |
+| [`src/vvc/alf.rs`](../src/vvc/alf.rs) | Adaptive loop filter with its use of luma for chroma, H.266 8.8.5. |
+| [`src/vvc/aps.rs`](../src/vvc/aps.rs) | Adaptation parameter sets: loop filter coefficients, the luma mapping and scaling lists, H.266 7.3.2.6 and 7.3.2.18 to 7.3.2.20. |
+| [`src/vvc/cabac.rs`](../src/vvc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.266 9.3.4.3. |
+| [`src/vvc/context.rs`](../src/vvc/context.rs) | Contexts of the arithmetic decoder and their initial values, H.266 9.3.2.2. |
+| [`src/vvc/deblock.rs`](../src/vvc/deblock.rs) | Deblocking of block edges, H.266 8.8.3. |
+| [`src/vvc/filter.rs`](../src/vvc/filter.rs) | Order of the loop filters and what they share, H.266 8.8. |
+| [`src/vvc/hash.rs`](../src/vvc/hash.rs) | Picture checksums sent for testing, H.274 8.6. |
+| [`src/vvc/header.rs`](../src/vvc/header.rs) | Picture and slice headers, H.266 7.3.2.8, 7.3.7 and 7.3.8. |
+| [`src/vvc/inter.rs`](../src/vvc/inter.rs) | Motion of inter units and of units that copy from their own picture, H.266 7.3.11.7, 8.5.2, 8.5.4 and 8.6.2. |
+| [`src/vvc/intra.rs`](../src/vvc/intra.rs) | Prediction from neighbouring samples, H.266 8.4.5.2. |
+| [`src/vvc/mod.rs`](../src/vvc/mod.rs) | H.266 / VVC base layer: Main 10 and Main 10 4:4:4 with up to 12 bits. |
+| [`src/vvc/motion.rs`](../src/vvc/motion.rs) | Motion vectors and the pictures they point into. |
+| [`src/vvc/palette.rs`](../src/vvc/palette.rs) | Palette mode, H.266 7.3.11.6 and 8.4.5.3. |
+| [`src/vvc/params.rs`](../src/vvc/params.rs) | Sequence and picture parameter sets, H.266 7.3.2.4 and 7.3.2.5. |
+| [`src/vvc/picture.rs`](../src/vvc/picture.rs) | Pictures and the side information of the picture being decoded. |
+| [`src/vvc/predict.rs`](../src/vvc/predict.rs) | Prediction of inter units from reference pictures and of copies from the current picture, H.266 8.5.3, 8.5.6, 8.5.7 and 8.6.3. |
+| [`src/vvc/residual.rs`](../src/vvc/residual.rs) | Transform coefficient levels, H.266 7.3.11.11 and 9.3.4.2.6 to 9.3.4.2.10. |
+| [`src/vvc/samples.rs`](../src/vvc/samples.rs) | Samples of reference pictures at fractional positions, H.266 8.5.6.3, and the ways to join two predictions, 8.5.6.6 and 8.5.7.2. |
+| [`src/vvc/sao.rs`](../src/vvc/sao.rs) | Sample adaptive offset, H.266 8.8.4. |
+| [`src/vvc/show.rs`](../src/vvc/show.rs) | Finished pictures: gaps, output and a description, and the packets that containers store. |
+| [`src/vvc/tables/filter.rs`](../src/vvc/tables/filter.rs) | Fixed luma filter sets for adaptive loop filtering. |
+| [`src/vvc/tables/large.rs`](../src/vvc/tables/large.rs) | Matrix weights for large prediction blocks. |
+| [`src/vvc/tables/low16.rs`](../src/vvc/tables/low16.rs) | Secondary transform coefficients for sixteen outputs. |
+| [`src/vvc/tables/low48.rs`](../src/vvc/tables/low48.rs) | Secondary transform coefficients for forty-eight outputs. |
+| [`src/vvc/tables/small.rs`](../src/vvc/tables/small.rs) | Matrix weights for small and medium prediction blocks. |
+| [`src/vvc/tables.rs`](../src/vvc/tables.rs) | Numeric tables of H.266. |
+| [`src/vvc/taps.rs`](../src/vvc/taps.rs) | Filters for positions between samples, H.266 tables 27 to 35: for equal sizes, for references about 1.5 times and for those about twice as large. |
+| [`src/vvc/tests.rs`](../src/vvc/tests.rs) | Exercise VVC picture decoding and recovery with reference streams. |
+| [`src/vvc/texture.rs`](../src/vvc/texture.rs) | Transform units, H.266 7.3.11.9 and 7.3.11.10, their residuals, 8.7.2 to 8.7.4, and the reconstruction of units. |
+| [`src/vvc/transform.rs`](../src/vvc/transform.rs) | Inverse transforms, H.266 8.7.4. |
+| [`src/vvc/tree.rs`](../src/vvc/tree.rs) | Slice data, coding tree units and the coding tree, H.266 7.3.11. |
+| [`src/vvc/unit.rs`](../src/vvc/unit.rs) | Coding units, H.266 7.3.11.5, and intra prediction modes, 8.4.2 to 8.4.4. |
+| [`src/wide.rs`](../src/wide.rs) | Compile a function once for the baseline target and once with AVX2, and choose between them at run time. |
+| [`src/wma/block.rs`](../src/wma/block.rs) | WMA Standard block gains, scale envelopes and spectral reconstruction. |
+| [`src/wma/setup.rs`](../src/wma/setup.rs) | WMA Standard header options and packet index construction. |
+| [`src/wma/tests.rs`](../src/wma/tests.rs) | Header, reservoir and exponent checks for WMA Standard. |
+| [`src/wma.rs`](../src/wma.rs) | WMA Standard blocks. |
+| [`src/wmalossless/reset.rs`](../src/wmalossless/reset.rs) | WMA Lossless prediction state at reset boundaries. |
+| [`src/wmalossless/tests.rs`](../src/wmalossless/tests.rs) | Regression tests for WMA Lossless prediction, channel layouts and seeking. |
+| [`src/wmalossless.rs`](../src/wmalossless.rs) | Lossless frames use the WMA Professional packet index but contribute samples immediately, without a transform window or a priming frame. |
+| [`src/wmapro/block.rs`](../src/wmapro/block.rs) | WMA Professional spectrum decoding and gain reconstruction for one block. |
+| [`src/wmapro/coupling.rs`](../src/wmapro/coupling.rs) | Group channel coupling and read the corresponding transform matrices. |
+| [`src/wmapro/index.rs`](../src/wmapro/index.rs) | WMA Professional and Lossless frame indexing across packet boundaries. |
+| [`src/wmapro/playback.rs`](../src/wmapro/playback.rs) | Collect split WMA Professional frames and decode a seek range. |
+| [`src/wmapro/tests.rs`](../src/wmapro/tests.rs) | WMA Professional and Lossless packet, transform and boundary regressions. |
+| [`src/wmapro.rs`](../src/wmapro.rs) | WMA Professional, multichannel transforms with vector and run/level coding. |
+| [`src/wmavoice/packet.rs`](../src/wmavoice/packet.rs) | WMA Voice superframe parsing and bounded continuation assembly. |
+| [`src/wmavoice/pulse.rs`](../src/wmavoice/pulse.rs) | Decode adaptive pulse positions in two consecutive 80-sample windows. |
+| [`src/wmavoice/tests.rs`](../src/wmavoice/tests.rs) | Packet splits, pitch windows and seek regressions for WMA Voice. |
+| [`src/wmavoice.rs`](../src/wmavoice.rs) | Experimental WMA Voice ten- and sixteen-pole noise, fixed and adaptive speech frames. |
+| [`src/wmavoice_post.rs`](../src/wmavoice_post.rs) | WMA Voice enhancement operates on 80-sample halves after LPC synthesis. |
+| [`src/wmv.rs`](../src/wmv.rs) | Shared WMV scan orders and the VC-1 decoder. |
+| [`tests/av1_matrix.py`](../tests/av1_matrix.py) | Optional AV1 encoder matrix. |
+| [`tests/avc.rs`](../tests/avc.rs) | Exact pictures of small H.264 streams. |
+| [`tests/awake.py`](../tests/awake.py) | Check on the private bus of mpris.sh who is asked to keep the computer awake. |
+| [`tests/channels.py`](../tests/channels.py) | Compare every channel of surround sound with what FFmpeg decodes. |
+| [`tests/codec_cases/__init__.py`](../tests/codec_cases/__init__.py) | Synthetic codec fixtures organized by stream family. |
+| [`tests/codec_cases/advanced.py`](../tests/codec_cases/advanced.py) | VC-1 Advanced progressive and interlaced picture comparisons. |
+| [`tests/codec_cases/asf.py`](../tests/codec_cases/asf.py) | Packed ASF audio, WMA Standard windows and low bit rates. |
+| [`tests/codec_cases/audio.py`](../tests/codec_cases/audio.py) | Windows Media timing, E-AC-3 channel layouts, DVD and Opus comparisons. |
+| [`tests/codec_cases/av1.py`](../tests/codec_cases/av1.py) | AV1 intra modes, motion, reference reuse and restoration. |
+| [`tests/codec_cases/avc.py`](../tests/codec_cases/avc.py) | AVC picture order, field pairs, AAC extension bands and playback lifetimes. |
+| [`tests/codec_cases/avc_vectors.py`](../tests/codec_cases/avc_vectors.py) | Synthetic AVC stream construction and MP4 offset relocation. |
+| [`tests/codec_cases/containers.py`](../tests/codec_cases/containers.py) | MPEG streams, image formats, large media and track selection. |
+| [`tests/codec_cases/fields.py`](../tests/codec_cases/fields.py) | VC-1 field order, motion and residual regression vectors. |
+| [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | Lossless literal and predicted PCM with trimming and channel masks. |
+| [`tests/codec_cases/professional.py`](../tests/codec_cases/professional.py) | WMA Professional frame boundaries, scale factors and channel coupling. |
+| [`tests/codec_cases/reference.py`](../tests/codec_cases/reference.py) | FFmpeg comparisons and player example binaries scoped to one test directory. |
+| [`tests/codec_cases/reservoir.py`](../tests/codec_cases/reservoir.py) | WMA frame reservoirs, markers and high-band substitution. |
+| [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard window changes, noise bands and envelope reuse. |
+| [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
+| [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
+| [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | Speech excitation, interpolation and postfilter comparisons. |
+| [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temporary directory. |
+| [`tests/compat.py`](../tests/compat.py) | Compatibility survey for every claimed codec. |
+| [`tests/conform.py`](../tests/conform.py) | Compare decoded pictures bit for bit with FFmpeg. |
+| [`tests/desktop_check.py`](../tests/desktop_check.py) | Generate local A/V cues and record a human desktop playback check. |
+| [`tests/distros.py`](../tests/distros.py) | Install the Linux package on old and new systems and play a film there. |
+| [`tests/dvd_fixture.py`](../tests/dvd_fixture.py) | Minimal unencrypted VMG and VTS tables with a split VOB and two chapters. |
+| [`tests/field_cabac.py`](../tests/field_cabac.py) | Small CABAC encoder for deterministic AVC field residual tests only. |
+| [`tests/fixtures/mod.rs`](../tests/fixtures/mod.rs) | Load and decode the shared binary test vectors stored as Base64. |
+| [`tests/graphics.py`](../tests/graphics.py) | Test the graphics card of this computer and save what was found. |
+| [`tests/hostile.py`](../tests/hostile.py) | Play damaged files and see that nothing worse than an error happens. |
+| [`tests/hybrid.py`](../tests/hybrid.py) | Build E-AC-3 frames with one six-block exponent region, ETSI E.2.4. |
+| [`tests/large_video.rs`](../tests/large_video.rs) | Verify random access in large containers using two VP8 keyframes. |
+| [`tests/local.py`](../tests/local.py) | Every check of the project on this computer, so that nothing has to run on GitHub. |
+| [`tests/lossless.py`](../tests/lossless.py) | Compare lossless video formats sample by sample with FFmpeg. |
+| [`tests/matrix.py`](../tests/matrix.py) | Optional integration tests. |
+| [`tests/mpris.sh`](../tests/mpris.sh) | Exercise media keys and the Linux tray in a private D-Bus session. |
+| [`tests/network.py`](../tests/network.py) | Loopback HTTPS, HLS and cleanup checks. |
+| [`tests/network.rs`](../tests/network.rs) | Check remote playback, playlists and streaming with local servers. |
+| [`tests/partial.py`](../tests/partial.py) | Play files with missing parts and compare them with the whole ones. |
+| [`tests/partial.rs`](../tests/partial.rs) | Files of which parts have not arrived yet: zeros in place of the data, or an end that is too early. |
+| [`tests/pcm_reference.py`](../tests/pcm_reference.py) | Compare seeded PCM vectors with exact, independently scaled sample pairs. |
+| [`tests/playback.rs`](../tests/playback.rs) | Exercise media decoding, captions and playback state transitions. |
+| [`tests/quick.py`](../tests/quick.py) | Films that start before all of the file is known must show the same pictures and play the same sound as after a complete reading, from any place and whenever the rest becomes known. |
+| [`tests/repair.py`](../tests/repair.py) | Repair damaged movies and compare them with the originals. |
+| [`tests/restless.py`](../tests/restless.py) | Open menus at random, move over others, choose, and switch to other programs and back, and see whether the window always answers and the film goes on. |
+| [`tests/robustness.rs`](../tests/robustness.rs) | Small deterministic corpus for decoder regression tests. |
+| [`tests/rtp_video.py`](../tests/rtp_video.py) | Serve H.264 over RTP/UDP and RTSP interleaved TCP on the loopback interface. |
+| [`tests/soak.py`](../tests/soak.py) | Generate a dense 4 GiB AVC I_PCM + AAC test movie. |
+| [`tests/stream.rs`](../tests/stream.rs) | Check sample and frame accuracy across stream seeks. |
+| [`tests/stumble.py`](../tests/stumble.py) | Play difficult Matroska files on a player that stumbles, and see whether it ever stands still. |
+| [`tests/surround.rs`](../tests/surround.rs) | Films with more than two channels keep them all, next to the stereo mix. |
+| [`tests/sync.py`](../tests/sync.py) | Check synchronized flashes and pulses through the indexed player and test oracle. |
+| [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, warning budgets and PCM checks. |
+| [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
+| [`tests/tray_host.py`](../tests/tray_host.py) | Act as two consecutive Linux tray hosts on the private bus in mpris.sh. |
+| [`tests/video.rs`](../tests/video.rs) | Small video streams whose samples have to match FFmpeg exactly. |
+| [`tests/voice_adaptive_calibration.py`](../tests/voice_adaptive_calibration.py) | Fit WMA Voice adaptive gain and phase tables from synthetic pulses. |
+| [`tests/voice_calibration.py`](../tests/voice_calibration.py) | Optional black-box calibration for the WMA Voice noise and fixed speech models. |
+| [`tests/voice_corpus.py`](../tests/voice_corpus.py) | Check the seven Windows Voice test files from WaxFlow at 689f5a7. |
+| [`tests/voice_residual_calibration.py`](../tests/voice_residual_calibration.py) | Optional WMA Voice joint spectral calibration, using synthetic WAVs. |
+| [`tests/windows_wma.cpp`](../tests/windows_wma.cpp) | Test-only Windows Media Format SDK bridge. |
+| [`tests/windows_wma.py`](../tests/windows_wma.py) | Generate or capture Windows Media fixtures on Windows. |
+| [`tests/wma1_windows.py`](../tests/wma1_windows.py) | Diagnose WMA1 window boundaries locally after building the release pcm example. |
+| [`tests/wma_corpus.py`](../tests/wma_corpus.py) | Replay original Windows encoder test signals from a local WaxFlow checkout. |
+| [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
+| [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and new Clippy diagnostics across Cargo targets. |
+| [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |

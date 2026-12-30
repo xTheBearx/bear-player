@@ -1,0 +1,127 @@
+"""Regression tests for source coverage, warning budgets and PCM checks."""
+
+import json
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import code_map
+from codec_cases import avc
+from codec_cases.reference import Reference
+import lint
+import pcm_reference
+import quality
+
+
+class MapTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.map = self.root / "docs" / "CODE-MAP.md"
+        self.map.parent.mkdir()
+        self.map.write_text("Manual\n" + code_map.MARK)
+        self.file = self.root / "example.rs"
+
+    def test_new_missing_and_stale_descriptions(self):
+        self.file.write_text("#[cfg(test)]\nfn f() {}\n")
+        with self.assertRaisesRegex(ValueError, "example.rs"):
+            code_map.check(self.root, write=True)
+        self.file.write_text("// First | part. Extra.\n")
+        code_map.check(self.root, write=True)
+        text = self.map.read_text()
+        self.assertTrue(text.startswith("Manual\n"))
+        self.assertIn("First &#124; part.", text)
+        self.assertNotIn("Extra", text)
+        self.file.write_text("// New purpose.\n")
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            code_map.check(self.root)
+        self.assertEqual(self.map.read_text(), text)
+
+    def test_headers_build_output_and_missing_marker(self):
+        text = '#!/usr/bin/python3\n"""Read inputs."""\n'
+        self.assertEqual(code_map.opening(text, ".py"), "Read inputs.")
+        output = self.root / "target"
+        output.mkdir()
+        (output / "ignored.rs").touch()
+        self.assertEqual(list(code_map.sources(self.root)), [])
+        with self.assertRaises(ValueError):
+            code_map.render(self.root, "no marker")
+
+
+class QualityTests(unittest.TestCase):
+    def test_raw_and_incomplete_scan(self):
+        with patch.object(quality.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = b'{"passed":false}'
+            report = quality.source_report(Path("."), None)
+            self.assertFalse(report["passed"])
+            self.assertNotIn("--baseline", run.call_args.args[0])
+            run.return_value.returncode = 2
+            with self.assertRaises(RuntimeError):
+                quality.source_report(Path("."))
+            args = run.call_args.args[0]
+            for option in ("--parsers", "--baseline", "advisory"):
+                self.assertIn(option, args)
+
+    def test_clippy_repeats_and_anchors(self):
+        key = ("src/test.rs", "clippy::example", "example()")
+        span = dict(file_name=key[0], line_start=1, column_start=2,
+                    is_primary=True, text=[dict(text=key[2])])
+        message = dict(level="warning", spans=[span], code=dict(code=key[1]))
+        record = dict(reason="compiler-message", message=message)
+        key = lint.diagnostic(message)[0]
+        raw = json.dumps(record)
+        span["line_start"] = 9
+        current = lint.warnings([raw, raw, json.dumps(record)])
+        self.assertEqual(current[key], 2)
+        self.assertEqual(lint.compare(current, [key]), Counter([key]))
+        span["text"][0]["text"] = "different()"
+        changed = lint.warnings([json.dumps(record)])
+        self.assertEqual(lint.compare(changed, [key, key]), changed)
+        with self.assertRaises(ValueError):
+            lint.compare(current, [("file", "unused_imports", "")])
+
+    def test_tracing_and_sample_checks_share_the_isolated_build(self):
+        examples = Path("isolated") / "release" / "examples"
+        rig = Reference(Path("media"), examples)
+        with patch("codec_cases.reference.sp.run") as run:
+            run.return_value.stderr = b'WMA_MODES ["voice"]'
+            rig.check_modes("sample.wma", "voice")
+            traced = run.call_args.args[0][0]
+            self.assertEqual(traced.parent, examples)
+            run.return_value.stderr = b""
+            with self.assertRaises(AssertionError):
+                rig.check_modes("sample.wma", "voice")
+        with patch("codec_cases.reference.sp.check_output") as output:
+            rig.example("pcm", "sample.wma")
+            self.assertEqual(output.call_args.args[0][0], traced)
+
+    def test_timing_uses_the_same_isolated_suite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rig = Reference(root, root / "executables")
+            with (
+                patch("sync.check") as check,
+                patch.object(rig, "example", return_value=b""),
+                patch("builtins.print"),
+            ):
+                avc.lifetime(rig)
+            check.assert_called_once_with(root / "timing", rig.binary("sync"))
+
+    def test_missing_or_slow_pcm_comparison_fails(self):
+        expected = dict(cases=8, frames=20, differences=0, max_seconds=3)
+        actual = dict(cases=8, frames=20, differences=0, seconds=3)
+        pcm_reference.validate(expected, actual)
+        for key, bad in dict(cases=7, frames=19, differences=1,
+                             seconds=3.01).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pcm_reference.validate(expected, {**actual, key: bad})
+
+
+if __name__ == "__main__":
+    unittest.main()
