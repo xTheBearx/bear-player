@@ -9,9 +9,11 @@ mod fragments;
 mod metadata;
 mod tracks;
 use crate::{
-    be, chapters,
+    binary::be,
+    binary::wave_format,
+    chapters,
     containers::{atom, atoms},
-    mix, wave_format,
+    mix,
 };
 pub use codecs::picture;
 use codecs::sound;

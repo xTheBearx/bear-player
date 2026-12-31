@@ -1,7 +1,7 @@
 //! Composite GIF rectangles and dispose colour and opacity together.
 
 use super::{LIMIT, Media, Photo, blocks, lzw, table, take, word};
-use crate::{Timeline, index, photos::Animation};
+use crate::{index, photos::Animation, timing::Timeline};
 
 struct Canvas {
     global: Vec<u8>,

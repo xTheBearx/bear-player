@@ -62,12 +62,12 @@ fn avi_front(input: &mut Input, pos: u64) -> Option<Front> {
     let mut raw = vec![];
     let mut rates = vec![];
     let mut count = 0;
-    for (kind, data) in crate::chunks(list.get(4..)?, false) {
+    for (kind, data) in crate::binary::chunks(list.get(4..)?, false) {
         if kind == b"avih" {
             count = le(data, 24).unwrap_or(0)
         }
         if kind == b"LIST" && data.starts_with(b"strl") {
-            let part = |name: &[u8]| crate::chunks(&data[4..], false).find(|c| c.0 == name);
+            let part = |name: &[u8]| crate::binary::chunks(&data[4..], false).find(|c| c.0 == name);
             raw.push((raw.len(), part(b"strf").map_or(vec![], |c| c.1.to_vec())));
             let rate = part(b"strh").and_then(|c| Some(le(c.1, 24)? as f64 / le(c.1, 20)? as f64));
             rates.push(rate.filter(|r| (1. ..=1000.).contains(r)).unwrap_or(0.))

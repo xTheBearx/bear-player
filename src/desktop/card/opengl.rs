@@ -1,75 +1,11 @@
 // OpenGL 2 or later.
 use super::*;
+mod bindings;
 #[cfg(target_os = "linux")]
 mod dma;
-use std::ffi::{CString, c_char, c_int, c_uint, c_void};
-macro_rules! functions {
-    ($($name:ident: $symbol:literal ($($t:ty),*) $(-> $r:ty)?;)*) => {
-        struct Functions { $($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* }
-        impl Functions {
-            fn load() -> Result<Self, String> {
-                $(let $name = {
-                    // SAFETY: the name ends with a zero.
-                    let f = unsafe { sys::SDL_GL_GetProcAddress($symbol.as_ptr()) };
-                    if f.is_null() {
-                        return Err(format!("{:?} is missing", $symbol))
-                    }
-                    // SAFETY: OpenGL defines these types.
-                    unsafe {
-                        std::mem::transmute::<
-                            *mut c_void,
-                            unsafe extern "C" fn($($t),*) $(-> $r)?,
-                        >(f)
-                    }
-                };)*
-                Ok(Self { $($name),* })
-            }
-        }
-    }
-}
-functions! {
-    gen_textures: c"glGenTextures"(c_int, *mut c_uint);
-    delete_textures: c"glDeleteTextures"(c_int, *const c_uint);
-    bind_texture: c"glBindTexture"(c_uint, c_uint);
-    active_texture: c"glActiveTexture"(c_uint);
-    tex_parameter: c"glTexParameteri"(c_uint, c_uint, c_int);
-    tex_image: c"glTexImage2D"(
-        c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void
-    );
-    tex_sub_image: c"glTexSubImage2D"(
-        c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void
-    );
-    level: c"glGetTexLevelParameteriv"(c_uint, c_int, c_uint, *mut c_int);
-    pixel_store: c"glPixelStorei"(c_uint, c_int);
-    push: c"glPushAttrib"(c_uint);
-    pop: c"glPopAttrib"();
-    push_client: c"glPushClientAttrib"(c_uint);
-    pop_client: c"glPopClientAttrib"();
-    get: c"glGetIntegerv"(c_uint, *mut c_int);
-    error: c"glGetError"() -> c_uint;
-    disable: c"glDisable"(c_uint);
-    viewport: c"glViewport"(c_int, c_int, c_int, c_int);
-    begin: c"glBegin"(c_uint);
-    end: c"glEnd"();
-    flush: c"glFlush"();
-    coordinate: c"glTexCoord2f"(f32, f32);
-    vertex: c"glVertex2f"(f32, f32);
-    create_shader: c"glCreateShader"(c_uint) -> c_uint;
-    shader_source: c"glShaderSource"(c_uint, c_int, *const *const c_char, *const c_int);
-    compile: c"glCompileShader"(c_uint);
-    delete_shader: c"glDeleteShader"(c_uint);
-    create_program: c"glCreateProgram"() -> c_uint;
-    attach: c"glAttachShader"(c_uint, c_uint);
-    link: c"glLinkProgram"(c_uint);
-    program: c"glGetProgramiv"(c_uint, c_uint, *mut c_int);
-    delete_program: c"glDeleteProgram"(c_uint);
-    use_program: c"glUseProgram"(c_uint);
-    uniform: c"glGetUniformLocation"(c_uint, *const c_char) -> c_int;
-    set_int: c"glUniform1i"(c_int, c_int);
-    set_vector: c"glUniform4fv"(c_int, c_int, *const f32);
-}
-const TEXTURE_2D: c_uint = 0x0de1;
-const TEXTURE0: c_uint = 0x84c0;
+use bindings::{Functions, TEXTURE_2D, TEXTURE0, extension};
+use std::ffi::{CString, c_int, c_uint};
+
 const RED: c_uint = 0x1903;
 fn texture_format(sample: usize) -> (i32, u32, u32, usize) {
     match sample {
@@ -77,12 +13,6 @@ fn texture_format(sample: usize) -> (i32, u32, u32, usize) {
         8 => (0x805b, 0x1403, 0x1908, 16), // RGBA16, unsigned short
         _ => (0x822a, 0x1403, RED, 16),
     }
-}
-
-fn extension(name: &std::ffi::CStr) -> bool {
-    // SAFETY: SDL made this renderer’s context current.
-    let supported = unsafe { sys::SDL_GL_ExtensionSupported(name.as_ptr()) };
-    supported == sys::SDL_bool::SDL_TRUE
 }
 
 fn clear_errors(mut next: impl FnMut() -> u32) -> Result<(), String> {
@@ -110,20 +40,6 @@ impl Functions {
     fn clear_errors(&self) -> Result<(), String> {
         // SAFETY: the card's OpenGL context is current.
         clear_errors(|| unsafe { (self.error)() })
-    }
-
-    fn parameters(&self) {
-        // SAFETY: a GL_TEXTURE_2D object is bound on the current context.
-        unsafe {
-            for (name, value) in [
-                (0x2800, 0x2601),
-                (0x2801, 0x2601),
-                (0x2802, 0x812f),
-                (0x2803, 0x812f),
-            ] {
-                (self.tex_parameter)(TEXTURE_2D, name, value)
-            }
-        }
     }
 
     fn enough_bits(&self, required: usize) -> bool {
@@ -196,6 +112,35 @@ fn shader_text() -> (&'static str, String) {
 }
 
 impl Device {
+    #[cfg(target_os = "linux")]
+    pub fn import(&mut self, planes: &[bear_player::DmaPlane; 2]) -> Result<(), String> {
+        let dma = dma::Importer::prepare(&mut self.dma, planes)?;
+        let mut names = [0; 2];
+        let gl = &self.f;
+        // SAFETY: submit a complete pair or discard temporary textures.
+        // Restore the renderer's bindings on either path.
+        unsafe {
+            gl.clear_errors()?;
+            (gl.push)(0x40000);
+            if (gl.error)() != 0 {
+                return Err("Cannot save OpenGL state".into());
+            }
+            (gl.active_texture)(TEXTURE0);
+            (gl.gen_textures)(2, names.as_mut_ptr());
+            let result = planes
+                .iter()
+                .zip(names)
+                .try_for_each(|(p, name)| dma.bind(gl, p, name));
+            (gl.pop)();
+            if result.is_ok() {
+                self.textures[..2].swap_with_slice(&mut names);
+                self.count = 2;
+            }
+            (gl.delete_textures)(2, names.as_ptr());
+            result
+        }
+    }
+
     fn bind_planes(&self) {
         let f = &self.f;
         // SAFETY: all names belong to the current context.

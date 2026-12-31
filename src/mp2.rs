@@ -140,7 +140,7 @@ impl Layout {
         Some(alloc)
     }
 
-    fn emit(&self, banks: &mut [Bank; 2], out: &mut crate::Pcm, bands: [[f64; 32]; 2]) {
+    fn emit(&self, banks: &mut [Bank; 2], out: &mut crate::surround::Pcm, bands: [[f64; 32]; 2]) {
         let l = banks[0].synthesize(bands[0]);
         let r = if self.channels == 2 {
             banks[1].synthesize(bands[1])
@@ -173,7 +173,7 @@ impl Layout {
         Some(bands)
     }
 }
-fn layer1(data: &[u8], banks: &mut [Bank; 2], out: &mut crate::Pcm) -> Option<()> {
+fn layer1(data: &[u8], banks: &mut [Bank; 2], out: &mut crate::surround::Pcm) -> Option<()> {
     let (layout, mut b) = Layout::read(data, 32)?;
     let bits = layout.allocations(|_| {
         Some(match b.get(4)? {
@@ -204,7 +204,7 @@ impl Decoder {
     pub(super) fn reset(&mut self) {
         *self = Self::default()
     }
-    pub(super) fn frame(&mut self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
+    pub(super) fn frame(&mut self, data: &[u8], out: &mut crate::surround::Pcm) -> Option<()> {
         let table = header(data)?.2;
         if table == 5 {
             layer1(data, &mut self.banks, out)
@@ -277,7 +277,12 @@ impl Layout {
         Some(bands)
     }
 }
-fn layer2(data: &[u8], table: usize, banks: &mut [Bank; 2], out: &mut crate::Pcm) -> Option<()> {
+fn layer2(
+    data: &[u8],
+    table: usize,
+    banks: &mut [Bank; 2],
+    out: &mut crate::surround::Pcm,
+) -> Option<()> {
     let count = [27, 30, 8, 12, 30][table];
     let (layout, mut b) = Layout::read(data, count)?;
     let alloc = layout.allocations(|i| {
@@ -304,7 +309,7 @@ mod tests {
             let mut frame = vec![0xff, h, 0x90, 0x40];
             frame.resize(header(&frame).unwrap().1, 0);
             let mut decoder = Decoder::default();
-            let mut out = crate::Pcm::default();
+            let mut out = crate::surround::Pcm::default();
             assert!(decoder.frame(&frame[..5], &mut out).is_none());
             decoder.frame(&frame, &mut out).unwrap();
             assert_eq!(out.len(), samples);
@@ -314,7 +319,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_layer_one_allocation_and_invalid_grouped_triplet() {
-        let mut out = crate::Pcm::default();
+        let mut out = crate::surround::Pcm::default();
         let mut decoder = Decoder::default();
         assert!(
             decoder

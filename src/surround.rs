@@ -65,7 +65,7 @@ impl Pcm {
     pub(crate) fn add(&mut self, wide: bool, v: impl IntoIterator<Item = Mixed>) {
         let v = v.into_iter();
         // A whole file in memory keeps to its limit without them.
-        if !wide || self.pairs.len() > crate::LIMIT / 64 {
+        if !wide || self.pairs.len() > crate::binary::LIMIT / 64 {
             self.pairs.extend(v.map(|x| [x[0], x[1]]));
             return;
         }

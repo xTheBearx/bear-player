@@ -4,16 +4,7 @@ use super::{tables::*, *};
 
 mod coefficients;
 mod edges;
-use edges::{collect, compensate, fill, predict};
-
-/// Edge pixels in one line: the second column to the left and the first one
-/// from below to above, the corner, sixteen above and eight in the row above
-/// those.
-type Edge = [u8; 41];
-const LEFT: usize = 8;
-const CORNER: usize = 16;
-const ABOVE: usize = 17;
-const HIGH: usize = 33;
+use edges::{Edge, collect, compensate, fill, predict};
 
 const LEAST: [i32; 17] = [0, 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193];
 /// Weights in 256ths by position in the scan.
@@ -22,89 +13,6 @@ const MATRIX: [i32; 64] = [
     303, 306, 310, 314, 317, 321, 325, 329, 333, 337, 341, 345, 349, 353, 358, 362, 366, 371, 375,
     379, 384, 389, 393, 398, 403, 408, 413, 417, 422, 428, 433, 438, 443, 448, 454, 459, 465, 470,
     476, 482, 488, 493, 499, 505, 511,
-];
-/// How much the pixels above and to the left count.
-const WEIGHTS: [[(u16, u16); 8]; 8] = [
-    [
-        (640, 640),
-        (669, 480),
-        (708, 354),
-        (748, 257),
-        (792, 198),
-        (760, 143),
-        (808, 101),
-        (772, 72),
-    ],
-    [
-        (480, 669),
-        (537, 537),
-        (598, 416),
-        (661, 316),
-        (719, 250),
-        (707, 185),
-        (768, 134),
-        (745, 97),
-    ],
-    [
-        (354, 708),
-        (416, 598),
-        (488, 488),
-        (564, 388),
-        (634, 317),
-        (642, 241),
-        (716, 179),
-        (706, 132),
-    ],
-    [
-        (257, 748),
-        (316, 661),
-        (388, 564),
-        (469, 469),
-        (543, 395),
-        (571, 311),
-        (655, 238),
-        (660, 180),
-    ],
-    [
-        (198, 792),
-        (250, 719),
-        (317, 634),
-        (395, 543),
-        (469, 469),
-        (507, 380),
-        (597, 299),
-        (616, 231),
-    ],
-    [
-        (161, 855),
-        (206, 788),
-        (266, 710),
-        (340, 623),
-        (411, 548),
-        (455, 455),
-        (548, 366),
-        (576, 288),
-    ],
-    [
-        (122, 972),
-        (159, 914),
-        (211, 842),
-        (276, 758),
-        (341, 682),
-        (389, 584),
-        (483, 483),
-        (520, 390),
-    ],
-    [
-        (110, 1172),
-        (144, 1107),
-        (193, 1028),
-        (254, 932),
-        (317, 846),
-        (366, 731),
-        (458, 611),
-        (499, 499),
-    ],
 ];
 /// Directions by what the blocks around use and by the code.
 const TURNS: [[u8; 12]; 3] = [
@@ -315,6 +223,17 @@ impl Decoder {
 }
 
 impl Plan {
+    /// A flat block can still have a residual that requires smoothing.
+    fn smooth_edges(&self, plane: &mut [u8], site: &Site, quant: i32, still: bool) {
+        let (stride, at, edges) = (site.stride, site.at(), site.edges);
+        if !(edges[1] || still && matches!(self.turn, 0 | 4)) {
+            edges::smooth(plane, at, [stride, 1], quant)
+        }
+        if !(edges[0] || still && matches!(self.turn, 0 | 8)) {
+            edges::smooth(plane, at, [1, stride], quant)
+        }
+    }
+
     fn predict(&self, out: &mut [u8], stride: usize, edge: &Edge) {
         match self.flat {
             Some(v) => fill(out, stride, v),

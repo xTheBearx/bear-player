@@ -211,7 +211,7 @@ impl Decoder {
         *self = Self::default();
         self.reservoir = bytes[bytes.len().saturating_sub(511)..].to_vec();
     }
-    pub fn frame(&mut self, frame: &[u8], out: &mut crate::Pcm) -> Option<()> {
+    pub fn frame(&mut self, frame: &[u8], out: &mut crate::surround::Pcm) -> Option<()> {
         let (layout, start) = Layout::read(frame)?;
         let old = self.reservoir.len();
         self.reservoir.extend_from_slice(&frame[start..]);

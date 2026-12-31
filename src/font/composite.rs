@@ -1,7 +1,10 @@
 //! Interpret TrueType component transforms with shared depth and work bounds.
-use super::*;
+use super::data::{Directory, long, short, signed};
+use super::outlines::{Pen, Point, simple};
 
-pub(super) fn draw(font: &Font, glyph: usize, pen: &mut Pen) -> Option<()> {
+const PARTS: usize = 64;
+
+pub(super) fn draw(font: &Directory, glyph: usize, pen: &mut Pen) -> Option<()> {
     let mut drawing = Drawing {
         font,
         parts: 0,
@@ -11,12 +14,12 @@ pub(super) fn draw(font: &Font, glyph: usize, pen: &mut Pen) -> Option<()> {
 }
 
 struct Drawing<'a> {
-    font: &'a Font,
+    font: &'a Directory,
     pen: &'a mut Pen,
     parts: usize,
 }
 
-fn bounds(font: &Font, glyph: usize) -> Option<(usize, usize)> {
+fn bounds(font: &Directory, glyph: usize) -> Option<(usize, usize)> {
     let loca = font.table(b"loca")?;
     let (from, to) = if short(font.table(b"head")?, 50)? == 0 {
         (2 * short(loca, 2 * glyph)?, 2 * short(loca, 2 * glyph + 2)?)

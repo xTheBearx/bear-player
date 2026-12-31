@@ -1,6 +1,6 @@
 // Xiph Vorbis I. Bits are packed least-significant first. Each codeword
 // follows its path from the root, in the order assigned by the setup header.
-use crate::{LIMIT, Media, Pcm, aac, le, mix};
+use crate::{Media, aac, binary::LIMIT, binary::le, mix, surround::Pcm};
 use std::f64::consts::FRAC_PI_2;
 struct Input<'a>(&'a [u8], usize);
 fn ilog(n: usize) -> usize {

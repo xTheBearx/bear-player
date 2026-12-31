@@ -1,6 +1,7 @@
 //! Hybrid filter bank for the low QMF bands.
-use super::{Complex, PI, Slot, Stereo, mul, scale, sub};
-use crate::sbr::norm;
+use super::Stereo;
+use crate::sbr::complex::{Complex, Slot, mul, norm, scale, sub};
+use std::f64::consts::PI;
 type Bins = Vec<(usize, Complex)>;
 impl Stereo {
     pub(super) fn hybrid(&self, t: usize, slot: &Slot, map: &[usize]) -> (Bins, [f64; 34]) {

@@ -8,7 +8,7 @@ fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     for i in 0..s.count() {
         s.load(&mut r, m, i)?;
         frames.append(&mut m.frames);
-        if frames.len() * m.w * m.h * 3 > crate::LIMIT {
+        if frames.len() * m.w * m.h * 3 > crate::binary::LIMIT {
             return None;
         }
     }

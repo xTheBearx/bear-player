@@ -70,7 +70,7 @@ pub struct Facts {
     /// Explanation of unsupported or unavailable content, if any.
     pub notice: Option<String>,
     /// Container and codec information for display.
-    pub details: crate::Details,
+    pub details: crate::details::Details,
 }
 /// Whether the reader has yet to come to a time.
 fn before(reader: &dyn Walk, time: f64) -> bool {

@@ -100,7 +100,7 @@ impl Current {
         pic.conceal_blocks(&self.s, near);
     }
     /// Describe the picture for the frame inspector, by 16x16 blocks.
-    pub(super) fn info(&self) -> Arc<crate::FrameInfo> {
+    pub(super) fn info(&self) -> Arc<crate::inspection::FrameInfo> {
         let pic = &self.pic;
         let cols = self.s.w.div_ceil(16);
         let rows = self.s.h.div_ceil(16);
@@ -108,7 +108,7 @@ impl Current {
         let known = if pic.qp.is_empty() { 0 } else { cols * rows };
         let blocks = (0..known).map(|i| self.block_info(i, cols)).collect();
         let kind = pic.slices.iter().map(|s| s.kind).min().unwrap_or(2);
-        Arc::new(crate::FrameInfo {
+        Arc::new(crate::inspection::FrameInfo {
             kind: match kind {
                 0 => "B",
                 1 => "P",
@@ -122,12 +122,12 @@ impl Current {
             blocks,
         })
     }
-    fn block_info(&self, i: usize, cols: usize) -> crate::BlockInfo {
+    fn block_info(&self, i: usize, cols: usize) -> crate::inspection::BlockInfo {
         let pic = &self.pic;
         let (x, y) = (i % cols * 16, i / cols * 16);
         let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));
         let m = pic.motion.all()[at];
-        crate::BlockInfo {
+        crate::inspection::BlockInfo {
             qp: pic.qp[at] as i16,
             motion: std::array::from_fn(|k| {
                 (m.refs[k] >= 0).then(|| [m.v[k].x as i32, m.v[k].y as i32])

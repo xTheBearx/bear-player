@@ -41,7 +41,7 @@ impl Animation {
         index::active()?;
         let mut media = render(0)?;
         media.fps = starts.len() as f64 / end;
-        media.timeline = crate::Timeline::from_display_times(starts, end)?;
+        media.timeline = crate::timing::Timeline::from_display_times(starts, end)?;
         media.photos.animation = Some(Self {
             render: Box::new(render),
         });

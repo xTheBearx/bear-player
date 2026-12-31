@@ -1,6 +1,9 @@
 // Uncompressed and ADPCM sound: WAVE, RF64, Wave64, AIFF, AIFF-C and Sun
 // audio. Parsing works on any reader so that whole files and streams agree.
-use crate::{LIMIT, Media, Pcm, be, le, mix, mix::Speaker, short, wave_format};
+use crate::{
+    Media, binary::LIMIT, binary::be, binary::le, binary::short, binary::wave_format, mix,
+    mix::Speaker, surround::Pcm,
+};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Sample layout of one interleaved frame or of one ADPCM block.

@@ -147,3 +147,16 @@ fn composite_glyph_applies_scale_and_signed_translation() {
     let m = f.metrics('x', 20.);
     assert_eq!((m.xmin, m.ymin, m.width, m.height), (2, -2, 5, 5));
 }
+
+#[test]
+fn windows_symbols_only_fall_back_when_the_mapping_allows_it() {
+    let cmap = [
+        0u16, 1, 3, 0, 0, 12, 4, 24, 0, 2, 2, 0, 0, 0xf041, 0, 0xf041, 0x0fc0, 0,
+    ];
+    let bytes = cmap.into_iter().flat_map(u16::to_be_bytes).collect();
+    let data = Directory::new(pack(&[(b"cmap", bytes)])).unwrap();
+    let mapping = Mapping::new(&data, 2).unwrap();
+    assert_eq!(mapping.glyph(&data, 'A'), 1);
+    assert_eq!(mapping.glyph(&data, 'B'), 0);
+    assert_eq!(Mapping::new(&data, 1).unwrap().glyph(&data, 'A'), 0);
+}

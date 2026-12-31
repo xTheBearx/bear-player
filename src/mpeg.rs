@@ -2,13 +2,14 @@
 // without scalability. Books 79..88 encode Annex B tables B.14, B.15, B.9,
 // B.10 (absolute), B.12, B.13, B.1 and B.2..4.
 use crate::{
-    Media, Timeline,
+    Media,
     bits::{Bits, Lookup},
     codec::Shot,
     color::Chroma,
     idct,
     jpeg::Z,
     pool::{Crew, Finish, Progress, Rows, Shelf, Ticket, Writer},
+    timing::Timeline,
 };
 use std::{
     ops::Range,

@@ -24,7 +24,7 @@ mod scan;
 mod sound;
 mod wrap;
 use crate::{
-    be,
+    binary::be,
     containers::atom,
     demux::{Codec, Input, Packet, Track, mp4, number},
     index,

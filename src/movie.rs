@@ -8,14 +8,19 @@ mod gaps;
 mod tracks;
 mod video;
 use crate::{
-    FrameInfo, LIMIT, Media, Pcm, Timeline,
+    Media,
+    binary::LIMIT,
     codec::{Drawn, Picture, Pixels, Shot, Sound},
     demux::{self, Codec, Holes, Input, Layout, Track},
     dvd,
     hardware::Session,
-    index, network,
+    index,
+    inspection::FrameInfo,
+    network,
     pool::{self, Crew, Ticket},
+    surround::Pcm,
     text,
+    timing::Timeline,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -238,7 +243,7 @@ impl Movie {
         }
         Self::new(m, input, layout, selected).map(Some)
     }
-    pub fn describe(&mut self, out: &mut crate::Details, m: &Media) {
+    pub fn describe(&mut self, out: &mut crate::details::Details, m: &Media) {
         // The length needs the media with its movie, which is taken apart here.
         let length = self.duration(m);
         crate::details::layout(

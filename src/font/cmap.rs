@@ -1,5 +1,5 @@
 //! Select Unicode mappings and resolve glyph indices without rasterizing.
-use super::*;
+use super::data::{Directory, long, short};
 
 fn segment(count: usize, c: usize, end: impl Fn(usize) -> Option<usize>) -> Option<usize> {
     // The stretches are sorted by their ends.
@@ -45,11 +45,25 @@ fn format_twelve(b: &[u8], c: usize) -> Option<usize> {
     long(b, 24 + 12 * low)?.checked_add(c - start)
 }
 
-impl Font {
-    pub(super) fn find_map(&mut self) {
-        let Some(b) = self.table(b"cmap") else {
-            return;
-        };
+pub(super) struct Mapping {
+    at: usize,
+    format: usize,
+    symbols: bool,
+    glyphs: usize,
+}
+fn preference(platform: usize, kind: usize, format: usize) -> usize {
+    match (platform, kind, format) {
+        (3, 10, 12) | (0, _, 12) => 5,
+        (3, 1, 4) => 4,
+        (0, _, 4) => 3,
+        (3, 0, 4) => 2,
+        (_, _, 0 | 6) => 1,
+        _ => 0,
+    }
+}
+impl Mapping {
+    pub(super) fn new(data: &Directory, glyphs: usize) -> Option<Self> {
+        let b = data.table(b"cmap")?;
         let mut best = (0, None, false);
         for i in 0..short(b, 2).unwrap_or(0).min(256) {
             let row = 4 + 8 * i;
@@ -59,25 +73,23 @@ impl Font {
                 break;
             };
             let Some(format) = short(b, at) else { continue };
-            let score = match (platform, kind, format) {
-                (3, 10, 12) | (0, _, 12) => 5,
-                (3, 1, 4) => 4,
-                (0, _, 4) => 3,
-                (3, 0, 4) => 2,
-                (_, _, 0 | 6) => 1,
-                _ => 0,
-            };
+            let score = preference(platform, kind, format);
             if score > best.0 {
                 best = (score, Some((at, format)), (platform, kind) == (3, 0))
             }
         }
-        (self.map, self.symbols) = (best.1, best.2)
+        let (at, format) = best.1?;
+        Some(Self {
+            at,
+            format,
+            symbols: best.2,
+            glyphs,
+        })
     }
 
-    fn lookup(&self, c: usize) -> Option<usize> {
-        let (at, format) = self.map?;
-        let b = self.table(b"cmap")?.get(at..)?;
-        let found = match format {
+    fn lookup(&self, data: &Directory, c: usize) -> Option<usize> {
+        let b = data.table(b"cmap")?.get(self.at..)?;
+        let found = match self.format {
             0 => *b.get(6 + c).filter(|_| c < 256)? as usize,
             6 => short(
                 b,
@@ -91,10 +103,14 @@ impl Font {
         (found < self.glyphs).then_some(found)
     }
     /// The glyph of a letter, or 0 if the font has none.
-    pub(super) fn glyph(&self, ch: char) -> usize {
+    pub(super) fn glyph(&self, data: &Directory, ch: char) -> usize {
         let c = ch as usize;
-        let symbol = || self.symbols.then(|| self.lookup(0xf000 + c)).flatten();
-        self.lookup(c).or_else(symbol).unwrap_or(0)
+        let symbol = || {
+            self.symbols
+                .then(|| self.lookup(data, 0xf000 + c))
+                .flatten()
+        };
+        self.lookup(data, c).or_else(symbol).unwrap_or(0)
     }
 }
 

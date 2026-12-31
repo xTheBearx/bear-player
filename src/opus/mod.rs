@@ -6,7 +6,7 @@ mod model;
 mod silk;
 mod tables;
 
-use crate::{Media, Pcm, vorbis::Ogg};
+use crate::{Media, surround::Pcm, vorbis::Ogg};
 use framing::{frame_size, streams};
 use silk::Silk;
 use std::io::{Read, Seek, SeekFrom};

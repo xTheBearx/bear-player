@@ -8,52 +8,10 @@ mod platform;
 #[path = "windows.rs"]
 #[allow(unsafe_code)]
 mod platform;
-pub(super) enum Command {
-    Raise,
-    ToggleWindow,
-    Quit,
-    #[cfg(any(test, target_os = "linux"))]
-    Play,
-    #[cfg(any(test, target_os = "linux"))]
-    Pause,
-    Toggle,
-    Next,
-    Previous,
-    Stop,
-    #[cfg(any(test, target_os = "linux"))]
-    Jump(f64),
-    #[cfg(any(test, target_os = "linux"))]
-    Position(String, f64),
-    #[cfg(target_os = "linux")]
-    Volume(f32),
-    #[cfg(target_os = "linux")]
-    AdjustVolume(f32),
-    #[cfg(any(test, target_os = "linux"))]
-    Speed(f64),
-    #[cfg(target_os = "linux")]
-    Shuffle(bool),
-    #[cfg(target_os = "linux")]
-    Repeat(bool, bool),
-    #[cfg(target_os = "linux")]
-    Open(String),
-}
-#[derive(Clone, Default, PartialEq)]
-struct State {
-    title: String,
-    track: String,
-    length: i64,
-    position: i64,
-    playing: bool,
-    stopped: bool,
-    can_play: bool,
-    loaded: bool,
-    seek: bool,
-    next: bool,
-    volume: f64,
-    speed: f64,
-    shuffle: bool,
-    repeat: &'static str,
-}
+mod protocol;
+pub(super) use protocol::Command;
+use protocol::State;
+
 #[cfg(any(test, target_os = "linux"))]
 fn accepts_position(track: &str, current: usize, time: f64, duration: f64) -> bool {
     time >= 0. && time <= duration && track == format!("/org/mpris/MediaPlayer2/track/{current}")

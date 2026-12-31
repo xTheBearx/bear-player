@@ -8,10 +8,12 @@ mod tracks;
 mod video;
 use crate::{
     Media, aac, ac3, alac,
+    binary::le,
+    binary::short,
     camera::{dv, prores, vc3},
     color::{Chroma, Signal},
     demux::{self, Codec, Input, Layout, Packet, Track, raw},
-    dts, le, mpeg4, short,
+    dts, mpeg4,
 };
 use audio::{sound, speakers};
 use loose::loose;

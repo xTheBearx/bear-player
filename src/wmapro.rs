@@ -1,7 +1,7 @@
 // WMA Professional, multichannel transforms with vector and run/level coding.
 // Measured using synthetic single-bin pulses, stepped scale envelopes and
 // independent PCM comparisons. See DECODERS.md for the supported subset.
-use crate::{LIMIT, Media, aac, bits::Bits, le, short};
+use crate::{Media, aac, binary::LIMIT, binary::le, binary::short, bits::Bits};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 mod block;

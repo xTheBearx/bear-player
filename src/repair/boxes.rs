@@ -2,7 +2,7 @@
 // alone, and tables for packets at new places.
 use super::parts::{Kind, Part};
 use crate::{
-    be,
+    binary::be,
     bits::Writer,
     containers::{atom, atoms},
 };

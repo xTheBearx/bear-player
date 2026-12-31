@@ -10,11 +10,12 @@ use super::{
 };
 use crate::{
     aac,
+    binary::le,
+    binary::short,
     containers::{self, element},
     demux::{Codec, Input, Layout, Packet, Track, avi, flv, frames, mkv, number, raw, ts},
-    index, le,
+    index,
     mpeg4::{Flavour, Scan},
-    short,
 };
 use std::{
     fs::File,

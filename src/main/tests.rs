@@ -1,6 +1,9 @@
 //! Exercise transport commands and audio devices through dummy SDL drivers.
 
 use super::*;
+#[path = "devices.rs"]
+mod devices;
+
 #[test]
 fn transport() {
     if std::env::var("SDL_AUDIODRIVER").as_deref() != Ok("dummy") {
@@ -15,7 +18,7 @@ fn transport() {
     restart_after_scrub(&mut p);
     transition::exercise(&mut p);
     desktop::exercise(&mut p, &ctx);
-    output::exercise(&mut p, &ctx);
+    devices::exercise(&mut p, &ctx);
     engine::exercise(&mut p);
 }
 

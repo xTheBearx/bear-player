@@ -21,7 +21,7 @@ pub(crate) enum Independent {
     Dv(usize),
 }
 impl Independent {
-    fn packet(&self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
+    fn packet(&self, data: &[u8], out: &mut crate::surround::Pcm) -> Option<()> {
         match self {
             Self::Flac(d) => d.frame(data, out).map(|_| ()),
             Self::Alac(d) => d.packet(data, out),
@@ -34,7 +34,7 @@ impl Sound {
     fn latm(first: &[Vec<u8>]) -> Option<(Self, usize)> {
         let mut d = Box::<aac::Decoder>::default();
         let mut layout = None;
-        let mut out = crate::Pcm::default();
+        let mut out = crate::surround::Pcm::default();
         first
             .iter()
             .find(|b| d.latm(b, &mut layout, &mut out).is_some());
@@ -59,7 +59,7 @@ impl Sound {
                     None => continue,
                 },
             };
-            if d.packet(b, &mut crate::Pcm::default()).is_some()
+            if d.packet(b, &mut crate::surround::Pcm::default()).is_some()
                 && let Self::Aac(d, _) = &d
             {
                 rate = Some(aac::RATES[core] << d.enhanced as usize);
@@ -128,7 +128,7 @@ impl Sound {
         low: &mut mp2::Decoder,
         high: &mut mp3::Decoder,
         data: &[u8],
-        out: &mut crate::Pcm,
+        out: &mut crate::surround::Pcm,
     ) -> Option<()> {
         // A packet of some files holds several frames.
         let mut b = data;
@@ -145,7 +145,7 @@ impl Sound {
         }
         Some(())
     }
-    pub fn packet(&mut self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
+    pub fn packet(&mut self, data: &[u8], out: &mut crate::surround::Pcm) -> Option<()> {
         match self {
             Self::Aac(d, Some((i, n))) => d.packet(data, *i, *n, out),
             Self::Aac(d, None) => d.adts(data, out),

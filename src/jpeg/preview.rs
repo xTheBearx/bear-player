@@ -1,7 +1,7 @@
 //! Reduce oversized JPEGs inside the block decoder before storing samples.
 
 use super::{Component, Decoder, Frame, Media, Picture, idct};
-use crate::LIMIT;
+use crate::binary::LIMIT;
 
 pub(crate) fn photo(m: &mut Media, data: &[u8]) -> Option<Picture> {
     let mut decoder = Decoder::new();

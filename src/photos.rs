@@ -1,6 +1,6 @@
 //! Recognize standalone pictures before probing audio and video streams.
 
-use crate::{LIMIT, Media, images, index};
+use crate::{Media, binary::LIMIT, images, index};
 use std::{io::Read, path::Path, sync::Arc};
 
 mod animation;

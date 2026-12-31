@@ -16,9 +16,9 @@ pub(crate) fn verify(data: &[u8]) -> Option<()> {
     let mut bytes = data.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     loop {
         crate::index::active()?;
-        let len = crate::be(bytes, 0)?;
+        let len = crate::binary::be(bytes, 0)?;
         let payload = bytes.get(4..8 + len)?;
-        let expected = crate::be(bytes, 8 + len)? as u32;
+        let expected = crate::binary::be(bytes, 8 + len)? as u32;
         if crc(payload.iter().copied()) != expected {
             return None;
         }
@@ -126,7 +126,7 @@ pub fn encode_photo(
     out: impl Write,
     (w, h): (usize, usize),
     rgb: &[u8],
-    photo: &crate::Photo,
+    photo: &crate::photos::Photo,
 ) -> io::Result<()> {
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -196,7 +196,7 @@ fn exported_photos_keep_transparency_and_word_precision() {
     let words = [1234, 1235, 1236, 256, 0, 65535, 0, 65535];
     for depth in [8, 16] {
         let mut out = vec![];
-        let mut photo = crate::Photo {
+        let mut photo = crate::photos::Photo {
             depth,
             alpha: vec![1, 255],
             ..Default::default()

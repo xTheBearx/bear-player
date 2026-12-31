@@ -1,5 +1,7 @@
 // Decode spectral band replication and parametric stereo for AAC.
+mod complex;
 mod ps;
+use complex::{Complex, Slot, conj, mul, norm, scale, sub};
 // MPEG-4 Audio SBR. Frequency boundaries use 64-channel QMF bins.
 use super::{
     bits::Bits,
@@ -230,8 +232,6 @@ impl Sbr {
         (pcm, stereo)
     }
 }
-type Complex = [f64; 2];
-type Slot = [Complex; 64];
 fn phase(k: usize, n: usize, size: f64, shift: f64) -> Complex {
     let angle = PI * (k as f64 + 0.5) * (2. * n as f64 - shift) / size;
     [angle.cos(), angle.sin()]
@@ -264,21 +264,6 @@ struct Bank {
     attack: bool,
     smoothing: std::collections::VecDeque<[[f64; 2]; 64]>,
     clock: usize,
-}
-fn mul([a, b]: Complex, [c, d]: Complex) -> Complex {
-    [a * c - b * d, a * d + b * c]
-}
-fn conj([a, b]: Complex) -> Complex {
-    [a, -b]
-}
-fn norm([a, b]: Complex) -> f64 {
-    a * a + b * b
-}
-fn scale([a, b]: Complex, x: f64) -> Complex {
-    [a * x, b * x]
-}
-fn sub([a, b]: Complex, [c, d]: Complex) -> Complex {
-    [a - c, b - d]
 }
 // Fit two complex predictors to the previous two low-band time slots.
 // Discard unstable solutions instead of amplifying an ill-conditioned band.

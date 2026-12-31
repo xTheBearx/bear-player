@@ -1,6 +1,26 @@
 //! Trace and rasterize the line segments of a glyph.
+use super::coverage::cover;
+use super::data::{short, signed};
 
-use super::*;
+const POINTS: usize = 20_000;
+const SIDE: f32 = 1024.;
+
+pub(super) type Point = [f32; 2];
+
+/// The place and the size of a drawn letter.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Metrics {
+    /// Left edge relative to the pen position, in pixels.
+    pub xmin: i32,
+    /// The lowest row, counted from the baseline upwards.
+    pub ymin: i32,
+    /// Width of the rasterised glyph in pixels.
+    pub width: usize,
+    /// Height of the rasterised glyph in pixels.
+    pub height: usize,
+    /// Horizontal distance in pixels to advance the pen for the next glyph.
+    pub advance_width: f32,
+}
 
 /// Draws a TrueType glyph that has points of its own.
 pub(super) fn simple(

@@ -46,7 +46,7 @@ fn frame_with_missing_reservoir_is_silent_and_retains_tail() {
     frame.resize(21, 0);
     frame.extend([0xa5; 520]);
     let mut decoder = Decoder::default();
-    let mut out = crate::Pcm::default();
+    let mut out = crate::surround::Pcm::default();
     decoder.frame(&frame, &mut out).unwrap();
     assert_eq!(decoder.reservoir.as_slice(), &[0xa5; 511]);
     assert_eq!(out.len(), 1152);
@@ -59,7 +59,7 @@ fn header_without_a_channel_mode_is_incomplete() {
     assert!(gapless(&frame).is_none());
     assert!(
         Decoder::default()
-            .frame(&frame, &mut crate::Pcm::default())
+            .frame(&frame, &mut crate::surround::Pcm::default())
             .is_none()
     );
 }

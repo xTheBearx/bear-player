@@ -239,6 +239,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/avc/tests.rs`](../src/avc/tests.rs) | Damaged streams and starts in the middle. |
 | [`src/avc/transform.rs`](../src/avc/transform.rs) | Inverse transforms, ITU-T H.264 section 8.5. |
 | [`src/avc/vlc.rs`](../src/avc/vlc.rs) | Variable length residual blocks, ITU-T H.264 section 9.2. |
+| [`src/binary.rs`](../src/binary.rs) | Read integer fields and bounded container chunks without owning a decoder. |
 | [`src/bitmap/pgs.rs`](../src/bitmap/pgs.rs) | PGS palette updates, object fragments and timed display sets. |
 | [`src/bitmap.rs`](../src/bitmap.rs) | External bitmap subtitle tracks. |
 | [`src/bits.rs`](../src/bits.rs) | A leading one preserves the length of each prefix, including leading zeroes. |
@@ -263,7 +264,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/coeff.rs`](../src/coeff.rs) | MPEG audio synthesis window and decoder coefficients. |
 | [`src/color/conversion.rs`](../src/color/conversion.rs) | Convert planar signals and tone map HDR for an SDR display. |
 | [`src/color/parallel.rs`](../src/color/parallel.rs) | Process independent output rows without nesting decoder thread pools. |
-| [`src/color.rs`](../src/color.rs) | Planar 4:2:0, limited-range BT.601. |
+| [`src/color/rows.rs`](../src/color/rows.rs) | Planar 4:2:0, limited-range BT.601. |
+| [`src/color.rs`](../src/color.rs) | Planar storage, colour metadata and conversion for decoded pictures. |
 | [`src/com.rs`](../src/com.rs) | What the interfaces of Direct3D have in common. |
 | [`src/containers.rs`](../src/containers.rs) | Select container readers and configure picture decoding for Media. |
 | [`src/dash.rs`](../src/dash.rs) | Static, single-period MPEG-DASH manifests. |
@@ -329,6 +331,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/card/direct3d11/shared.rs`](../src/desktop/card/direct3d11/shared.rs) | Borrow D3D11 NV12 and P010 textures without mapping their pixels. |
 | [`src/desktop/card/direct3d11.rs`](../src/desktop/card/direct3d11.rs) | Render local uploads and shared decoder textures on SDL's D3D11 device. |
 | [`src/desktop/card/direct3d9.rs`](../src/desktop/card/direct3d9.rs) | Direct3D 9, which SDL prefers on Windows. |
+| [`src/desktop/card/opengl/bindings.rs`](../src/desktop/card/opengl/bindings.rs) | Load OpenGL functions and configure 2D textures for uploads and EGL imports. |
 | [`src/desktop/card/opengl/dma.rs`](../src/desktop/card/opengl/dma.rs) | Borrow VA-API DMA-BUF planes as ordinary OpenGL textures through EGL. |
 | [`src/desktop/card/opengl.rs`](../src/desktop/card/opengl.rs) | OpenGL 2 or later. |
 | [`src/desktop/card.rs`](../src/desktop/card.rs) | Colours that SDL cannot convert, such as high dynamic range, are converted by a program on the graphics card. |
@@ -368,6 +371,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/gallery.rs`](../src/desktop/gallery.rs) | Browse a local photo folder without blocking playback or replacing a queue. |
 | [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat. |
 | [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the embedded orange Bear Player mark with transparent rounded corners. |
+| [`src/desktop/integration/protocol.rs`](../src/desktop/integration/protocol.rs) | Media commands and playback state exchanged with the desktop. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
 | [`src/desktop/keys/catalog.rs`](../src/desktop/keys/catalog.rs) | A single source for shortcut dispatch, menu labels and offline Help. |
 | [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |
@@ -551,6 +555,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/font/cmap.rs`](../src/font/cmap.rs) | Select Unicode mappings and resolve glyph indices without rasterizing. |
 | [`src/font/composite.rs`](../src/font/composite.rs) | Interpret TrueType component transforms with shared depth and work bounds. |
 | [`src/font/coverage.rs`](../src/font/coverage.rs) | Accumulate glyph edge coverage for one row of pixels. |
+| [`src/font/data.rs`](../src/font/data.rs) | Read checked font table records and variable-width Compact Font Format indices. |
 | [`src/font/outlines.rs`](../src/font/outlines.rs) | Trace and rasterize the line segments of a glyph. |
 | [`src/font/tests.rs`](../src/font/tests.rs) | Check font parsing, layout and glyph rendering. |
 | [`src/font.rs`](../src/font.rs) | Letters of TrueType and OpenType fonts. |
@@ -619,6 +624,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/images.rs`](../src/images.rs) | Decode bitmap and compressed images into player frames. |
 | [`src/index.rs`](../src/index.rs) | A cache miss always falls back to probing. |
 | [`src/inflate.rs`](../src/inflate.rs) | RFC 1951. |
+| [`src/inspection.rs`](../src/inspection.rs) | Describe decoded frames and block measurements without a playback dependency. |
 | [`src/isolation/linux.rs`](../src/isolation/linux.rs) | Linux decoder process. |
 | [`src/isolation/mod.rs`](../src/isolation/mod.rs) | A fresh copy of this executable per open file. |
 | [`src/isolation/windows/launch.rs`](../src/isolation/windows/launch.rs) | Keep AppContainer attributes and child handles alive throughout process creation. |
@@ -632,6 +638,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/jpeg/tests.rs`](../src/jpeg/tests.rs) | JPEG progressive scans and restart marker regressions. |
 | [`src/jpeg.rs`](../src/jpeg.rs) | ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion JPEG arrangements of AVI and QuickTime. |
 | [`src/lib.rs`](../src/lib.rs) | Local media decoding, playback, repair and inspection for Bear Player. |
+| [`src/main/devices.rs`](../src/main/devices.rs) | Exercise player-level device loss and recovery with SDL's dummy driver. |
 | [`src/main/shortcuts.rs`](../src/main/shortcuts.rs) | Playback, queue navigation and audio shortcuts. |
 | [`src/main/tests.rs`](../src/main/tests.rs) | Exercise transport commands and audio devices through dummy SDL drivers. |
 | [`src/main/transport.rs`](../src/main/transport.rs) | Drive the audio queue, position and input controls on the SDL thread. |
@@ -809,6 +816,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/rtp/tests.rs`](../src/rtp/tests.rs) | RTP packet reorder, wraparound and timeout regressions. |
 | [`src/rtp.rs`](../src/rtp.rs) | RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams. |
 | [`src/rtp_avc.rs`](../src/rtp_avc.rs) | RFC 6184 non-interleaved packetization. |
+| [`src/sbr/complex.rs`](../src/sbr/complex.rs) | Complex samples and arithmetic shared by SBR and parametric stereo. |
 | [`src/sbr/header.rs`](../src/sbr/header.rs) | SBR frequency tables, low-band patches and envelope time grids. |
 | [`src/sbr/levels.rs`](../src/sbr/levels.rs) | Read SBR energy and noise envelopes with independent delta histories. |
 | [`src/sbr/ps/hybrid.rs`](../src/sbr/ps/hybrid.rs) | Hybrid filter bank for the low QMF bands. |
@@ -817,6 +825,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/sbr/tests.rs`](../src/sbr/tests.rs) | Small, deterministic SBR payloads for coupled gains and frame state. |
 | [`src/sbr.rs`](../src/sbr.rs) | Decode spectral band replication and parametric stereo for AAC. |
 | [`src/shape.rs`](../src/shape.rs) | The shape of the pixels. |
+| [`src/simd/filter.rs`](../src/simd/filter.rs) | Shared filter input, rounding and scalar tail for all CPU paths. |
 | [`src/simd/x86.rs`](../src/simd/x86.rs) | AVX2 two-tap sums and scalar tail handling for arbitrary line widths. |
 | [`src/simd.rs`](../src/simd.rs) | Runtime selection of wider vector instructions. |
 | [`src/stream/tests.rs`](../src/stream/tests.rs) | Check frame counts and absolute offsets for fixed-stride streams. |

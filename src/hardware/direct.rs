@@ -4,7 +4,7 @@
 use super::Surface;
 use crate::codec::{Drawn, Pixels};
 use crate::color::{Chroma, Signal};
-use crate::{Card, Media, Planes};
+use crate::{Media, color::Card, color::Planes};
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 use std::sync::Arc;

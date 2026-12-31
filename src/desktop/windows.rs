@@ -1,6 +1,6 @@
 // A hidden top-level window receives tray callbacks and the shell's
 // TaskbarCreated broadcast. Leave foreground media keys to SDL.
-use super::{Command, State};
+use super::protocol::{Command, State};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,

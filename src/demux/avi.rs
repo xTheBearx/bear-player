@@ -4,7 +4,7 @@ use super::{
     start::{Index, Walk},
     *,
 };
-use crate::{le, short, wave_format};
+use crate::{binary::le, binary::short, binary::wave_format};
 mod finish;
 mod indexes;
 mod streams;
@@ -97,7 +97,7 @@ fn groups(b: &[u8]) -> Option<Vec<(u64, usize)>> {
     list.map(entry).collect()
 }
 fn info(layout: &mut Layout, data: &[u8]) {
-    for (k, v) in crate::chunks(data, false) {
+    for (k, v) in crate::binary::chunks(data, false) {
         let name = match k {
             b"ISFT" => "Encoder",
             b"INAM" => "Title",
@@ -285,7 +285,7 @@ impl Reader {
         } = self;
         if let Some((mut t, s)) = describe(data) {
             t.id = layout.tracks.len();
-            let mut lists = crate::chunks(data, false);
+            let mut lists = crate::binary::chunks(data, false);
             let list = lists.find(|c| c.0 == b"indx").and_then(|c| groups(c.1));
             more.extend(list.unwrap_or_default());
             layout.tracks.push(t);

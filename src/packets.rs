@@ -264,7 +264,7 @@ impl Compressed {
             };
             if self
                 .ad
-                .adts(&read(f, at, n)?, &mut crate::Pcm::default())
+                .adts(&read(f, at, n)?, &mut crate::surround::Pcm::default())
                 .is_some()
             {
                 break;
@@ -445,7 +445,7 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     if s.count() > LIMIT / 8 {
         return None;
     }
-    let mut all = crate::Pcm::with_capacity(s.count());
+    let mut all = crate::surround::Pcm::with_capacity(s.count());
     while all.len() < s.count() {
         s.load(&mut r, m, all.len())?;
         all.append(&mut m.samples);

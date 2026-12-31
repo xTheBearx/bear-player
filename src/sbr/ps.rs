@@ -1,6 +1,8 @@
 // MPEG-4 parametric stereo. Parameters are decoded in their transmitted
 // resolution and interpolated in the hybrid subband domain.
-use super::{Bits, Complex, PI, Slot, mul, scale, sub};
+use super::complex::{Complex, Slot, conj, mul, norm, scale, sub};
+use crate::bits::Bits;
+use std::f64::consts::PI;
 const MAP20: &[usize] = &[
     1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14, 15, 15, 15, 16, 16, 16, 16, 17, 17,
     17, 17, 17, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19, 19,
@@ -363,12 +365,12 @@ impl Phase {
                     z[0] += w * angle.cos();
                     z[1] += w * angle.sin();
                 }
-                *z = scale(*z, 1. / super::norm(*z).sqrt());
+                *z = scale(*z, 1. / norm(*z).sqrt());
             }
         }
         Some(
             (0..n)
-                .map(|i| [phase[1][i], mul(phase[1][i], super::conj(phase[0][i]))])
+                .map(|i| [phase[1][i], mul(phase[1][i], conj(phase[0][i]))])
                 .collect(),
         )
     }
@@ -409,6 +411,6 @@ mod tests {
         let mut time = Bits::new(&[0xf0]);
         let second = phase.decode(&mut time, 1).unwrap();
         assert!(second[0][1][1] < first[0][1][1]);
-        assert!((super::super::norm(second[0][1]) - 1.).abs() < 1e-9);
+        assert!((norm(second[0][1]) - 1.).abs() < 1e-9);
     }
 }

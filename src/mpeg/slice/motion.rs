@@ -1,5 +1,7 @@
 //! Apply one direction of frame, field or dual-prime prediction.
-use super::*;
+use crate::mpeg::{
+    Block, Coded, Current, FRAME, From, Lines, Motion, Prediction, TOP, Vector, other,
+};
 
 pub(super) struct Direction {
     kind: usize,

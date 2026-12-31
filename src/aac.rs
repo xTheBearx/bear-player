@@ -1,7 +1,8 @@
 // MPEG-4 AAC: Main, Low Complexity and Long Term Prediction profiles with
 // 1024 or 960 coefficients and any channel arrangement.
 use super::{
-    LIMIT, Media,
+    Media,
+    binary::LIMIT,
     bits::Bits,
     coeff::{BAND128, BAND1024},
     mix::{self, Gains, Speaker},

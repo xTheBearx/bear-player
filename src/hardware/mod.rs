@@ -11,7 +11,7 @@ pub use d3d11::SharedTexture;
 #[cfg(windows)]
 type DmaBuffers = Arc<SharedTexture>;
 #[cfg(target_os = "linux")]
-type DmaBuffers = [crate::DmaPlane; 2];
+type DmaBuffers = [crate::hardware::direct::DmaPlane; 2];
 use crate::Media;
 mod offers;
 pub(crate) use offers::deliver;

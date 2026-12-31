@@ -14,7 +14,7 @@ impl Current {
             }
         })
     }
-    fn inspect_blocks(&self) -> Vec<crate::BlockInfo> {
+    fn inspect_blocks(&self) -> Vec<crate::inspection::BlockInfo> {
         let (sps, motion) = (&self.sps, &self.canvas.motion[0]);
         let bias = 6 * (sps.depth[0] as i16 - 8);
         // Separate fields and mixed pairs have different spatial grids.
@@ -23,7 +23,7 @@ impl Current {
         let grid = grid.filter(|_| !(self.h.field() || sps.mbaff));
         grid.map_or(vec![], |grid| {
             (0..grid.qp.len())
-                .map(|mb| crate::BlockInfo {
+                .map(|mb| crate::inspection::BlockInfo {
                     qp: grid.qp[mb] as i16 - bias,
                     // The central block stands for the macroblock.
                     motion: std::array::from_fn(|l| {
@@ -37,9 +37,9 @@ impl Current {
         })
     }
     /// Describe the picture for the inspector.
-    pub(super) fn inspect(&self) -> crate::FrameInfo {
+    pub(super) fn inspect(&self) -> crate::inspection::FrameInfo {
         let sps = &self.sps;
-        crate::FrameInfo {
+        crate::inspection::FrameInfo {
             kind: match self.kinds {
                 _ if self.h.idr => "IDR",
                 [_, true] => "B",

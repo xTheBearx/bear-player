@@ -2,7 +2,7 @@
 // D-Bus. A thread of its own talks to the bus, so that the window never waits
 // for it. Both sides meet in `Desk`: the window leaves what it plays there and
 // takes the commands of others.
-use super::{Command, State};
+use super::protocol::{Command, State};
 use std::{
     collections::BTreeMap,
     future::poll_fn,
@@ -322,7 +322,7 @@ impl Tray {
 }
 /// The icon in two sizes as rows of alpha, red, green and blue.
 fn pictures() -> Vec<(i32, i32, Vec<u8>)> {
-    let Some((rgba, n)) = super::icon() else {
+    let Some((rgba, n)) = crate::desktop::icon::icon() else {
         return vec![];
     };
     let scaled = |size: usize| {

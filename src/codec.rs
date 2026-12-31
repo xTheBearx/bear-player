@@ -2,13 +2,15 @@
 // order. Sound packets append their sample frames.
 use crate::{
     Media, aac, ac3, alac, av1, avc,
+    binary::le,
+    binary::short,
     camera::{dv, prores, vc3},
     demux::{Codec, Track, frames, raw},
     dts, ffv1, flac,
     hardware::Session,
-    hevc, huffyuv, images, jpeg, le, mp2, mp3, mpeg, mpeg4, opus, pcm,
+    hevc, huffyuv, images, jpeg, mp2, mp3, mpeg, mpeg4, opus, pcm,
     pool::{Crew, Ticket},
-    short, theora, vorbis, vp6, vp8, vp9, vvc,
+    theora, vorbis, vp6, vp8, vp9, vvc,
     wmv::vc1,
 };
 mod audio;
@@ -45,7 +47,7 @@ pub(crate) struct Shot {
     pub pixels: Option<Pixels>,
     /// The field that is shown first, for interlaced pictures.
     pub field: Option<usize>,
-    pub info: Option<std::sync::Arc<crate::FrameInfo>>,
+    pub info: Option<std::sync::Arc<crate::inspection::FrameInfo>>,
 }
 type Draw = Box<dyn FnOnce() -> Option<Drawn> + Send>;
 pub(crate) enum Pixels {
@@ -53,7 +55,7 @@ pub(crate) enum Pixels {
     /// Pictures passed over on the way to another are not converted.
     Raw(Draw),
     #[cfg(any(windows, target_os = "linux"))]
-    Direct(crate::DirectFrame),
+    Direct(crate::hardware::direct::DirectFrame),
 }
 impl Shot {
     /// Set the picture, now if it is wanted. `draw` queues it in some media.

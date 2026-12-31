@@ -118,13 +118,13 @@ impl Current {
         }
         Some(())
     }
-    fn inspect_block(&self, side: &Side, cols: usize, i: usize) -> crate::BlockInfo {
+    fn inspect_block(&self, side: &Side, cols: usize, i: usize) -> crate::inspection::BlockInfo {
         let pic = &self.pic;
         let (x, y) = (i % cols * 16 + 8, i / cols * 16 + 8);
         let at = pic.cell(x.min(self.p.w - 1), y.min(self.p.h - 1));
         let m = pic.motion[at];
         let u = side.unit(0, at);
-        crate::BlockInfo {
+        crate::inspection::BlockInfo {
             qp: u.qp as i16,
             // Quarter samples, as in other formats.
             motion: std::array::from_fn(|k| {
@@ -134,7 +134,7 @@ impl Current {
         }
     }
     /// Describe the picture for the frame inspector, by 16x16 blocks.
-    pub fn info(&self, side: &Side) -> Arc<crate::FrameInfo> {
+    pub fn info(&self, side: &Side) -> Arc<crate::inspection::FrameInfo> {
         let pic = &self.pic;
         let (cols, rows) = (self.p.w.div_ceil(16), self.p.h.div_ceil(16));
         let blocks = (0..cols * rows)
@@ -142,7 +142,7 @@ impl Current {
             .collect();
         let kind = pic.slices.iter().map(|s| s.kind).min().unwrap_or(I);
         let crop = self.p.crop(&self.s).unwrap_or_default();
-        Arc::new(crate::FrameInfo {
+        Arc::new(crate::inspection::FrameInfo {
             kind: match kind {
                 B => "B",
                 1 => "P",

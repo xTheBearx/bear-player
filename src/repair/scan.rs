@@ -5,7 +5,7 @@ mod detect;
 mod matroska;
 mod units;
 use crate::{
-    be,
+    binary::be,
     demux::{Codec, Input, frames, number},
     index,
 };

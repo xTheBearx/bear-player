@@ -3,7 +3,7 @@
 // Values 0 and 1 terminate and escape, respectively. The remaining
 // entries pack a run and an 8-bit (9-bit for 108..111) magnitude, plus
 // one. Book 17 is the AAC scale VLC and 112 codes high-band gain deltas.
-use crate::{LIMIT, Media, aac, bits::Bits, le, short};
+use crate::{Media, aac, binary::LIMIT, binary::le, binary::short, bits::Bits};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 mod block;

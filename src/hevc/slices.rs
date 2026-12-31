@@ -168,7 +168,7 @@ impl Decoder {
                 },
             )?;
         }
-        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::LIMIT {
+        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::binary::LIMIT {
             return None;
         }
 

@@ -1,6 +1,6 @@
 // Experimental WMA Voice ten- and sixteen-pole noise, fixed and adaptive speech frames.
 // The numerical estimates and their derivation live in tests/voice_calibration.py.
-use crate::{LIMIT, Media, bits::Bits, le, short};
+use crate::{Media, binary::LIMIT, binary::le, binary::short, bits::Bits};
 use std::{
     f64::consts::PI,
     io::{Cursor, Read, Seek, SeekFrom},
@@ -243,7 +243,7 @@ impl Synth {
         &mut self,
         g: &Group,
         alternate: bool,
-        mut out: Option<&mut crate::Pcm>,
+        mut out: Option<&mut crate::surround::Pcm>,
     ) -> Option<()> {
         let vectors = self.filters(g, alternate);
         let mut adaptive = g.adaptive.iter();

@@ -15,8 +15,10 @@ mod alac;
 mod asf;
 pub mod av1;
 mod avc;
+mod binary;
 /// External PGS and VobSub bitmap subtitles and their display geometry.
 pub mod bitmap;
+use binary::{LIMIT, be, le, short, wave_format};
 mod bits;
 mod camera;
 /// Chapter times and titles from containers and text sidecars.
@@ -139,33 +141,8 @@ mod wmapro;
 mod wmavoice;
 mod wmv;
 pub use timing::Timeline;
-/// Decoder measurements for one 16 × 16 cell in a picture's inspection grid.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct BlockInfo {
-    /// Quantisation parameter at the sampled block, in codec units.
-    pub qp: i16,
-    /// Horizontal and vertical motion in quarter pixels for each reference
-    /// list. An unused list has no vector.
-    pub motion: [Option<[i32; 2]>; 2],
-    /// Large-block indicator from the AVC transform or HEVC coding depth.
-    pub large: bool,
-}
-/// Per-picture decoder information collected when inspection is enabled.
-#[derive(Clone, Debug)]
-pub struct FrameInfo {
-    /// Picture type such as I, P, B or IDR.
-    pub kind: &'static str,
-    /// Encoded picture size in bytes, or zero when unavailable.
-    pub bytes: usize,
-    /// Luma precision in bits per sample.
-    pub depth: usize,
-    /// Number of 16-pixel cells in a row of the coded grid.
-    pub cols: usize,
-    /// Left and top offsets of the visible picture in coded pixels.
-    pub crop: [usize; 2],
-    /// Row-major cell samples. Some interlaced pictures omit the grid.
-    pub blocks: Vec<BlockInfo>,
-}
+mod inspection;
+pub use inspection::{BlockInfo, FrameInfo};
 /// Decoded media and its playback state. Streaming sources can retain open
 /// files and decoders. Use the playback methods to load data beyond the
 /// buffered frames and samples.
@@ -213,62 +190,6 @@ pub struct Media {
     radio: Option<Box<network::Radio>>,
     hls: Option<network::hls::Live>,
     temporary: Option<network::Temp>,
-}
-const LIMIT: usize = 512 * 1024 * 1024;
-fn le(b: &[u8], p: usize) -> Option<usize> {
-    Some(u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
-}
-fn be(b: &[u8], p: usize) -> Option<usize> {
-    Some(u32::from_be_bytes(b.get(p..p + 4)?.try_into().ok()?) as usize)
-}
-// WAVEFORMATEXTENSIBLE wraps the codec tag in a subtype GUID. Keep
-// codec-specific bytes after the 22-byte extension, including WMA flags.
-fn wave_format(f: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
-    if short(f, 0)? != 0xfffe {
-        return Some(std::borrow::Cow::Borrowed(f));
-    }
-    let extra = short(f, 16)?.checked_sub(22)?;
-    if f.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] {
-        return None;
-    }
-    let mut fmt = f[..18].to_vec();
-    fmt[..2].copy_from_slice(&f[24..26]);
-    fmt[16..18].copy_from_slice(&(extra as u16).to_le_bytes());
-    fmt.extend_from_slice(f.get(40..40 + extra)?);
-    Some(std::borrow::Cow::Owned(fmt))
-}
-
-#[test]
-fn extended_wave_subtype_preserves_private_data() {
-    let mut header = [0u8; 58];
-    header[..2].copy_from_slice(&0xfffeu16.to_le_bytes());
-    header[16] = 40;
-    header[24..40].copy_from_slice(&[98, 1, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
-    header[54] = 64;
-    let f = wave_format(&header).unwrap();
-    assert_eq!(short(&f, 0), Some(0x162));
-    assert_eq!(short(&f, 16), Some(18));
-    assert_eq!(f[18..], header[40..]);
-    for n in 2..header.len() {
-        assert!(wave_format(&header[..n]).is_none());
-    }
-    header[16] = 21;
-    assert!(wave_format(&header).is_none());
-    header[16] = 40;
-    header[39] ^= 1;
-    assert!(wave_format(&header).is_none());
-}
-
-fn short(b: &[u8], p: usize) -> Option<usize> {
-    Some(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
-}
-fn chunks(mut b: &[u8], big: bool) -> impl Iterator<Item = (&[u8], &[u8])> {
-    std::iter::from_fn(move || {
-        let n = if big { be(b, 4)? } else { le(b, 4)? };
-        let pair = (&b[..4], b.get(8..8 + n)?);
-        b = b.get(8 + n + n % 2..).unwrap_or_default();
-        Some(pair)
-    })
 }
 impl Default for Media {
     fn default() -> Self {

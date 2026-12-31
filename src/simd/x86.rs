@@ -1,5 +1,5 @@
 //! AVX2 two-tap sums and scalar tail handling for arbitrary line widths.
-use super::*;
+use super::filter::{Input, Round, weigh_line};
 
 use std::arch::x86_64::*;
 struct Weights<const T: usize> {

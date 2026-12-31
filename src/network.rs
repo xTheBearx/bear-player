@@ -372,10 +372,14 @@ impl Radio {
         }
         Ok((rate, len))
     }
-    fn decode_radio(&mut self, len: usize, mut rate: usize) -> Result<(crate::Pcm, usize), String> {
+    fn decode_radio(
+        &mut self,
+        len: usize,
+        mut rate: usize,
+    ) -> Result<(crate::surround::Pcm, usize), String> {
         let data = &self.bytes[self.pos..self.pos + len];
         self.pos += len;
-        let mut pcm = crate::Pcm::default();
+        let mut pcm = crate::surround::Pcm::default();
         if let Some((i, n, start, _)) = aac::header(data) {
             self.aac
                 .packet(&data[start..], i, n, &mut pcm)
@@ -398,7 +402,7 @@ impl Radio {
         }
         Ok((pcm, rate))
     }
-    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
+    fn read(&mut self) -> Result<Option<crate::surround::Pcm>, String> {
         if self.pos >= 32768 {
             self.bytes.drain(..self.pos);
             self.pos = 0
@@ -426,12 +430,12 @@ impl Media {
     /// Take buffered audio first, then read the next radio or RTP packet.
     /// Returns decoded PCM, `None` at stream end or an error message when the
     /// stream is closed or fails.
-    pub fn radio_packet(&mut self) -> Result<Option<crate::Pcm>, String> {
+    pub fn radio_packet(&mut self) -> Result<Option<crate::surround::Pcm>, String> {
         if !self.samples.is_empty() {
             return Ok(Some(std::mem::take(&mut self.samples)));
         }
         if let Some(s) = &mut self.rtp {
-            return Ok(s.read()?.map(crate::Pcm::from));
+            return Ok(s.read()?.map(crate::surround::Pcm::from));
         }
         self.radio.as_mut().ok_or("Radio closed")?.read()
     }

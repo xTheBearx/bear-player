@@ -384,8 +384,11 @@ fn ivf_header(head: &[u8]) -> Option<(Track, f64, f64)> {
         _ => return None,
     };
     let mut t = Track::new(codec, String::from_utf8_lossy(&head[8..12]));
-    let word = |i: usize| crate::le(head, i);
-    t.size = [crate::short(head, 12)?, crate::short(head, 14)?];
+    let word = |i: usize| crate::binary::le(head, i);
+    t.size = [
+        crate::binary::short(head, 12)?,
+        crate::binary::short(head, 14)?,
+    ];
     let (rate, scale) = (word(16)? as f64, word(20)? as f64);
     if rate <= 0. || scale <= 0. {
         return None;
@@ -410,10 +413,10 @@ pub fn ivf(input: &mut Input) -> Option<Layout> {
     let head = input.get(0, 32)?.to_vec();
     let mut layout = Layout::new("IVF");
     let (mut t, rate, scale) = ivf_header(&head)?;
-    let mut pos = u64::from(crate::short(&head, 6)? as u16).max(32);
+    let mut pos = u64::from(crate::binary::short(&head, 6)? as u16).max(32);
     while let Some(h) = input.get(pos, 12) {
         index::active()?;
-        let n = crate::le(h, 0)?;
+        let n = crate::binary::le(h, 0)?;
         let time = u64::from_le_bytes(h[4..12].try_into().ok()?);
         if n > 256 << 20 || t.packets.len() >= COUNT {
             layout.damaged = true;

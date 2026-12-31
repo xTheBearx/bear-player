@@ -77,7 +77,7 @@ pub(super) fn dib(f: &[u8], image: &[u8]) -> Option<Vec<u8>> {
     let size = le(f, 0)?;
     let (w, rows) = (le(f, 4)?, le(f, 8)? as i32);
     let h = rows.unsigned_abs() as usize;
-    if size < 40 || w == 0 || w.checked_mul(h)? > crate::LIMIT / 3 || f.len() < size {
+    if size < 40 || w == 0 || w.checked_mul(h)? > crate::binary::LIMIT / 3 || f.len() < size {
         return None;
     }
     let bitmap = Bitmap::header(f, size)?;

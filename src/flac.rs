@@ -1,6 +1,6 @@
 // RFC 9639. Frames are located by their checked headers, so seeking works
 // without a table and playback resumes after damaged or missing data.
-use super::{LIMIT, Media, Pcm, be, mix};
+use super::{Media, binary::LIMIT, binary::be, mix, surround::Pcm};
 use std::io::{Read, Seek, SeekFrom};
 #[derive(Clone)]
 pub(crate) struct Bits<'a> {
@@ -318,10 +318,10 @@ fn links(mut b: &[u8]) -> Option<Vec<Vec<u8>>> {
             break;
         };
         if serial.is_none() && body.starts_with(b"\x7fFLAC\x01") {
-            serial = Some(super::le(b, 14)?);
+            serial = Some(super::binary::le(b, 14)?);
             links.push(vec![]);
         }
-        if serial == super::le(b, 14) {
+        if serial == super::binary::le(b, 14) {
             links.last_mut()?.extend_from_slice(body);
             if b[5] & 4 != 0 {
                 serial = None

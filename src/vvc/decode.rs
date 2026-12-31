@@ -67,7 +67,7 @@ impl Decoder {
             };
             m.dimensions(w, height, fps)?;
         }
-        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::LIMIT {
+        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::binary::LIMIT {
             return None;
         }
         Layout::new(s, p)

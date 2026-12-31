@@ -3,11 +3,8 @@
 // part of a file, so they tell which pictures of two parts are the same.
 use super::*;
 use crate::{
-    demux::{Holes, start::search},
-    movie::{
-        quick::{Facts, rest},
-        whole_name,
-    },
+    demux::start::search,
+    movie::quick::{Facts, rest},
 };
 use std::{
     path::PathBuf,
@@ -142,7 +139,13 @@ impl Parser {
     }
 }
 mod startup;
-pub(crate) use startup::quick;
+/// Open a file by its first seconds. None if that is not possible.
+pub(crate) fn quick(path: &Path, least: u64) -> Option<Media> {
+    let q = Quick::open(path, least)?;
+    let mut video = q.part()?;
+    video.quick = Some(Box::new(q));
+    Media::wmv(path, video)
+}
 
 impl Quick {
     /// Read from a place shortly before a time on.

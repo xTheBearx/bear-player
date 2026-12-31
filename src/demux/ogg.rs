@@ -1,7 +1,7 @@
 // Ogg with video, sound and OGM headers. Pages are checked and damaged ones
 // passed over; the positions they carry give the times after a gap.
 use super::{start::Walk, *};
-use crate::{details, flac, le, short, theora, vorbis};
+use crate::{binary::le, binary::short, details, flac, theora, vorbis};
 mod headers;
 mod page;
 #[derive(Clone)]

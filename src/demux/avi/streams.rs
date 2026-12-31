@@ -255,8 +255,21 @@ fn audio_track(s: &mut State, f: &[u8]) -> Option<Track> {
 
     Some(t)
 }
+fn auxiliary_track(kind: &[u8]) -> Track {
+    Track::new(
+        Codec::Other(match kind {
+            b"txts" => "Subtitles".into(),
+            _ => "Data".into(),
+        }),
+        String::from_utf8_lossy(kind),
+    )
+}
 pub(super) fn describe(b: &[u8]) -> Option<(Track, State)> {
-    let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
+    let find = |key: &[u8]| {
+        crate::binary::chunks(b, false)
+            .find(|c| c.0 == key)
+            .map(|c| c.1)
+    };
     let h = find(b"strh")?;
     let f = find(b"strf")?;
 
@@ -272,13 +285,7 @@ pub(super) fn describe(b: &[u8]) -> Option<(Track, State)> {
         }
 
         b"auds" => audio_track(&mut s, f)?,
-        _ => Track::new(
-            Codec::Other(match kind {
-                b"txts" => "Subtitles".into(),
-                _ => "Data".into(),
-            }),
-            String::from_utf8_lossy(kind),
-        ),
+        _ => auxiliary_track(kind),
     };
     if let Some(n) = find(b"strn") {
         t.name = String::from_utf8_lossy(n).trim_matches('\0').into()

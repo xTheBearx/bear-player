@@ -1,5 +1,8 @@
 //! CFF Type 2 charstring interpreter for the caption rasterizer.
-use super::{COMMANDS, Pen, Point, entry, long, short, signed};
+use super::data::{entry, long, short, signed};
+use super::outlines::{Pen, Point};
+
+const COMMANDS: usize = 100_000;
 /// Runs the drawing commands of a glyph.
 pub(super) struct Run<'a> {
     pub(super) b: &'a [u8],

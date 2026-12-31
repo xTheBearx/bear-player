@@ -134,24 +134,10 @@ pub(crate) fn sums8<const N: usize, const T: usize>(
     }
     sum
 }
-/// How a weighted sum becomes a result: `(sum + half) >> shift`, kept in a
-/// range.
-#[derive(Clone, Copy)]
-pub(crate) struct Round {
-    pub half: i32,
-    pub shift: u32,
-    pub range: [i16; 2],
-}
-impl Round {
-    /// Without a range.
-    pub fn by(half: i32, shift: u32) -> Self {
-        Self {
-            half,
-            shift,
-            range: [i16::MIN, i16::MAX],
-        }
-    }
-}
+mod filter;
+pub(crate) use filter::Round;
+use filter::{Input, weigh_line};
+
 wide! {
     /// The same as `weigh` for samples of 8 bits, in sums of 16 bits. The
     /// taps add up to `gain`.
@@ -195,7 +181,6 @@ pub(crate) fn signed_mut(v: &mut [u16]) -> &mut [i16] {
     unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr().cast(), v.len()) }
 }
 
-type Input<'a, const T: usize> = (&'a [i16], (usize, usize), &'a [i16; T]);
 #[cfg(target_arch = "x86_64")]
 mod x86;
 /// Weighted sums of `T` values, an even number, which lie `step` apart in
@@ -217,22 +202,6 @@ pub(crate) fn weigh<const T: usize>(
     for (y, o) in out.chunks_mut(out_stride).take(h).enumerate() {
         let r: [&[i16]; T] = std::array::from_fn(|t| &src[y * stride + t * step..][..w]);
         weigh_line(&r, taps, (&mut o[..w], 0), to)
-    }
-}
-/// One line of the above from a column on.
-#[inline(always)]
-fn weigh_line<const T: usize>(
-    r: &[&[i16]; T],
-    taps: &[i16; T],
-    (out, start): (&mut [i16], usize),
-    to: Round,
-) {
-    for (x, o) in out.iter_mut().enumerate().skip(start) {
-        let mut sum = to.half;
-        for t in 0..T {
-            sum += taps[t] as i32 * r[t][x] as i32
-        }
-        *o = ((sum >> to.shift) as i16).clamp(to.range[0], to.range[1])
     }
 }
 #[cfg(test)]

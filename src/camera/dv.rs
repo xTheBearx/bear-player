@@ -313,7 +313,7 @@ impl Voice {
     }
 }
 /// Unpack one pair of channels of a frame.
-pub(crate) fn sound(b: &[u8], pair: usize, out: &mut crate::Pcm) -> Option<()> {
+pub(crate) fn sound(b: &[u8], pair: usize, out: &mut crate::surround::Pcm) -> Option<()> {
     let s = system(b, Some(b.len()))?;
     let v = voice(b, s)?;
     let (channel, list) = v.pair(s, pair)?;

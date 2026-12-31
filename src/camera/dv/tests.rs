@@ -77,7 +77,7 @@ fn audio_frame(fifty: bool) -> Vec<u8> {
 fn sound_samples_have_places() {
     for fifty in [false, true] {
         let b = audio_frame(fifty);
-        let mut out = crate::Pcm::default();
+        let mut out = crate::surround::Pcm::default();
         sound(&b, 0, &mut out).unwrap();
         assert_eq!(out.len(), if fifty { 1920 } else { 1602 });
         let level = 0x4040 as f32 / 32768.;

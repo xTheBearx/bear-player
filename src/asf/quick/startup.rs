@@ -1,5 +1,13 @@
 //! Establish the shared ASF timeline and sample it for seek support.
-use super::*;
+use super::Quick;
+use crate::{
+    asf::{Film, HEADER, Parser},
+    demux::{Holes, Input},
+    movie::whole_name,
+    short,
+    system::MediaFile as File,
+};
+use std::{path::Path, sync::Arc};
 
 fn start(path: &Path, least: u64) -> Option<(Input, Film, usize)> {
     if whole_name(&path.file_name()?.to_string_lossy()).1 {
@@ -22,28 +30,28 @@ fn start(path: &Path, least: u64) -> Option<(Input, Film, usize)> {
     Some((input, film, tag))
 }
 
-/// Open a file by its first seconds. None if that is not possible.
-pub(crate) fn quick(path: &Path, least: u64) -> Option<Media> {
-    let (input, film, tag) = start(path, least)?;
-    let mut q = Quick {
-        film,
-        input,
-        path: path.into(),
-        origin: 0,
-        end: 0.,
-        marks: None,
-        inside: false,
-        done: false,
-        whole: None,
-        stop: Arc::default(),
-    };
-    let first = q.prime()?;
-    // These begin at any place without the sound before it.
-    let free = matches!(tag, 1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x161 | 0x2000);
-    q.survey(first, free)?;
-    let mut video = q.part()?;
-    video.quick = Some(Box::new(q));
-    Media::wmv(path, video)
+impl Quick {
+    /// Read enough of both tracks to establish the start and seek policy.
+    pub(super) fn open(path: &Path, least: u64) -> Option<Self> {
+        let (input, film, tag) = start(path, least)?;
+        let mut q = Self {
+            film,
+            input,
+            path: path.into(),
+            origin: 0,
+            end: 0.,
+            marks: None,
+            inside: false,
+            done: false,
+            whole: None,
+            stop: Arc::default(),
+        };
+        let first = q.prime()?;
+        // These begin at any place without the sound before it.
+        let free = matches!(tag, 1 | 3 | 6 | 7 | 0x50 | 0x55 | 0x161 | 0x2000);
+        q.survey(first, free)?;
+        Some(q)
+    }
 }
 fn cut_start(p: &Option<Parser>) -> Option<Option<usize>> {
     p.as_ref().map(Parser::audio_start)

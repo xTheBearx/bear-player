@@ -161,7 +161,7 @@ impl Info {
         }
         Some((b, planes))
     }
-    pub fn packet(&self, data: &[u8], out: &mut crate::Pcm) -> Option<()> {
+    pub fn packet(&self, data: &[u8], out: &mut crate::surround::Pcm) -> Option<()> {
         let planes = self.planes(data)?.1;
         let n = planes.first()?.len();
         if planes.len() != self.channels || planes.iter().any(|p| p.len() != n) {
@@ -416,14 +416,14 @@ mod tests {
         for i in 0..data.len() * 8 {
             let mut b = data.clone();
             b[i / 8] ^= 1 << (i % 8);
-            info.packet(&b, &mut crate::Pcm::default());
-            info.packet(&b[..i / 8], &mut crate::Pcm::default());
+            info.packet(&b, &mut crate::surround::Pcm::default());
+            info.packet(&b[..i / 8], &mut crate::surround::Pcm::default());
         }
         for i in 0..private.len() * 8 {
             let mut b = private.clone();
             b[i / 8] ^= 1 << (i % 8);
             if let Some(info) = Info::new(&b) {
-                info.packet(&data, &mut crate::Pcm::default());
+                info.packet(&data, &mut crate::surround::Pcm::default());
             }
         }
     }

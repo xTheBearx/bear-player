@@ -407,7 +407,7 @@ fn escape(out: &mut Vec<u8>, bytes: &[u8]) {
 // QuickTime format B stores offsets of the segments in front, without their
 // markers, and does not escape the coded data. Restore the usual form.
 fn format_b(data: &[u8]) -> Option<Vec<u8>> {
-    let long = |at: usize| super::be(data, at);
+    let long = |at: usize| super::binary::be(data, at);
     let mut out = vec![];
     let mut start = 0;
     loop {

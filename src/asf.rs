@@ -1,5 +1,4 @@
 // Map ASF payloads to a seekable elementary stream.
-use crate::system::MediaFile as File;
 // Microsoft ASF 01.20.05 sections 3, 5.2 and 9.
 use super::{
     demux::Input,

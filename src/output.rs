@@ -281,27 +281,24 @@ impl Output {
         }
     }
 }
-#[cfg(test)]
-pub fn exercise(p: &mut crate::Player, ctx: &Sdl) {
-    use sdl2::hint::{Hint, set_with_priority};
-    let driver = |name| assert!(set_with_priority("SDL_AUDIODRIVER", name, &Hint::Override));
-    // SDL looks for a driver only once nobody uses the last one.
-    p.audio.line = Line::Silent(Silent::new(2, None));
-    driver("none-such");
-    p.audio = Output::start(ctx);
-    assert!(p.audio.silent() && p.audio.lost() && p.audio.system().is_none());
-    p.revive();
-    p.output(None, 2);
-    assert!(p.audio.silent() && p.msg.starts_with("Could not switch output"));
 
-    play_silently(p);
-    driver("dummy");
-    p.revive();
-    assert!(!p.audio.silent() && !p.audio.lost());
-    assert_eq!(p.pos, 0.3);
-    play_on_device(p);
-    recover_after_stall(p);
-    reopen_after_pause(p);
+#[cfg(test)]
+impl Output {
+    pub(super) fn detach_device(&mut self) {
+        self.line = Line::Silent(Silent::new(2, None));
+    }
+
+    pub(super) fn retry_now(&mut self) {
+        self.again = Some(Instant::now());
+    }
+
+    pub(super) fn expire_pause(&mut self) {
+        self.paused = Instant::now().checked_sub(REST + Duration::from_secs(1));
+    }
+
+    pub(super) fn playing_on_device(&self) -> bool {
+        matches!(self.line, Line::Device(_)) && self.paused.is_none()
+    }
 }
 
 #[test]
@@ -335,93 +332,4 @@ fn watchdog_restarts_on_progress_and_after_a_gap() {
         assert!(!tick(t, 2));
     }
     assert!(tick(6602, 2));
-}
-
-#[cfg(test)]
-fn play_silently(p: &mut crate::Player) {
-    // One second of a tone, as a WAV file.
-    let mut wave = b"RIFF\xa4\xbb\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
-    wave.extend(24000u32.to_le_bytes());
-    wave.extend(48000u32.to_le_bytes());
-    wave.extend(b"\x02\0\x10\0data\x80\xbb\0\0");
-    wave.extend((0..24000i32).flat_map(|i| ((i % 100 * 100) as i16).to_le_bytes()));
-    p.media = bear_player::Media::decode(&wave).map(|m| crate::Playback::new(m).unwrap());
-    p.speed = 1.;
-    p.repeat = false;
-    p.msg.clear();
-    p.seek(0.);
-    p.wait_ready();
-    p.playing = true;
-    let start = Instant::now();
-    while p.pos < 0.5 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        p.tick(0.01).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(start.elapsed() >= Duration::from_millis(480));
-    p.playing = false;
-    p.tick(0.).unwrap();
-    let left = p.audio.size();
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(left > 0 && left == p.audio.size());
-    p.seek(0.3);
-    assert_eq!(p.audio.size(), 0);
-}
-
-#[cfg(test)]
-fn play_on_device(p: &mut crate::Player) {
-    // One that works is left alone.
-    p.playing = true;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1100) {
-        p.tick(0.01).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        if p.pos > 0.8 {
-            p.seek(0.3)
-        }
-    }
-    assert!(!p.audio.silent());
-    p.seek(0.3);
-}
-
-#[cfg(test)]
-fn recover_after_stall(p: &mut crate::Player) {
-    // It stops. The picture goes on, and later the sound comes back.
-    p.playing = true;
-    p.tick(0.01).unwrap();
-    p.unstick();
-    assert!(p.audio.silent() && !p.audio.due());
-    let start = Instant::now();
-    while p.pos < 0.5 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        p.tick(0.01).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    p.audio.again = Some(Instant::now());
-    p.tick(0.01).unwrap();
-    assert!(!p.audio.silent() && p.pos >= 0.5);
-    p.playing = false;
-}
-
-#[cfg(test)]
-fn reopen_after_pause(p: &mut crate::Player) {
-    // A long pause closes the device, and playing opens it again.
-    p.tick(0.).unwrap();
-    assert!(!p.audio.tired());
-    let (place, msg) = (p.pos, p.msg.clone());
-    p.audio.paused = Instant::now().checked_sub(REST + Duration::from_secs(1));
-    p.tick(0.).unwrap();
-    assert!(p.audio.asleep() && !p.audio.silent() && !p.audio.lost() && !p.audio.tired());
-    p.revive();
-    assert!(p.audio.asleep() && p.pos == place && p.msg == msg);
-    p.playing = true;
-    let start = Instant::now();
-    while p.pos < place + 0.1 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        p.tick(0.01).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(matches!(p.audio.line, Line::Device(_)) && p.audio.paused.is_none());
-    p.playing = false;
-    p.media = None;
 }

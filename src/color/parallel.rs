@@ -1,6 +1,6 @@
 //! Process independent output rows without nesting decoder thread pools.
 
-use super::best;
+use super::rows::best;
 
 /// Small planes and the inside of an existing decoder job stay serial.
 pub(crate) fn workers(pixels: usize) -> usize {
