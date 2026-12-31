@@ -729,3 +729,26 @@ fn slice_address_bit_width_changes_only_after_a_boundary() {
         assert_eq!(address(last + 1), high);
     }
 }
+
+#[test]
+fn baseline_header_rejects_truncation_before_picture_commit() {
+    let bytes = [0, 0, 128, 30, 8, 5, 0];
+    let flavour = Flavour::H263(*b"H263");
+    for end in 0..=50 {
+        let mut d = Decoder::new(flavour);
+        let mut b = Bits {
+            end,
+            ..Bits::new(&bytes)
+        };
+        let parsed = d.stream.h263(flavour, &mut d.modes, &mut d.head, &mut b);
+        if end < 50 {
+            assert!(parsed.is_none());
+            assert_eq!(d.stream.pictures, 0);
+        } else {
+            assert_eq!(parsed, Some(true));
+            assert_eq!(d.stream.size, [176, 144]);
+            assert_eq!((d.head.kind, d.head.time, d.head.quant), (Kind::I, 7, 5));
+            assert_eq!(b.pos, 50);
+        }
+    }
+}

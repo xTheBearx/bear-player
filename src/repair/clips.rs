@@ -449,15 +449,11 @@ pub fn arrange(
         let mut shown = shown.clone();
         // Phones vary the rate of their pictures. The sound knows the pace.
         if parts[main].uneven {
-            let long = |i: usize| within(i, run).iter().map(|p| p.1.length as f64).sum();
-            let sound = sounds.iter().map(|&i| long(i)).fold(0., f64::max);
-            let factor = sound / span(&shown.iter().map(|p| p.1).collect::<Vec<_>>());
-            if (0.25..4.).contains(&factor) {
-                for p in &mut shown {
-                    p.1.time *= factor;
-                    p.1.length *= factor as f32
-                }
-            }
+            let sound = sounds
+                .iter()
+                .map(|&i| within(i, run).iter().map(|p| p.1.length as f64).sum())
+                .fold(0., f64::max);
+            scale_to_sound(&mut shown, sound);
         }
         // In a file that begins here nothing is missing before.
         let whole = run.start < start + 64;
@@ -505,6 +501,16 @@ pub fn arrange(
         }
     }
     Some(clips)
+}
+
+fn scale_to_sound(shown: &mut [(u64, Packet)], sound: f64) {
+    let factor = sound / span(&shown.iter().map(|p| p.1).collect::<Vec<_>>());
+    if (0.25..4.).contains(&factor) {
+        for p in shown {
+            p.1.time *= factor;
+            p.1.length *= factor as f32
+        }
+    }
 }
 /// Packets one after the other from zero.
 fn rebased(list: &[(u64, Packet)]) -> Vec<Packet> {

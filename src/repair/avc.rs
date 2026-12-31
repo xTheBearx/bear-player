@@ -13,7 +13,9 @@ use crate::{
     index,
 };
 use std::time::Instant;
+mod pictures;
 mod trials;
+use pictures::pictures;
 use trials::ROOM;
 /// Sizes of pictures by how common they are.
 pub const SIZES: [[usize; 2]; 52] = [
@@ -171,59 +173,12 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         .collect();
     let told = told(notes);
     let say = |key: &str| told.as_ref().and_then(|t| t(key));
-    let ids = common_ids(&units);
-    // Numbers first: how many bits they have and whether fields occur.
-    let mut plans: Vec<(f64, Plan)> = vec![];
-    for frame_only in [true, false] {
-        for frame_bits in 4..=16 {
-            for poc in [2].into_iter().chain(4..=16) {
-                let plan = Plan {
-                    frame_only,
-                    frame_bits,
-                    poc_type: if poc == 2 { 2 } else { 0 },
-                    poc_bits: poc.max(4),
-                    ids: ids.clone(),
-                    ..Plan::default()
-                };
-                let score = order(&units, &plan);
-                if score > 0.8 {
-                    plans.push((score, plan))
-                }
-            }
-        }
-        index::active()?
-    }
-    // Then what else an intra slice says in front of its data.
+
+    let plans = orders(&units)?;
     let fresh = units.iter().any(|u| u.head.idr);
     let whole = |h: &Head| if fresh { h.idr } else { h.kind.intra() };
-    let mut heads: Vec<(f64, Plan)> = vec![];
-    for (score, plan) in plans {
-        index::active()?;
-        for n in 0..if plan.poc_type == 0 { 8 } else { 4 } {
-            let plan = Plan {
-                cabac: n & 1 == 0,
-                filter: n & 2 == 0,
-                bottom_delta: n & 4 != 0,
-                ..plan.clone()
-            };
-            let good = valid(&units, &plan, whole);
-            if nearly(good.0, good.1) {
-                // Rare settings only if they explain more.
-                let odd = !plan.filter as usize + plan.bottom_delta as usize;
-                let rest = [(false, 0), (true, 0), (true, 1)].map(|(weighted, bipred)| {
-                    let plan = Plan {
-                        weighted,
-                        bipred,
-                        ..plan.clone()
-                    };
-                    share(valid(&units, &plan, |h| !h.kind.intra()))
-                });
-                let rest = rest.into_iter().fold(0., f64::max);
-                heads.push((score + share(good) + rest - 0.02 * odd as f64, plan))
-            }
-        }
-    }
-    heads.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut heads = rank_headers(&units, plans, whole)?;
     let fixed = say("cabac");
     heads.retain(|h| fixed.is_none_or(|v| (v != 0.) == h.1.cabac));
     index::active()?;
@@ -286,6 +241,70 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         }
     }
     None
+}
+
+fn orders(units: &[Unit]) -> Option<Vec<(f64, Plan)>> {
+    let ids = common_ids(units);
+    // Numbers first: how many bits they have and whether fields occur.
+    let mut plans: Vec<(f64, Plan)> = vec![];
+    for frame_only in [true, false] {
+        for frame_bits in 4..=16 {
+            for poc in [2].into_iter().chain(4..=16) {
+                let plan = Plan {
+                    frame_only,
+                    frame_bits,
+                    poc_type: if poc == 2 { 2 } else { 0 },
+                    poc_bits: poc.max(4),
+                    ids: ids.clone(),
+                    ..Plan::default()
+                };
+                let score = order(units, &plan);
+                if score > 0.8 {
+                    plans.push((score, plan))
+                }
+            }
+        }
+        index::active()?
+    }
+
+    Some(plans)
+}
+fn rank_headers(
+    units: &[Unit],
+    plans: Vec<(f64, Plan)>,
+    whole: impl Fn(&Head) -> bool + Copy,
+) -> Option<Vec<(f64, Plan)>> {
+    // Then what else an intra slice says in front of its data.
+    let mut heads: Vec<(f64, Plan)> = vec![];
+    for (score, plan) in plans {
+        index::active()?;
+        for n in 0..if plan.poc_type == 0 { 8 } else { 4 } {
+            let plan = Plan {
+                cabac: n & 1 == 0,
+                filter: n & 2 == 0,
+                bottom_delta: n & 4 != 0,
+                ..plan.clone()
+            };
+            let good = valid(units, &plan, whole);
+            if nearly(good.0, good.1) {
+                // Rare settings only if they explain more.
+                let odd = !plan.filter as usize + plan.bottom_delta as usize;
+                let rest = [(false, 0), (true, 0), (true, 1)].map(|(weighted, bipred)| {
+                    let plan = Plan {
+                        weighted,
+                        bipred,
+                        ..plan.clone()
+                    };
+                    share(valid(units, &plan, |h| !h.kind.intra()))
+                });
+                let rest = rest.into_iter().fold(0., f64::max);
+                heads.push((score + share(good) + rest - 0.02 * odd as f64, plan))
+            }
+        }
+    }
+    heads.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    Some(heads)
 }
 /// Sizes and coding tools with which a slice ends exactly.
 fn shapes(
@@ -441,221 +460,4 @@ fn curve(
     };
     let list = trials::run(plans.len(), room, work)?;
     Some(list.into_iter().flatten().collect())
-}
-
-/// What only shows in the samples, and in pictures that need others.
-fn pictures(
-    sample: &Sample,
-    units: &[Unit],
-    whole: impl Fn(&Head) -> bool,
-    mut plan: Plan,
-    say: &dyn Fn(&str) -> Option<f64>,
-) -> Option<Plan> {
-    let refs = say("ref").map(|v| (v as usize).clamp(1, 16));
-    // Marks of x264, which other encoders do not combine.
-    let own = plan.qp != 26 || refs.is_some();
-    let reel = Reel::new(sample, &Codec::Avc, |b| {
-        head(b).map(|h| (h.rank(), h.first == 0, whole(&h)))
-    });
-    if reel.count(1) > 0 {
-        let mut plans = vec![];
-        for n in refs.into_iter().chain(1..=16) {
-            for weighted in [own, !own] {
-                let active = [n, plan.active[1]];
-                plans.push(Plan {
-                    weighted,
-                    active,
-                    ..plan.clone()
-                })
-            }
-        }
-        plans.retain(|p| share(valid(units, p, |h| h.rank() == 1)) > 0.85);
-        plan = reel.choose(plans, Plan::sets, 1)?;
-        index::active()?
-    }
-    if reel.count(2) > 0 {
-        // The slices before may all have had a number of their own.
-        let mut plans = vec![];
-        for first in [plan.active[0]].into_iter().chain(1..=6) {
-            for second in 1..=4 {
-                for (bipred, direct8) in [(0, true), (1, true), (0, false), (1, false)] {
-                    if direct8 || plan.frame_only {
-                        plans.push(Plan {
-                            bipred,
-                            direct8,
-                            active: [first, second],
-                            ..plan.clone()
-                        })
-                    }
-                }
-            }
-        }
-        plans.retain(|p| share(valid(units, p, |h| h.rank() == 2)) > 0.85);
-        plan = reel.choose(plans, Plan::sets, 2)?;
-        // Weights that follow from the distances leave no trace.
-        let implied = say("weightb").map_or(own || plan.weighted, |v| v != 0.);
-        if plan.bipred == 0 && implied {
-            plan.bipred = 2
-        }
-        index::active()?
-    }
-    if say("constrained_intra") == Some(1.) {
-        plan.constrained = true
-    }
-    // What remains without a good header is no slice.
-    let (sps, pps) = plan.parsed()?;
-    let fine = |u: &&Unit| u.piece.header(&sps, &pps).is_some_and(|h| h.aligned);
-    let count = |list: &[&Unit], id: usize| list.iter().filter(|u| u.head.id == id).count();
-    let every: Vec<&Unit> = units.iter().collect();
-    let good: Vec<&Unit> = units.iter().filter(fine).collect();
-    let most = plan.ids.iter().map(|&i| count(&good, i)).max()?;
-    plan.ids.retain(|&i| {
-        let n = count(&good, i);
-        n == most || n * 10 > count(&every, i) * 7 && n * 50 > most
-    });
-    // Encoders keep as many references as their slices use, or more.
-    let good: Vec<&Unit> = good
-        .into_iter()
-        .filter(|u| plan.ids.contains(&u.head.id))
-        .collect();
-    let used = good.iter().filter_map(|u| {
-        let h = u.piece.header(&sps, &pps)?.header;
-        Some(h.active[0].div_ceil(1 + h.field() as usize))
-    });
-    let used = used.max().unwrap_or(1);
-    let order = delay(&good, &plan);
-    plan.refs = refs.unwrap_or(used).max(used).max(order + 1);
-    plan.reorder = order;
-    let layered = say("b_pyramid") != Some(0.);
-    if order > 0 && layered {
-        plan.refs = plan.refs.max(4)
-    }
-    plan.refs = plan.refs.min(16);
-    let room = trials::area(&plan)?;
-    let size = room * 256;
-    let lists = |plan: &Plan, list: &[usize]| {
-        let list = list
-            .iter()
-            .filter(|&&n| n > order && n >= used && n != plan.refs);
-        let others = list.map(|&n| Plan {
-            refs: n,
-            ..plan.clone()
-        });
-        [plan.clone()].into_iter().chain(others).collect::<Vec<_>>()
-    };
-    if refs.is_none() && reel.count(2) + reel.count(1) > 0 {
-        plan = reel.smoothest(lists(&plan, &[1, 2, 3, 4, 5, 6, 8, 16]), Plan::sets, size)?
-    }
-    if plan.bipred != 1 && reel.count(2) > 0 && say("weightb").is_none() {
-        let other = Plan {
-            bipred: 2 - plan.bipred,
-            ..plan.clone()
-        };
-        plan = reel.smoothest(vec![plan, other], Plan::sets, size)?
-    }
-    if say("constrained_intra").is_none() && reel.count(1) > 0 {
-        let other = Plan {
-            constrained: true,
-            ..plan.clone()
-        };
-        plan = reel.smoothest(vec![plan, other], Plan::sets, size)?
-    }
-    let [cols, rows] = [plan.cols, plan.rows];
-    if !plan.cabac {
-        // Another quantizer changes the contrast as a whole. Nothing tells the
-        // right one except that too much of it exceeds the range.
-        let usual = if plan.weighted || plan.transform8 {
-            23
-        } else {
-            26
-        };
-        let told = say("qp").or(say("crf")).map(|v| v as i32);
-        plan.qp = told.unwrap_or(usual);
-        if told.is_none() {
-            let list = (12..=usual).map(|qp| (qp, Plan { qp, ..plan.clone() }));
-            let list = curve(units, room, list.collect(), &|b| {
-                measure::clipped(b.plane(0, cols, rows))
-            })?;
-            let limit = |v: &&(i32, f64)| v.1 < if v.0 == usual { 8e-3 } else { 4e-3 };
-            plan.qp = list.iter().rev().find(limit).map_or(usual, |v| v.0)
-        }
-    }
-    let told = say("chroma_qp_offset").map(|v| v as i32);
-    plan.chroma = match told {
-        Some(v) => v.clamp(-12, 12),
-        None => {
-            // Rounding fits best at the right scale.
-            let list = (-12..=12).map(|v| {
-                (
-                    v,
-                    Plan {
-                        chroma: v,
-                        ..plan.clone()
-                    },
-                )
-            });
-            let edges = |b: &Bench| {
-                let side = |i| measure::edges(b.plane(i, cols, rows), cols * 8);
-                side(1) + side(2)
-            };
-            measure::dip(&curve(units, room, list.collect(), &edges)?, 0)
-        }
-    };
-    // Lines behind the last ones shown repeat them.
-    index::active()?;
-    let mut bench = Bench::new(room);
-    seams(&mut bench, units, &plan, |_| 0.);
-    let steps = [16, if plan.frame_only { 16 } else { 32 }];
-    let crops = crops([plan.cols * 16, plan.rows * 16], steps);
-    let shown = bench.plane(0, cols, rows);
-    let wide = cols * 16;
-    // Both fields are filled up on their own.
-    let field: Vec<_> = shown
-        .chunks(2 * wide)
-        .flat_map(|l| &l[..wide])
-        .copied()
-        .collect();
-    let fits = |[right, bottom]: &&[usize; 2]| {
-        measure::padded(shown, wide, [*right, *bottom])
-            || !plan.frame_only && measure::padded(&field, wide, [*right, bottom / 2])
-    };
-    // Cameras may leave something else in the lines behind the 1080th.
-    let usual = |c: &&[usize; 2]| rows == 68 && **c == [0, 8];
-    let crop = crops.iter().find(fits).or(crops.iter().find(usual));
-    plan.crop = crop.copied().unwrap_or_default();
-    Some(plan)
-}
-/// How many pictures are decoded ahead of one that is shown before them.
-fn delay(units: &[&Unit], plan: &Plan) -> usize {
-    if plan.poc_type != 0 {
-        return 0;
-    }
-    let half = 1 << plan.poc_bits >> 1;
-    let (mut base, mut last) = (0, 0);
-    let mut orders: Vec<i32> = vec![];
-    let mut most = 0;
-    for u in units.iter().filter(|u| u.head.first == 0) {
-        let h = u.piece.numbers(plan);
-        if h.idr.is_some() {
-            orders.clear();
-            (base, last) = (0, 0)
-        }
-        if h.side == 2 {
-            continue;
-        }
-        let step = (h.lsb - last + half).rem_euclid(2 * half) - half;
-        if step.abs() > 64 {
-            continue;
-        }
-        let order = base + step;
-        if h.reference {
-            (base, last) = (order, h.lsb)
-        }
-        most = most.max(orders.iter().filter(|v| **v > order).count());
-        orders.push(order);
-        if orders.len() > 32 {
-            orders.remove(0);
-        }
-    }
-    most
 }

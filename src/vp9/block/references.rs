@@ -202,8 +202,10 @@ fn single_pair(a: &Near, b: &Near) -> (usize, usize) {
 #[test]
 fn compound_prediction_tracks_the_variable_reference_on_either_side() {
     for flip in [false, true] {
-        let mut h = Header::default();
-        h.bias = [false, !flip, !flip, flip];
+        let h = Header {
+            bias: [false, !flip, !flip, flip],
+            ..Header::default()
+        };
         let choices = Choices::new(&h);
         let one = Near {
             refs: if flip { [1, 3] } else { [3, 1] },

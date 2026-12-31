@@ -882,3 +882,6 @@ impl Vop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

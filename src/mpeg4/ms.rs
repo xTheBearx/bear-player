@@ -811,3 +811,14 @@ fn read(
         i += 1
     }
 }
+
+#[test]
+fn version_two_slice_count_uses_rows_and_rejects_zero_divisor() {
+    let mut d = Decoder::new(Flavour::Microsoft(2));
+    d.size = [64, 80];
+    let mut b = Bits::new(&[0x0b, 0x80]);
+    d.ms_header(&mut b, 2).unwrap();
+    assert_eq!(d.ms.slice, 2);
+    assert_eq!((b.pos, d.head.quant), (12, 5));
+    assert!(d.ms_header(&mut Bits::new(&[0x0b, 0x60]), 2).is_none());
+}

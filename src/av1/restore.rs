@@ -159,23 +159,8 @@ struct Tile<'a> {
 
 impl Buffers {
     fn apply(&mut self, unit: &Restore, tile: Tile<'_>) {
-        let [w, h] = tile.size;
-        let depth = tile.depth;
         match unit.kind {
-            WIENER => {
-                let first = if depth == 12 { 5 } else { 3 };
-                wiener(
-                    &self.source,
-                    &mut self.middle,
-                    tile.output,
-                    tile.stride,
-                    w,
-                    h,
-                    unit.wiener,
-                    first,
-                    depth,
-                );
-            }
+            WIENER => wiener(&self.source, &mut self.middle, tile, unit.wiener),
             SELF_GUIDED => self.guided(unit, tile),
             _ => {}
         }
@@ -190,26 +175,19 @@ impl Buffers {
         if enabled[1] {
             self.guide::<1>(&tile, p[3] as u32, 1);
         }
-        let [w, h] = tile.size;
         combine(
             &self.source,
             &self.filtered,
             enabled,
             unit.weights.map(i32::from),
-            tile.output,
-            tile.stride,
-            w,
-            h,
-            tile.depth,
+            tile,
         );
     }
 
     fn guide<const R: usize>(&mut self, tile: &Tile<'_>, scale: u32, index: usize) {
-        let [w, h] = tile.size;
         box_filter::<R>(
             &self.source,
-            w,
-            h,
+            tile.size,
             scale,
             tile.depth - 8,
             &mut self.a,
@@ -220,9 +198,11 @@ impl Buffers {
 }
 vectorized! {
     fn wiener(
-        src: &[u16; WIDE * HIGH], middle: &mut [i32; WIDE * HIGH], out: &mut [u16], stride: usize,
-        w: usize, h: usize, coeffs: [[i8; 3]; 2], first: u32, depth: u32,
+        src: &[u16; WIDE * HIGH], middle: &mut [i32; WIDE * HIGH],
+        tile: Tile<'_>, coeffs: [[i8; 3]; 2],
     ) {
+        let Tile { size: [w, h], stride, depth, output: out } = tile;
+        let first = if depth == 12 { 5 } else { 3 };
         let taps = coeffs.map(|c| {
             let c = c.map(|v| v as i32);
             [c[0], c[1], c[2], 128 - 2 * (c[0] + c[1] + c[2])]
@@ -257,9 +237,10 @@ vectorized! {
     /// Self guided filter with boxes reaching R samples; those of two use
     /// only every other row.
     fn box_filter<const R: usize>(
-        src: &[u16; WIDE * HIGH], w: usize, h: usize, eps: u32, up: u32,
+        src: &[u16; WIDE * HIGH], size: [usize; 2], eps: u32, up: u32,
         a: &mut [i32; WIDE * HIGH], b: &mut [i32; WIDE * HIGH], out: &mut [i32; WIDE * HIGH],
     ) {
+        let [w, h] = size;
         let n = ((2 * R + 1) * (2 * R + 1)) as u32;
         let n2e = n * n * eps;
         let scale = ((1 << 20) + n2e / 2) / n2e;
@@ -338,9 +319,10 @@ vectorized! {
     }
     fn combine(
         src: &[u16; WIDE * HIGH], filtered: &[[i32; WIDE * HIGH]; 2],
-            used: [bool; 2], weights: [i32; 2],
-        out: &mut [u16], stride: usize, w: usize, h: usize, depth: u32,
+
+        used: [bool; 2], weights: [i32; 2], tile: Tile<'_>,
     ) {
+        let Tile { size: [w, h], stride, depth, output: out } = tile;
         let max = (1 << depth) - 1;
         let [w0, w1] = weights;
         let w2 = 128 - w0 - w1;
@@ -369,3 +351,25 @@ static RATIOS: [u16; 256] = {
     t[255] = 256;
     t
 };
+
+#[test]
+fn identity_wiener_preserves_depth_and_padding() {
+    let mut src = [0; WIDE * HIGH];
+    let mut middle = [0; WIDE * HIGH];
+    for depth in [8, 10, 12] {
+        let sample = (1 << depth) - 1;
+        src.fill(sample);
+        let mut out = [0; 12];
+        let tile = Tile {
+            size: [4, 2],
+            stride: 6,
+            depth,
+            output: &mut out,
+        };
+        wiener(&src, &mut middle, tile, [[0; 3]; 2]);
+        for row in out.chunks_exact(6) {
+            assert_eq!(&row[..4], &[sample; 4]);
+            assert_eq!(&row[4..], &[0; 2]);
+        }
+    }
+}

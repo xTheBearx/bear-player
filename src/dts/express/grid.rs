@@ -72,23 +72,29 @@ impl Express {
         if b.left() < 0 {
             return None;
         }
-        if p.a != p.b {
-            if b.short(8) {
-                return Some(());
-            }
-            let least = [b.get(4), b.get(4)];
-            for i in 0..(s.bands - s.mono).div_ceil(4) {
-                for (c, least) in [p.a, p.b].into_iter().zip(least) {
-                    for v in &mut self.channels[c].image[i][1..] {
-                        let code = b.code(IMAGE) as usize + least;
-                        let at = 16 + (code >> 1) as isize * if code & 1 > 0 { 1 } else { -1 };
-                        *v = if (0..34).contains(&at) { at as u8 } else { 16 }
-                    }
-                }
-            }
-            self.pairs[p.pair].placed = b.left() >= 0
+        if p.a != p.b && !b.short(8) {
+            self.images(b, p, (s.bands - s.mono).div_ceil(4));
         }
         Some(())
+    }
+    fn images(&mut self, b: &mut Low, p: Both, groups: usize) {
+        let least = [b.get(4), b.get(4)];
+        let (left, right) = self.channels.split_at_mut(p.b);
+        for (a, z) in left[p.a]
+            .image
+            .iter_mut()
+            .zip(&mut right[0].image)
+            .take(groups)
+        {
+            for (image, least) in [a, z].into_iter().zip(least) {
+                for v in &mut image[1..] {
+                    let code = b.code(IMAGE) as usize + least;
+                    let at = 16 + (code >> 1) as isize * if code & 1 > 0 { 1 } else { -1 };
+                    *v = if (0..34).contains(&at) { at as u8 } else { 16 }
+                }
+            }
+        }
+        self.pairs[p.pair].placed = b.left() >= 0
     }
     /// Values of the second channel where the first grid had only one.
     fn other_grid(&mut self, b: &mut Low, p: Both) -> Option<()> {
@@ -99,11 +105,11 @@ impl Express {
                 scales(b, &mut g.first[i])?
             }
         }
-        for i in s.mono.max(4)..s.bands {
+        for average in g.average.iter_mut().take(s.bands).skip(s.mono.max(4)) {
             if b.short(20) {
                 break;
             }
-            g.average[i] = (b.code(AVERAGE) - 16) as i8
+            *average = (b.code(AVERAGE) - 16) as i8;
         }
         Some(())
     }
@@ -132,9 +138,9 @@ impl Express {
         }
         self.predictors(b, p, 0..2);
         self.samples(b, p, 0..2, false)?;
-        for i in 0..2 {
-            for c in p.a..=p.b {
-                scales(b, &mut self.channels[c].grids.first[i])?
+        for i in [0, 1] {
+            for channel in &mut self.channels[p.a..=p.b] {
+                scales(b, &mut channel.grids.first[i])?;
             }
         }
         Some(())

@@ -81,85 +81,12 @@ pub fn bitmap(four: [u8; 4], size: [usize; 2], bits: usize, private: &[u8]) -> V
 /// The description of a track, without its number. `first` is the start of a
 /// packet and `raw` the description from an AVI file, if there is one.
 pub fn entry(t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut private = t.private.clone();
-    let mut extra = vec![];
-    let id = match &t.codec {
-        Codec::Avc => "V_MPEG4/ISO/AVC",
-        Codec::Hevc => "V_MPEGH/ISO/HEVC",
-        Codec::Vp8 => "V_VP8",
-        Codec::Vp9 => "V_VP9",
-        // Key pictures repeat the settings.
-        Codec::Av1 => {
-            private.clear();
-            "V_AV1"
-        }
-        Codec::Mpeg => {
-            private.clear();
-            // Only MPEG-2 has extensions behind its headers.
-            let two = first.windows(4).any(|w| w == [0, 0, 1, 0xb5]);
-            if two { "V_MPEG2" } else { "V_MPEG1" }
-        }
-        Codec::Mpeg4(Flavour::Mpeg4(_)) if raw.is_none() => "V_MPEG4/ISO/ASP",
-        Codec::Jpeg => {
-            private.clear();
-            "V_MJPEG"
-        }
-        c if c.video() || raw.is_some_and(|r| r.len() >= 40 && !c.audio() && t.size[0] > 0) => {
-            private = match raw {
-                Some(r) => r.to_vec(),
-                None if *c == Codec::Vc1 => bitmap(*b"WVC1", t.size, 24, &t.private),
-                None => return None,
-            };
-            "V_MS/VFW/FOURCC"
-        }
-        Codec::Aac => "A_AAC",
-        Codec::Mpa => {
-            private.clear();
-            match first.get(1)? >> 1 & 3 {
-                1 => "A_MPEG/L3",
-                2 => "A_MPEG/L2",
-                _ => "A_MPEG/L1",
-            }
-        }
-        Codec::Dolby => {
-            private.clear();
-            if first.get(5)? >> 3 > 10 {
-                "A_EAC3"
-            } else {
-                "A_AC3"
-            }
-        }
-        Codec::Opus => {
-            let delay = private
-                .get(10..12)
-                .map_or(0, |b| b[0] as usize | (b[1] as usize) << 8);
-            extra.extend(number(0x56aa, delay * 1_000_000 / 48));
-            extra.extend(number(0x56bb, 80_000_000));
-            if private.is_empty() {
-                let n = t.channels.clamp(1, 2) as u8;
-                private = [b"OpusHead\x01", &[n][..], b"\0\0\x80\xbb\0\0\0\0\0"].concat()
-            }
-            "A_OPUS"
-        }
-        Codec::Vorbis => "A_VORBIS",
-        Codec::Flac => {
-            private = [b"fLaC\x80\0\0\x22", private.get(..34)?].concat();
-            "A_FLAC"
-        }
-        Codec::Alac => "A_ALAC",
-        Codec::Pcm if matches!(&t.tag[..], "0x0001" | "3") => {
-            private.clear();
-            "A_PCM/INT/LIT"
-        }
-        Codec::Pcm if t.tag == "DVD PCM" => {
-            private.clear();
-            "A_PCM/INT/BIG"
-        }
-        _ => {
-            private = raw?.to_vec();
-            "A_MS/ACM"
-        }
+    let mut d = Description {
+        private: t.private.clone(),
+        extra: vec![],
     };
+    let id = d.identify(t, first, raw)?;
+    let Description { private, mut extra } = d;
     let sound = id.starts_with('A');
     let shape = if sound {
         let mut a = float(0xb5, t.rate as f64);
@@ -187,6 +114,101 @@ pub fn entry(t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<Vec<u8>> {
         ]
         .concat(),
     )
+}
+
+struct Description {
+    private: Vec<u8>,
+    extra: Vec<u8>,
+}
+impl Description {
+    fn identify(&mut self, t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<&'static str> {
+        Some(match &t.codec {
+            Codec::Avc => "V_MPEG4/ISO/AVC",
+            Codec::Hevc => "V_MPEGH/ISO/HEVC",
+            Codec::Vp8 => "V_VP8",
+            Codec::Vp9 => "V_VP9",
+            // Key pictures repeat the settings.
+            Codec::Av1 => {
+                self.private.clear();
+                "V_AV1"
+            }
+            Codec::Mpeg => {
+                self.private.clear();
+                // Only MPEG-2 has extensions behind its headers.
+                let two = first.windows(4).any(|w| w == [0, 0, 1, 0xb5]);
+                if two { "V_MPEG2" } else { "V_MPEG1" }
+            }
+            Codec::Mpeg4(Flavour::Mpeg4(_)) if raw.is_none() => "V_MPEG4/ISO/ASP",
+            Codec::Jpeg => {
+                self.private.clear();
+                "V_MJPEG"
+            }
+            c if c.video() || raw.is_some_and(|r| r.len() >= 40 && !c.audio() && t.size[0] > 0) => {
+                self.private = match raw {
+                    Some(r) => r.to_vec(),
+                    None if *c == Codec::Vc1 => bitmap(*b"WVC1", t.size, 24, &t.private),
+                    None => return None,
+                };
+                "V_MS/VFW/FOURCC"
+            }
+
+            _ => return self.audio(t, first, raw),
+        })
+    }
+    fn audio(&mut self, t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<&'static str> {
+        Some(match &t.codec {
+            Codec::Aac => "A_AAC",
+            Codec::Mpa => {
+                self.private.clear();
+                match first.get(1)? >> 1 & 3 {
+                    1 => "A_MPEG/L3",
+                    2 => "A_MPEG/L2",
+                    _ => "A_MPEG/L1",
+                }
+            }
+            Codec::Dolby => {
+                self.private.clear();
+                if first.get(5)? >> 3 > 10 {
+                    "A_EAC3"
+                } else {
+                    "A_AC3"
+                }
+            }
+
+            Codec::Opus => self.opus(t),
+            Codec::Vorbis => "A_VORBIS",
+            Codec::Flac => {
+                self.private = [b"fLaC\x80\0\0\x22", self.private.get(..34)?].concat();
+                "A_FLAC"
+            }
+            Codec::Alac => "A_ALAC",
+            Codec::Pcm if matches!(&t.tag[..], "0x0001" | "3") => {
+                self.private.clear();
+                "A_PCM/INT/LIT"
+            }
+            Codec::Pcm if t.tag == "DVD PCM" => {
+                self.private.clear();
+                "A_PCM/INT/BIG"
+            }
+            _ => {
+                self.private = raw?.to_vec();
+                "A_MS/ACM"
+            }
+        })
+    }
+    fn opus(&mut self, t: &Track) -> &'static str {
+        let delay = self
+            .private
+            .get(10..12)
+            .map_or(0, |b| b[0] as usize | (b[1] as usize) << 8);
+        self.extra.extend(number(0x56aa, delay * 1_000_000 / 48));
+        self.extra.extend(number(0x56bb, 80_000_000));
+        if self.private.is_empty() {
+            let n = t.channels.clamp(1, 2) as u8;
+            self.private = [b"OpusHead\x01", &[n][..], b"\0\0\x80\xbb\0\0\0\0\0"].concat()
+        }
+        "A_OPUS"
+    }
 }
 /// The list of tracks with their numbers.
 pub fn tracks(entries: &[(usize, Vec<u8>)]) -> Vec<u8> {
@@ -313,4 +335,36 @@ fn files_play_again() {
     assert_eq!((t.packets[99].size, t.packets[50].time), (298, 2.));
     assert_eq!(uint(0), [0]);
     assert_eq!(element(0xec, &[&[0; 127]])[..3], [0xec, 0x40, 127]);
+}
+
+#[test]
+fn recover_codec_ids_from_the_first_packet_and_reject_short_audio() {
+    for (codec, first, expected) in [
+        (Codec::Mpeg, &[0, 0, 1, 0xb5][..], "V_MPEG2"),
+        (Codec::Mpeg, &[0, 0, 1, 0xb3][..], "V_MPEG1"),
+        (Codec::Mpa, &[0xff, 0xfa][..], "A_MPEG/L3"),
+        (Codec::Dolby, &[0, 0, 0, 0, 0, 88][..], "A_EAC3"),
+    ] {
+        let t = Track::new(codec, "");
+        let encoded = entry(&t, first, None).unwrap();
+        assert!(
+            encoded
+                .windows(expected.len())
+                .any(|s| s == expected.as_bytes())
+        );
+    }
+    for codec in [Codec::Mpa, Codec::Dolby, Codec::Flac] {
+        assert!(entry(&Track::new(codec, ""), &[], None).is_none());
+    }
+}
+
+#[test]
+fn missing_opus_configuration_falls_back_to_a_stereo_header() {
+    let mut t = Track::new(Codec::Opus, "");
+    t.channels = 6;
+    let encoded = entry(&t, &[], None).unwrap();
+    assert!(encoded.windows(10).any(|s| s == b"OpusHead\x01\x02"));
+    for field in [number(0x56aa, 0), number(0x56bb, 80_000_000)] {
+        assert!(encoded.windows(field.len()).any(|s| s == field));
+    }
 }

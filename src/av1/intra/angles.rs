@@ -131,12 +131,10 @@ pub(super) fn angular(
         middle(
             out,
             stride,
-            w,
-            h,
+            [w, h],
             top,
             side,
-            slope(180 - angle),
-            slope(angle - 90),
+            [slope(180 - angle), slope(angle - 90)],
             up,
         );
     }
@@ -169,9 +167,11 @@ vectorized! {
     }
     /// Angles between straight up and straight left, which use both edges.
     fn middle(
-        out: &mut [u16], stride: usize, w: usize, h: usize,
-        top: &Border, side: &Border, dx: i32, dy: i32, up: [bool; 2],
+        out: &mut [u16], stride: usize, size: [usize; 2],
+        top: &Border, side: &Border, slopes: [i32; 2], up: [bool; 2],
     ) {
+        let [w, h] = size;
+        let [dx, dy] = slopes;
         for (i, line) in out.chunks_mut(stride).take(h).enumerate() {
             let i = i as i32;
             let from = (i + 1) * dx;
@@ -206,5 +206,15 @@ vectorized! {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn centre_direction_keeps_both_sides_of_constant_edge() {
+    let edge = [77; 352];
+    let mut out = [0; 20];
+    middle(&mut out, 5, [4, 4], &edge, &edge, [64, 64], [false; 2]);
+    for row in out.chunks_exact(5) {
+        assert_eq!(row, [77, 77, 77, 77, 0]);
     }
 }

@@ -215,36 +215,9 @@ pub fn listen(
     ranges: &[Range<u64>],
 ) -> Option<Sound> {
     let mut list = pieces(input, codec, samples, ranges);
-    let mut data: Vec<Vec<u8>> = vec![];
     let alone = codec.is_none() && list.len() < 5;
-    // Pictures that were missed make some pieces longer.
-    if list.len() > 8 {
-        let mut sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
-        sizes.sort();
-        let limit = sizes[sizes.len() / 2] * 3;
-        list.retain(|r| r.end - r.start <= limit)
-    }
-    // The middle of a stretch is safer than its edges.
-    let skip = if list.len() > 80 { list.len() / 4 } else { 0 };
-    for r in list.iter().skip(skip) {
-        if data.len() == 48 {
-            break;
-        }
-        let limit = if alone { 1 << 20 } else { 1 << 18 };
-        let n = (r.end - r.start).min(limit) as usize;
-        let mut from = 0;
-        while alone && from + (1 << 20) < r.end - r.start {
-            let b = input.peek(r.start + from, 1 << 16);
-            if b.iter().any(|&v| v != 0) {
-                break;
-            }
-            from += 1 << 16
-        }
-        let b = input.peek(r.start + from, n).to_vec();
-        if b.iter().any(|&v| v != 0) {
-            data.push(b)
-        }
-    }
+
+    let data = sample_data(input, &mut list, alone);
     if data.is_empty() {
         return None;
     }
@@ -280,6 +253,53 @@ pub fn listen(
         return Some(tries[i].clone());
     }
     index::active()?;
+
+    if let Some(sound) = later_candidate(&data, &tries) {
+        return Some(sound);
+    }
+    index::active()?;
+    let mut found = samples_of(&data)?;
+    if let Sound::Pcm(.., shape) = &mut found {
+        let sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
+        *shape = grid(&sizes)
+    }
+    Some(found)
+}
+
+fn sample_data(input: &mut Input, list: &mut Vec<Range<u64>>, alone: bool) -> Vec<Vec<u8>> {
+    let mut data: Vec<Vec<u8>> = vec![];
+    // Pictures that were missed make some pieces longer.
+    if list.len() > 8 {
+        let mut sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
+        sizes.sort();
+        let limit = sizes[sizes.len() / 2] * 3;
+        list.retain(|r| r.end - r.start <= limit)
+    }
+    // The middle of a stretch is safer than its edges.
+    let skip = if list.len() > 80 { list.len() / 4 } else { 0 };
+    for r in list.iter().skip(skip) {
+        if data.len() == 48 {
+            break;
+        }
+        let limit = if alone { 1 << 20 } else { 1 << 18 };
+        let n = (r.end - r.start).min(limit) as usize;
+        let mut from = 0;
+        while alone && from + (1 << 20) < r.end - r.start {
+            let b = input.peek(r.start + from, 1 << 16);
+            if b.iter().any(|&v| v != 0) {
+                break;
+            }
+            from += 1 << 16
+        }
+        let b = input.peek(r.start + from, n).to_vec();
+        if b.iter().any(|&v| v != 0) {
+            data.push(b)
+        }
+    }
+
+    data
+}
+fn later_candidate(data: &[Vec<u8>], tries: &[Sound]) -> Option<Sound> {
     // Data of other tracks may lie in front of the sound.
     let found = index::race(
         tries.len(),
@@ -306,13 +326,8 @@ pub fn listen(
     if let Ok((i, ())) = found {
         return Some(tries[i].clone());
     }
-    index::active()?;
-    let mut found = samples_of(&data)?;
-    if let Sound::Pcm(.., shape) = &mut found {
-        let sizes: Vec<u64> = list.iter().map(|r| r.end - r.start).collect();
-        *shape = grid(&sizes)
-    }
-    Some(found)
+
+    None
 }
 /// The longest of these sizes and what divides them, of which some are wrong.
 fn grid(sizes: &[u64]) -> [u64; 2] {

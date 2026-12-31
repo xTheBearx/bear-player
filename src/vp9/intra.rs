@@ -141,9 +141,9 @@ vectorized! {
             7 => {
                 let last = left(N - 1);
                 for (i, o) in lines.enumerate() {
-                    for j in 0..N {
+                    for (j,value) in o[..N].iter_mut().enumerate() {
                         let k = i + j / 2;
-                        o[j] = if k >= N - 1 {
+                        *value = if k >= N - 1 {
                             last
                         } else if j % 2 == 0 {
                             two[30 - k]

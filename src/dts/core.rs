@@ -6,6 +6,9 @@ use super::{
     tables::*,
 };
 use crate::{bits::Bits, demux::number};
+mod extension;
+mod frame;
+mod wide;
 /// Speakers by the bit numbers of a DTS channel mask.
 pub const C: u8 = 0;
 pub const L: u8 = 1;
@@ -330,8 +333,8 @@ impl Field {
     /// Prediction and shared bands of one subframe.
     fn finish(&mut self, list: &[Channel], base: usize, from: usize, at: usize, n: usize) {
         for (i, ch) in list.iter().enumerate().skip(base) {
-            for k in from..ch.bands {
-                if let Some(p) = ch.predictors[k] {
+            for (k, &predictor) in ch.predictors.iter().enumerate().take(ch.bands).skip(from) {
+                if let Some(p) = predictor {
                     predict(p, &mut self.band(i, k)[at..at + PAST + n])
                 }
             }
@@ -340,9 +343,15 @@ impl Field {
             let Some(source) = ch.source.checked_sub(1) else {
                 continue;
             };
-            for k in ch.bands..list[source].bands {
+            for (k, &ratio) in ch
+                .joint
+                .iter()
+                .enumerate()
+                .take(list[source].bands)
+                .skip(ch.bands)
+            {
                 for j in at..at + n {
-                    let v = clip(mul(self.value(source, k, j), ch.joint[k], 17));
+                    let v = clip(mul(self.value(source, k, j), ratio, 17));
                     self.band(i, k)[PAST + j] = v
                 }
             }
@@ -481,567 +490,6 @@ impl Core {
         if let Some(kind) = h.extension {
             self.found = search(kind, data, h.size, b.pos / 32)
         }
-        Some(())
-    }
-    fn set(&mut self, b: &mut Bits, part: Part) -> Option<usize> {
-        let h = self.header.as_ref()?;
-        let base = self.channels.len();
-        let start = b.pos;
-        let mut end = None;
-        let count = match part {
-            Part::Core => {
-                self.subframes = b.get(4)? + 1;
-                let n = b.get(3)? + 1;
-                if n != LAYOUTS[h.mode].len() {
-                    return None;
-                }
-                n
-            }
-            Part::Rear => 1,
-            Part::More => {
-                let more = self.more.as_mut()?;
-                end = Some(start + 8 * (b.get(7)? + 1));
-                // The caller has put the flag for checks in place of a gain.
-                if more.gain != 0 {
-                    b.intact(start, end?)?
-                }
-                let n = b.get(3)? + 1;
-                if base + n > CHANNELS {
-                    return None;
-                }
-                more.read(b, n)?;
-                n
-            }
-        };
-        self.channels.resize(base + count, Channel::default());
-        let list = &mut self.channels[base..];
-        for ch in list.iter_mut() {
-            ch.bands = b.get(5).filter(|&v| v <= 30)? + 2
-        }
-        for ch in list.iter_mut() {
-            ch.shapes = b.get(5)? + 1
-        }
-        for ch in list.iter_mut() {
-            let mut n = b.get(3)?;
-            // Extension sets count from the last channel before them.
-            if n > 0 && part == Part::More {
-                n += base - 1
-            }
-            ch.source = Some(n).filter(|&n| n <= base + count)?
-        }
-        for ch in list.iter_mut() {
-            ch.transients = b.get(2)?
-        }
-        for ch in list.iter_mut() {
-            ch.scale_book = b.get(3).filter(|&v| v < 7)?
-        }
-        for ch in list.iter_mut() {
-            ch.allocation_book = b.get(3).filter(|&v| v < 7)?
-        }
-        for k in 0..10 {
-            for ch in list.iter_mut() {
-                ch.books[k] = b.get(width(k))?
-            }
-        }
-        for k in 0..10 {
-            for ch in list.iter_mut().filter(|c| c.books[k] < SELECTIONS[k]) {
-                ch.adjust[k] = ADJUST[b.get(2)?]
-            }
-        }
-        match end {
-            Some(end) => b.seek(end)?,
-            None if h.crc => b.skip(16)?,
-            None => (),
-        }
-        Some(base)
-    }
-    /// All subframes of a set of channels.
-    fn frame(&mut self, b: &mut Bits, part: Part) -> Option<()> {
-        let base = self.set(b, part)?;
-        let mut at = 0;
-        let mut low = 8;
-        for i in 0..self.subframes {
-            self.side(b, i, base, part)?;
-            self.audio(b, i, base, part, &mut at, &mut low)?
-        }
-        let blocks = self.header.as_ref()?.blocks;
-        self.field.settle(&self.channels, base, 0, blocks);
-        Some(())
-    }
-    /// Parameters of a subframe.
-    fn side(&mut self, b: &mut Bits, i: usize, base: usize, part: Part) -> Option<()> {
-        let h = self.header.as_ref()?;
-        if part == Part::Core {
-            self.parts[i] = b.get(2)? + 1;
-            b.skip(3)?
-        }
-        let list = &mut self.channels;
-        predictors(b, &mut list[base..], 0)?;
-        for ch in &mut list[base..] {
-            for k in 0..ch.shapes {
-                let v = if ch.allocation_book < 5 {
-                    b.prefix(bits::allocations(ch.allocation_book))?
-                } else {
-                    b.number(ch.allocation_book - 1)?
-                };
-                ch.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= 26)?
-            }
-        }
-        for (n, ch) in list.iter().enumerate().skip(base) {
-            let list = &mut self.transients[i][n];
-            list.fill(0);
-            if self.parts[i] > 1 {
-                for k in (0..ch.shapes).filter(|&k| ch.quantizers[k] > 0) {
-                    list[k] = b.prefix(bits::transients(ch.transients))? as u8
-                }
-            }
-        }
-        for (n, ch) in list.iter_mut().enumerate().skip(base) {
-            let mut index = 0;
-            for k in 0..ch.shapes.max(ch.bands) {
-                let quiet = k < ch.shapes && ch.quantizers[k] == 0;
-                ch.scales[k] = if quiet {
-                    [0; 2]
-                } else {
-                    let first = scale(b, ch.scale_book, &mut index)?;
-                    let split = k < ch.shapes && self.transients[i][n][k] > 0;
-                    let second = if split {
-                        scale(b, ch.scale_book, &mut index)?
-                    } else {
-                        first
-                    };
-                    [first, second]
-                }
-            }
-        }
-        ratios(b, list, base)?;
-        if h.drc && part == Part::Core {
-            b.skip(8)?
-        }
-        if h.crc {
-            b.skip(16)?
-        }
-        Some(())
-    }
-    fn audio(
-        &mut self,
-        b: &mut Bits,
-        i: usize,
-        base: usize,
-        part: Part,
-        at: &mut usize,
-        low: &mut usize,
-    ) -> Option<()> {
-        let h = self.header.as_ref()?;
-        let n = self.parts[i] * 8;
-        if *at + n > h.blocks {
-            return None;
-        }
-        let list = &self.channels;
-        for (c, ch) in list.iter().enumerate().skip(base) {
-            for k in ch.shapes..ch.bands {
-                let out = &mut self.field.band(c, k)[PAST + *at..][..n];
-                shape(b, ch.scales[k][0], out)?
-            }
-        }
-        if h.low > 0 && part == Part::Core {
-            let n = 2 * h.low * self.parts[i];
-            let out = self.low.get_mut(*low..*low + n)?;
-            for v in &mut *out {
-                *v = b.signed(8)?
-            }
-            let scale = mul(4697620, *FINE_SCALES.get(b.get(8)?)?, 23);
-            for v in out {
-                *v = clip((*v * scale) >> 4)
-            }
-            *low += n
-        }
-        let steps = if h.lossless {
-            &FINE_STEPS
-        } else {
-            &LOSSY_STEPS
-        };
-        let mut x = [0; 8];
-        for p in 0..self.parts[i] {
-            let from = PAST + *at + p * 8;
-            for (c, ch) in list.iter().enumerate().skip(base) {
-                for k in 0..ch.shapes {
-                    let q = ch.quantizers[k] as usize;
-                    let out = &mut self.field.band(c, k)[from..from + 8];
-                    if q == 0 {
-                        out.fill(0);
-                        continue;
-                    }
-                    let coded = samples(b, q, &ch.books, &mut x)?;
-                    let change = self.transients[i][c][k] as usize;
-                    let mut scale = ch.scales[k][usize::from(change > 0 && p >= change)];
-                    if coded {
-                        scale = clip(((ch.adjust[q - 1] * scale as i64) >> 22) as i32)
-                    }
-                    restore(&x, steps[q], scale, false, out)
-                }
-            }
-            if (h.checks || p + 1 == self.parts[i]) && b.get(16)? != 0xffff {
-                return None;
-            }
-        }
-        self.field.finish(list, base, 0, *at, n);
-        *at += n;
-        Some(())
-    }
-    /// Decode the extensions that are within the core or were found next to
-    /// it. A damaged one leaves the core as it was.
-    pub fn extend(
-        &mut self,
-        data: &[u8],
-        more: Option<&[u8]>,
-        bits: Option<&[u8]>,
-        bands: Option<Option<&[u8]>>,
-    ) {
-        let (kind, at) = self.found.unwrap_or((usize::MAX, 0));
-        let size = self.header.as_ref().map_or(0, |h| h.size);
-        let own = &data[..data.len().min(size)];
-        let good = match more {
-            Some(b) => self.more(&mut Bits::new(b)).is_some(),
-            None if kind == 6 => {
-                let mut b = Bits::new(own);
-                b.seek(at).and_then(|_| self.more(&mut b)).is_some()
-            }
-            None if kind == 0 => {
-                let mut b = Bits::new(own);
-                self.rear = self
-                    .header
-                    .as_ref()
-                    .is_some_and(|h| h.mask() >> CS & 1 == 0);
-                self.rear
-                    && b.seek(at)
-                        .and_then(|_| self.frame(&mut b, Part::Rear))
-                        .is_some()
-            }
-            None => true,
-        };
-        if !good {
-            self.channels.truncate(self.own);
-            self.more = None;
-            self.rear = false
-        }
-        if let Some(b) = bits {
-            self.xbr = self.refine(&mut Bits::new(b)).is_some()
-        }
-        let Some(bands) = bands else {
-            return;
-        };
-        let good = match bands {
-            Some(b) => self.widen_sets(&mut Bits::new(b)),
-            None if kind == 2 => {
-                let mut b = Bits::new(own);
-                b.seek(at).and_then(|_| self.widen(&mut b))
-            }
-            None => return,
-        };
-        if good.is_none() {
-            self.active = 0;
-            self.high = None
-        }
-    }
-    fn more(&mut self, b: &mut Bits) -> Option<()> {
-        let start = b.pos;
-        if b.get(32)? != 0x47004a03 {
-            return None;
-        }
-        let head = start + 8 * (b.get(6)? + 1);
-        b.intact(start + 32, head)?;
-        let checked = b.flag()?;
-        let width = b.get(5)? + 1;
-        if width <= CS as usize || b.get(2)? != 0 {
-            return None;
-        }
-        b.skip(14)?;
-        let core = b.get(width)? as u32;
-        // Side channels of the core may have moved.
-        let mut mask = self.header.as_ref()?.mask();
-        for (from, to) in [(LS, LSS), (RS, RSS)] {
-            if mask >> from & 1 != 0 && core >> to & 1 != 0 {
-                mask ^= 1 << from | 1 << to
-            }
-        }
-        if core != mask {
-            return None;
-        }
-        b.seek(head)?;
-        self.more = Some(More {
-            width,
-            core,
-            gain: checked as i32,
-            ..More::default()
-        });
-        self.frame(b, Part::More)
-    }
-    /// Residual samples of more channels at a higher bit rate.
-    fn refine(&mut self, b: &mut Bits) -> Option<()> {
-        let start = b.pos;
-        if b.get(32)? != 0x655e315e {
-            return None;
-        }
-        let head = start + 8 * (b.get(6)? + 1);
-        b.intact(start + 32, head)?;
-        let count = b.get(2)? + 1;
-        let mut sizes = [0; 4];
-        for v in &mut sizes[..count] {
-            *v = b.get(14)? + 1
-        }
-        let split = b.flag()?;
-        let mut sets: Vec<Vec<usize>> = vec![];
-        for _ in 0..count {
-            let n = b.get(3)? + 1;
-            let width = b.get(2)? + 5;
-            let bands = (0..n).map(|_| b.get(width).map(|v| v + 1).filter(|&v| v <= BANDS));
-            sets.push(bands.collect::<Option<_>>()?)
-        }
-        b.seek(head)?;
-        let mut base = 0;
-        for (set, size) in sets.iter().zip(sizes) {
-            let end = b.pos + 8 * size;
-            if base + set.len() <= self.channels.len() {
-                let mut at = 0;
-                for i in 0..self.subframes {
-                    self.residual(b, i, base, set, split, &mut at)?
-                }
-            }
-            base += set.len();
-            b.seek(end)?
-        }
-        Some(())
-    }
-    fn residual(
-        &mut self,
-        b: &mut Bits,
-        i: usize,
-        base: usize,
-        set: &[usize],
-        split: bool,
-        at: &mut usize,
-    ) -> Option<()> {
-        let h = self.header.as_ref()?;
-        let mut widths = [0; 8];
-        let mut quantizers = [[0; BANDS]; 8];
-        let mut scales = [[[0; 2]; BANDS]; 8];
-        for w in &mut widths[..set.len()] {
-            *w = b.get(2)? + 2
-        }
-        for (k, &n) in set.iter().enumerate() {
-            for q in &mut quantizers[k][..n] {
-                *q = b.get(widths[k]).filter(|&v| v <= 26)?
-            }
-        }
-        for w in &mut widths[..set.len()] {
-            *w = b.get(3).filter(|&v| v > 0)?
-        }
-        let change = |c: usize, k: usize| match split {
-            true => self.transients[i][base + c][k] as usize,
-            false => 0,
-        };
-        for (c, &n) in set.iter().enumerate() {
-            let table: &[i32] = if self.channels[base + c].scale_book > 5 {
-                &FINE_SCALES
-            } else {
-                &SCALES
-            };
-            for k in (0..n).filter(|&k| quantizers[c][k] > 0) {
-                let first = *table.get(b.get(widths[c])?)?;
-                let second = match change(c, k) {
-                    0 => first,
-                    _ => *table.get(b.get(widths[c])?)?,
-                };
-                scales[c][k] = [first, second]
-            }
-        }
-        let mut x = [0; 8];
-        for p in 0..self.parts[i] {
-            for (c, &n) in set.iter().enumerate() {
-                for k in 0..n {
-                    let q = quantizers[c][k];
-                    if q == 0 {
-                        continue;
-                    }
-                    // No prefix codes here.
-                    samples(b, q, &[usize::MAX; 10], &mut x)?;
-                    let change = change(c, k);
-                    let scale = scales[c][k][usize::from(change > 0 && p >= change)];
-                    let out = &mut self.field.band(base + c, k)[PAST + *at + p * 8..][..8];
-                    restore(&x, FINE_STEPS[q], scale, true, out)
-                }
-            }
-            if (h.checks || p + 1 == self.parts[i]) && b.get(16)? != 0xffff {
-                return None;
-            }
-        }
-        *at += self.parts[i] * 8;
-        Some(())
-    }
-    /// Bands above those of the core from the extension within it.
-    fn widen(&mut self, b: &mut Bits) -> Option<()> {
-        let revision = b.get(4).filter(|v| (1..=8).contains(v))?;
-        self.high_channels.clear();
-        self.wide(b, revision, None, self.channels.len())?;
-        self.active = self.high_channels.len();
-        Some(())
-    }
-    /// The same from the extension substream.
-    fn widen_sets(&mut self, b: &mut Bits) -> Option<()> {
-        let start = b.pos;
-        if b.get(32)? != 0x1d95f262 {
-            return None;
-        }
-        let head = start + 8 * (b.get(6)? + 1);
-        b.intact(start + 32, head)?;
-        let revision = b.get(4).filter(|v| (1..=8).contains(v))?;
-        let checked = b.flag()?;
-        let count = b.get(2)? + 1;
-        let mut sizes = [0; 4];
-        let mut channels = [0; 4];
-        for v in &mut sizes[..count] {
-            *v = b.get(12)? + 1
-        }
-        for v in &mut channels[..count] {
-            *v = b.get(3)? + 1
-        }
-        b.seek(head)?;
-        self.high_channels.clear();
-        for (n, size) in channels.into_iter().zip(sizes).take(count) {
-            let end = b.pos + 8 * size;
-            if self.high_channels.len() + n > self.channels.len() {
-                break;
-            }
-            self.wide(b, revision, Some(checked), n)?;
-            b.seek(end)?
-        }
-        self.active = self.high_channels.len();
-        Some(())
-    }
-    fn wide(&mut self, b: &mut Bits, revision: usize, set: Option<bool>, n: usize) -> Option<()> {
-        let h = self.header.as_ref()?;
-        let base = self.high_channels.len();
-        let start = b.pos;
-        let mut end = None;
-        if let Some(checked) = set {
-            end = Some(start + 8 * (b.get(7)? + 1));
-            if checked {
-                b.intact(start, end?)?
-            }
-        }
-        let fine = b.flag()?;
-        let from = if revision < 8 {
-            b.get(5).filter(|&v| v <= 27)?
-        } else {
-            32
-        };
-        self.high_channels.resize(base + n, Channel::default());
-        let list = &mut self.high_channels[base..];
-        for ch in list.iter_mut() {
-            ch.bands = b.get(6).filter(|&v| v >= 31)? + 1
-        }
-        for ch in list.iter_mut() {
-            let mut v = b.get(3)?;
-            if v > 0 && base > 0 {
-                v += base - 1
-            }
-            ch.source = Some(v).filter(|&v| v <= base + n)?
-        }
-        for ch in list.iter_mut() {
-            ch.scale_book = b.get(3).filter(|&v| v < 6)?
-        }
-        for ch in list.iter_mut() {
-            ch.allocation_book = b.get(3)?
-        }
-        for k in 0..if fine { 10 } else { 6 } {
-            for ch in list.iter_mut() {
-                ch.books[k] = b.get(width(k))?
-            }
-        }
-        match end {
-            Some(end) => b.seek(end)?,
-            None if h.crc => b.skip(16)?,
-            None => (),
-        }
-        let field = self.high.get_or_insert_with(|| Field::new(64));
-        let steps = if h.lossless {
-            &FINE_STEPS
-        } else {
-            &LOSSY_STEPS
-        };
-        let mut at = 0;
-        for i in 0..self.subframes {
-            let list = &mut self.high_channels;
-            predictors(b, &mut list[base..], from)?;
-            for ch in &mut list[base..] {
-                let mut v = 0;
-                for k in from..ch.bands {
-                    if ch.allocation_book < 7 {
-                        let size = if fine { 7 } else { 5 };
-                        v += b.prefix(bits::samples(size, ch.allocation_book))?
-                    } else {
-                        v = b.number(if fine { 4 } else { 3 })?
-                    }
-                    let most = if fine { 15 } else { 7 };
-                    ch.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= most)?
-                }
-            }
-            for ch in &mut list[base..] {
-                let mut index = 0;
-                for k in from..ch.bands {
-                    ch.scales[k][0] = scale(b, ch.scale_book, &mut index)?
-                }
-            }
-            ratios(b, list, base)?;
-            if h.crc {
-                b.skip(16)?
-            }
-            let parts = self.parts[i];
-            let n = parts * 8;
-            for (c, ch) in list.iter().enumerate().skip(base) {
-                for k in from..ch.bands {
-                    let out = &mut field.band(c, k)[PAST + at..][..n];
-                    let scale = ch.scales[k][0];
-                    match ch.quantizers[k] {
-                        // Noise in place of an empty band.
-                        0 if scale > 1 => {
-                            for v in out {
-                                self.seed = self.seed.wrapping_mul(1103515245).wrapping_add(12345);
-                                let noise = (self.seed & 0x7fffffff) as i32 - 0x40000000;
-                                *v = mul(noise, scale, 31)
-                            }
-                        }
-                        0 => out.fill(0),
-                        1 => {
-                            for out in out.chunks_mut(16) {
-                                shape(b, scale, out)?
-                            }
-                        }
-                        _ => (),
-                    }
-                }
-            }
-            let mut x = [0; 8];
-            for p in 0..parts {
-                for (c, ch) in list.iter().enumerate().skip(base) {
-                    for k in from..ch.bands {
-                        let q = ch.quantizers[k] as usize;
-                        if q > 1 {
-                            samples(b, q - 1, &ch.books, &mut x)?;
-                            let out = &mut field.band(c, k)[PAST + at + p * 8..][..8];
-                            restore(&x, steps[q - 1], ch.scales[k][0], false, out)
-                        }
-                    }
-                }
-                if (h.checks || p + 1 == parts) && b.get(16)? != 0xffff {
-                    return None;
-                }
-            }
-            field.finish(list, base, from, at, n);
-            at += n
-        }
-        field.settle(&self.high_channels, base, from, h.blocks);
         Some(())
     }
     /// Speaker of a coded channel.
@@ -1229,4 +677,45 @@ fn search(kind: usize, data: &[u8], size: usize, from: usize) -> Option<(usize, 
         };
         Some((kind, 32 * i + at))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One mono core frame with eight 32-sample blocks.
+    fn mono() -> Core {
+        let header = Header::read(&mut Bits::new(&[
+            0x7f, 0xfe, 0x80, 0x1, 0x7c, 0x1c, 0x5, 0xf0, 0x34, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+        ]))
+        .unwrap();
+        Core {
+            header: Some(header),
+            subframes: 1,
+            parts: [1; 16],
+            ..Core::default()
+        }
+    }
+    #[test]
+    fn channel_set_requires_matching_layout_and_known_scale_book() {
+        let mut core = mono();
+        assert!(core.set(&mut Bits::new(&[2]), Part::Core).is_none());
+        let mut bad = [0; 16];
+        bad[2] = 0x03;
+        bad[3] = 0x80;
+        assert!(core.set(&mut Bits::new(&bad), Part::Core).is_none());
+        let mut core = mono();
+        assert_eq!(core.set(&mut Bits::new(&[0; 16]), Part::Core), Some(0));
+        assert_eq!(core.channels[0].bands, 2);
+    }
+    #[test]
+    fn x96_empty_upper_bands_still_require_a_complete_sync_word() {
+        let bytes = [0x3e, 0, 0, 0x0f, 0xff, 0xf0];
+        for end in 0..=44 {
+            let mut core = mono();
+            let mut b = Bits::new(&bytes);
+            b.end = end;
+            assert_eq!(core.wide(&mut b, 8, None, 1).is_some(), end == 44);
+        }
+    }
 }

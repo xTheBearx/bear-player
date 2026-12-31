@@ -117,6 +117,8 @@ fn done(plan: Plan, origin: &str) -> Option<Video> {
     })
 }
 
+mod pictures;
+use pictures::pictures;
 pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
     let deep = search.deep;
     let (units, base) = candidates(sample)?;
@@ -133,62 +135,12 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         return done(p, "with inferred x265 settings");
     }
     index::active()?;
-    // Bits of the counts first.
-    let mut plans: Vec<(f64, Plan)> = vec![];
-    for output in [false, true] {
-        for poc_bits in 4..=16 {
-            let plan = Plan {
-                output,
-                poc_bits,
-                ..base.clone()
-            };
-            let score = order(&units, &plan.parsed()?) - output as usize as f64 * 0.05;
-            if score > MIN_ORDER {
-                plans.push((score, plan))
-            }
-        }
-        index::active()?
-    }
-    // Then what else the headers of intra slices say.
+
+    let plans = orders(&units, &base)?;
     let fresh = units.iter().any(|u| u.fresh());
     let whole = |u: &&Unit| u.leads && if fresh { u.fresh() } else { u.key() };
-    let mut heads: Vec<(f64, Plan)> = vec![];
-    for (score, plan) in plans {
-        for n in 0..32 {
-            let [sync, sao, across, filter, offset] = [0, 1, 2, 3, 4].map(|b| n >> b & 1 == 0);
-            let plan = Plan {
-                sync,
-                sao,
-                across,
-                filter: !filter,
-                offset: !offset,
-                ..plan.clone()
-            };
-            let parsed = plan.parsed()?;
-            let good = share(valid(units.iter().filter(whole), &parsed));
-            if good < 0.8 {
-                continue;
-            }
-            let rest = headers(&plan, 1).into_iter().map(|p| {
-                let list = units.iter().filter(|u| u.leads && !u.key());
-                p.parsed().map_or(0., |p| share(valid(list, &p)))
-            });
-            let rest = rest.fold(0., f64::max);
-            // Every row a part of its own is a strong sign.
-            let rows = sync
-                && units
-                    .iter()
-                    .filter(whole)
-                    .any(|u| u.header(&parsed, 0).is_some_and(|h| h.rows() > 1));
-            let rare = !filter as usize + !offset as usize * 2;
-            heads.push((
-                score + good + rest + rows as usize as f64 - 0.02 * rare as f64,
-                plan,
-            ))
-        }
-        index::active()?
-    }
-    heads.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let heads = rank_headers(&units, plans, whole)?;
     let mut keys: Vec<&Unit> = units.iter().filter(whole).take(8).collect();
     keys.sort_by_key(|u| u.len().abs_diff(100_000));
     type Place = (Vec<u8>, i32, usize, bool);
@@ -239,6 +191,73 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         }
     }
     None
+}
+
+fn orders(units: &[Unit], base: &Plan) -> Option<Vec<(f64, Plan)>> {
+    // Bits of the counts first.
+    let mut plans: Vec<(f64, Plan)> = vec![];
+    for output in [false, true] {
+        for poc_bits in 4..=16 {
+            let plan = Plan {
+                output,
+                poc_bits,
+                ..base.clone()
+            };
+            let score = order(units, &plan.parsed()?) - output as usize as f64 * 0.05;
+            if score > MIN_ORDER {
+                plans.push((score, plan))
+            }
+        }
+        index::active()?
+    }
+
+    Some(plans)
+}
+fn rank_headers(
+    units: &[Unit],
+    plans: Vec<(f64, Plan)>,
+    whole: impl Fn(&&Unit) -> bool + Copy,
+) -> Option<Vec<(f64, Plan)>> {
+    // Then what else the headers of intra slices say.
+    let mut heads: Vec<(f64, Plan)> = vec![];
+    for (score, plan) in plans {
+        for n in 0..32 {
+            let [sync, sao, across, filter, offset] = [0, 1, 2, 3, 4].map(|b| n >> b & 1 == 0);
+            let plan = Plan {
+                sync,
+                sao,
+                across,
+                filter: !filter,
+                offset: !offset,
+                ..plan.clone()
+            };
+            let parsed = plan.parsed()?;
+            let good = share(valid(units.iter().filter(whole), &parsed));
+            if good < 0.8 {
+                continue;
+            }
+            let rest = headers(&plan, 1).into_iter().map(|p| {
+                let list = units.iter().filter(|u| u.leads && !u.key());
+                p.parsed().map_or(0., |p| share(valid(list, &p)))
+            });
+            let rest = rest.fold(0., f64::max);
+            // Every row a part of its own is a strong sign.
+            let rows = sync
+                && units
+                    .iter()
+                    .filter(whole)
+                    .any(|u| u.header(&parsed, 0).is_some_and(|h| h.rows() > 1));
+            let rare = !filter as usize + !offset as usize * 2;
+            heads.push((
+                score + good + rest + rows as usize as f64 - 0.02 * rare as f64,
+                plan,
+            ))
+        }
+        index::active()?
+    }
+    heads.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    Some(heads)
 }
 /// The settings that iPhones and Macs share, as read from recordings of an
 /// iPhone 12 mini with 10 bits, an iPhone 15 Pro Max and a Mac.
@@ -352,137 +371,6 @@ fn refine(sample: &Sample, units: &[Unit], plan: Plan, told: bool) -> Option<Pla
         return None;
     }
     pictures(sample, units, plan, told)
-}
-/// What only shows in the samples, and in pictures that need others.
-fn pictures(sample: &Sample, units: &[Unit], mut plan: Plan, told: bool) -> Option<Plan> {
-    let area = plan.size[0] * plan.size[1];
-    let parsed = plan.parsed()?;
-    let fresh = units.iter().any(|u| u.fresh());
-    let reel = Reel::new(sample, &Codec::Hevc, |b| {
-        let u = Piece::new(b).filter(|u| u.kind < 32)?;
-        let (_, kind) = u.count(&parsed, 0)?;
-        Some((
-            2 - kind.min(2),
-            u.leads,
-            if fresh { u.fresh() } else { u.key() },
-        ))
-    });
-    for rank in [1, 2] {
-        if reel.count(rank) == 0 {
-            continue;
-        }
-        let rated = |list: Vec<Plan>| {
-            let of = |u: &&Unit| u.leads && u.count(&parsed, 0).is_some_and(|c| c.1 == 2 - rank);
-            let rate = |p: Plan| {
-                let v = share(valid(units.iter().filter(of), &p.parsed()?));
-                (v > 0.85).then_some((v, p))
-            };
-            let mut list: Vec<_> = list.into_iter().filter_map(rate).collect();
-            list.sort_by(|a, b| b.0.total_cmp(&a.0));
-            list.into_iter().map(|p| p.1).collect::<Vec<_>>()
-        };
-        // The slices before may have settled all of it.
-        let mut heads = rated(vec![plan.clone()]);
-        heads.extend(rated(headers(&plan, rank)));
-        heads.dedup();
-        heads.truncate(48);
-        let mut plans = vec![];
-        let splits: &[usize] = if told {
-            &plan.split[..1]
-        } else {
-            &[0, 1, 2, 3]
-        };
-        for head in &heads {
-            for &n in splits {
-                for amp in [false, true] {
-                    if told && amp != plan.amp {
-                        continue;
-                    }
-                    let split = [n, plan.split[1]];
-                    plans.push(Plan {
-                        split,
-                        amp,
-                        ..head.clone()
-                    })
-                }
-            }
-        }
-        plan = reel.choose(plans, Plan::sets, rank)?;
-        index::active()?
-    }
-    // How far pictures are ahead of their display, and what is kept of them.
-    let parsed = plan.parsed()?;
-    for list in counts(units, &parsed) {
-        for (i, v) in list.iter().enumerate() {
-            let ahead = list[i.saturating_sub(32)..i]
-                .iter()
-                .filter(|b| b.0 > v.0)
-                .count();
-            plan.reorder = plan.reorder.max(ahead.min(15))
-        }
-    }
-    let named = units
-        .iter()
-        .filter_map(|u| Some(u.header(&parsed, 0)?.named().count()));
-    plan.kept = named.max().unwrap_or(0).max(plan.reorder + 1).clamp(1, 15);
-    if told {
-        return Some(plan);
-    }
-    // The chroma scale and the size that is shown, as for H.264.
-    let list: Vec<i32> = (-12..=12).collect();
-    let work = |bench: &mut Bench, i: usize| {
-        let p = Plan {
-            chroma: [list[i]; 2],
-            ..plan.clone()
-        };
-        let parsed = p.parsed()?;
-        let mut sum = 0.;
-        for u in stills(units) {
-            index::active()?;
-            let h = u.header(&parsed, 0)?;
-            bench.run(u, &h, &parsed);
-            if u.leads {
-                for c in [1, 2] {
-                    let (p, w) = bench.plane(c);
-                    sum += measure::edges(p, w)
-                }
-            }
-        }
-        Some((list[i], sum))
-    };
-    let curve = index::share(list.len(), index::threads(), || Bench::new(ROOM), work)?;
-    let curve: Vec<_> = curve.into_iter().flatten().collect();
-    plan.chroma = [measure::dip(&curve, 0); 2];
-    let smooth = Plan {
-        strong: !plan.strong,
-        ..plan.clone()
-    };
-    plan = reel.smoothest(vec![plan, smooth], Plan::sets, area)?;
-    if reel.count(1) + reel.count(2) > 0 {
-        let other = Plan {
-            constrained: true,
-            ..plan.clone()
-        };
-        plan = reel.smoothest(vec![plan, other], Plan::sets, area)?
-    }
-    let mut bench = Bench::new(ROOM);
-    let parsed = plan.parsed()?;
-    for u in stills(units).into_iter().take(1) {
-        let h = u.header(&parsed, 0)?;
-        bench.run(u, &h, &parsed);
-    }
-    let (luma, w) = bench.plane(0);
-    let steps = [16, 32, 64]
-        .into_iter()
-        .filter(|v| plan.size.iter().all(|s| s % v == 0));
-    let mut crop = [8]
-        .into_iter()
-        .chain(steps)
-        .flat_map(|s| crops(plan.size, [s; 2]));
-    plan.crop = crop
-        .find(|&c| measure::padded(luma, w, c))
-        .unwrap_or_default();
-    Some(plan)
 }
 /// Slices of the first key pictures that are complete.
 fn stills(units: &[Unit]) -> Vec<&Unit> {

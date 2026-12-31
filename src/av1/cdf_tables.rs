@@ -8,6 +8,8 @@ mod prediction;
 pub use prediction::*;
 mod skip;
 pub use skip::*;
+mod extra;
+pub use extra::*;
 mod end;
 pub use end::*;
 mod sign;
@@ -70,6 +72,17 @@ mod tests {
         assert_eq!(
             format!("{:x}", digest.finalize()),
             "c3c61ec9edceebad7d1958a68ff6a17d5c6dbf83c15f3a0bd42daa159fe82382"
+        );
+    }
+
+    #[test]
+    fn coefficient_context_offset_by_transform_and_position() {
+        use super::super::tables::COEFF_BASE_CTX_OFFSET;
+        // Original context offsets, including unused 4-sample edges.
+        let bytes = COEFF_BASE_CTX_OFFSET.as_flattened().as_flattened();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(bytes)),
+            "ab08fe8338c76faa687b93c1969ca001e4df54e7b5c37b892c03cb5c988c5905"
         );
     }
 }

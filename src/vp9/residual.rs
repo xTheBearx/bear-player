@@ -284,7 +284,6 @@ struct Transform {
 }
 /// Read and scale the coefficients of a transform block. Returns the position
 /// after the last one.
-
 fn tokens(t: &mut Tile, m: &Mi, block: Transform) -> usize {
     let Transform {
         plane,

@@ -184,7 +184,6 @@ struct Sampling<'a> {
 }
 impl Sampling<'_> {
     /// Predict from a reference of another size.
-
     fn scaled(self, source: &Plane<&[u16]>, (out, stride): (&mut [u16], usize), b: &mut Buffers) {
         let Self {
             place: p,

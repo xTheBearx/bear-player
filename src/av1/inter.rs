@@ -80,56 +80,8 @@ struct Area {
     h: usize,
 }
 
-type Wedges = Vec<[[Vec<u8>; 16]; 2]>;
-/// Wedge masks by block size, sign and index.
-static WEDGES: LazyLock<Wedges> = LazyLock::new(|| {
-    const N: usize = 64;
-    let mut master = vec![[[0u8; N]; N]; 6];
-    for i in 0..N {
-        for j in 0..N {
-            let shift = 16 - (i / 2) as i32 - (i & 1) as i32;
-            let at = (j as i32 - shift).clamp(0, 63) as usize;
-            let v = if i & 1 == 0 {
-                WEDGE_EVEN[at]
-            } else {
-                WEDGE_ODD[at]
-            };
-            master[3][i][j] = v;
-            master[2][j][i] = v;
-            master[4][i][N - 1 - j] = 64 - v;
-            master[5][N - 1 - j][i] = 64 - v;
-            master[1][i][j] = WEDGE_VERTICAL[j];
-            master[0][j][i] = WEDGE_VERTICAL[j];
-        }
-    }
-    (0..22)
-        .map(|size| {
-            let mut out: [[Vec<u8>; 16]; 2] = Default::default();
-            if WEDGE_BITS[size] == 0 {
-                return out;
-            }
-            let (w, h) = (MI_W[size] as usize * 4, MI_H[size] as usize * 4);
-            let shape = match h.cmp(&w) {
-                std::cmp::Ordering::Greater => 0,
-                std::cmp::Ordering::Less => 1,
-                _ => 2,
-            };
-            for (i, code) in WEDGE_CODEBOOK[shape].iter().enumerate() {
-                let m = &master[code[0] as usize];
-                let x = 32 - ((code[1] as usize * w) >> 3);
-                let y = 32 - ((code[2] as usize * h) >> 3);
-                let sum: usize = m[y][x..x + w].iter().map(|&v| v as usize).sum::<usize>()
-                    + (1..h).map(|r| m[y + r][x] as usize).sum::<usize>();
-                let average = (sum + (w + h - 1) / 2) / (w + h - 1);
-                let flip = (average < 32) as usize;
-                let mask: Vec<u8> = (y..y + h).flat_map(|r| m[r][x..x + w].to_vec()).collect();
-                out[1 - flip][i] = mask.iter().map(|v| 64 - v).collect();
-                out[flip][i] = mask;
-            }
-            out
-        })
-        .collect()
-});
+mod wedges;
+use wedges::WEDGES;
 #[rustfmt::skip]
 const OVERLAP: [&[u8]; 5] = [
     &[45, 64],
@@ -287,12 +239,12 @@ impl Paint<'_> {
         } else {
             match b.compound {
                 Compound::Average | Compound::Intra => {
-                    average(out, stride, w, h, p0, p1, [1, 1], post + 1, max)
+                    average((out, stride), [w, h], &t.pred, [1, 1], post + 1, max)
                 }
                 Compound::Distance => {
                     let d = |i: usize| self.distance[mi.refs[i] as usize];
                     let weights = distance_weights(d(0), d(1));
-                    average(out, stride, w, h, p0, p1, weights, post + 4, max);
+                    average((out, stride), [w, h], &t.pred, weights, post + 4, max);
                 }
                 kind => {
                     if plane == 0 && kind == Compound::Wedge {
@@ -301,7 +253,15 @@ impl Paint<'_> {
                         let shift = depth as u32 - 8 + post;
                         difference(&mut t.mask, w, h, p0, p1, shift, b.mask_inverse);
                     }
-                    blend(out, stride, w, h, p0, p1, &t.mask, [sx, sy], post + 6, max);
+                    blend(
+                        (out, stride),
+                        [w, h],
+                        &t.pred,
+                        &t.mask,
+                        [sx, sy],
+                        post + 6,
+                        max,
+                    );
                 }
             }
         }
@@ -376,9 +336,12 @@ impl Paint<'_> {
 
 vectorized! {
     fn average(
-        out: &mut [u16], stride: usize, w: usize, h: usize,
-        a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], weights: [i32; 2], shift: u32, max: i32,
+        target: (&mut [u16], usize), size: [usize; 2], predictions: &[[i16; ROW * ROW]; 2],
+        weights: [i32; 2], shift: u32, max: i32,
     ) {
+        let (out, stride) = target;
+        let [w, h] = size;
+        let [a, b] = predictions;
         let half = 1 << shift >> 1;
         let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         for (o, (a, b)) in out.chunks_mut(stride).zip(lines).take(h) {
@@ -403,10 +366,12 @@ vectorized! {
         }
     }
     fn blend(
-        out: &mut [u16], stride: usize, w: usize, h: usize,
-        a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], mask: &[u8; ROW * ROW],
-        sub: [usize; 2], shift: u32, max: i32,
+        target: (&mut [u16], usize), size: [usize; 2], predictions: &[[i16; ROW * ROW]; 2],
+        mask: &[u8; ROW * ROW], sub: [usize; 2], shift: u32, max: i32,
     ) {
+        let (out, stride) = target;
+        let [w, h] = size;
+        let [a, b] = predictions;
         let half = 1 << shift >> 1;
         let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         let mut m = [0u8; ROW];
@@ -488,3 +453,6 @@ pub fn usable(s: &Sequence, h: &Header, r: &Frame) -> Option<Scale> {
     }
     Scale::new(h, &r.header)
 }
+
+#[cfg(test)]
+mod tests;

@@ -117,6 +117,16 @@ fn asset(
     let end = start + 8 * (b.get(9)? + 1);
     b.skip(3)?;
     if renewed {
+        f.renew(b)?;
+    }
+    f.controls(b)?;
+    let a = components(b, range, width)?;
+    b.seek(end)?;
+    Some(a)
+}
+
+impl Fixed {
+    fn renew(&mut self, b: &mut Bits) -> Option<()> {
         if b.flag()? {
             b.skip(4)?
         }
@@ -127,50 +137,61 @@ fn asset(
             let n = b.get(10)? + 1;
             b.skip(8 * n)?
         }
-        f.depth = b.get(5)? + 1;
-        f.rate = RATES[b.get(4)?];
-        f.channels = b.get(8)? + 1;
-        f.placed = b.flag()?;
-        if f.placed {
-            f.stereo = f.channels > 2 && b.flag()?;
-            f.six = f.channels > 6 && b.flag()?;
-            let mut bits = 0;
-            if b.flag()? {
-                bits = (b.get(2)? + 1) * 4;
-                f.low = b.get(bits)? & 8 != 0
-            }
-            let sets = b.get(3)?;
-            if sets > 0 && bits == 0 {
-                return None;
-            }
-            let sets: Vec<_> = (0..sets)
-                .map(|_| b.get(bits).map(speakers))
-                .collect::<Option<_>>()?;
-            for n in sets {
-                let bits = b.get(5)? + 1;
-                for _ in 0..n {
-                    let m = b.get(bits)?;
-                    b.skip(5 * m.count_ones() as usize)?
-                }
-            }
+        self.depth = b.get(5)? + 1;
+        self.rate = RATES[b.get(4)?];
+        self.channels = b.get(8)? + 1;
+        self.placed = b.flag()?;
+        if self.placed {
+            self.placement(b)?;
         } else {
-            (f.stereo, f.six) = (false, false);
+            (self.stereo, self.six) = (false, false);
             b.skip(3)?
         }
+        Some(())
     }
-    let range_control = b.flag()?;
-    if range_control {
-        b.skip(8)?
+    fn placement(&mut self, b: &mut Bits) -> Option<()> {
+        self.stereo = self.channels > 2 && b.flag()?;
+        self.six = self.channels > 6 && b.flag()?;
+        let mut bits = 0;
+        if b.flag()? {
+            bits = (b.get(2)? + 1) * 4;
+            self.low = b.get(bits)? & 8 != 0
+        }
+        let sets = b.get(3)?;
+        if sets > 0 && bits == 0 {
+            return None;
+        }
+        let sets: Vec<_> = (0..sets)
+            .map(|_| b.get(bits).map(speakers))
+            .collect::<Option<_>>()?;
+        for n in sets {
+            let bits = b.get(5)? + 1;
+            for _ in 0..n {
+                let m = b.get(bits)?;
+                b.skip(5 * m.count_ones() as usize)?
+            }
+        }
+        Some(())
     }
-    if b.flag()? {
-        b.skip(5)?
+    fn controls(&self, b: &mut Bits) -> Option<()> {
+        let range_control = b.flag()?;
+        if range_control {
+            b.skip(8)?
+        }
+        if b.flag()? {
+            b.skip(5)?
+        }
+        if range_control && self.stereo {
+            b.skip(8)?
+        }
+        if let Some(outputs) = &self.outputs
+            && b.flag()?
+        {
+            self.mixing(b, outputs)?;
+        }
+        Some(())
     }
-    if range_control && f.stereo {
-        b.skip(8)?
-    }
-    if let Some(outputs) = &f.outputs
-        && b.flag()?
-    {
+    fn mixing(&self, b: &mut Bits, outputs: &[usize]) -> Option<()> {
         b.skip(7)?;
         let n = if b.get(2)? == 3 { 8 } else { 3 };
         b.skip(n)?;
@@ -180,17 +201,15 @@ fn asset(
             outputs.len()
         };
         b.skip(6 * n)?;
-        let inputs = f.channels + 6 * f.six as usize + 2 * f.stereo as usize;
+        let inputs = self.channels + 6 * self.six as usize + 2 * self.stereo as usize;
         for &n in outputs {
             for _ in 0..inputs {
                 let m = b.get(n)?;
                 b.skip(6 * m.count_ones() as usize)?
             }
         }
+        Some(())
     }
-    let a = components(b, range, width)?;
-    b.seek(end)?;
-    Some(a)
 }
 /// Components follow each other in the order of their bits.
 fn components(b: &mut Bits, range: Range<usize>, width: usize) -> Option<Asset> {
@@ -244,4 +263,16 @@ fn components(b: &mut Bits, range: Range<usize>, width: usize) -> Option<Asset> 
         a.stream = b.get(3)?
     }
     Some(a)
+}
+
+#[test]
+fn renewed_asset_restricts_component_to_transmitted_range() {
+    let mut fixed = Fixed::default();
+    let mut b = Bits::new(&[0x3, 0x0, 0xfc, 0x1, 0x2, 0x0, 0x8]);
+    let a = asset(&mut b, 20..23, true, &mut fixed, 16).unwrap();
+    assert_eq!(a.express, Some(20..23));
+    assert_eq!(b.pos, 56);
+    assert_eq!((fixed.depth, fixed.channels), (16, 2));
+    b.pos = 0;
+    assert!(asset(&mut b, 20..22, true, &mut fixed, 16).is_none());
 }

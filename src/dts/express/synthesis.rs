@@ -112,8 +112,7 @@ impl Express {
     fn place(&mut self, p: Both) {
         let s = self.setup;
         let present = self.channels[p.b].grids.present;
-        for c in p.a..=p.b {
-            let c = &mut self.channels[c];
+        for c in &mut self.channels[p.a..=p.b] {
             for band in (s.mono..s.bands).filter(|&i| present >> i & 1 == 0) {
                 let image = c.image[(band - s.mono) / 4].map(|v| TABLES.images[v as usize]);
                 for (i, v) in c.times[band][PAST..].iter_mut().enumerate() {
