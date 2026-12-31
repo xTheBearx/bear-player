@@ -41,43 +41,10 @@ impl Filters {
             parts = [r.flag()?, r.flag()?, r.flag()?]
         }
         if luma {
-            let clip = r.flag()?;
-            let count = r.ue()?.checked_add(1)?;
-            if count > 25 {
-                return None;
-            }
-            if count > 1 {
-                for v in &mut f.class {
-                    *v = r.get(params::width(count))? as u8;
-                    if *v as usize >= count {
-                        return None;
-                    }
-                }
-            }
-            for _ in 0..count {
-                f.luma.push(taps(r)?)
-            }
-            if clip {
-                for v in f.luma.iter_mut().flat_map(|t| &mut t.clip) {
-                    *v = r.get(2)? as u8
-                }
-            }
+            f.read_luma(r)?;
         }
         if parts[0] {
-            let clip = r.flag()?;
-            let count = r.ue()?.checked_add(1)?;
-            if count > 8 {
-                return None;
-            }
-            for _ in 0..count {
-                let mut t: Taps<6> = taps(r)?;
-                if clip {
-                    for v in &mut t.clip {
-                        *v = r.get(2)? as u8
-                    }
-                }
-                f.chroma.push(t)
-            }
+            f.read_chroma(r)?;
         }
         for i in 0..2 {
             if !parts[1 + i] {
@@ -99,6 +66,47 @@ impl Filters {
             }
         }
         Some(f)
+    }
+    fn read_luma(&mut self, r: &mut Bits) -> Option<()> {
+        let clip = r.flag()?;
+        let count = r.ue()?.checked_add(1)?;
+        if count > 25 {
+            return None;
+        }
+        if count > 1 {
+            for v in &mut self.class {
+                *v = r.get(params::width(count))? as u8;
+                if *v as usize >= count {
+                    return None;
+                }
+            }
+        }
+        for _ in 0..count {
+            self.luma.push(taps(r)?)
+        }
+        if clip {
+            for v in self.luma.iter_mut().flat_map(|t| &mut t.clip) {
+                *v = r.get(2)? as u8
+            }
+        }
+        Some(())
+    }
+    fn read_chroma(&mut self, r: &mut Bits) -> Option<()> {
+        let clip = r.flag()?;
+        let count = r.ue()?.checked_add(1)?;
+        if count > 8 {
+            return None;
+        }
+        for _ in 0..count {
+            let mut t: Taps<6> = taps(r)?;
+            if clip {
+                for v in &mut t.clip {
+                    *v = r.get(2)? as u8
+                }
+            }
+            self.chroma.push(t)
+        }
+        Some(())
     }
 }
 /// Changes to the evenly spread code words of the luma mapping.
@@ -218,57 +226,65 @@ impl Scaling {
             if !(chroma || id % 3 == 2 || id == 27) {
                 continue;
             }
-            let log = match id {
-                0..2 => 1,
-                2..8 => 2,
-                _ => 3,
-            };
-            let copy = r.flag()?;
-            let predict = !copy && r.flag()?;
-            let mut back = 0;
-            if (copy || predict) && !matches!(id, 0 | 2 | 8) {
-                back = r.ue()?;
-                let most = match id {
-                    0..2 => id,
-                    2..8 => id - 2,
-                    _ => id - 8,
-                };
-                if back > most {
-                    return None;
-                }
-            }
-            if back > 0 {
-                s.factor[id] = s.factor[id - back];
-                s.first[id] = if id - back > 13 {
-                    s.first[id - back]
-                } else {
-                    s.factor[id][0]
-                }
-            } else if !copy && !predict {
-                s.factor[id] = [8; 64];
-                s.first[id] = 8
-            }
-            if copy {
-                continue;
-            }
-            let mut next = 0i32;
-            let mut step = |next: &mut i32| {
-                *next = (*next + r.se()?.clamp(-128, 127)) & 255;
-                Some(())
-            };
-            if id > 13 {
-                step(&mut next)?;
-                s.first[id] = (s.first[id] as i32 + next) as u8
-            }
-            for &[x, y] in &scan(log, log)[..1 << (2 * log)] {
-                if !(id > 25 && x >= 4 && y >= 4) {
-                    step(&mut next)?
-                }
-                let v = &mut s.factor[id][((y as usize) << log) + x as usize];
-                *v = (*v as i32 + next) as u8
+            if !s.read_prediction(r, id)? {
+                s.read_factors(r, id)?;
             }
         }
         Some(s)
+    }
+
+    fn read_prediction(&mut self, r: &mut Bits, id: usize) -> Option<bool> {
+        let copy = r.flag()?;
+        let predict = !copy && r.flag()?;
+        let mut back = 0;
+        if (copy || predict) && !matches!(id, 0 | 2 | 8) {
+            back = r.ue()?;
+            let most = match id {
+                0..2 => id,
+                2..8 => id - 2,
+                _ => id - 8,
+            };
+            if back > most {
+                return None;
+            }
+        }
+        if back > 0 {
+            self.factor[id] = self.factor[id - back];
+            self.first[id] = if id - back > 13 {
+                self.first[id - back]
+            } else {
+                self.factor[id][0]
+            }
+        } else if !copy && !predict {
+            self.factor[id] = [8; 64];
+            self.first[id] = 8
+        }
+        Some(copy)
+    }
+
+    fn read_factors(&mut self, r: &mut Bits, id: usize) -> Option<()> {
+        let log = match id {
+            0..2 => 1,
+            2..8 => 2,
+            _ => 3,
+        };
+        let mut next = 0i32;
+        let mut step = |next: &mut i32| {
+            *next = (*next + r.se()?.clamp(-128, 127)) & 255;
+            Some(())
+        };
+        if id > 13 {
+            step(&mut next)?;
+            self.first[id] = (self.first[id] as i32 + next) as u8
+        }
+        for &[x, y] in &scan(log, log)[..1 << (2 * log)] {
+            if !(id > 25 && x >= 4 && y >= 4) {
+                step(&mut next)?
+            }
+            let v = &mut self.factor[id][((y as usize) << log) + x as usize];
+            *v = (*v as i32 + next) as u8
+        }
+        Some(())
     }
 }
 /// Diagonal scan of a block whose sides are powers of two up to eight, or a

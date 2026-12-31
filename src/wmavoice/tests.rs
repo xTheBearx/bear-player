@@ -319,7 +319,7 @@ fn calibrated_tables_are_unchanged() {
     let banks = [
         (
             include_str!("../generated/wmavoice_tables.rs"),
-            "10cee8124a05d781fc191fcf8e3e2ec1e6c2f835eca611e4ed89c9ace1cfd396",
+            "548364c19c43f402d6915e5758e572bbd6ca6de7b08d5eaf14a30b8d070c00bc",
         ),
         (
             include_str!("../generated/wmavoice_adaptive.rs"),
@@ -327,7 +327,7 @@ fn calibrated_tables_are_unchanged() {
         ),
         (
             include_str!("../generated/wmavoice_residual.rs"),
-            "81ebf687f574a6f5d2aa7513bdeb3794c0a4c038f9a41dd978f9b8468327c457",
+            "c0cd0bf20ae658133cb77d57abbc2dc87cd8f527543c935cb2bd21ce4e968427",
         ),
     ];
     for (source, expected) in banks {

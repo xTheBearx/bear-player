@@ -117,15 +117,36 @@ fn beside(history: u32, (x, y): (usize, usize), (w, h): (usize, usize)) -> u32 {
     let below = (h - 1 - y < 2) as u32;
     history * (right + below)
 }
-/// Decode the levels of one block into `out`, which holds zeros. `history`
-/// is the persistent state of the range extensions.
-pub fn levels(
+mod plain;
+pub use plain::plain;
+
+/// State shared across all sub-blocks of a transformed block.
+struct Block<'a> {
+    k: Coding,
+    inner: &'static [[u8; 2]; 64],
+    sums: Sums,
+    left: usize,
+    state: usize,
+    size: (usize, usize),
+    old: u32,
+    history: Option<&'a mut u32>,
+}
+/// Non-zero positions in reverse scan order, with the state before each.
+#[derive(Default)]
+struct Part {
+    ox: usize,
+    oy: usize,
+    corner: usize,
+    list: [(u8, u32, bool); 16],
+    n: usize,
+    escapes: u32,
+}
+
+fn last_position(
     c: &mut Cabac,
     (lw, lh): (usize, usize),
     k: Coding,
-    mut history: Option<&mut u32>,
-    out: &mut [i32],
-) -> Extent {
+) -> ((usize, usize), [usize; 2]) {
     let (mut zw, mut zh) = (lw.min(5), lh.min(5));
     if k.short && !k.chroma {
         if lw == 5 && lh < 6 {
@@ -146,6 +167,19 @@ pub fn levels(
     if k.reverse {
         last = [(1 << zw) - 1 - last[0], (1 << zh) - 1 - last[1]]
     }
+    ((zw, zh), last)
+}
+
+/// Decode the levels of one block into `out`, which holds zeros. `history`
+/// is the persistent state of the range extensions.
+pub fn levels(
+    c: &mut Cabac,
+    (lw, lh): (usize, usize),
+    k: Coding,
+    history: Option<&mut u32>,
+    out: &mut [i32],
+) -> Extent {
+    let ((zw, zh), last) = last_position(c, (lw, lh), k);
     let (sw, sh) = split(zw, zh);
     let grid = scan(zw - sw, zh - sh);
     let inner = scan(sw, sh);
@@ -164,19 +198,21 @@ pub fn levels(
             || last_pos > 7 && zw == zh && (2..=3).contains(&zw)),
         ..Default::default()
     };
-    let mut left = (7usize << (zw + zh)) >> 2;
     let stride = (1 << zw) + 2;
-    let mut sums = Sums {
-        cells: [0; SIDE * SIDE],
-        stride,
+    let mut block = Block {
+        k,
+        inner,
+        left: (7usize << (zw + zh)) >> 2,
+        sums: Sums {
+            cells: [0; SIDE * SIDE],
+            stride,
+        },
+        state: 0,
+        size: (1 << lw, 1 << lh),
+        old: history.as_deref().map_or(0, |v| 1 << *v),
+        history,
     };
-    // Contexts depend on the state, and on the distance from the corner.
-    let (first, groups) = if k.chroma { (36, 8) } else { (0, 12) };
-    let mut state = 0usize;
     let mut coded = [[false; 17]; 17];
-    let old = history.as_deref().map_or(0, |v| 1 << *v);
-    let mut learn = history.is_some();
-    let size = (1 << lw, 1 << lh);
     for i in (0..=last_part).rev() {
         let [px, py] = grid[i].map(usize::from);
         let mut infer = false;
@@ -195,28 +231,49 @@ pub fn levels(
         found.h = found.h.max(oy + (1 << sh));
         let corner = (oy + 2) * stride + ox + 2;
         let start = if i == last_part { last_pos } else { count - 1 };
-        // Position, level and state of what is not zero, last first.
-        let mut list = [(0u8, 0u32, false); 16];
-        let mut n = 0;
-        let mut escapes = 0u32;
+        let mut part = Part {
+            ox,
+            oy,
+            corner,
+            ..Part::default()
+        };
+        let pos = block.first(c, &mut part, start, (i == last_part, infer));
+        block.escapes(c, &mut part);
+        block.bypass(c, &mut part, pos);
+        if part.n != 0 {
+            block.signs(c, &part, lw, out)
+        }
+    }
+    found
+}
+
+impl Block<'_> {
+    fn first(
+        &mut self,
+        c: &mut Cabac,
+        part: &mut Part,
+        start: usize,
+        (last, mut infer): (bool, bool),
+    ) -> isize {
+        let (first, groups) = if self.k.chroma { (36, 8) } else { (0, 12) };
         let mut pos = start as isize;
-        while pos >= 0 && left >= 4 {
-            let [x, y] = inner[pos as usize].map(usize::from);
-            let at = corner + y * stride + x;
-            let near = sums.cells[at];
-            let d = ox + oy + x + y;
+        while pos >= 0 && self.left >= 4 {
+            let [x, y] = self.inner[pos as usize].map(usize::from);
+            let at = part.corner + y * self.sums.stride + x;
+            let near = self.sums.cells[at];
+            let d = part.ox + part.oy + x + y;
             let sum = near >> 3 & 31;
-            let is_last = i == last_part && pos as usize == last_pos;
+            let is_last = last && pos as usize == start;
             let significant = if is_last {
                 true
             } else if pos > 0 || !infer {
-                let ring = match (d, k.chroma) {
+                let ring = match (d, self.k.chroma) {
                     (0..2, false) => 8,
                     (2..5, false) | (0..2, true) => 4,
                     _ => 0,
                 };
-                let q = state.saturating_sub(1);
-                left -= 1;
+                let q = self.state.saturating_sub(1);
+                self.left -= 1;
                 let v = c.bin(
                     SIGNIFICANT + first + groups * q + ((sum as usize + 1) >> 1).min(3) + ring,
                 );
@@ -227,221 +284,127 @@ pub fn levels(
             };
             let mut v = 0;
             if significant {
-                let context = if is_last {
-                    if k.chroma { 21 } else { 0 }
-                } else {
-                    let more = (sum - (near & 7)).min(4) as usize;
-                    more + match (d, k.chroma) {
-                        (0, false) => 16,
-                        (1..3, false) => 11,
-                        (3..10, false) => 6,
-                        (_, false) => 1,
-                        (0, true) => 27,
-                        _ => 22,
-                    }
-                };
-                v = 1;
-                left -= 1;
-                if c.bin(GREATER + context) {
-                    left -= 2;
-                    v += 1 + c.bin(PARITY + context) as u32;
-                    if c.bin(GREATER + 32 + context) {
-                        v += 2;
-                        escapes |= 1 << n
-                    }
-                }
-                sums.push(at, ONE + PASS * v);
-                list[n] = (pos as u8, v, state > 1);
-                n += 1
+                v = self.magnitude(c, part, is_last, (near, d));
+                self.sums.push(at, ONE + PASS * v);
+                part.list[part.n] = (pos as u8, v, self.state > 1);
+                part.n += 1
             }
-            if k.dependent {
-                state = NEXT[state][(v & 1) as usize] as usize
+            if self.k.dependent {
+                self.state = NEXT[self.state][(v & 1) as usize] as usize
             }
             pos -= 1
         }
-        while escapes != 0 {
-            let e = escapes.trailing_zeros() as usize;
-            escapes &= escapes - 1;
-            let [x, y] = inner[list[e].0 as usize].map(usize::from);
-            let at = corner + y * stride + x;
-            let near = sums.cells[at];
-            let mut sum = (near >> 3 & 31) + (near >> 8);
-            if old > 0 {
-                sum += beside(old, (ox + x, oy + y), size)
+        pos
+    }
+    fn magnitude(
+        &mut self,
+        c: &mut Cabac,
+        part: &mut Part,
+        is_last: bool,
+        (near, d): (u32, usize),
+    ) -> u32 {
+        let sum = near >> 3 & 31;
+        let context = if is_last {
+            if self.k.chroma { 21 } else { 0 }
+        } else {
+            let more = (sum - (near & 7)).min(4) as usize;
+            more + match (d, self.k.chroma) {
+                (0, false) => 16,
+                (1..3, false) => 11,
+                (3..10, false) => 6,
+                (_, false) => 1,
+                (0, true) => 27,
+                _ => 22,
             }
-            let more = remainder(c, rice(sum, k.base, k.extended));
-            if learn && more > 0 {
-                learn = false;
-                if let Some(h) = &mut history {
-                    **h = (**h + more.ilog2() + 2) >> 1
-                }
+        };
+        let mut v = 1;
+        self.left -= 1;
+        if c.bin(GREATER + context) {
+            self.left -= 2;
+            v += 1 + c.bin(PARITY + context) as u32;
+            if c.bin(GREATER + 32 + context) {
+                v += 2;
+                part.escapes |= 1 << part.n
             }
-            list[e].1 += 2 * more;
-            sums.push(at, MORE * (2 * more).min(0xffff))
         }
-        while pos >= 0 {
-            let [x, y] = inner[pos as usize].map(usize::from);
-            let at = corner + y * stride + x;
-            let near = sums.cells[at];
+        v
+    }
+    /// Only the first non-zero remainder contributes to the next block.
+    fn learn(&mut self, value: u32, extra: u32) {
+        if value > 0
+            && let Some(h) = self.history.take()
+        {
+            *h = (*h + value.ilog2() + extra) >> 1
+        }
+    }
+    fn escapes(&mut self, c: &mut Cabac, part: &mut Part) {
+        while part.escapes != 0 {
+            let e = part.escapes.trailing_zeros() as usize;
+            part.escapes &= part.escapes - 1;
+            let [x, y] = self.inner[part.list[e].0 as usize].map(usize::from);
+            let at = part.corner + y * self.sums.stride + x;
+            let near = self.sums.cells[at];
             let mut sum = (near >> 3 & 31) + (near >> 8);
-            if old > 0 {
-                sum += beside(old, (ox + x, oy + y), size)
+            if self.old > 0 {
+                sum += beside(self.old, (part.ox + x, part.oy + y), self.size)
             }
-            let r = rice(sum, 0, k.extended);
-            let zero = (if state < 2 { 1 } else { 2 }) << r;
+            let more = remainder(c, rice(sum, self.k.base, self.k.extended));
+            self.learn(more, 2);
+            part.list[e].1 += 2 * more;
+            self.sums.push(at, MORE * (2 * more).min(0xffff))
+        }
+    }
+    fn bypass(&mut self, c: &mut Cabac, part: &mut Part, mut pos: isize) {
+        while pos >= 0 {
+            let [x, y] = self.inner[pos as usize].map(usize::from);
+            let at = part.corner + y * self.sums.stride + x;
+            let near = self.sums.cells[at];
+            let mut sum = (near >> 3 & 31) + (near >> 8);
+            if self.old > 0 {
+                sum += beside(self.old, (part.ox + x, part.oy + y), self.size)
+            }
+            let r = rice(sum, 0, self.k.extended);
+            let zero = (if self.state < 2 { 1 } else { 2 }) << r;
             let code = remainder(c, r);
-            if learn && code > 0 {
-                learn = false;
-                if let Some(h) = &mut history {
-                    **h = (**h + code.ilog2()) >> 1
-                }
-            }
+            self.learn(code, 0);
             let v = match code {
                 _ if code == zero => 0,
                 _ if code < zero => code + 1,
                 _ => code,
             };
             if v > 0 {
-                sums.push(at, MORE * v.min(0xffff));
-                list[n] = (pos as u8, v, state > 1);
-                n += 1
+                self.sums.push(at, MORE * v.min(0xffff));
+                part.list[part.n] = (pos as u8, v, self.state > 1);
+                part.n += 1
             }
-            if k.dependent {
-                state = NEXT[state][(v & 1) as usize] as usize
+            if self.k.dependent {
+                self.state = NEXT[self.state][(v & 1) as usize] as usize
             }
             pos -= 1
         }
-        if n == 0 {
-            continue;
-        }
-        let hidden = k.hide && list[0].0 - list[n - 1].0 > 3;
-        let signs = n - hidden as usize;
+    }
+    fn signs(&self, c: &mut Cabac, part: &Part, lw: usize, out: &mut [i32]) {
+        let hidden = self.k.hide && part.list[0].0 - part.list[part.n - 1].0 > 3;
+        let signs = part.n - hidden as usize;
         let mut bits = c.raw(signs) << (32 - signs.max(1));
         if signs == 0 {
             bits = 0
         }
-        if hidden && list[..n].iter().map(|v| v.1 & 1).sum::<u32>() & 1 == 1 {
+        if hidden && part.list[..part.n].iter().map(|v| v.1 & 1).sum::<u32>() & 1 == 1 {
             bits |= 1 << (31 - signs)
         }
-        for &(pos, v, odd) in &list[..n] {
-            let [x, y] = inner[pos as usize].map(usize::from);
+        for &(pos, v, odd) in &part.list[..part.n] {
+            let [x, y] = self.inner[pos as usize].map(usize::from);
             let v = v as i32;
-            let v = if k.dependent { 2 * v - odd as i32 } else { v };
+            let v = if self.k.dependent {
+                2 * v - odd as i32
+            } else {
+                v
+            };
             // The highest bit is the sign of this level.
             let v = if (bits as i32) < 0 { -v } else { v };
-            out[((oy + y) << lw) + ox + x] = v.clamp(-32768, 32767);
+            out[((part.oy + y) << lw) + part.ox + x] = v.clamp(-32768, 32767);
             bits <<= 1
         }
-    }
-    found
-}
-/// Levels of a block without a transform, from the first to the last.
-pub fn plain(c: &mut Cabac, (lw, lh): (usize, usize), k: Coding, out: &mut [i32]) -> Extent {
-    let (sw, sh) = split(lw, lh);
-    let grid = scan(lw - sw, lh - sh);
-    let inner = scan(sw, sh);
-    let count = 1usize << (sw + sh);
-    let parts = 1usize << (lw + lh - sw - sh);
-    let mut left = (7usize << (lw + lh)) >> 2;
-    let mut infer_part = true;
-    let mut coded = [[false; 17]; 17];
-    // Signs and levels of the first pass and final levels, with a border.
-    const STRIDE: usize = 33;
-    let mut signs = [0i8; STRIDE * STRIDE];
-    let mut done = [0u32; STRIDE * STRIDE];
-    for (i, part) in grid[..parts].iter().enumerate() {
-        let [px, py] = part.map(usize::from);
-        let on = if i + 1 < parts || !infer_part {
-            // The table of blocks has a border before the first one.
-            let near = coded[py + 1][px] as usize + coded[py][px + 1] as usize;
-            c.bin(CODED_SUB + 4 + near)
-        } else {
-            true
-        };
-        if !on {
-            continue;
-        }
-        coded[py + 1][px + 1] = true;
-        infer_part &= i + 1 == parts;
-        let (ox, oy) = (px << sw, py << sh);
-        let corner = (oy + 1) * STRIDE + ox + 1;
-        let place = |n: usize| {
-            let [x, y] = inner[n].map(usize::from);
-            corner + y * STRIDE + x
-        };
-        let mut level = [0u32; 16];
-        let mut infer = true;
-        let mut first = 0;
-        while first < count && left >= 4 {
-            let at = place(first);
-            let (a, b) = (signs[at - 1], signs[at - STRIDE]);
-            let near = (a != 0) as usize + (b != 0) as usize;
-            let mut on = true;
-            if first + 1 < count || !infer {
-                left -= 1;
-                on = c.bin(SIGNIFICANT + 60 + near);
-                infer &= !on
-            }
-            if on {
-                let context = match a + b {
-                    0 => 0,
-                    1.. => 1,
-                    _ => 2,
-                } + if k.delta { 3 } else { 0 };
-                left -= 2;
-                signs[at] = if c.bin(SIGN + context) { -1 } else { 1 };
-                level[first] = 1;
-                if c.bin(GREATER + if k.delta { 67 } else { 64 + near }) {
-                    left -= 1;
-                    level[first] = 2 + c.bin(PARITY + 32) as u32
-                }
-            }
-            first += 1
-        }
-        let mut second = 0;
-        while second < count && left >= 4 {
-            if level[second] > 1 {
-                for j in 1..5 {
-                    left -= 1;
-                    if !c.bin(GREATER + 67 + j) {
-                        break;
-                    }
-                    level[second] += 2
-                }
-            }
-            second += 1
-        }
-        for n in 0..count {
-            let at = place(n);
-            if n >= first || level[n] >= if n < second { 10 } else { 2 } {
-                let more = remainder(c, k.rice);
-                if n < first {
-                    level[n] += 2 * more
-                } else {
-                    level[n] = more;
-                    if more > 0 {
-                        signs[at] = if c.bypass() { -1 } else { 1 }
-                    }
-                }
-            }
-            if !k.delta && n < first && level[n] > 0 {
-                // Levels often repeat the larger one of their neighbours.
-                let near = done[at - 1].max(done[at - STRIDE]);
-                if level[n] == 1 && near > 0 {
-                    level[n] = near
-                } else if level[n] <= near {
-                    level[n] -= 1
-                }
-            }
-            done[at] = level[n];
-            let [x, y] = inner[n].map(usize::from);
-            out[((oy + y) << lw) + ox + x] =
-                (level[n].min(32768) as i32 * signs[at] as i32).clamp(-32768, 32767)
-        }
-    }
-    Extent {
-        w: 1 << lw,
-        h: 1 << lh,
-        ..Default::default()
     }
 }

@@ -30,7 +30,7 @@ impl Folding {
         }
     }
 
-    fn prepare(&mut self, layout: &Layout, i: usize, blocks: usize) -> Source {
+    fn update_anchor(&mut self, layout: &Layout, i: usize) {
         let lo = B[i] << layout.lm;
         let width = (B[i + 1] - B[i]) << layout.lm;
         let base = B[layout.start] << layout.lm;
@@ -43,6 +43,13 @@ impl Folding {
                 f.copy_within(2 * (lo - base) - width..lo - base, lo - base)
             }
         }
+    }
+    fn prepare(&mut self, layout: &Layout, i: usize, blocks: usize) -> Source {
+        let lo = B[i] << layout.lm;
+        let width = (B[i + 1] - B[i]) << layout.lm;
+        let base = B[layout.start] << layout.lm;
+
+        self.update_anchor(layout, i);
         self.combine(layout, i);
         let folding =
             self.anchor != 0 && (layout.spread != 3 || blocks > 1 || layout.bands[i].tf < 0);
@@ -86,14 +93,12 @@ impl Folding {
     fn decode(&mut self, layout: &Layout, i: usize, bits: i32, shape: &mut Shape) {
         let blocks = if layout.transient { 1 << layout.lm } else { 1 };
         let source = self.prepare(layout, i, blocks);
-        let plan = Plan {
+        let band = BandInput {
+            layout,
+            i,
+            source: &source,
             bits,
             blocks,
-            lm: layout.lm as i32,
-            log: LOG[i] + layout.lm as i32 * 8,
-            tf: layout.bands[i].tf,
-            low: &source.low[0],
-            fill: source.fill[0],
         };
         let lo = B[i] << layout.lm;
         let hi = B[i + 1] << layout.lm;
@@ -101,31 +106,9 @@ impl Folding {
         let base = B[layout.start] << layout.lm;
         let mut keep = [vec![0.; width], vec![0.; width]];
         if layout.ch == 1 || self.dual {
-            for (channel, out) in keep.iter_mut().enumerate().take(layout.ch) {
-                let x = &mut self.spectra[channel][lo..hi];
-                let side = Plan {
-                    bits: bits / layout.ch as i32,
-                    low: &source.low[channel],
-                    fill: source.fill[channel],
-                    ..plan
-                };
-                self.masks[channel][i] = shape.band(x, side);
-                out.copy_from_slice(x);
-            }
+            self.independent(&band, shape, &mut keep)
         } else {
-            let [l, r] = &mut self.spectra;
-            let pair = Plan {
-                fill: source.fill[0] | source.fill[1],
-                ..plan
-            };
-            let mask = shape.pair(
-                (&mut l[lo..hi], &mut r[lo..hi]),
-                pair,
-                i >= layout.intensity,
-                &mut keep[0],
-            );
-            self.masks[0][i] = mask;
-            self.masks[1][i] = mask;
+            self.coupled(&band, shape, &mut keep[0])
         }
         for (f, keep) in self.folded.iter_mut().zip(keep) {
             for (f, v) in f[lo - base..hi - base].iter_mut().zip(keep) {
@@ -133,6 +116,56 @@ impl Folding {
             }
         }
         self.update = bits > 8 * layout.bands[i].n;
+    }
+    fn independent(&mut self, band: &BandInput, shape: &mut Shape, keep: &mut [Vec<f64>; 2]) {
+        let i = band.i;
+        for (channel, out) in keep.iter_mut().enumerate().take(band.layout.ch) {
+            let x = &mut self.spectra[channel][band.range()];
+            let mut plan = band.plan(channel);
+            plan.bits /= band.layout.ch as i32;
+            self.masks[channel][i] = shape.band(x, plan);
+            out.copy_from_slice(x);
+        }
+    }
+    fn coupled(&mut self, band: &BandInput, shape: &mut Shape, keep: &mut [f64]) {
+        let [l, r] = &mut self.spectra;
+        let mut plan = band.plan(0);
+        plan.fill |= band.source.fill[1];
+        let channels = (&mut l[band.range()], &mut r[band.range()]);
+        let mask = shape.pair(channels, plan, band.i >= band.layout.intensity, keep);
+        self.masks[0][band.i] = mask;
+        self.masks[1][band.i] = mask;
+    }
+}
+struct BandInput<'a> {
+    layout: &'a Layout,
+    i: usize,
+    source: &'a Source,
+    bits: i32,
+    blocks: usize,
+}
+impl BandInput<'_> {
+    fn range(&self) -> std::ops::Range<usize> {
+        let lm = self.layout.lm;
+        (B[self.i] << lm)..(B[self.i + 1] << lm)
+    }
+    fn plan(&self, channel: usize) -> Plan<'_> {
+        let Self {
+            layout,
+            i,
+            source,
+            bits,
+            blocks,
+        } = *self;
+        Plan {
+            bits,
+            blocks,
+            lm: layout.lm as i32,
+            log: LOG[i] + layout.lm as i32 * 8,
+            tf: layout.bands[i].tf,
+            low: &source.low[channel],
+            fill: source.fill[channel],
+        }
     }
 }
 impl Layout {

@@ -105,6 +105,44 @@ class LintToolchainTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
 
+class WidthTests(unittest.TestCase):
+    def report(self, entries):
+        counts = {key: 0 for key in quality.LEVELS}
+        for entry in entries:
+            counts[entry["level"]] += 1
+        return dict(passed=not entries, findings=entries, counts=counts)
+
+    def test_only_rust_width_recommendations_through_100_are_accepted(self):
+        sample = dict(
+            path="src/test.rs", rule="line_length",
+            value=100, level="recommended",
+        )
+        allowed = [sample, dict(sample, value=81)]
+        retained = [
+            dict(sample, value=101),
+            dict(sample, level="required"),
+            dict(sample, level="advisory"),
+            dict(sample, path="tools/test.py"),
+            dict(sample, rule="function_lines"),
+        ]
+        raw = self.report(allowed + retained)
+        result = quality.player_report(raw)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["findings"], retained)
+        self.assertEqual(result["counts"]["recommended"], 3)
+        self.assertEqual(raw["counts"]["recommended"], 5)
+        self.assertTrue(quality.player_report(self.report(allowed))["passed"])
+
+    def test_missing_findings_or_unexplained_failure_cannot_pass(self):
+        raw = self.report([])
+        raw["passed"] = False
+        with self.assertRaises(RuntimeError):
+            quality.player_report(raw)
+        raw["counts"]["required"] = 1
+        with self.assertRaises(RuntimeError):
+            quality.player_report(raw)
+
+
 class QualityTests(unittest.TestCase):
     def test_nested_guide_prose_does_not_hide_a_value_change(self):
         with tempfile.TemporaryDirectory() as tmp:

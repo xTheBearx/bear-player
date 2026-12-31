@@ -1103,3 +1103,6 @@ pub(super) fn decode(m: &mut Media, data: &[u8]) -> Option<()> {
     }
     t.load(&mut r, m, 0, t.samples)
 }
+
+#[cfg(test)]
+mod tests;

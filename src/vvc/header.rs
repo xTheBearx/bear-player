@@ -293,73 +293,89 @@ impl Picture {
         let intra = !h.inter || r.flag()?;
         h.parameters = r.ue()?;
         let (s, p) = sets(h.parameters)?;
-        h.low = r.get(s.bits)? as i32;
-        if h.gradual {
-            h.recovery = r.ue()?
+        h.order(r, s)?;
+        h.filters(r, s, p)?;
+        h.shown = !(p.output && !h.unused) || r.flag()?;
+        if p.lists_in_picture {
+            h.lists = Lists::parse(r, s, p)?
+        }
+        h.splits(r, s, p, intra)?;
+        h.finish(r, s, p)?;
+        Some(h)
+    }
+    fn order(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
+        self.low = r.get(s.bits)? as i32;
+        if self.gradual {
+            self.recovery = r.ue()?
         }
         r.skip(s.extra_picture)?;
         if let Some(n) = s.cycle
             && r.flag()?
         {
-            h.cycle = Some(r.get(n)? as i32)
+            self.cycle = Some(r.get(n)? as i32)
         }
+        Some(())
+    }
+    fn filters(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if s.alf && p.alf_in_picture {
-            h.alf = Alf::parse(r, s)?
+            self.alf = Alf::parse(r, s)?
         }
         if s.lmcs && r.flag()? {
-            h.lmcs = Some(r.get(2)?);
-            h.chroma_scale = s.format != 0 && r.flag()?
+            self.lmcs = Some(r.get(2)?);
+            self.chroma_scale = s.format != 0 && r.flag()?
         }
         if s.scaling && r.flag()? {
-            h.scaling = Some(r.get(3)?)
+            self.scaling = Some(r.get(3)?)
         }
         if let Some(b) = &s.boundary {
-            h.boundary = b.clone()
+            self.boundary = b.clone()
         } else if s.boundaries && r.flag()? {
-            h.boundary = [boundaries(r, p.w)?, boundaries(r, p.h)?]
+            self.boundary = [boundaries(r, p.w)?, boundaries(r, p.h)?]
         }
-        h.shown = !(p.output && !h.unused) || r.flag()?;
-        if p.lists_in_picture {
-            h.lists = Lists::parse(r, s, p)?
-        }
+        Some(())
+    }
+    fn splits(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters, intra: bool) -> Option<()> {
         let replace = s.override_splits && r.flag()?;
-        h.intra_splits = s.intra;
-        h.chroma_splits = s.chroma.unwrap_or_default();
-        h.inter_splits = s.inter;
+        self.intra_splits = s.intra;
+        self.chroma_splits = s.chroma.unwrap_or_default();
+        self.inter_splits = s.inter;
         if intra {
             if replace {
-                h.intra_splits = Splits::parse(r, s)?;
+                self.intra_splits = Splits::parse(r, s)?;
                 if s.chroma.is_some() {
-                    h.chroma_splits = Splits::parse(r, s)?
+                    self.chroma_splits = Splits::parse(r, s)?
                 }
             }
-            h.depths(r, p, 0)?
+            self.depths(r, p, 0)?
         }
-        if h.inter {
+        if self.inter {
             if replace {
-                h.inter_splits = Splits::parse(r, s)?
+                self.inter_splits = Splits::parse(r, s)?
             }
-            h.depths(r, p, 1)?;
-            h.motion(r, s, p)?
+            self.depths(r, p, 1)?;
+            self.motion(r, s, p)?
         }
+        Some(())
+    }
+    fn finish(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         if p.qp_in_picture {
-            h.qp = r.se()?
+            self.qp = r.se()?
         }
-        h.joint_sign = s.joint && r.flag()?;
+        self.joint_sign = s.joint && r.flag()?;
         if s.sao && p.sao_in_picture {
-            h.sao = [r.flag()?, s.format != 0 && r.flag()?]
+            self.sao = [r.flag()?, s.format != 0 && r.flag()?]
         }
-        h.deblock = p.deblock;
+        self.deblock = p.deblock;
         if p.filter_in_picture && r.flag()? {
-            h.deblock.off = !p.deblock.off && r.flag()?;
-            if !h.deblock.off {
-                h.deblock.offsets(r, p.chroma_offsets)?
+            self.deblock.off = !p.deblock.off && r.flag()?;
+            if !self.deblock.off {
+                self.deblock.offsets(r, p.chroma_offsets)?
             }
         }
         if p.picture_extension {
             extension(r)?
         }
-        Some(h)
+        Some(())
     }
     fn depths(&mut self, r: &mut Bits, p: &Parameters, i: usize) -> Option<()> {
         if p.qp_delta {
@@ -400,223 +416,9 @@ impl Picture {
         Some(())
     }
 }
-#[derive(Clone)]
-pub struct Slice {
-    pub subpicture: usize,
-    /// Addresses of the tree blocks in decoding order.
-    pub blocks: Vec<u32>,
-    pub kind: usize,
-    pub alf: Alf,
-    pub lmcs: bool,
-    pub scaling: bool,
-    pub lists: Lists,
-    pub active: [usize; 2],
-    pub init: bool,
-    pub collocated: (bool, usize),
-    pub weights: Option<Weights>,
-    pub qp: i32,
-    pub offset: [i32; 3],
-    pub chroma_qp: bool,
-    pub sao: [bool; 2],
-    pub deblock: Deblock,
-    pub dependent: bool,
-    pub hide: bool,
-    /// Transform skip blocks use the syntax of ordinary residuals.
-    pub plain_skip: bool,
-    pub skip_rice: usize,
-    pub reverse_last: bool,
-    /// Sizes of the parts of the slice data except the last.
-    pub parts: Vec<usize>,
-}
-impl Slice {
-    /// Whether a unit starts with a picture header, and that header.
-    pub fn parse(
-        r: &mut Bits,
-        ty: usize,
-        s: &Sequence,
-        p: &Parameters,
-        l: &Layout,
-        h: &Picture,
-        own: bool,
-    ) -> Option<Self> {
-        let mut subpicture = 0;
-        if s.has_subpictures {
-            let id = r.get(s.subpicture_bits)?;
-            let ids = if s.explicit_ids && !p.subpicture_ids.is_empty() {
-                &p.subpicture_ids
-            } else {
-                &s.subpicture_ids
-            };
-            subpicture = ids.iter().position(|&v| v == id)?
-        }
-        let tiles = l.tiles();
-        let mut address = 0;
-        let inside = l.inside.get(subpicture)?;
-        if l.rectangles && inside.len() > 1 {
-            address = r.get(width(inside.len()))?
-        } else if !l.rectangles && tiles > 1 {
-            address = r.get(width(tiles))?
-        }
-        r.skip(s.extra_slice)?;
-        let blocks = if l.rectangles {
-            l.slices.get(*inside.get(address)?)?.clone()
-        } else {
-            let mut count = 1;
-            if tiles.checked_sub(address)? > 1 {
-                count = r.ue()?.checked_add(1)?
-            }
-            l.raster(address, count)?
-        };
-        let kind = if h.inter { r.ue()? } else { I };
-        if kind > 2 {
-            return None;
-        }
-        if (7..=10).contains(&ty) {
-            r.skip(1)?
-        }
-        let alf = if s.alf && !p.alf_in_picture {
-            Alf::parse(r, s)?
-        } else {
-            h.alf.clone()
-        };
-        let lmcs = h.lmcs.is_some() && (own || r.flag()?);
-        let scaling = h.scaling.is_some() && (own || r.flag()?);
-        let lists = if p.lists_in_picture {
-            h.lists.clone()
-        } else if !IDR.contains(&ty) || s.idr_lists {
-            Lists::parse(r, s, p)?
-        } else {
-            Lists::default()
-        };
-        let count = [lists.len(0), lists.len(1)];
-        let mut active = [0; 2];
-        let used = 2 - kind;
-        let explicit = !(kind != I && count[0] > 1 || kind == B && count[1] > 1) || r.flag()?;
-        for i in 0..used {
-            active[i] = if !explicit {
-                p.refs[i].min(count[i])
-            } else if count[i] > 1 {
-                r.ue()?.checked_add(1)?
-            } else {
-                1
-            };
-            if active[i] > count[i] || active[i] > 15 || active[i] == 0 {
-                return None;
-            }
-        }
-        let mut v = Self {
-            subpicture,
-            blocks,
-            kind,
-            alf,
-            lmcs,
-            scaling,
-            lists,
-            active,
-            init: false,
-            collocated: (true, 0),
-            weights: None,
-            qp: 0,
-            offset: [0; 3],
-            chroma_qp: false,
-            sao: h.sao,
-            deblock: h.deblock,
-            dependent: false,
-            hide: false,
-            plain_skip: false,
-            skip_rice: 1,
-            reverse_last: false,
-            parts: vec![],
-        };
-        if kind != I {
-            v.init = p.init && r.flag()?;
-            if h.temporal {
-                if p.lists_in_picture {
-                    v.collocated = h.collocated;
-                    v.collocated.0 |= kind != B
-                } else {
-                    v.collocated.0 = kind != B || r.flag()?;
-                    if active[usize::from(!v.collocated.0)] > 1 {
-                        v.collocated.1 = r.ue()?
-                    }
-                }
-                if v.collocated.1 >= active[usize::from(!v.collocated.0)] {
-                    return None;
-                }
-            }
-            if p.weight[usize::from(kind == B)] {
-                v.weights = if p.weights_in_picture {
-                    h.weights.clone()
-                } else {
-                    Some(Weights::parse(r, s, p, active, false)?)
-                }
-            }
-        }
-        v.qp = p.qp
-            + if p.qp_in_picture {
-                h.qp
-            } else {
-                r.se()?.clamp(-128, 128)
-            };
-        if !(-s.low()..=63).contains(&v.qp) {
-            return None;
-        }
-        if p.slice_offsets {
-            v.offset[0] = r.se()?;
-            v.offset[1] = r.se()?;
-            if s.joint {
-                v.offset[2] = r.se()?
-            }
-            if v.offset.iter().any(|v| v.abs() > 12) {
-                return None;
-            }
-        }
-        v.chroma_qp = !p.offsets.is_empty() && r.flag()?;
-        if s.sao && !p.sao_in_picture {
-            v.sao = [r.flag()?, s.format != 0 && r.flag()?]
-        }
-        if p.override_filter && !p.filter_in_picture && r.flag()? {
-            v.deblock.off = !p.deblock.off && r.flag()?;
-            if !v.deblock.off {
-                v.deblock.offsets(r, p.chroma_offsets)?
-            }
-        }
-        v.dependent = s.dependent && r.flag()?;
-        v.hide = s.hide && !v.dependent && r.flag()?;
-        v.plain_skip = s.skip && !v.dependent && !v.hide && r.flag()?;
-        if s.skip_rice && !v.plain_skip {
-            v.skip_rice = r.get(3)? + 1
-        }
-        v.reverse_last = s.reverse_last && r.flag()?;
-        if p.slice_extension {
-            extension(r)?
-        }
-        if s.entries {
-            let count = v.starts(l, s.sync).count();
-            if count > 0 {
-                let bits = r.ue()?.checked_add(1)?;
-                if bits > 32 {
-                    return None;
-                }
-                for _ in 0..count {
-                    v.parts.push(r.get(bits)?.checked_add(1)?)
-                }
-            }
-        }
-        // The slice data starts at the next whole byte.
-        r.skip(1)?;
-        r.skip(r.pos.wrapping_neg() % 8)?;
-        Some(v)
-    }
-    /// Positions in `blocks` at which the arithmetic decoder starts again.
-    pub fn starts<'a>(&'a self, l: &'a Layout, sync: bool) -> impl Iterator<Item = usize> + 'a {
-        (1..self.blocks.len()).filter(move |&i| {
-            let place = |a: u32| (a as usize % l.cols, a as usize / l.cols);
-            let ((x, y), (px, py)) = (place(self.blocks[i]), place(self.blocks[i - 1]));
-            l.top[y] != l.top[py] || l.left[x] != l.left[px] || y != py && sync
-        })
-    }
-}
+mod slice;
+pub use slice::Slice;
+
 /// Picture count from its low bits and that of an earlier picture.
 pub fn count(low: i32, bits: usize, prev: i32) -> i32 {
     let cycle = 1i32 << bits;

@@ -74,7 +74,7 @@ vectorized! {
                 three[i] = blur(edge[i - 1], edge[i], edge[i + 1]);
             }
         }
-        let lines = out.chunks_mut(stride).take(N).enumerate();
+        let lines = out.chunks_mut(stride).take(N);
         match mode {
             0 => {
                 let up: u32 = above[..N].iter().map(|&v| v as u32).sum();
@@ -86,35 +86,35 @@ vectorized! {
                     [false, true] => (side + n / 2) / n,
                     _ => 1 << (depth - 1),
                 };
-                for (_, o) in lines {
+                for o in lines {
                     o[..N].fill(v as u16);
                 }
             }
             1 => {
-                for (_, o) in lines {
+                for o in lines {
                     o[..N].copy_from_slice(&above[..N]);
                 }
             }
             2 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].fill(left(i));
                 }
             }
             // Down and left from the row above.
             3 => {
                 three[32 + 2 * N] = above[2 * N - 1];
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].copy_from_slice(&three[34 + i..][..N]);
                 }
             }
             // Down and right.
             4 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     o[..N].copy_from_slice(&three[32 - i..][..N]);
                 }
             }
             5 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let from = if i % 2 == 0 { &two } else { &three };
                     // The first samples come from the left column.
                     let k = i / 2;
@@ -126,7 +126,7 @@ vectorized! {
                 }
             }
             6 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     for j in 0..N {
                         o[j] = if j > 2 * i + 1 {
                             three[31 + j - 2 * i]
@@ -140,7 +140,7 @@ vectorized! {
             }
             7 => {
                 let last = left(N - 1);
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     for j in 0..N {
                         let k = i + j / 2;
                         o[j] = if k >= N - 1 {
@@ -156,7 +156,7 @@ vectorized! {
                 }
             }
             8 => {
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let k = i / 2;
                     if i % 2 == 0 {
                         o[..N].copy_from_slice(&two[33 + k..][..N]);
@@ -167,7 +167,7 @@ vectorized! {
             }
             _ => {
                 let max = (1i32 << depth) - 1;
-                for (i, o) in lines {
+                for (i, o) in lines.enumerate() {
                     let d = left(i) as i32 - edge[32] as i32;
                     for (o, &a) in o[..N].iter_mut().zip(&above[..N]) {
                         *o = (a as i32 + d).clamp(0, max) as u16;

@@ -1,7 +1,7 @@
 # Bear Player quality checks
 
 Bear Player targets the [Bear Design coding standard][standard] at
-`0d9b9008fae14649f4a53ebc18652979109e77ce`. The project adopted the
+`45834831a91a5b81e32444c74bb15ed4ea2ec37d`. The project adopted the
 [existing-project rules][adopt] on 2026-12-30, starting from
 [1dbd9d0 on main][base]. The current checks supersede that adoption policy.
 See [review status](CONFORMANCE.md) for remaining work.
@@ -14,7 +14,7 @@ Use a Python 3.11+ environment outside the source tree.
 
 ```sh
 git clone https://github.com/xTheBearx/bear-design.git ../bear-design
-git -C ../bear-design checkout --detach 0d9b9008fae14649f4a53ebc18652979109e77ce
+git -C ../bear-design checkout --detach 45834831a91a5b81e32444c74bb15ed4ea2ec37d
 export BEAR_DESIGN="$(cd ../bear-design && pwd)"
 python3 -m venv ../player-checks
 . ../player-checks/bin/activate
@@ -42,7 +42,10 @@ cargo fmt --check
 
 ## Reading the results
 
-The default checks and the full local run use no allowances. Every
+The project uses 100 columns for Rust and 80 for other languages.
+The local gate prints the number of Rust lines from 81 to 100 columns
+separately. Add `--upstream` to the quality command to reproduce the
+unmodified upstream counts. Neither mode accepts a baseline. Every
 required, recommended and advisory finding is blocking. The pinned
 Clippy run forces warnings for excessive parameters, unit bindings and
 manual clamps even inside previously suppressed code. The tools do
@@ -123,8 +126,8 @@ the ordinary unit run because an absent external input cannot prove a pass.
 
 ## Review decisions
 
-- Count every line over 80 columns. The formatter uses its normal
-  100-column limit. Shorten expressions and separate responsibilities
+- Keep Rust within 100 columns, matching rustfmt. For other source
+  files count every line over 80 columns. Shorten expressions and separate responsibilities
   as code changes. Preserve user messages, notices and reference tables.
 - Review files above 500 lines for ownership. The [large-file review][large]
   records the reason and next split for every file above 1,000 lines.
@@ -165,8 +168,8 @@ frame counts, zero differences and a five-second limit per pass after build.
 Reproduce a failure on the same workload before changing a time limit.
 Run it directly after `cargo build --locked --release --example pcm`.
 
-[standard]: https://github.com/xTheBearx/bear-design/blob/0d9b9008fae14649f4a53ebc18652979109e77ce/CODE_QUALITY.md
-[adopt]: https://github.com/xTheBearx/bear-design/blob/0d9b9008fae14649f4a53ebc18652979109e77ce/CHECKS.md#adopting-the-standard-in-an-existing-project
+[standard]: https://github.com/xTheBearx/bear-design/blob/45834831a91a5b81e32444c74bb15ed4ea2ec37d/CODE_QUALITY.md
+[adopt]: https://github.com/xTheBearx/bear-design/blob/45834831a91a5b81e32444c74bb15ed4ea2ec37d/CHECKS.md#adopting-the-standard-in-an-existing-project
 [base]: https://github.com/xTheBearx/bear-player/commit/1dbd9d072ad020ebee91dcb07fa93207cc8a338d
 [large]: LARGE-FILES.md
 

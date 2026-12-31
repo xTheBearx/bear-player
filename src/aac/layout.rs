@@ -11,6 +11,24 @@ const HIGH: [Speaker; 2] = [12, 14];
 pub(super) type Element = (usize, [Speaker; 2]);
 const CENTRE: Element = (SINGLE, [FC, NO]);
 const SUB: Element = (LOW, [mix::LFE, NO]);
+const SURROUND_22_2: &[Element] = &[
+    CENTRE,
+    (PAIR, [mix::FLC, mix::FRC]),
+    (PAIR, FRONT),
+    (PAIR, SIDE),
+    (PAIR, BACK),
+    (SINGLE, [mix::BC, NO]),
+    SUB,
+    SUB,
+    (SINGLE, [13, NO]),
+    (PAIR, HIGH),
+    (PAIR, HIGH),
+    (SINGLE, [11, NO]),
+    (PAIR, [15, 17]),
+    (SINGLE, [16, NO]),
+    (SINGLE, [NO, NO]),
+    (PAIR, [NO, NO]),
+];
 /// Elements of the predefined channel configurations. Configuration 7 has
 /// wide front channels on paper, but encoders store the usual 7.1 in it.
 pub(super) fn standard(config: usize) -> Option<&'static [Element]> {
@@ -22,6 +40,11 @@ pub(super) fn standard(config: usize) -> Option<&'static [Element]> {
         5 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK)],
         6 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK), SUB],
         7 | 12 => &[CENTRE, (PAIR, FRONT), (PAIR, SIDE), (PAIR, BACK), SUB],
+        _ => return extended(config),
+    })
+}
+fn extended(config: usize) -> Option<&'static [Element]> {
+    Some(match config {
         11 => &[
             CENTRE,
             (PAIR, FRONT),
@@ -29,24 +52,7 @@ pub(super) fn standard(config: usize) -> Option<&'static [Element]> {
             (SINGLE, [mix::BC, NO]),
             SUB,
         ],
-        13 => &[
-            CENTRE,
-            (PAIR, [mix::FLC, mix::FRC]),
-            (PAIR, FRONT),
-            (PAIR, SIDE),
-            (PAIR, BACK),
-            (SINGLE, [mix::BC, NO]),
-            SUB,
-            SUB,
-            (SINGLE, [13, NO]),
-            (PAIR, HIGH),
-            (PAIR, HIGH),
-            (SINGLE, [11, NO]),
-            (PAIR, [15, 17]),
-            (SINGLE, [16, NO]),
-            (SINGLE, [NO, NO]),
-            (PAIR, [NO, NO]),
-        ],
+        13 => SURROUND_22_2,
         14 => &[CENTRE, (PAIR, FRONT), (PAIR, BACK), SUB, (PAIR, HIGH)],
         _ => return None,
     })
@@ -96,33 +102,9 @@ pub(super) fn program(r: &mut Bits) -> Option<Vec<Place>> {
     }
     let (mut elements, mut tags) = (vec![], vec![]);
     for (row, &n) in counts[..3].iter().enumerate() {
-        let mut list = vec![];
-        for _ in 0..n {
-            list.push((r.flag()? as usize, r.get(4)?))
-        }
-        let total: usize = list.iter().map(|e| e.0 + 1).sum();
-        // An odd channel is the front or rear centre.
-        let mut left = total;
-        let mut side = 0;
-        for (kind, tag) in list {
-            let pair = [FRONT, SIDE, BACK][row];
-            let speakers = if kind == PAIR {
-                left -= 2;
-                pair
-            } else {
-                left -= 1;
-                if row == 0 && total % 2 == 1 && left == total - 1 {
-                    [FC, NO]
-                } else if row == 2 && total % 2 == 1 && left == 0 {
-                    [mix::BC, NO]
-                } else {
-                    side += 1;
-                    [pair[(side - 1) % 2], NO]
-                }
-            };
-            elements.push((kind, speakers));
-            tags.push(tag);
-        }
+        let (row_elements, row_tags) = row_layout(r, row, n)?;
+        elements.extend(row_elements);
+        tags.extend(row_tags);
     }
     for _ in 0..counts[3] {
         elements.push(SUB);
@@ -134,12 +116,39 @@ pub(super) fn program(r: &mut Bits) -> Option<Vec<Place>> {
     r.skip(8 * n)?;
     (!elements.is_empty()).then(|| places(&elements, &tags))
 }
+fn row_layout(r: &mut Bits, row: usize, n: usize) -> Option<(Vec<Element>, Vec<usize>)> {
+    let (mut elements, mut tags) = (vec![], vec![]);
+    let mut list = vec![];
+    for _ in 0..n {
+        list.push((r.flag()? as usize, r.get(4)?))
+    }
+    let total: usize = list.iter().map(|e| e.0 + 1).sum();
+    // An odd channel is the front or rear centre.
+    let mut left = total;
+    let mut side = 0;
+    for (kind, tag) in list {
+        let pair = [FRONT, SIDE, BACK][row];
+
+        left -= kind + 1;
+        let speakers = if kind == PAIR {
+            pair
+        } else if row == 0 && total % 2 == 1 && left == total - 1 {
+            [FC, NO]
+        } else if row == 2 && total % 2 == 1 && left == 0 {
+            [mix::BC, NO]
+        } else {
+            side += 1;
+            [pair[(side - 1) % 2], NO]
+        };
+        elements.push((kind, speakers));
+        tags.push(tag);
+    }
+
+    Some((elements, tags))
+}
 /// Mixing gains of each element. Streams do not always hold the elements
 /// which their configuration promises.
 pub(super) fn arrange(places: &[Place], elements: &[Parsed]) -> Vec<[Gains; 2]> {
-    let kinds = |p: &[Element]| {
-        p.len() == elements.len() && p.iter().zip(elements).all(|(p, e)| p.0 == e.kind)
-    };
     let mut taken = vec![false; places.len()];
     let mut find = |e: &Parsed, exact: bool| {
         let i = places.iter().zip(&taken).position(|(p, &t)| {
@@ -155,6 +164,12 @@ pub(super) fn arrange(places: &[Place], elements: &[Parsed]) -> Vec<[Gains; 2]> 
     if let Some(v) = known {
         return v;
     }
+    guess_layout(elements)
+}
+fn guess_layout(elements: &[Parsed]) -> Vec<[Gains; 2]> {
+    let kinds = |p: &[Element]| {
+        p.len() == elements.len() && p.iter().zip(elements).all(|(p, e)| p.0 == e.kind)
+    };
     let guess = (1..=14).filter_map(standard).find(|p| kinds(p));
     let guess: Vec<Element> = match guess {
         Some(p) => p.to_vec(),

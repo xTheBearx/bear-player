@@ -214,6 +214,16 @@ impl Shape<'_, '_> {
             (((2f64.powf(qb as f64 / 8.) / 2.).round() as u32) * 2).min(256)
         }
     }
+    fn angle_index(&mut self, n: usize, q: u32, stereo: bool, blocks: usize) -> i32 {
+        let index = if stereo && n > 2 {
+            self.stereo_index(q)
+        } else if blocks > 1 || stereo {
+            self.r.uint(q + 1)
+        } else {
+            self.triangular_index(q)
+        };
+        (index * 16384 / q) as i32
+    }
     pub(super) fn angle(
         &mut self,
         n: usize,
@@ -237,14 +247,7 @@ impl Shape<'_, '_> {
             }
             0
         } else {
-            let index = if stereo && n > 2 {
-                self.stereo_index(q)
-            } else if blocks > 1 || stereo {
-                self.r.uint(q + 1)
-            } else {
-                self.triangular_index(q)
-            };
-            (index * 16384 / q) as i32
+            self.angle_index(n, q, stereo, blocks)
         };
         let used = self.r.frac() - before;
         self.remaining -= used;
@@ -276,42 +279,30 @@ impl Shape<'_, '_> {
             self.vector(x, plan)
         }
     }
-    fn split(&mut self, x: &mut [f64], plan: Plan) -> u32 {
-        let Plan {
-            lm,
-            blocks,
-            log,
-            mut fill,
+}
+impl<'a> Plan<'a> {
+    fn branch(self, low: &'a [f64], bits: i32, fill: u32) -> Self {
+        Self {
+            lm: self.lm - 1,
+            blocks: self.blocks.div_ceil(2),
+            log: self.log - 8,
             low,
-            ..
-        } = plan;
-        let n = x.len();
+            bits,
+            fill,
+            ..self
+        }
+    }
+    fn children(self, n: usize, budget: i32, delta: i32, theta: i32) -> (Self, Self) {
+        let mut fill = self.fill;
+        let low = self.low;
+        let blocks = self.blocks;
         let half = n / 2;
         if blocks == 1 {
             fill |= fill << 1
         }
         let inner = blocks.div_ceil(2);
-
-        let (theta, budget, mut delta, _) = self.angle(
-            half,
-            Plan {
-                log: log - 8,
-                ..plan
-            },
-            false,
-            false,
-        );
-        if blocks > 1 && theta > 0 && theta < 16384 {
-            if theta > 8192 {
-                delta -= delta >> (5 - lm).max(1)
-            } else {
-                delta = (delta + ((half as i32 * 8) >> (6 - lm))).min(0)
-            }
-        }
         let a = ((budget - delta) / 2).clamp(0, budget.max(0));
         let b = budget - a;
-        let t = theta as f64 * std::f64::consts::PI / 32768.;
-        let (l, r) = x.split_at_mut(half);
         let (lo, hi) = if low.len() == n {
             low.split_at(half)
         } else {
@@ -324,25 +315,34 @@ impl Shape<'_, '_> {
             _ => (),
         }
 
-        let child = Plan {
-            lm: lm - 1,
-            blocks: inner,
-            log: log - 8,
-            ..plan
-        };
-        let lower = Plan {
-            low: lo,
-            bits: a,
-            fill,
-            ..child
-        };
-        let upper = Plan {
-            low: hi,
-            bits: b,
-            fill: fill >> inner,
-            ..child
-        };
-        let mask = self.halves((l, r), (lower, upper), theta, blocks / 2);
+        (self.branch(lo, a, fill), self.branch(hi, b, fill >> inner))
+    }
+    fn adjust(self, theta: i32, half: usize, mut delta: i32) -> i32 {
+        let (blocks, lm) = (self.blocks, self.lm);
+        if blocks > 1 && theta > 0 && theta < 16384 {
+            if theta > 8192 {
+                delta -= delta >> (5 - lm).max(1)
+            } else {
+                delta = (delta + ((half as i32 * 8) >> (6 - lm))).min(0)
+            }
+        }
+
+        delta
+    }
+}
+impl Shape<'_, '_> {
+    fn split(&mut self, x: &mut [f64], plan: Plan) -> u32 {
+        let n = x.len();
+        let half = n / 2;
+        let mut inner = plan;
+        inner.log -= 8;
+        let (theta, budget, delta, _) = self.angle(half, inner, false, false);
+        let delta = plan.adjust(theta, half, delta);
+        let children = plan.children(n, budget, delta, theta);
+        let t = theta as f64 * std::f64::consts::PI / 32768.;
+        let (l, r) = x.split_at_mut(half);
+
+        let mask = self.halves((l, r), children, theta, plan.blocks / 2);
         for v in l {
             *v *= t.cos()
         }

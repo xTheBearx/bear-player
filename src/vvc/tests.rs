@@ -239,3 +239,108 @@ fn damaged_pictures_do_not_panic() {
         assert_eq!(harm(&data, 25, &mut state).1, 0)
     }
 }
+
+/// Two tiles with two rows each. Tile traversal differs from raster order.
+fn tiled() -> (Sequence, Parameters) {
+    let s = Sequence {
+        ctb: 5,
+        depth: 8,
+        bits: 4,
+        subpictures: vec![Subpicture {
+            area: [0, 0, 4, 2],
+            alone: false,
+            across: true,
+        }],
+        ..Sequence::default()
+    };
+    let p = Parameters {
+        ctb: 5,
+        w: 128,
+        h: 64,
+        qp: 26,
+        partition: Some(Partition {
+            cols: vec![2],
+            rows: vec![2],
+            rectangles: true,
+            single: true,
+            ..Partition::default()
+        }),
+        ..Parameters::default()
+    };
+    (s, p)
+}
+
+#[test]
+fn tiles_repeat_the_last_width_and_reject_overlapping_slices() {
+    let (s, mut p) = tiled();
+    let l = Layout::new(&s, &p).unwrap();
+    assert_eq!(l.col_edges, [0, 2, 4]);
+    assert_eq!(l.slices, [vec![0, 1, 4, 5, 2, 3, 6, 7]]);
+    assert_eq!(l.raster(1, 1), Some(vec![2, 3, 6, 7]));
+    assert!(l.raster(1, 2).is_none());
+    let t = p.partition.as_mut().unwrap();
+    t.single = false;
+    t.slices = vec![
+        Rectangle {
+            w: 1,
+            h: 1,
+            ..Rectangle::default()
+        };
+        2
+    ];
+    assert!(Layout::new(&s, &p).is_none());
+}
+
+#[test]
+fn gradual_refresh_reads_recovery_distance_after_the_picture_number() {
+    let (s, p) = tiled();
+    // GDR, used, gradual, intra, PPS 0, POC 10, recovery distance 2.
+    let bytes = [0xad, 0x3b];
+    let mut bits = Bits::new(&bytes);
+    let picture = Picture::parse(&mut bits, |i| (i == 0).then_some((&s, &p))).unwrap();
+    assert!(picture.gradual && picture.shown && !picture.inter);
+    assert_eq!((picture.low, picture.recovery), (10, 2));
+    assert_eq!(bits.get(4), Some(11));
+    for end in 0..12 {
+        let mut short = Bits {
+            end,
+            ..Bits::new(&bytes)
+        };
+        assert!(
+            Picture::parse(&mut short, |_| Some((&s, &p))).is_none(),
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn dependent_slice_skips_sign_hiding_and_aligns_before_the_first_tile() {
+    let (mut s, p) = tiled();
+    s.dependent = true;
+    s.hide = true;
+    s.skip = true;
+    s.skip_rice = true;
+    s.reverse_last = true;
+    s.entries = true;
+    let l = Layout::new(&s, &p).unwrap();
+    let h = Picture::default();
+    // IDR, QP delta 0, dependent, Rice 6, reverse, 3-bit entry point 6.
+    let bytes = [0x76, 0xec, 0x53];
+    let mut bits = Bits::new(&bytes);
+    let sh = Slice::parse(&mut bits, 7, &s, &p, &l, &h, false).unwrap();
+    assert!(sh.dependent && !sh.hide && !sh.plain_skip && sh.reverse_last);
+    assert_eq!((sh.qp, sh.skip_rice), (26, 6));
+    assert_eq!(sh.parts, [6]);
+    assert_eq!(sh.starts(&l, false).collect::<Vec<_>>(), [4]);
+    assert_eq!(bits.get(8), Some(0x53));
+    for end in 0..16 {
+        let mut short = Bits {
+            end,
+            ..Bits::new(&bytes)
+        };
+        assert!(
+            Slice::parse(&mut short, 7, &s, &p, &l, &h, false).is_none(),
+            "{end}"
+        );
+    }
+}

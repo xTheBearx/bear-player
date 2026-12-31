@@ -32,20 +32,7 @@ impl Coupling {
         let sign = r.flag()?;
         let scale = [0.125, 0.25, 0.5, 1.][r.get(2)?];
         let source = Channel::parse(r, c, None, rng)?;
-        let mut gains = vec![];
-        for list in 0..lists {
-            let common = list == 0 || point == 3 || r.flag()?;
-            let len = source.books.len().max(1);
-            let bands = if list == 0 {
-                vec![1.; len]
-            } else if common {
-                let gain = r.code(17)? as i32 - 60;
-                vec![2f64.powf(-scale * gain as f64); len]
-            } else {
-                Self::band_gains(r, &source.books, sign, scale)?
-            };
-            gains.push(bands)
-        }
+        let gains = Self::gains(r, &source.books, (lists, point), (sign, scale))?;
         Some(Self {
             point,
             targets,
@@ -53,6 +40,38 @@ impl Coupling {
             source,
             signal: vec![],
         })
+    }
+    fn gains(
+        r: &mut Bits,
+        books: &[usize],
+        layout: (usize, usize),
+        coding: (bool, f64),
+    ) -> Option<Vec<Vec<f64>>> {
+        let (lists, point) = layout;
+        let (sign, scale) = coding;
+        let mut gains = vec![];
+        for list in 0..lists {
+            let common = list == 0 || point == 3 || r.flag()?;
+            let len = books.len().max(1);
+            let bands = if list == 0 {
+                vec![1.; len]
+            } else if common {
+                let gain = r.code(17)? as i32 - 60;
+                vec![2f64.powf(-scale * gain as f64); len]
+            } else {
+                Self::band_gains(r, books, sign, scale)?
+            };
+            gains.push(bands)
+        }
+
+        Some(gains)
+    }
+    fn signed_gain(gain: i32, sign: bool) -> (i32, f64) {
+        if sign {
+            (gain >> 1, if gain & 1 != 0 { -1. } else { 1. })
+        } else {
+            (gain, 1.)
+        }
     }
     fn band_gains(r: &mut Bits, books: &[usize], sign: bool, scale: f64) -> Option<Vec<f64>> {
         let mut bands = vec![1.; books.len().max(1)];
@@ -66,11 +85,7 @@ impl Coupling {
             };
             if delta != 0 {
                 gain += delta;
-                let (t, s) = if sign {
-                    (gain >> 1, if gain & 1 != 0 { -1. } else { 1. })
-                } else {
-                    (gain, 1.)
-                };
+                let (t, s) = Self::signed_gain(gain, sign);
                 value = s * 2f64.powf(-scale * t as f64)
             }
 
@@ -112,16 +127,7 @@ impl Coupling {
     }
 }
 impl Decoder {
-    pub(super) fn block(
-        &mut self,
-        r: &mut Bits,
-        idx: usize,
-        nc: usize,
-        out: &mut Pcm,
-    ) -> Option<()> {
-        if idx >= 13 || out.len() + 1024 > LIMIT / 8 {
-            return None;
-        }
+    fn setup(&mut self, idx: usize, nc: usize) -> Option<(Context, bool)> {
         if self.setup.as_ref().is_none_or(|s| s.0 != nc) {
             let setup = Setup::of(nc)?;
             self.enhanced = setup.replicated == Some(true) && !setup.half;
@@ -136,6 +142,19 @@ impl Decoder {
             frame: setup.frame,
         };
         let half = setup.half;
+        Some((c, half))
+    }
+    pub(super) fn block(
+        &mut self,
+        r: &mut Bits,
+        idx: usize,
+        nc: usize,
+        out: &mut Pcm,
+    ) -> Option<()> {
+        if idx >= 13 || out.len() + 1024 > LIMIT / 8 {
+            return None;
+        }
+        let (c, half) = self.setup(idx, nc)?;
         // Make perceptual noise reproducible across seeks without storing RNG checkpoints.
         self.rng = r.data[r.pos / 8..]
             .iter()
@@ -220,12 +239,9 @@ impl Block {
         Some(())
     }
     fn fill(&mut self, decoder: &mut Decoder, r: &mut Bits) -> Option<bool> {
-        let mut n = r.get(4)?;
-        if n == 15 {
-            n = 14 + r.get(8)?
-        }
+        let count = r.get(4)?;
+        let n = if count == 15 { 14 + r.get(8)? } else { count };
         let end = r.pos + n * 8;
-
         if end > r.end {
             return Some(false);
         }
@@ -251,14 +267,9 @@ impl Block {
         r.pos = end;
         Some(true)
     }
-    fn render(mut self, decoder: &mut Decoder, out: &mut Pcm) -> Option<()> {
+    fn prepare_couplings(&mut self, decoder: &mut Decoder) {
         let c = self.c;
-        let half = self.half;
-        let elements = &mut self.elements;
         let couplings = &mut self.couplings;
-        let count = |e: &Parsed| 1 + (e.kind == PAIR) as usize;
-        decoder.channels = elements.iter().map(count).sum();
-        decoder.basic |= !decoder.enhanced && !half;
         for (tag, k) in couplings {
             let mut x = k.source.x;
             k.source.filter(&mut x, false);
@@ -267,6 +278,16 @@ impl Block {
                 k.signal = decoder.track(COUPLING, *tag).ch[0].render(&k.source, c)
             }
         }
+    }
+    fn render(mut self, decoder: &mut Decoder, out: &mut Pcm) -> Option<()> {
+        let c = self.c;
+        let half = self.half;
+
+        let count = |e: &Parsed| 1 + (e.kind == PAIR) as usize;
+        decoder.channels = self.elements.iter().map(count).sum();
+        decoder.basic |= !decoder.enhanced && !half;
+        self.prepare_couplings(decoder);
+        let elements = &self.elements;
         let weights = arrange(&decoder.setup.as_ref()?.1.places, elements);
         let (enhanced, count) = (decoder.enhanced, elements.len());
         let mut all = vec![Mixed::default(); c.frame * if enhanced { 2 } else { 1 }];
@@ -329,7 +350,6 @@ impl Mix<'_> {
         target: (usize, usize, usize),
     ) -> Vec<f32> {
         let (kind, tag, i) = target;
-        let c = self.c;
         let couplings = self.couplings;
         let couple = |x: &mut [f64; 1024], point| {
             for (_, k) in couplings.iter().filter(|k| k.1.point == point) {
@@ -337,12 +357,12 @@ impl Mix<'_> {
             }
         };
         couple(&mut ch.x, 0);
-        state.long_term(ch, c.frame);
+        state.long_term(ch, self.c.frame);
         let mut x = ch.x;
         ch.filter(&mut x, false);
         couple(&mut x, 1);
         ch.x = x;
-        let mut y = state.render(ch, c);
+        let mut y = state.render(ch, self.c);
         for (_, k) in couplings.iter().filter(|k| k.1.point == 3) {
             for g in k.lists(kind, tag, i) {
                 for (y, v) in y.iter_mut().zip(&k.signal) {

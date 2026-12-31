@@ -182,7 +182,7 @@ def tables(co,shift,gains,noise,wide,offset):
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
     print("// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py")
-    print("#[rustfmt::skip]\nconst BOOK: [[f64; 10]; 384] = [")
+    print("#[rustfmt::skip]\nstatic BOOK: [[f64; 10]; 384] = [")
     for r in co:
         print("    "+row(r)+",")
     print("];")
@@ -192,7 +192,7 @@ def tables(co,shift,gains,noise,wide,offset):
         print("    "+row(gains[i:i+8])[1:-1]+",")
     print("];")
     comfort_table(noise)
-    print("#[rustfmt::skip]\nconst WIDE: [[f64; 16]; 640] = [")
+    print("#[rustfmt::skip]\nstatic WIDE: [[f64; 16]; 640] = [")
     for r in wide:
         print("    "+row(r)+",")
     print("];")
@@ -238,7 +238,7 @@ GENERATED = Path(__file__).resolve().parents[1] / "src" / "generated"
 
 def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10):
     def parse(text):
-        arrays = re.findall(r"const (\w+): [^=]+ = (\[.*?\]);", text, re.S)
+        arrays = re.findall(r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S)
         parsed = {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
         if len(parsed) != len(arrays):
             raise ValueError("duplicate constant in WMA Voice calibration")

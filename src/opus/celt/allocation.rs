@@ -2,24 +2,26 @@
 
 use super::*;
 
+impl Band {
+    fn new(i: usize, lm: usize, ch: usize) -> Self {
+        let n = ((B[i + 1] - B[i]) << lm) as i32;
+        let cap = (CACHE_CAPS50[(2 * lm + ch - 1) * 21 + i] + 64) * n * ch as i32 / 4;
+        Self {
+            n,
+            cap,
+            boost: 0,
+            threshold: (8 * ch as i32).max(3 * n / 2),
+            trim: 0,
+            bits: 0,
+            fine: 0,
+            priority: false,
+            tf: 0,
+        }
+    }
+}
 impl Layout {
     pub(super) fn new(start: usize, end: usize, lm: usize, ch: usize) -> Self {
-        let mut bands = Vec::new();
-        for i in 0..end {
-            let n = ((B[i + 1] - B[i]) << lm) as i32;
-            let cap = (CACHE_CAPS50[(2 * lm + ch - 1) * 21 + i] + 64) * n * ch as i32 / 4;
-            bands.push(Band {
-                n,
-                cap,
-                boost: 0,
-                threshold: (8 * ch as i32).max(3 * n / 2),
-                trim: 0,
-                bits: 0,
-                fine: 0,
-                priority: false,
-                tf: 0,
-            });
-        }
+        let bands = (0..end).map(|i| Band::new(i, lm, ch)).collect();
         Self {
             start,
             end,
@@ -108,9 +110,10 @@ impl Layout {
         self.distribute(r, budget);
         self.fine_bits();
     }
+}
+impl Layout {
     fn boost(&mut self, r: &mut Range) -> usize {
         let c = self.ch as i32;
-        let lm = self.lm as i32;
         let mut budget = r.data.len() as i32 * 64;
         let mut cost = 6;
         let mut stop = self.start;
@@ -131,6 +134,11 @@ impl Layout {
                 stop = i;
             }
         }
+        self.apply_trim(r, budget);
+        stop
+    }
+    fn apply_trim(&mut self, r: &mut Range, budget: i32) {
+        let (c, lm) = (self.ch as i32, self.lm as i32);
         let trim = if r.frac() + 48 <= budget {
             r.pdf(&[2, 2, 5, 10, 22, 46, 22, 10, 5, 2, 2]) as i32
         } else {
@@ -142,8 +150,6 @@ impl Layout {
                 b.trim -= 8 * c
             }
         }
-
-        stop
     }
     fn reserve(&mut self, r: &Range) -> Budget {
         let c = self.ch as i32;
@@ -213,21 +219,14 @@ impl Layout {
     }
     fn trim_bands(&mut self, r: &mut Range, stop: usize, budget: &mut Budget) {
         let c = self.ch as i32;
-        let Budget {
-            mut total,
-            skip,
-            mut intensity,
-            mut sum,
-            ..
-        } = *budget;
         let mut end = self.end;
         loop {
             let i = end - 1;
             if i <= stop {
-                total += skip;
+                budget.total += budget.skip;
                 break;
             }
-            let left = total - sum;
+            let left = budget.total - budget.sum;
             let width = (B[end] - B[self.start]) as i32;
             let bonus = (left / width) * (B[end] - B[i]) as i32
                 + (left % width - (B[i] - B[self.start]) as i32).max(0);
@@ -237,23 +236,12 @@ impl Layout {
                 if r.flag(1) {
                     break;
                 }
-                sum += 8;
+                budget.sum += 8;
             }
-            sum -= b.bits;
-            if intensity > 0 {
-                sum -= intensity;
-                intensity = log_cost(i - self.start);
-                sum += intensity;
-            }
-            b.bits = if value >= c * 8 { 8 * c } else { 0 };
-            sum += b.bits;
+            budget.remove(i - self.start, b, c, value);
             end -= 1;
         }
         self.coded = end;
-
-        budget.total = total;
-        budget.sum = sum;
-        budget.intensity = intensity;
     }
     fn distribute(&mut self, r: &mut Range, budget: Budget) {
         let Budget {
@@ -310,6 +298,18 @@ struct Budget {
     intensity: i32,
     dual: i32,
     sum: i32,
+}
+impl Budget {
+    fn remove(&mut self, distance: usize, b: &mut Band, c: i32, value: i32) {
+        self.sum -= b.bits;
+        if self.intensity > 0 {
+            self.sum -= self.intensity;
+            self.intensity = log_cost(distance);
+            self.sum += self.intensity;
+        }
+        b.bits = if value >= c * 8 { 8 * c } else { 0 };
+        self.sum += b.bits;
+    }
 }
 fn log_cost(n: usize) -> i32 {
     ((n as f64 + 1.).log2() * 8.).ceil() as i32

@@ -13,7 +13,7 @@ fn main() {
         clean.prepare(i).unwrap();
         video.prepare(i).unwrap();
         if i >= 25 {
-            assert_eq!(clean.frames == video.frames, true, "frame {i}");
+            assert!(clean.frames == video.frames, "frame {i}");
         }
     }
     assert_eq!(video.recovered, 1);

@@ -310,17 +310,12 @@ impl Latm {
         if r.flag()? {
             return Some((last?, r.pos));
         }
-        let value = |r: &mut Bits| {
-            let n = r.get(2)?;
-            r.get(8 * (n + 1))
-        };
         let version = r.flag()?;
         if version {
-            // The second variant is reserved.
             if r.flag()? {
                 return None;
             }
-            value(&mut r)?;
+            Self::value(&mut r)?;
         }
         // One program with one layer.
         r.skip(1)?;
@@ -328,20 +323,36 @@ impl Latm {
         if r.get(7)? != 0 {
             return None;
         }
-        let channels;
-        let idx;
+
+        let (idx, channels) = Self::audio_config(&mut r, version)?;
+        let fixed = Self::length(&mut r, version)?;
+        let layout = Self {
+            idx,
+            channels,
+            blocks,
+            fixed,
+        };
+        Some((layout, r.pos))
+    }
+    fn value(r: &mut Bits) -> Option<usize> {
+        let n = r.get(2)?;
+        r.get(8 * (n + 1))
+    }
+    fn audio_config(r: &mut Bits, version: bool) -> Option<(usize, usize)> {
         if version {
-            let n = value(&mut r)?;
-            let data = piece(&mut r, n)?;
-            (idx, channels) = config(&data)?
-        } else {
-            let start = r.pos;
-            let n = (r.end - start).min(8 * 256);
-            let data = piece(&mut r, n)?;
-            let mut c = Bits::new(&data);
-            (idx, channels) = parse(&mut c, false)?;
-            r.pos = start + c.pos
+            let n = Self::value(r)?;
+            return config(&piece(r, n)?);
         }
+        let start = r.pos;
+        let n = (r.end - start).min(8 * 256);
+        let data = piece(r, n)?;
+        let mut c = Bits::new(&data);
+
+        let info = parse(&mut c, false)?;
+        r.pos = start + c.pos;
+        Some(info)
+    }
+    fn length(r: &mut Bits, version: bool) -> Option<Option<usize>> {
         let fixed = match r.get(3)? {
             0 => {
                 r.skip(8)?;
@@ -353,7 +364,7 @@ impl Latm {
         // Other data follows the blocks and is not needed.
         if r.flag()? {
             if version {
-                value(&mut r)?;
+                Self::value(r)?;
             } else {
                 while r.get(9)? > 255 {}
             }
@@ -361,13 +372,8 @@ impl Latm {
         if r.flag()? {
             r.skip(8)?
         }
-        let layout = Self {
-            idx,
-            channels,
-            blocks,
-            fixed,
-        };
-        Some((layout, r.pos))
+
+        Some(fixed)
     }
 }
 /// Copy bits to the start of a byte.
@@ -393,11 +399,13 @@ pub fn speakers(channels: usize) -> usize {
 pub fn config(b: &[u8]) -> Option<(usize, usize)> {
     parse(&mut Bits::new(b), true)
 }
-fn parse(r: &mut Bits, extended: bool) -> Option<(usize, usize)> {
-    let object = |r: &mut Bits| match r.get(5)? {
+fn object(r: &mut Bits) -> Option<usize> {
+    match r.get(5)? {
         31 => Some(32 + r.get(6)?),
         v => Some(v),
-    };
+    }
+}
+fn parse(r: &mut Bits, extended: bool) -> Option<(usize, usize)> {
     let mut kind = object(r)?;
     let idx = rate_index(r)?;
     let nc = r.get(4)?;
@@ -411,6 +419,17 @@ fn parse(r: &mut Bits, extended: bool) -> Option<(usize, usize)> {
     if !matches!(kind, 1 | 2 | 4) {
         return None;
     }
+    let mut setup = core_setup(r, nc, kind)?;
+    if extended && replicated.is_none() && r.get(11) == Some(0x2b7) && object(r) == Some(5) {
+        replicated = r.flag();
+        if replicated == Some(true) {
+            extension = Some(rate_index(r)?)
+        }
+    }
+    setup.replication(idx, replicated, extension);
+    Some((idx, setup.code(nc)?))
+}
+fn core_setup(r: &mut Bits, nc: usize, kind: usize) -> Option<Setup> {
     let mut setup = Setup::plain(nc)?;
     setup.object = kind;
     if r.flag()? {
@@ -423,26 +442,19 @@ fn parse(r: &mut Bits, extended: bool) -> Option<(usize, usize)> {
     if nc == 0 {
         setup.places = program(r)?
     }
-    // Backward compatible signalling after the core parameters.
-    if extended
-        && replicated.is_none()
-        && r.get(11) == Some(0x2b7)
-        && object(r) == Some(5)
-        && let Some(present) = r.flag()
-    {
-        replicated = Some(present);
-        if present {
-            extension = Some(rate_index(r)?)
+
+    Some(setup)
+}
+impl Setup {
+    fn replication(&mut self, idx: usize, mut replicated: Option<bool>, extension: Option<usize>) {
+        if self.frame == 960 {
+            replicated = None
+        }
+        self.replicated = replicated;
+        if replicated == Some(true) {
+            self.half = extension == Some(idx)
         }
     }
-    if setup.frame == 960 {
-        replicated = None
-    }
-    setup.replicated = replicated;
-    if replicated == Some(true) {
-        setup.half = extension == Some(idx)
-    }
-    Some((idx, setup.code(nc)?))
 }
 #[test]
 fn configurations() {

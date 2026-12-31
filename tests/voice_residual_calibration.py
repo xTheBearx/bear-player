@@ -49,7 +49,7 @@ def fixture(wide):
     rng = np.random.default_rng(3421)
     v = rng.integers(1 << (34 if wide else 24), size=20000)
     path = GENERATED / "wmavoice_tables.rs"
-    marker = "const WIDE:" if wide else "const BOOK:"
+    marker = "static WIDE:" if wide else "static BOOK:"
     body = path.read_text().split(marker)[1].split(" = [")[1].split("];")[0]
     table = np.array([np.fromstring(line.strip()[1:-2], sep=",")
                       for line in body.splitlines() if line.strip()])
@@ -104,7 +104,7 @@ def fit(flags):
 def emit(a,b):
     n=a.shape[1]//2
     co=np.vstack(((a[:-32]+b[:-32])/2,a[-32:],b[-32:]))
-    print(f"#[rustfmt::skip]\nconst RESIDUAL{n}: [[f64; {2*n}]; {len(co)}] = [")
+    print(f"#[rustfmt::skip]\nstatic RESIDUAL{n}: [[f64; {2*n}]; {len(co)}] = [")
     for r in co:
         print("    ["+", ".join(f"{v:.8e}" for v in r)+"],")
     print("];")

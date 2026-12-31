@@ -171,7 +171,6 @@ impl Windows {
             }
             if order > 0 {
                 let reverse = r.flag()?;
-
                 let lpc = coefficients(r, precision, order)?;
                 filters.push(Filter {
                     start: bound(bottom),
@@ -206,21 +205,23 @@ fn coefficients(r: &mut Bits, precision: usize, order: usize) -> Option<Vec<f64>
     Some(lpc)
 }
 
+fn delta(r: &mut Bits, cb: usize, first: &mut bool) -> Option<i32> {
+    Some(if cb == 0 {
+        0
+    } else if cb == 13 && *first {
+        *first = false;
+        r.get(9)? as i32 - 256
+    } else {
+        r.code(17)? as i32 - 60
+    })
+}
 fn factors(r: &mut Bits, books: &[usize], mut sf: i32) -> Option<Vec<f64>> {
     let mut noise = sf - 90;
     let mut first = true;
     let mut intensity = 0;
     let mut gain = vec![];
     for &cb in books {
-        let d = if cb == 0 {
-            0
-        } else if cb == 13 && first {
-            first = false;
-            r.get(9)? as i32 - 256
-        } else {
-            r.code(17)? as i32 - 60
-        };
-
+        let d = delta(r, cb, &mut first)?;
         let exponent = match cb {
             0 => 0,
             13 => {
@@ -273,15 +274,26 @@ fn escape(r: &mut Bits, group: &mut [i32]) -> Option<()> {
     Some(())
 }
 
-fn quantized(r: &mut Bits, q: &mut [i32], cb: usize) -> Option<()> {
-    let stride = if cb < 5 { 4 } else { 2 };
-    let radix = match cb {
+fn signs(r: &mut Bits, group: &mut [i32]) -> Option<()> {
+    for v in group.iter_mut().filter(|v| **v != 0) {
+        if r.flag()? {
+            *v = -*v;
+        }
+    }
+    Some(())
+}
+fn radix(cb: usize) -> i32 {
+    match cb {
         1..=4 => 3,
         5 | 6 => 9,
         7 | 8 => 8,
         9 | 10 => 13,
         _ => 17,
-    };
+    }
+}
+fn quantized(r: &mut Bits, q: &mut [i32], cb: usize) -> Option<()> {
+    let stride = if cb < 5 { 4 } else { 2 };
+    let radix = radix(cb);
     let signed = matches!(cb, 1 | 2 | 5 | 6);
     for group in q.chunks_exact_mut(stride) {
         let mut symbol = r.code(17 + cb)? as i32;
@@ -291,11 +303,7 @@ fn quantized(r: &mut Bits, q: &mut [i32], cb: usize) -> Option<()> {
         }
 
         if !signed {
-            for v in group.iter_mut().filter(|v| **v != 0) {
-                if r.flag()? {
-                    *v = -*v;
-                }
-            }
+            signs(r, group)?;
         }
         if cb == 11 {
             escape(r, group)?
@@ -356,6 +364,13 @@ impl Channel {
             let v = q.get_mut(i)?;
             *v += if *v > 0 { d } else { -d }
         }
+        self.dequantize(&q);
+        Some(())
+    }
+    fn dequantize(&mut self, q: &[i32; 1024]) {
+        let Self {
+            w, books, gain, x, ..
+        } = self;
         for (i, start, end) in w.bands() {
             if books[i] == 13 {
                 continue;
@@ -368,7 +383,6 @@ impl Channel {
                 x[j] = if q[j] < 0 { -v } else { v } * gain[i]
             }
         }
-        Some(())
     }
     /// Undo temporal noise shaping, or apply it to a prediction.
     pub(super) fn filter(&self, x: &mut [f64; 1024], forward: bool) {

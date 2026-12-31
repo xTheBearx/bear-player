@@ -165,17 +165,7 @@ impl Worker<'_> {
                 });
                 if let Some((motion, v)) = found {
                     if n == index {
-                        let mut points = Points::default();
-                        for (l, p) in points.iter_mut().enumerate() {
-                            if motion.refs[l] >= 0 {
-                                *p = self.inherit(u, &v, l)
-                            }
-                        }
-                        return Model {
-                            points,
-                            six: v.is(Unit::SIX),
-                            motion,
-                        };
+                        return self.inherited_model(u, motion, &v);
                     }
                     n += 1
                 }
@@ -198,6 +188,19 @@ impl Worker<'_> {
         Model {
             points: Default::default(),
             six: false,
+            motion,
+        }
+    }
+    fn inherited_model(&self, u: &Cu, motion: Motion, v: &Unit) -> Model {
+        let mut points = Points::default();
+        for (l, p) in points.iter_mut().enumerate() {
+            if motion.refs[l] >= 0 {
+                *p = self.inherit(u, v, l)
+            }
+        }
+        Model {
+            points,
+            six: v.is(Unit::SIX),
             motion,
         }
     }
@@ -282,6 +285,8 @@ impl Worker<'_> {
         }
         true
     }
+}
+impl Worker<'_> {
     /// Affine unit with differences sent for its corners.
     pub fn sent_affine(
         &mut self,

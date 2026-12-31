@@ -90,16 +90,7 @@ impl Frame<'_> {
             }
         }
         // Put back samples whose neighbours must not be used.
-        let rows = self.pic.slice.len() / cols;
-        let mut allowed = [[true; 3]; 3];
-        for (j, line) in allowed.iter_mut().enumerate() {
-            for (i, v) in line.iter_mut().enumerate() {
-                let (x, y) = (cx + i, cy + j);
-                *v = (1..=cols).contains(&x)
-                    && (1..=rows).contains(&y)
-                    && ((i, j) == (1, 1) || self.joined(block, (y - 1) * cols + x - 1, false))
-            }
-        }
+        let allowed = self.allowed_edges(cx, cy);
         let h = y1 - y0;
         let place = |v: isize, n: usize| (v >= 0) as usize + (v >= n as isize) as usize;
         let p = &mut self.pic.planes[c];
@@ -140,5 +131,20 @@ impl Frame<'_> {
                 }
             }
         }
+    }
+    fn allowed_edges(&self, cx: usize, cy: usize) -> [[bool; 3]; 3] {
+        let cols = self.pic.ctbs;
+        let block = cy * cols + cx;
+        let rows = self.pic.slice.len() / cols;
+        let mut allowed = [[true; 3]; 3];
+        for (j, line) in allowed.iter_mut().enumerate() {
+            for (i, v) in line.iter_mut().enumerate() {
+                let (x, y) = (cx + i, cy + j);
+                *v = (1..=cols).contains(&x)
+                    && (1..=rows).contains(&y)
+                    && ((i, j) == (1, 1) || self.joined(block, (y - 1) * cols + x - 1, false))
+            }
+        }
+        allowed
     }
 }

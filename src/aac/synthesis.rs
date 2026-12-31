@@ -69,17 +69,12 @@ pub(crate) fn window(n: usize, kbd: bool) -> Vec<f64> {
     let mut result = vec![];
     for i in 0..=n {
         let z = 2. * i as f64 / n as f64 - 1.;
-        let a = (PI
-            * if n == 128 || n == 120 {
-                6.
-            } else if n == 256 {
-                5.
-            } else {
-                4.
-            })
-        .powi(2)
-            * (1. - z * z)
-            / 4.;
+        let alpha = match n {
+            128 | 120 => 6.,
+            256 => 5.,
+            _ => 4.,
+        };
+        let a = (PI * alpha).powi(2) * (1. - z * z) / 4.;
         let (mut v, mut term) = (1., 1.);
         for k in 1..40 {
             term *= a / (k * k) as f64;
@@ -174,8 +169,7 @@ impl State {
             }
         }
     }
-    pub(super) fn render(&mut self, ch: &Channel, c: Context) -> Vec<f32> {
-        let n = c.frame;
+    fn transform(&self, ch: &Channel, n: usize) -> Vec<f64> {
         let mut y = vec![0.; 2 * n];
         if ch.w.seq == 2 {
             let step = n / 8;
@@ -193,6 +187,13 @@ impl State {
             y = crate::mdct::inverse(&ch.x[..n]);
             self.window(&mut y, &ch.w, n);
         }
+
+        y
+    }
+    pub(super) fn render(&mut self, ch: &Channel, c: Context) -> Vec<f32> {
+        let n = c.frame;
+
+        let mut y = self.transform(ch, n);
         self.shape = ch.w.kbd;
         self.last.resize(n, 0.);
         for (v, old) in y.iter_mut().zip(&self.last) {
