@@ -110,7 +110,7 @@ fn smooth_edge(wide: &mut [i16], start: usize, d: usize, step: usize) {
 #[test]
 fn overlap_filter_skips_lost_blocks_and_alternates_rounding() {
     let mut wide = [0i16; 32];
-    for row in wide.chunks_exact_mut(4) {
+    for row in wide.as_chunks_mut::<4>().0 {
         row.copy_from_slice(&[0, 0, 8, 4]);
     }
     wide[9] = i16::MIN;

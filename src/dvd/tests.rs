@@ -13,7 +13,7 @@ fn interleaved_nav_bounds() {
     }
     let scan = |data: &[u8], mut budget| {
         let mut reader = [Cursor::new(data)];
-        units(&mut reader, &[0, 6144], 0, 6144, &mut budget)
+        disc::units(&mut reader, &[0, 6144], (0, 6144), &mut budget)
     };
     assert_eq!(scan(&bytes, 3), Some(vec![(0, 2048), (4096, 6144)]));
     assert!(scan(&bytes, 2).is_none());

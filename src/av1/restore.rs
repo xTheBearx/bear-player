@@ -367,7 +367,7 @@ fn identity_wiener_preserves_depth_and_padding() {
             output: &mut out,
         };
         wiener(&src, &mut middle, tile, [[0; 3]; 2]);
-        for row in out.chunks_exact(6) {
+        for row in out.as_chunks::<6>().0 {
             assert_eq!(&row[..4], &[sample; 4]);
             assert_eq!(&row[4..], &[0; 2]);
         }

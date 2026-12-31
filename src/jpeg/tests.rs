@@ -75,3 +75,53 @@ fn upright_pictures() {
         Some(6)
     );
 }
+
+#[test]
+fn progressive_scan_rejects_impossible_bands_and_duplicate_components() {
+    let mut decoder = Decoder::new();
+    decoder.steps[0] = Some([1; 64]);
+    let mut frame = Frame {
+        progressive: true,
+        parts: vec![Component::default()],
+        ..Default::default()
+    };
+    for scan in [
+        &[1, 0, 0, 0, 1, 0][..],
+        &[1, 0, 0, 2, 1, 0],
+        &[1, 0, 0, 1, 64, 0],
+        &[1, 0, 0, 0, 0, 14],
+        &[2, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        assert_eq!(decoder.scan(&mut frame, scan, &[], 0), None);
+    }
+    assert_eq!(
+        decoder.scan(&mut frame, &[1, 0, 0, 1, 63, 13], &[], 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn named_rgb_picture_preserves_green_blue_red_plane_order() {
+    let frame = Frame {
+        w: 1,
+        h: 1,
+        x: 1,
+        y: 1,
+        depth: 8,
+        parts: b"RGB"
+            .iter()
+            .map(|&id| Component {
+                id,
+                x: 1,
+                y: 1,
+                pitch: 1,
+                samples: vec![id; 8],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let result = frame.picture(&Decoder::new());
+    assert_eq!(result.chroma, color::Chroma::Rgb);
+    assert_eq!(result.planes, b"GBR");
+}

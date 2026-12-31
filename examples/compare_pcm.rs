@@ -10,23 +10,8 @@ fn main() -> Result<(), String> {
     }
     let mut player = Media::playback(Path::new(&paths[0]))?;
     let mut reference = Media::playback(Path::new(&paths[1]))?;
-    if !player.is_streaming()
-        || !reference.is_streaming()
-        || !player.frames.is_empty()
-        || !reference.frames.is_empty()
-    {
-        return Err("Use two indexed audio-only files".into());
-    }
-    let count = |m: &Media| (m.duration() * f64::from(m.rate)).round() as usize;
-    let n = count(&player);
-    if n == 0 || n != count(&reference) || player.rate != reference.rate {
-        return Err(format!(
-            "Sample layout differs. Player {} Hz, {n} frames. Reference {} Hz, {} frames.",
-            player.rate,
-            reference.rate,
-            count(&reference)
-        ));
-    }
+
+    let n = sample_count(&player, &reference)?;
     // Allow one 16-bit quantization step and a little floating-point error.
     const LIMIT: f32 = 1.25 / 32768.;
     let mut first = None;
@@ -80,4 +65,26 @@ fn main() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn sample_count(player: &Media, reference: &Media) -> Result<usize, String> {
+    if !player.is_streaming()
+        || !reference.is_streaming()
+        || !player.frames.is_empty()
+        || !reference.frames.is_empty()
+    {
+        return Err("Use two indexed audio-only files".into());
+    }
+    let count = |m: &Media| (m.duration() * f64::from(m.rate)).round() as usize;
+    let n = count(player);
+    if n == 0 || n != count(reference) || player.rate != reference.rate {
+        return Err(format!(
+            "Sample layout differs. Player {} Hz, {n} frames. Reference {} Hz, {} frames.",
+            player.rate,
+            reference.rate,
+            count(reference)
+        ));
+    }
+
+    Ok(n)
 }

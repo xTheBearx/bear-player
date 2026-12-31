@@ -1433,3 +1433,6 @@ const TOKENS: [(&[u8; 32], &[u8; 32]); 80] = [
         b"a903cbonr5p687mlvuihkjedgfqt2s41",
     ),
 ];
+
+#[cfg(test)]
+mod tests;

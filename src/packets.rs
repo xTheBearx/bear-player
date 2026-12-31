@@ -64,7 +64,7 @@ fn read<R: Read + Seek>(f: &mut R, pos: u64, n: usize) -> Option<Vec<u8>> {
 }
 /// Length of an ID3, APE or Lyrics3 tag at this position.
 fn tag<R: Read + Seek>(f: &mut R, pos: u64, end: u64) -> Option<u64> {
-    let h = read(f, pos, (end - pos).min(32) as usize)?;
+    let h = read(f, pos, end.checked_sub(pos)?.min(32) as usize)?;
     if h.starts_with(b"ID3") {
         return mp3::offset(&h).map(|n| n as u64);
     }
@@ -72,7 +72,9 @@ fn tag<R: Read + Seek>(f: &mut R, pos: u64, end: u64) -> Option<u64> {
         return Some(if h.starts_with(b"TAG+") { 227 } else { 128 });
     }
     if h.starts_with(b"APETAGEX") {
-        return Some(le(&h, 12)? as u64 + if h[23] & 32 != 0 { 32 } else { 0 });
+        let len = le(&h, 12)? as u64 + if *h.get(23)? & 32 != 0 { 32 } else { 0 };
+        // A zero-length tag would leave both indexing and playback stuck.
+        return (len > 0).then_some(len);
     }
     None
 }
@@ -149,11 +151,37 @@ impl Compressed {
         end: u64,
         cache: Option<index::Cache>,
     ) -> Option<Self> {
+        let (format, mut pos) = Self::start(f, base, end)?;
+        let mut s = Self::new(format, pos, end);
+        if format.kind == Kind::Mp3
+            && let Some((at, n)) = s.locate(f, pos)
+            && let Some((skip, trim)) = mp3::gapless(&read(f, at, n)?)
+        {
+            pos = at + n as u64;
+            (s.skip, s.trim) = (skip, trim);
+        }
+        if let Some((frames, points)) = Self::checkpoints(cache.as_ref(), base, pos, end) {
+            s.frames = frames;
+            s.anchors = points;
+        } else {
+            s.scan(f, pos)?;
+            if let Some(cache) = cache {
+                cache.write(std::iter::once(s.frames as u64).chain(s.anchors.iter().copied()))
+            }
+        }
+        if format.kind == Kind::Adts {
+            s.check_replication(f)?;
+        }
+        s.pos = *s.anchors.first()?;
+        (s.count() > 0).then_some(s)
+    }
+
+    fn start<R: Read + Seek>(f: &mut BufReader<R>, base: u64, end: u64) -> Option<(Format, u64)> {
         let mut pos = base;
         while let Some(n) = tag(f, pos, end) {
             pos = pos.checked_add(n).filter(|p| *p < end)?
         }
-        let (mut format, _) =
+        let (format, _) =
             match Format::of(&read(f, pos, HEAD)?).or_else(|| free_format(f, pos, end)) {
                 Some(v) => v,
                 None => {
@@ -161,7 +189,11 @@ impl Compressed {
                     Format::of(&read(f, pos, HEAD)?)?
                 }
             };
-        let mut s = Self {
+        Some((format, pos))
+    }
+
+    fn new(format: Format, pos: u64, end: u64) -> Self {
+        Self {
             format,
             unit: format.unit,
             rate: format.rate,
@@ -176,76 +208,75 @@ impl Compressed {
             layer2: Default::default(),
             dolby: Default::default(),
             ad: Default::default(),
-        };
-        if format.kind == Kind::Mp3
-            && let Some((at, n)) = s.locate(f, pos)
-            && let Some((skip, trim)) = mp3::gapless(&read(f, at, n)?)
-        {
-            pos = at + n as u64;
-            (s.skip, s.trim) = (skip, trim);
         }
-        if let Some(words) = cache.as_ref().and_then(|c| c.read())
-            && let Some((&n, points)) = words.split_first()
-            && n > 0
+    }
+
+    fn checkpoints(
+        cache: Option<&index::Cache>,
+        base: u64,
+        pos: u64,
+        end: u64,
+    ) -> Option<(usize, Vec<u64>)> {
+        let words = cache?.read()?;
+        let (&n, points) = words.split_first()?;
+        (n > 0
             && n <= (end - base) / HEAD as u64
             && points.len() == n.div_ceil(256) as usize
             && points.first()? >= &pos
             && points.last()? < &end
-            && points.windows(2).all(|v| v[0] < v[1])
-        {
-            s.anchors = points.to_vec();
-            s.frames = n as usize;
-        } else {
-            f.seek(SeekFrom::Start(pos)).ok()?;
-            while pos + HEAD as u64 <= end {
-                if s.frames % 256 == 0 {
-                    index::active()?;
-                }
-                let mut h = [0; HEAD];
-                f.read_exact(&mut h).ok()?;
-                let mut at = pos;
-                let mut len = s.span(f, pos, &h);
-                if len.is_none() {
-                    let Some((p, n)) = s.locate(f, pos) else {
-                        break;
-                    };
-                    (at, len) = (p, Some(n));
-                    f.seek(SeekFrom::Start(at + n as u64)).ok()?;
-                }
-                if s.frames % 256 == 0 {
-                    s.anchors.push(at)
-                }
-                pos = at + len? as u64;
-                s.frames += 1;
+            && points.windows(2).all(|v| v[0] < v[1]))
+        .then(|| (n as usize, points.to_vec()))
+    }
+
+    fn scan<R: Read + Seek>(&mut self, f: &mut BufReader<R>, mut pos: u64) -> Option<()> {
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        while pos + HEAD as u64 <= self.end {
+            let checkpoint = self.frames.is_multiple_of(256);
+            if checkpoint {
+                index::active()?;
             }
-            if let Some(cache) = cache {
-                cache.write(std::iter::once(s.frames as u64).chain(s.anchors.iter().copied()))
-            }
-        }
-        format = s.format;
-        if format.kind == Kind::Adts {
-            // The first sound packet tells whether bands are replicated.
-            let mut p = *s.anchors.first()?;
-            for _ in 0..4.min(s.frames) {
-                let Some((at, n)) = s.locate(f, p) else {
+            let mut h = [0; HEAD];
+            f.read_exact(&mut h).ok()?;
+            let (at, len) = if let Some(n) = self.span(f, pos, &h) {
+                (pos, n)
+            } else {
+                let Some((p, n)) = self.locate(f, pos) else {
                     break;
                 };
-                if s.ad
-                    .adts(&read(f, at, n)?, &mut crate::Pcm::default())
-                    .is_some()
-                {
-                    break;
-                }
-                p = at + n as u64;
+                f.seek(SeekFrom::Start(p + n as u64)).ok()?;
+                (p, n)
+            };
+            if checkpoint {
+                self.anchors.push(at);
             }
-            if s.ad.enhanced {
-                s.unit *= 2;
-                s.rate *= 2;
-            }
-            s.reset();
+            pos = at + len as u64;
+            self.frames += 1;
         }
-        s.pos = *s.anchors.first()?;
-        (s.count() > 0).then_some(s)
+        Some(())
+    }
+
+    fn check_replication<R: Read + Seek>(&mut self, f: &mut BufReader<R>) -> Option<()> {
+        // The first sound packet tells whether bands are replicated.
+        let mut p = *self.anchors.first()?;
+        for _ in 0..4.min(self.frames) {
+            let Some((at, n)) = self.locate(f, p) else {
+                break;
+            };
+            if self
+                .ad
+                .adts(&read(f, at, n)?, &mut crate::Pcm::default())
+                .is_some()
+            {
+                break;
+            }
+            p = at + n as u64;
+        }
+        if self.ad.enhanced {
+            self.unit *= 2;
+            self.rate *= 2;
+        }
+        self.reset();
+        Some(())
     }
     fn reset(&mut self) {
         self.mp = Default::default();
@@ -460,4 +491,17 @@ fn packet_anchors_follow_metadata_and_resynchronized_frames() {
     let index = Compressed::index(&mut input, 0, bytes.len() as u64, None).unwrap();
     assert_eq!(index.anchors, [10, 12 + 256 * stride as u64]);
     assert_eq!(index.specs(), (44100, 258 * 1152));
+}
+
+#[test]
+fn ape_tag_requires_flag_byte_and_forward_progress() {
+    let mut h = [0; 32];
+    h[..8].copy_from_slice(b"APETAGEX");
+    for n in 0..=32 {
+        assert_eq!(tag(&mut std::io::Cursor::new(&h), 0, n), None);
+    }
+    h[23] = 32;
+    assert_eq!(tag(&mut std::io::Cursor::new(&h), 0, 32), Some(32));
+    h[12] = 16;
+    assert_eq!(tag(&mut std::io::Cursor::new(&h), 0, 32), Some(48));
 }

@@ -168,7 +168,7 @@ impl Search<'_> {
                 if next - pos > limit && next < end {
                     break;
                 }
-                if grid > stride && (next - pos) % grid as u64 != 0 {
+                if grid > stride && !(next - pos).is_multiple_of(grid as u64) {
                     found.doubts.push((pos, false))
                 }
                 // Padding would follow whole samples.

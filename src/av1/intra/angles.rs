@@ -214,7 +214,7 @@ fn centre_direction_keeps_both_sides_of_constant_edge() {
     let edge = [77; 352];
     let mut out = [0; 20];
     middle(&mut out, 5, [4, 4], &edge, &edge, [64, 64], [false; 2]);
-    for row in out.chunks_exact(5) {
-        assert_eq!(row, [77, 77, 77, 77, 0]);
+    for row in out.as_chunks::<5>().0 {
+        assert_eq!(*row, [77, 77, 77, 77, 0]);
     }
 }

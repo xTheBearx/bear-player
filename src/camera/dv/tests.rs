@@ -86,7 +86,7 @@ fn lost_macroblocks_and_field_flags_survive_separate_retry() {
     for source in [0, 0x14, 0x18] {
         let s = system(&example(false, source), None).unwrap();
         let mut data = [0u8; 400];
-        for (i, dif) in data.chunks_exact_mut(80).enumerate() {
+        for (i, dif) in data.as_chunks_mut::<80>().0.iter_mut().enumerate() {
             dif[0] = 1;
             dif[3] = [0, 0x70, 0, 0xe0, 0][i];
             let sizes: &[usize] = if s.high() {
