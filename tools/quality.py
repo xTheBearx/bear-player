@@ -8,7 +8,7 @@ from pathlib import Path
 
 from code_map import ROOT, check
 
-REVIEW = ROOT / "quality" / "bear.json"
+REVIEW = ROOT / "data" / "baselines" / "bear.json"
 
 
 def source_report(design, baseline=REVIEW):

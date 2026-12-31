@@ -78,12 +78,14 @@ changing an opening description. Edit the source for changes below.
 | [`examples/sync.rs`](../examples/sync.rs) | Report decoded flash and click onsets on the indexed playback timeline. |
 | [`examples/trace.rs`](../examples/trace.rs) | Print everything that playback of a file delivers, one line a picture: digests of the pixels and of the inspector's data, the field order and the number of passed over packets. |
 | [`examples/tracks.rs`](../examples/tracks.rs) | Inspect audio and video track selection in a recording. |
+| [`packaging/icons.sh`](../packaging/icons.sh) | Rebuild the desktop and installer images from the registered Bear mark. |
 | [`packaging/linux-old.sh`](../packaging/linux-old.sh) | Build the Linux package for old and new systems: in a container with the oldest one, with Rust and the sources of this computer, and with SDL inside the player. |
 | [`packaging/linux.py`](../packaging/linux.py) | Build and unpack-check a Debian package from a release binary. |
 | [`packaging/notices.py`](../packaging/notices.py) | Write THIRD-PARTY.txt: whose work Bear Player contains or refers to. |
 | [`packaging/update.ps1`](../packaging/update.ps1) | Write and sign the list of installers that the player checks before it installs an update. |
 | [`packaging/windows.ps1`](../packaging/windows.ps1) | Package and sign the Windows player and installer. |
 | [`src/aac.rs`](../src/aac.rs) | MPEG-4 AAC: Main, Low Complexity and Long Term Prediction profiles with 1024 or 960 coefficients and any channel arrangement. |
+| [`src/ac3/block.rs`](../src/ac3/block.rs) | Read one AC-3 audio block in bitstream order, then synthesize 256 frames. |
 | [`src/ac3/hybrid.rs`](../src/ac3/hybrid.rs) | ETSI TS 102 366, Annex E.2.4. |
 | [`src/ac3/spectral.rs`](../src/ac3/spectral.rs) | ETSI TS 102 366 E.1.2.4 and E.2.6. |
 | [`src/ac3/vectors.rs`](../src/ac3/vectors.rs) | ETSI TS 102 366 V1.4.1, Annex E.3. |
@@ -124,6 +126,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/symbol.rs`](../src/av1/symbol.rs) | Arithmetic decoder of tile data (section 8.2 of the specification). |
 | [`src/av1/tables.rs`](../src/av1/tables.rs) | Constant tables of the AV1 specification. |
 | [`src/av1/transform.rs`](../src/av1/transform.rs) | Inverse transforms (section 7.13 of the specification). |
+| [`src/av1/units.rs`](../src/av1/units.rs) | Verify AV1 unit lengths, extension headers and raw stream framing. |
 | [`src/av1/warp.rs`](../src/av1/warp.rs) | Warped motion (sections 7.11.3.5 to 7.11.3.8 of the specification). |
 | [`src/avc/arith.rs`](../src/avc/arith.rs) | Arithmetic decoding engine and context models, ITU-T H.264 section 9.3. |
 | [`src/avc/deblock.rs`](../src/avc/deblock.rs) | Deblocking filter, ITU-T H.264 section 8.7. |
@@ -181,6 +184,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/demux/raw.rs`](../src/demux/raw.rs) | Streams without a container: byte streams with start codes, and IVF. |
 | [`src/demux/start.rs`](../src/demux/start.rs) | Films that play before all of the file has been read. |
 | [`src/demux/ts.rs`](../src/demux/ts.rs) | H.222.0 / ISO 13818-1 transport and program streams. |
+| [`src/desktop/access/tree.rs`](../src/desktop/access/tree.rs) | Describe the controls from the same draw pass that owns pointer events. |
+| [`src/desktop/access.rs`](../src/desktop/access.rs) | Deliver platform accessibility requests on the SDL event thread. |
 | [`src/desktop/analysis/meter.rs`](../src/desktop/analysis/meter.rs) | Bounded analysis of local media using the playback worker. |
 | [`src/desktop/analysis.rs`](../src/desktop/analysis.rs) | Explicit local timeline analysis. |
 | [`src/desktop/associations.rs`](../src/desktop/associations.rs) | Keep folder ingestion and the default-app picker on one extension list. |
@@ -209,29 +214,39 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/decoder/tests.rs`](../src/desktop/decoder/tests.rs) | Prove that grants end, queued opens are replaced and isolation returns. |
 | [`src/desktop/decoder.rs`](../src/desktop/decoder.rs) | Scope hardware decoding consent to the foreground file or this session. |
 | [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
+| [`src/desktop/diagnostics/log.rs`](../src/desktop/diagnostics/log.rs) | Send only allow-listed operation and phase names to a bounded local log. |
+| [`src/desktop/diagnostics.rs`](../src/desktop/diagnostics.rs) | Open a local folder without blocking playback on a file manager. |
+| [`src/desktop/dials/pill.rs`](../src/desktop/dials/pill.rs) | Animate only a deliberate pointer choice. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/editor.rs`](../src/desktop/editor.rs) | Single-line UTF-8 editing shared by addresses, search and save dialogs. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
+| [`src/desktop/exercise/snapshot.rs`](../src/desktop/exercise/snapshot.rs) | Render the documentation screenshot through SDL using a chosen sample. |
 | [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
 | [`src/desktop/files/profile.rs`](../src/desktop/files/profile.rs) | Validate a whole profile document before publishing any of its records. |
 | [`src/desktop/files/tests.rs`](../src/desktop/files/tests.rs) | Check that profile errors never authorize destructive migrations. |
 | [`src/desktop/files.rs`](../src/desktop/files.rs) | Open file dialogs and persist settings, recent files and playlists. |
+| [`src/desktop/focus.rs`](../src/desktop/focus.rs) | Focus the controls of the visible surface and preserve main-window focus. |
 | [`src/desktop/gallery/draw.rs`](../src/desktop/gallery/draw.rs) | Draw one bounded page and publish only the controls visible over it. |
 | [`src/desktop/gallery/tests.rs`](../src/desktop/gallery/tests.rs) | Check page ownership, navigation, filtering and real desktop selection. |
 | [`src/desktop/gallery.rs`](../src/desktop/gallery.rs) | Browse a local photo folder without blocking playback or replacing a queue. |
 | [`src/desktop/health.rs`](../src/desktop/health.rs) | Bounded, path-free UI heartbeat. |
-| [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the packaged desktop icon and restore its rounded alpha mask. |
+| [`src/desktop/icon.rs`](../src/desktop/icon.rs) | The registered Bear Player mark is opaque, including the square corners. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
+| [`src/desktop/keys/catalog.rs`](../src/desktop/keys/catalog.rs) | A single source for shortcut dispatch, menu labels and offline Help. |
 | [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |
 | [`src/desktop/library/confirm.rs`](../src/desktop/library/confirm.rs) | One decision for all affected queues, including asynchronous saves. |
 | [`src/desktop/library/edits.rs`](../src/desktop/library/edits.rs) | Bounded per-queue undo, redo and reopening a recently closed tab. |
 | [`src/desktop/library/lists.rs`](../src/desktop/library/lists.rs) | Read and write named queues and bookmarks on the storage worker. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
+| [`src/desktop/look/icons.rs`](../src/desktop/look/icons.rs) | Draw 16 px controls in current text ink and fill transport symbols. |
+| [`src/desktop/look/system.rs`](../src/desktop/look/system.rs) | Keep platform queries off the presentation and input threads. |
+| [`src/desktop/look/tokens.rs`](../src/desktop/look/tokens.rs) | Bear Design v1. |
 | [`src/desktop/look.rs`](../src/desktop/look.rs) | Colours and controls of the interface. |
+| [`src/desktop/manual.rs`](../src/desktop/manual.rs) | Navigation and search for the embedded offline manual. |
 | [`src/desktop/mend/activity.rs`](../src/desktop/mend/activity.rs) | Retain per-file repair reports in the session without changing playback. |
 | [`src/desktop/mend/coordinator.rs`](../src/desktop/mend/coordinator.rs) | The event loop owns all transitions, including advancing to the next file. |
 | [`src/desktop/mend/tests.rs`](../src/desktop/mend/tests.rs) | Exercise repair transitions without relying on a decoder or live files. |
@@ -239,23 +254,31 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/mod.rs`](../src/desktop/mod.rs) | Own desktop state, queue operations and file selection for the player. |
 | [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
 | [`src/desktop/mpris_tests.rs`](../src/desktop/mpris_tests.rs) | Exercise MPRIS and tray callbacks without a desktop bus. |
+| [`src/desktop/picker.rs`](../src/desktop/picker.rs) | Capture dialog intent and apply its asynchronous reply once. |
 | [`src/desktop/picture/photo.rs`](../src/desktop/picture/photo.rs) | Magnify image files in the viewport and blend their alpha for display. |
 | [`src/desktop/picture/pixels.rs`](../src/desktop/picture/pixels.rs) | Prepare RGB display frames with rotation, tone and transparency. |
 | [`src/desktop/picture.rs`](../src/desktop/picture.rs) | Apply picture geometry, tone controls and display conversions. |
+| [`src/desktop/playing.rs`](../src/desktop/playing.rs) | Sync loaded tracks, playback position and a growing media file. |
 | [`src/desktop/playlist.rs`](../src/desktop/playlist.rs) | Keep playlist addresses outside the playback queue until the user chooses. |
+| [`src/desktop/pointer.rs`](../src/desktop/pointer.rs) | Dispatch transport keys, hit tests, dragging and volume feedback. |
+| [`src/desktop/preferences/input.rs`](../src/desktop/preferences/input.rs) | Search commands, aliases and labels without leaving the current draft. |
 | [`src/desktop/preferences/keys.rs`](../src/desktop/preferences/keys.rs) | Add a keyboard alias without replacing a built-in or file binding. |
-| [`src/desktop/preferences/store.rs`](../src/desktop/preferences/store.rs) | Save only toolbar choices and aliases, separate from bindings.txt. |
+| [`src/desktop/preferences/store.rs`](../src/desktop/preferences/store.rs) | Validate complete profiles and publish drafts only after the write reply. |
 | [`src/desktop/preferences/tests.rs`](../src/desktop/preferences/tests.rs) | Check that editing and shortcut capture stay private until Apply. |
 | [`src/desktop/preferences/toolbar.rs`](../src/desktop/preferences/toolbar.rs) | Customize the transport without hiding the primary playback control. |
-| [`src/desktop/preferences.rs`](../src/desktop/preferences.rs) | Stage desktop preferences and keyboard aliases until the user applies them. |
+| [`src/desktop/preferences/values.rs`](../src/desktop/preferences/values.rs) | Direct values shared by typed, keyboard and pointer selections. |
+| [`src/desktop/preferences.rs`](../src/desktop/preferences.rs) | One staged preferences model. |
 | [`src/desktop/preload.rs`](../src/desktop/preload.rs) | Warm the two neighbouring local photographs after navigation settles. |
 | [`src/desktop/restless/focus.rs`](../src/desktop/restless/focus.rs) | Regain focus after menu clicks and regular display and audio changes. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
+| [`src/desktop/scroll.rs`](../src/desktop/scroll.rs) | Move queue, details and popup scroll thumbs using the painted geometry. |
 | [`src/desktop/segment/avi.rs`](../src/desktop/segment/avi.rs) | Mux uncompressed 24-bit DIB pictures with interleaved 16-bit PCM. |
 | [`src/desktop/segment/exact.rs`](../src/desktop/segment/exact.rs) | Copy complete sample frames in PCM WAV or intact Y4M pictures. |
 | [`src/desktop/segment/render.rs`](../src/desktop/segment/render.rs) | Render clips from the ordinary isolated RGB and stereo sample streams. |
 | [`src/desktop/segment/tests.rs`](../src/desktop/segment/tests.rs) | Verify exact cutting, container round trips and cleanup after cancellation. |
 | [`src/desktop/segment.rs`](../src/desktop/segment.rs) | Export the A–B loop beside its source on one cancellable worker. |
+| [`src/desktop/selection.rs`](../src/desktop/selection.rs) | Keep queue selection independent of playback, including duplicate paths. |
+| [`src/desktop/sequence.rs`](../src/desktop/sequence.rs) | Choose the next track and apply queue edits without losing playback. |
 | [`src/desktop/session/journal.rs`](../src/desktop/session/journal.rs) | Keep crash recovery separate from Recent, with one writer per profile. |
 | [`src/desktop/session/tests.rs`](../src/desktop/session/tests.rs) | Recover without applying stale results, crossing windows or leaking URLs. |
 | [`src/desktop/session.rs`](../src/desktop/session.rs) | Offer the last interrupted local queue only after an explicit opt-in. |
@@ -269,14 +292,20 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/storage/tests.rs`](../src/desktop/storage/tests.rs) | Deterministic back pressure and cancellation checks without real disk stalls. |
 | [`src/desktop/storage.rs`](../src/desktop/storage.rs) | Ordered desktop I/O. |
 | [`src/desktop/tiles.rs`](../src/desktop/tiles.rs) | Refine the visible portion of a large photograph after panning stops. |
+| [`src/desktop/updates/delivery.rs`](../src/desktop/updates/delivery.rs) | Treat an unrecognised or relocated binary as a standalone copy. |
+| [`src/desktop/updates/manifest.rs`](../src/desktop/updates/manifest.rs) | The public checksum file, signed update list and GitHub metadata must all refer to the same installer and the same release. |
 | [`src/desktop/updates/transfer.rs`](../src/desktop/updates/transfer.rs) | A request has its own channel, cancellation flag and transfer counter. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
+| [`src/desktop/view/defaults.rs`](../src/desktop/view/defaults.rs) | File associations are staged until the user submits a nonempty selection. |
+| [`src/desktop/view/dialog.rs`](../src/desktop/view/dialog.rs) | Keep form actions and cancellation visible when the body scrolls. |
 | [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse a shared GPU surface across redraws and while waiting for a seek. |
+| [`src/desktop/view/feedback.rs`](../src/desktop/view/feedback.rs) | Terminal status has a sign as well as a color and never decides retry. |
 | [`src/desktop/view/field.rs`](../src/desktop/view/field.rs) | Lay out a clipped single-line field and its exact pointer boundaries. |
 | [`src/desktop/view/flyout.rs`](../src/desktop/view/flyout.rs) | Place a single child menu against its parent and scroll the two separately. |
+| [`src/desktop/view/guide.rs`](../src/desktop/view/guide.rs) | Show the help tab beside the playing file, with its own text and scroll. |
 | [`src/desktop/view/menus/decoder.rs`](../src/desktop/view/menus/decoder.rs) | Offer a temporary decoder choice without changing GPU colour conversion. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
@@ -284,19 +313,26 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/navigator.rs`](../src/desktop/view/navigator.rs) | Overview of the visible region during still-image magnification. |
 | [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
-| [`src/desktop/view/preferences_dialog.rs`](../src/desktop/view/preferences_dialog.rs) | Show categories, staged controls and a preview inside one settings dialog. |
+| [`src/desktop/view/preferences_dialog.rs`](../src/desktop/view/preferences_dialog.rs) | Search and edit one draft. |
+| [`src/desktop/view/present/facts.rs`](../src/desktop/view/present/facts.rs) | Give mutable status facts destinations and keep version last. |
+| [`src/desktop/view/present/film.rs`](../src/desktop/view/present/film.rs) | Draw the viewport, thumbnails and interactive DVD menus. |
+| [`src/desktop/view/present/tests.rs`](../src/desktop/view/present/tests.rs) | Validate panel sizing, build identification and modal visibility. |
 | [`src/desktop/view/present.rs`](../src/desktop/view/present.rs) | Compose the frame and publish the hit targets for the next input pass. |
 | [`src/desktop/view/preview.rs`](../src/desktop/view/preview.rs) | Place both decodes of the same HEVC frame at equal scale. |
 | [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
 | [`src/desktop/view/reference.rs`](../src/desktop/view/reference.rs) | Render comparison images once per frame and clip each half independently. |
 | [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
+| [`src/desktop/view/start.rs`](../src/desktop/view/start.rs) | The start page shares the Recent permission and queue command paths. |
 | [`src/desktop/view/still.rs`](../src/desktop/view/still.rs) | Draw the still-image interval in place of the playback timeline. |
 | [`src/desktop/view/style.rs`](../src/desktop/view/style.rs) | Preview text captions on the current frame before committing their style. |
+| [`src/desktop/view/tabs.rs`](../src/desktop/view/tabs.rs) | Show open queues directly. |
 | [`src/desktop/view/toolbar.rs`](../src/desktop/view/toolbar.rs) | Lay out enabled transport buttons without leaving inactive hit targets. |
+| [`src/desktop/view/tooltip.rs`](../src/desktop/view/tooltip.rs) | Delay and resolve hints from the current targets and current key bindings. |
 | [`src/desktop/view/transitions.rs`](../src/desktop/view/transitions.rs) | Retain at most one outgoing SDL texture during a timed slideshow. |
 | [`src/desktop/view.rs`](../src/desktop/view.rs) | Share rendering state, geometry and text measurements between desktop views. |
 | [`src/desktop/viewer.rs`](../src/desktop/viewer.rs) | Image-specific commands, page navigation and camera information. |
+| [`src/desktop/window.rs`](../src/desktop/window.rs) | Remember normal window geometry separately from media and private history. |
 | [`src/desktop/windows.rs`](../src/desktop/windows.rs) | A hidden top-level window receives tray callbacks and the shell's TaskbarCreated broadcast. |
 | [`src/desktop/zoom.rs`](../src/desktop/zoom.rs) | The size of the interface. |
 | [`src/details/audio.rs`](../src/details/audio.rs) | Describe audio formats, sample rates and speaker layouts. |
@@ -316,6 +352,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/dts/substream.rs`](../src/dts/substream.rs) | The extension substream of DTS-HD: which components a frame has and where. |
 | [`src/dts/synth.rs`](../src/dts/synth.rs) | Filter banks of the core. |
 | [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
+| [`src/dvd/tests.rs`](../src/dvd/tests.rs) | Check DVD navigation limits and conditional jumps. |
 | [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
 | [`src/engine/direct.rs`](../src/engine/direct.rs) | Reserve at most two pending surface leases for local hardware playback. |
 | [`src/engine/failure.rs`](../src/engine/failure.rs) | Keep retry policy independent of decoder and operating system wording. |
@@ -334,6 +371,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine.rs`](../src/engine.rs) | SDL stays on the main thread. |
 | [`src/ffv1.rs`](../src/ffv1.rs) | FFV1 versions 0, 1 and 3, RFC 9043. |
 | [`src/flac.rs`](../src/flac.rs) | RFC 9639. |
+| [`src/font/coverage.rs`](../src/font/coverage.rs) | Accumulate glyph edge coverage for one row of pixels. |
 | [`src/font/tests.rs`](../src/font/tests.rs) | Check font parsing, layout and glyph rendering. |
 | [`src/font.rs`](../src/font.rs) | Letters of TrueType and OpenType fonts. |
 | [`src/generated/wmavoice_adaptive.rs`](../src/generated/wmavoice_adaptive.rs) | WMA Voice adaptive excitation. |
@@ -379,7 +417,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/jpeg/region.rs`](../src/jpeg/region.rs) | Store only the JPEG coding units needed for a native-resolution crop. |
 | [`src/jpeg/tests.rs`](../src/jpeg/tests.rs) | JPEG progressive scans and restart marker regressions. |
 | [`src/jpeg.rs`](../src/jpeg.rs) | ITU T.81 sequential and progressive DCT with Huffman codes, and the Motion JPEG arrangements of AVI and QuickTime. |
-| [`src/lib.rs`](../src/lib.rs) | Whoever reads files must not be able to overwrite memory. |
+| [`src/lib.rs`](../src/lib.rs) | Local media decoding, playback, repair and inspection for Bear Player. |
 | [`src/main/tests.rs`](../src/main/tests.rs) | Exercise transport commands and audio devices through dummy SDL drivers. |
 | [`src/main/transport.rs`](../src/main/transport.rs) | Drive the audio queue, position and input controls on the SDL thread. |
 | [`src/main/video.rs`](../src/main/video.rs) | Match video delivery to the current renderer and picture effects. |
@@ -389,7 +427,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/mdct.rs`](../src/mdct.rs) | Modified discrete cosine transforms of any even length whose half factors into two, three and five. |
 | [`src/mix.rs`](../src/mix.rs) | Stereo downmix shared by every codec. |
 | [`src/movie/audio.rs`](../src/movie/audio.rs) | Place audio packets on the movie clock and decode sample ranges. |
+| [`src/movie/quick/comparison.rs`](../src/movie/quick/comparison.rs) | Compare timestamps and content of early and complete playback. |
 | [`src/movie/quick.rs`](../src/movie/quick.rs) | Start of a film without reading all of the file first. |
+| [`src/movie/tests.rs`](../src/movie/tests.rs) | Check partial movie naming and resuming pictures after gaps. |
 | [`src/movie/video.rs`](../src/movie/video.rs) | Decode packets in parallel and present pictures in display order. |
 | [`src/movie.rs`](../src/movie.rs) | Playback of any container described by `demux`. |
 | [`src/mp2.rs`](../src/mp2.rs) | Layer II. |
@@ -450,6 +490,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/hdr/static_hdr.rs`](../src/repair/hdr/static_hdr.rs) | Preserve mastering display and content light level SEI and their MP4 forms. |
 | [`src/repair/hdr.rs`](../src/repair/hdr.rs) | Keep surviving HEVC colour metadata without deriving HDR from bit depth. |
 | [`src/repair/hevc/header.rs`](../src/repair/hevc/header.rs) | Read HEVC bit depth even if only the start of the SPS survives. |
+| [`src/repair/hevc/shapes.rs`](../src/repair/hevc/shapes.rs) | Generate HEVC shape candidates in stable cost and bitstream order. |
 | [`src/repair/hevc/x265/tests.rs`](../src/repair/hevc/x265/tests.rs) | Recover synthetic x265 slices with the metadata and index removed. |
 | [`src/repair/hevc/x265.rs`](../src/repair/hevc/x265.rs) | Recover x265 settings from surviving notes or verified key pictures. |
 | [`src/repair/hevc.rs`](../src/repair/hevc.rs) | Find the parameters of HEVC pictures from the pictures alone, in the same way as for H.264. |
@@ -472,6 +513,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/wrap.rs`](../src/repair/wrap.rs) | Collect what is left of files that mark their packets: transport and program streams, Matroska, AVI and Flash files, and bare streams. |
 | [`src/repair.rs`](../src/repair.rs) | Give a movie file whose index was never written a new one, and collect what is left of a file that was damaged in other ways. |
 | [`src/rtcp.rs`](../src/rtcp.rs) | RFC 3550 sections 6.4 and 6.5. |
+| [`src/rtp/tests.rs`](../src/rtp/tests.rs) | RTP packet reorder, wraparound and timeout regressions. |
 | [`src/rtp.rs`](../src/rtp.rs) | RFC 3550, RFC 3551 and RTSP/1.0 interleaved binary streams. |
 | [`src/rtp_avc.rs`](../src/rtp_avc.rs) | RFC 6184 non-interleaved packetization. |
 | [`src/sbr/ps.rs`](../src/sbr/ps.rs) | MPEG-4 parametric stereo. |
@@ -485,6 +527,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/theora.rs`](../src/theora.rs) | Theora 3.2 and VP3.1, after the Theora specification. |
 | [`src/timing.rs`](../src/timing.rs) | Display time is independent of decode order. |
 | [`src/transition.rs`](../src/transition.rs) | Preload one successor. |
+| [`src/ui_type.rs`](../src/ui_type.rs) | Embedded desktop faces, glyph fallback, measurement and line fitting. |
 | [`src/vc1/field.rs`](../src/vc1/field.rs) | Vector prediction and reconstruction for field pictures. |
 | [`src/vc1/filter.rs`](../src/vc1/filter.rs) | Smoothing and deblocking of reconstructed pictures. |
 | [`src/vc1/headers.rs`](../src/vc1/headers.rs) | Sequence, picture and entry point header parsing. |
@@ -635,8 +678,11 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, warning budgets and PCM checks. |
+| [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
+| [`tests/test_release.py`](../tests/test_release.py) | Exercise release metadata and verification using local package fixtures. |
 | [`tests/test_rtp_video.py`](../tests/test_rtp_video.py) | Check late UDP joins without depending on socket or build timing. |
 | [`tests/test_timings.py`](../tests/test_timings.py) | Check the performance diagnostics for the damaged-file suite. |
+| [`tests/test_update_release.py`](../tests/test_update_release.py) | Check final checksum filenames and the installer version source. |
 | [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
 | [`tests/tray_host.py`](../tests/tray_host.py) | Act as two consecutive Linux tray hosts on the private bus in mpris.sh. |
 | [`tests/video.rs`](../tests/video.rs) | Small video streams whose samples have to match FFmpeg exactly. |
@@ -651,3 +697,4 @@ changing an opening description. Edit the source for changes below.
 | [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and new Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
+| [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |

@@ -1,8 +1,8 @@
 //! Route desktop commands and keep popup selection in sync.
 use super::*;
 use Action as A;
+use Action::{AddAddress, Audio, Back, Browse, Channels, Connect, Device, Sound};
 use Action::{ApplyDefaults, CheckUpdate, ReleasePage, ResetSelection};
-use Action::{Audio, Browse, Channels, Connect, Device};
 use Action::{Beside, Field, Keep, Line, Playlist, Scan, Slide};
 use Action::{DownloadUpdate, InstallUpdate};
 
@@ -39,22 +39,34 @@ impl Player {
                     self.ui.lib.exit = true;
                 }
             }
-            A::PasteAddress => {
-                if let Ok(text) = c.window().subsystem().clipboard().clipboard_text()
-                    && text.len() <= 8192
-                    && text.contains("://")
-                {
-                    self.ui.url = text.trim().to_owned();
-                }
-                self.open_menu(Menu::Network, old.0);
+            A::PasteAddress => self.paste_url(c, old.0),
+            A::CloseCurrent => {
+                self.action(A::CloseTab(self.ui.lib.place()), c)?;
             }
-            A::PhotoZoom(k) => {
-                self.zoom_key(k);
-            }
-            A::CloseCurrent => self.action(A::CloseTab(self.ui.lib.place()), c)?,
             A::Navigate(next) => self.navigate_queue(next),
             A::SelectAll => self.select_all(),
             A::CycleAudio => self.next_audio(c)?,
+            _ => return self.extras(a, c, old),
+        }
+        Ok(())
+    }
+
+    fn paste_url(&mut self, c: &WindowCanvas, old: Option<Menu>) {
+        let clipboard = c.window().subsystem().clipboard();
+        if let Ok(text) = clipboard.clipboard_text()
+            && text.len() <= 8192
+            && text.contains("://")
+        {
+            self.ui.url = text.trim().to_owned();
+        }
+        self.open_menu(Menu::Network, old);
+    }
+
+    fn extras(&mut self, a: A, c: &mut WindowCanvas, old: Previous) -> Output {
+        match a {
+            A::PhotoZoom(k) => {
+                self.zoom_key(k);
+            }
             A::Gallery(value) => self.gallery_action(value),
             A::Pixels => self.actual_pixels(),
             A::Page(n) => self.photo_page(n),
@@ -63,17 +75,13 @@ impl Player {
             A::OpenDiagnostics => self.open_diagnostics(),
             A::Report => self.export_report(c)?,
             A::Consent(id, session) => self.allow_decoder(id, session),
-            _ => return self.route_controls(a, c, old),
+            _ => return self.route(a, c, old),
         }
         Ok(())
     }
 
-    fn route_controls(
-        &mut self,
-        a: Action,
-        c: &mut WindowCanvas,
-        (old, page): Previous,
-    ) -> Result<(), String> {
+    fn route(&mut self, a: A, c: &mut WindowCanvas, prior: Previous) -> Output {
+        let (old, page) = prior;
         match a {
             Playlist(_) | Scan | Field | Keep | Slide(_) | Line | Beside(_) => {
                 self.menu_action(a, old, page)
@@ -89,10 +97,10 @@ impl Player {
             | A::Store(_)
             | A::Saved(_)
             | A::Mark(_) => self.library_action(a),
-            A::AddAddress | Browse(_) | A::Back | Connect(_) => {
+            AddAddress | Browse(_) | Back | Connect(_) => {
                 self.network_action(a);
             }
-            A::Sound(_) | Channels(_) | Device(_) | Audio(_) => {
+            Sound(_) | Channels(_) | Device(_) | Audio(_) => {
                 self.audio_action(a, page);
             }
             A::Adjust(_) | A::Card | A::Decode => self.video_action(a, page),

@@ -304,12 +304,27 @@ fn floating_bar(w: i32, h: i32) -> Rect {
 fn time(p: &Player) -> (String, String) {
     let end = match &p.media {
         Some(m) if m.live => "LIVE".into(),
-        Some(m) if m.duration().is_finite() && m.duration() > 0. => clock(m.duration()),
-        Some(_) => "—".into(),
+        Some(m) => duration(m.duration()),
         None => return ("—".into(), "—".into()),
     };
     (clock(p.pos), end)
 }
+fn duration(seconds: f64) -> String {
+    if seconds.is_finite() && seconds > 0. {
+        clock(seconds)
+    } else {
+        "—".into()
+    }
+}
+
+#[test]
+fn unknown_duration_does_not_look_like_the_position_at_zero() {
+    assert_eq!(duration(f64::NAN), "—");
+    assert_eq!(duration(0.), "—");
+    assert_ne!(duration(0.), clock(0.));
+    assert_eq!(duration(5.), clock(5.));
+}
+
 struct Bar<'a> {
     labels: access::Labels,
     c: &'a mut WindowCanvas,

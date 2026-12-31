@@ -53,7 +53,7 @@ impl Bar<'_> {
             fill(self.c, r, theme.hover)
         }
         let color = if near { theme.ink } else { theme.muted };
-        theme.icon(self.c, Icon::Cross, r.center().x, r.center().y, color);
+        theme.icon(self.c, Icon::Cross, (r.center().x, r.center().y), color);
         self.buttons.push((r, a))
     }
     /// A tool of the title row, marked while its menu is open.
@@ -64,7 +64,7 @@ impl Bar<'_> {
         }
         fill(self.c, r, self.theme.selection);
         let (at, ink) = (r.center(), self.theme.ink);
-        self.theme.icon(self.c, icon, at.x, at.y, ink);
+        self.theme.icon(self.c, icon, (at.x, at.y), ink);
         self.buttons.push((r, Action::Menu(menu)))
     }
     pub(super) fn queue(&mut self, x: i32, y: i32, width: i32, bottom: i32, p: &Player) {
@@ -91,7 +91,7 @@ impl Bar<'_> {
         }
         let base = y + 22;
         label(self.c, self.f, name, (x + 14, base), TEXT, theme.ink, n + 2);
-        theme.icon(self.c, Icon::Down, x + n + 26, y + 18, theme.ink);
+        theme.icon(self.c, Icon::Down, (x + n + 26, y + 18), theme.ink);
         self.buttons.push((r, Action::Menu(Menu::Tabs)));
         let color = if filtered { theme.warn } else { theme.muted };
         let at = r.right() + 6;
@@ -133,7 +133,8 @@ impl Bar<'_> {
         let rows = ((bottom - top) / ROW).max(0) as usize;
         let long = visible.len() > rows;
         self.offset = ui.offset.min(visible.len().saturating_sub(rows));
-        for (row, &(i, _)) in visible.iter().skip(self.offset).take(rows).enumerate() {
+        let current = visible.iter().skip(self.offset).take(rows);
+        for (row, &(i, _)) in current.enumerate() {
             let r = rect(x + 1, top + ROW * row as i32, width - 1, ROW);
             self.file_row(r, i, long, p);
         }
@@ -146,7 +147,6 @@ impl Bar<'_> {
         let theme = self.theme;
         let x = r.x() - 1;
         let selected = ui.rows.selected(i);
-        let hover = r.contains_point(self.mouse);
         if selected {
             fill(self.c, r, theme.selection)
         } else if r.contains_point(self.mouse) {
@@ -154,6 +154,29 @@ impl Bar<'_> {
         }
         self.indicate(r, i, p);
         let base = r.y() + 17;
+        self.number(r, i, selected);
+        let name = match library::episode(path) {
+            Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
+            None => filename(path),
+        };
+        let end = r.right() - if long { 38 } else { 30 };
+        let room = end - x - 46;
+        let face = crate::ui_type::mono(self.f);
+        let ink = if selected {
+            theme.on_selection
+        } else {
+            theme.name
+        };
+        label(self.c, face, &name, (x + 42, base), TEXT, ink, room);
+        self.buttons.push((r, Action::Track(i)));
+        self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
+    }
+
+    fn number(&mut self, r: Rect, i: usize, selected: bool) {
+        let x = r.x() - 1;
+        let base = r.y() + 17;
+        let hover = r.contains_point(self.mouse);
+        let theme = self.theme;
         let number = (i + 1).to_string();
         label(
             self.c,
@@ -170,21 +193,6 @@ impl Bar<'_> {
             },
             32,
         );
-        let name = match library::episode(path) {
-            Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
-            None => filename(path),
-        };
-        let end = r.right() - if long { 38 } else { 30 };
-        let room = end - x - 46;
-        let face = crate::ui_type::mono(self.f);
-        let ink = if selected {
-            theme.on_selection
-        } else {
-            theme.name
-        };
-        label(self.c, face, &name, (x + 42, base), TEXT, ink, room);
-        self.buttons.push((r, Action::Track(i)));
-        self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
     }
 
     fn indicate(&mut self, r: Rect, i: usize, p: &Player) {

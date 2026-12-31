@@ -42,16 +42,15 @@ pub(in crate::desktop) fn observe() -> Option<Sender<()>> {
 
 #[cfg(target_os = "linux")]
 fn read() -> (Option<bool>, Option<bool>) {
-    use std::process::Command;
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
         return (None, None);
     }
     let setting = |key: &str| {
-        let value = Command::new("/usr/bin/gsettings")
+        let value = bear_player::system::program("/usr/bin/gsettings")
             .args(["get", "org.gnome.desktop.interface", key])
             .output()
             .ok()?;
-        value.status.success().then(|| value.stdout)
+        value.status.success().then_some(value.stdout)
     };
     let light = zbus::block_on(portal()).or_else(|| {
         let scheme = setting("color-scheme")?;
@@ -97,7 +96,7 @@ fn read() -> (Option<bool>, Option<bool>) {
             .output()
             .ok()?;
         let text = String::from_utf8_lossy(&value.stdout);
-        let word = text.split_whitespace().last()?;
+        let word = text.split_whitespace().next_back()?;
         value
             .status
             .success()

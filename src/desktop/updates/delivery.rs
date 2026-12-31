@@ -55,7 +55,7 @@ fn setup(exe: &Path, registration: &str) -> bool {
 
 #[cfg(not(windows))]
 fn installed(exe: &Path) -> bool {
-    let query = || Command::new("/usr/bin/dpkg-query");
+    let query = || bear_player::system::program("/usr/bin/dpkg-query");
     let fields = "-f=${Status} ${Version} ${Architecture}";
     let metadata = output(query().args(["-W", fields, "bear-player"]));
     let owned = output(query().args(["-L", "bear-player"]));
@@ -87,7 +87,7 @@ pub(super) fn open_page(worker: &Worker) -> Result<Event> {
         cmd
     };
     #[cfg(not(windows))]
-    let mut command = Command::new("/usr/bin/xdg-open");
+    let mut command = bear_player::system::program("/usr/bin/xdg-open");
     worker.active()?;
     let status = command.arg(page).status();
     if status.is_ok_and(|s| s.success()) {

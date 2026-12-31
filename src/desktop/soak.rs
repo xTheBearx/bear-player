@@ -261,8 +261,8 @@ fn dense_movie() -> Result<(), String> {
     }
     for i in 0..count {
         frame[..w * h].rotate_left(w + 1);
-        for k in 0..4 {
-            frame[k] = 16 + ((i >> (4 * k)) & 15) as u8 * 12;
+        for (k, pixel) in frame[..4].iter_mut().enumerate() {
+            *pixel = 16 + ((i >> (4 * k)) & 15) as u8 * 12;
         }
         file.write_all(b"FRAME\n")
             .and_then(|_| file.write_all(&frame))

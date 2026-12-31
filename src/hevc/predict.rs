@@ -83,7 +83,13 @@ impl Source<'_> {
                 let to = from + (bh - 1) * self.stride + bw;
                 (self.data.read(from..to), self.stride)
             } else {
-                for (j, row) in edge.chunks_exact_mut(ROW + 7).take(bh).enumerate() {
+                for (j, row) in edge
+                    .as_chunks_mut::<{ ROW + 7 }>()
+                    .0
+                    .iter_mut()
+                    .take(bh)
+                    .enumerate()
+                {
                     let line = (y0 + j as i32).clamp(0, self.h as i32 - 1) as usize * self.stride;
                     let line = self.data.read(line..line + self.w);
                     for (i, v) in row[..bw].iter_mut().enumerate() {
@@ -141,7 +147,7 @@ wide! {
     ) {
         let shift = 14 - depth as i32;
         let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
-        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+        for (o, a) in plane.chunks_mut(stride).zip(a.as_chunks::<ROW>().0.iter()).take(h) {
             for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
                 *o = ((a as i32 + add) >> shift).clamp(0, max) as u16
             }
@@ -157,8 +163,8 @@ wide! {
         let (add, max) = (1 << (shift - 1), (1 << depth) - 1);
         for ((o, a), b) in plane
             .chunks_mut(stride)
-            .zip(a.chunks_exact(ROW))
-            .zip(b.chunks_exact(ROW))
+            .zip(a.as_chunks::<ROW>().0.iter())
+            .zip(b.as_chunks::<ROW>().0.iter())
             .take(h)
         {
             for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
@@ -174,7 +180,7 @@ wide! {
     ) {
         let shift = (denom + 14 - depth) as i32;
         let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
-        for (o, a) in plane.chunks_mut(stride).zip(a.chunks_exact(ROW)).take(h) {
+        for (o, a) in plane.chunks_mut(stride).zip(a.as_chunks::<ROW>().0.iter()).take(h) {
             for (o, &a) in o[..w].iter_mut().zip(&a[..w]) {
                 *o = (((a as i32 * weight.0 + add) >> shift) + weight.1).clamp(0, max) as u16
             }
@@ -192,8 +198,8 @@ wide! {
         let add = (m + n + 1) << shift;
         for ((o, a), b) in plane
             .chunks_mut(stride)
-            .zip(a.chunks_exact(ROW))
-            .zip(b.chunks_exact(ROW))
+            .zip(a.as_chunks::<ROW>().0.iter())
+            .zip(b.as_chunks::<ROW>().0.iter())
             .take(h)
         {
             for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {

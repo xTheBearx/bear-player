@@ -301,11 +301,11 @@ impl Browser {
         None
     }
     pub fn up(&mut self) {
-        if self.pending.is_none() {
-            if let Some(page) = self.stack.pop() {
-                self.page = page;
-                self.message.clear()
-            }
+        if self.pending.is_none()
+            && let Some(page) = self.stack.pop()
+        {
+            self.page = page;
+            self.message.clear()
         }
     }
     pub fn poll(&mut self) {

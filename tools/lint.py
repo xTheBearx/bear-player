@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEW = ROOT / "quality" / "clippy.json"
+REVIEW = ROOT / "data" / "baselines" / "clippy.json"
 TOOLCHAIN = "1.101.0"
 CLIPPY = "0.1.101"
 INSTALL = f"rustup toolchain install {TOOLCHAIN} --profile minimal -c clippy"
@@ -82,12 +82,15 @@ def main():
     current = warnings(run.stdout.splitlines(), locations)
     if run.returncode:
         return run.returncode
-    extra = compare(current, json.loads(REVIEW.read_text(encoding="utf-8")))
+    if "--raw" in sys.argv:
+        extra = current
+    else:
+        extra = compare(current, json.loads(REVIEW.read_text(encoding="utf-8")))
     for key, count in extra.items():
         path, code, _ = key
         rows = ", ".join(map(str, sorted(locations[key])))
-        print(f"{path} lines {rows} {code} ({count} new)")
-    print(f"{current.total()} diagnostics, {extra.total()} new")
+        print(f"{path} lines {rows} {code} ({count} blocking)")
+    print(f"{current.total()} diagnostics, {extra.total()} blocking")
     return int(bool(extra))
 
 

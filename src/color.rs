@@ -2,7 +2,7 @@
 // over-range samples have the same rounding and clipping on every backend.
 type Row = unsafe fn(&[u8], &[u8], &[u8], &mut [u8]);
 fn scalar(y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
-    for (i, p) in out.chunks_exact_mut(3).enumerate() {
+    for (i, p) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let a = (y[i] as i32 - 16) * 298 + 128;
         let b = u[i / 2] as i32 - 128;
         let c = v[i / 2] as i32 - 128;
@@ -534,8 +534,6 @@ impl Signal {
         }
         self.lines(data, size, depth, chroma, first, out)
     }
-    // A clamp would keep what is no number.
-    #[allow(clippy::too_many_arguments, clippy::manual_clamp)]
     #[inline(always)]
     fn lines(
         self,
@@ -604,8 +602,7 @@ impl Signal {
             }
             for (o, v) in levels.iter_mut().zip(&lines) {
                 for (o, v) in o.iter_mut().zip(v) {
-                    // SAFETY: the limits also replace what is no number.
-                    *o = unsafe { (v + 0.5).max(0.).min(255.).to_int_unchecked::<i32>() } as u8
+                    *o = display_byte(*v);
                 }
             }
             let [a, b, c] = &levels;
@@ -649,6 +646,18 @@ impl Signal {
         }
     }
 }
+/// Saturating conversion maps NaN to black and clips overshoot.
+#[inline]
+fn display_byte(value: f32) -> u8 {
+    (value + 0.5) as u8
+}
+
+#[test]
+fn display_limits_match_rounded_saturating_output() {
+    let values = [f32::NAN, -1., 0.49, 0.5, 254.5, 255., f32::INFINITY];
+    assert_eq!(values.map(display_byte), [0, 0, 0, 1, 255, 255, 255]);
+}
+
 /// Fill a line with samples that each cover `step` pixels.
 #[inline(always)]
 fn spread(line: &mut [f32], step: usize, samples: impl Iterator<Item = f32>) {

@@ -1,10 +1,10 @@
 # Bear Player developer guide
 
-For downloads and everyday use, see the [Bear Player user guide](README.md). For supported file types, see the [playback table](DECODERS.md#playback).
+For downloads and everyday use, see the [Bear Player user guide](README.md). For supported file types, see the [playback table](docs/DECODERS.md#playback).
 
 [Build and run](#build-and-run) · [Verification](#verification) · [Packages](#packages) · [Releases](#tagged-releases) · [Technical reference](#technical-reference)
 
-The repository contains the software decoders, container and playlist readers, and caption timing code. SDL2 handles windows, events, presentation and PCM output. Fontdue rasterizes interface text. Linux desktop integration uses zbus. See the [implementation checklist](ROADMAP.md), [decoder limits and verification](DECODERS.md) and [format research](STANDARDS.md).
+The repository contains the software decoders, container and playlist readers, and caption timing code. SDL2 handles windows, events, presentation and PCM output. The desktop rasterizer uses [bundled Inter and JetBrains Mono](data/fonts/README.md). AccessKit publishes the control tree to Windows UI Automation and Linux AT-SPI. Linux media controls use zbus. See the [implementation checklist](docs/ROADMAP.md), [decoder limits and verification](docs/DECODERS.md) and [format research](docs/STANDARDS.md).
 
 See the [task and source map](docs/CODE-MAP.md) to locate an implementation.
 Read the [contributor instructions](AGENTS.md) before dividing up work.
@@ -110,7 +110,7 @@ The [synthetic fixtures](tests/photos/README.md) check dimensions, sample
 values, frame delays, EXIF transforms and disposal without a network or
 installed encoders. The Linux worker test also seeks backward through each
 sequence and compares the RGB, alpha and deep samples. See the
-[standalone image limits](DECODERS.md#standalone-images).
+[standalone image limits](docs/DECODERS.md#standalone-images).
 
 For a desktop check, open a transparent picture. Select a different
 **Image → Background**,
@@ -260,7 +260,7 @@ SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy BEAR_SOAK=/tmp/bear-soak.mp4 \
   cargo test --release --locked --bin bear-player movie_soak -- --ignored --nocapture
 ```
 
-The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 kHz AAC tone. Both the generator and the Rust test check allocation on Linux. The test requires all 5,480 frames in sequence, renders through SDL, checks pause and resume and compares seek results with frames seen during continuous playback. It leaves the movie at the chosen path for reuse. The dummy audio clock can run at a different rate from wall time. See [test interpretation](DECODERS.md#test-interpretation) for the thresholds and limitations.
+The generator writes 5,480 moving 960×544 AVC I_PCM frames at 20 fps plus a 48 kHz AAC tone. Both the generator and the Rust test check allocation on Linux. The test requires all 5,480 frames in sequence, renders through SDL, checks pause and resume and compares seek results with frames seen during continuous playback. It leaves the movie at the chosen path for reuse. The dummy audio clock can run at a different rate from wall time. See [test interpretation](docs/DECODERS.md#test-interpretation) for the thresholds and limitations.
 
 ### Continuous playback
 
@@ -536,9 +536,10 @@ The script signs a copy of the player, the uninstaller and the setup program wit
 
 ## Tagged releases
 
-1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile and check the version in [the Windows installer](packaging/windows.iss). Use `python3 packaging/notices.py` to refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes.
+1. Set the version in [Cargo.toml](Cargo.toml), update the lockfile and follow the [release checklist](docs/RELEASE.md).
+   The Windows build passes Cargo's version to Inno Setup. Use `python3 packaging/notices.py` to refresh [THIRD-PARTY.txt](THIRD-PARTY.txt) after dependency changes.
 2. Run the [local checks](#verification) and publish a GitHub release for the matching tag, such as `v0.6.6`. The [Desktop](.github/workflows/build.yml) and [Large media](.github/workflows/large.yml) workflows start when the release is published. Branch pushes, pull requests and tag pushes alone do not trigger them. Start [Two hour playback](.github/workflows/endurance.yml) manually from **Actions**.
-3. Check the release page for the installers, standalone Windows player, public certificate, signed update list, license and third-party notices. The build uploads the files after the release has been published.
+3. Check the release page for the installers, standalone Windows player, public certificate, signed update list, `SHA256SUMS`, license and third-party notices. The build uploads the files after the release has been published.
 
 ### Signing and update verification
 
@@ -565,10 +566,12 @@ Use `--portable` to store settings, the recent list if it is on, and seek indexe
 F3 shows the latest chunk decode time, ready frames, local decoded queue memory, stalls, skipped frames, recovery events, queued audio and estimated audio position minus the displayed frame timestamp. The estimate includes normal time spent displaying a frame. It excludes device latency. Memory excludes decoder reference pictures, worker buffers and process overhead.
 
 The heartbeat stores twelve action categories and the current SDL phase.
-A separate observer checks every 500 ms and overwrites `last-stall.txt`
+A separate observer checks every 500 ms and records a diagnostics event
 after a three-second interruption. Sleep and debug pauses can trigger
 it. The observer never reads filenames, error details or key contents.
 Opening and seeking timings end at the first decoded frame ready to draw.
+Inspect `diagnostics/events.log` and `diagnostics/previous.log` beside
+settings. Rotation limits each to 256 KiB. Private mode disables both.
 
 The recovery writer holds an exclusive lock per settings directory. An
 opted-in window checkpoints the active local queue every ten seconds.
@@ -578,39 +581,9 @@ Leave an unclaimed checkpoint intact until the user makes a choice.
 
 ### Controls
 
-| Action | Keys |
-|---|---|
-| Open the in-app guide | F1 |
-| Split, Cinema, Compact | 1, 2, 3 |
-| Open files, open folder, append files, save queue | Ctrl+O, Ctrl+D, Ctrl+A, Ctrl+S or Ctrl+Y |
-| Show queue, remove current, shuffle | Q, Delete, X |
-| File details, open the file again | Ctrl+I or Ctrl+J, Ctrl+R |
-| View menu with colours | Ctrl+K |
-| Audio menu, next audio track, caption menu | A, B, T |
-| Equalizer and effects | Ctrl+E |
-| Network address, with the one that was copied | Ctrl+N, Ctrl+V |
-| Play or pause, stop | Space, S |
-| Cycle still-image auto-advance | I |
-| Focus the still-image slider, adjust, choose Manual or 30 seconds | Tab, arrows, Home or End |
-| Pause and step one frame backward or forward | Comma or Shift+E, period or E |
-| Mark loop start, end and clear | Left bracket, right bracket, backslash |
-| Toggle playback diagnostics | F3 |
-| Previous, next, cycle repeat | P, N, R or L |
-| Seek 5 seconds | Left, Right |
-| Seek 3 seconds, 10 seconds, 1 minute, 5 minutes | Shift, Alt, Ctrl or Ctrl+Alt with Left, Right |
-| Cycle audio crossfade | Z |
-| Volume up to 150%, mute | Up, Down or the mouse wheel on the picture, M |
-| Speed 0.25–3× | Minus, Equals or Plus |
-| Picture options, cycle deinterlacing | V, D |
-| Chapter menu, previous or next chapter | J, Page Up or Shift+P, Page Down or Shift+N |
-| Save PNG frame or contact sheet | F8 or Shift+S, F9 |
-| Picture in picture, pin or unpin window | Y, U |
-| Toggle captions, earlier, later | C or Shift+V, G, H |
-| Toggle fullscreen | F, F11 or a double click on the picture, also while another program is active |
-| Close menu / leave fullscreen / quit | Escape |
-| Quit | Ctrl+Q |
-
-In the menus for video and sound, Tab goes from slider to slider and the arrow keys move the chosen one. On the line of the equalizer Left and Right choose the frequency, Up and Down change it. The mouse wheel moves the slider under the mouse, unless the menu is longer than the window and has to scroll. A double click puts a slider or a point back.
+See the [embedded shortcut guide](docs/HELP.md#all-keys) and
+[command catalog](src/desktop/keys/catalog.rs). Keep the labels, actions
+and guide synchronized when adding a command.
 
 ### Custom controls
 
@@ -759,7 +732,7 @@ seeks and captures.
 Unsupported formats, filters, busy queues or failed exports can use
 ordinary readback. If the renderer cannot import a frame, playback
 retries at the same position and disables sharing for that file.
-**Help → Diagnostics…** shows the format of the current shared frame.
+**View → Diagnostics…** shows the format of the current shared frame.
 
 Run the following in PowerShell on a Windows machine with a working
 D3D11 display. Use a trusted, even-sized progressive video with at least
@@ -1052,7 +1025,7 @@ Press T to load or switch tracks. The player looks for matching captions in the 
 
 Press F4, type a phrase and press Enter or click a result. F5 and F6 jump to adjacent text cues. For drifting subtitles, pause at the first spoken line, choose **Sync cue to current time** and select that line. Repeat at a later line. The first point corrects the offset and the second corrects the rate. Reset timing in Appearance. Both tracks share these corrections.
 
-For subtitle rendering limits, see [caption styles and bitmap subtitles](DECODERS.md#caption-styles-and-bitmap-subtitles).
+For subtitle rendering limits, see [caption styles and bitmap subtitles](docs/DECODERS.md#caption-styles-and-bitmap-subtitles).
 
 ### Open network media
 
@@ -1108,4 +1081,4 @@ On Linux, **Apply selected** registers MIME types. Aliases such as JPG and JPEG 
 
 ### Licensing
 
-See [LICENSE](LICENSE), [numerical data and references](DECODERS.md#numerical-data-and-references) and [third-party notices](THIRD-PARTY.txt).
+See [LICENSE](LICENSE), [numerical data and references](docs/DECODERS.md#numerical-data-and-references) and [third-party notices](THIRD-PARTY.txt).

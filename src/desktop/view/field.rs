@@ -13,11 +13,16 @@ impl Bar<'_> {
         label(self.c, self.f, name, (start, y), TEXT, t.ink, left - start);
         fill(self.c, area, t.panel);
         look::frame(self.c, area, t.accent);
+        self.draw_edit(p, left + 4, width - 8, y);
+        self.labels.mark(self.buttons.len(), name, false);
+        self.buttons.push((r, Action::Field));
+    }
+
+    fn draw_edit(&mut self, p: &Player, first: i32, room: i32, y: i32) {
+        let t = self.theme;
         let value = p.ui.field_value();
         let editor = &p.ui.editor;
         let caret = editor.position(value);
-        let first = left + 4;
-        let room = width - 8;
         let mut stops = editor.positions.borrow_mut();
         let shown = self.visible_text(value, caret, (first, room), &mut stops);
         let chosen = editor.selection(value);
@@ -34,8 +39,6 @@ impl Bar<'_> {
         }
         label(self.c, self.f, shown, (first, y), TEXT, t.ink, room);
         fill(self.c, rect(pixel(caret), y - 12, 1, 16), t.ink);
-        self.labels.mark(self.buttons.len(), name, false);
-        self.buttons.push((r, Action::Field));
     }
 
     fn visible_text<'a>(
@@ -45,28 +48,42 @@ impl Bar<'_> {
         (x, room): (i32, i32),
         stops: &mut Vec<(i32, usize)>,
     ) -> &'a str {
-        let width = |c| zoom::width(self.f, std::iter::once(c), TEXT);
-        let mut used = 0;
-        let mut first = caret;
-        for (i, c) in s[..caret].char_indices().rev().take(300) {
-            used += width(c);
-            if used > room {
-                break;
-            }
-            first = i;
-        }
+        let width = |c| zoom::advance(&self.f.metrics(c, TEXT * zoom::get()));
+        let room = zoom::at(room);
+        let first = begin(&s[..caret], room, width);
         stops.clear();
-        let mut at = x;
+        let mut at = 0;
         let mut last = first;
         stops.push((x, first));
         for (i, c) in s[first..].char_indices().take(300) {
             at += width(c);
-            if at > x + room {
+            if at > room {
                 break;
             }
             last = first + i + c.len_utf8();
-            stops.push((at, last));
+            let offset = (at as f32 / zoom::get()).round() as i32;
+            stops.push((x + offset, last));
         }
         &s[first..last]
     }
+}
+
+fn begin(s: &str, room: i32, width: impl Fn(char) -> i32) -> usize {
+    let mut used = 0;
+    let mut first = s.len();
+    for (i, c) in s.char_indices().rev().take(300) {
+        used += width(c);
+        if used > room {
+            break;
+        }
+        first = i;
+    }
+    first
+}
+
+#[test]
+fn clips_at_a_character_boundary_in_pixel_space() {
+    let text = "a界é";
+    assert_eq!(&text[begin(text, 8, |_| 4)..], "界é");
+    assert_eq!(begin(text, 0, |_| 4), text.len());
 }

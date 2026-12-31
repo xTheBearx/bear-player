@@ -55,7 +55,10 @@ impl Desktop {
             Action::Sound(Control::Dynamics(n)) => (2, n),
             Action::Group(i) => (3, i),
             Action::Preference(Pick(Scheme, i)) => (4, i),
-            Action::Edit(Edit::Pick(field, i)) if !field.dropdown() => (2 + field as usize, i),
+            Action::Edit(Edit::Pick(field, i)) if !field.dropdown() => {
+                let slot = 2 + field as usize;
+                (slot, i)
+            }
             _ => return,
         };
         self.pills[slot].click(target, Instant::now(), look::reduced_motion());

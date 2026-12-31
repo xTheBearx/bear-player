@@ -91,14 +91,16 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         .map(|w| f32::from_le_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
     Tables {
-        shapes: v[..352].as_chunks::<11>().0.iter().copied().collect(),
+        shapes: v[..352].as_chunks::<11>().0.to_vec(),
         window: v[352..480].to_vec(),
         steps: [v[480..624].to_vec(), v[624..725].to_vec()],
         levels: v[725..782].to_vec(),
         images: v[782..816].to_vec(),
         envelope: v[816..].to_vec(),
         weights: weights
-            .chunks_exact(BANDS)
+            .as_chunks::<BANDS>()
+            .0
+            .iter()
             .map(|c| std::array::from_fn(|i| c[i] as i32))
             .collect(),
         predictors: std::array::from_fn(|i| {
@@ -1238,7 +1240,7 @@ fn predictor(b: &mut Low) -> [f32; 8] {
 /// Divides each band in four at a position in time.
 fn divide(times: &[[f32; PAST + TIMES]], at: usize, out: &mut [f32]) {
     let ([w0, w1, w2, w3], [c1, c2, c3, c4]) = (WINDOW, TURNS);
-    for (x, out) in times.iter().zip(out.chunks_exact_mut(4)) {
+    for (x, out) in times.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
         let x = &x[at + PAST - 4..at + PAST + 4];
         let a = x[0] * w0 - x[3] * w3;
         let b = x[1] * w1 - x[2] * w2;

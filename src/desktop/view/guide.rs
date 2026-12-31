@@ -82,6 +82,8 @@ fn search(b: &mut Bar, state: &Manual) {
     let t = b.theme;
     let r = rect(12, TOP + 12, SIDE - 24, 30);
     fill(b.c, r, t.window);
+    b.labels
+        .focused(b.buttons.len(), state.focus == Focus::Search);
     b.buttons.push((r, Read(Target::Search)));
     look::frame(b.c, r, t.outline);
     if state.focus == Focus::Search {
@@ -103,7 +105,12 @@ fn search(b: &mut Bar, state: &Manual) {
     } else if state.focus == Focus::Search {
         fill(b.c, rect(23 + len, TOP + 19, 1, 16), t.ink);
     }
-    label(b.c, b.f, text, at, TEXT, t.ink, width);
+    let ink = if state.highlight {
+        t.on_selection
+    } else {
+        t.ink
+    };
+    label(b.c, b.f, text, at, TEXT, ink, width);
     b.cross(rect(SIDE - 40, TOP + 15, 24, 24), Read(Target::Clear));
 }
 
@@ -115,6 +122,11 @@ fn topics(b: &mut Bar, state: &Manual, h: i32) {
     for (row, (index, &id)) in visible.enumerate() {
         let y = TOP + 54 + 28 * row as i32;
         let r = rect(8, y, SIDE - 16, 28);
+        let selected = index == state.selected;
+        let title = TOPICS[id].title;
+        b.labels.mark(b.buttons.len(), title, selected);
+        let focused = selected && state.focus == Focus::Topics;
+        b.labels.focused(b.buttons.len(), focused);
         clickable(b, r, Read(Target::Topic(index)));
         if index == state.selected {
             fill(b.c, r, t.selection);
@@ -122,8 +134,8 @@ fn topics(b: &mut Bar, state: &Manual, h: i32) {
                 ring(b, r);
             }
         }
-        let title = TOPICS[id].title;
-        label(b.c, b.f, title, (18, y + 18), TEXT, t.ink, SIDE - 36);
+        let ink = if selected { t.on_selection } else { t.ink };
+        label(b.c, b.f, title, (18, y + 18), TEXT, ink, SIDE - 36);
     }
     let track = rect(SIDE - 7, TOP + 54, 6, h - TOP - 88);
     b.scrollbar(track, first, count, state.topics.len());
@@ -133,6 +145,8 @@ fn article(b: &mut Bar, state: &mut Manual, (w, h): (i32, i32)) {
     let t = b.theme;
     let width = (w - SIDE - 64).clamp(60, 760);
     let panel = rect(SIDE + 2, TOP + 2, w - SIDE - 4, h - TOP - 36);
+    b.labels
+        .focused(b.buttons.len(), state.focus == Focus::Article);
     b.buttons.push((panel, Read(Target::Article)));
     if state.focus == Focus::Article {
         ring(b, panel);

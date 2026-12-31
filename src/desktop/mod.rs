@@ -252,6 +252,9 @@ enum Action {
     Clear,
     Forget,
 }
+/// Window size, position and always-on-top state before picture in picture.
+type SavedWindow = ((u32, u32), (i32, i32), bool);
+
 #[derive(Default)]
 pub struct Desktop {
     decoder: decoder::Decoder,
@@ -288,7 +291,7 @@ pub struct Desktop {
     pub(super) card: bear_player::Card,
     #[cfg(windows)]
     pub(super) d3d11: bool,
-    pip: Option<((u32, u32), (i32, i32), bool)>,
+    pip: Option<SavedWindow>,
     pub history: History,
     pub captions: Vec<(String, Vec<Cue>)>,
     pub caption: usize,

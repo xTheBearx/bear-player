@@ -17,6 +17,8 @@ This guide includes features added after version 0.6.6. Some commands may
 be missing from older installers. Check **Help → About Bear Player** for
 your version if the Help menu is available.
 
+![Dark split view with a paused video and seven queued files](docs/images/player-dark.png)
+
 ## Installation and updates
 
 On the [latest release page](https://github.com/xTheBearx/bear-player/releases/latest), choose the download for your computer.
@@ -35,74 +37,17 @@ download or verification by closing the dialog. If you have edited a queue,
 decide whether to save it before the installer starts. Confirm the upgrade
 in the installer. If verification fails, the player stays open.
 
+For a portable or unmanaged copy, choose **Open download page** and
+download the new version yourself.
 
-## Protection against harmful media files
+[Read about protections and their limits][protection]
 
-**Use files from sources you trust.** These checks reduce risk, but no player or antivirus can guarantee a file is safe. The isolated decoder, playlist approval prompt and optional antivirus check are new since [v0.6.4](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.4).
+## Getting started
 
-| Risk | What Bear Player does |
-|---|---|
-| Access to other files or the network | Starts a separate decoder with read-only access to the chosen file. The player grants it no network access or permission to browse your folders. If the decoder can't start, playback stops. |
-| A frozen decoder or excessive memory use | Limits each decoder to 3 GiB of memory, 90 seconds to open a file and 20 seconds per playback request. You can pause as long as you like. Larger movies can still play. |
-| Damaged or misleading data | Uses Rust's memory checks, validates sizes and frame dimensions, limits buffered pictures and sound, and reports decoding errors. Where possible, it skips damaged sections. Repair saves a separate copy. |
-| Unexpected network connections | Asks before adding network addresses from a local or saved playlist to the queue. This includes Windows shares on another computer. Choose **Open local files only** for a mixed playlist or press **Esc** to cancel. Approval applies to that import only. |
-| Oversized playlists or captions | Limits local playlist files to 16 MiB and separate text subtitle files to 32 MiB each. |
-| Unwanted programs | Reads media and captions as data. On Windows, it restricts where it looks for system libraries and helper programs. Hardware decoding is off by default. |
-| Altered updates | Checks the signed installer list, version, size and checksum before offering to run an update. |
-
-**Optional antivirus check.** Before opening a file, choose **File → Scan before playback**. This turns on scanning for this session using Microsoft Defender on Windows or ClamAV on Linux. Keep the scanner and its definitions up to date. If the scanner is missing, reports a threat or can't complete the scan, playback is blocked. On Linux this includes files larger than 2,047 MiB.
-
-**What’s covered.** By default, ordinary files and completed web downloads use the restricted decoder. Live streams and DVD titles play outside it. You can't open them while scanning is on. Separate subtitles, playlists and repairs are handled outside the decoder and aren't covered by the playback scan.
-
-**Hardware decoding.** [The Video menu](#hardware-decoding) lets you
-turn off isolation temporarily for trusted local video. Colour conversion
-on the graphics card works with isolation on. Scanning always takes
-priority over hardware decoding.
-
-**Compatibility mode.** Isolation needs Windows AppContainer support or
-Linux system call filtering. The optional `--compatibility` launch flag
-turns off decoder isolation and its limits more broadly. Use it only for
-trusted media. You can use the graphics options without this flag.
-
-## Safety and privacy
-
-| What you open or save | What to expect |
-|---|---|
-| Recent files | History is off by default. Enable **Recent → Remember recently played files** to save up to 20 local paths and positions. **Recent → Continue watching** lists unfinished items. Turn history off or choose **Clear the list** to remove saved entries. |
-| Shared playlists and bookmarks | Saved playlists can include full file paths. A saved web address can include private information after the `?`. Check these details before sharing. |
-| Updates | Bear Player checks for updates only when you ask. |
-
-For a private session, start Bear Player with `--private`. It skips saved
-settings, history, bookmarks, seek indexes and session recovery. It also
-skips saving window delay reports. Files you explicitly save remain on disk.
-Your operating system can still remember files opened through its file picker.
-Changes you make to default apps still apply.
-
-<details>
-<summary>Windows publisher warning and certificate fingerprint</summary>
-
-Bear Player uses a self-signed certificate, so Windows may show an unknown publisher warning. If you're checking the [release certificate](https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Player.cer), compare its SHA-256 fingerprint with this value.
-
-`BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`
-
-</details>
-
-### Recover an interrupted queue
-
-Turn on **Recent → Recover interrupted sessions** to save the active queue
-and playback position about every 10 seconds. This is off by default and
-works independently of **Remember recently played files**. One window at
-a time can use recovery in the same settings folder.
-
-After a crash, open **Recent** and choose **Restore interrupted queue** or
-**Discard interrupted queue**. Nothing reopens until you choose Restore.
-If you already have a queue open, the recovered files get a new tab.
-An unanswered recovery offer stays available until you decide.
-
-Recovery stores local paths in `recovery.json` beside your settings. It
-excludes web addresses and network share names. For queues over 4,096 items
-or 1 MiB of path names, only the current local item is kept. A normal exit
-clears the current checkpoint. Turning recovery off removes the saved queue.
+Open a local movie with **Ctrl+O** or drag a folder onto the player.
+Use **Space** to pause and resume. In Split view, the queue on the right
+shows what plays next. A still image stays on screen until you move on
+or choose a duration. Press **F1** for the searchable offline guide.
 
 ## Playback
 
@@ -116,10 +61,10 @@ clears the current checkpoint. Turning recovery off removes the saved queue.
    controls back. Press **Esc** to leave fullscreen.
 
 **Open** replaces the queue. To add more files without clearing it, drag
-them onto the window or press **Ctrl+A**.
+them onto the window or press **Ctrl+Shift+O**.
 
 Press **F1** or choose **Help → How to use Bear Player** for a quick guide.
-**Help → Playback statistics** (**F3**) shows details during playback.
+**View → Playback statistics** (**F3**) shows details during playback.
 
 ### If playback stalls
 
@@ -127,15 +72,16 @@ If the decoder stops unexpectedly, Bear Player can retry near the same
 position. A repeat failure within ten seconds of that position stops the
 retry. Live streams are excluded.
 
-After a delay or display reset, choose **Help → Diagnostics…**. Check
+After a delay or display reset, choose **View → Diagnostics…**. Check
 the time to the first frame, the last seek, dropped frames and decoder
 restarts. **Copy report** puts the report on your clipboard for you to
 share. It leaves out file names and addresses.
 
 If the window stops responding for three seconds, Bear Player records the
 last activity and up to 12 recent actions, such as opening a menu or losing
-focus. Outside private mode, the latest such note goes in `last-stall.txt`
-in the settings folder. No report is uploaded automatically.
+focus. Choose **Help → Open diagnostics folder** to inspect `events.log`
+and its previous copy, `previous.log`. Each is limited to 256 KiB.
+Private sessions skip these logs. No report is uploaded automatically.
 
 ### What can I play?
 
@@ -147,31 +93,12 @@ in the settings folder. No report is uploaded automatically.
 | Animated images | GIF, WebP, APNG, JPEG XL and supported HEIF and AVIF sequences |
 | Playlists | M3U, M3U8 and PLS |
 
-Files with the same extension can use different audio and video formats. If a file won't play, press **Ctrl+I** to see its details and compare them with the [full format list](DECODERS.md#playback). You can copy the details even if playback fails.
+Files with the same extension can use different audio and video formats. If a file won't play, press **Ctrl+I** to see its details and compare them with the [full format list](docs/DECODERS.md#playback). You can copy the details even if playback fails.
 
 ## Controls
 
-| Action | Shortcut |
-|---|---|
-| Open the quick guide | **F1** |
-| Open preferences | **Ctrl+,** |
-| Play or pause / stop | **Space** / **S** |
-| Jump back or forward 5 seconds | **←** / **→** |
-| Jump back or forward 1 minute | **Ctrl+←** / **Ctrl+→** |
-| Adjust volume, up to 150% | **↑** or **↓**, or scroll over the picture |
-| Mute or unmute | **M** |
-| Previous / next item | **P** / **N** |
-| Zoom in or out on an image | **Ctrl** + mouse wheel, **Ctrl++** or **Ctrl+−** |
-| Show actual pixels | **Ctrl+1** |
-| Fit and center an image | **Ctrl+0** |
-| Pan a zoomed image | Drag with the left mouse button |
-| Slower / faster | **−** / **+** |
-| Step back / forward one frame | Comma / period |
-| Mark the start and end of a loop | `[` then `]` |
-| Clear the loop | Backslash |
-| Show or hide the queue | **Q** |
-| Fullscreen / picture in picture | **F** or **F11** / **Y** |
-| Quit | **Ctrl+Q** |
+See [all keyboard shortcuts](docs/HELP.md#all-keys) or open **F1** and
+search for a command. Press **Tab** and **Shift+Tab** to move focus.
 
 ### Using menus
 
@@ -185,18 +112,17 @@ jump to the first or last item. Press **→** to open a side menu and
 
 ### Desktop
 
-Choose **Split** (**1**) for video beside the queue, **Cinema** (**2**)
-for a full-width picture or **Compact** (**3**) for a small preview above
+Choose **Split** (**Ctrl+1**) for video beside the queue, **Cinema** (**Ctrl+2**)
+for a full-width picture or **Compact** (**Ctrl+3**) for a small preview above
 the list. Switch layouts without losing your place. Use **View** to change
 the theme or accent color.
 
 ### Preferences
 
-Choose **View → Preferences…** or press **Ctrl+,**. Switch sections with
-**Tab**, **←** or **→**. Use **↑** and **↓** to move within a section
-and **Enter** to choose. You can edit several sections before deciding.
-Choose **Apply** or press **Ctrl+Enter** to keep all changes. **Cancel**
-or **Esc** discards them.
+Choose **View → Preferences…** or press **Ctrl+,**. Search for a
+setting or choose a section. Preview changes across several sections.
+**Apply** saves the current changes and keeps Preferences open. **OK**
+saves and closes. **Cancel** discards changes since the last save.
 
 - **Appearance** previews Light, Dark and High contrast. **Automatic**
   matches the desktop's interface size. You can also choose a fixed size
@@ -247,13 +173,13 @@ you paused it. You do not need to restart the player.
 
 **File → Scan before playback** ends any approval and requires isolation.
 Turning scanning off leaves hardware decoding off. Check the current
-decoder isolation status in **Help → Diagnostics…**.
+decoder isolation status in **View → Diagnostics…**.
 
 ### Windows video acceleration
 
 With both graphics options on, supported Windows systems can keep
 decoded frames on the graphics card until they reach the screen. This
-can help with high-resolution video. **Help → Diagnostics…** shows
+can help with high-resolution video. **View → Diagnostics…** shows
 **Direct3D 11 shared texture** when this is active. NV12 means 8-bit
 video and P010 means 10-bit video.
 
@@ -353,6 +279,10 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
   **All** for the queue or **Off** to stop repeating. Press **R** for
   the next repeat mode.
 
+Use **Ctrl+click** to select individual rows and **Shift+click** to
+extend a range. **Ctrl+A** selects all visible rows. Undo an edit with
+**Ctrl+Z** or redo it with **Ctrl+Y**.
+
 Queue edits have their own undo history for each tab. You can reopen a
 recently closed queue during the same session. When replacing or closing
 an edited queue, choose whether to save, discard the edits or cancel.
@@ -404,14 +334,14 @@ filter to find pictures in a mixed playlist. While a photo is open, the
 
 Hold **Ctrl** and scroll over a detail, or use **Image → Zoom** for up to
 eight times the fitted size. Drag to pan. A small overview helps you find
-your place. **Ctrl+1** selects **Actual pixels**. Press **Ctrl+0** or
+your place. **Ctrl+Shift+1** selects **Actual pixels**. Press **Ctrl+0** or
 choose **Image → Fit image** to center the whole photo. The next photo
 starts fitted.
 
 Large pictures may open as a reduced preview. Check **Image information…**
 for the original size. In **Actual pixels**, supported single images load
 more detail after you stop dragging. If you have rotated, cropped or
-adjusted the picture, choose **Reset picture** and try **Ctrl+1** again.
+adjusted the picture, choose **Reset picture** and try **Ctrl+Shift+1** again.
 
 #### Color and saving
 
@@ -516,12 +446,94 @@ Choose **File → Default apps…** and select the file types you want Bear Play
 
 To undo a choice, select another player in your system settings.
 
+## Playback limits
+
+An extension alone cannot tell you whether a file will play. Use
+**Ctrl+I** to identify the streams and see the
+[format and profile limits](docs/DECODERS.md#playback). Bear Player
+plays unencrypted DVD folders. Live radio cannot seek, missing data can
+prevent playback and repairs cannot recover pictures that were never
+recorded. If a scan refuses a file, check the reason before opening it.
+
+## Protection against harmful media files
+
+**Use files from sources you trust.** These checks reduce risk, but no player or antivirus can guarantee a file is safe. The isolated decoder, playlist approval prompt and optional antivirus check are new since [v0.6.4](https://github.com/xTheBearx/bear-player/releases/tag/v0.6.4).
+
+| Risk | What Bear Player does |
+|---|---|
+| Access to other files or the network | Starts a separate decoder with read-only access to the chosen file. The player grants it no network access or permission to browse your folders. If the decoder can't start, playback stops. |
+| A frozen decoder or excessive memory use | Limits each decoder to 3 GiB of memory, 90 seconds to open a file and 20 seconds per playback request. You can pause as long as you like. Larger movies can still play. |
+| Damaged or misleading data | Uses Rust's memory checks, validates sizes and frame dimensions, limits buffered pictures and sound, and reports decoding errors. Where possible, it skips damaged sections. Repair saves a separate copy. |
+| Unexpected network connections | Asks before adding network addresses from a local or saved playlist to the queue. This includes Windows shares on another computer. Choose **Open local files only** for a mixed playlist or press **Esc** to cancel. Approval applies to that import only. |
+| Oversized playlists or captions | Limits local playlist files to 16 MiB and separate text subtitle files to 32 MiB each. |
+| Unwanted programs | Reads media and captions as data. On Windows, it restricts where it looks for system libraries and helper programs. Hardware decoding is off by default. |
+| Altered updates | Checks the signed installer list, version, size and checksum before offering to run an update. |
+
+**Optional antivirus check.** Before opening a file, choose **File → Scan before playback**. This turns on scanning for this session using Microsoft Defender on Windows or ClamAV on Linux. Keep the scanner and its definitions up to date. If the scanner is missing, reports a threat or can't complete the scan, playback is blocked. On Linux this includes files larger than 2,047 MiB.
+
+**What’s covered.** By default, ordinary files and completed web downloads use the restricted decoder. Live streams and DVD titles play outside it. You can't open them while scanning is on. Separate subtitles, playlists and repairs are handled outside the decoder and aren't covered by the playback scan.
+
+**Hardware decoding.** [The Video menu](#hardware-decoding) lets you
+turn off isolation temporarily for trusted local video. Colour conversion
+on the graphics card works with isolation on. Scanning always takes
+priority over hardware decoding.
+
+**Compatibility mode.** Isolation needs Windows AppContainer support or
+Linux system call filtering. The optional `--compatibility` launch flag
+turns off decoder isolation and its limits more broadly. Use it only for
+trusted media. You can use the graphics options without this flag.
+
+## Safety and privacy
+
+| What you open or save | What to expect |
+|---|---|
+| Recent files | History is off by default. Enable **Recent → Remember recently played files** to save up to 20 local paths and positions. **Recent → Continue watching** lists unfinished items. Turn history off or choose **Clear the list** to remove saved entries. |
+| Shared playlists and bookmarks | Saved playlists can include full file paths. A saved web address can include private information after the `?`. Check these details before sharing. |
+| Updates | Bear Player checks for updates only when you ask. |
+
+For a private session, start Bear Player with `--private`. It skips saved
+settings, history, bookmarks, seek indexes and session recovery. It also
+skips saving window delay reports. Files you explicitly save remain on disk.
+Your operating system can still remember files opened through its file picker.
+Changes you make to default apps still apply.
+
+<details>
+<summary>Windows publisher warning and certificate fingerprint</summary>
+
+Bear Player uses a self-signed certificate, so Windows may show an unknown publisher warning. If you're checking the [release certificate](https://github.com/xTheBearx/bear-player/blob/main/packaging/Bear-Player.cer), compare its SHA-256 fingerprint with this value.
+
+`BB9A2D07A240F1B9DB037D6EACB435CCD126DFADC01C26DF794CA750CBE9CD9D`
+
+</details>
+
+### Recover an interrupted queue
+
+Turn on **Recent → Recover interrupted sessions** to save the active queue
+and playback position about every 10 seconds. This is off by default and
+works independently of **Remember recently played files**. One window at
+a time can use recovery in the same settings folder.
+
+After a crash, open **Recent** and choose **Restore interrupted queue** or
+**Discard interrupted queue**. Nothing reopens until you choose Restore.
+If you already have a queue open, the recovered files get a new tab.
+An unanswered recovery offer stays available until you decide.
+
+Recovery stores local paths in `recovery.json` beside your settings. It
+excludes web addresses and network share names. For queues over 4,096 items
+or 1 MiB of path names, only the current local item is kept. A normal exit
+clears the current checkpoint. Turning recovery off removes the saved queue.
+
 ## More information
 
-See the [full shortcut list](https://github.com/xTheBearx/bear-player/blob/main/DEVELOPMENT.md#controls) and [custom controls](https://github.com/xTheBearx/bear-player/blob/main/DEVELOPMENT.md#custom-controls) for more ways to use the player. The [developer guide](https://github.com/xTheBearx/bear-player/blob/main/DEVELOPMENT.md) covers building from source, testing and packaging.
+- [Offline Help and shortcuts](docs/HELP.md)
+- [Release history](https://github.com/xTheBearx/bear-player/releases)
+  and [upcoming changes](changes/)
+- [Report a problem](https://github.com/xTheBearx/bear-player/issues/new/choose)
+- [Developer guide](DEVELOPMENT.md), [technical documentation](docs/)
+  and [custom controls](DEVELOPMENT.md#custom-controls)
 
 ## License
 
 Copyright (C) 2026 xTheBearx and contributors
 
-Bear Player is free software under the [GNU General Public License, version 3 or later](https://github.com/xTheBearx/bear-player/blob/main/LICENSE). It comes without any warranty. See the [third-party notices](THIRD-PARTY.txt) and [decoder credits](DECODERS.md#numerical-data-and-references) for the libraries and data used, including material from FFmpeg and x264. The license does not cover patents others may hold on media formats.
+Bear Player is free software under the [GNU General Public License, version 3 or later](https://github.com/xTheBearx/bear-player/blob/main/LICENSE). It comes without any warranty. See the [third-party notices](THIRD-PARTY.txt) and [decoder credits](docs/DECODERS.md#numerical-data-and-references) for the libraries and data used, including material from FFmpeg and x264. The license does not cover patents others may hold on media formats.

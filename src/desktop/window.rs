@@ -2,6 +2,8 @@
 use super::*;
 use look::tokens::{SIDE, SPLITTER};
 use sdl2::{event::WindowEvent, mouse::MouseButton, video::WindowPos};
+use serde_json::{from_str, to_string};
+use std::io::ErrorKind::NotFound;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,12 +42,14 @@ impl Placement {
                 y,
                 ..
             } => {
-                self.moving = self.grip.is_some_and(|r| r.contains_point((x, y)));
+                let at = (x, y);
+                self.moving = self.grip.is_some_and(|r| r.contains_point(at));
                 self.moving
             }
             Event::MouseMotion { x, mousestate, .. } if self.moving => {
                 if mousestate.left() {
-                    self.width = Some(width(available - x - SPLITTER / 2, available));
+                    let target = available - x - SPLITTER / 2;
+                    self.width = Some(width(target, available));
                 } else {
                     self.moving = false;
                 }
@@ -85,18 +89,23 @@ impl Player {
         let Some(file) = self.layout_file() else {
             return;
         };
-        if matches!(fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
+        let meta = fs::symlink_metadata(&file);
+        if matches!(meta, Err(e) if e.kind() == NotFound) {
             return;
         }
         let text = read_text(&file, 4096).ok();
-        let parsed = text.and_then(|s| serde_json::from_str::<Snapshot>(&s).ok());
+        let parsed = text.and_then(|s| from_str::<Snapshot>(&s).ok());
         let layouts = [Layout::Split, Layout::Cinema, Layout::Compact];
         let Some(saved) = parsed.filter(|s| s.layout < layouts.len()) else {
             self.ui.placement.protected = true;
-            self.msg = "Cannot restore window.json. Repair it and restart.".into();
+            self.msg = "Repair window.json and restart.".into();
             return;
         };
+        self.apply_window(c, saved);
+        self.ui.layout = layouts[saved.layout];
+    }
+
+    fn apply_window(&mut self, c: &mut WindowCanvas, saved: Snapshot) {
         let video = c.window().subsystem();
         let screens = (0..video.num_video_displays().unwrap_or(0))
             .filter_map(|i| video.display_usable_bounds(i).ok())
@@ -106,7 +115,6 @@ impl Player {
             let _ = c.window_mut().set_size(r.width(), r.height());
             c.window_mut().set_position(pos(r.x()), pos(r.y()));
         }
-        self.ui.layout = layouts[saved.layout];
         self.ui.placement.width = Some(saved.side);
         self.ui.collapsed = saved.collapsed;
         self.ui.facts = saved.details;
@@ -115,7 +123,8 @@ impl Player {
 
     pub(super) fn remember_layout(&mut self, c: &WindowCanvas) {
         let window = c.window();
-        if self.ui.full || self.ui.pip.is_some() || window.is_minimized() || window.is_maximized() {
+        let normal = !window.is_minimized() && !window.is_maximized();
+        if self.ui.full || self.ui.pip.is_some() || !normal {
             return;
         }
         self.ui.placement.normal = Some(Snapshot {
@@ -139,7 +148,7 @@ impl Player {
             return;
         }
         let save = move || -> Result<(), String> {
-            let json = serde_json::to_string(&state).map_err(|e| e.to_string())?;
+            let json = to_string(&state).map_err(|e| e.to_string())?;
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
@@ -155,7 +164,7 @@ impl Player {
         }
     }
 
-    pub(super) fn window_input(&mut self, event: &Event, c: &WindowCanvas) -> Option<Action> {
+    pub(super) fn window_input(&mut self, e: &Event, w: i32) -> Option<Action> {
         let ui = &mut self.ui;
         if ui.menu.is_some() || ui.full {
             ui.placement.moving = false;
@@ -164,7 +173,7 @@ impl Player {
         if let Event::Window {
             win_event: WindowEvent::FocusLost,
             ..
-        } = event
+        } = e
         {
             ui.placement.moving = false;
             return None;
@@ -174,15 +183,15 @@ impl Player {
             x,
             y,
             ..
-        } = *event
+        } = *e
         {
             return match self.hit(x, y) {
-                Some(Action::Tab(Some(i)) | Action::CloseTab(i)) => Some(Action::CloseTab(i)),
+                Some(Action::Tab(Some(i))) => Some(Action::CloseTab(i)),
+                hit @ Some(Action::CloseTab(_)) => hit,
                 _ => None,
             };
         }
-        let width = zoom::size(c).ok()?.0;
-        ui.placement.handle(event, width).then_some(Action::Keep)
+        ui.placement.handle(e, w).then_some(Action::Keep)
     }
 }
 

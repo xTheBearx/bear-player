@@ -6,7 +6,7 @@ use super::*;
 fn interleaved_nav_bounds() {
     use std::io::Cursor;
     let mut bytes = vec![0; 6144];
-    for (i, nav) in bytes.chunks_exact_mut(2048).enumerate() {
+    for (i, nav) in bytes.as_chunks_mut::<2048>().0.iter_mut().enumerate() {
         nav[1024..1031].copy_from_slice(&[0, 0, 1, 0xbf, 3, 0xfa, 1]);
         nav[1031 + 25] = 1;
         nav[1031 + 27] = if i == 1 { 2 } else { 1 };

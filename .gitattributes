@@ -1,4 +1,23 @@
-# Test data stays as it is on every system. One file is signed.
-tests/fixtures/** -text
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+
 *.cer binary
-tests/codec_cases/vectors/*.ivf binary
+*.der binary
+*.ttf binary
+*.woff2 binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.bin binary
+*.ivf binary
+*.wav binary
+*.mkv binary
+*.mp4 binary
+*.flac binary
+*.ogg binary
+*.sig binary
+
+# Preserve the exact input bytes, including the signed update list.
+tests/fixtures/** -text -eol

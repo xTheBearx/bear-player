@@ -89,7 +89,9 @@ fn scan(class: usize, tx: usize) -> Vec<Entry> {
 /// Quantiser matrices of every level, plane type and transform size.
 static MATRICES: LazyLock<Vec<[[Vec<u8>; 19]; 2]>> = LazyLock::new(|| {
     let data: &[u8; 31200] = include_bytes!("qm.bin");
-    data.chunks_exact(2 * 1040)
+    data.as_chunks::<{ 2 * 1040 }>()
+        .0
+        .iter()
         .map(|level| {
             std::array::from_fn(|plane| {
                 let (half, wide) = level[plane * 1040..][..1040].split_at(528);

@@ -51,7 +51,7 @@ fn manager() -> Option<Command> {
 
 #[cfg(not(windows))]
 fn manager() -> Option<Command> {
-    Some(Command::new("/usr/bin/xdg-open"))
+    Some(bear_player::system::program("/usr/bin/xdg-open"))
 }
 
 fn open_folder(path: &Path, mut command: Command) -> bool {
@@ -73,6 +73,7 @@ fn open_folder(path: &Path, mut command: Command) -> bool {
 
 #[test]
 fn missing_file_manager_is_reported() {
-    let missing = Command::new("bear-player-no-file-manager");
-    assert!(!open_folder(&std::env::temp_dir(), missing));
+    let dir = tempfile::tempdir().unwrap();
+    let missing = Command::new(dir.path().join("missing"));
+    assert!(!open_folder(dir.path(), missing));
 }

@@ -13,6 +13,7 @@ pub(super) const GROUPS: [&str; 4] = ["Audio", "Video", "Images", "Playlists"];
 pub(super) struct Format {
     pub group: usize,
     pub extensions: &'static str,
+    #[cfg(any(test, target_os = "linux"))]
     mimes: &'static str,
 }
 const FORMATS: &[(usize, &str, &str)] = &[
@@ -84,11 +85,12 @@ const FORMATS: &[(usize, &str, &str)] = &[
 ];
 fn choices(windows: bool) -> Vec<Format> {
     let mut result = Vec::new();
-    for &(group, extensions, mimes) in FORMATS {
+    for &(group, extensions, _mimes) in FORMATS {
         let item = Format {
             group,
             extensions,
-            mimes,
+            #[cfg(any(test, target_os = "linux"))]
+            mimes: _mimes,
         };
         if windows {
             result.extend(extensions.split_whitespace().map(|ext| Format {

@@ -22,6 +22,8 @@ struct State {
     revision: u64,
 }
 
+type Queue<'a> = (&'a mut Vec<PathBuf>, &'a mut usize);
+
 impl Edits {
     pub(super) fn dirty(&self) -> bool {
         self.current != self.saved
@@ -41,12 +43,16 @@ impl Edits {
         self.next = self.next.wrapping_add(1);
         self.current = self.next;
         let mut count = self.past.iter().map(|v| v.paths.len()).sum::<usize>();
-        while self.past.len() > MAX_STEPS || count > MAX_PATHS && self.past.len() > 1 {
+        while self.past.len() > 1 {
+            if self.past.len() <= MAX_STEPS && count <= MAX_PATHS {
+                break;
+            }
             count -= self.past.pop_front().unwrap().paths.len();
         }
     }
 
-    fn move_to(&mut self, redo: bool, paths: &mut Vec<PathBuf>, idx: &mut usize) -> bool {
+    fn move_to(&mut self, redo: bool, queue: Queue) -> bool {
+        let (paths, idx) = queue;
         let (from, to) = if redo {
             (&mut self.future, &mut self.past)
         } else {
@@ -101,7 +107,7 @@ impl Player {
         let before = self.list.get(self.idx).cloned();
         let running = self.playing;
         let edits = &mut self.ui.lib.edits;
-        if !edits.move_to(redo, &mut self.list, &mut self.idx) {
+        if !edits.move_to(redo, (&mut self.list, &mut self.idx)) {
             return;
         }
         self.ui.offset = 0;
@@ -123,14 +129,12 @@ impl Player {
 
     pub(super) fn park_current(&mut self) -> Tab {
         let lib = &mut self.ui.lib;
+        let current = self.media.as_ref().filter(|m| !m.live).map(|_| self.pos);
         Tab {
             name: lib.title().to_string(),
             paths: std::mem::take(&mut self.list),
             idx: self.idx,
-            position: lib
-                .pending
-                .take()
-                .or_else(|| self.media.as_ref().filter(|m| !m.live).map(|_| self.pos)),
+            position: lib.pending.take().or(current),
             offset: self.ui.offset,
             query: std::mem::take(&mut lib.query),
             filter: lib.filter,
@@ -148,13 +152,13 @@ fn revisions_keep_duplicate_indices_and_discard_a_redo_branch() {
     paths.remove(0);
     idx = 1;
     changes.saved();
-    assert!(changes.move_to(false, &mut paths, &mut idx));
+    assert!(changes.move_to(false, (&mut paths, &mut idx)));
     assert_eq!((idx, paths.len()), (2, 3));
     assert!(changes.dirty());
-    assert!(changes.move_to(true, &mut paths, &mut idx));
+    assert!(changes.move_to(true, (&mut paths, &mut idx)));
     assert!(!changes.dirty());
-    assert!(changes.move_to(false, &mut paths, &mut idx));
+    assert!(changes.move_to(false, (&mut paths, &mut idx)));
     changes.record(&paths, idx);
     assert!(changes.dirty());
-    assert!(!changes.move_to(true, &mut paths, &mut idx));
+    assert!(!changes.move_to(true, (&mut paths, &mut idx)));
 }

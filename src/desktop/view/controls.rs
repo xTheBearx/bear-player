@@ -95,7 +95,8 @@ impl Bar<'_> {
     pub(super) fn button(&mut self, r: Rect, s: &str, a: Action, active: bool) {
         let theme = self.theme;
         let enabled = !matches!(a, Action::Keep);
-        theme.button(self.c, r, active, enabled && r.contains_point(self.mouse));
+        let hover = enabled && r.contains_point(self.mouse);
+        theme.button(self.c, r, active, hover);
         let fg = match (enabled, active) {
             (false, _) => theme.faint,
             (_, true) => theme.on_chip,
@@ -144,7 +145,7 @@ impl Bar<'_> {
             )
         }
         let color = if active { theme.ink } else { theme.muted };
-        theme.icon(self.c, icon, x + 17, y + 13, color);
+        theme.icon(self.c, icon, (x + 17, y + 13), color);
         label(
             self.c,
             self.f,
@@ -176,7 +177,7 @@ impl Bar<'_> {
     pub(super) fn flat(&mut self, r: Rect, icon: Icon, a: Action, active: bool) {
         let theme = self.theme;
         let color = self.tool_color(r, active);
-        theme.icon(self.c, icon, r.center().x, r.center().y, color);
+        theme.icon(self.c, icon, (r.center().x, r.center().y), color);
         self.buttons.push((r, a))
     }
     /// The seek bar with missing parts, chapters and loop marks. The track is
@@ -249,7 +250,7 @@ impl Bar<'_> {
         } else {
             Icon::Volume
         };
-        theme.icon(self.c, icon, r.x() + 21, y, theme.ink);
+        theme.icon(self.c, icon, (r.x() + 21, y), theme.ink);
         self.loudness(r.x() + 44, y, 140, 4, p);
         let text = if p.volume == 0. {
             "Muted".into()
@@ -389,6 +390,12 @@ impl Bar<'_> {
         if active {
             look::tick(self.c, r.x() + 9, r.center().y, theme.accent)
         }
+        self.entry_text(r, s, theme);
+        self.labels.mark(self.buttons.len(), s, active);
+        self.buttons.push((r, a))
+    }
+
+    fn entry_text(&mut self, r: Rect, s: &str, theme: Theme) {
         let width = r.width() as i32;
         let y = r.center().y + 4;
         let (name, more) = s.split_once("    ").unwrap_or((s, ""));
@@ -415,8 +422,6 @@ impl Bar<'_> {
             theme.muted,
             n + 4,
         );
-        self.labels.mark(self.buttons.len(), s, active);
-        self.buttons.push((r, a))
     }
     /// What the current file is, in the side panel.
     pub(super) fn details(&mut self, x: i32, y: i32, w: i32, h: i32, p: &Player) -> usize {

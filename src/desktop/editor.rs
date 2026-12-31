@@ -77,6 +77,8 @@ impl Editor {
     }
 }
 
+type CopyResult = Result<(), String>;
+
 impl Desktop {
     pub(super) fn field_value(&self) -> &str {
         match self.menu {
@@ -136,7 +138,7 @@ impl Desktop {
         });
     }
 
-    pub fn copy_field(&mut self, ctx: &sdl2::Sdl, cut: bool) -> Result<(), String> {
+    pub fn copy_field(&mut self, ctx: &sdl2::Sdl, cut: bool) -> CopyResult {
         let s = self.field_value();
         let selected = self.editor.selection(s);
         if !selected.is_empty() {

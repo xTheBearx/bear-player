@@ -341,7 +341,7 @@ fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: boo
         // Fragments without a time of their own follow the samples here.
         if let Some(times) = table.and_then(|t| atom(t, b"stts")) {
             let count = be(times, 4).unwrap_or(0);
-            let runs = times.get(8..).unwrap_or_default().chunks_exact(8);
+            let runs = times.get(8..).unwrap_or_default().as_chunks::<8>().0.iter();
             s.clock = runs
                 .take(count)
                 .map(|r| number(&r[..4]).saturating_mul(number(&r[4..])))

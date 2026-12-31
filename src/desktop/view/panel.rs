@@ -73,7 +73,7 @@ impl Bar<'_> {
             let n = measure(face, s, size);
             let mut x = r.center().x - n / 2;
             if let Some(icon) = icon {
-                theme.icon(self.c, *icon, r.x() + 18, r.center().y, color);
+                theme.icon(self.c, *icon, (r.x() + 18, r.center().y), color);
                 x = r.x() + 31
             }
             let y = r.center().y + 4;

@@ -105,7 +105,7 @@ the ordinary unit run because an absent external input cannot prove a pass.
 
 ## Keeping the comparisons useful
 
-[Bear measurements](../quality/bear.json) identify each occurrence by the
+[Bear measurements](../data/baselines/bear.json) identify each occurrence by the
 upstream fingerprint and measured value. Each can match once. A moved
 source file or a changed signature may need review even if smaller. Inspect
 the old and new raw reports side by side before carrying a finding across a
@@ -114,7 +114,7 @@ run the pinned checker with `--parsers --fail-on advisory --write-baseline`
 and a **new temporary path**. Review every added occurrence before replacing
 the tracked data. The normal checks never write baselines.
 
-[Clippy measurements](../quality/clippy.json) use relative path, warning
+[Clippy measurements](../data/baselines/clippy.json) use relative path, warning
 code and a hash of the primary source text. Multiple targets can emit the
 same warning. The gate counts each source occurrence once, reports new
 locations, and refuses compiler warnings in the baseline. Use
@@ -124,7 +124,7 @@ changes separately when switching toolchains.
 The [PCM comparison](../tests/pcm_reference.py) writes eight deterministic
 stereo WAV files, including both amplitude limits and packet boundaries.
 It compares all output bytes with independently scaled float samples on each
-of three runs. The [reference](../quality/pcm.json) fixes the seed, case and
+of three runs. The [reference](../data/baselines/pcm.json) fixes the seed, case and
 frame counts, zero differences and a five-second limit per pass after build.
 Reproduce a failure on the same workload before changing a time limit.
 Run it directly after `cargo build --locked --release --example pcm`.

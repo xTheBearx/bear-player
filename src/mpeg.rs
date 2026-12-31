@@ -197,7 +197,13 @@ fn fetch(
         (&source[y as usize * stride + x as usize..], stride)
     } else {
         // Damaged vectors may point anywhere.
-        for (j, row) in copy.chunks_exact_mut(17).take(bh + hy).enumerate() {
+        for (j, row) in copy
+            .as_chunks_mut::<17>()
+            .0
+            .iter_mut()
+            .take(bh + hy)
+            .enumerate()
+        {
             let line = (y.saturating_add(j as i32)).clamp(0, h as i32 - 1) as usize * stride;
             for (i, v) in row.iter_mut().enumerate() {
                 *v = source[line + (x.saturating_add(i as i32)).clamp(0, w as i32 - 1) as usize]
@@ -563,7 +569,13 @@ impl Coded<'_> {
             };
             let at = first + ((place.1 * 16) >> sy) * step + ((place.0 * 16) >> sx);
             let plane = plane.from(at);
-            for (j, row) in block[i].chunks_exact(16).take(16 >> sy).enumerate() {
+            for (j, row) in block[i]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .take(16 >> sy)
+                .enumerate()
+            {
                 plane[j * step..][..16 >> sx].copy_from_slice(&row[..16 >> sx])
             }
         }
@@ -707,7 +719,7 @@ impl Coded<'_> {
                     first += 8 * by * step
                 }
                 let plane = &mut current.planes[component][first..];
-                for (j, c) in coef.chunks_exact(8).enumerate() {
+                for (j, c) in coef.as_chunks::<8>().0.iter().enumerate() {
                     for (v, &c) in plane[j * step..][..8].iter_mut().zip(c) {
                         *v = (c + if intra { 0 } else { *v as i32 }).clamp(0, 255) as u8
                     }

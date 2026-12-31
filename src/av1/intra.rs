@@ -202,7 +202,13 @@ impl Paint<'_> {
         let (y_plane, rest) = self.planes.split_first_mut().unwrap();
         let mut sum = 0;
         let columns = p.w.min((luma[0] >> sx).saturating_sub(p.x)).max(1);
-        for (i, line) in detail.chunks_exact_mut(32).take(p.h).enumerate() {
+        for (i, line) in detail
+            .as_chunks_mut::<32>()
+            .0
+            .iter_mut()
+            .take(p.h)
+            .enumerate()
+        {
             let y = ((p.y + i) << sy).min(luma[1] - (1 << sy));
             let a = &y_plane.row(y)[p.x << sx..];
             let b = &y_plane.row(y + sy)[p.x << sx..];
@@ -226,7 +232,7 @@ impl Paint<'_> {
         for (line, detail) in plane
             .from(p.x, p.y)
             .chunks_mut(stride)
-            .zip(detail.chunks_exact(32))
+            .zip(detail.as_chunks::<32>().0.iter())
             .take(p.h)
         {
             for (v, d) in line[..p.w].iter_mut().zip(detail) {
@@ -472,7 +478,7 @@ fn angular(
             up[1],
         );
         for (y, line) in out.chunks_mut(stride).take(h).enumerate() {
-            for (v, column) in line[..w].iter_mut().zip(turned.chunks_exact(64)) {
+            for (v, column) in line[..w].iter_mut().zip(turned.as_chunks::<64>().0.iter()) {
                 *v = column[y];
             }
         }
@@ -505,7 +511,7 @@ vectorized! {
             let line = &mut line[..w];
             if up {
                 let edge = &edge[base..][..2 * w];
-                for (v, e) in line.iter_mut().zip(edge.chunks_exact(2)) {
+                for (v, e) in line.iter_mut().zip(edge.as_chunks::<2>().0.iter()) {
                     *v = mix(e[0], e[1]);
                 }
             } else {
@@ -546,7 +552,7 @@ vectorized! {
             };
             let line = &mut line[first..w];
             if up[0] {
-                for (v, e) in line.iter_mut().zip(top[base..].chunks_exact(2)) {
+                for (v, e) in line.iter_mut().zip(top[base..].as_chunks::<2>().0.iter()) {
                     *v = mix(e[0], e[1]);
                 }
             } else {

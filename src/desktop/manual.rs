@@ -110,7 +110,7 @@ impl Manual {
         }
     }
 
-    fn edit(&mut self, text: &str, replace: bool) {
+    pub(super) fn edit(&mut self, text: &str, replace: bool) {
         self.focus = Focus::Search;
         if replace || self.highlight {
             self.query.clear();

@@ -262,7 +262,7 @@ impl Sheet {
             let (u, v) = chroma.split_at_mut(cw * ch);
             for (r, (u, v)) in (u.chunks_exact_mut(cw).zip(v.chunks_exact_mut(cw))).enumerate() {
                 let from = &self.data[self.chroma + (y / 2 + r) * self.stride..][x / 2 * 2..];
-                for ((u, v), p) in u.iter_mut().zip(v).zip(from.chunks_exact(2)) {
+                for ((u, v), p) in u.iter_mut().zip(v).zip(from.as_chunks::<2>().0.iter()) {
                     (*u, *v) = (p[0], p[1])
                 }
             }
@@ -271,7 +271,7 @@ impl Sheet {
         let shift = 16 - self.depth;
         let get = |p: &[u8]| (u16::from_le_bytes([p[0], p[1]]) >> shift).to_le_bytes();
         for (r, to) in luma.chunks_exact_mut(2 * w).enumerate() {
-            let from = line(y + r)[2 * x..].chunks_exact(2);
+            let from = line(y + r)[2 * x..].as_chunks::<2>().0.iter();
             for (to, p) in to.as_chunks_mut::<2>().0.iter_mut().zip(from) {
                 to.copy_from_slice(&get(p))
             }
@@ -284,8 +284,8 @@ impl Sheet {
                 .as_chunks_mut::<2>()
                 .0
                 .iter_mut()
-                .zip(v.chunks_exact_mut(2));
-            for ((u, v), p) in to.zip(from.chunks_exact(4)) {
+                .zip(v.as_chunks_mut::<2>().0.iter_mut());
+            for ((u, v), p) in to.zip(from.as_chunks::<4>().0.iter()) {
                 u.copy_from_slice(&get(p));
                 v.copy_from_slice(&get(&p[2..]))
             }
@@ -315,7 +315,7 @@ impl Sheet {
             let n = w * h;
             let data = if self.depth > 8 {
                 let part = &bytes[2 * at..2 * (at + n)];
-                let pairs = part.chunks_exact(2);
+                let pairs = part.as_chunks::<2>().0.iter();
                 pairs.map(|p| u16::from_le_bytes([p[0], p[1]])).collect()
             } else {
                 bytes[at..at + n].iter().map(|&v| v as u16).collect()

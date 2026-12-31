@@ -1,6 +1,7 @@
 //! Terminal status has a sign as well as a color and never decides retry.
 use super::*;
 use look::tokens::{OUTCOME, SPINNER};
+use std::sync::LazyLock;
 
 #[derive(Default)]
 pub(in crate::desktop) struct Feedback {
@@ -28,10 +29,10 @@ impl Feedback {
 }
 
 impl Player {
-    pub(in crate::desktop) fn note_result(&mut self, success: bool, text: String) {
-        let sign = if success { "✓" } else { "✕" };
+    pub(in crate::desktop) fn note_result(&mut self, ok: bool, text: String) {
+        let sign = if ok { "✓" } else { "✕" };
         self.msg = format!("{sign} {text}");
-        self.ui.feedback.last = Some((Instant::now(), success, self.msg.clone()));
+        self.ui.feedback.last = Some((Instant::now(), ok, self.msg.clone()));
     }
 }
 
@@ -40,7 +41,7 @@ pub(super) fn tick(p: &mut Player) {
 }
 
 fn spinner() -> char {
-    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     let frame = START.elapsed().as_millis() / SPINNER.as_millis();
     ['◐', '◓', '◑', '◒'][frame as usize % 4]
 }

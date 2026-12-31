@@ -16,6 +16,8 @@ enum Panel {
     Child,
 }
 
+type Page = (usize, usize, usize);
+
 impl Desktop {
     fn panel(&self, point: (i32, i32)) -> Panel {
         if self.menu.is_some() {
@@ -32,7 +34,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn grab_scroll(&mut self, point: (i32, i32), data: (usize, usize, usize)) {
+    pub(super) fn grab_scroll(&mut self, point: (i32, i32), data: Page) {
         let tracks = self.buttons.iter().rev();
         let Some(&(r, _)) = tracks
             .filter(|v| matches!(v.1, Action::Scroll(..)))

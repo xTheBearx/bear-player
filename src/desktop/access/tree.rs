@@ -14,6 +14,7 @@ pub(in crate::desktop) struct Labels {
     selected: HashSet<usize>,
     checks: HashSet<usize>,
     notes: Vec<(Rect, String)>,
+    focus: Option<usize>,
 }
 
 impl Labels {
@@ -46,6 +47,18 @@ impl Labels {
         }
     }
 
+    pub fn focused(&mut self, i: usize, active: bool) {
+        if self.enabled && active {
+            self.focus = Some(i);
+        }
+    }
+
+    pub fn choice(&mut self, i: usize, name: &str, value: &str) {
+        if self.enabled {
+            self.names.insert(i, format!("{name}, {value}"));
+        }
+    }
+
     pub fn note(&mut self, r: Rect, text: &str) {
         if self.enabled && !text.trim().is_empty() {
             self.notes.push((r, text.to_owned()));
@@ -63,6 +76,10 @@ fn title(menu: Menu) -> &'static str {
     if let Some((_, text)) = view::TITLES.iter().find(|v| v.0 == menu) {
         return text;
     }
+    panel_title(menu)
+}
+
+fn panel_title(menu: Menu) -> &'static str {
     match menu {
         Menu::Defaults => "Default applications",
         Menu::Preferences(_) => "Preferences",
@@ -87,12 +104,32 @@ fn fallback(a: Action) -> &'static str {
         Action::Seek => "Position, seconds",
         Action::Interval => "Image duration",
         Action::Line => "Equalizer",
+        _ => utility(a),
+    }
+}
+
+fn utility(a: Action) -> &'static str {
+    match a {
         Action::CloseTab(_) => "Close queue",
         Action::CancelDecoder(_) => "Cancel",
         Action::Hide => "Close",
         Action::DiscButton(_) => "Disc selection",
         Action::ToggleQueue => "Show or hide queue",
+        Action::Manual(t) => help_name(t),
         _ => "Options",
+    }
+}
+
+fn help_name(target: Target) -> &'static str {
+    match target {
+        Target::Close => "Close help",
+        Target::Resume => "How to use Bear Player",
+        Target::Player => "Player",
+        Target::Topic(_) => "Help topic",
+        Target::Search => "Search help",
+        Target::Clear => "Clear search",
+        Target::Article => "Article",
+        Target::Scroll(_) => "Scroll help",
     }
 }
 
@@ -136,10 +173,15 @@ fn bounds(r: Rect) -> Bounds {
 pub(super) fn range(p: &Player, a: Action) -> Option<(f64, f64, f64, f64)> {
     let dial = match a {
         Action::Seek => {
-            let end = p.media.as_ref()?.duration();
-            return (end > 0. && end.is_finite()).then_some((p.pos, 0., end, 5.));
+            let file = p.media.as_ref()?;
+            let end = file.duration();
+            let seekable = !file.live && end > 0. && end.is_finite();
+            return seekable.then_some((p.pos, 0., end, 5.));
         }
-        Action::Volume => return Some(((p.volume * 100.).into(), 0., (LOUDEST * 100.).into(), 5.)),
+        Action::Volume => {
+            let max = f64::from(LOUDEST * 100.);
+            return Some((f64::from(p.volume * 100.), 0., max, 5.));
+        }
         Action::Slide(d) => d,
         Action::Line => dials::Dial::Band(p.band()),
         Action::Interval => dials::Dial::Interval,
@@ -171,7 +213,8 @@ fn button(p: &Player, i: usize, a: Action) -> Node {
         Action::Track(_) => Role::ListItem,
         Action::Group(_) | Action::View(_) => Role::RadioButton,
         _ if checked => Role::CheckBox,
-        _ if p.ui.menu.is_some() => Role::MenuItem,
+        Action::Manual(Target::Topic(_)) => Role::ListItem,
+        _ if p.ui.menu.is_some_and(|m| !view::modal(m)) => Role::MenuItem,
         _ => Role::Button,
     };
     let mut node = Node::new(role);
@@ -187,17 +230,37 @@ fn button(p: &Player, i: usize, a: Action) -> Node {
     node
 }
 
+pub(super) fn clickable(a: Action) -> bool {
+    use Action::{Field, Manual, Preference};
+    let field = matches!(
+        a,
+        Field | Manual(Target::Search) | Preference(Change::Search)
+    );
+    !field && !focus::adjustable(a)
+}
+
+fn input(text: &str) -> Node {
+    let mut n = Node::new(Role::TextInput);
+    n.set_value(text);
+    n.add_action(Request::SetValue);
+    n
+}
+
+fn article(m: &manual::Manual) -> Node {
+    let mut node = Node::new(Role::Label);
+    let text = m.topics.get(m.selected).map(|i| manual::TOPICS[*i].body);
+    node.set_value(text.unwrap_or("No matching help topics"));
+    node.add_action(Request::Click);
+    node
+}
+
 fn control(p: &Player, i: usize, a: Action) -> Node {
     match a {
-        Action::Field => {
-            let mut n = Node::new(Role::TextInput);
-            n.set_value(p.ui.field_value());
-            n.add_action(Request::SetValue);
-            n
-        }
-        Action::Volume | Action::Seek | Action::Interval | Action::Slide(_) | Action::Line => {
-            slider(p, a)
-        }
+        Action::Field => input(p.ui.field_value()),
+        Action::Manual(Target::Search) => input(&p.ui.manual.query),
+        Action::Manual(Target::Article) => article(&p.ui.manual),
+        Action::Preference(Change::Search) => input(&p.ui.preferences.query),
+        _ if focus::adjustable(a) => slider(p, a),
         _ => button(p, i, a),
     }
 }
@@ -213,7 +276,8 @@ fn status(p: &Player) -> Node {
 }
 
 fn window(ui: &Desktop) -> Node {
-    let modal = ui.menu.is_some_and(view::modal);
+    let guide = ui.menu == Some(Menu::Guide);
+    let modal = !guide && ui.menu.is_some_and(view::modal);
     let mut root = Node::new(if modal { Role::Dialog } else { Role::Window });
     if modal {
         root.set_modal();
@@ -239,6 +303,9 @@ fn describe(p: &Player, i: usize) -> (NodeId, Node) {
 }
 
 fn focused(ui: &Desktop, i: usize) -> bool {
+    if let Some(index) = ui.labels.focus {
+        return i == index;
+    }
     if ui.menu.is_none()
         && ui.rows.active
         && let Action::Track(row) = ui.buttons[i].1
@@ -248,22 +315,46 @@ fn focused(ui: &Desktop, i: usize) -> bool {
     ui.active_index() == Some(i)
 }
 
-pub(super) fn build(p: &Player, targets: &mut Vec<(NodeId, usize)>) -> TreeUpdate {
-    let mut root = window(&p.ui);
-    let mut focus = ROOT;
+type Targets = Vec<(NodeId, usize)>;
+type Nodes = Vec<(NodeId, Node)>;
+
+fn notes(p: &Player, root: &mut Node, used: &mut HashSet<NodeId>) -> Nodes {
     let mut nodes = vec![(STATUS, status(p))];
     root.push_child(STATUS);
-    let mut used = HashSet::from([ROOT, STATUS]);
     for (r, text) in &p.ui.labels.notes {
         let id = NodeId(nodes.len() as u64 + 2);
         used.insert(id);
         let mut n = Node::new(Role::Label);
         n.set_value(text.clone());
         n.set_bounds(bounds(*r));
+        nodes.push((id, n));
+        root.push_child(id);
+    }
+    for (i, (r, a)) in p.ui.buttons.iter().enumerate() {
+        let Some(label) = p.ui.labels.names.get(&i) else {
+            continue;
+        };
+        if !matches!(a, Action::Keep) {
+            continue;
+        }
+        let id = NodeId(nodes.len() as u64 + 2);
+        used.insert(id);
+        let mut n = button(p, i, *a);
+        n.remove_action(Request::Click);
+        n.set_label(label.clone());
+        n.set_bounds(bounds(*r));
         n.set_disabled();
         nodes.push((id, n));
         root.push_child(id);
     }
+    nodes
+}
+
+pub(super) fn build(p: &Player, targets: &mut Targets) -> TreeUpdate {
+    let mut root = window(&p.ui);
+    let mut focus = ROOT;
+    let mut used = HashSet::from([ROOT, STATUS]);
+    let mut nodes = notes(p, &mut root, &mut used);
     for i in p.ui.focusable() {
         let (mut id, node) = describe(p, i);
         while !used.insert(id) {

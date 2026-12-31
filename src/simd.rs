@@ -246,7 +246,7 @@ fn weigh_wide<const T: usize>(
     use std::arch::x86_64::*;
     // Two weights in each number of 32 bits.
     let mut pairs = [_mm256_setzero_si256(); T];
-    for (p, t) in pairs.iter_mut().zip(taps.chunks_exact(2)) {
+    for (p, t) in pairs.iter_mut().zip(taps.as_chunks::<2>().0.iter()) {
         *p = _mm256_set1_epi32(t[0] as u16 as i32 | (t[1] as i32) << 16)
     }
     let count = _mm_cvtsi32_si128(to.shift as i32);

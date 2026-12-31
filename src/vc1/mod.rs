@@ -136,7 +136,7 @@ fn bitplane(b: &mut Bits, mw: usize, mh: usize) -> Option<Option<Vec<bool>>> {
             if first == 1 {
                 flags[0] ^= b.flag()?
             }
-            for pair in flags[first..].chunks_exact_mut(2) {
+            for pair in flags[first..].as_chunks_mut::<2>().0.iter_mut() {
                 if b.flag()? {
                     if b.flag()? {
                         pair[0] ^= true;
@@ -1369,7 +1369,13 @@ impl View<'_> {
                 self.stride,
             )
         } else {
-            for (j, row) in copy.chunks_exact_mut(19).take(h + 3).enumerate() {
+            for (j, row) in copy
+                .as_chunks_mut::<19>()
+                .0
+                .iter_mut()
+                .take(h + 3)
+                .enumerate()
+            {
                 let line = y + j as i32 - 1;
                 let line = if self.paired && self.h >= 2 {
                     let parity = line & 1;
@@ -1516,7 +1522,7 @@ impl Work<'_> {
             let stride = self.frame.strides[plane];
             let line = stride * self.step;
             let start = self.offset * stride + n * (y * line + x);
-            for (i, row) in block.chunks_exact(16).take(n).enumerate() {
+            for (i, row) in block.as_chunks::<16>().0.iter().take(n).enumerate() {
                 self.frame.planes[plane][start + i * line..][..n].copy_from_slice(&row[..n])
             }
         }

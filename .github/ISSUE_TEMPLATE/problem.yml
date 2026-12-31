@@ -1,0 +1,30 @@
+name: Report a problem
+description: Tell us how to reproduce a playback or desktop issue.
+title: "[Problem] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Player version and operating system
+      description: See Help → About Bear Player. Include architecture and display scale.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the file type, codecs and last command. Omit private file names and links.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: How often does this happen? Does another file behave the same way?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Optional diagnostics
+      description: Use View → Diagnostics… → Copy report. Check for private information before posting.

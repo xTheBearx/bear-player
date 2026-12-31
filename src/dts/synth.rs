@@ -177,7 +177,7 @@ impl Synthesis {
         for (i, v) in self.rest[..N].iter().enumerate() {
             sums[0][i] = (*v as i64) << bits
         }
-        for (k, w) in window.chunks_exact(N).enumerate() {
+        for (k, w) in window.as_chunks::<N>().0.iter().enumerate() {
             // Two halves of each second block, one of them reversed.
             let at = (self.offset + k / 2 * 2 * N) % whole;
             let part = &self.history[at..at + N];
@@ -222,7 +222,7 @@ pub fn low(input: &[i32], half: bool, out: &mut [i32]) {
 }
 /// Double the rate of the low frequency channel once more.
 pub fn double(input: &[i32], last: &mut i32, out: &mut [i32]) {
-    for (&v, out) in input.iter().zip(out.chunks_exact_mut(2)) {
+    for (&v, out) in input.iter().zip(out.as_chunks_mut::<2>().0.iter_mut()) {
         let (new, old) = (v as i64, *last as i64);
         out[0] = clip(round(2097471 * new + 6291137 * old, 23));
         out[1] = clip(round(6291137 * new + 2097471 * old, 23));

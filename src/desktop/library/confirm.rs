@@ -77,7 +77,8 @@ impl Player {
             Action::DiscardQueue => return self.defer(Pending::Recovery),
             Action::CloseTab(i) => {
                 let job = Pending::Close(i);
-                return !self.ui.lib.affected(&job).is_empty() && self.defer(job);
+                let dirty = !self.ui.lib.affected(&job).is_empty();
+                return dirty && self.defer(job);
             }
             _ => return false,
         }
@@ -93,8 +94,12 @@ impl Player {
         false
     }
 
-    pub(in crate::desktop) fn prepare_replace(&mut self, songs: Vec<PathBuf>, subs: Vec<PathBuf>) {
-        self.defer(Pending::Replace(songs, subs));
+    pub(in crate::desktop) fn prepare_replace(
+        &mut self,
+        songs: Vec<PathBuf>,
+        subtitles: Vec<PathBuf>,
+    ) {
+        self.defer(Pending::Replace(songs, subtitles));
     }
 
     fn resolve(&mut self, choice: Decision) {

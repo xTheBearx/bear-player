@@ -168,7 +168,7 @@ impl Format {
                 sample(v)
             };
             match f.channels {
-                1 => out.extend(data.chunks_exact(N).map(|b| [load(b); 2])),
+                1 => out.extend(data.as_chunks::<N>().0.iter().map(|b| [load(b); 2])),
                 2 => out.extend(
                     data.chunks_exact(2 * N)
                         .map(|b| [load(&b[..N]), load(&b[N..])]),
@@ -177,7 +177,7 @@ impl Format {
                     mix::wide(&f.weights),
                     data.chunks_exact(n * N).map(|b| {
                         let mut sum = mix::Gains::default();
-                        for (b, w) in b.chunks_exact(N).zip(&f.weights) {
+                        for (b, w) in b.as_chunks::<N>().0.iter().zip(&f.weights) {
                             let v = load(b);
                             for (sum, w) in sum.iter_mut().zip(w) {
                                 *sum += v * w

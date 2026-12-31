@@ -150,7 +150,10 @@ pub(super) fn small(p: &mut Plane<&mut [u16]>, x: usize, y: usize, width: usize,
             }
         }
     }
-    for (line, o) in data[at..].chunks_mut(stride).zip(out.chunks_exact(4)) {
+    for (line, o) in data[at..]
+        .chunks_mut(stride)
+        .zip(out.as_chunks::<4>().0.iter())
+    {
         line[..4].copy_from_slice(o);
     }
 }

@@ -1,6 +1,7 @@
 //! Focus the controls of the visible surface and preserve main-window focus.
 
 use super::*;
+use Action as A;
 use dials::Dial;
 use dsp::Control;
 
@@ -25,12 +26,24 @@ fn same_group(a: Action, b: Action) -> bool {
     )
 }
 
+fn is_backdrop(r: Rect, a: Action) -> bool {
+    let dismiss = matches!(a, A::Hide | A::CancelDecoder(_) | A::Keep);
+    dismiss && r.height() > 100 && r.width() > 600
+}
+
+pub(super) fn adjustable(a: Action) -> bool {
+    matches!(a, A::Volume | A::Seek | A::Interval | A::Slide(_) | A::Line)
+}
+
 impl Desktop {
     fn primary(&self, a: Action) -> bool {
         match a {
             Action::View(v) => self.layout == v,
             Action::Group(i) => self.defaults.group == i,
-            Action::Sound(Control::Bands(fine)) => self.pills[1].chosen() == usize::from(fine),
+            Action::Sound(Control::Bands(fine)) => {
+                let set = self.pills[1].chosen();
+                set == usize::from(fine)
+            }
             Action::Sound(Control::Dynamics(i)) => self.pills[2].chosen() == i,
             _ => true,
         }
@@ -40,7 +53,7 @@ impl Desktop {
         let skip = if self.menu.is_some() {
             self.buttons
                 .iter()
-                .rposition(|(r, _)| r.height() > 100 && r.width() > 600)
+                .rposition(|(r, a)| is_backdrop(*r, *a))
                 .map_or(0, |i| i + 1)
         } else {
             0
@@ -68,7 +81,8 @@ impl Desktop {
             if !self.primary(a) {
                 continue;
             }
-            if matches!(a, Action::Track(_)) && std::mem::replace(&mut row, true) {
+            let track = matches!(a, Action::Track(_));
+            if track && std::mem::replace(&mut row, true) {
                 continue;
             }
             stops.push(index);
@@ -88,9 +102,10 @@ impl Desktop {
         if self.menu != self.input_owner {
             return None;
         }
+        let same = self.menu == self.keyboard.owner;
         match self.menu {
             None => self.keyboard.main,
-            Some(menu) if Some(menu) == self.keyboard.owner => self.keyboard.overlay,
+            Some(_) if same => self.keyboard.overlay,
             Some(_) => None,
         }
     }
@@ -106,9 +121,10 @@ impl Desktop {
         self.keyboard.owner = self.menu;
         self.keyboard.consent = None;
         let start = match self.menu {
-            Some(Menu::Decoder(id)) => self
-                .focusable()
-                .find(|i| matches!(self.buttons[*i].1,Action::CancelDecoder(n) if n==id)),
+            Some(Menu::Decoder(id)) => self.focusable().find(|i| {
+                let a = self.buttons[*i].1;
+                matches!(a,Action::CancelDecoder(n) if n==id)
+            }),
             Some(Menu::Unsaved) => self
                 .focusable()
                 .find(|i| matches!(self.buttons[*i].1, Action::Hide)),
@@ -129,12 +145,7 @@ impl Desktop {
         if events::typing(self.menu) && !matches!(action, Some(Action::Field)) {
             return;
         }
-        let slider = matches!(
-            action,
-            Some(
-                Action::Volume | Action::Seek | Action::Interval | Action::Slide(_) | Action::Line
-            )
-        );
+        let slider = action.is_some_and(adjustable);
         self.set_cursor(if slider { chosen } else { None });
         self.focus = None;
     }
@@ -181,14 +192,18 @@ impl Player {
         Action::Keep
     }
 
-    pub(super) fn focus_key(&mut self, k: K, back: bool) -> Option<Action> {
+    fn shared_focus_unavailable(&self) -> bool {
         let menu = self.ui.menu;
-        if matches!(menu, Some(Menu::Style | Menu::Preferences(_))) {
+        matches!(menu, Some(Menu::Style | Menu::Preferences(_)))
+            || self.ui.input_owner != menu
+            || self.ui.beside.open.is_some()
+    }
+
+    pub(super) fn focus_key(&mut self, k: K, back: bool) -> Option<Action> {
+        if self.shared_focus_unavailable() {
             return None;
         }
-        if self.ui.input_owner != menu || self.ui.beside.open.is_some() {
-            return None;
-        }
+
         if k == K::Tab {
             return Some(self.traverse(back));
         }
@@ -202,9 +217,13 @@ impl Player {
         if !matches!(k, K::Right | K::Down | K::Up | K::Left) {
             return None;
         }
-        let reverse = matches!(k, K::Left | K::Up);
+        self.arrow(a, matches!(k, K::Left | K::Up))
+    }
+
+    fn arrow(&mut self, a: Action, reverse: bool) -> Option<Action> {
+        let menu = self.ui.menu;
         match a {
-            Action::Volume => Some(Action::Key(if reverse { K::Down } else { K::Up })),
+            A::Volume => Some(A::Key(if reverse { K::Down } else { K::Up })),
             Action::Seek => Some(Action::Skip(if reverse { -5 } else { 5 })),
             Action::Track(_) => None,
             Action::Line | Action::Interval | Action::Slide(_) => None,
@@ -218,12 +237,11 @@ impl Player {
 }
 
 fn activate(a: Action, k: K) -> Action {
-    match a {
-        Action::Volume | Action::Seek | Action::Interval | Action::Line | Action::Slide(_) => {
-            Action::Keep
-        }
-        Action::Resolve(library::Decision::Discard) if k != K::Space => Action::Keep,
-        _ => a,
+    let discard = matches!(a, A::Resolve(library::Decision::Discard));
+    if adjustable(a) || discard && k != K::Space {
+        Action::Keep
+    } else {
+        a
     }
 }
 

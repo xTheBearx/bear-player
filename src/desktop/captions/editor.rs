@@ -180,7 +180,8 @@ impl Captions {
             Edit::Toggle(field) => {
                 e.focus = Some(field as usize);
                 let i = e.draft.value(field);
-                e.cursor = (cursor.map(|_| current) != Some(field)).then_some(i);
+                let open = cursor.map(|_| current) == Some(field);
+                e.cursor = (!open).then_some(i);
             }
             Edit::Pick(field, i) => {
                 if i < field.count(self.fonts.len()) {

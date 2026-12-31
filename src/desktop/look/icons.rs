@@ -1,179 +1,161 @@
 //! Draw 16 px controls in current text ink and fill transport symbols.
 use super::*;
 
+mod stroke;
+
+type Point = (i32, i32);
+type Paths = &'static [&'static [Point]];
+
 impl Theme {
-    pub fn icon(self, c: &mut WindowCanvas, icon: Icon, x: i32, y: i32, color: Color) {
-        let block = |c: &mut WindowCanvas, dx: i32, dy: i32, w: u32, h: u32| {
-            fill(c, Rect::new(x + dx, y + dy, w, h), color)
-        };
-        let outline = |c: &mut WindowCanvas, dx: i32, dy: i32, w: u32, h: u32| {
-            frame(c, Rect::new(x + dx, y + dy, w, h), color)
-        };
+    pub fn icon(self, c: &mut WindowCanvas, icon: Icon, at: Point, ink: Color) {
+        use Icon::*;
         match icon {
-            Icon::Play
-            | Icon::Pause
-            | Icon::Previous
-            | Icon::Next
-            | Icon::Stop
-            | Icon::Shuffle
-            | Icon::Repeat => transport_icon(c, icon, (x, y), color),
-            Icon::Volume | Icon::Muted => volume_icon(c, icon, (x, y), color),
-            Icon::Full | Icon::Leave => corners(c, icon, (x, y), color),
-            Icon::Split => {
-                outline(c, -7, -5, 15, 11);
-                block(c, 2, -5, 5, 11)
-            }
-            Icon::Cinema => outline(c, -7, -5, 15, 11),
-            Icon::Compact => {
-                outline(c, -7, -5, 15, 11);
-                block(c, -7, 0, 15, 5)
-            }
-            Icon::Menu => {
-                for dy in [-5, 0, 5] {
-                    block(c, -8, dy - 1, 16, 2)
-                }
-            }
-            Icon::Queue => {
-                for dy in [-4, 0, 4] {
-                    block(c, -7, dy - 1, 2, 2);
-                    block(c, -3, dy - 1, 10, 2)
-                }
-            }
-            Icon::Details => {
-                outline(c, -6, -7, 13, 15);
-                block(c, -1, -4, 2, 2);
-                block(c, -1, 0, 2, 5)
-            }
-            Icon::Plus => {
-                block(c, -6, -1, 12, 2);
-                block(c, -1, -6, 2, 12)
-            }
-            Icon::More => {
-                for dx in [-6, -1, 4] {
-                    block(c, dx, -1, 3, 3)
-                }
-            }
-            Icon::Find => find_icon(c, (x, y), color),
-            Icon::Cross => {
-                line(c, (x - 3, y - 3), (x + 3, y + 3), color);
-                line(c, (x - 3, y + 3), (x + 3, y - 3), color)
-            }
-            Icon::Down => {
-                for y in [y - 2, y - 1] {
-                    line(c, (x - 3, y), (x, y + 3), color);
-                    line(c, (x, y + 3), (x + 3, y), color)
-                }
-            }
+            Play | Pause | Previous | Next | Stop => playback(c, icon, at, ink),
+            _ => stroke::draw(c, icon, at, ink),
         }
     }
 }
 
-fn find_icon(c: &mut WindowCanvas, (x, y): (i32, i32), color: Color) {
-    let ring = [
-        (-3, -6),
-        (0, -6),
-        (3, -3),
-        (3, 0),
-        (0, 3),
-        (-3, 3),
-        (-6, 0),
-        (-6, -3),
-    ];
-    for (i, a) in ring.iter().enumerate() {
-        let b = ring[(i + 1) % 8];
-        line(c, (x + a.0, y + a.1), (x + b.0, y + b.1), color)
-    }
-    line(c, (x + 2, y + 2), (x + 6, y + 6), color);
-    line(c, (x + 3, y + 2), (x + 7, y + 6), color)
-}
-fn volume_icon(c: &mut WindowCanvas, icon: Icon, (x, y): (i32, i32), color: Color) {
-    fill(c, Rect::new(x - 7, y - 2, 3, 5), color);
-    let z = zoom::get();
-    let (left, right) = (zoom::at(x - 4), zoom::at(x + 1));
-    for column in left..right {
-        let part = (column - left) as f32 / z;
-        let high = ((2. + part + 0.5) * z) as i32;
-        let middle = zoom::at(y) + (z / 2.) as i32;
-        let top = if z == 1. { y - high } else { middle - high };
-        let height = 2 * high as u32 + (z == 1.) as u32;
-        c.set_draw_color(color);
-        let _ = c.fill_rect(Rect::new(column, top, 1, height));
-    }
-    if icon == Icon::Muted {
-        line(c, (x + 3, y - 3), (x + 8, y + 3), color);
-        line(c, (x + 3, y + 3), (x + 8, y - 3), color)
-    } else {
-        line(c, (x + 3, y - 2), (x + 3, y + 2), color);
-        line(c, (x + 6, y - 4), (x + 6, y + 4), color)
-    }
-}
-fn transport_icon(c: &mut WindowCanvas, icon: Icon, (x, y): (i32, i32), color: Color) {
-    let triangle = |c: &mut WindowCanvas, x: i32, size: i32, dir: i32| {
-        let z = zoom::get();
-        for row in zoom::at(y - size)..zoom::at(y + size + 1) {
-            let away = ((row as f32 + 0.5) / z - 0.5 - y as f32).abs();
-            let n = (size as f32 - away).max(0.) * 1.5;
-            let n = (if z == 1. { n.floor() } else { n } * z) as i32;
-            let width = n + zoom::thick(1) as i32;
-            let left = if dir > 0 {
-                zoom::at(x)
-            } else {
-                zoom::at(x + 1) - width
-            };
-            c.set_draw_color(color);
-            let _ = c.fill_rect(Rect::new(left, row, width as u32, 1));
-        }
-    };
-    let block = |c: &mut WindowCanvas, dx: i32, dy: i32, w: u32, h: u32| {
-        fill(c, Rect::new(x + dx, y + dy, w, h), color)
-    };
+fn paths(icon: Icon) -> Paths {
+    use Icon::*;
     match icon {
-        Icon::Play => triangle(c, x - 5, 8, 1),
+        Full | Leave => corners(icon),
+        Shuffle | Repeat => mode(icon),
+        Volume | Muted => speaker(icon),
+        Split | Cinema | Compact | Details => layout(icon),
+        Menu | Queue | More | Plus => controls(icon),
+        Find => &[
+            &[(-3, -6), (0, -6), (3, -3), (3, 0), (0, 3), (-3, 3)],
+            &[(-3, 3), (-6, 0), (-6, -3), (-3, -6)],
+            &[(2, 2), (6, 6)],
+        ],
+        Cross => &[&[(-4, -4), (4, 4)], &[(-4, 4), (4, -4)]],
+        Down => &[&[(-4, -2), (0, 2), (4, -2)]],
+        Play | Pause | Previous | Next | Stop => &[],
+    }
+}
+
+fn layout(icon: Icon) -> Paths {
+    const PANEL: &[Point] = &[(-7, -5), (6, -5), (6, 5), (-7, 5), (-7, -5)];
+    match icon {
+        Icon::Split => &[PANEL, &[(1, -5), (1, 5)]],
+        Icon::Compact => &[PANEL, &[(-7, 0), (6, 0)]],
+        Icon::Details => &[
+            &[(-6, -7), (6, -7), (6, 6), (-6, 6), (-6, -7)],
+            &[(0, -4), (0, -4)],
+            &[(0, -1), (0, 3)],
+        ],
+        _ => &[PANEL],
+    }
+}
+
+fn controls(icon: Icon) -> Paths {
+    match icon {
+        Icon::Menu => {
+            const MID: &[Point] = &[(-7, 0), (6, 0)];
+            &[&[(-7, -5), (6, -5)], MID, &[(-7, 5), (6, 5)]]
+        }
+        Icon::Queue => &[
+            &[(-7, -4), (-6, -4)],
+            &[(-3, -4), (6, -4)],
+            &[(-7, 0), (-6, 0)],
+            &[(-3, 0), (6, 0)],
+            &[(-7, 4), (-6, 4)],
+            &[(-3, 4), (6, 4)],
+        ],
+        Icon::Plus => &[&[(-6, 0), (6, 0)], &[(0, -6), (0, 6)]],
+        _ => &[&[(-5, 0), (-5, 0)], &[(0, 0), (0, 0)], &[(5, 0), (5, 0)]],
+    }
+}
+
+fn mode(icon: Icon) -> Paths {
+    if icon == Icon::Shuffle {
+        &[
+            &[(-7, -4), (-4, -4), (3, 4), (6, 4)],
+            &[(-7, 4), (-4, 4), (3, -4), (6, -4)],
+            &[(4, 2), (6, 4), (4, 6)],
+            &[(4, -2), (6, -4), (4, -6)],
+        ]
+    } else {
+        &[
+            &[(-7, -4), (6, -4)],
+            &[(4, -6), (6, -4), (4, -2)],
+            &[(6, 4), (-7, 4)],
+            &[(-5, 6), (-7, 4), (-5, 2)],
+        ]
+    }
+}
+
+fn speaker(icon: Icon) -> Paths {
+    const HORN: &[Point] = &[
+        (-7, -2),
+        (-4, -2),
+        (0, -6),
+        (0, 6),
+        (-4, 2),
+        (-7, 2),
+        (-7, -2),
+    ];
+    if icon == Icon::Muted {
+        &[HORN, &[(2, -2), (6, 2)], &[(2, 2), (6, -2)]]
+    } else {
+        &[HORN, &[(2, -2), (3, 0), (2, 2)], &[(5, -4), (6, 0), (5, 4)]]
+    }
+}
+
+fn corners(icon: Icon) -> Paths {
+    if icon == Icon::Full {
+        &[
+            &[(-7, -2), (-7, -6), (-3, -6)],
+            &[(6, -2), (6, -6), (2, -6)],
+            &[(-7, 2), (-7, 6), (-3, 6)],
+            &[(6, 2), (6, 6), (2, 6)],
+        ]
+    } else {
+        &[
+            &[(-7, -2), (-3, -2), (-3, -6)],
+            &[(6, -2), (2, -2), (2, -6)],
+            &[(-7, 2), (-3, 2), (-3, 6)],
+            &[(6, 2), (2, 2), (2, 6)],
+        ]
+    }
+}
+
+fn triangle(c: &mut WindowCanvas, (x, y): Point, size: i32, color: Color) {
+    let dir = size.signum();
+    let size = size.abs();
+    let z = zoom::get();
+    for row in zoom::at(y - size)..zoom::at(y + size + 1) {
+        let away = ((row as f32 + 0.5) / z - 0.5 - y as f32).abs();
+        let n = (size as f32 - away).max(0.) * 1.5;
+        let n = (if z == 1. { n.floor() } else { n } * z) as i32;
+        let width = n + zoom::thick(1) as i32;
+        let left = if dir > 0 {
+            zoom::at(x)
+        } else {
+            zoom::at(x + 1) - width
+        };
+        c.set_draw_color(color);
+        let _ = c.fill_rect(Rect::new(left, row, width as u32, 1));
+    }
+}
+
+fn playback(c: &mut WindowCanvas, icon: Icon, (x, y): Point, color: Color) {
+    match icon {
+        Icon::Play => triangle(c, (x - 5, y), 8, color),
         Icon::Pause => {
-            block(c, -6, -7, 4, 15);
-            block(c, 3, -7, 4, 15)
+            fill(c, Rect::new(x - 6, y - 7, 4, 15), color);
+            fill(c, Rect::new(x + 3, y - 7, 4, 15), color)
         }
         Icon::Previous => {
-            block(c, -6, -5, 2, 11);
-            triangle(c, x + 6, 6, -1)
+            fill(c, Rect::new(x - 6, y - 5, 2, 11), color);
+            triangle(c, (x + 6, y), -6, color)
         }
         Icon::Next => {
-            block(c, 5, -5, 2, 11);
-            triangle(c, x - 6, 6, 1)
+            fill(c, Rect::new(x + 5, y - 5, 2, 11), color);
+            triangle(c, (x - 6, y), 6, color)
         }
-        Icon::Stop => block(c, -5, -5, 11, 11),
-        Icon::Shuffle => {
-            for (a, b) in [(-4, 4), (4, -4)] {
-                line(c, (x - 8, y + a), (x - 4, y + a), color);
-                line(c, (x - 4, y + a), (x + 3, y + b), color);
-                line(c, (x + 3, y + b), (x + 8, y + b), color);
-                line(c, (x + 5, y + b - 3), (x + 8, y + b), color);
-                line(c, (x + 5, y + b + 3), (x + 8, y + b), color)
-            }
-        }
-        Icon::Repeat => {
-            line(c, (x - 7, y - 4), (x + 7, y - 4), color);
-            line(c, (x + 4, y - 7), (x + 7, y - 4), color);
-            line(c, (x + 4, y - 1), (x + 7, y - 4), color);
-            line(c, (x - 7, y + 4), (x + 7, y + 4), color);
-            line(c, (x - 4, y + 7), (x - 7, y + 4), color);
-            line(c, (x - 4, y + 1), (x - 7, y + 4), color)
-        }
-
-        _ => unreachable!("not a transport icon"),
-    }
-}
-
-fn corners(c: &mut WindowCanvas, icon: Icon, (x, y): (i32, i32), color: Color) {
-    if icon == Icon::Full {
-        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            line(c, (x + 7 * sx, y + 6 * sy), (x + 3 * sx, y + 6 * sy), color);
-            line(c, (x + 7 * sx, y + 6 * sy), (x + 7 * sx, y + 2 * sy), color)
-        }
-    } else {
-        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            line(c, (x + 7 * sx, y + 3 * sy), (x + 3 * sx, y + 3 * sy), color);
-            line(c, (x + 3 * sx, y + 7 * sy), (x + 3 * sx, y + 3 * sy), color)
-        }
+        Icon::Stop => fill(c, Rect::new(x - 5, y - 5, 11, 11), color),
+        _ => (),
     }
 }

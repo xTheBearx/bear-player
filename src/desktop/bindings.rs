@@ -40,6 +40,12 @@ pub(super) const COMMANDS: &[(&str, Action)] = &[
 fn action(s: &str) -> Option<Action> {
     COMMANDS.iter().find(|(name, _)| s == *name).map(|v| v.1)
 }
+fn reserved(k: K, ctrl: bool) -> bool {
+    let edit = matches!(k, K::Z | K::Y | K::A);
+    let standard = edit || matches!(k, K::Num1 | K::Num2 | K::Num3);
+    k == K::Escape || ctrl && standard && keys::reserved(k, ctrl)
+}
+
 impl Bindings {
     pub(super) fn parse(s: &str) -> Result<Self, String> {
         let mut bindings = Self::default();
@@ -60,8 +66,7 @@ impl Bindings {
                     let ctrl = name.starts_with("ctrl+");
                     let key = K::from_name(name.strip_prefix("ctrl+").unwrap_or(&name))
                         .ok_or_else(error)?;
-                    let standard = matches!(key, K::Z | K::Y | K::A | K::Num1 | K::Num2 | K::Num3);
-                    if key == K::Escape || ctrl && standard && keys::reserved(key, ctrl) {
+                    if reserved(key, ctrl) {
                         return Err(error());
                     }
                     bindings.keys.push((key, ctrl, action))
@@ -110,7 +115,9 @@ impl Bindings {
             .iter()
             .filter_map(|&(k, ctrl, i)| Some((k, ctrl, COMMANDS.get(i)?.1)));
         for (key, ctrl, a) in custom.chain(aliases) {
-            if keys::same(action, a) && self.lookup(key, ctrl).is_some_and(|b| keys::same(b, a)) {
+            let bound = self.lookup(key, ctrl);
+            let current = bound.is_some_and(|b| keys::same(b, a));
+            if current && keys::same(action, a) {
                 let prefix = if ctrl { "Ctrl+" } else { "" };
                 return Some(format!("{prefix}{}", key.name()));
             }

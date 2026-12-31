@@ -65,7 +65,13 @@ impl<'a> Plane<'a> {
             let start = first as usize * self.stride + x as usize;
             return (&self.data[start..], self.stride * step);
         }
-        for (i, row) in buffer.chunks_exact_mut(SIDE).take(h).enumerate() {
+        for (i, row) in buffer
+            .as_chunks_mut::<SIDE>()
+            .0
+            .iter_mut()
+            .take(h)
+            .enumerate()
+        {
             let line = (first + (i * step) as isize).clamp(0, bottom as isize - 1) as usize;
             let line = &self.data[line * self.stride..][..right as usize];
             for (j, v) in row[..w].iter_mut().enumerate() {
@@ -194,7 +200,7 @@ fn quarter(t: &mut Target, src: &[u8], stride: usize, [dx, dy]: [usize; 2], low:
     for (o, s) in t
         .data
         .chunks_mut(t.stride)
-        .zip(out.chunks_exact(16))
+        .zip(out.as_chunks::<16>().0.iter())
         .take(t.h)
     {
         o[..n].copy_from_slice(&s[..n])
@@ -341,7 +347,13 @@ impl Motion<'_> {
                 let (mut src, mut stride) = plane.fetch(at, (9, 5), field, &mut b);
                 let mut joined = [0; SIDE * 5];
                 if self.bugs.edge_overlap && k == 0 && select[f] && part[1] && self.outside(mv[f]) {
-                    for (i, row) in joined.chunks_exact_mut(SIDE).take(4).enumerate() {
+                    for (i, row) in joined
+                        .as_chunks_mut::<SIDE>()
+                        .0
+                        .iter_mut()
+                        .take(4)
+                        .enumerate()
+                    {
                         row[..9].copy_from_slice(&src[i * stride..][..9])
                     }
                     let mut b = [0; SIDE * SIDE];

@@ -12,19 +12,29 @@ pub(super) enum Command {
     Raise,
     ToggleWindow,
     Quit,
+    #[cfg(any(test, target_os = "linux"))]
     Play,
+    #[cfg(any(test, target_os = "linux"))]
     Pause,
     Toggle,
     Next,
     Previous,
     Stop,
+    #[cfg(any(test, target_os = "linux"))]
     Jump(f64),
+    #[cfg(any(test, target_os = "linux"))]
     Position(String, f64),
+    #[cfg(target_os = "linux")]
     Volume(f32),
+    #[cfg(target_os = "linux")]
     AdjustVolume(f32),
+    #[cfg(any(test, target_os = "linux"))]
     Speed(f64),
+    #[cfg(target_os = "linux")]
     Shuffle(bool),
+    #[cfg(target_os = "linux")]
     Repeat(bool, bool),
+    #[cfg(target_os = "linux")]
     Open(String),
 }
 #[derive(Clone, Default, PartialEq)]
@@ -44,12 +54,14 @@ struct State {
     shuffle: bool,
     repeat: &'static str,
 }
+#[cfg(any(test, target_os = "linux"))]
 fn accepts_position(track: &str, current: usize, time: f64, duration: f64) -> bool {
     time >= 0. && time <= duration && track == format!("/org/mpris/MediaPlayer2/track/{current}")
 }
 fn seekable(p: &Player) -> Option<&Playback> {
     p.media.as_ref().filter(|m| !m.live && !m.still)
 }
+#[cfg(any(test, target_os = "linux"))]
 fn set_position(p: &mut Player, id: &str, time: f64) {
     if let Some(media) = seekable(p)
         && accepts_position(id, p.idx, time, media.duration())
@@ -57,6 +69,7 @@ fn set_position(p: &mut Player, id: &str, time: f64) {
         p.seek(time)
     }
 }
+#[cfg(any(test, target_os = "linux"))]
 fn set_speed(p: &mut Player, speed: f64) {
     if speed.is_finite() && !p.is_still() {
         p.speed = speed.clamp(0.5, 2.);
@@ -131,6 +144,7 @@ fn toggle_window(c: &mut WindowCanvas) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn open(p: &mut Player, url: String) {
     if bear_player::network::remote(std::path::Path::new(&url)) {
         p.ingest(vec![url.into()], true)
@@ -156,32 +170,44 @@ fn dispatch(
             }
             Command::ToggleWindow => toggle_window(c),
             Command::Toggle => p.key(K::Space),
+            #[cfg(any(test, target_os = "linux"))]
             Command::Play if !p.playing => p.key(K::Space),
+            #[cfg(any(test, target_os = "linux"))]
             Command::Pause if p.playing => p.key(K::Space),
             Command::Stop => p.key(K::S),
             Command::Previous => p.key(K::P),
             Command::Next => p.key(K::N),
             // Earlier commands in this batch can switch tracks.
+            #[cfg(any(test, target_os = "linux"))]
             Command::Jump(dt) if seekable(p).is_some() => p.seek(p.pos + dt),
+            #[cfg(any(test, target_os = "linux"))]
             Command::Position(id, t) => set_position(p, &id, t),
+            #[cfg(target_os = "linux")]
             Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., LOUDEST),
+            #[cfg(target_os = "linux")]
             Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., LOUDEST),
+            #[cfg(any(test, target_os = "linux"))]
             Command::Speed(v) => set_speed(p, v),
+            #[cfg(target_os = "linux")]
             Command::Shuffle(value) => {
                 p.ui.shuffle = value;
                 p.reset_order()
             }
+            #[cfg(target_os = "linux")]
             Command::Repeat(one, all) => {
                 p.repeat = one;
                 p.ui.repeat_all = all
             }
+            #[cfg(target_os = "linux")]
             Command::Open(url) => open(p, url),
+            #[cfg(any(test, target_os = "linux"))]
             _ => (),
         }
     }
     true
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn file_uri(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://")?;
     let path = path

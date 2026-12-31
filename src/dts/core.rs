@@ -306,7 +306,7 @@ impl Field {
         self.data[(channel * self.bands + band) * STRIDE + PAST + i]
     }
     fn forget(&mut self) {
-        for band in self.data.chunks_exact_mut(STRIDE) {
+        for band in self.data.as_chunks_mut::<STRIDE>().0.iter_mut() {
             band[..PAST].fill(0)
         }
     }

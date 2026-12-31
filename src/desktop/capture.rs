@@ -162,7 +162,7 @@ fn sheet(path: &Path) -> Result<String, String> {
     for i in 0..12 {
         let t = m.duration() * (i as f64 + 0.5) / 12.;
         let data = tile(&mut m, t, 320, 180)?;
-        for (y, row) in data.chunks_exact(960).enumerate() {
+        for (y, row) in data.as_chunks::<960>().0.iter().enumerate() {
             let at = 3 * ((i / 4 * 180 + y) * 1280 + i % 4 * 320);
             pixels[at..at + 960].copy_from_slice(row)
         }

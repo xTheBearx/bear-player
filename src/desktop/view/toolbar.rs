@@ -11,10 +11,7 @@ pub(super) fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> Track {
     look::line(b.c, (0, status), (w, status), theme.edge);
     let y = bottom + if p.is_still() { 59 } else { 54 };
     let x = transport_buttons(b, p, y);
-    let full = rect(w - 46, y - 16, 32, 32);
-    if p.ui.preferences.shows(K::F) {
-        b.flat(full, Icon::Full, Action::Key(K::F), false);
-    }
+    full_screen(b, p, w, y);
     if p.is_still() {
         b.still_controls(x, bottom, w, p)
     } else {
@@ -32,6 +29,13 @@ pub(super) fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> Track {
         label(b.c, b.f, &text, at, 14., theme.ink, w - 200 - x);
         b.volume(w - 190, y, 92, p);
         track
+    }
+}
+
+fn full_screen(b: &mut Bar, p: &Player, w: i32, y: i32) {
+    let full = rect(w - 46, y - 16, 32, 32);
+    if p.ui.preferences.shows(K::F) {
+        b.flat(full, Icon::Full, Action::Key(K::F), false);
     }
 }
 

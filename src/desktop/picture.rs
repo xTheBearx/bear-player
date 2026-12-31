@@ -322,7 +322,8 @@ fn blocks(tag: [u8; 6], w: usize, h: usize) -> (bear_player::Planes, Vec<u8>) {
                 if tag[0] == 8 {
                     out.push(v as u8)
                 } else {
-                    let v = ((v << 8 | i * 7 % 256) >> (16 - tag[0])) as u16;
+                    let sample = (v << 8) | (i * 7 % 256);
+                    let v = (sample >> (16 - tag[0])) as u16;
                     out.extend(v.to_le_bytes())
                 }
             }

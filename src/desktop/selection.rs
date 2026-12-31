@@ -65,6 +65,8 @@ impl Rows {
     }
 }
 
+type Click = Option<Action>;
+
 impl Player {
     fn visible_rows(&self) -> Vec<usize> {
         let mut rows = self.list.iter().enumerate();
@@ -74,7 +76,12 @@ impl Player {
     }
 
     pub(super) fn select_all(&mut self) {
-        if self.ui.facts || self.ui.collapsed && !self.ui.full {
+        let rows = self
+            .ui
+            .buttons
+            .iter()
+            .any(|v| matches!(v.1, Action::Track(_)));
+        if !rows {
             return;
         }
         let visible = self.visible_rows();
@@ -85,7 +92,8 @@ impl Player {
         rows.active = true;
     }
 
-    pub(super) fn row_click(&mut self, i: usize, mods: Mod, double: bool) -> Option<Action> {
+    pub(super) fn row_click(&mut self, i: usize, held: (Mod, bool)) -> Click {
+        let (mods, double) = held;
         let ctrl = mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
         let shift = mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         let rows = if shift {

@@ -107,7 +107,7 @@ fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
     }
     let mut title = Title::default();
     let mut elapsed = 0.;
-    for (i, p) in parts.chunks_exact(4).enumerate() {
+    for (i, p) in parts.as_chunks::<4>().0.iter().enumerate() {
         let chain = u16at(p, 0)?;
         let program = u16at(p, 2)?;
         if chain == 0 || chain > u16at(pgci, 0)? {
@@ -132,7 +132,10 @@ fn parse(b: &[u8], n: usize, angle: usize) -> Option<Title> {
             return None;
         }
         title.chapters.push((elapsed, format!("Chapter {}", i + 1)));
-        let mut cells = info[(first - 1) * 24..(last - 1) * 24].chunks_exact(24);
+        let mut cells = info[(first - 1) * 24..(last - 1) * 24]
+            .as_chunks::<24>()
+            .0
+            .iter();
         while let Some(mut c) = cells.next() {
             // An angle block is a set of alternatives, not consecutive
             // playback time. Never concatenate interleaved sector ranges.
@@ -632,7 +635,7 @@ impl MenuOverlay {
         let mut colors = [[0; 3]; 16];
         for (rgb, c) in colors
             .iter_mut()
-            .zip(chain.get(0xa4..0xe4)?.chunks_exact(4))
+            .zip(chain.get(0xa4..0xe4)?.as_chunks::<4>().0.iter())
         {
             let y = 298 * (i32::from(c[1]) - 16) + 128;
             let cr = i32::from(c[2]) - 128;
@@ -840,14 +843,16 @@ fn collect_menu(
             continue;
         }
         let navigation = std::cell::OnceCell::new();
-        for (sector_no, sector) in data.chunks_exact(2048).enumerate() {
+        for (sector_no, sector) in data.as_chunks::<2048>().0.iter().enumerate() {
             if sector.get(38..45) != Some(&[0, 0, 1, 0xbf, 3, 0xd4, 0]) || sector[0x8e] & 3 == 0 {
                 continue;
             }
             let mut buttons = Vec::new();
             let mut highlights = Vec::new();
             for (i, b) in sector[0xbb..]
-                .chunks_exact(18)
+                .as_chunks::<18>()
+                .0
+                .iter()
                 .take((sector[0x9e] & 63).min(36) as usize)
                 .enumerate()
             {
@@ -927,7 +932,9 @@ fn collect_menu(
                 let start = sector_no * 2048;
                 let remaining = &data[start..];
                 let end = remaining
-                    .chunks_exact(2048)
+                    .as_chunks::<2048>()
+                    .0
+                    .iter()
                     .skip(1)
                     .position(|s| {
                         s[38..45] == [0, 0, 1, 0xbf, 3, 0xd4, 0]

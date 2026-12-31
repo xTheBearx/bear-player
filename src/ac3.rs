@@ -632,7 +632,12 @@ pub(super) fn dependent(data: &[u8]) -> bool {
 /// digital output have it second.
 pub(super) fn ordered(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     if data.starts_with(&[0x77, 0x0b]) {
-        return data.chunks_exact(2).flat_map(|w| [w[1], w[0]]).collect();
+        return data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|w| [w[1], w[0]])
+            .collect();
     }
     data.into()
 }

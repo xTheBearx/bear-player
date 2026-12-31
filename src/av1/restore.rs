@@ -104,7 +104,14 @@ pub fn filter(
             }
             // Gather the stripe with three samples on every side.
             let w = x1 - x0;
-            for (i, line) in t.source.chunks_exact_mut(WIDE).take(lines + 6).enumerate() {
+            for (i, line) in t
+                .source
+                .as_chunks_mut::<WIDE>()
+                .0
+                .iter_mut()
+                .take(lines + 6)
+                .enumerate()
+            {
                 let at = (y as isize + i as isize - 3).clamp(0, height as isize - 1);
                 let row = if at < start {
                     before.row(at.max(start - 2) as usize)
@@ -196,7 +203,7 @@ vectorized! {
         let limit = (1 << (depth + 8 - first)) - 1 - offset;
         let half = 1 << first >> 1;
         let f = taps[1];
-        for (o, s) in middle.chunks_exact_mut(WIDE).zip(src.chunks_exact(WIDE)).take(h + 6) {
+        for (o, s) in middle.as_chunks_mut::<WIDE>().0.iter_mut().zip(src.as_chunks::<WIDE>().0.iter()).take(h + 6) {
             let s = &s[..w + 6];
             for (x, o) in o[..w].iter_mut().enumerate() {
                 let s: &[u16; 7] = s[x..x + 7].try_into().unwrap();
@@ -239,7 +246,7 @@ vectorized! {
             let n_wide = w + 6;
             squares[..n_wide].fill(0);
             sums[..n_wide].fill(0);
-            for line in src[top * WIDE..].chunks_exact(WIDE).take(2 * R + 1) {
+            for line in src[top * WIDE..].as_chunks::<WIDE>().0.iter().take(2 * R + 1) {
                 for ((q, s), &v) in squares[..n_wide]
                     .iter_mut().zip(&mut sums[..n_wide]).zip(&line[..n_wide]) {
                     *q += v as u32 * v as u32;

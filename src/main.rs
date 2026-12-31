@@ -362,7 +362,9 @@ fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
     sdl2::hint::set("SDL_SCREENSAVER_INHIBIT_ACTIVITY_NAME", "Playing a video");
     let ctx = sdl2::init()?;
     let video = ctx.video()?;
-    let mut window = window::create(&video)?;
+    let window = window::create(&video)?;
+    #[cfg(not(windows))]
+    let mut window = window;
     // Windows takes the icon of the program file, which has more sizes.
     #[cfg(not(windows))]
     if let Some((mut rgba, n)) = desktop::icon()

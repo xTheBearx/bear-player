@@ -253,7 +253,7 @@ impl Code {
         let n = split.len() / 2 + 1;
         let mut weight = [0u32; 24];
         weight[n] = 256;
-        for (i, (pair, &p)) in split.chunks_exact(2).zip(model).enumerate() {
+        for (i, (pair, &p)) in split.as_chunks::<2>().0.iter().zip(model).enumerate() {
             let w = weight[n + i];
             weight[pair[0] as usize] = ((w * p as u32) >> 8).max(1);
             weight[pair[1] as usize] = ((w * (255 - p as u32)) >> 8).max(1);

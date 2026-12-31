@@ -131,7 +131,9 @@ impl Font {
             }
             let raw = part(texts, short(row, 10)?, short(row, 8)?.min(512))?;
             let words: Vec<u16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| u16::from_be_bytes([v[0], v[1]]))
                 .collect();
             String::from_utf16(&words).ok()
@@ -653,7 +655,7 @@ impl Run<'_> {
                 22 => self.start(*s.last()?, 0., pen)?,
                 4 => self.start(0., *s.last()?, pen)?,
                 5 => {
-                    for v in s.chunks_exact(2) {
+                    for v in s.as_chunks::<2>().0.iter() {
                         self.line(v[0], v[1], pen)?
                     }
                 }
@@ -667,8 +669,8 @@ impl Run<'_> {
                     }
                 }
                 8 | 24 => {
-                    for v in s.chunks_exact(6) {
-                        self.curve(v.try_into().ok()?, pen)?
+                    for v in s.as_chunks::<6>().0.iter() {
+                        self.curve(*v, pen)?
                     }
                     if op == 24 && n % 6 == 2 {
                         self.line(s[n - 2], s[n - 1], pen)?
@@ -676,7 +678,7 @@ impl Run<'_> {
                 }
                 25 => {
                     let (lines, last) = s.split_at(n.checked_sub(6)?);
-                    for v in lines.chunks_exact(2) {
+                    for v in lines.as_chunks::<2>().0.iter() {
                         self.line(v[0], v[1], pen)?
                     }
                     self.curve(last.try_into().ok()?, pen)?
@@ -686,7 +688,7 @@ impl Run<'_> {
                         1 => (s[0], &s[1..]),
                         _ => (0., &s[..]),
                     };
-                    for v in rest.chunks_exact(4) {
+                    for v in rest.as_chunks::<4>().0.iter() {
                         let side = std::mem::take(&mut side);
                         self.curve(
                             if op == 26 {
@@ -701,7 +703,7 @@ impl Run<'_> {
                 30 | 31 => {
                     let mut across = op == 31;
                     let count = n / 4;
-                    for (k, v) in s.chunks_exact(4).enumerate() {
+                    for (k, v) in s.as_chunks::<4>().0.iter().enumerate() {
                         let last = if k + 1 == count && n % 4 == 1 {
                             s[n - 1]
                         } else {

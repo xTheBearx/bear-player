@@ -40,9 +40,9 @@ Source: "..\target\release\bear-player.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"
 Source: "..\README.md"; DestDir: "{app}"
-Source: "..\DECODERS.md"; DestDir: "{app}"
-Source: "..\STANDARDS.md"; DestDir: "{app}"
-Source: "..\ROADMAP.md"; DestDir: "{app}"
+Source: "..\docs\DECODERS.md"; DestDir: "{app}"
+Source: "..\docs\STANDARDS.md"; DestDir: "{app}"
+Source: "..\docs\ROADMAP.md"; DestDir: "{app}"
 Source: "bindings.txt"; DestDir: "{app}\examples"
 [Icons]
 Name: "{userprograms}\Bear Player"; Filename: "{app}\bear-player.exe"

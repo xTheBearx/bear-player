@@ -4,8 +4,10 @@ use super::*;
 mod guard;
 mod routing;
 
+type Done = Result<(), String>;
+
 impl Player {
-    pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
+    pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Done {
         if self.defer_queue_action(a) || guard::stale(a, self.ui.menu) {
             return Ok(());
         }
@@ -14,30 +16,36 @@ impl Player {
         {
             return Ok(());
         }
-        if matches!(
-            a,
-            Action::Clear | Action::Remove | Action::Drop(_) | Action::Sort(_)
-        ) && !self.list.is_empty()
-        {
-            self.cancel_import();
-            self.record_edit();
-        }
+        self.before_queue_edit(a);
         let page = self.ui.page;
         let old = self.ui.menu.take();
         self.ui.page = 0;
-        if old == Some(Menu::Playlist) && !matches!(a, Action::Keep | Action::Playlist(_)) {
+        let keep = matches!(a, Action::Keep | Action::Playlist(_));
+        if old == Some(Menu::Playlist) && !keep {
             self.ui.pending_playlist = None;
         }
 
-        if matches!(
-            a,
-            Action::Drop(_) | Action::Filter(_) | Action::Sort(_) | Action::Revision(_)
-        ) {
+        self.dispatch(a, c, (old, page))?;
+        self.finish_action(a, old);
+        Ok(())
+    }
+
+    fn before_queue_edit(&mut self, a: Action) {
+        use Action::{Clear, Drop, Filter, Remove, Revision, Sort};
+        let changed = matches!(a, Clear | Remove | Drop(_) | Sort(_));
+        if changed && !self.list.is_empty() {
+            self.cancel_import();
+            self.record_edit();
+        }
+        if matches!(a, Drop(_) | Filter(_) | Sort(_) | Revision(_)) {
             self.ui.rows = Default::default();
         }
-        self.dispatch(a, c, (old, page))?;
+    }
+
+    fn finish_action(&mut self, a: Action, old: Option<Menu>) {
         // The sound can be paused or moved while it is compared.
-        if old == Some(Menu::Sound) && matches!(a, Action::Key(_) | Action::Skip(_)) {
+        let playback = matches!(a, Action::Key(_) | Action::Skip(_));
+        if old == Some(Menu::Sound) && playback {
             self.ui.menu = old
         }
         if self.ui.menu != old {
@@ -50,7 +58,6 @@ impl Player {
         } else if matches!(a, Action::Choose(..)) {
             self.ui.beside.select(None)
         }
-        Ok(())
     }
 
     fn close_preview(&mut self, old: Option<Menu>) {
@@ -77,6 +84,12 @@ impl Player {
                 self.ui.lib.filter = kind;
                 self.ui.offset = 0
             }
+            _ => self.saved_action(a),
+        }
+    }
+
+    fn saved_action(&mut self, a: Action) {
+        match a {
             Action::Name(smart) => {
                 self.ui.lib.smart = smart;
                 self.ui.lib.input.clear();
@@ -240,7 +253,9 @@ impl Player {
             _ => unreachable!("wrong caption_action action"),
         }
     }
+}
 
+impl Player {
     fn window_action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
         match a {
             Action::Key(K::Y) => {
@@ -385,7 +400,8 @@ impl Player {
             }
             Action::ToggleQueue | Action::Details if self.ui.full => {
                 let facts = matches!(a, Action::Details);
-                self.ui.over = Some(facts).filter(|_| self.ui.over != Some(facts));
+                let show = self.ui.over != Some(facts);
+                self.ui.over = show.then_some(facts);
                 self.ui.scroll = 0
             }
             Action::ToggleQueue => {
@@ -427,14 +443,23 @@ impl Player {
                 }
             }
             Action::Chapter(i) => {
-                if let Some((t, _)) = self.media.as_ref().and_then(|m| m.chapters.get(i)) {
+                let current = self.media.as_ref();
+                if let Some((t, _)) = current.and_then(|m| m.chapters.get(i)) {
                     self.seek(*t)
                 }
             }
             Action::Reload => self.reload(),
             Action::Repair(choice) => self.mend(choice),
+            _ => self.edit_queue(a),
+        }
+    }
+
+    fn edit_queue(&mut self, a: Action) {
+        match a {
             Action::Clear => self.clear(),
-            Action::Remove if self.ui.rows.count() > 0 => self.remove_selection(),
+            Action::Remove if self.ui.rows.count() > 0 => {
+                self.remove_selection();
+            }
             Action::Remove if !self.list.is_empty() => {
                 self.remember();
                 let paused = !self.playing;
@@ -454,8 +479,7 @@ impl Player {
                 }
             }
             Action::Drop(_) | Action::Remove => (),
-
-            _ => unreachable!("wrong queue_action action"),
+            _ => unreachable!("wrong edit_queue action"),
         }
     }
 }

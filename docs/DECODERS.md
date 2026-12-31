@@ -1,6 +1,6 @@
 # Decoder scope and verification
 
-See the [playback table](#playback) for supported file types and the [user guide](README.md#playback) for opening media. The software decoders are written in Rust. Playback does not require FFmpeg, libVLC or a system codec pack. SDL handles presentation and audio output.
+See the [playback table](#playback) for supported file types and the [user guide](../README.md#playback) for opening media. The software decoders are written in Rust. Playback does not require FFmpeg, libVLC or a system codec pack. SDL handles presentation and audio output.
 
 ## Audio
 
@@ -63,7 +63,7 @@ No code of another decoder is linked, but not everything was written from the st
 - **Tables.** The numbers listed below were transcribed and reformatted from table files of FFmpeg and x264. Tables of the formats in the next point, such as `src/mpeg4_vlc.txt` and `src/demux/avci.txt`, come at least in part from FFmpeg too.
 - **Source code read as a reference.** These parts were written with the C source of FFmpeg open, to match its results and the faults of old encoders: `src/mpeg4` (MPEG-4 Part 2, MS-MPEG4, Windows Media Video 7 and 8, H.263), `src/vp6`, `src/camera` with the MXF and DV readers (ProRes, DNxHD, DV), `src/dts` and the data partitioning of H.264. They are written anew in Rust with a structure of their own. They were not compared line by line, so parts of them may count as adapted from FFmpeg.
 
-FFmpeg is under the GNU LGPL, version 2.1 or later, and x264 under the GNU GPL, version 2 or later. Bear Player is under the GNU GPL, version 3 or later, which both permit. [THIRD-PARTY.txt](THIRD-PARTY.txt) names their authors. The [standards index](STANDARDS.md) links to the specifications.
+FFmpeg is under the GNU LGPL, version 2.1 or later, and x264 under the GNU GPL, version 2 or later. Bear Player is under the GNU GPL, version 3 or later, which both permit. [THIRD-PARTY.txt](../THIRD-PARTY.txt) names their authors. The [standards index](STANDARDS.md) links to the specifications.
 
 | Numerical data | Specification and transcription reference |
 |---|---|
@@ -946,7 +946,7 @@ own full decode.
 | SRT, WebVTT, SSA, ASS | External UTF-8 cues with selected ASS and SSA style fields. Same-stem sidecars are detected. Drop a subtitle file to select it |
 | SUP and IDX/SUB | External Blu-ray PGS display sets and the first DVD VobSub track. Use the IDX file with its matching SUB file |
 
-Audio is decoded to mono or stereo. Video is displayed at 8 bits per channel, with HDR mapped to standard range. The player supports MP4 tx3g and Matroska UTF-8, ASS and SSA text captions. See [DVD folders](README.md#dvd-folders) for disc navigation. Video decoding on the graphics card is optional. Bear Player does not transcode files.
+Audio is decoded to mono or stereo. Video is displayed at 8 bits per channel, with HDR mapped to standard range. The player supports MP4 tx3g and Matroska UTF-8, ASS and SSA text captions. See [DVD folders](../README.md#dvd-folders) for disc navigation. Video decoding on the graphics card is optional. Bear Player does not transcode files.
 
 ### Standalone images
 

@@ -28,32 +28,28 @@ pub(super) fn draw(b: &mut Bar, p: &Player, w: i32) {
     }
     for (slot, index) in visible.enumerate() {
         let x = slot as i32 * WIDTH;
-        let area = rect(x, TOP, WIDTH, TAB_ROW);
-        let active = chosen == index;
-        let ink = if active || area.contains_point(b.mouse) {
-            t.ink
-        } else {
-            t.muted
-        };
-        if active {
-            fill(b.c, area, t.chrome);
-            fill(b.c, rect(x, TOP, WIDTH, 2), t.accent);
-        } else if area.contains_point(b.mouse) {
-            fill(b.c, area, t.hover);
-        }
-        label(
-            b.c,
-            b.f,
-            all[index].0,
-            (x + 9, TOP + 18),
-            TEXT,
-            ink,
-            WIDTH - 40,
-        );
-        b.buttons.push((area, Action::Tab(Some(index))));
-        let close = rect(area.right() - 26, TOP + 2, 24, TAB_ROW - 4);
-        b.cross(close, Action::CloseTab(index));
+        tab(b, x, (index, all[index].0), chosen == index);
     }
+}
+
+fn tab(b: &mut Bar, x: i32, (index, name): (usize, &str), active: bool) {
+    let t = b.theme;
+    let area = rect(x, TOP, WIDTH, TAB_ROW);
+    let ink = if active || area.contains_point(b.mouse) {
+        t.ink
+    } else {
+        t.muted
+    };
+    if active {
+        fill(b.c, area, t.chrome);
+        fill(b.c, rect(x, TOP, WIDTH, 2), t.accent);
+    } else if area.contains_point(b.mouse) {
+        fill(b.c, area, t.hover);
+    }
+    label(b.c, b.f, name, (x + 9, TOP + 18), TEXT, ink, WIDTH - 40);
+    b.buttons.push((area, Action::Tab(Some(index))));
+    let close = rect(area.right() - 26, TOP + 2, 24, TAB_ROW - 4);
+    b.cross(close, Action::CloseTab(index));
 }
 
 #[test]

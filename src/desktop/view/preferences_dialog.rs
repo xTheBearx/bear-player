@@ -62,13 +62,16 @@ fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
     } else {
         look::frame(b.c, search, b.theme.edge);
     }
-    b.theme.icon(b.c, Icon::Find, x + 13, y + 13, b.theme.muted);
+    b.theme
+        .icon(b.c, Icon::Find, (x + 13, y + 13), b.theme.muted);
     let (hint, ink) = if prefs.query.is_empty() {
         ("Search settings", b.theme.muted)
     } else {
         (prefs.query.as_str(), b.theme.ink)
     };
     label(b.c, b.f, hint, (x + 26, y + 17), TEXT, ink, 129);
+    b.labels.mark(b.buttons.len(), "Search settings", false);
+    b.labels.focused(b.buttons.len(), prefs.searching);
     b.buttons.push((search, Pref(Change::Search)));
     let Some(Menu::Preferences(current)) = p.ui.menu else {
         return;
@@ -78,6 +81,7 @@ fn categories(b: &mut Bar, p: &Player, area: Rect, pages: &[(Page, &str)]) {
         let selected = *target == current.category();
         let ink = row_color(b, slot, selected);
         label(b.c, b.f, name, (x + 9, slot.y() + 18), TEXT, ink, 148);
+        b.labels.mark(b.buttons.len(), name, selected);
         b.buttons.push((slot, Pref(Change::Go(*target))));
     }
 }
@@ -127,6 +131,7 @@ fn rows_at(b: &mut Bar, p: &Player, at: Point, rest: Rows<'_>) -> OpenList {
         let top = y + 12 + (i % 13) as i32 * step;
         let r = rect(left, top, width, step.min(28));
         let focus = i == prefs.focus && !prefs.searching;
+        b.labels.focused(b.buttons.len(), focus);
         if let Pref(Change::List(choice)) = *action {
             let slot = field(b, r, (name, choice), (d, &p.ui.pills[4]));
             if let Some((open, cursor)) = prefs.listed
@@ -182,16 +187,10 @@ fn field(
     look::frame(b.c, at, b.theme.edge);
     let ink = b.theme.ink;
     let inset = swatch(b, at, choice, picked);
-    label(
-        b.c,
-        b.f,
-        &labels[picked],
-        (x + inset, y + 4),
-        TEXT,
-        ink,
-        208,
-    );
-    b.theme.icon(b.c, Icon::Down, at.right() - 14, y, ink);
+    b.labels.choice(b.buttons.len(), name, &labels[picked]);
+    let name = &labels[picked];
+    label(b.c, b.f, name, (x + inset, y + 4), TEXT, ink, 208);
+    b.theme.icon(b.c, Icon::Down, (at.right() - 14, y), ink);
     b.buttons.push((at, Pref(Change::List(choice))));
     at
 }
@@ -244,6 +243,8 @@ fn popup(b: &mut Bar, r: Rect, choice: Choice, cursor: usize) {
             color,
             195,
         );
+        b.labels.mark(b.buttons.len(), name, i == cursor);
+        b.labels.focused(b.buttons.len(), i == cursor);
         b.buttons.push((at, Pref(Change::Pick(choice, i))));
     }
 }
@@ -270,7 +271,7 @@ fn preview(b: &mut Bar, (x, y): (i32, i32), d: &Draft) {
         .into_iter()
         .enumerate()
     {
-        theme.icon(b.c, icon, x + 22 + 32 * i as i32, middle, theme.ink);
+        theme.icon(b.c, icon, (x + 22 + 32 * i as i32, middle), theme.ink);
     }
     fill(b.c, rect(x + 120, middle - 1, 398, 3), theme.outline);
     fill(b.c, rect(x + 120, middle - 1, 154, 3), theme.accent);
@@ -312,6 +313,7 @@ fn apply_button(b: &mut Bar, p: &Player, r: Rect) {
             b.theme.on_state,
             65,
         );
+        b.labels.mark(b.buttons.len(), text, false);
         b.buttons.push((r, Pref(Change::Apply)));
     } else {
         let name = if prefs.saving {

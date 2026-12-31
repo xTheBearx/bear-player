@@ -1,10 +1,11 @@
 //! Deliver platform accessibility requests on the SDL event thread.
 
 use super::*;
-use accesskit::{
-    Action as Request, ActionData, ActionHandler, ActionRequest, ActivationHandler, NodeId,
-    TreeUpdate,
-};
+use accesskit::{Action as Request, ActionData, ActionHandler, ActionRequest};
+use accesskit::{ActivationHandler, NodeId, TreeUpdate};
+use dials::Dial;
+use manual::Target;
+use preferences::Change;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -60,8 +61,12 @@ impl Bridge {
         let handler = SendRequest(tx);
         let video = c.window().subsystem().current_video_driver();
         #[cfg(target_os = "linux")]
-        let adapter =
-            (video != "dummy").then(|| Adapter::new(listening.clone(), handler, listening.clone()));
+        let adapter = if video == "dummy" {
+            None
+        } else {
+            let on = listening.clone();
+            Some(Adapter::new(on, handler, listening.clone()))
+        };
         #[cfg(windows)]
         let adapter = platform(c, video, listening.clone(), handler);
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -98,7 +103,8 @@ impl Bridge {
         }
         while let Ok(request) = self.requests.try_recv() {
             let id = request.target_node;
-            let Some((_, index)) = self.targets.iter().find(|v| v.0 == id) else {
+            let hit = self.targets.iter().find(|v| v.0 == id);
+            let Some((_, index)) = hit else {
                 continue;
             };
             if let Err(e) = deliver(p, c, *index, request) {
@@ -159,12 +165,8 @@ fn deliver(
         return Ok(());
     }
     match r.action {
-        Request::Focus => p.ui.set_cursor(Some(index)),
-        Request::Click
-            if !matches!(a, Action::Field | Action::Seek) && tree::range(p, a).is_none() =>
-        {
-            p.action(a, c)?
-        }
+        Request::Focus => focus(p, index, a),
+        Request::Click if tree::clickable(a) => p.action(a, c)?,
         Request::Increment => adjust(p, a, 1.),
         Request::Decrement => adjust(p, a, -1.),
         Request::SetValue => set(p, a, r.data),
@@ -173,15 +175,53 @@ fn deliver(
     Ok(())
 }
 
+fn focus(p: &mut Player, i: usize, a: Action) {
+    p.ui.set_cursor(Some(i));
+    p.ui.rows.active = false;
+    match a {
+        Action::Manual(Target::Search) => {
+            p.ui.manual.focus = manual::Focus::Search;
+        }
+        Action::Manual(Target::Article) => {
+            p.ui.manual.focus = manual::Focus::Article;
+        }
+        Action::Preference(Change::Search) => p.ui.preferences.searching = true,
+        Action::Track(row) => {
+            p.ui.rows.active = true;
+            p.ui.rows.cursor = Some(row);
+        }
+        Action::Slide(d) => p.ui.focus = Some(d),
+        Action::Interval => p.ui.focus = Some(Dial::Interval),
+        Action::Line => p.ui.focus = Some(Dial::Band(p.band())),
+        _ => p.ui.focus = None,
+    }
+}
+
 fn adjust(p: &mut Player, a: Action, step: f64) {
     if let Some((now, _, _, by)) = tree::range(p, a) {
         set(p, a, Some(ActionData::NumericValue(now + by * step)));
     }
 }
 
+fn replace(p: &mut Player, a: Action, s: &str) {
+    if s.len() > 8192 || s.chars().any(char::is_control) {
+        return;
+    }
+    match a {
+        Action::Field => p.ui.replace_field(s),
+        Action::Manual(Target::Search) => p.ui.manual.edit(s, true),
+        Action::Preference(Change::Search) if s.len() < 160 => {
+            p.ui.preferences.searching = true;
+            p.ui.preferences.query.clear();
+            p.preference_text(s);
+        }
+        _ => (),
+    }
+}
+
 fn set(p: &mut Player, a: Action, data: Option<ActionData>) {
-    if let (Action::Field, Some(ActionData::Value(s))) = (a, &data) {
-        p.ui.replace_field(s);
+    if let Some(ActionData::Value(s)) = &data {
+        replace(p, a, s);
         return;
     }
     let Some(ActionData::NumericValue(v)) = data else {
@@ -199,7 +239,7 @@ fn set(p: &mut Player, a: Action, data: Option<ActionData>) {
         Action::Seek => p.seek(value),
         Action::Interval => p.set_interval(value.round() as usize),
         Action::Slide(d) => p.turn(d, value.round() as i32),
-        Action::Line => p.turn(dials::Dial::Band(p.band()), value.round() as i32),
+        Action::Line => p.turn(Dial::Band(p.band()), value.round() as i32),
         _ => (),
     }
 }
@@ -225,6 +265,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     assert_eq!(p.volume, 0.45);
     p.volume = saved;
     check_dialog(p, c, f);
+    check_help(p, c, f);
     p.ui.labels.enabled = false;
 }
 
@@ -251,4 +292,26 @@ fn check_dialog(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     assert_eq!(p.ui.url, "été");
     p.ui.url = saved;
     p.action(Action::Hide, c).unwrap();
+}
+
+#[cfg(test)]
+fn check_help(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
+    use accesskit::Role;
+    let initial = std::mem::take(&mut p.ui.manual);
+    p.action(Action::Menu(Menu::Guide), c).unwrap();
+    view::draw(c, f, p).unwrap();
+    let mut targets = vec![];
+    let tree = tree::build(p, &mut targets);
+    let search = tree.nodes.iter().find(|v| v.0 == tree.focus).unwrap();
+    assert_eq!(search.1.role(), Role::TextInput);
+    assert_eq!(search.1.label(), Some("Search help"));
+    assert!(tree.nodes.iter().any(|v| v.1.role() == Role::ListItem));
+    let target = Action::Manual(Target::Search);
+    replace(p, target, "all keys");
+    assert_eq!(p.ui.manual.query, "all keys");
+    assert!(!p.ui.manual.topics.is_empty());
+    replace(p, target, "forbidden\n");
+    assert_eq!(p.ui.manual.query, "all keys");
+    p.action(Action::Manual(Target::Close), c).unwrap();
+    p.ui.manual = initial;
 }

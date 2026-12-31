@@ -124,7 +124,7 @@ pub fn pgs(mut b: &[u8]) -> Option<Vec<Bitmap>> {
                 let mut table = palettes
                     .get(&key)
                     .map_or([[0; 4]; 256], |v: &Arc<Palette>| **v);
-                for p in data.get(2..)?.chunks_exact(5) {
+                for p in data.get(2..)?.as_chunks::<5>().0.iter() {
                     let y = (p[1] as i32 - 16) * 298;
                     let v = p[2] as i32 - 128;
                     let u = p[3] as i32 - 128;

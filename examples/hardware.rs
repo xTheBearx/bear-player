@@ -46,7 +46,7 @@ fn difference(a: &[u8], b: &[u8], wide: bool) -> usize {
         return steps.max().unwrap_or(0) as usize;
     }
     let get = |v: &[u8]| u16::from_le_bytes([v[0], v[1]]);
-    let pairs = a.chunks_exact(2).zip(b.chunks_exact(2));
+    let pairs = a.as_chunks::<2>().0.iter().zip(b.as_chunks::<2>().0.iter());
     let steps = pairs.map(|(a, b)| get(a).abs_diff(get(b)));
     steps.max().unwrap_or(0) as usize
 }

@@ -39,7 +39,11 @@ fn decoder_double_click_cannot_confirm() {
 }
 
 /// Share the SDL driver's single thread with the transport exercise.
-pub(in crate::desktop) fn dialog_actions(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+pub(in crate::desktop) fn dialog_actions(
+    p: &mut Player,
+    c: &mut sdl2::render::WindowCanvas,
+    font: &Font,
+) {
     access::exercise(p, c, font);
     let ctx = c.window().subsystem().sdl();
     field_clicks(p, c, font);
@@ -55,7 +59,7 @@ pub(in crate::desktop) fn dialog_actions(p: &mut Player, c: &mut WindowCanvas, f
             (K::Q, Mod::LCTRLMOD),
             (K::Space, Mod::NOMOD),
         ] {
-            let result = key(p, c, k, held, &ctx, typing(Some(menu))).unwrap();
+            let result = key(p, c, (k, held), &ctx).unwrap();
             assert!(matches!(result, Input::Consumed), "{menu:?} {k}");
         }
         assert_eq!(p.list.len(), count);
@@ -81,6 +85,10 @@ fn dialog_boundary_blocks_stale_clicks_and_drops() {
         window_id: 1,
         filename: "example.mkv".into(),
     };
+    check_modal_inputs(click, drop);
+}
+
+fn check_modal_inputs(click: Event, drop: Event) {
     let mut ui = Desktop::default();
     for menu in [
         Menu::Decoder(1),
@@ -134,10 +142,9 @@ fn field_clicks(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
 }
 
 fn check_submit(p: &Player, menu: Menu) {
-    let regular =
-        p.ui.buttons
-            .iter()
-            .filter(|b| matches!(b.1, Action::Connect(false) | Action::Store(_)));
+    use Action::{Connect, Store};
+    let buttons = p.ui.buttons.iter();
+    let regular = buttons.filter(|b| matches!(b.1, Connect(false) | Store(_)));
     match menu {
         Menu::Network => {
             assert_eq!(regular.count(), 1);
@@ -175,7 +182,7 @@ fn focus_controls(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     view::draw(c, font, p).unwrap();
     let mut found = [false; 7];
     for _ in 0..24 {
-        let _ = key(p, c, K::Tab, Mod::NOMOD, &ctx, false).unwrap();
+        let _ = key(p, c, (K::Tab, Mod::NOMOD), &ctx).unwrap();
         let Some((_, a)) = p.ui.focused_control() else {
             panic!("Tab must focus a visible control");
         };

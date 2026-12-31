@@ -14,6 +14,7 @@ import os
 import subprocess as sp
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -662,13 +663,23 @@ def align(a, b):
     return float(np.sum(x * y) / den), lag, float(np.sqrt(np.sum(x * x) / (np.sum(y * y) or 1)))
 
 
-def print_results(results):
+REFERENCE = Path(__file__).resolve().parents[1] / "data/baselines/compat.json"
+
+
+def print_results(results, expected=None):
     for r in results:
         state = "skip" if r.get("skipped") else "ok  " if r["ok"] else "FAIL"
         note = r.get("skipped") or r.get("error") or ""
         quality = " ".join(f"{k}={r[k]}" for k in ("psnr", "corr", "lag", "gain") if k in r)
         print(f"{state} {r['name']:28} {quality}  {note}")
-    failed = [r["name"] for r in results if not r["ok"] and not r.get("skipped")]
+    failed = not results or any(
+        not r["ok"] or r.get("skipped") for r in results
+    )
+    if expected is not None:
+        missing = Counter(expected) - Counter(r["name"] for r in results)
+        for name, count in missing.items():
+            print(f"FAIL missing reference case {name} ({count})")
+        failed = failed or bool(missing)
     print(f"\n{sum(r['ok'] for r in results)} of {len(results)} play correctly")
     return bool(failed)
 
@@ -689,7 +700,8 @@ def main():
     jobs = int(os.environ.get("JOBS") or os.cpu_count())
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(lambda c: compare(c, Path(folder)), cases))
-    failed = print_results(results)
+    expected = None if args or files else json.loads(REFERENCE.read_text())
+    failed = print_results(results, expected)
     if dest:
         Path(dest).write_text(json.dumps(results, indent=1))
     return bool(failed)

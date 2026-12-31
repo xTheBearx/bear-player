@@ -94,7 +94,7 @@ fn columns<const T: usize, const N: usize, S: Sample>(
     for (y, o) in out.chunks_mut(ROW).take(h).enumerate() {
         let from = &src[y * stride..];
         let lines: [&[S]; T] = std::array::from_fn(|t| &from[t * step..][..w]);
-        for (x, o) in o[..w].chunks_exact_mut(N).enumerate() {
+        for (x, o) in o[..w].as_chunks_mut::<N>().0.iter_mut().enumerate() {
             let mut sum = [0; N];
             for t in 0..T {
                 for (s, v) in sum.iter_mut().zip(&lines[t][x * N..][..N]) {
@@ -176,7 +176,13 @@ fn window<'a>(
     for i in (0..left).chain(right..w) {
         columns[i] = place(x + i as i32)
     }
-    for (i, row) in pad.chunks_exact_mut(ROW).take(h as usize).enumerate() {
+    for (i, row) in pad
+        .as_chunks_mut::<ROW>()
+        .0
+        .iter_mut()
+        .take(h as usize)
+        .enumerate()
+    {
         let mut at = y + i as i32;
         if let Some([_, b, _, d]) = clip {
             at = at.clamp(b, d - 1)
@@ -444,7 +450,7 @@ fn blend<const N: usize>(
             o[i] = (v + (1 << (shift - 2))) >> (shift - 1)
         }
     }
-    for (y, o) in out.chunks_exact_mut(SIDE).take(h).enumerate() {
+    for (y, o) in out.as_chunks_mut::<SIDE>().0.iter_mut().take(h).enumerate() {
         let (p, q) = (temp[y], temp[y + 1]);
         let mut line = [0i16; N];
         for i in 0..N {

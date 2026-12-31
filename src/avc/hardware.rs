@@ -254,13 +254,13 @@ impl Current {
     fn scales(&self, pps: &super::Pps, scan: bool) -> (Vec<u8>, Vec<u8>) {
         let (small, large) = &*pps.lists;
         let mut a = vec![0; 96];
-        for (list, out) in small.iter().zip(a.chunks_exact_mut(16)) {
+        for (list, out) in small.iter().zip(a.as_chunks_mut::<16>().0.iter_mut()) {
             for (i, &v) in list.iter().enumerate() {
                 out[if scan { i } else { ZIGZAG4[i] as usize }] = v
             }
         }
         let mut b = vec![0; 128];
-        for (list, out) in large.iter().zip(b.chunks_exact_mut(64)) {
+        for (list, out) in large.iter().zip(b.as_chunks_mut::<64>().0.iter_mut()) {
             for (i, &v) in list.iter().enumerate() {
                 out[if scan { i } else { ZIGZAG8[i] as usize }] = v
             }

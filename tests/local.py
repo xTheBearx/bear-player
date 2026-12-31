@@ -72,7 +72,7 @@ STEPS = [
     ("code map", [PY, "tools/code_map.py"], None, True, {}),
     (
         "source standard",
-        [PY, "tools/quality.py", str(DESIGN)],
+        [PY, "tools/quality.py", str(DESIGN), "--raw"],
         None if (DESIGN / "tools/check_standard.py").is_file()
         else "Bear Design checkout (set BEAR_DESIGN)",
         False,
@@ -80,7 +80,7 @@ STEPS = [
     ),
     (
         "lint",
-        [PY, "tools/lint.py"],
+        [PY, "tools/lint.py", "--raw"],
         None if lint.command() else lint.INSTALL,
         False,
         {},
@@ -167,18 +167,24 @@ def main():
         for s in STEPS
         if (not words or any(w in s[0] for w in words)) and (s[3] or "--quick" not in sys.argv)
     ]
+    if not chosen or any(
+        not any(word in step[0] for step in chosen) for word in words
+    ):
+        print("No matching check for one or more filters")
+        return 2
     if "--list" in sys.argv:
         for name, command, missing, _, _ in chosen:
             print(
                 f"{name:16} {' '.join(command)}" + (f"   (needs {missing})" if missing else "")
             )
         return 0
-    if not OLD:
-        print(f"Rust {MSRV} is not installed, so the current version is used")
+
     logs = ROOT / "target/local"
     logs.mkdir(parents=True, exist_ok=True)
     results = []
     for name, command, missing, _, more in chosen:
+        if not OLD and name in ("plain tests", "tests"):
+            missing = f"Rust {MSRV}"
         if missing:
             results.append(("skipped", name, f"needs {missing}"))
             continue
@@ -197,7 +203,9 @@ def main():
     print()
     for state, name, note in results:
         print(f"{state:8} {name:16} {note}")
-    return int(any(r[0] == "FAILED" for r in results))
+    if any(state == "FAILED" for state, _, _ in results):
+        return 1
+    return 2 if any(state == "skipped" for state, _, _ in results) else 0
 
 
 if __name__ == "__main__":

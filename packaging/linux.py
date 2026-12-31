@@ -82,9 +82,9 @@ MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mp
     shutil.copy2(binary, staging / "usr/bin/bear-player")
     for file in (
         "README.md",
-        "DECODERS.md",
-        "STANDARDS.md",
-        "ROADMAP.md",
+        "docs/DECODERS.md",
+        "docs/STANDARDS.md",
+        "docs/ROADMAP.md",
         "LICENSE",
         "THIRD-PARTY.txt",
         "packaging/bindings.txt",

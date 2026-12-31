@@ -113,7 +113,7 @@ impl Adaptive {
                 }
                 for j in 0..3 {
                     self.output[i + j] =
-                        ((src[pair.0 + j] as u16 + src[pair.1 + j] as u16 + 1) / 2) as u8;
+                        (src[pair.0 + j] as u16 + src[pair.1 + j] as u16).div_ceil(2) as u8;
                 }
             }
         }

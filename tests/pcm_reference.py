@@ -12,7 +12,7 @@ import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE = ROOT / "quality" / "pcm.json"
+REFERENCE = ROOT / "data" / "baselines" / "pcm.json"
 LENGTHS = (1, 2, 31, 257, 2047, 2048, 2049, 65537)
 
 

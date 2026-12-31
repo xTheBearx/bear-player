@@ -100,13 +100,17 @@ fn controls(b: &mut Bar, ui: &Desktop, fields: Rect) -> Rect {
         let pos = (x, r.center().y + 4);
         label(b.c, b.f, field.name(), pos, TEXT, b.theme.ink, 94);
         let index = cc.selected(field);
+        let first = b.buttons.len();
         if field.dropdown() {
             choice_button(b, r, &cc.field_label(field, index), field);
             swatch(b, r, field, index);
         } else {
             options(b, field, r, &ui.pills[2 + i]);
         }
-        focus(b, r, cc.editor.focus == Some(i));
+        let active = cc.editor.focus == Some(i);
+        let offset = if field.dropdown() { 0 } else { index };
+        b.labels.focused(first + offset, active);
+        focus(b, r, active);
     }
     row(cc.editor.focus.unwrap_or(0) as i32)
 }
@@ -155,7 +159,8 @@ fn choice_button(b: &mut Bar, r: Rect, name: &str, field: Field) {
     let width = r.width() as i32 - 57;
     label(b.c, b.f, name, (r.x() + 6, y + 4), TEXT, b.theme.ink, width);
     b.theme
-        .icon(b.c, Icon::Down, r.right() - 15, y, b.theme.ink);
+        .icon(b.c, Icon::Down, (r.right() - 15, y), b.theme.ink);
+    b.labels.choice(b.buttons.len(), field.name(), name);
     b.buttons.push((r, Action::Edit(Edit::Toggle(field))));
 }
 
@@ -187,19 +192,27 @@ fn dropdown(b: &mut Bar, cc: &Captions, r: Rect, cursor: usize) {
     for i in first..first + shown {
         let top = y + 1 + (i - first) as i32 * 22;
         let row = rect(r.x() + 1, top, w - 2 - margin, 22);
-        let theme = b.theme;
-        if cursor == i {
-            fill(b.c, row, theme.selection);
-            b.theme = theme.selected();
-        }
-        let pick = Action::Edit(Edit::Pick(field, i));
-        let name = cc.field_label(field, i).replace("    ", " ");
-        b.entry(row, &name, pick, i == cc.selected(field));
-        swatch(b, row, field, i);
-        b.theme = theme;
+        option(b, cc, row, (field, i, cursor));
     }
     let track = rect(r.right() - margin - 1, y + 1, margin, h - 2);
     b.scrollbar(track, first, shown, count);
+}
+
+type OptionRow = (Field, usize, usize);
+
+fn option(b: &mut Bar, cc: &Captions, row: Rect, item: OptionRow) {
+    let (field, i, cursor) = item;
+    let theme = b.theme;
+    if cursor == i {
+        fill(b.c, row, theme.selection);
+        b.theme = theme.selected();
+    }
+    let pick = Action::Edit(Edit::Pick(field, i));
+    let name = cc.field_label(field, i).replace("    ", " ");
+    b.labels.focused(b.buttons.len(), cursor == i);
+    b.entry(row, &name, pick, i == cc.selected(field));
+    swatch(b, row, field, i);
+    b.theme = theme;
 }
 
 #[test]

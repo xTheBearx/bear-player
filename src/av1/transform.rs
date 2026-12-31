@@ -462,7 +462,7 @@ pub fn walsh(values: &mut [i32; 32 * 32], out: &mut [u16], stride: usize, depth:
     };
     let limit = (1 << (depth + 5).max(15)) - 1;
     let mut t = [[0; 4]; 4];
-    for (row, v) in t.iter_mut().zip(values.chunks_exact_mut(4)) {
+    for (row, v) in t.iter_mut().zip(values.as_chunks_mut::<4>().0.iter_mut()) {
         *row = step([v[0], v[1], v[2], v[3]], 2).map(|v| v.clamp(-limit - 1, limit));
         v.fill(0);
     }

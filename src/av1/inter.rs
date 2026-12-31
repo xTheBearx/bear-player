@@ -603,7 +603,13 @@ fn window<'a>(
 fn copy_window(p: Plane<&[u16]>, at: [i64; 2], [w, h]: [usize; 2], edge: &mut [u16; EDGE * EDGE]) {
     let left = (-at[0]).clamp(0, w as i64) as usize;
     let have = (p.w as i64 - at[0].max(0)).clamp(0, (w - left) as i64) as usize;
-    for (i, line) in edge.chunks_exact_mut(EDGE).take(h).enumerate() {
+    for (i, line) in edge
+        .as_chunks_mut::<EDGE>()
+        .0
+        .iter_mut()
+        .take(h)
+        .enumerate()
+    {
         let y = (at[1] + i as i64).clamp(0, p.h as i64 - 1) as usize;
         let src = &p.row(y)[..p.w];
         line[..left].fill(src[0]);
@@ -741,7 +747,7 @@ vectorized! {
         a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], weights: [i32; 2], shift: u32, max: i32,
     ) {
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         for (o, (a, b)) in out.chunks_mut(stride).zip(lines).take(h) {
             for ((o, a), b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
                 let v = *a as i32 * weights[0] + *b as i32 * weights[1];
@@ -754,8 +760,8 @@ vectorized! {
         a: &[i16; ROW * ROW], b: &[i16; ROW * ROW], shift: u32, inverse: bool,
     ) {
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
-        for (m, (a, b)) in mask.chunks_exact_mut(ROW).zip(lines).take(h) {
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
+        for (m, (a, b)) in mask.as_chunks_mut::<ROW>().0.iter_mut().zip(lines).take(h) {
             for ((m, a), b) in m[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
                 let d = ((*a as i32 - *b as i32).abs() + half) >> shift;
                 let v = (38 + (d >> 4)).min(64) as u8;
@@ -769,7 +775,7 @@ vectorized! {
         sub: [usize; 2], shift: u32, max: i32,
     ) {
         let half = 1 << shift >> 1;
-        let lines = a.chunks_exact(ROW).zip(b.chunks_exact(ROW));
+        let lines = a.as_chunks::<ROW>().0.iter().zip(b.as_chunks::<ROW>().0.iter());
         let mut m = [0u8; ROW];
         for (y, (o, (a, b))) in out.chunks_mut(stride).zip(lines).take(h).enumerate() {
             mask_line(mask, y, sub, &mut m[..w]);
@@ -786,7 +792,7 @@ vectorized! {
         inter: &[u16; ROW * ROW], mask: &[u8; ROW * ROW], sub: [usize; 2],
     ) {
         let mut m = [0u8; ROW];
-        for (y, (o, p)) in out.chunks_mut(stride).zip(inter.chunks_exact(ROW)).take(h).enumerate() {
+        for (y, (o, p)) in out.chunks_mut(stride).zip(inter.as_chunks::<ROW>().0.iter()).take(h).enumerate() {
             mask_line(mask, y, sub, &mut m[..w]);
             for ((o, p), m) in o[..w].iter_mut().zip(&p[..w]).zip(&m[..w]) {
                 let m = *m as u32;
@@ -798,7 +804,7 @@ vectorized! {
         out: &mut [u16], stride: usize, w: usize, h: usize,
         other: &[u16; ROW * ROW], mask: &[u8], above: bool,
     ) {
-        for (y, (o, p)) in out.chunks_mut(stride).zip(other.chunks_exact(ROW)).take(h).enumerate() {
+        for (y, (o, p)) in out.chunks_mut(stride).zip(other.as_chunks::<ROW>().0.iter()).take(h).enumerate() {
             let mix = |o: u16, p: u16, m: u8| {
                 ((m as u32 * o as u32 + (64 - m as u32) * p as u32 + 32) >> 6) as u16
             };
@@ -823,14 +829,18 @@ fn mask_line(mask: &[u8; ROW * ROW], y: usize, sub: [usize; 2], out: &mut [u8]) 
         [0, _] => out.copy_from_slice(&mask[y * ROW..][..w]),
         [_, 0] => {
             let m = &mask[y * ROW..][..2 * w];
-            for (o, m) in out.iter_mut().zip(m.chunks_exact(2)) {
+            for (o, m) in out.iter_mut().zip(m.as_chunks::<2>().0.iter()) {
                 *o = (m[0] + m[1]).div_ceil(2);
             }
         }
         _ => {
             let a = &mask[2 * y * ROW..][..2 * w];
             let b = &mask[(2 * y + 1) * ROW..][..2 * w];
-            for ((o, a), b) in out.iter_mut().zip(a.chunks_exact(2)).zip(b.chunks_exact(2)) {
+            for ((o, a), b) in out
+                .iter_mut()
+                .zip(a.as_chunks::<2>().0.iter())
+                .zip(b.as_chunks::<2>().0.iter())
+            {
                 *o = ((a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16 + 2) >> 2) as u8;
             }
         }

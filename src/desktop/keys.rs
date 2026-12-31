@@ -1,6 +1,7 @@
 // What the keys and the picture under the mouse do. Where a key was free, it
 // does the same as in VLC.
 use super::*;
+use WindowCanvas as Canvas;
 use sdl2::keyboard::Mod;
 mod catalog;
 pub(super) use catalog::{SHORTCUTS, same};
@@ -82,7 +83,7 @@ impl Player {
         self.switch_tab(Some(index));
     }
 
-    pub(super) fn next_audio(&mut self, c: &mut WindowCanvas) -> Result<(), String> {
+    pub(super) fn next_audio(&mut self, c: &mut Canvas) -> Result<(), String> {
         let n = self.media.as_ref().map_or(0, Playback::audio_tracks);
         if n > 1 {
             let i = (self.ui.audio_index + 1) % n;
@@ -92,6 +93,9 @@ impl Player {
     }
 
     fn scroll_menu(&mut self, y: i32) -> bool {
+        if y == 0 {
+            return true;
+        }
         if self.ui.menu == Some(Menu::Style) {
             self.ui.sub.style_wheel(y);
             return true;
@@ -100,7 +104,7 @@ impl Player {
     }
 
     pub(super) fn wheel(&mut self, y: i32, ctrl: bool) -> Option<Action> {
-        if y == 0 || self.scroll_menu(y) {
+        if self.scroll_menu(y) {
             return None;
         }
         if self.ui.menu.is_some() {
@@ -112,19 +116,16 @@ impl Player {
         }
         let (x, top) = self.ui.mouse;
         let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
-        if matches!(self.hit(x, top), Some(Action::Seek)) {
-            return Some(Action::Skip(5 * y.signum()));
+        match self.hit(x, top) {
+            Some(Action::Seek) => return Some(Action::Skip(5 * y.signum())),
+            Some(Action::Volume) => return Some(volume),
+            _ => (),
         }
-        if matches!(self.hit(x, top), Some(Action::Volume)) {
+        if let Some(binding) = self.ui.bindings.wheel(y) {
+            return Some(binding);
+        }
+        if self.on_film(x, top) {
             return Some(volume);
-        }
-        if self.ui.menu.is_none() {
-            if let Some(binding) = self.ui.bindings.wheel(y) {
-                return Some(binding);
-            }
-            if self.on_film(x, top) {
-                return Some(volume);
-            }
         }
         self.scroll_panel(y);
         None
@@ -184,10 +185,30 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     let (w, h) = c.output_size().unwrap();
     let (w, h) = (w as i32, h as i32);
     draw(p, c);
+    press_cases(p, c, (w, h), &mut draw);
+    help_menu(p, c, font);
+    titles(p, c, &mut draw);
+    dialog_titles(p, c, &mut draw);
+    overlay(p, c, (w, h), &mut draw);
+
+    volume_overlay(p, c, font, w);
+    p.ui.loud = None;
+    p.ui.hidden = false;
+    p.ui.full = false;
+    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
+    draw(p, c);
+}
+
+#[cfg(test)]
+type Draw<'a> = &'a mut dyn FnMut(&mut Player, &mut WindowCanvas);
+
+#[cfg(test)]
+fn press_cases(p: &mut Player, c: &mut Canvas, (w, h): (i32, i32), draw: Draw) {
     // The queue beside the picture and the controls below are not the picture.
     let film = (100, 200);
     assert!(p.on_film(film.0, film.1));
-    assert!(!p.on_film(w - 20, h - 130) && !p.on_film(w / 2, h - 4) && !p.on_film(100, 10));
+    assert!(!p.on_film(w - 20, h - 130));
+    assert!(!p.on_film(w / 2, h - 4) && !p.on_film(100, 10));
     assert!(p.press_film(film.0, film.1, 1).is_none());
     assert!(matches!(
         p.press_film(film.0, film.1, 2),
@@ -202,8 +223,12 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.menu = None;
     draw(p, c);
     assert!(p.press_film(film.0, film.1, 2).is_none());
+}
+
+#[cfg(test)]
+fn titles(p: &mut Player, c: &mut Canvas, draw: Draw) {
+    let film = (100, 200);
     // An open menu follows the mouse along the menu bar.
-    help_menu(p, c, font);
     let (files, video) = (title(p, Menu::Files), title(p, Menu::Video));
     assert_eq!(p.next_title(video.0, video.1), None);
     for (open, at, next) in [
@@ -223,6 +248,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
         draw(p, c);
         assert_eq!(p.next_title(at.0, at.1), next, "{open:?}");
     }
+}
+
+#[cfg(test)]
+fn dialog_titles(p: &mut Player, c: &mut Canvas, draw: Draw) {
+    let video = title(p, Menu::Video);
     // A press goes to the title itself, whatever is open. The own one closes.
     let cases = [(Menu::Library, Some(Menu::Video)), (Menu::Video, None)];
     for (open, menu) in cases {
@@ -239,6 +269,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     }
     p.ui.menu = None;
     draw(p, c);
+}
+
+#[cfg(test)]
+fn overlay(p: &mut Player, c: &mut Canvas, (w, h): (i32, i32), draw: Draw) {
+    let film = (100, 200);
     // Without the release of the button nothing stays held.
     (p.ui.scrub, p.ui.drag, p.ui.dial) = (true, Some(0), Some((0, 9)));
     p.let_go();
@@ -252,13 +287,6 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     p.ui.hidden = true;
     draw(p, c);
     assert!(p.on_film(w / 2 - 340, h - 30));
-
-    volume_overlay(p, c, font, w);
-    p.ui.loud = None;
-    p.ui.hidden = false;
-    p.ui.full = false;
-    (p.ui.layout, p.ui.collapsed, p.ui.over, p.volume) = old;
-    draw(p, c);
 }
 
 #[cfg(test)]
@@ -312,8 +340,10 @@ fn enter_menu(p: &mut Player, c: &mut WindowCanvas, font: &Font, menu: Menu) {
 
 #[cfg(test)]
 fn shortcut_keys(p: &Player) {
-    let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
-    for (held, seconds) in [(none, 5), (shift, 3), (ctrl, 60), (ctrl | shift, 300)] {
+    let (none, ctrl) = (Mod::NOMOD, Mod::LCTRLMOD);
+    let (shift, alt) = (Mod::RSHIFTMOD, Mod::LALTMOD);
+    let jumps = [(none, 5), (shift, 3), (ctrl, 60), (ctrl | shift, 300)];
+    for (held, seconds) in jumps {
         assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
         assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
     }
@@ -330,6 +360,12 @@ fn shortcut_keys(p: &Player) {
         p.key_binding(K::Y, ctrl),
         Some(Action::Revision(true))
     ));
+    check_aliases(p, ctrl, shift);
+}
+
+#[cfg(test)]
+fn check_aliases(p: &Player, ctrl: Mod, shift: Mod) {
+    let none = Mod::NOMOD;
     for (k, held, want) in [
         (K::S, none, K::S),
         (K::S, shift, K::F8),

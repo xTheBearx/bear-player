@@ -4,6 +4,7 @@ use super::signature;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Write;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::mpsc::Sender;
 mod delivery;
@@ -117,7 +118,7 @@ impl Release {
             .spawn()
             .map_err(|_| "Cannot start installer")?;
         #[cfg(not(windows))]
-        if !Command::new("/usr/bin/gio")
+        if !bear_player::system::program("/usr/bin/gio")
             .arg("open")
             .arg(&path)
             .status()

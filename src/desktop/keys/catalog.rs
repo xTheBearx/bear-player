@@ -3,6 +3,7 @@
 use super::super::{Dialog as D, Menu as M};
 use super::*;
 use Action::*;
+use preferences::Page::Main as Settings;
 
 pub(super) const CTRL: u8 = 1;
 pub(super) const SHIFT: u8 = 2;
@@ -10,12 +11,12 @@ pub(super) const ALT: u8 = 4;
 const BOTH: u8 = CTRL | SHIFT;
 
 macro_rules! catalog {
-    ($( $mods:expr,$code:ident,$text:literal,$title:literal,$action:expr; )*) => {
+    ($( $m:expr,$k:ident,$t:literal,$name:literal,$a:expr; )*) => {
         pub(in crate::desktop) const SHORTCUTS: &[(&str,&str)] = &[
-            $(($text,$title)),*
+            $(($t,$name)),*
         ];
         pub(super) const BINDINGS:&[(u8,K,Action)]=&[
-            $(($mods,K::$code,$action)),*
+            $(($m,K::$k,$a)),*
         ];
     };
 }
@@ -28,7 +29,7 @@ catalog! {
     CTRL,N,"Ctrl+N","Open network address",Menu(M::Network);
     CTRL,V,"Ctrl+V","Paste network address",PasteAddress;
     CTRL,Q,"Ctrl+Q","Quit",Quit;
-    CTRL,Comma,"Ctrl+,","Preferences",Menu(M::Preferences(preferences::Page::Main));
+    CTRL,Comma,"Ctrl+,","Preferences",Menu(M::Preferences(Settings));
     CTRL,Z,"Ctrl+Z","Undo queue edit",Revision(false);
     CTRL,Y,"Ctrl+Y","Redo queue edit",Revision(true);
     CTRL,F,"Ctrl+F","Filter queue",Menu(M::Search);
@@ -121,7 +122,8 @@ pub(super) fn modifiers(held: Mod) -> u8 {
     let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
     let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
-    u8::from(ctrl) * CTRL | u8::from(shift) * SHIFT | u8::from(alt) * ALT
+    let base = (u8::from(ctrl) * CTRL) | (u8::from(shift) * SHIFT);
+    base | (u8::from(alt) * ALT)
 }
 
 pub(super) fn lookup(k: K, held: Mod) -> Option<Action> {

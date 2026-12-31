@@ -16,10 +16,9 @@ impl Player {
         if self.ui.history.file.is_some()
             && self.media.is_some()
             && let Some(path) = self.list.get(self.idx)
+            && !bear_player::network::remote(path)
         {
-            if !bear_player::network::remote(path) {
-                self.ui.history.record(path, self.pos)
-            }
+            self.ui.history.record(path, self.pos)
         }
     }
     // Snapshot names outside painting. A click must select the device as
