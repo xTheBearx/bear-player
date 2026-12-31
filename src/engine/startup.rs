@@ -32,6 +32,23 @@ pub struct Loader {
 }
 
 impl Loader {
+    pub fn interval_label(&self) -> String {
+        slides::label(self.interval)
+    }
+
+    pub(super) fn seconds(&self) -> f64 {
+        slides::seconds(self.interval)
+    }
+
+    /// A still always uses the same decoded frame. Update only its clock,
+    /// including when the setting changed while the file was opening.
+    pub fn time_slide(&self, m: &mut Playback) {
+        if m.source.still {
+            m.source.duration = SLIDE_SECONDS[self.interval] as f64;
+            m.source.fps = self.seconds().recip();
+        }
+    }
+
     pub fn cancel(&mut self) {
         self.cancel = None;
         self.pending = None;

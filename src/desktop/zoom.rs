@@ -76,6 +76,22 @@ fn wanted(video: &sdl2::VideoSubsystem, screen: i32) -> f32 {
     // Small differences would only cost sharpness.
     (zoom * 20.).round() / 20.
 }
+#[cfg(target_os = "linux")]
+mod xft {
+    pub(super) fn dpi_of(resources: &str) -> Option<f32> {
+        let mut lines = resources.lines().filter_map(|l| l.split_once(':'));
+        let (_, dpi) = lines.find(|(name, _)| name.trim() == "Xft.dpi")?;
+        dpi.trim().parse().ok()
+    }
+
+    #[test]
+    fn reads_only_xft_dpi() {
+        let text = "Xft.antialias:\t1\nXft.dpi:\t192\nXcursor.size:\t48\n";
+        assert_eq!(dpi_of(text), Some(192.));
+        assert_eq!(dpi_of("Xft.hinting: 1"), None);
+    }
+}
+
 /// The desktop tells programs under X11 with `Xft.dpi` how large they should
 /// be. SDL has loaded the library already.
 #[cfg(all(target_os = "linux", not(test)))]
@@ -86,7 +102,7 @@ fn desktop_dpi() -> Option<f32> {
 #[cfg(all(target_os = "linux", not(test)))]
 #[allow(unsafe_code)]
 mod xresources {
-    use super::dpi_of;
+    use super::xft::dpi_of;
     use std::ffi::{CStr, c_char, c_int, c_void};
     type Open = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type Text = unsafe extern "C" fn(*mut c_void) -> *const c_char;
@@ -125,12 +141,6 @@ mod xresources {
 #[cfg(any(all(unix, test), not(any(windows, target_os = "linux"))))]
 fn desktop_dpi() -> Option<f32> {
     None
-}
-#[cfg(target_os = "linux")]
-fn dpi_of(resources: &str) -> Option<f32> {
-    let mut lines = resources.lines().filter_map(|l| l.split_once(':'));
-    let (_, dpi) = lines.find(|(name, _)| name.trim() == "Xft.dpi")?;
-    dpi.trim().parse().ok()
 }
 /// The first window, on the first screen.
 pub(crate) fn first(video: &sdl2::VideoSubsystem) -> (u32, u32) {
@@ -257,11 +267,5 @@ mod tests {
         assert_eq!(fitting(1.5, Some((1920, 1040))), 1.5);
         assert_eq!(fitting(3., Some((1720, 1040))), 2.);
         assert_eq!(fitting(2., Some((800, 400))), 1.);
-        #[cfg(target_os = "linux")]
-        {
-            let text = "Xft.antialias:\t1\nXft.dpi:\t192\nXcursor.size:\t48\n";
-            assert_eq!(dpi_of(text), Some(192.));
-            assert_eq!(dpi_of("Xft.hinting: 1"), None);
-        }
     }
 }

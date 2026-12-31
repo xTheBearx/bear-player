@@ -1,6 +1,6 @@
 //! Initial base probabilities for quantizer indices 121 through 255.
-use super::{Defaults, FOUR_WAY, padded, split_contexts};
-pub(super) const VALUES: Defaults = [
+use super::super::defaults::{BaseDefaults, FOUR_WAY, padded, split_contexts};
+pub(super) const VALUES: BaseDefaults = [
     [
         split_contexts(
             [

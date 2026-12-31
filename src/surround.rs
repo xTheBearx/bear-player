@@ -172,38 +172,40 @@ impl PartialEq<Vec<Pair>> for Pcm {
         self.pairs == *other
     }
 }
+#[cfg(test)]
+fn assert_pairs(p: &Pcm, want: &[f32]) {
+    assert_eq!(p.len(), want.len());
+    for (i, &v) in want.iter().enumerate() {
+        // Stereo parts count twice here to tell them apart.
+        match p.full(i).unwrap_or(front(p[i])) {
+            [l, .., 0.] => assert_eq!((l * 2., p[i][0] * 2.), (v, v)),
+            [.., s] => assert_eq!((s, p[i][0] * 2.), (v, v)),
+        }
+    }
+}
+
 #[test]
 fn channels_stay_with_their_pairs() {
     let all = |v: f32| -> Mixed { std::array::from_fn(|i| if i < 2 { v / 2. } else { v }) };
-    fn check(p: &Pcm, want: &[f32]) {
-        assert_eq!(p.len(), want.len());
-        for (i, &v) in want.iter().enumerate() {
-            // Stereo parts count twice here to tell them apart.
-            match p.full(i).unwrap_or(front(p[i])) {
-                [l, .., 0.] => assert_eq!((l * 2., p[i][0] * 2.), (v, v)),
-                [.., s] => assert_eq!((s, p[i][0] * 2.), (v, v)),
-            }
-        }
-    }
     let mut p = Pcm::default();
     p.extend_from_slice(&[[1.; 2], [2.; 2]]);
     assert!(!p.wide());
     p.add(true, [all(6.), all(8.)]);
     p.push([5.; 2]);
-    check(&p, &[2., 4., 6., 8., 10.]);
+    assert_pairs(&p, &[2., 4., 6., 8., 10.]);
     assert!(p.wide() && p.full(4).is_none());
     p.add(true, [all(12.)]);
     p.remove_front(1);
-    check(&p, &[4., 6., 8., 10., 12.]);
-    check(&p.part(1..4).unwrap(), &[6., 8., 10.]);
+    assert_pairs(&p, &[4., 6., 8., 10., 12.]);
+    assert_pairs(&p.part(1..4).unwrap(), &[6., 8., 10.]);
     assert!(p.part(3..6).is_none());
     p.delay(2);
     p.truncate(5);
     p.resize(6);
-    check(&p, &[0., 0., 4., 6., 8., 0.]);
+    assert_pairs(&p, &[0., 0., 4., 6., 8., 0.]);
     let mut q = Pcm::from(vec![[3.; 2]]);
     q.append(&mut p.part(2..4).unwrap());
-    check(&q, &[6., 4., 6.]);
+    assert_pairs(&q, &[6., 4., 6.]);
     q.remove_front(3);
     assert!(q.is_empty() && !q.wide());
     q.add(false, [all(1.)]);

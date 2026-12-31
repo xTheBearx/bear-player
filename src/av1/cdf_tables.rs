@@ -1,5 +1,6 @@
 //! AV1 default probabilities (section 9.4), ending each CDF with its adaptation counter.
 
+mod defaults;
 mod intra;
 pub use intra::*;
 mod motion;
@@ -15,28 +16,9 @@ pub use end::*;
 mod sign;
 pub use sign::*;
 mod base;
-pub use base::*;
+pub use base::COEFF_BASE;
 mod range;
-pub use range::*;
-
-// A context with no initial preference has equally likely symbols and no
-// observations. Keep these values explicit for the two alphabet sizes.
-const FOUR_WAY: [u16; 5] = [8192, 16384, 24576, 32768, 0];
-const BINARY: [u16; 3] = [16384, 32768, 0];
-
-/// Complete the unused suffix of a context table at compile time.
-const fn padded<const W: usize, const N: usize, const USED: usize>(
-    rows: [[u16; W]; USED],
-    uniform: [u16; W],
-) -> [[u16; W]; N] {
-    let mut all = [uniform; N];
-    let mut i = 0;
-    while i < USED {
-        all[i] = rows[i];
-        i += 1;
-    }
-    all
-}
+pub use range::COEFF_BR;
 
 #[cfg(test)]
 mod tests {

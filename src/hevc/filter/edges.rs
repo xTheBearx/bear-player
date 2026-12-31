@@ -1,6 +1,8 @@
 //! Apply deblocking across permitted slice boundaries.
 
-use super::*;
+use super::deblock::{Edge, chroma};
+use super::luma::luma;
+use super::{BETA, Canvas, Map, Sequence, TC, unit};
 
 struct Grid {
     c: usize,

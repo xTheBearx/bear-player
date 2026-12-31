@@ -1,5 +1,5 @@
 //! HEVC luma filtering with independent protection for exact samples.
-use super::Edge;
+use super::deblock::Edge;
 
 struct Strength {
     strong: bool,

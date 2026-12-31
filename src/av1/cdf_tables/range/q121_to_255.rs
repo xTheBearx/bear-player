@@ -1,6 +1,6 @@
 //! Initial range probabilities for quantizer indices 121 through 255.
-use super::{Defaults, FOUR_WAY};
-pub(super) const VALUES: Defaults = [
+use super::super::defaults::{FOUR_WAY, RangeDefaults};
+pub(super) const VALUES: RangeDefaults = [
     [
         [
             [18315, 24289, 27551, 32768, 0],

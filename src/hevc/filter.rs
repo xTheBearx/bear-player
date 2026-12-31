@@ -123,40 +123,10 @@ fn different_pairs(a: Motion, p: [Option<i32>; 2], b: Motion, q: [Option<i32>; 2
         (false, true) => !swapped,
     }
 }
-struct Edge {
-    at: usize,
-    across: usize,
-    along: usize,
-    tc: i32,
-    max: i32,
-    exact: [bool; 2],
-}
 
-mod luma;
-use luma::luma;
-
-fn chroma(d: &mut [u16], edge: Edge, lines: usize) {
-    let Edge {
-        at,
-        across: a,
-        along: b,
-        tc,
-        max,
-        exact,
-    } = edge;
-    for line in 0..lines {
-        let i = at + line * b;
-        let [p1, p0, q0, q1] = [i - 2 * a, i - a, i, i + a].map(|i| d[i] as i32);
-        let delta = ((((q0 - p0) << 2) + p1 - q1 + 4) >> 3).clamp(-tc, tc);
-        if !exact[0] {
-            d[i - a] = (p0 + delta).clamp(0, max) as u16
-        }
-        if !exact[1] {
-            d[i] = (q0 - delta).clamp(0, max) as u16
-        }
-    }
-}
+mod deblock;
 mod edges;
+mod luma;
 mod sao;
 use sao::Samples;
 /// Filter a whole picture.
@@ -421,21 +391,6 @@ wide! {
             to[i] = (v as i32 + add as i32).clamp(0, max) as u16
         }
     }
-}
-
-#[test]
-fn chroma_respects_exact_samples_across_a_vertical_edge() {
-    let mut values = [10, 10, 30, 30, 20, 20, 40, 40];
-    let edge = Edge {
-        at: 2,
-        across: 1,
-        along: 4,
-        tc: 3,
-        max: 255,
-        exact: [true, false],
-    };
-    chroma(&mut values, edge, 2);
-    assert_eq!(values, [10, 10, 27, 30, 20, 20, 37, 40]);
 }
 
 mod neighbours;

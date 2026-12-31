@@ -371,13 +371,8 @@ impl Job<'_> {
         let mut runs = clips::select(&mut self.input, &parts, &found, start).ok_or(STOP)?;
         let guessed = guess::settle(&mut parts, &mut runs);
         let list = clips::arrange(&mut parts, &runs, start, source.bias);
-        let list = list.ok_or_else(|| {
-            if index::active().is_some() {
-                NOTHING
-            } else {
-                STOP
-            }
-        })?;
+        index::active().ok_or(STOP)?;
+        let list = list.ok_or(NOTHING)?;
         parts.retain(|p| !p.track.packets.is_empty());
         if list.is_empty() || parts.is_empty() {
             return Err(NOTHING.into());

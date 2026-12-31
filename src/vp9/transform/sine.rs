@@ -1,5 +1,5 @@
 //! Asymmetric sine transforms of four, eight and sixteen lanes.
-use super::*;
+use super::lanes::{Lanes, V, Word, brev, butterfly, rotate, turn};
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn adst4<T: Word>(t: &mut Lanes<T>) {
     let [a, b, c, d] = [t[0], t[1], t[2], t[3]];

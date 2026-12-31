@@ -1,5 +1,5 @@
 // How loud the sound is around each frequency, for the equalizer.
-use super::{BANDS, Pair};
+use super::spectrum::{BANDS, Pair};
 /// Sound that is looked at together, a sixth of a second, and how much of it
 /// is new each time.
 const SPAN: usize = 8192;

@@ -1,5 +1,5 @@
 //! Extra binary symbols after the end-of-block position.
-use super::{BINARY, padded};
+use super::defaults::{BINARY, padded};
 
 pub static EOB_EXTRA: [[[[[u16; 3]; 9]; 2]; 5]; 4] = [
     [

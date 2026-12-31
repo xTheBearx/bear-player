@@ -142,6 +142,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/cdf_tables/base/q21_to_60.rs`](../src/av1/cdf_tables/base/q21_to_60.rs) | Initial base probabilities for quantizer indices 21 through 60. |
 | [`src/av1/cdf_tables/base/q61_to_120.rs`](../src/av1/cdf_tables/base/q61_to_120.rs) | Initial base probabilities for quantizer indices 61 through 120. |
 | [`src/av1/cdf_tables/base.rs`](../src/av1/cdf_tables/base.rs) | Base magnitudes indexed by transform and coefficient context. |
+| [`src/av1/cdf_tables/defaults.rs`](../src/av1/cdf_tables/defaults.rs) | Coefficient context layouts and initial probabilities shared by all quantizer ranges. |
 | [`src/av1/cdf_tables/end.rs`](../src/av1/cdf_tables/end.rs) | End-of-block positions and extra bits. |
 | [`src/av1/cdf_tables/extra.rs`](../src/av1/cdf_tables/extra.rs) | Extra binary symbols after the end-of-block position. |
 | [`src/av1/cdf_tables/intra.rs`](../src/av1/cdf_tables/intra.rs) | Intra prediction, partitioning and transform sizes. |
@@ -418,6 +419,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/selection.rs`](../src/desktop/selection.rs) | Keep queue selection independent of playback, including duplicate paths. |
 | [`src/desktop/sequence.rs`](../src/desktop/sequence.rs) | Choose the next track and apply queue edits without losing playback. |
 | [`src/desktop/session/journal.rs`](../src/desktop/session/journal.rs) | Keep crash recovery separate from Recent, with one writer per profile. |
+| [`src/desktop/session/snapshot.rs`](../src/desktop/session/snapshot.rs) | Bound the saved queue and keep only local paths in session recovery. |
 | [`src/desktop/session/tests.rs`](../src/desktop/session/tests.rs) | Recover without applying stale results, crossing windows or leaking URLs. |
 | [`src/desktop/session.rs`](../src/desktop/session.rs) | Offer the last interrupted local queue only after an explicit opt-in. |
 | [`src/desktop/sidecars.rs`](../src/desktop/sidecars.rs) | A slow directory should not stop the event loop, or a manually opened track. |
@@ -491,6 +493,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/details.rs`](../src/details.rs) | What a file is and what made it, for display. |
 | [`src/dsp/ear.rs`](../src/dsp/ear.rs) | How loud the sound is around each frequency, for the equalizer. |
 | [`src/dsp/settings.rs`](../src/dsp/settings.rs) | Save the adjustable audio controls independently of decoder and meter state. |
+| [`src/dsp/spectrum.rs`](../src/dsp/spectrum.rs) | Shared units for the equalizer and the spectrum display. |
 | [`src/dsp/tests.rs`](../src/dsp/tests.rs) | Verify routing, filter response, loudness and time stretching. |
 | [`src/dsp.rs`](../src/dsp.rs) | Process each channel independently at the output sample rate. |
 | [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
@@ -572,6 +575,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/context.rs`](../src/hevc/context.rs) | HEVC normative initial probability parameters, ITU-T H.265 Tables 9-5 to 9-31. |
 | [`src/hevc/decoding.rs`](../src/hevc/decoding.rs) | Decode HEVC coding tree blocks and publish finished rows to consumers. |
 | [`src/hevc/evidence.rs`](../src/hevc/evidence.rs) | Check a proposed HEVC reconstruction against decoded picture hash SEI. |
+| [`src/hevc/filter/deblock.rs`](../src/hevc/filter/deblock.rs) | Deblocking edge geometry and chroma sample updates. |
 | [`src/hevc/filter/edges.rs`](../src/hevc/filter/edges.rs) | Apply deblocking across permitted slice boundaries. |
 | [`src/hevc/filter/luma.rs`](../src/hevc/filter/luma.rs) | HEVC luma filtering with independent protection for exact samples. |
 | [`src/hevc/filter/neighbours.rs`](../src/hevc/filter/neighbours.rs) | Identify contiguous runs of available taps at tile and slice boundaries. |
@@ -890,6 +894,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/vp9/residual.rs`](../src/vp9/residual.rs) | Coefficients and reconstruction (sections 6.4.21 to 6.4.26 and 8.6). |
 | [`src/vp9/tables.rs`](../src/vp9/tables.rs) | Normative constants from VP9 bitstream specification v0.7, sections 6, 8 and 10. |
 | [`src/vp9/tests.rs`](../src/vp9/tests.rs) | VP9 frame boundary and uncompressed header regressions. |
+| [`src/vp9/transform/lanes.rs`](../src/vp9/transform/lanes.rs) | Shared lane operations for inverse cosine and sine transforms. |
 | [`src/vp9/transform/sine.rs`](../src/vp9/transform/sine.rs) | Asymmetric sine transforms of four, eight and sixteen lanes. |
 | [`src/vp9/transform.rs`](../src/vp9/transform.rs) | Inverse transforms (section 8.7). |
 | [`src/vvc/affine.rs`](../src/vvc/affine.rs) | Units with motion that varies inside them, H.266 8.5.5. |

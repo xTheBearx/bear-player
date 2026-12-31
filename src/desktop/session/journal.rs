@@ -1,5 +1,5 @@
 //! Keep crash recovery separate from Recent, with one writer per profile.
-use super::Snapshot;
+use super::snapshot::Snapshot;
 use bear_player::system::read_text;
 use std::{
     fs::{self, File},
