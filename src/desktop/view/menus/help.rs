@@ -30,7 +30,7 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
         M::About => {
             items.push(("Bear Player".into(), Keep, false));
             items.push((VERSION.into(), Keep, false));
-            items.push(("GNU GPL version 3 or later".into(), Keep, false));
+            items.push(("GNU GPL version 3".into(), Keep, false));
         }
         M::Updates => update_rows(&p.ui, items),
         _ => unreachable!("not a Help menu"),

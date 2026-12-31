@@ -1,7 +1,7 @@
 Third-party notices for Bear Player
 
-Bear Player is free software under the GNU General Public License, version 3
-or later. See LICENSE. This file names the work of others that it contains or
+Bear Player is free software under the GNU General Public License, version 3.
+See LICENSE. This file names the work of others that it contains or
 refers to. It is written by packaging/notices.py.
 
 

@@ -94,7 +94,7 @@ MimeType=video/mp4;video/x-matroska;audio/mpeg;audio/flac;audio/x-wav;audio/x-mp
 Copyright (C) 2026 xTheBearx and contributors
 Source: https://github.com/xTheBearx/bear-player
 
-Licensed under the GNU General Public License, version 3 or later, whose text
+Licensed under the GNU General Public License, version 3, whose text
 is in /usr/share/common-licenses/GPL-3. The notices of others are in
 THIRD-PARTY.txt beside this file.
 """)

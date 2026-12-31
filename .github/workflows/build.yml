@@ -175,7 +175,7 @@ jobs:
                   link("Linux ARM64 (.deb)", f"bear-player_{version}_arm64.deb") + " |",
               "", link("Standalone Windows player", "bear-player.exe") + " · " +
                   link("Public signing certificate", "Bear-Player.cer"),
-              "", "Bear Player is free software under the GNU General Public License, version 3 or later: " +
+              "", "Bear Player is free software under the GNU General Public License, version 3: " +
                   link("license", "LICENSE.txt") + " · " +
                   link("notices of others", "THIRD-PARTY.txt"), end])
           body = release.get("body") or ""
