@@ -19,8 +19,16 @@ wide! {
 wide! {
     /// Add offsets depending on the neighbours in one direction. `step` is
     /// the distance to the second neighbour in the source.
-    fn edges(d: &mut [u16], stride: usize, w: usize, src: &[u16], from: usize, s_stride: usize,
-             step: usize, offset: &[i16; 4], depth: usize) {
+    fn edges(
+        d: &mut [u16],
+        stride: usize,
+        w: usize,
+        source: (&[u16], usize, usize),
+        step: usize,
+        offset: &[i16; 4],
+        depth: usize,
+    ) {
+        let (src, from, s_stride) = source;
         let top = ((1i32 << depth) - 1) as i16;
         let [a, b, c, e] = *offset;
         for (y, row) in d.chunks_mut(stride).enumerate() {
@@ -80,9 +88,7 @@ impl Frame<'_> {
                     &mut p.data[start..end],
                     stride,
                     w,
-                    &strip.data,
-                    strip.at(x0, y0),
-                    strip.stride,
+                    (&strip.data, strip.at(x0, y0), strip.stride),
                     step as usize,
                     &sao.offset,
                     depth,

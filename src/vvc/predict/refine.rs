@@ -163,7 +163,7 @@ impl Worker<'_> {
             let p = &mut self.pic.planes[c];
             let [a, b] = &*self.room.mid;
             let out = &mut p.data[y * p.stride + x..];
-            wedge(out, p.stride, a, b, w, h, e, self.s.depth)
+            wedge(out, p.stride, a, b, (w, h), e, self.s.depth)
         }
     }
 }

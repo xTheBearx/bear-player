@@ -118,7 +118,7 @@ impl Source<'_> {
         size: (usize, usize),
     ) {
         if self.depth == 8 {
-            return weigh8(src, steps, taps, 64, out, ROW, size, Round::by(0, 0));
+            return weigh8(src, steps, taps, 64, (out, ROW), size, Round::by(0, 0));
         }
         let to = Round::by(0, (self.depth as u32 - 8).min(4));
         weigh(signed(src), steps, taps, out, ROW, size, to)
@@ -175,9 +175,15 @@ wide! {
 }
 wide! {
     pub fn weighted(
-        plane: &mut [u16], stride: usize, a: &Samples, w: usize, h: usize, depth: usize,
-        denom: usize, weight: (i32, i32),
+        plane: &mut [u16],
+        stride: usize,
+        a: &Samples,
+        size: (usize, usize),
+        depth: usize,
+        denom: usize,
+        weight: (i32, i32),
     ) {
+        let (w, h) = size;
         let shift = (denom + 14 - depth) as i32;
         let (add, max) = ((1 << shift) >> 1, (1 << depth) - 1);
         for (o, a) in plane.chunks_mut(stride).zip(a.as_chunks::<ROW>().0.iter()).take(h) {
@@ -189,9 +195,16 @@ wide! {
 }
 wide! {
     pub fn blended(
-        plane: &mut [u16], stride: usize, a: &Samples, b: &Samples, w: usize, h: usize,
-        depth: usize, denom: usize, weights: [(i32, i32); 2],
+        plane: &mut [u16],
+        stride: usize,
+        samples: (&Samples, &Samples),
+        size: (usize, usize),
+        depth: usize,
+        denom: usize,
+        weights: [(i32, i32); 2],
     ) {
+        let (a, b) = samples;
+        let (w, h) = size;
         let shift = (denom + 14 - depth) as i32;
         let max = (1 << depth) - 1;
         let [(p, m), (q, n)] = weights;

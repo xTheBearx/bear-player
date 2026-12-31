@@ -286,8 +286,8 @@ fn sample_filter(
     let [first, six @ .., last] = f;
     let inner = &src[steps.1..];
     match (depth == 8, first | last == 0) {
-        (true, true) => weigh8(inner, steps, six, 128, out, stride, size, to),
-        (true, false) => weigh8(src, steps, f, 128, out, stride, size, to),
+        (true, true) => weigh8(inner, steps, six, 128, (out, stride), size, to),
+        (true, false) => weigh8(src, steps, f, 128, (out, stride), size, to),
         (_, true) => weigh(signed(inner), steps, six, out, stride, size, to),
         _ => weigh(signed(src), steps, f, out, stride, size, to),
     }

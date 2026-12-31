@@ -435,8 +435,8 @@ impl Scaling {
                 out.extend(order.into_iter().map(|(x, y)| all[i][at(y) * n + at(x)]))
             }
         }
-        for size in 2..4 {
-            out.extend(matrices(size).map(|i| self.0[size][i][0]))
+        for (size, all) in self.0.iter().enumerate().skip(2) {
+            out.extend(matrices(size).map(|i| all[i][0]))
         }
         out
     }

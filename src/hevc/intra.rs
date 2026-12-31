@@ -59,8 +59,8 @@ pub fn gather(
         }
     };
     let mut last = 0;
-    for i in first..known.len() {
-        if known[i] {
+    for (i, &available) in known.iter().enumerate().skip(first) {
+        if available {
             let (a, b) = fill(i, &mut line);
             if i == first {
                 let v = line[a];
@@ -130,7 +130,6 @@ wide! {
 pub fn predict(plane: &mut [u16], stride: usize, at: usize, line: &mut Line, s: Shape) {
     smooth(line, &s);
     let n = s.n;
-    let max = (1 << s.depth) - 1;
     let corner = 2 * n;
     let left = |i: usize| line[corner - 1 - i] as i32;
     let top = |i: usize| line[corner + 1 + i] as i32;
@@ -165,57 +164,72 @@ pub fn predict(plane: &mut [u16], stride: usize, at: usize, line: &mut Line, s: 
                 }
             }
         }
-        mode => {
-            let angle = ANGLE[mode - 2];
-            let vertical = mode >= 18;
-            // Entry 32 holds the corner. Horizontal modes mirror the line.
-            let mut reference = [0; 98];
-            for i in 0..=n {
-                reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
-            }
-            if angle < 0 {
-                let last = (n as i32 * angle) >> 5;
-                if last < -1 {
-                    let inverse = INVERSE[mode - 11];
-                    for i in last..0 {
-                        let k = ((i * inverse + 128) >> 8) as usize;
-                        reference[(32 + i) as usize] =
-                            line[if vertical { corner - k } else { corner + k }]
-                    }
-                }
-            } else {
-                for i in n + 1..=2 * n {
-                    reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
-                }
-            }
-            let mut block = [0; 1024];
-            angular(&mut block, &reference, n, angle);
-            if vertical {
-                for (o, b) in plane[at..]
-                    .chunks_mut(stride)
-                    .zip(block.chunks_exact(n))
-                    .take(n)
-                {
-                    o[..n].copy_from_slice(b)
-                }
-            } else {
-                for (y, o) in plane[at..].chunks_mut(stride).take(n).enumerate() {
-                    for (x, o) in o[..n].iter_mut().enumerate() {
-                        *o = block[x * n + y]
-                    }
-                }
-            }
-            if angle == 0 && s.luma && n < 32 && !s.exact {
-                let c = line[corner] as i32;
-                for i in 0..n {
-                    if vertical {
-                        plane[at + i * stride] =
-                            (top(0) + ((left(i) - c) >> 1)).clamp(0, max) as u16
-                    } else {
-                        plane[at + i] = (left(0) + ((top(i) - c) >> 1)).clamp(0, max) as u16
-                    }
-                }
+
+        _ => predict_angle(plane, stride, at, line, s),
+    }
+}
+
+fn predict_angle(plane: &mut [u16], stride: usize, at: usize, line: &Line, s: Shape) {
+    let mode = s.mode;
+    let n = s.n;
+    let max = (1 << s.depth) - 1;
+    let corner = 2 * n;
+    let left = |i: usize| line[corner - 1 - i] as i32;
+    let top = |i: usize| line[corner + 1 + i] as i32;
+    let angle = ANGLE[mode - 2];
+    let vertical = mode >= 18;
+
+    let reference = angular_line(line, n, mode, angle, vertical);
+    let mut block = [0; 1024];
+    angular(&mut block, &reference, n, angle);
+    if vertical {
+        for (o, b) in plane[at..]
+            .chunks_mut(stride)
+            .zip(block.chunks_exact(n))
+            .take(n)
+        {
+            o[..n].copy_from_slice(b)
+        }
+    } else {
+        for (y, o) in plane[at..].chunks_mut(stride).take(n).enumerate() {
+            for (x, o) in o[..n].iter_mut().enumerate() {
+                *o = block[x * n + y]
             }
         }
     }
+    if angle == 0 && s.luma && n < 32 && !s.exact {
+        let c = line[corner] as i32;
+        for i in 0..n {
+            if vertical {
+                plane[at + i * stride] = (top(0) + ((left(i) - c) >> 1)).clamp(0, max) as u16
+            } else {
+                plane[at + i] = (left(0) + ((top(i) - c) >> 1)).clamp(0, max) as u16
+            }
+        }
+    }
+}
+
+fn angular_line(line: &Line, n: usize, mode: usize, angle: i32, vertical: bool) -> [u16; 98] {
+    let corner = 2 * n;
+    // Entry 32 holds the corner. Horizontal modes mirror the line.
+    let mut reference = [0; 98];
+    for i in 0..=n {
+        reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
+    }
+    if angle < 0 {
+        let last = (n as i32 * angle) >> 5;
+        if last < -1 {
+            let inverse = INVERSE[mode - 11];
+            for i in last..0 {
+                let k = ((i * inverse + 128) >> 8) as usize;
+                reference[(32 + i) as usize] = line[if vertical { corner - k } else { corner + k }]
+            }
+        }
+    } else {
+        for i in n + 1..=2 * n {
+            reference[32 + i] = line[if vertical { corner + i } else { corner - i }]
+        }
+    }
+
+    reference
 }

@@ -60,7 +60,14 @@ pub fn put<D: AsRef<[u16]>>(
         (true, false) => filter_block::<2>,
         (true, true) => filter_block::<3>,
     };
-    go(src, stride, out, stride_out, w, h, filters, middle, p.max);
+    go(
+        (src, stride),
+        (out, stride_out),
+        (w, h),
+        filters,
+        middle,
+        p.max,
+    );
 }
 /// Copy samples, repeating the outermost ones around the picture.
 fn copy_window<D: AsRef<[u16]>>(
@@ -153,9 +160,16 @@ vectorized! {
     /// Interpolate a block. Bit 0 of the mode averages with the samples
     /// already there, and bit 1 selects 8 bit samples. `src` starts 3 samples before it both ways.
     fn filter_block<const MODE: usize>(
-        src: &[u16], stride: usize, out: &mut [u16], out_stride: usize, w: usize, h: usize,
-        filters: [Option<&[i16; 8]>; 2], middle: &mut [u16; EDGE * ROW], max: i32,
+        source: (&[u16], usize),
+        destination: (&mut [u16], usize),
+        size: (usize, usize),
+        filters: [Option<&[i16; 8]>; 2],
+        middle: &mut [u16; EDGE * ROW],
+        max: i32,
     ) {
+        let (src, stride) = source;
+        let (out, out_stride) = destination;
+        let (w, h) = size;
         match filters {
             [None, None] => {
                 let src = &src[3 * stride + 3..];

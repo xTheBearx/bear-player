@@ -156,9 +156,15 @@ wide! {
     /// The same as `weigh` for samples of 8 bits, in sums of 16 bits. The
     /// taps add up to `gain`.
     pub(crate) fn weigh8<const T: usize>(
-        src: &[u16], steps: (usize, usize), taps: &[i16; T], gain: i16, out: &mut [i16],
-        out_stride: usize, size: (usize, usize), to: Round,
+        src: &[u16],
+        steps: (usize, usize),
+        taps: &[i16; T],
+        gain: i16,
+        destination: (&mut [i16], usize),
+        size: (usize, usize),
+        to: Round,
     ) {
+        let (out, out_stride) = destination;
         let (w, h) = size;
         let [low, high] = to.range;
         let half = to.half as i16;

@@ -118,17 +118,30 @@ wide! {
 }
 wide! {
     fn along<const T: usize>(
-        src: &[u16], stride: usize, step: usize, out: &mut [i16], w: usize, h: usize,
-        taps: &Filter<T>, shift: u32,
+        src: &[u16],
+        stride: usize,
+        step: usize,
+        out: &mut [i16],
+        size: (usize, usize),
+        taps: &Filter<T>,
+        shift: u32,
     ) {
+        let (w, h) = size;
         rows(src, stride, step, out, (w, h), taps, (shift, BIAS))
     }
 }
 wide! {
     fn both<const T: usize>(
-        src: &[u16], stride: usize, out: &mut [i16], w: usize, h: usize,
-        across: &Filter<T>, down: &Filter<T>, shift: u32, temp: &mut Temp,
+        src: &[u16],
+        stride: usize,
+        out: &mut [i16],
+        size: (usize, usize),
+        filters: (&Filter<T>, &Filter<T>),
+        shift: u32,
+        temp: &mut Temp,
     ) {
+        let (across, down) = filters;
+        let (w, h) = size;
         rows(src, stride, 1, &mut temp[..], (w, h + T - 1), across, (shift, BIAS));
         rows(&temp[..], ROW, ROW, out, (w, h), down, (6, 0))
     }
@@ -309,9 +322,9 @@ impl Place<'_> {
         let s = self.shift;
         match taps {
             [None, None] => copy(src, stride, out, w, h, 6 - s),
-            [Some(a), None] => along(src, stride, 1, out, w, h, a, s),
-            [None, Some(b)] => along(src, stride, stride, out, w, h, b, s),
-            [Some(a), Some(b)] => both(src, stride, out, w, h, a, b, s, temp),
+            [Some(a), None] => along(src, stride, 1, out, (w, h), a, s),
+            [None, Some(b)] => along(src, stride, stride, out, (w, h), b, s),
+            [Some(a), Some(b)] => both(src, stride, out, (w, h), (a, b), s, temp),
         }
     }
 }
@@ -382,9 +395,15 @@ pub struct Edge {
 }
 wide! {
     pub fn wedge(
-        plane: &mut [u16], stride: usize, a: &Samples, b: &Samples, w: usize, h: usize, e: Edge,
+        plane: &mut [u16],
+        stride: usize,
+        a: &Samples,
+        b: &Samples,
+        size: (usize, usize),
+        e: Edge,
         depth: usize,
     ) {
+        let (w, h) = size;
         let shift = 17 - depth as i32;
         let add = (1 << (shift - 1)) + 8 * BIAS;
         let most = (1 << depth) - 1;

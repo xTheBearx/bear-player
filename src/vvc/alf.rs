@@ -38,8 +38,16 @@ fn bound(v: i16, k: i16) -> i16 {
 }
 wide! {
     /// Filter a line of luma with different filters for every four samples.
-    fn luma_line(out: &mut [u16], d: &[u16], at: usize, stride: usize, reach: usize,
-                 value: &Rows<12>, clip: &Rows<12>, shift: u32, top: i16) {
+    fn luma_line(
+        out: &mut [u16],
+        source: (&[u16], usize, usize),
+        reach: usize,
+        value: &Rows<12>,
+        clip: &Rows<12>,
+        shift: u32,
+        top: i16,
+    ) {
+        let (d, at, stride) = source;
         const N: usize = 16;
         let n = out.len().min(128);
         let line = |k: usize| k.min(reach) * stride;
@@ -89,8 +97,16 @@ wide! {
     }
 }
 wide! {
-    fn chroma_line(out: &mut [u16], d: &[u16], at: usize, stride: usize, reach: usize,
-                   value: &[i16; 6], clip: &[i16; 6], shift: u32, top: i16) {
+    fn chroma_line(
+        out: &mut [u16],
+        source: (&[u16], usize, usize),
+        reach: usize,
+        value: &[i16; 6],
+        clip: &[i16; 6],
+        shift: u32,
+        top: i16,
+    ) {
+        let (d, at, stride) = source;
         let n = out.len().min(128);
         let mut sum = [0i32; 128];
         let line = |k: usize| k.min(reach) * stride;
@@ -115,8 +131,16 @@ wide! {
 }
 wide! {
     /// Correct a line of chroma by differences of luma.
-    fn cross_line(out: &mut [u16], d: &[u16], at: usize, up: usize, low: usize, low2: usize,
-                  dx: usize, f: &[i16; 7], depth: usize) {
+    fn cross_line(
+        out: &mut [u16],
+        d: &[u16],
+        at: usize,
+        offsets: (usize, usize, usize),
+        dx: usize,
+        f: &[i16; 7],
+        depth: usize,
+    ) {
+        let (up, low, low2) = offsets;
         let half = 1i32 << (depth - 1);
         let f = f.map(|v| v as i32);
         for (i, v) in out.iter_mut().enumerate() {
@@ -336,9 +360,7 @@ impl Frame<'_> {
                         let (d, shift) = reach(y + from, bound);
                         chroma_line(
                             &mut out[y * stride..][..w],
-                            src.d,
-                            src.at + y * src.stride,
-                            src.stride,
+                            (src.d, src.at + y * src.stride, src.stride),
                             d,
                             &t.value,
                             &clip,
@@ -393,9 +415,7 @@ impl Frame<'_> {
                 &mut p.data[at..][..w],
                 src.d,
                 src.at + (y << dy) * src.stride,
-                line(1),
-                line(1),
-                line(2),
+                (line(1), line(1), line(2)),
                 dx,
                 f,
                 depth,

@@ -372,6 +372,27 @@ impl Bench {
         let p = &self.pic.planes[i];
         (&p.data[..p.stride * p.h], p.stride)
     }
+
+    fn prepare_picture(pic: &mut Canvas, s: &Sequence, cols: usize, all: usize, first: usize) {
+        for (i, plane) in pic.planes.iter_mut().enumerate() {
+            let half = i.min(1);
+            (plane.w, plane.h, plane.stride) = (s.w >> half, s.h >> half, s.w >> half)
+        }
+        pic.cols = s.w.div_ceil(4);
+        pic.ctbs = cols;
+        pic.slice.from(0)[..all].fill(Canvas::NONE);
+        pic.tile[..all].fill(0);
+        pic.slices.clear();
+        pic.slices.push(SliceInfo {
+            first,
+            disabled: true,
+            across: false,
+            beta: 0,
+            tc: 0,
+            kind: 2,
+            refs: [[(0, false); 16]; 2],
+        });
+    }
     /// Decode an intra slice. Rows that are parts of their own end the trial
     /// if they do not fit.
     pub fn run(&mut self, piece: &Piece, head: &Head, parsed: &Parsed) -> Outcome {
@@ -390,24 +411,8 @@ impl Bench {
         if h.kind != 2 || s.w.next_multiple_of(64) * s.h.next_multiple_of(64) > room {
             return out;
         }
-        for (i, plane) in pic.planes.iter_mut().enumerate() {
-            let half = i.min(1);
-            (plane.w, plane.h, plane.stride) = (s.w >> half, s.h >> half, s.w >> half)
-        }
-        pic.cols = s.w.div_ceil(4);
-        pic.ctbs = cols;
-        pic.slice.from(0)[..all].fill(Canvas::NONE);
-        pic.tile[..all].fill(0);
-        pic.slices.clear();
-        pic.slices.push(SliceInfo {
-            first: h.first,
-            disabled: true,
-            across: false,
-            beta: 0,
-            tc: 0,
-            kind: 2,
-            refs: [[(0, false); 16]; 2],
-        });
+
+        Self::prepare_picture(pic, s, cols, all, h.first);
         let data = &piece.data[head.start.min(piece.data.len())..];
         let end = data.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
         let clean = context::initial(h.init, h.qp);

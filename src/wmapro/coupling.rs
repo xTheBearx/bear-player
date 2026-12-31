@@ -14,8 +14,8 @@ impl Coupling {
         for _ in 0..size * (size - 1) / 2 {
             angles.push(b.get(6)?)
         }
-        for i in 0..size {
-            matrix[i][i] = if b.flag()? { 1. } else { -1. }
+        for (i, row) in matrix.iter_mut().enumerate().take(size) {
+            row[i] = if b.flag()? { 1. } else { -1. }
         }
         let mut angles = angles.into_iter();
         for i in 1..size {
@@ -50,12 +50,11 @@ impl Coupling {
             if size > 6 {
                 return None;
             }
-            for i in 0..size {
-                for j in 0..size {
+            for (i, row) in matrix.iter_mut().enumerate().take(size) {
+                for (j, entry) in row.iter_mut().enumerate().take(size) {
                     let beta = if j == 0 { 1. } else { 2. };
                     let angle = std::f64::consts::PI * ((2 * i + 1) * j) as f64 / (2 * size) as f64;
-                    matrix[i][j] =
-                        (256. * (beta / size as f64).sqrt() * angle.cos()).round() / 256.;
+                    *entry = (256. * (beta / size as f64).sqrt() * angle.cos()).round() / 256.;
                 }
             }
         }

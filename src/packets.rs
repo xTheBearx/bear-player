@@ -446,3 +446,18 @@ pub(super) fn decode(m: &mut Media, b: &[u8]) -> Option<()> {
     m.origin = 0;
     Some(())
 }
+
+#[test]
+fn packet_anchors_follow_metadata_and_resynchronized_frames() {
+    let mut bytes = b"ID3\x04\0\0\0\0\0\0".to_vec();
+    let mut frame = vec![255, 0xfb, 0x90, 0xc0];
+    let stride = mp3::header(&frame).unwrap().1;
+    frame.resize(stride, 0);
+    bytes.extend(frame.repeat(256));
+    bytes.extend([1, 2]);
+    bytes.extend(frame.repeat(2));
+    let mut input = BufReader::new(std::io::Cursor::new(&bytes));
+    let index = Compressed::index(&mut input, 0, bytes.len() as u64, None).unwrap();
+    assert_eq!(index.anchors, [10, 12 + 256 * stride as u64]);
+    assert_eq!(index.specs(), (44100, 258 * 1152));
+}

@@ -80,3 +80,31 @@ fn sound_samples_have_places() {
     );
     assert_eq!([expand(0xfff), expand(0x801)], [-1, -32641]);
 }
+
+#[test]
+fn lost_macroblocks_and_field_flags_survive_separate_retry() {
+    for source in [0, 0x14, 0x18] {
+        let s = system(&example(false, source), None).unwrap();
+        let mut data = [0u8; 400];
+        for (i, dif) in data.chunks_exact_mut(80).enumerate() {
+            dif[0] = 1;
+            dif[3] = [0, 0x70, 0, 0xe0, 0][i];
+            let sizes: &[usize] = if s.high() {
+                &[10, 10, 10, 10, 10, 10, 8, 8]
+            } else {
+                &[14, 14, 14, 14, 10, 10]
+            };
+            let mut offset = 4;
+            for &n in sizes {
+                // DC=0, field transform in alternating macroblocks, EOB=0110.
+                dif[offset + 1] = 6 | (((i & 1) as u8) << 6);
+                offset += n;
+            }
+        }
+        let result = segment(s, &factors(s), &data);
+        assert_eq!(result.lost, [false, true, false, false, false]);
+        assert_eq!(result.fields, [false, s.high(), false, s.high(), false]);
+        assert_eq!(result.blocks.len(), 5 * s.blocks());
+        assert!(result.blocks.iter().flatten().all(|&v| v == 128));
+    }
+}

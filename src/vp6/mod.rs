@@ -1,6 +1,7 @@
 //! On2 VP6 of Flash and AVI files: 8 by 8 transforms with adaptive models,
 //! coded by a boolean decoder or by Huffman codes made from the same models.
 mod dsp;
+mod packet;
 mod tables;
 use crate::{Media, bits::Bits, color, jpeg, range::Reader};
 use std::sync::Arc;
@@ -410,102 +411,6 @@ impl Decoder {
     /// Forget all pictures. The next one has to be a key picture.
     pub fn reset(&mut self) {
         (self.last, self.golden) = (None, None)
-    }
-    pub fn packet(&mut self, m: &mut Media, data: &[u8]) -> Option<()> {
-        if data.is_empty() {
-            return Some(());
-        }
-        let data = self.form.body(data)?;
-        let first = *data.first()?;
-        let key = first & 128 == 0;
-        let quality = (first >> 1 & 63) as usize;
-        let mut b = &data[1..];
-        if key {
-            let v = *b.first()?;
-            if v >> 3 > 8 || v & 1 != 0 {
-                // Interlaced pictures are not known to exist.
-                self.reset();
-                return None;
-            }
-            self.version = v >> 3;
-            self.choice = v & 6 != 0;
-            b = &b[1..]
-        } else if self.last.is_none() {
-            return None;
-        }
-        // The coefficients may have a part of their own.
-        let mut second = None;
-        if first & 1 != 0 || !self.choice {
-            let at = u16::from_be_bytes([*b.first()?, *b.get(1)?]) as usize;
-            second = Some(at).filter(|&n| n != 2);
-            b = &b[2..]
-        }
-        if key {
-            let (rows, cols) = (*b.first()? as usize, *b.get(1)? as usize);
-            if rows * cols == 0 {
-                return None;
-            }
-            if [cols, rows] != [self.cols, self.rows] {
-                [self.cols, self.rows] = [cols, rows];
-                self.motion = vec![(INTRA, [0; 2]); cols * rows];
-                self.above = vec![[NOTHING; 4]; cols];
-                // Pictures of the old size must not be written again.
-                self.spare = None;
-                self.reset()
-            }
-            b = b.get(4..)?
-        }
-        if b.is_empty() {
-            return None;
-        }
-        let mut r = Reader::new(b);
-        let mut golden = key;
-        let mut choose = key && self.choice;
-        if key {
-            r.take(2);
-        } else {
-            golden = r.flag();
-            if self.choice {
-                self.smooth = r.flag();
-                if self.smooth {
-                    r.flag();
-                }
-                choose = self.version > 7 && r.flag()
-            }
-        }
-        if choose {
-            self.choose(&mut r)
-        }
-        let huffman = r.flag();
-        let source = match second {
-            None => Source::Shared,
-            Some(n) => {
-                let part = data.get(n..).unwrap_or_default();
-                if huffman {
-                    Source::Huffman(Bits::new(part), Box::new(Codes::new(&self.models)))
-                } else {
-                    Source::Apart(Reader::new(part))
-                }
-            }
-        };
-        self.frame(r, source, key, quality);
-        let done = self.last.clone()?;
-        if golden {
-            self.golden = Some(done.clone())
-        }
-        self.show(m, &done)
-    }
-    /// Read how to interpolate.
-    fn choose(&mut self, r: &mut Reader) {
-        let f = &mut self.filter;
-        if r.flag() {
-            f.mode = 2;
-            f.flat = (r.take(5) as i32) << if self.version < 8 { 5 } else { 0 };
-            f.longest = 2 << r.take(3)
-        } else {
-            f.mode = r.flag() as u8
-        }
-        f.set = if self.version > 7 { r.take(4) } else { 16 }
     }
     /// Decode the models and all macroblocks.
     fn frame(&mut self, r: Reader, mut source: Source, key: bool, quality: usize) {

@@ -168,14 +168,8 @@ impl Slice {
             h.active_lists(r, p)?;
             h.mvd_zero = h.kind == 0 && r.flag()?;
             swap = p.init && r.flag()?;
-            if h.temporal {
-                let i = if h.kind == 0 && !r.flag()? { 1 } else { 0 };
-                let idx = if h.count[i] > 1 { r.ue()? } else { 0 };
-                if idx >= h.count[i] {
-                    return None;
-                }
-                h.col = Some((i, idx));
-            }
+
+            h.collocated_reference(r)?;
             if p.weight[1 - h.kind] {
                 h.weigh(r, s)?
             }
@@ -192,6 +186,20 @@ impl Slice {
             2 - h.kind
         };
         h.filters(r, s, p)
+    }
+
+    fn collocated_reference(&mut self, r: &mut Bits) -> Option<()> {
+        let h = self;
+        if h.temporal {
+            let i = if h.kind == 0 && !r.flag()? { 1 } else { 0 };
+            let idx = if h.count[i] > 1 { r.ue()? } else { 0 };
+            if idx >= h.count[i] {
+                return None;
+            }
+            h.col = Some((i, idx));
+        }
+
+        Some(())
     }
     fn short_term(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
         let h = self;

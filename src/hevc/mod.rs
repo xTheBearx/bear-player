@@ -2,6 +2,7 @@
 // The base layer of multilayer streams plays; other layers are skipped.
 mod cabac;
 mod context;
+mod decoding;
 pub(crate) mod evidence;
 mod filter;
 mod hardware;
@@ -11,6 +12,7 @@ mod params;
 mod predict;
 pub(crate) mod probe;
 mod residual;
+mod slices;
 mod transform;
 mod unit;
 use super::{
@@ -522,10 +524,7 @@ impl Decoder {
     }
     /// Follow parameter sets and picture counts without decoding samples.
     pub fn scan(&mut self, b: &[u8]) -> Option<Position> {
-        if b.len() < 2 || b[0] & 129 != 0 || b[1] & 248 != 0 {
-            return None;
-        }
-        let ty = (b[0] >> 1) as usize & 63;
+        let ty = base_type(b)?;
         let mut body = vec![];
         match ty {
             33 => {
@@ -620,226 +619,6 @@ impl Decoder {
         self.unescaped = body;
         result
     }
-    fn slice(&mut self, m: &mut Media, ty: usize, layer: u8, body: &[u8]) -> Option<()> {
-        let leading = body.first()? & 128 != 0;
-        if leading {
-            self.finish(m)?;
-        } else if self.current.is_none() && (self.hidden || !m.recovery) {
-            // The rest of a skipped picture.
-            return self.hidden.then_some(());
-        }
-        let key = ty >= 16;
-        let fresh = key && (self.fresh || ty < 21);
-        let prev = if self.current.is_some() || !fresh {
-            self.prev
-        } else {
-            0
-        };
-        let mut bits = Bits::new(body);
-        let h = Slice::parse(
-            &mut bits,
-            ty,
-            |id| self.active(id),
-            prev,
-            self.current.as_ref().map(|c| &c.h),
-            false,
-        );
-        let Some(h) = h else {
-            if let Some(c) = &mut self.current {
-                c.broken = true
-            }
-            self.refuse();
-            return None;
-        };
-        if self.current.is_none() {
-            let id = {
-                let mut r = Bits::new(body);
-                r.skip(1 + key as usize)?;
-                r.ue()?
-            };
-            let p = self.parameters[id].as_ref()?.1.clone();
-            let s = self.sequences[p.sequence].as_ref()?.1.clone();
-            self.poc = h.poc;
-            self.damaged = false;
-            if key {
-                self.skip = fresh && !matches!(ty, 19 | 20)
-            }
-            self.hidden = self.skip && matches!(ty, 8 | 9);
-            if self.hidden {
-                return Some(());
-            }
-            if fresh {
-                self.fresh = false;
-                self.refs.clear()
-            } else if self.fresh {
-                // Playback begins between random access points.
-                self.fresh = false;
-                self.damaged = true
-            }
-            if layer == 1 && !(6..=9).contains(&ty) && (key || ty % 2 == 1) {
-                self.prev = h.poc
-            }
-            self.begin(m, ty, s, p, h.clone())?
-        }
-        let direct = matches!(self.mode, Mode::Direct);
-        let c = self.current.as_mut()?;
-        if h.poc != c.h.poc && !h.dependent {
-            c.broken = true;
-            self.refuse();
-            return None;
-        }
-        if !h.dependent {
-            c.refs = [vec![], vec![]];
-            if h.kind < 2 && !select(&self.refs, &h, &mut c.refs) {
-                c.broken = true;
-                self.refuse();
-                return None;
-            }
-            let mut info = SliceInfo {
-                first: h.first,
-                disabled: h.disabled,
-                across: h.across,
-                beta: h.beta,
-                tc: h.tc,
-                kind: h.kind,
-                refs: [[(0, false); 16]; 2],
-            };
-            for (list, table) in c.refs.iter().zip(&mut info.refs) {
-                for (r, t) in list.iter().zip(table) {
-                    *t = (r.pic.poc, r.long)
-                }
-            }
-            if c.pic.slices.len() >= Canvas::NONE as usize {
-                return None;
-            }
-            c.pic.slices.push(info)
-        } else if c.pic.slices.is_empty() {
-            c.broken = true;
-            self.refuse();
-            return None;
-        }
-        let slice = c.pic.slices.len() - 1;
-        if !direct {
-            c.tasks.push(Task {
-                refs: (!h.dependent).then(|| std::mem::take(&mut c.refs)),
-                data: body.get(bits.pos / 8..)?.to_vec(),
-                slice,
-                raw: std::mem::take(&mut self.raw),
-                start: 2 + bits.pos / 8,
-                h: h.clone(),
-            });
-            c.h = h;
-            return Some(());
-        }
-        c.h = h;
-        let mut buffers = self.shop.tools.take::<Buffers>();
-        let data = body.get(bits.pos / 8..)?;
-        let used = c.decode(data, slice, &mut buffers, None);
-        self.slices[0] += 1;
-        let end = data.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
-        self.slices[1] += used.is_some_and(|n| n == end) as usize;
-        let result = used.map(drop);
-        if result.is_none() {
-            buffers.block.fill(0);
-            c.broken = true
-        }
-        self.shop.tools.give(buffers);
-        result
-    }
-    fn begin(
-        &mut self,
-        m: &mut Media,
-        ty: usize,
-        s: Arc<Sequence>,
-        p: Arc<Parameters>,
-        h: Slice,
-    ) -> Option<()> {
-        let [_, _, w, height] = s.window;
-        if m.w == 0 {
-            m.dimensions(
-                w,
-                height,
-                if m.fps == 1. {
-                    s.fps.unwrap_or(25.)
-                } else {
-                    m.fps
-                },
-            )?;
-        }
-        if (self.refs.len() + 2) * s.w * s.h * 12 > 2 * crate::LIMIT {
-            return None;
-        }
-        // Keep what the reference picture set names and stand in for the rest.
-        let size = (s.w, s.h, if s.format == 0 { 1 } else { 3 });
-        let fits = |c: &Image| (c.planes[0].w, c.planes[0].h, c.planes.len()) == size;
-        let matches = |r: &Reference, n: &Named| {
-            fits(&r.pic) && n.mask.map_or(r.pic.poc, |k| r.pic.poc & k) == n.poc
-        };
-        self.refs.retain(|r| h.named.iter().any(|n| matches(r, n)));
-        for n in &h.named {
-            if let Some(r) = self.refs.iter_mut().find(|r| matches(r, n)) {
-                r.long = n.long;
-                continue;
-            }
-            if !n.used {
-                continue;
-            }
-            self.damaged = true;
-            if !matches!(self.mode, Mode::Direct) {
-                self.mode = Mode::Refuse;
-                return None;
-            }
-            let mut pic = Canvas::new(&s, n.poc, &self.shop);
-            pic.equip(Side::default());
-            // The nearest known picture hides a gap better than plain grey.
-            let near = self
-                .refs
-                .iter()
-                .filter(|r| fits(&r.pic))
-                .min_by_key(|r| r.pic.poc.abs_diff(n.poc));
-            for (i, plane) in pic.planes.iter_mut().enumerate() {
-                let out = plane.data.from(0);
-                match near {
-                    Some(r) if m.recovery => {
-                        r.pic.lines.wait(s.h);
-                        out.copy_from_slice(r.pic.planes[i].data.read(0..out.len()))
-                    }
-                    _ => out.fill(1 << (s.depth[i.min(1)] - 1)),
-                }
-            }
-            pic.motion.from(0).fill(Motion::INTRA);
-            self.refs.push(Reference {
-                pic: pic.image.clone(),
-                long: n.long,
-            });
-            pic.close();
-        }
-        let mut pic = Canvas::new(&s, h.poc, &self.shop);
-        if matches!(self.mode, Mode::Direct) {
-            pic.equip(*self.shop.tools.take())
-        }
-        let order = Order::new(&s, &p)?;
-        self.current = Some(Current {
-            pic,
-            order,
-            shown: h.shown,
-            h,
-            s,
-            p,
-            refs: [vec![], vec![]],
-            saved: None,
-            above: None,
-            broken: false,
-            tasks: vec![],
-            before: if self.card.is_some() {
-                self.refs.clone()
-            } else {
-                vec![]
-            },
-            ty,
-        });
-        Some(())
-    }
     /// Filter, show and store the picture being decoded, if any. In strict
     /// mode a picture with missing blocks is an error.
     pub fn finish(&mut self, m: &mut Media) -> Option<()> {
@@ -893,289 +672,6 @@ impl Decoder {
         });
         self.shop.tools.give(Box::new(c.pic.close()));
         result
-    }
-}
-/// Build the reference lists of a slice, H.265 8.3.4.
-fn select(refs: &[Reference], h: &Slice, out: &mut [Vec<Reference>; 2]) -> bool {
-    let find = |n: &Named| {
-        refs.iter()
-            .find(|r| n.mask.map_or(r.pic.poc, |k| r.pic.poc & k) == n.poc)
-            .cloned()
-    };
-    let part = |f: &dyn Fn(&Named) -> bool| {
-        h.named
-            .iter()
-            .filter(|n| n.used && f(n))
-            .filter_map(find)
-            .collect::<Vec<_>>()
-    };
-    let before = part(&|n| !n.long && n.poc < h.poc);
-    let after = part(&|n| !n.long && n.poc > h.poc);
-    let long = part(&|n| n.long);
-    for i in 0..2 - h.kind {
-        let (a, b) = if i == 0 {
-            (&before, &after)
-        } else {
-            (&after, &before)
-        };
-        let all: Vec<_> = a.iter().chain(b).chain(&long).collect();
-        if all.is_empty() {
-            return false;
-        }
-        for k in 0..h.count[i] {
-            let at = match &h.order[i] {
-                Some(order) => order[k],
-                None => k % all.len(),
-            };
-            let Some(&r) = all.get(at) else {
-                return false;
-            };
-            out[i].push(r.clone())
-        }
-    }
-    true
-}
-impl Current {
-    /// Decode, filter and convert a picture whose slices were collected.
-    /// Rows are published as soon as they are finished.
-    fn run(mut self, mut m: Media, shop: &Shop, stop: &AtomicBool, wanted: bool) -> Option<Shot> {
-        let mut buffers = shop.tools.take::<Buffers>();
-        self.pic.equip(*shop.tools.take());
-        let mut trail = std::mem::take(&mut buffers.trail);
-        let tasks = std::mem::take(&mut self.tasks);
-        trail.start(&self.pic, tasks.iter().any(|t| t.h.sao.contains(&true)));
-        let mut fine = true;
-        for t in tasks {
-            self.h = t.h;
-            if let Some(refs) = t.refs {
-                self.refs = refs
-            }
-            let trail = Some((&mut trail, stop));
-            fine = self.decode(&t.data, t.slice, &mut buffers, trail).is_some();
-            if !fine {
-                buffers.block.fill(0);
-                break;
-            }
-        }
-        fine &= trail.complete();
-        buffers.trail = trail;
-        shop.tools.give(buffers);
-        let mut shot = Shot::default();
-        if fine && self.shown && m.capture_info {
-            shot.info = Some(self.info())
-        }
-        let image = self.pic.image.clone();
-        shop.tools.give(Box::new(self.pic.close()));
-        if !fine {
-            return None;
-        }
-        if self.shown {
-            let s = self.s;
-            shot.show(wanted, move || {
-                output(&s, &image.planes, |p| p.data.read(0..p.data.len()), &mut m)?;
-                Some(m)
-            })?
-        }
-        Some(shot)
-    }
-    /// Decode a slice segment. Returns the number of bytes used.
-    fn decode(
-        &mut self,
-        data: &[u8],
-        slice: usize,
-        buffers: &mut Buffers,
-        mut trail: Option<(&mut filter::Trail, &AtomicBool)>,
-    ) -> Option<usize> {
-        let (s, p, h) = (&*self.s, &*self.p, &self.h);
-        let table = self.pic.slices[slice].refs;
-        let l = s.ctb;
-        let cols = self.pic.ctbs;
-        let start = self.order.position[h.segment] as usize;
-        let clean = context::initial(h.init, h.qp);
-        let mut w = Worker {
-            r: Cabac::new(data, clean, [0; 4]),
-            s,
-            p,
-            h,
-            refs: &self.refs,
-            table,
-            forward: self.refs.iter().flatten().all(|r| r.pic.poc <= h.poc),
-            pic: &mut self.pic,
-            slice: slice as u16,
-            tile: 0,
-            qp: h.qp,
-            predicted: &mut buffers.predicted,
-            block: &mut buffers.block,
-            luma: &mut buffers.luma,
-            state: Default::default(),
-        };
-        if h.dependent {
-            let last = self.saved.as_ref()?;
-            w.r.contexts = last.contexts;
-            w.r.rice = last.rice;
-            w.qp = last.qp
-        }
-        // The row above may belong to an earlier segment of this slice.
-        let mut above = self.above.take();
-        for at in start..self.order.blocks.len() {
-            let (address, tile) = self.order.blocks[at];
-            let address = address as usize;
-            let (col, row) = (address % cols, address / cols);
-            let [left, right, _, _] = self.order.tiles[tile as usize];
-            w.tile = tile;
-            let enters = at == 0 || self.order.blocks[at - 1].1 != tile;
-            let wraps = p.sync && col == left;
-            if enters || wraps {
-                if at != start {
-                    w.r.restart(w.r.position())
-                }
-                w.qp = h.qp;
-                w.r.contexts = clean;
-                w.r.rice = [0; 4];
-                if !enters
-                    && row > 0
-                    && col + 1 < right
-                    && w.reaches(address - cols + 1)
-                    && let Some(v) = &above
-                {
-                    w.r.contexts = v.contexts;
-                    w.r.rice = v.rice
-                }
-            }
-            if trail.is_some() && w.pic.slice.all()[address] != Canvas::NONE {
-                return None;
-            }
-            w.pic.slice.from(address)[0] = w.slice;
-            w.pic.tile[address] = tile;
-            w.offsets(col, row);
-            w.tree(col << l, row << l, l)?;
-            if p.sync && col == left + 1 {
-                above = Some(Saved {
-                    contexts: w.r.contexts,
-                    rice: w.r.rice,
-                    qp: 0,
-                })
-            }
-            let done = w.r.terminate();
-            if w.r.exhausted() {
-                w.pic.slice.from(address)[0] = Canvas::NONE;
-                return None;
-            }
-            if let Some((trail, stop)) = &mut trail
-                && trail.step(row)
-            {
-                trail.advance(s, p, w.pic);
-                if stop.load(Ordering::Relaxed) {
-                    return None;
-                }
-            }
-            if done {
-                let used = w.r.position();
-                self.saved = Some(Saved {
-                    contexts: w.r.contexts,
-                    rice: w.r.rice,
-                    qp: w.qp,
-                });
-                self.above = above;
-                return Some(used);
-            }
-            let &(next, other) = self.order.blocks.get(at + 1)?;
-            let edge = other != tile
-                || p.sync && next as usize % cols == self.order.tiles[other as usize][0];
-            if edge && !w.r.terminate() {
-                return None;
-            }
-        }
-        None
-    }
-    /// Fill blocks no slice covered from the nearest reference picture.
-    fn conceal(&mut self, refs: &[Reference]) {
-        let pic = &mut self.pic;
-        let poc = pic.image.poc;
-        let near = refs
-            .iter()
-            .filter(|r| {
-                r.pic.planes.len() == pic.planes.len()
-                    && r.pic.planes[0].data.len() == pic.planes[0].data.rows().len()
-            })
-            .min_by_key(|r| r.pic.poc.abs_diff(poc));
-        if let Some(r) = near {
-            r.pic.lines.wait(self.s.h)
-        }
-        pic.slices.push(SliceInfo {
-            first: usize::MAX,
-            disabled: true,
-            across: false,
-            beta: 0,
-            tc: 0,
-            kind: 2,
-            refs: [[(0, false); 16]; 2],
-        });
-        let index = pic.slices.len() - 1;
-        let n = 1 << self.s.ctb;
-        for k in 0..pic.slice.rows().len() {
-            if pic.slice.all()[k] != Canvas::NONE {
-                continue;
-            }
-            pic.slice.from(k)[0] = index as u16;
-            let (x, y) = (k % pic.ctbs * n, k / pic.ctbs * n);
-            for j in y / 4..((y + n) / 4).min(pic.info.len() / pic.cols) {
-                let range = j * pic.cols + x / 4..j * pic.cols + ((x + n) / 4).min(pic.cols);
-                pic.info[range.clone()].fill(Canvas::INTRA);
-                pic.qp[range.clone()].fill(0);
-                pic.depth[range.clone()].fill(0);
-                pic.motion.from(range.start)[..range.len()].fill(Motion::INTRA)
-            }
-            let (dx, dy) = self.s.sub();
-            for (c, plane) in pic.planes.iter_mut().enumerate() {
-                let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
-                let (x0, x1) = (x / dx, ((x + n) / dx).min(plane.w));
-                for j in y / dy..((y + n) / dy).min(plane.h) {
-                    let range = j * plane.stride + x0..j * plane.stride + x1;
-                    let out = &mut plane.data.from(range.start)[..range.len()];
-                    match near {
-                        Some(r) => out.copy_from_slice(r.pic.planes[c].data.read(range)),
-                        None => out.fill(1 << (self.s.depth[c.min(1)] - 1)),
-                    }
-                }
-            }
-        }
-    }
-    /// Describe the picture for the frame inspector, by 16x16 blocks.
-    fn info(&self) -> Arc<crate::FrameInfo> {
-        let pic = &self.pic;
-        let cols = self.s.w.div_ceil(16);
-        let rows = self.s.h.div_ceil(16);
-        // A card tells nothing about the blocks.
-        let known = if pic.qp.is_empty() { 0 } else { cols * rows };
-        let blocks = (0..known)
-            .map(|i| {
-                let (x, y) = (i % cols * 16, i / cols * 16);
-                let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));
-                let m = pic.motion.all()[at];
-                crate::BlockInfo {
-                    qp: pic.qp[at] as i16,
-                    motion: std::array::from_fn(|k| {
-                        (m.refs[k] >= 0).then(|| [m.v[k].x as i32, m.v[k].y as i32])
-                    }),
-                    large: pic.depth[at] == 0,
-                }
-            })
-            .collect();
-        let kind = pic.slices.iter().map(|s| s.kind).min().unwrap_or(2);
-        Arc::new(crate::FrameInfo {
-            kind: match kind {
-                0 => "B",
-                1 => "P",
-                _ if matches!(self.ty, 19 | 20) => "IDR",
-                _ => "I",
-            },
-            bytes: 0,
-            depth: self.s.depth[0],
-            cols,
-            crop: [self.s.window[0], self.s.window[1]],
-            blocks,
-        })
     }
 }
 /// Queue the visible part of a picture for display.
@@ -1314,4 +810,19 @@ fn byte_streams() {
     assert_eq!(out, [0, 0, 0, 5, 3]);
     let parts: Vec<_> = units(&[0, 0, 1, 7, 8, 0, 0, 1, 9]).collect();
     assert_eq!(parts, [&[][..], &[7, 8], &[9]]);
+}
+
+fn base_type(b: &[u8]) -> Option<usize> {
+    if b.len() < 2 || b[0] & 129 != 0 || b[1] & 248 != 0 {
+        return None;
+    }
+    Some((b[0] >> 1) as usize & 63)
+}
+#[test]
+fn scanning_requires_a_base_layer_header() {
+    assert_eq!(base_type(&[66]), None);
+    assert_eq!(base_type(&[66, 1]), Some(33));
+    for header in [[194, 1], [67, 1], [66, 9]] {
+        assert_eq!(base_type(&header), None);
+    }
 }

@@ -23,14 +23,14 @@ impl Codes {
         let mut count = [0; 16];
         let mut symbols = vec![];
         let mut left = 1i32;
-        for len in 1..=15 {
+        for (len, frequency) in count.iter_mut().enumerate().skip(1) {
             for (s, &l) in lengths.iter().enumerate() {
                 if l == len {
-                    count[len] += 1;
+                    *frequency += 1;
                     symbols.push(s)
                 }
             }
-            left = left * 2 - count[len] as i32;
+            left = left * 2 - *frequency as i32;
             if left < 0 {
                 return None;
             }
@@ -113,55 +113,7 @@ pub(super) fn expand(data: &[u8], size: usize) -> Option<Vec<u8>> {
             out.extend_from_slice(r.bytes.get(r.bit / 8..r.bit / 8 + n)?);
             r.bit += 8 * n;
         } else {
-            let (lit, dist) = match kind {
-                1 => {
-                    let mut lens = [8; 288];
-                    lens[144..256].fill(9);
-                    lens[256..280].fill(7);
-                    (Codes::new(&lens)?, Codes::new(&[5; 32])?)
-                }
-                2 => dynamic(&mut r)?,
-                _ => return None,
-            };
-            loop {
-                match lit.read(&mut r)? {
-                    v @ 0..=255 => {
-                        if out.len() >= size {
-                            return None;
-                        }
-                        out.push(v as u8)
-                    }
-                    256 => break,
-                    v @ 257..=285 => {
-                        let i = v - 257;
-                        let n = [
-                            3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51,
-                            59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-                        ][i] + r.get(if i == 28 {
-                            0
-                        } else {
-                            (i / 4).saturating_sub(1)
-                        })?;
-                        let k = dist.read(&mut r)?;
-                        if k >= 30 {
-                            return None;
-                        }
-                        let bits = (k / 2).saturating_sub(1);
-                        let d = if k < 4 {
-                            k + 1
-                        } else {
-                            1 + ((2 + (k & 1)) << bits) + r.get(bits)?
-                        };
-                        if d > out.len() || out.len() + n > size {
-                            return None;
-                        }
-                        for _ in 0..n {
-                            out.push(out[out.len() - d]);
-                        }
-                    }
-                    _ => return None,
-                }
-            }
+            compressed(&mut r, kind, &mut out, size)?;
         }
         if last != 0 {
             break;
@@ -170,4 +122,82 @@ pub(super) fn expand(data: &[u8], size: usize) -> Option<Vec<u8>> {
     (r.bit.div_ceil(8) == r.bytes.len()
         && super::png::adler(&out) == u32::from_be_bytes(data[data.len() - 4..].try_into().ok()?))
     .then_some(out)
+}
+
+fn compressed(r: &mut Reader, kind: usize, out: &mut Vec<u8>, size: usize) -> Option<()> {
+    let (lit, dist) = match kind {
+        1 => {
+            let mut lens = [8; 288];
+            lens[144..256].fill(9);
+            lens[256..280].fill(7);
+            (Codes::new(&lens)?, Codes::new(&[5; 32])?)
+        }
+        2 => dynamic(r)?,
+        _ => return None,
+    };
+    loop {
+        match lit.read(r)? {
+            v @ 0..=255 => {
+                if out.len() >= size {
+                    return None;
+                }
+                out.push(v as u8)
+            }
+            256 => break,
+            v @ 257..=285 => {
+                copy_match(r, &dist, v - 257, out, size)?;
+            }
+            _ => return None,
+        }
+    }
+
+    Some(())
+}
+
+fn copy_match(
+    r: &mut Reader,
+    dist: &Codes,
+    i: usize,
+    out: &mut Vec<u8>,
+    size: usize,
+) -> Option<()> {
+    let n = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ][i] + r.get(if i == 28 {
+        0
+    } else {
+        (i / 4).saturating_sub(1)
+    })?;
+    let k = dist.read(r)?;
+    if k >= 30 {
+        return None;
+    }
+    let bits = (k / 2).saturating_sub(1);
+    let d = if k < 4 {
+        k + 1
+    } else {
+        1 + ((2 + (k & 1)) << bits) + r.get(bits)?
+    };
+    if d > out.len() || out.len() + n > size {
+        return None;
+    }
+    for _ in 0..n {
+        out.push(out[out.len() - d]);
+    }
+
+    Some(())
+}
+
+#[test]
+fn matches_respect_overlap_output_limit_and_checksum() {
+    let source = b"abcabcabcabcabcabc";
+    let mut data: [u8; 13] = [120, 156, 75, 76, 74, 78, 68, 69, 0, 65, 124, 6, 229];
+    assert_eq!(
+        expand(&data, source.len()).as_deref(),
+        Some(source.as_slice())
+    );
+    assert!(expand(&data, source.len() - 1).is_none());
+    *data.last_mut().unwrap() ^= 1;
+    assert!(expand(&data, source.len()).is_none());
 }

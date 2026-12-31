@@ -80,9 +80,7 @@ pub(super) fn luma(
             let (d, shift) = reach(y + i, bound);
             luma_line(
                 &mut out[(4 * by + i) * stride..][..w],
-                src.d,
-                src.at + (4 * by + i) * src.stride,
-                src.stride,
+                (src.d, src.at + (4 * by + i) * src.stride, src.stride),
                 d,
                 &value,
                 &clip,

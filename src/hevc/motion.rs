@@ -137,6 +137,19 @@ impl Worker<'_> {
             .flatten()
             .or_else(|| read(p.x + p.w / 2, p.y + p.h / 2))
     }
+
+    fn temporal_candidate(&self, p: &Part, both: bool) -> Option<Motion> {
+        self.h.col?;
+        let mut m = Motion::INTRA;
+        for i in 0..if both { 2 } else { 1 } {
+            if let Some(v) = self.temporal(p, i, 0) {
+                m.v[i] = v;
+                m.refs[i] = 0
+            }
+        }
+
+        m.inter().then_some(m)
+    }
     fn merge(&self, part: &Part, index: usize) -> Motion {
         let mut p = *part;
         let level = self.p.parallel;
@@ -145,85 +158,20 @@ impl Worker<'_> {
             p.index = 0;
             p.mode = 0
         }
-        let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
-        let get = |nx: isize, ny: isize| {
-            if x >> level == nx >> level && y >> level == ny >> level {
-                return None;
-            }
-            self.neighbour(&p, nx, ny)
-        };
-        let second = p.index == 1;
         let mut list = [Motion::INTRA; 6];
-        let mut n = 0;
-        let mut push = |m: Motion| {
-            list[n] = m;
-            n += 1;
-            n > index
-        };
-        let a1 = if second && matches!(p.mode, 2 | 6 | 7) {
-            None
-        } else {
-            get(x - 1, y + h - 1)
-        };
-        if let Some(m) = a1
-            && push(m)
-        {
-            return m;
-        }
-        let b1 = if second && matches!(p.mode, 1 | 4 | 5) {
-            None
-        } else {
-            get(x + w - 1, y - 1)
-        };
-        if let Some(m) = b1
-            && b1 != a1
-            && push(m)
-        {
-            return m;
-        }
-        let b0 = get(x + w, y - 1);
-        if let Some(m) = b0
-            && b0 != b1
-            && push(m)
-        {
-            return m;
-        }
-        let a0 = get(x - 1, y + h);
-        if let Some(m) = a0
-            && a0 != a1
-            && push(m)
-        {
-            return m;
-        }
-        let four = [
-            a1.is_some(),
-            b1.is_some() && b1 != a1,
-            b0.is_some() && b0 != b1,
-        ]
-        .iter()
-        .all(|&v| v)
-            && a0.is_some()
-            && a0 != a1;
-        if !four
-            && let Some(m) = get(x - 1, y - 1)
-            && Some(m) != a1
-            && Some(m) != b1
-            && push(m)
-        {
-            return m;
+
+        let mut n = self.spatial_candidates(&p, index, &mut list);
+        if n > index {
+            return list[index];
         }
         let both = self.h.kind == 0;
-        if self.h.col.is_some() {
-            let mut m = Motion::INTRA;
-            for i in 0..if both { 2 } else { 1 } {
-                if let Some(v) = self.temporal(&p, i, 0) {
-                    m.v[i] = v;
-                    m.refs[i] = 0
-                }
-            }
-            if m.inter() && push(m) {
+
+        if let Some(m) = self.temporal_candidate(&p, both) {
+            if n == index {
                 return m;
             }
+            list[n] = m;
+            n += 1;
         }
         if both && n > 1 && n < self.h.merge {
             let base = n;
@@ -275,6 +223,67 @@ impl Worker<'_> {
             v: Default::default(),
             refs: [i, if both { i } else { -1 }],
         }
+    }
+
+    fn spatial_candidates(&self, p: &Part, index: usize, list: &mut [Motion; 6]) -> usize {
+        let level = self.p.parallel;
+        let (x, y, w, h) = (p.x as isize, p.y as isize, p.w as isize, p.h as isize);
+        let get = |nx: isize, ny: isize| {
+            if x >> level == nx >> level && y >> level == ny >> level {
+                return None;
+            }
+            self.neighbour(p, nx, ny)
+        };
+        let second = p.index == 1;
+
+        let mut n = 0;
+        let mut push = |m: Motion| {
+            list[n] = m;
+            n += 1;
+            n > index
+        };
+        let a1 = if second && matches!(p.mode, 2 | 6 | 7) {
+            None
+        } else {
+            get(x - 1, y + h - 1)
+        };
+        if let Some(m) = a1
+            && push(m)
+        {
+            return index + 1;
+        }
+        let b1 = if second && matches!(p.mode, 1 | 4 | 5) {
+            None
+        } else {
+            get(x + w - 1, y - 1)
+        };
+
+        if let Some(m) = b1.filter(|_| b1 != a1)
+            && push(m)
+        {
+            return index + 1;
+        }
+        let b0 = get(x + w, y - 1);
+        if let Some(m) = b0.filter(|_| b0 != b1)
+            && push(m)
+        {
+            return index + 1;
+        }
+        let a0 = get(x - 1, y + h);
+        if let Some(m) = a0.filter(|_| a0 != a1)
+            && push(m)
+        {
+            return index + 1;
+        }
+        if n < 4
+            && let Some(m) = get(x - 1, y - 1)
+            && Some(m) != a1
+            && Some(m) != b1
+        {
+            list[n] = m;
+            n += 1;
+        }
+        n
     }
     /// Picture order count of a reference in the current slice.
     fn count(&self, list: usize, index: i8) -> i32 {
@@ -472,12 +481,12 @@ impl Worker<'_> {
                 ([true, true], false) => predict::average(out, stride, a, b, w, h, depth),
                 ([true, true], true) => {
                     let weights = [weight(0)?, weight(1)?];
-                    predict::blended(out, stride, a, b, w, h, depth, denom, weights)
+                    predict::blended(out, stride, (a, b), (w, h), depth, denom, weights)
                 }
                 ([first, _], weighted) => {
                     let (a, i) = if first { (a, 0) } else { (b, 1) };
                     if weighted {
-                        predict::weighted(out, stride, a, w, h, depth, denom, weight(i)?)
+                        predict::weighted(out, stride, a, (w, h), depth, denom, weight(i)?)
                     } else {
                         predict::single(out, stride, a, w, h, depth)
                     }
