@@ -38,43 +38,45 @@ impl Player {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("The file dialog failed".into()),
         };
-        let Some(Asking {
-            dialog: d,
-            list,
-            target,
-            file,
-            ..
-        }) = self.ui.asking.take()
-        else {
-            return;
-        };
-        if d == Dialog::Save && chosen.is_err() {
-            self.save_cancelled();
+
+        if let Some(request) = self.ui.asking.take() {
+            self.apply_picker_result(request, chosen);
         }
-        match chosen {
-            Ok(v) if v.is_empty() && d == Dialog::Save => self.save_cancelled(),
-            Ok(v) if v.is_empty() => (),
-            Ok(v) if d == Dialog::Save => {
-                self.save_playlist(v[0].clone(), list, target);
-            }
-            Ok(mut v) if d == Dialog::Healthy => self.repair(file, v.remove(0)),
-            Ok(mut v) if d == Dialog::Compare => {
-                self.msg = if self.media.as_ref().is_some_and(|m| m.video) {
-                    self.ui.compare.open(v.remove(0));
-                    "Opening comparison…"
-                } else {
-                    "Play a video before comparing"
+    }
+    fn apply_picker_result(&mut self, request: Asking, chosen: Result<Vec<PathBuf>, String>) {
+        let d = request.dialog;
+        let mut files = match chosen {
+            Ok(v) if !v.is_empty() => v,
+            result => {
+                if d == Dialog::Save {
+                    self.save_cancelled();
                 }
-                .into()
+                if let Err(e) = result {
+                    self.msg = e;
+                }
+                return;
             }
-            Ok(_) if !self.ui.lib.matches_target(&target) => {
+        };
+        match d {
+            Dialog::Save => self.save_playlist(files.remove(0), request.list, request.target),
+            Dialog::Healthy => self.repair(request.file, files.remove(0)),
+            Dialog::Compare => self.compare_choice(files.remove(0)),
+            _ if !self.ui.lib.matches_target(&request.target) => {
                 self.msg = "Queue changed. Choose files again.".into();
             }
-            Ok(v) => self.ingest(
-                v,
+            _ => self.ingest(
+                files,
                 !matches!(d, Dialog::Add | Dialog::AddFolder | Dialog::Subtitle),
             ),
-            Err(e) => self.msg = e,
         }
+    }
+    fn compare_choice(&mut self, file: PathBuf) {
+        self.msg = if self.media.as_ref().is_some_and(|m| m.video) {
+            self.ui.compare.open(file);
+            "Opening comparison…"
+        } else {
+            "Play a video before comparing"
+        }
+        .into()
     }
 }

@@ -303,6 +303,26 @@ impl Bench {
             room: sps.cols * sps.rows,
         }
     }
+
+    fn intra_input<'a>(
+        r: Reader<'a>,
+        h: &'a Header,
+        sets: (&'a Sps, &'a Pps),
+        refs: &'a [Vec<Ref>; 2],
+    ) -> Input<'a> {
+        let (sps, pps) = sets;
+        Input {
+            sps,
+            pps,
+            header: h,
+            readers: [r; 3],
+            lost: [false; 2],
+            refs,
+            groups: None,
+            poc: [0; 2],
+            legacy: false,
+        }
+    }
     /// Decode an intra slice. The height only limits it.
     pub fn run(&mut self, piece: &Piece, h: &Header, sps: &Sps, pps: &Pps) -> Outcome {
         let mut r = Reader::new(&piece.data);
@@ -323,26 +343,10 @@ impl Bench {
         }
         let motion = &mut self.canvas.motion[0];
         motion.slice.from(0)[..self.used].fill(0);
-        let input = Input {
-            sps,
-            pps,
-            header: h,
-            readers: [r; 3],
-            lost: [false; 2],
-            refs: &[vec![], vec![]],
-            groups: None,
-            poc: [0; 2],
-            legacy: false,
-        };
-        let mut s = Slice::new(
-            &input,
-            planes,
-            motion,
-            &mut self.grid,
-            &mut self.scratch,
-            1,
-            None,
-        );
+        let refs = [vec![], vec![]];
+        let input = Self::intra_input(r, h, (sps, pps), &refs);
+        let dst = (planes, motion, &mut self.grid, &mut self.scratch);
+        let mut s = Slice::new(&input, dst, (1, None));
         let (done, good) = s.run();
         let exact = good && s.exact();
         let first = h.first << (sps.mbaff && !h.field()) as usize;

@@ -271,10 +271,8 @@ impl<'a, 'd> Tile<'a, 'd> {
     pub fn new(
         picture: super::Picture<'a>,
         c: &'a mut Cursor<'d>,
-        m: &'a mut Maps,
-        previous_segments: Option<&'a [u8]>,
-        field: &'a [Projected],
-        t: &'a mut Scratch,
+        (m, t): (&'a mut Maps, &'a mut Scratch),
+        (previous_segments, field): (Option<&'a [u8]>, &'a [Projected]),
     ) -> Self {
         let super::Picture { s, h, scales, .. } = picture;
         t.left.reset(32);
@@ -384,7 +382,7 @@ pub fn restore_units(s: &Sequence, h: &Header, plane: usize) -> (usize, usize) {
     (units((h.upscaled + sx) >> sx), units((h.height + sy) >> sy))
 }
 /// A value between two bounds coded by its distance from an earlier one.
-fn near(sym: &mut Symbols, low: i32, high: i32, k: usize, r: i8) -> i8 {
+fn near(sym: &mut Symbols, (low, high): (i32, i32), k: usize, r: i8) -> i8 {
     let (n, r) = (high + 1 - low, r as i32 - low);
     let v = subexp(sym, n, k);
     let v = if r << 1 <= n {

@@ -125,38 +125,18 @@ impl Functions {
             }
         }
     }
-}
-impl Device {
-    fn bind_planes(&self) {
-        let f = &self.f;
-        // SAFETY: all names belong to the current context.
-        unsafe {
-            for i in (0..3).rev() {
-                (f.active_texture)(TEXTURE0 + i as c_uint);
-                // Without colours their weights are zero.
-                let texture = self.textures[if i < self.count { i } else { 0 }];
-                (f.bind_texture)(TEXTURE_2D, texture)
-            }
-        }
+
+    fn enough_bits(&self, required: usize) -> bool {
+        // Some cards keep fewer bits than asked for.
+        let mut bits = 0;
+        // SAFETY: the currently bound texture has just been allocated.
+        unsafe { (self.level)(TEXTURE_2D, 0, 0x805c, &mut bits) };
+        bits as usize >= required
     }
 
-    pub fn new(_: &WindowCanvas) -> Result<Self, String> {
-        if !extension(c"GL_ARB_texture_rg") {
-            return Err("Planes are not supported".into());
-        }
-        let f = Functions::load()?;
-        let vertex = "#version 120\nvarying vec2 at;\n\
-            void main() { gl_Position = gl_Vertex; at = gl_MultiTexCoord0.xy; }";
-        let mut fragment =
-            String::from("#version 120\n#define SAMPLE texture2D\nvarying vec2 at;\n");
-        for name in ["plane_a", "plane_b", "plane_c"] {
-            fragment += &format!("uniform sampler2D {name};\n")
-        }
-        for name in NAMES {
-            fragment += &format!("uniform vec4 {name};\n")
-        }
-        fragment += PROGRAM;
-        fragment += "void main() { gl_FragColor = vec4(shown(at), 1.); }";
+    fn link_program(&self) -> Result<c_uint, String> {
+        let f = self;
+        let (vertex, fragment) = shader_text();
         // SAFETY: the functions belong to the current context, and all
         // pointers are valid during the calls.
         unsafe {
@@ -178,6 +158,13 @@ impl Device {
                 (f.delete_program)(program);
                 return Err("The card does not take the program".into());
             }
+            Ok(program)
+        }
+    }
+    fn uniforms(&self, program: c_uint) -> [c_int; 6] {
+        // SAFETY: the linked program and names belong to the active context.
+        let f = self;
+        unsafe {
             let mut before = 0;
             (f.get)(0x8b8d, &mut before);
             (f.use_program)(program);
@@ -185,22 +172,62 @@ impl Device {
                 (f.set_int)((f.uniform)(program, name.as_ptr()), i as c_int)
             }
             (f.use_program)(before as c_uint);
-            let places = NAMES.map(|name| {
+            NAMES.map(|name| {
                 let name = CString::new(name).unwrap();
                 (f.uniform)(program, name.as_ptr())
-            });
-            let mut textures = [0; 3];
-            (f.gen_textures)(3, textures.as_mut_ptr());
-            Ok(Self {
-                f,
-                program,
-                places,
-                textures,
-                count: 0,
-                #[cfg(target_os = "linux")]
-                dma: None,
             })
         }
+    }
+}
+
+fn shader_text() -> (&'static str, String) {
+    let vertex = "#version 120\nvarying vec2 at;\n\
+            void main() { gl_Position = gl_Vertex; at = gl_MultiTexCoord0.xy; }";
+    let mut fragment = String::from("#version 120\n#define SAMPLE texture2D\nvarying vec2 at;\n");
+    for name in ["plane_a", "plane_b", "plane_c"] {
+        fragment += &format!("uniform sampler2D {name};\n")
+    }
+    for name in NAMES {
+        fragment += &format!("uniform vec4 {name};\n")
+    }
+    fragment += PROGRAM;
+    fragment += "void main() { gl_FragColor = vec4(shown(at), 1.); }";
+    (vertex, fragment)
+}
+
+impl Device {
+    fn bind_planes(&self) {
+        let f = &self.f;
+        // SAFETY: all names belong to the current context.
+        unsafe {
+            for i in (0..3).rev() {
+                (f.active_texture)(TEXTURE0 + i as c_uint);
+                // Without colours their weights are zero.
+                let texture = self.textures[if i < self.count { i } else { 0 }];
+                (f.bind_texture)(TEXTURE_2D, texture)
+            }
+        }
+    }
+
+    pub fn new(_: &WindowCanvas) -> Result<Self, String> {
+        if !extension(c"GL_ARB_texture_rg") {
+            return Err("Planes are not supported".into());
+        }
+        let f = Functions::load()?;
+        let program = f.link_program()?;
+        let places = f.uniforms(program);
+        let mut textures = [0; 3];
+        // SAFETY: gen_textures writes three names to our fixed-size array.
+        unsafe { (f.gen_textures)(3, textures.as_mut_ptr()) };
+        Ok(Self {
+            f,
+            program,
+            places,
+            textures,
+            count: 0,
+            #[cfg(target_os = "linux")]
+            dma: None,
+        })
     }
     pub fn load(
         &mut self,
@@ -210,22 +237,42 @@ impl Device {
         same: bool,
     ) -> Result<(), String> {
         let f = &self.f;
-        let (inside, kind, layout, required) = texture_format(sample);
         // A two-plane upload uses shared read-only storage. Always
         // redefine it before the first subsequent CPU upload.
         f.clear_errors()?;
         let same = same && self.count != 2;
         self.count = list.len();
-        let mut good = true;
-        // SAFETY: as above. The planes lie within the picture, which the
-        // slices below check.
-        unsafe {
+        // SAFETY: save and restore the current context's pixel store state.
+        let good = unsafe {
             (f.push)(0x40000);
             (f.push_client)(1);
             for (name, value) in [(0xcf5, 1), (0xcf2, 0), (0xcf3, 0), (0xcf4, 0)] {
                 (f.pixel_store)(name, value)
             }
             (f.active_texture)(TEXTURE0);
+            let good = self.upload(picture, list, sample, same);
+            let error = (f.error)();
+            (f.pop_client)();
+            (f.pop)();
+            good && error == 0
+        };
+        good.then_some(())
+            .ok_or("The card does not take the picture".into())
+    }
+
+    fn upload(
+        &self,
+        picture: &[u8],
+        list: &[(usize, usize, usize)],
+        sample: usize,
+        same: bool,
+    ) -> bool {
+        let f = &self.f;
+        let (inside, kind, layout, required) = texture_format(sample);
+        let mut good = true;
+        // SAFETY: as above. The planes lie within the picture, which the
+        // slices below check.
+        unsafe {
             for (&(at, w, h), &texture) in list.iter().zip(&self.textures) {
                 let data = picture[at..][..w * h * sample].as_ptr().cast();
                 let (w, h) = (w as c_int, h as c_int);
@@ -237,17 +284,10 @@ impl Device {
                 }
                 f.parameters();
                 (f.tex_image)(gl, 0, inside, w, h, 0, layout, kind, data);
-                // Some cards keep fewer bits than asked for.
-                let mut bits = 0;
-                (f.level)(TEXTURE_2D, 0, 0x805c, &mut bits);
-                good &= bits as usize >= required
+                good &= f.enough_bits(required)
             }
-            good &= (f.error)() == 0;
-            (f.pop_client)();
-            (f.pop)()
         }
-        good.then_some(())
-            .ok_or("The card does not take the picture".into())
+        good
     }
     pub fn draw(
         &self,
@@ -262,6 +302,22 @@ impl Device {
             let mut before = 0;
             (f.get)(0x8b8d, &mut before);
             (f.push)(0xfffff);
+            self.draw_planes((width, height), corners, values);
+            (f.use_program)(before as c_uint);
+            (f.pop)();
+            match (f.error)() {
+                0 => Ok(()),
+                n => Err(format!("OpenGL error {n}")),
+            }
+        }
+    }
+
+    fn draw_planes(&self, screen: (u32, u32), corners: [[f32; 4]; 4], values: &[[f32; 4]; 6]) {
+        let (width, height) = screen;
+        let f = &self.f;
+        // SAFETY: draw saved the active context's state. All bound resources
+        // stay alive until after the final draw call.
+        unsafe {
             for name in [0xbe2, 0xc11, 0xb71, 0xb44, 0xbc0, 0xb90] {
                 (f.disable)(name)
             }
@@ -281,12 +337,6 @@ impl Device {
             if self.count == 2 {
                 // Submit reads for implicit DMA-BUF synchronization.
                 (f.flush)();
-            }
-            (f.use_program)(before as c_uint);
-            (f.pop)();
-            match (f.error)() {
-                0 => Ok(()),
-                n => Err(format!("OpenGL error {n}")),
             }
         }
     }
@@ -315,4 +365,18 @@ fn stop_draining_gl_errors_on_reset_or_persistent_failure() {
     assert!(clear_errors(|| 0x0502).is_err());
     let mut errors = [0x0502, 0].into_iter();
     clear_errors(|| errors.next().unwrap()).unwrap();
+}
+
+#[test]
+fn shaders_agree_on_coordinates_and_color_inputs() {
+    let (vertex, fragment) = shader_text();
+    for stage in [vertex, &fragment] {
+        assert!(stage.contains("varying vec2 at;"));
+    }
+    for name in NAMES {
+        assert!(fragment.contains(&format!("uniform vec4 {name};")));
+    }
+    for plane in ["plane_a", "plane_b", "plane_c"] {
+        assert!(fragment.contains(&format!("uniform sampler2D {plane};")));
+    }
 }

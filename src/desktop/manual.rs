@@ -195,6 +195,12 @@ impl Manual {
             K::Tab => self.cycle(shift),
             K::F1 => self.start(),
             K::Return => self.focus = Focus::Article,
+            _ => self.search_or_navigate(k, ctrl),
+        }
+        None
+    }
+    fn search_or_navigate(&mut self, k: K, ctrl: bool) {
+        match k {
             K::A | K::F if ctrl => {
                 self.focus = Focus::Search;
                 self.highlight = true;
@@ -206,7 +212,6 @@ impl Manual {
             K::Delete => self.edit("", true),
             _ => self.navigate(k),
         }
-        None
     }
 }
 

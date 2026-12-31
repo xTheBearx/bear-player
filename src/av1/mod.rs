@@ -8,6 +8,7 @@ mod cdef;
 mod cdf;
 mod cdf_tables;
 mod deblock;
+mod frames;
 mod grain;
 mod hardware;
 mod header;
@@ -61,15 +62,8 @@ pub struct Frame {
     surface: OnceLock<crate::hardware::Surface>,
 }
 impl Frame {
-    /// Stand-in for a reference that never arrived.
-    fn grey(sequence: &Arc<Sequence>, order: usize, shop: &Shop) -> Self {
-        let (w, h) = (sequence.width, sequence.height);
-        let planes = std::array::from_fn(|i| {
-            let mut p = shop.plane(sequence, i, w, h);
-            p.from(0, 0).fill(1 << (sequence.depth - 1));
-            p.share()
-        });
-        let header = Header {
+    fn grey_header(w: usize, h: usize, order: usize) -> Header {
+        Header {
             order,
             kind: INTRA_ONLY,
             intra: true,
@@ -82,7 +76,17 @@ impl Frame {
             mi_rows: h.div_ceil(8) * 2,
             gm: [(0, header::IDENTITY); 8],
             ..Header::default()
-        };
+        }
+    }
+    /// Stand-in for a reference that never arrived.
+    fn grey(sequence: &Arc<Sequence>, order: usize, shop: &Shop) -> Self {
+        let (w, h) = (sequence.width, sequence.height);
+        let planes = std::array::from_fn(|i| {
+            let mut p = shop.plane(sequence, i, w, h);
+            p.from(0, 0).fill(1 << (sequence.depth - 1));
+            p.share()
+        });
+        let header = Self::grey_header(w, h, order);
         let lines = Arc::new(Progress::default());
         lines.finish();
         Self {
@@ -221,7 +225,7 @@ impl Decoder {
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
         if let Some(card) = self.card.clone() {
-            return self.send(&card, m, data, crew, wanted);
+            return self.send(&card, m, data, (crew, wanted));
         }
         let mut tasks = vec![];
         let shown = self.frames(data, &mut |task| {
@@ -233,30 +237,32 @@ impl Decoder {
             Some((f, _)) if m.w == 0 => (m.w, m.h) = (f.planes[0].w, f.planes[0].h),
             _ => (),
         }
-        let (mut m, shop, many) = (m.apart(), self.shop.clone(), crew.size() > 1);
+
+        Some(self.schedule(m.apart(), tasks, shown, (crew, wanted)))
+    }
+    fn schedule(
+        &self,
+        m: Media,
+        mut tasks: Vec<Task>,
+        shown: Shown,
+        (crew, wanted): (&Crew, bool),
+    ) -> Ticket<Shot> {
+        let (shop, many) = (self.shop.clone(), crew.size() > 1);
         let last = tasks.pop();
         let run = |task: Task| {
             let shop = shop.clone();
             crew.run(move |stop| task.run(&shop, many, Some(stop)))
         };
         let before: Vec<_> = tasks.into_iter().map(run).collect();
-        let shop = shop.clone();
-        Some(crew.run(move |stop| {
+        crew.run(move |stop| {
             if let Some(task) = last {
                 task.run(&shop, many, Some(stop))?
             }
             for t in before {
                 t.wait()?
             }
-            let mut shot = Shot::default();
-            if let Some((f, grain)) = shown {
-                f.lines.wait(usize::MAX);
-                shot.show(wanted, move || {
-                    output(&mut m, &f, &grain, &shop.tools).map(|_| m)
-                })?
-            }
-            Some(shot)
-        }))
+            finish_shot(m, shown, wanted, shop)
+        })
     }
     /// Decode a temporal unit and queue the last picture it shows, which is
     /// the one of the highest spatial layer.
@@ -269,179 +275,18 @@ impl Decoder {
         };
         output(m, &frame, &grain, &shop.tools)
     }
-    /// Give the tasks of a temporal unit to `run`, and find the last picture
-    /// it shows.
-    fn frames(&mut self, data: &[u8], run: &mut dyn FnMut(Task) -> Option<()>) -> Option<Shown> {
-        self.hidden = false;
-        let mut pending: Option<Pending> = None;
-        let mut shown: Shown = None;
-        for obu in split(data)? {
-            let layers = self.sequence.as_ref().map_or(0, |s| s.points[0].0);
-            let extended = obu.temporal_id != 0 || obu.spatial_id != 0;
-            let inside =
-                layers >> obu.temporal_id & 1 != 0 && layers >> (obu.spatial_id + 8) & 1 != 0;
-            if obu.kind != 1 && layers != 0 && extended && !inside {
-                continue;
-            }
-            match obu.kind {
-                1 => {
-                    let s = Sequence::parse(obu.payload)?;
-                    if self.sequence.as_deref() != Some(&s) {
-                        self.sequence = Some(Arc::new(s));
-                    }
-                }
-                3 | 6 if pending.is_none() => {
-                    let s = self.sequence.clone()?;
-                    let mut b = Bits::new(obu.payload);
-                    let layer = [obu.temporal_id, obu.spatial_id];
-                    let h = Header::parse(&mut b, &s, &self.refs, layer)?;
-                    if let Some(i) = h.show_existing {
-                        let f = self.refs[i].clone().filter(|f| f.header.showable)?;
-                        if f.header.kind == KEY {
-                            self.refs.fill(Some(f.clone()));
-                        }
-                        let grain = f.header.grain.clone();
-                        shown = Some((f, grain));
-                        continue;
-                    }
-                    self.replace_missing(&s, &h)?;
-                    let mut p = Pending {
-                        header: h,
-                        tiles: vec![],
-                    };
-                    if obu.kind == 6 {
-                        let rest = obu.payload.get(b.pos.div_ceil(8)..)?;
-                        if p.group(rest)? {
-                            let f = self.finish(p, run)?;
-                            if f.header.show {
-                                let grain = f.header.grain.clone();
-                                shown = Some((f, grain));
-                            }
-                            continue;
-                        }
-                    }
-                    pending = Some(p);
-                }
-                4 => {
-                    if pending.as_mut()?.group(obu.payload)? {
-                        let f = self.finish(pending.take()?, run)?;
-                        if f.header.show {
-                            let grain = f.header.grain.clone();
-                            shown = Some((f, grain));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if pending.is_some() {
-            return None;
-        }
-        Some(shown)
-    }
-    /// References announced with another order hint were lost.
-    fn replace_missing(&mut self, s: &Arc<Sequence>, h: &Header) -> Option<()> {
-        let Some(expected) = h.expected else {
-            return Some(());
-        };
-        for (slot, order) in self.refs.iter_mut().zip(expected) {
-            if slot.as_ref().is_none_or(|f| f.header.order != order) {
-                if s.width.max(s.height) > header::MAX_SIZE {
-                    return None;
-                }
-                *slot = Some(Arc::new(Frame::grey(s, order, &self.shop)));
-            }
-        }
-        Some(())
-    }
-    /// Let `run` decode a frame and update the references.
-    fn finish(
-        &mut self,
-        p: Pending,
-        run: &mut dyn FnMut(Task) -> Option<()>,
-    ) -> Option<Arc<Frame>> {
-        let s = self.sequence.clone()?;
-        let mut h = p.header;
-        let refs: [Option<Arc<Frame>>; 7] = std::array::from_fn(|i| {
-            if h.intra {
-                None
-            } else {
-                self.refs[h.ref_idx[i]].clone()
-            }
-        });
-        let mut scales: [inter::Scale; 7] = Default::default();
-        let mut sources = vec![];
-        if !h.intra {
-            for (scale, r) in scales.iter_mut().zip(&refs) {
-                *scale = inter::usable(&s, &h, r.as_ref()?)?;
-            }
-            if h.ref_mvs {
-                sources = mvpred::sources(&s, &h, &refs)?;
-            }
-        }
-        let primary = match h.primary {
-            Some(i) => Some(self.refs[h.ref_idx[i]].clone()?),
-            None => None,
-        };
-        let previous = primary.as_ref().filter(|f| {
-            h.seg_enabled && (f.header.mi_cols, f.header.mi_rows) == (h.mi_cols, h.mi_rows)
-        });
-        let previous = previous.and_then(|f| f.segments.clone());
-        let segments = (h.seg_enabled && h.seg_update_map)
-            .then(|| FieldWriter::new(self.shop.segments.writer(h.mi_rows * h.mi_cols, 0)));
-        let motion = (!h.intra).then(|| {
-            let cells = h.mi_rows * h.mi_cols / 4;
-            FieldWriter::new(self.shop.motion.writer(cells, Saved::default()))
-        });
-        let planes = std::array::from_fn(|i| self.shop.plane(&s, i, h.upscaled, h.height));
-        let lines = Finish(Default::default());
-        let (after, cdf) = promise();
-        let tile_cols = std::mem::take(&mut h.tile_cols);
-        let tile_rows = std::mem::take(&mut h.tile_rows);
-        let f = Arc::new(Frame {
-            // Later frames do not need the geometry of the tiles.
-            header: h.clone(),
-            sequence: s.clone(),
-            planes: planes.each_ref().map(Plane::share),
-            lines: lines.0.clone(),
-            motion: motion.as_ref().map(FieldWriter::field),
-            segments: match &segments {
-                Some(w) => Some(w.field()),
-                None => previous.clone(),
-            },
-            cdf,
-            surface: Default::default(),
-        });
-        let refresh = h.refresh;
-        (h.tile_cols, h.tile_rows) = (tile_cols, tile_rows);
-        run(Task {
-            s,
-            h,
-            tiles: p.tiles.into_iter().map(<[u8]>::to_vec).collect(),
-            refs,
-            scales,
-            sources,
-            cdf: primary.map(|f| f.cdf.clone()),
-            after,
-            previous,
-            segments,
-            motion,
-            planes,
-            order: self.card.as_ref().map(|_| hardware::Order {
-                frame: f.clone(),
-                refs: self.refs.clone(),
-            }),
-            lines,
-        })?;
-        for (i, slot) in self.refs.iter_mut().enumerate() {
-            if refresh >> i & 1 == 1 {
-                *slot = Some(f.clone())
-            }
-        }
-        Some(f)
-    }
 }
 
+fn finish_shot(mut m: Media, shown: Shown, wanted: bool, shop: Arc<Shop>) -> Option<Shot> {
+    let mut shot = Shot::default();
+    if let Some((f, grain)) = shown {
+        f.lines.wait(usize::MAX);
+        shot.show(wanted, move || {
+            output(&mut m, &f, &grain, &shop.tools).map(|_| m)
+        })?
+    }
+    Some(shot)
+}
 /// Immutable frame parameters shared by tile parsing and reconstruction.
 #[derive(Clone, Copy)]
 struct Picture<'a> {
@@ -450,7 +295,6 @@ struct Picture<'a> {
     refs: &'a [Option<Arc<Frame>>; 7],
     scales: &'a [inter::Scale; 7],
 }
-/// Queue a finished picture with its film grain.
 /// The meaning and the layout of the samples.
 fn signal(m: &Media, s: &Sequence) -> (Signal, Chroma) {
     let mut signal = m.signal;
@@ -472,6 +316,7 @@ fn signal(m: &Media, s: &Sequence) -> (Signal, Chroma) {
     };
     (signal, chroma)
 }
+/// Queue a finished picture with its film grain.
 fn output(m: &mut Media, f: &Frame, grain: &Grain, tools: &Tools) -> Option<()> {
     let s = &f.sequence;
     let (signal, chroma) = signal(m, s);

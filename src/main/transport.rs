@@ -133,8 +133,7 @@ impl Player {
         let x = self.stretch.next(
             self.head,
             self.speed,
-            m.rate,
-            self.audio.spec().freq as u32,
+            (m.rate, self.audio.spec().freq as u32),
             |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
         )?;
         let x = self.next.mix(

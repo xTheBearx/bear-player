@@ -2,7 +2,7 @@
 
 from .advanced_motion import differences, directions, refresh
 from .vc1 import predicted
-from .vc1_units import compare_stream, entry_point, unit
+from .vc1_units import compare_both, compare_stream, entry_point, unit
 
 
 def _coefficients(i, q, mb):
@@ -166,51 +166,77 @@ def interlaced(rig, entry):
     return inter_sequence, inter_anchors
 
 
+def _skip_unit(mode, i):
+    stream = bytearray()
+    raw = i % 2 == 0
+    skip = "00000" if raw else "1010" + "0" * 8
+    if mode in ("P", "L"):
+        light = "1" + f"{i * 8:06b}{(i * 15) % 64:06b}" if mode == "L" else "0"
+        stream += unit(
+            13,
+            "10010"
+            + "10011"
+            + "0"
+            + light
+            + skip
+            + "0" * 9
+            + "110"
+            + ("1" * 80 if raw else ""),
+        )
+    elif i:
+        direct = ("1010" if mode == "D" else "0010") + "0" * 8
+        mv = {"D": "", "F": "0", "B": "10", "M": "11"}[mode]
+        bits = (
+            "101010" + "10011" + "000" + "0" + direct + skip + "0" * 11 + "110"
+        )
+        stream += unit(13, bits + (("1" if raw else "") + mv) * 80)
+    return stream
+
+
 def skipped(rig, entry, inter_sequence, inter_anchors):
     # A B picture still carries motion direction flags when all blocks
     # skip the residual. Check raw and compressed skip planes.
-    for mode in ("P","L","D","F","B","M"):
-        stream=inter_sequence+entry
-        for i,packet in enumerate(inter_anchors):
-            stream+=unit(13,packet)
-            raw=i%2==0
-            skip="00000" if raw else "1010"+"0"*8
-            if mode in ("P","L"):
-                light="1"+f"{i*8:06b}{(i*15)%64:06b}" if mode=="L" else "0"
-                stream+=unit(
-                    13,"10010"+"10011"+"0"+light
-                    +skip+"0"*9+"110"+("1"*80 if raw else "")
-                )
-            elif i:
-                direct=("1010" if mode=="D" else "0010")+"0"*8
-                mv={"D":"","F":"0","B":"10","M":"11"}[mode]
-                bits="101010"+"10011"+"000"+"0"+direct+skip+"0"*11+"110"
-                stream+=unit(13,bits+(("1" if raw else "")+mv)*80)
-        name="iskip"+mode
-        compare_stream(rig, name, stream, 16 if mode in ("P","L") else 15)
+    for mode in ("P", "L", "D", "F", "B", "M"):
+        stream = inter_sequence + entry
+        for i, packet in enumerate(inter_anchors):
+            stream += unit(13, packet)
+            stream += _skip_unit(mode, i)
+        name = "iskip" + mode
+        compare_stream(rig, name, stream, 16 if mode in ("P", "L") else 15)
+
+
+def _border_bits(book, i):
+    bits = (
+        "100"
+        + str(i % 2)
+        + "0"
+        + "10011"
+        + "00"
+        + "00000"
+        + f"{book:02b}" * 2
+        + "00000"
+        + "110"
+    )
+    for mb in range(80):
+        if (i < 2 and mb) or (i >= 4 and mb % 4 == 0):
+            bits += "1"
+        else:
+            bits += "0" + ("00", "000101", "1010", "1")[book]
+            axis = (i + mb) % 2
+            codes = (("101", "111", "010", "1101"), ("00", "110", "10", "011"))
+            bits += codes[axis][book] + str(int((mb + i) % 4 >= 2))
+    return bits
 
 
 def borders(rig, entry, inter_sequence, inter_anchors):
     # Interlaced frame P motion with alternating horizontal and vertical
     # quarter-sample differences, including the top and bottom borders.
     for book in range(4):
-        stream=inter_sequence+entry
-        for i,packet in enumerate(inter_anchors):
-            stream+=unit(13,packet)
-            bits=(
-                "100"+str(i%2)+"0"+"10011"+"00"+"00000"
-                +f"{book:02b}"*2+"00000"+"110"
-            )
-            for mb in range(80):
-                if (i<2 and mb) or (i>=4 and mb%4==0):
-                    bits+="1"
-                else:
-                    bits+="0"+("00","000101","1010","1")[book]
-                    axis=(i+mb)%2
-                    codes=(("101","111","010","1101"),("00","110","10","011"))
-                    bits+=codes[axis][book]+str(int((mb+i)%4>=2))
-            stream+=unit(13,bits)
-        name=f"imv{book}"
+        stream = inter_sequence + entry
+        for i, packet in enumerate(inter_anchors):
+            stream += unit(13, packet)
+            stream += unit(13, _border_bits(book, i))
+        name = f"imv{book}"
         compare_stream(rig, name, stream, 16)
 
 
@@ -234,27 +260,40 @@ def residual(rig, entry, inter_sequence, inter_anchors):
     direct_residual(rig, entry, inter_sequence, inter_anchors)
 
 
+def _split_bits(kind, i):
+    bits = (
+        "10010"
+        + "10011"
+        + "00"
+        + "00000"
+        + "0" * 9
+        + "1"
+        + f"{kind:02b}"
+        + "110"
+    )
+    for mb in range(80):
+        bits += "0" + ("10001" if i % 2 == 0 else "10000") + "010010011"
+        bits += "1111" if kind == 3 else "0"
+        for sub in range(4 if kind == 3 else 2):
+            bits += "0000011001" + ("000111" if mb == sub == 0 else "")
+            bits += (
+                f"{(mb + i + sub) % (16 if kind == 3 else 32):06b}"
+                f"{(mb + i + sub) % 2}00101"
+            )
+    return bits
+
+
 def split_residual(rig, inter_sequence, inter_anchors):
     # Split transforms and direct B prediction with frame and field corrections.
-    for filtered in (False,True):
-        for kind in (1,2,3):
+    for filtered in (False, True):
+        for kind in (1, 2, 3):
             stream = inter_sequence + unit(
                 14, "0100110001011000" if filtered else "0100010001011000"
             )
-            for i,packet in enumerate(inter_anchors):
-                stream+=unit(13,packet)
-                bits="10010"+"10011"+"00"+"00000"+"0"*9+"1"+f"{kind:02b}"+"110"
-                for mb in range(80):
-                    bits+="0"+("10001" if i%2==0 else "10000")+"010010011"
-                    bits+="1111" if kind==3 else "0"
-                    for sub in range(4 if kind==3 else 2):
-                        bits+="0000011001"+("000111" if mb==sub==0 else "")
-                        bits+=(
-                            f"{(mb+i+sub)%(16 if kind==3 else 32):06b}"
-                            f"{(mb+i+sub)%2}00101"
-                        )
-                stream+=unit(13,bits)
-            name=f"isplit{kind}-{filtered}"
+            for i, packet in enumerate(inter_anchors):
+                stream += unit(13, packet)
+                stream += unit(13, _split_bits(kind, i))
+            name = f"isplit{kind}-{filtered}"
             compare_stream(rig, name, stream, 16)
 
 
@@ -307,24 +346,38 @@ def paired_fields(rig):
         compare_stream(rig, name, stream, 8)
 
 
+def _quantized_picture(i, dq):
+    quant_picture = "1101" + "10011" + "00000" + "11110" + dq
+    for mb in range(80):
+        quant_picture += ("011100" if mb == 0 else "00101") + str(
+            int(mb % 3 != 0)
+        )
+        if i == 3:
+            quant_picture += str(mb % 2)
+        if i == 4:
+            quant_picture += ("000", "010", "11101010")[mb % 3]
+        for j in range(6):
+            code = (
+                "01" + str((mb + j) % 2)
+                if j % 2 == 0
+                else ("1" if j < 4 else "00")
+            )
+            quant_picture += code + "0000011001"
+            if mb == j == 0:
+                quant_picture += "10111"
+            quant_picture += (
+                f"{(mb + 5 * j + i) % 63:06b}{(mb + i + j) % 2}00101"
+            )
+    return quant_picture
+
+
 def quantizers(rig, sequence):
     # Signal quantizers after TRANSDCTAB for Advanced intra pictures.
-    stream=sequence+unit(14,"0100010010011000")
-    for i,dq in enumerate(("100010","10110011","11011001","1111010","1110")):
-        quant_picture="1101"+"10011"+"00000"+"11110"+dq
-        for mb in range(80):
-            quant_picture+=("011100" if mb==0 else "00101")+str(int(mb%3!=0))
-            if i==3:
-                quant_picture+=str(mb%2)
-            if i==4:
-                quant_picture+=("000","010","11101010")[mb%3]
-            for j in range(6):
-                code="01"+str((mb+j)%2) if j%2==0 else ("1" if j<4 else "00")
-                quant_picture+=code+"0000011001"
-                if mb==j==0:
-                    quant_picture+="10111"
-                quant_picture+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
-        stream+=unit(13,quant_picture)
+    stream = sequence + unit(14, "0100010010011000")
+    for i, dq in enumerate(
+        ("100010", "10110011", "11011001", "1111010", "1110")
+    ):
+        stream += unit(13, _quantized_picture(i, dq))
     compare_stream(rig, "quant", stream, 5)
 
 
@@ -361,8 +414,8 @@ def compare_profiles(rig, streams):
         + movie[len(sequence) + len(entry) :]
     )
     compare_stream(rig, "filtered", filtered, 48)
-    compare_stream(rig, "fcm", fcm, 40, raw=True)
-    compare_stream(rig, "interlace", interlace, 15, raw=True)
+    compare_both(rig, "fcm", fcm, 40)
+    compare_both(rig, "interlace", interlace, 15)
 
 
 def run(rig, predictions):

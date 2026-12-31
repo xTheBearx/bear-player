@@ -159,23 +159,22 @@ fn local_playlist_requires_consent_before_accessing_a_share() {
 }
 
 #[cfg(test)]
+fn press(p: &mut Player, c: &mut WindowCanvas, font: &Font, choice: Choice) {
+    view::draw(c, font, p).unwrap();
+    let button =
+        p.ui.buttons
+            .iter()
+            .find(|(_, a)| matches!(a, Action::Playlist(which) if *which == choice))
+            .unwrap()
+            .0;
+    let selected = p.hit(button.center().x, button.center().y).unwrap();
+    p.action(selected, c).unwrap();
+    assert!(p.ui.pending_playlist.is_none());
+}
+
+#[cfg(test)]
 pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &Path) {
-    let press = |p: &mut Player, c: &mut WindowCanvas, choice| {
-        view::draw(c, font, p).unwrap();
-        let button =
-            p.ui.buttons
-                .iter()
-                .find(|(_, a)| matches!(a, Action::Playlist(which) if *which == choice))
-                .unwrap()
-                .0;
-        let selected = p.hit(button.center().x, button.center().y).unwrap();
-        p.action(selected, c).unwrap();
-        assert!(p.ui.pending_playlist.is_none());
-    };
     let source = dir.join("mixed.pls");
-    let a = dir.join("a.y4m");
-    let b = dir.join("b.y4m");
-    let url = PathBuf::from("https://example.invalid/playlist.mp3");
     let original = p.list.clone();
     p.action(Action::Menu(Menu::Files), c).unwrap();
     view::draw(c, font, p).unwrap();
@@ -195,6 +194,17 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     p.action(Action::Hide, c).unwrap();
     assert_eq!(p.list, original);
     assert!(p.ui.pending_playlist.is_none());
+    exercise_consent(p, c, font, dir);
+    exercise_network_only(p, c, font, source);
+    exercise_snapshot(p, c, font, dir);
+}
+
+#[cfg(test)]
+fn exercise_consent(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &Path) {
+    let source = dir.join("mixed.pls");
+    let a = dir.join("a.y4m");
+    let b = dir.join("b.y4m");
+    let url = PathBuf::from("https://example.invalid/playlist.mp3");
     // Opening the same file again never substitutes for consent.
     p.ingest(vec![source.clone()], true);
     p.drain_storage().unwrap();
@@ -203,7 +213,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     p.ingest(vec![a.clone()], false);
     p.drain_storage().unwrap();
     assert!(p.ui.buttons.is_empty());
-    press(p, c, Choice::Local);
+    press(p, c, font, Choice::Local);
     p.wait_ready();
     assert_eq!(p.list, [b.clone(), a.clone()]);
 
@@ -211,10 +221,13 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     p.ingest(vec![source.clone()], false);
     p.drain_storage().unwrap();
     fs::write(&source, "[playlist]\nFile1=https://changed.invalid/other\n").unwrap();
-    press(p, c, Choice::Allow);
+    press(p, c, font, Choice::Allow);
     assert_eq!(p.list, [b.clone(), a.clone(), url, b.clone()]);
     p.clear();
+}
 
+#[cfg(test)]
+fn exercise_network_only(p: &mut Player, c: &mut WindowCanvas, font: &Font, source: PathBuf) {
     // An all-network playlist must wait even on an empty queue.
     p.ingest(vec![source], true);
     p.drain_storage().unwrap();
@@ -228,7 +241,11 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     );
     p.action(Action::Hide, c).unwrap();
     assert!(p.list.is_empty() && p.ui.pending_playlist.is_none());
+}
 
+#[cfg(test)]
+fn exercise_snapshot(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &Path) {
+    let a = dir.join("a.y4m");
     let snapshot = dir.join("snapshot.m3u8");
     fs::write(&snapshot, "a.y4m\nhttps://example.invalid/playlist.mp3").unwrap();
     p.ui.lib.saved = vec![snapshot];
@@ -236,7 +253,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     p.drain_storage().unwrap();
     assert!(p.list.is_empty());
     assert_eq!(p.ui.menu, Some(Menu::Playlist));
-    press(p, c, Choice::Local);
+    press(p, c, font, Choice::Local);
     p.wait_ready();
     assert_eq!(p.ui.lib.title(), "snapshot");
     assert_eq!(p.list, [a]);

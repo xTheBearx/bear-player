@@ -27,6 +27,9 @@ impl Task {
         });
         b.b(h.lf_sharp | (h.lf_delta as usize) << 3 | (h.lf_update as usize) << 4);
         write_deltas(b, h);
+    }
+    fn va_quantization(&self, b: &mut Bytes) {
+        let h = &self.h;
         b.b(h.q).i(h.delta_q[0][0]);
         for v in h.delta_q[1].iter().chain(&h.delta_q[2]) {
             b.i(*v);
@@ -50,6 +53,9 @@ impl Task {
             (h.reduced_tx as usize, 1),
             (h.skip_mode.is_some() as usize, 1),
         ]));
+    }
+    fn va_filters(&self, b: &mut Bytes) {
+        let h = &self.h;
         b.b(h.cdef_damping as usize - 3).b(h.cdef_bits);
         for plane in 0..2 {
             for [first, second] in self.strengths(plane) {
@@ -74,9 +80,9 @@ impl Task {
         }
         b.skip(32).align(8);
     }
-    pub(super) fn va(&self, order: &Order) -> Vec<Buffer> {
-        let (s, h) = (&*self.s, &self.h);
-        let mut b = Bytes::default();
+
+    fn va_sequence(&self, b: &mut Bytes) {
+        let s = &self.s;
         b.b(s.profile).b(s.order_bits.saturating_sub(1));
         b.b((s.depth - 8) / 2);
         b.b(s.color.map_or(2, |c| c[2] as usize));
@@ -96,6 +102,9 @@ impl Task {
             (s.sx, 1),
             (s.sy, 1),
         ]));
+    }
+    fn va_references(&self, b: &mut Bytes, order: &Order) {
+        let h = &self.h;
         b.d(order.frame.name()).d(order.frame.name());
         b.b(0).align(8).skip(8);
         b.w(h.upscaled as i32 - 1).w(h.height as i32 - 1).w(0).w(0);
@@ -113,10 +122,15 @@ impl Task {
             (h.seg_temporal as usize, 1),
             (h.seg_data as usize, 1),
         ]));
-        self.features(&mut b, false);
+        self.features(b, false);
         b.skip(16);
         // No film grain.
         b.skip(176);
+    }
+    pub(super) fn va(&self, order: &Order) -> Vec<Buffer> {
+        let mut b = Bytes::default();
+        self.va_sequence(&mut b);
+        self.va_references(&mut b, order);
         let [cols, rows] = self.tile_sizes();
         b.b(cols.len()).b(rows.len());
         for sizes in [&cols, &rows] {
@@ -126,8 +140,10 @@ impl Task {
         }
         // The number of tiles counts for lists of tiles only.
         b.w(0);
-        b.w(h.context_tile as i32).align(4);
+        b.w(self.h.context_tile as i32).align(4);
         self.va_coding_parameters(&mut b);
+        self.va_quantization(&mut b);
+        self.va_filters(&mut b);
         let picture = b.done(1160);
         let mut out = vec![Buffer::one(0, picture)];
         for (i, t) in self.tiles.iter().enumerate() {

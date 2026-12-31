@@ -30,37 +30,54 @@ impl Tile<'_, '_> {
         let half = n / 2;
         let (rows, cols) = (r + half < h.mi_rows, c + half < h.mi_cols);
 
-        let kind = self.partition_kind(r, c, size, rows, cols);
+        let kind = self.partition_kind(r, c, size, (rows, cols));
         let sub = PARTITION_SUBSIZE[kind][size] as usize;
         let quarters = PARTITION_SUBSIZE[3][size] as usize;
-        if sub > 21 || self.s.sx == 1 && self.s.sy == 0 && SUBSAMPLED_SIZE[sub][1][0] > 21 {
+        if !self.valid_partition(sub) {
             return None;
         }
-        let q = half / 2;
         match kind {
             0 => self.block(r, c, sub),
-            1 => {
-                self.block(r, c, sub)?;
-                if rows {
-                    self.block(r + half, c, sub)
-                } else {
-                    Some(())
-                }
-            }
-            2 => {
-                self.block(r, c, sub)?;
-                if cols {
-                    self.block(r, c + half, sub)
-                } else {
-                    Some(())
-                }
-            }
-            3 => {
-                self.partition(r, c, sub)?;
-                self.partition(r, c + half, sub)?;
-                self.partition(r + half, c, sub)?;
-                self.partition(r + half, c + half, sub)
-            }
+            1 | 2 => self.halves((r, c), half, kind, sub),
+            3 => self.split_quarters((r, c), half, sub),
+            4..=7 => self.asymmetric((r, c), half, kind, (sub, quarters)),
+            _ => self.stripes((r, c), half / 2, kind, sub),
+        }
+    }
+
+    fn valid_partition(&self, sub: usize) -> bool {
+        sub <= 21 && ((self.s.sx, self.s.sy) != (1, 0) || SUBSAMPLED_SIZE[sub][1][0] <= 21)
+    }
+    fn halves(
+        &mut self,
+        (r, c): (usize, usize),
+        half: usize,
+        kind: usize,
+        sub: usize,
+    ) -> Option<()> {
+        self.block(r, c, sub)?;
+        if kind == 1 && r + half < self.h.mi_rows {
+            self.block(r + half, c, sub)?;
+        }
+        if kind == 2 && c + half < self.h.mi_cols {
+            self.block(r, c + half, sub)?;
+        }
+        Some(())
+    }
+    fn split_quarters(&mut self, (r, c): (usize, usize), half: usize, sub: usize) -> Option<()> {
+        self.partition(r, c, sub)?;
+        self.partition(r, c + half, sub)?;
+        self.partition(r + half, c, sub)?;
+        self.partition(r + half, c + half, sub)
+    }
+    fn asymmetric(
+        &mut self,
+        (r, c): (usize, usize),
+        half: usize,
+        kind: usize,
+        (sub, quarters): (usize, usize),
+    ) -> Option<()> {
+        match kind {
             4 => {
                 self.block(r, c, quarters)?;
                 self.block(r, c + half, quarters)?;
@@ -76,11 +93,16 @@ impl Tile<'_, '_> {
                 self.block(r + half, c, quarters)?;
                 self.block(r, c + half, sub)
             }
-            7 => {
+            _ => {
                 self.block(r, c, sub)?;
                 self.block(r, c + half, quarters)?;
                 self.block(r + half, c + half, quarters)
             }
+        }
+    }
+    fn stripes(&mut self, (r, c): (usize, usize), q: usize, kind: usize, sub: usize) -> Option<()> {
+        let h = self.h;
+        match kind {
             8 => (0..4)
                 .take_while(|i| r + q * i < h.mi_rows)
                 .try_for_each(|i| self.block(r + q * i, c, sub)),
@@ -90,7 +112,13 @@ impl Tile<'_, '_> {
         }
     }
 
-    fn partition_kind(&mut self, r: usize, c: usize, size: usize, rows: bool, cols: bool) -> usize {
+    fn partition_kind(
+        &mut self,
+        r: usize,
+        c: usize,
+        size: usize,
+        (rows, cols): (bool, bool),
+    ) -> usize {
         if size < BLOCK_8X8 {
             0
         } else if !rows && !cols {
@@ -101,18 +129,21 @@ impl Tile<'_, '_> {
             let left =
                 c > self.c.area.left && MI_HEIGHT_LOG2[self.at(r, c - 1).size as usize] < bsl;
             let ctx = left as usize * 2 + up as usize;
-            let d = &mut self.c.cdf;
             if rows && cols {
-                match bsl {
-                    1 => self.c.sym.read(&mut d.partition_w8[ctx]),
-                    2 => self.c.sym.read(&mut d.partition_w16[ctx]),
-                    3 => self.c.sym.read(&mut d.partition_w32[ctx]),
-                    4 => self.c.sym.read(&mut d.partition_w64[ctx]),
-                    _ => self.c.sym.read(&mut d.partition_w128[ctx]),
-                }
+                self.interior_partition(bsl, ctx)
             } else {
                 self.edge_partition(cols, bsl, ctx)
             }
+        }
+    }
+    fn interior_partition(&mut self, bsl: u8, ctx: usize) -> usize {
+        let d = &mut self.c.cdf;
+        match bsl {
+            1 => self.c.sym.read(&mut d.partition_w8[ctx]),
+            2 => self.c.sym.read(&mut d.partition_w16[ctx]),
+            3 => self.c.sym.read(&mut d.partition_w32[ctx]),
+            4 => self.c.sym.read(&mut d.partition_w64[ctx]),
+            _ => self.c.sym.read(&mut d.partition_w128[ctx]),
         }
     }
     fn edge_partition(&mut self, cols: bool, bsl: u8, ctx: usize) -> usize {
@@ -124,14 +155,7 @@ impl Tile<'_, '_> {
             4 => &d.partition_w64[ctx],
             _ => &d.partition_w128[ctx],
         };
-        // Partitions that also divide the missing direction.
-        let split: &[usize] = match (cols, bsl) {
-            (true, 1) | (false, 1) => &[3],
-            (true, 5) => &[2, 3, 4, 6, 7],
-            (true, _) => &[2, 3, 4, 6, 7, 9],
-            (false, 5) => &[1, 3, 4, 5, 6],
-            (false, _) => &[1, 3, 4, 5, 6, 8],
-        };
+        let split = edge_candidates(cols, bsl);
         let sum: u16 = split.iter().map(|&i| p[i] - p[i - 1]).sum();
         let split = self.c.sym.flag(&mut [32768 - sum, 32768, 0]);
         if split { 3 } else { 2 - cols as usize }
@@ -147,8 +171,7 @@ impl Tile<'_, '_> {
             refs: [0, -1],
             ..Mi::EMPTY
         };
-        b.chroma = !self.s.mono
-            && !(h4 == 1 && sy == 1 && row & 1 == 0 || w4 == 1 && sx == 1 && col & 1 == 0);
+        b.chroma = has_chroma(self.s, (w4, h4), (row, col));
         b.up = row > self.c.area.top;
         b.left = col > self.c.area.left;
         // Chroma of narrow blocks also covers the luma blocks before them.
@@ -182,16 +205,15 @@ impl Tile<'_, '_> {
             self.m.mi[r * self.m.stride + col..][..w4].fill(self.b.mi);
         }
         if self.h.screen {
-            for p in 0..2 {
-                if self.b.mi.palette[p] > 0 {
-                    let colors = self.t.colors[p];
-                    self.t.above.colors[p][col..col + w4].fill(colors);
-                    for r in 0..h4 {
-                        self.t.left.colors[p][(row + r) & 31] = colors;
-                    }
-                }
-            }
+            self.store_palette(row, col);
         }
+        self.record_block();
+        if !self.b.mi.skip {
+            self.residual();
+        }
+        Some(())
+    }
+    fn record_block(&mut self) {
         self.t.log.add(&self.b);
         for p in 0..2 {
             if self.b.mi.palette[p] > 0 {
@@ -201,10 +223,18 @@ impl Tile<'_, '_> {
                 t.log.add_palette(&t.colors[colors], &t.color_map[p], size);
             }
         }
-        if !self.b.mi.skip {
-            self.residual();
+    }
+    fn store_palette(&mut self, row: usize, col: usize) {
+        let (w4, h4) = (self.b.w4, self.b.h4);
+        for p in 0..2 {
+            if self.b.mi.palette[p] > 0 {
+                let colors = self.t.colors[p];
+                self.t.above.colors[p][col..col + w4].fill(colors);
+                for r in 0..h4 {
+                    self.t.left.colors[p][(row + r) & 31] = colors;
+                }
+            }
         }
-        Some(())
     }
     fn reset_contexts(&mut self) {
         let b = &self.b;
@@ -223,4 +253,32 @@ impl Tile<'_, '_> {
             }
         }
     }
+}
+
+fn has_chroma(s: &Sequence, (w4, h4): (usize, usize), (row, col): (usize, usize)) -> bool {
+    let (sx, sy) = (s.sx, s.sy);
+    !s.mono && !(h4 == 1 && sy == 1 && row & 1 == 0 || w4 == 1 && sx == 1 && col & 1 == 0)
+}
+fn edge_candidates(cols: bool, bsl: u8) -> &'static [usize] {
+    // Partitions that also divide the missing direction.
+    match (cols, bsl) {
+        (true, 1) | (false, 1) => &[3],
+        (true, 5) => &[2, 3, 4, 6, 7],
+        (true, _) => &[2, 3, 4, 6, 7, 9],
+        (false, 5) => &[1, 3, 4, 5, 6],
+        (false, _) => &[1, 3, 4, 5, 6, 8],
+    }
+}
+#[test]
+fn a_subsampled_chroma_sample_belongs_to_the_final_narrow_block() {
+    let s = Sequence {
+        sx: 1,
+        sy: 1,
+        ..Sequence::default()
+    };
+    assert!(!has_chroma(&s, (1, 1), (0, 0)));
+    assert!(!has_chroma(&s, (1, 1), (0, 1)));
+    assert!(!has_chroma(&s, (1, 1), (1, 0)));
+    assert!(has_chroma(&s, (1, 1), (1, 1)));
+    assert!(has_chroma(&s, (2, 2), (0, 0)));
 }

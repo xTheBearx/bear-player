@@ -2,6 +2,15 @@
 
 use super::*;
 
+fn transport_key(key: K) -> Option<K> {
+    Some(match key {
+        K::AudioPlay => K::Space,
+        K::AudioPrev => K::P,
+        K::AudioNext => K::N,
+        K::AudioStop => K::S,
+        _ => return None,
+    })
+}
 impl Player {
     // Media keys are independent of text entry. Consume repeats without
     // toggling twice or skipping through the playlist while a key is held.
@@ -19,12 +28,8 @@ impl Player {
         else {
             return Ok(false);
         };
-        let transport = match key {
-            K::AudioPlay => K::Space,
-            K::AudioPrev => K::P,
-            K::AudioNext => K::N,
-            K::AudioStop => K::S,
-            _ => return Ok(false),
+        let Some(transport) = transport_key(key) else {
+            return Ok(false);
         };
         if !repeat {
             let ctrl =

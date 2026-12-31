@@ -4,7 +4,7 @@ import array
 import math
 from struct import pack
 
-from .wma_wave import padded_frames, wave_bytes
+from .wma_wave import WmaFormat, mux_wma, padded_frames, wave_bytes
 
 
 def _group_transform(i,channels):
@@ -25,6 +25,47 @@ def _group_transform(i,channels):
     return transform
 
 
+def _group_frames(channels):
+    payload=bytearray()
+    for i in range(21):
+        transform=_group_transform(i,channels)
+        used="".join(str(int((i+j)%3!=0)) for j in range(channels))
+        body="00000"+transform+used+"1"+"0"*(10*channels)
+        body+=f"{i:06b}"+"001"+"".join(
+            "11" if j%2 else "0"
+            for j in range(channels)
+        )
+        for j in range(channels):
+            body+="00"+"".join(("01","001")[(k+j)%2] for k in range(26))
+        for j,active in enumerate(used):
+            if active=="1":
+                body+="0"+("00"+str((i+j)%2))*(13+j*3)+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+        payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+    return payload
+
+
+def _compare_mix(speakers, ref, actual, stem):
+    order = [j for j in range(11) if speakers & (1 << j)]
+    channels = len(order)
+    assert len(ref) == 20 * 2048 * channels
+    for side in (0,1):
+        sources=[order.index(j) for j in (2,4+side,8,9+side) if j in order]
+        for frame in range(20):
+            def mixed(t):
+                k=t*channels
+                return (
+                    ref[k+side]
+                    +sum(ref[k+j] for j in sources)/math.sqrt(2)
+                )
+            error=max(
+                abs(actual[2*t+side]-mixed(t))
+                for t in range(frame*2048,(frame+1)*2048)
+            )
+            assert error<0.000002,(stem,side,frame,error)
+
+
 def groups(rig):
     # Channel-group masks address only unassigned speakers. Compare the
     # stereo fold against a separate mix of the reference decoder's PCM.
@@ -34,44 +75,13 @@ def groups(rig):
             "<HHIIHHHHIIII", 0x162, channels, 44100, 64000, 512, 16,
             18, 16, speakers, 0, 0, 64,
         )
-        payload=bytearray()
-        for i in range(21):
-            transform=_group_transform(i,channels)
-            used="".join(str(int((i+j)%3!=0)) for j in range(channels))
-            body="00000"+transform+used+"1"+"0"*(10*channels)
-            body+=f"{i:06b}"+"001"+"".join(
-                "11" if j%2 else "0"
-                for j in range(channels)
-            )
-            for j in range(channels):
-                body+="00"+"".join(("01","001")[(k+j)%2] for k in range(26))
-            for j,active in enumerate(used):
-                if active=="1":
-                    body+="0"+("00"+str((i+j)%2))*(13+j*3)+"0101011"
-            body+="00"
-            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
-            payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        payload = _group_frames(channels)
         wave = wave_bytes(fmt, payload)
-        (rig.root/(stem+".wav")).write_bytes(wave)
-        rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
+        mux_wma(rig, stem, wave)
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",stem+".wav"))
         assert len(ref)==20*2048*channels and len(actual)==20*4096
-        order=[j for j in range(11) if speakers&(1<<j)]
-        for side in (0,1):
-            sources=[order.index(j) for j in (2,4+side,8,9+side) if j in order]
-            for frame in range(20):
-                def mixed(t):
-                    k=t*channels
-                    return (
-                        ref[k+side]
-                        +sum(ref[k+j] for j in sources)/math.sqrt(2)
-                    )
-                error=max(
-                    abs(actual[2*t+side]-mixed(t))
-                    for t in range(frame*2048,(frame+1)*2048)
-                )
-                assert error<0.000002,(stem,side,frame,error)
+        _compare_mix(speakers, ref, actual, stem)
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
     print("WMA Professional multichannel matrices and stereo downmix OK")
@@ -88,15 +98,28 @@ def layouts(rig):
     _mixed_layouts(rig)
 
 
-def _shared_packet(i,channels,depth):
-    shift=0 if i%5==4 else depth
-    n=2048>>shift
-    bands=[26,26,23,19,14][shift]
-    body=(
-        "1"+("1"*([0,1,6,14,45][depth])
-        if shift else ("00" if depth==3 else "0"))
-    )
-    first=i%2 if shift else 0
+def _shared_scales(channels, bands, j, first):
+    body = ""
+    for ch in range(channels):
+        if j:
+            body+=str(int(j==first))
+        if j==first:
+            body+="00"+"".join(("001","01")[(k+ch)%2] for k in range(bands))
+    return body
+
+
+def _window_flags(depth, shift):
+    if shift:
+        return "1" * (1 + [0, 1, 6, 14, 45][depth])
+    return "100" if depth == 3 else "10"
+
+
+def _shared_packet(i, channels, depth):
+    shift = 0 if i % 5 == 4 else depth
+    n = 2048 >> shift
+    bands = [26, 26, 23, 19, 14][shift]
+    body = _window_flags(depth, shift)
+    first = i % 2 if shift else 0
     for j in range(1<<shift):
         body+=_layout_header(channels,j)
         if channels==2:
@@ -106,11 +129,7 @@ def _shared_packet(i,channels,depth):
             continue
         body+="1"*channels+"1"+"0"*((n.bit_length()-2)*channels)
         body+=f"{(i+j)%12:06b}"+("00000" if channels==2 else "")
-        for ch in range(channels):
-            if j:
-                body+=str(int(j==first))
-            if j==first:
-                body+="00"+"".join(("001","01")[(k+ch)%2] for k in range(bands))
+        body += _shared_scales(channels, bands, j, first)
         for ch in range(channels):
             body+="0"+("00"+str((i+j+ch)%2))*(11+ch)+"0101011"
     body+="00"
@@ -130,11 +149,7 @@ def _shared_layouts(rig):
             for i in range(37):
                 payload+=_shared_packet(i,channels,depth)
             wave = wave_bytes(fmt, payload)
-            (rig.root/(stem+".wav")).write_bytes(wave)
-            rig.ff(
-                "-i", stem+".wav", "-c", "copy",
-                "-packet_size", "512", stem+".wma",
-            )
+            mux_wma(rig, stem, wave)
             ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
             actual=array.array("f",rig.example("pcm",stem+".wav"))
             assert len(actual)==36*4096 and len(ref)==36*2048*channels
@@ -148,6 +163,28 @@ def _shared_layouts(rig):
     print("WMA Professional shared subframes and transitions OK")
 
 
+def _mixed_frames(channels):
+    payload=bytearray()
+    for i in range(38):
+        layout=[(1,2,2),(2,1,2),(2,2,1),(0,)][i%4]
+        body="1"+"".join(["0","10","11"][k] for k in
+                         (layout[:-1] if layout[-1]==2 else layout))
+        for j,shift in enumerate(layout):
+            body+=_layout_header(channels,j)
+            body+={1:"",2:"10",6:"1111110"}[channels]
+            if j!=(i//4)%len(layout):
+                body+="0"*channels
+                continue
+            body+="1"+"0"*(channels-1)+"1"+"0"*((10-shift)*channels)
+            body+="000011"+("" if channels==1 else "000"+"0"*channels)
+            body+=(("1" if j else "")+"00"+"1"*[26,26,23][shift])*channels
+            body+="0"+("00"+str(i%2))*23+"0101011"
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+        payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+    return payload
+
+
 def _mixed_layouts(rig):
     # Mix unequal subframes in one frame. Each of the three possible
     # half-window positions meets both long and short neighbors.
@@ -155,24 +192,7 @@ def _mixed_layouts(rig):
         stem=f"pro-mixed-windows-{channels}"
         fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
                  {1:4,2:3,6:63}[channels],0,0,80)
-        payload=bytearray()
-        for i in range(38):
-            layout=[(1,2,2),(2,1,2),(2,2,1),(0,)][i%4]
-            body="1"+"".join(["0","10","11"][k] for k in
-                             (layout[:-1] if layout[-1]==2 else layout))
-            for j,shift in enumerate(layout):
-                body+=_layout_header(channels,j)
-                body+={1:"",2:"10",6:"1111110"}[channels]
-                if j!=(i//4)%len(layout):
-                    body+="0"*channels
-                    continue
-                body+="1"+"0"*(channels-1)+"1"+"0"*((10-shift)*channels)
-                body+="000011"+("" if channels==1 else "000"+"0"*channels)
-                body+=(("1" if j else "")+"00"+"1"*[26,26,23][shift])*channels
-                body+="0"+("00"+str(i%2))*23+"0101011"
-            body+="00"
-            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
-            payload+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        payload = _mixed_frames(channels)
         wave = wave_bytes(fmt, payload)
         (rig.root/(stem+".wav")).write_bytes(wave)
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
@@ -184,6 +204,59 @@ def _mixed_layouts(rig):
         )<0.000002
         rig.example("seek",stem+".wav")
     print("WMA Professional mixed subframe sizes OK")
+
+
+def _escaped_frames(shift, n):
+    payload=bytearray()
+    for i in range(24):
+        body="1"*[0,2,7,15,46][shift]
+        for j in range(1<<shift):
+            body+="00" if j else "000"
+            if j!=i%(1<<shift):
+                body+="0"
+                continue
+            book=i%2
+            body+="11"+"0"*(n.bit_length()-2)+"100001"
+            body+=(
+                ("1" if j else "")+"00"
+                +"1"*[0,26,23,19,14][shift]+str(book)
+            )
+            esc=["01001010","111100010"][book]
+            for k,run in enumerate(
+                ("0","1011",
+                "110"+format(n//2,f"0{n.bit_length()-1}b"))
+            ):
+                value=[132,320,686][k]+i
+                body+=(
+                    esc+"1"*k+"0"
+                    +format(value,f"0{8*(k+1)}b")+run+str((i+k)%2)
+                )
+            body+=["0101011","1111111"][book]
+        body+="00"
+        packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
+        payload+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+    return payload
+
+
+def _short_escapes(rig):
+    # Escape run widths follow the current transform, even with the
+    # same frame length and when the first transform is silent.
+    for shift in (1,2,3,4):
+        n=2048>>shift
+        stem=f"pro-short-escape-{n}"
+        fmt = pack(
+            "<HHIIHHHHIIII", 0x162, 1, 44100, 16000, 256, 16,
+            18, 16, 4, 0, 0, 64+shift*8,
+        )
+        payload = _escaped_frames(shift, n)
+        wave = wave_bytes(fmt, payload)
+        (rig.root/(stem+".wav")).write_bytes(wave)
+        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
+        actual=array.array("f",rig.example("pcm",stem+".wav"))
+        assert len(actual)==2*len(ref)==23*4096 and max(map(abs,ref))>0.001
+        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
+        rig.example("seek",stem+".wav")
+    print("WMA Professional short subframe coefficient escapes OK")
 
 
 def envelope(rig):
@@ -213,51 +286,7 @@ def envelope(rig):
     assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002
     rig.example("seek","pro-remap.wav")
     print("WMA Professional cross-size scale reuse OK")
-    # Escape run widths follow the current transform, even with the
-    # same frame length and when the first transform is silent.
-    for shift in (1,2,3,4):
-        n=2048>>shift
-        stem=f"pro-short-escape-{n}"
-        fmt = pack(
-            "<HHIIHHHHIIII", 0x162, 1, 44100, 16000, 256, 16,
-            18, 16, 4, 0, 0, 64+shift*8,
-        )
-        payload=bytearray()
-        for i in range(24):
-            body="1"*[0,2,7,15,46][shift]
-            for j in range(1<<shift):
-                body+="00" if j else "000"
-                if j!=i%(1<<shift):
-                    body+="0"
-                    continue
-                book=i%2
-                body+="11"+"0"*(n.bit_length()-2)+"100001"
-                body+=(
-                    ("1" if j else "")+"00"
-                    +"1"*[0,26,23,19,14][shift]+str(book)
-                )
-                esc=["01001010","111100010"][book]
-                for k,run in enumerate(
-                    ("0","1011",
-                    "110"+format(n//2,f"0{n.bit_length()-1}b"))
-                ):
-                    value=[132,320,686][k]+i
-                    body+=(
-                        esc+"1"*k+"0"
-                        +format(value,f"0{8*(k+1)}b")+run+str((i+k)%2)
-                    )
-                body+=["0101011","1111111"][book]
-            body+="00"
-            packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
-            payload+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
-        wave = wave_bytes(fmt, payload)
-        (rig.root/(stem+".wav")).write_bytes(wave)
-        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-        actual=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(actual)==2*len(ref)==23*4096 and max(map(abs,ref))>0.001
-        assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
-        rig.example("seek",stem+".wav")
-    print("WMA Professional short subframe coefficient escapes OK")
+    _short_escapes(rig)
 
 
 def masks(rig):
@@ -266,11 +295,7 @@ def masks(rig):
     _joined_masks(rig)
 
 
-def _independent_masks(rig):
-    # Assign the long window to either channel in either mask order.
-    # The other channel has two short windows and its own scale history.
-    stem="pro-independent"
-    fmt=pack("<HHIIHHHHIIII",0x162,2,44100,32000,256,16,18,16,3,0,0,72)
+def _independent_packets():
     data=bytearray()
     for i in range(39):
         body=("01010","00110","01001","00101")[i%4]+"00"
@@ -289,6 +314,15 @@ def _independent_masks(rig):
         body+="00"
         packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
         data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
+    return data
+
+
+def _independent_masks(rig):
+    # Assign the long window to either channel in either mask order.
+    # The other channel has two short windows and its own scale history.
+    stem="pro-independent"
+    fmt=pack("<HHIIHHHHIIII",0x162,2,44100,32000,256,16,18,16,3,0,0,72)
+    data = _independent_packets()
     wave = wave_bytes(fmt, data)
     (rig.root/(stem+".wav")).write_bytes(wave)
     rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
@@ -357,6 +391,89 @@ def _joined_masks(rig):
     print("WMA Professional independent channels rejoining mid-frame OK")
 
 
+def _rotation_cases(rig, rotation_stream, ref):
+    for angle,signs,mask in [(0,"11","1"),(16,"01","1"),(32,"00","1"),
+                             (49,"10","01"+"0"*25),(63,"11","00"+"1"*25)]:
+        stem=f"pro-rotation-{angle}"
+        rotation_stream(stem,"11"+f"{angle:06b}"+signs+mask)
+        theta=math.pi*(32-angle)/64
+        x,y=math.cos(theta),math.sin(theta)
+        a,b=[1 if v=="1" else -1 for v in signs]
+        actual=array.array("f",rig.example("pcm",stem+".wav"))
+        assert len(actual)==len(ref)
+        for k in range(0,len(ref),2):
+            l,r=ref[k:k+2]
+            if mask[:2]!="00":
+                l,r=a*x*l-b*y*r,a*y*l+b*x*r
+            assert max(abs(actual[k]-l),abs(actual[k+1]-r))<0.000002,stem
+        rig.example("seek",stem+".wav")
+
+
+def _embedded_pair(i, channels):
+    angle = (i // 4) % 64
+    signs = f"{i % 4:02b}"
+    mask = (
+        "0" + "".join(str((j + i // 2) % 2) for j in range(26))
+        if i % 3
+        else "1"
+    )
+    if channels == 3:
+        matrix = "11111" + f"{angle:06b}" + "100000" * 2 + signs + "1"
+    else:
+        matrix = "11" + f"{angle:06b}" + signs
+    body = "00000" + matrix + mask + ("11" if channels == 2 else "110")
+    body += (
+        "1" + "0" * (10 * channels) + f"{i % 6:06b}" + "000" + "0" * channels
+    )
+    body += ("00" + "1" * 26) * channels
+    for ch in range(2):
+        body += "0" + ("00" + str((i + ch) % 2)) * (281 + ch * 58) + "0101011"
+    body += "00"
+    return body
+
+
+def _write_pairs(rig, pairs):
+    for channels in (2,3):
+        stem=f"pro-embed-{channels}"
+        fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
+                 3 if channels==2 else 7,0,0,64)
+        data=bytearray()
+        for i in range(258):
+            body = _embedded_pair(i, channels)
+            if channels==2:
+                pairs.append(body)
+            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
+            data+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
+        wave = wave_bytes(fmt, data)
+        (rig.root/(stem+".wav")).write_bytes(wave)
+
+
+def _check_embedding(rig):
+    # Embed each custom pair in a three-channel rotation. Two zero-angle
+    # rotations leave the silent center channel untouched, so the reference
+    # can synthesize the coupled spectrum without using its missing pair mode.
+    pairs=[]
+    _write_pairs(rig, pairs)
+    ref=array.array("f",rig.ff("-i","pro-embed-3.wav","-f","f32le","-"))
+    actual=array.array("f",rig.example("pcm","pro-embed-2.wav"))
+    assert len(ref)==257*2048*3 and len(actual)==257*4096
+    assert max(map(abs,ref[2::3]))<1e-7
+    for side in (0,1):
+        assert max(
+            abs(a-b)
+            for a,b in zip(actual[side::2],ref[side::3])
+        )<0.000002
+    rig.ff("-i","pro-embed-2.wav","-c","copy","pro-embed.wma")
+    assert rig.example("pcm","pro-embed.wma")==actual.tobytes()
+    rig.example("seek","pro-embed-2.wav","pro-embed.wma")
+    # At 128 bytes, the full-band and masked rotations take two and
+    # three packets respectively. Reuse the independently checked PCM.
+    padded = padded_frames(rig, "padded-pairs", WmaFormat(2, 128), pairs)
+    assert padded == actual.tobytes()
+    rig.check_modes("padded-pairs.wma","pro-custom-stereo","pro-long-span")
+    print("WMA Professional all stereo rotations against three-channel PCM OK")
+
+
 def rotations(rig):
     # The external decoder rejects mode 11. Decode the same coefficient
     # planes independently and apply a constant orthogonal matrix in PCM.
@@ -375,67 +492,8 @@ def rotations(rig):
     rotation_stream("pro-basis","10")
     ref=array.array("f",rig.ff("-i","pro-basis.wav","-f","f32le","-"))
     assert len(ref)==20*4096 and max(map(abs,ref))>0.001
-    for angle,signs,mask in [(0,"11","1"),(16,"01","1"),(32,"00","1"),
-                             (49,"10","01"+"0"*25),(63,"11","00"+"1"*25)]:
-        stem=f"pro-rotation-{angle}"
-        rotation_stream(stem,"11"+f"{angle:06b}"+signs+mask)
-        theta=math.pi*(32-angle)/64
-        x,y=math.cos(theta),math.sin(theta)
-        a,b=[1 if v=="1" else -1 for v in signs]
-        actual=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(actual)==len(ref)
-        for k in range(0,len(ref),2):
-            l,r=ref[k:k+2]
-            if mask[:2]!="00":
-                l,r=a*x*l-b*y*r,a*y*l+b*x*r
-            assert max(abs(actual[k]-l),abs(actual[k+1]-r))<0.000002,stem
-        rig.example("seek",stem+".wav")
+    _rotation_cases(rig, rotation_stream, ref)
     rig.check_modes("pro-rotation-16.wav", "pro-custom-stereo")
     rig.check_modes("pro-basis.wav")
     print("WMA Professional signed stereo rotations and masks OK")
-    # Embed each custom pair in a three-channel rotation. Two zero-angle
-    # rotations leave the silent center channel untouched, so the reference
-    # can synthesize the coupled spectrum without using its missing pair mode.
-    pairs=[]
-    for channels in (2,3):
-        stem=f"pro-embed-{channels}"
-        fmt=pack("<HHIIHHHHIIII",0x162,channels,44100,32000,512,16,18,16,
-                 3 if channels==2 else 7,0,0,64)
-        data=bytearray()
-        for i in range(258):
-            angle=(i//4)%64
-            signs=f"{i%4:02b}"
-            mask="0"+"".join(str((j+i//2)%2) for j in range(26)) if i%3 else "1"
-            if channels==3:
-                matrix="11111"+f"{angle:06b}"+"100000"*2+signs+"1"
-            else:
-                matrix="11"+f"{angle:06b}"+signs
-            body="00000"+matrix+mask+("11" if channels==2 else "110")
-            body+="1"+"0"*(10*channels)+f"{i%6:06b}"+"000"+"0"*channels
-            body+=("00"+"1"*26)*channels
-            for ch in range(2):
-                body+="0"+("00"+str((i+ch)%2))*(281+ch*58)+"0101011"
-            body+="00"
-            if channels==2:
-                pairs.append(body)
-            packet=f"{i%16:04b}00"+"0"*13+f"{len(body)+13:013b}"+body
-            data+=int(packet.ljust(4096,"0"),2).to_bytes(512,"big")
-        wave = wave_bytes(fmt, data)
-        (rig.root/(stem+".wav")).write_bytes(wave)
-    ref=array.array("f",rig.ff("-i","pro-embed-3.wav","-f","f32le","-"))
-    actual=array.array("f",rig.example("pcm","pro-embed-2.wav"))
-    assert len(ref)==257*2048*3 and len(actual)==257*4096
-    assert max(map(abs,ref[2::3]))<1e-7
-    for side in (0,1):
-        assert max(
-            abs(a-b)
-            for a,b in zip(actual[side::2],ref[side::3])
-        )<0.000002
-    rig.ff("-i","pro-embed-2.wav","-c","copy","pro-embed.wma")
-    assert rig.example("pcm","pro-embed.wma")==actual.tobytes()
-    rig.example("seek","pro-embed-2.wav","pro-embed.wma")
-    # At 128 bytes, the full-band and masked rotations take two and
-    # three packets respectively. Reuse the independently checked PCM.
-    assert padded_frames(rig, "padded-pairs",2,128,pairs)==actual.tobytes()
-    rig.check_modes("padded-pairs.wma","pro-custom-stereo","pro-long-span")
-    print("WMA Professional all stereo rotations against three-channel PCM OK")
+    _check_embedding(rig)

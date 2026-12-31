@@ -183,13 +183,21 @@ impl Sound {
         self.buffer.clear();
         self.bars.fill(0.);
     }
+    fn tone(&mut self, bass: bool, value: i8) {
+        let band = if bass {
+            &mut self.bass
+        } else {
+            &mut self.treble
+        };
+        *band = value.clamp(-12, 12);
+    }
+
     pub fn adjust(&mut self, c: Control) {
         use Control::*;
         match c {
             Bands(fine) => self.fine = fine,
             Gain(i, v) => self.settings[self.fine as usize][i] = v.clamp(-12, 12),
-            Bass(v) => self.bass = v.clamp(-12, 12),
-            Treble(v) => self.treble = v.clamp(-12, 12),
+            Bass(v) | Treble(v) => self.tone(matches!(c, Bass(_)), v),
             Level => self.level = !self.level,
             Replay => self.replay = !self.replay,
             Dynamics(n) => self.dynamics = n % 3,
@@ -217,49 +225,59 @@ impl Sound {
             x = x.map(|v| v * self.tag_gain);
         }
         if self.level {
-            let power = x.used().iter().map(|v| v * v).sum::<f32>() * 0.5;
-            self.power += (power - self.power) * (2. / rate);
-            if self.power > 0.00001 {
-                let target = (0.125 / self.power.sqrt()).clamp(0.2, 4.);
-                self.gain +=
-                    (target - self.gain) * (if target < self.gain { 15. } else { 0.6 } / rate);
-            }
-            x = x.map(|v| v * self.gain);
+            x = self.levelled(x, rate);
         }
         if self.dynamics != 0 {
-            let p = x.peak();
-            self.peak += (p - self.peak) * (if p > self.peak { 400. } else { 7. } / rate);
-            let (threshold, ratio, makeup) = if self.dynamics == 1 {
-                (0.35, 0.67, 1.25)
-            } else {
-                (0.09, 0.87, 1.9)
-            };
-            let g = makeup * (threshold / self.peak.max(threshold)).powf(ratio);
-            x = x.map(|v| v * g);
+            x = self.compressed(x, rate);
         }
         if self.spectrum {
-            let [l, r] = x.pair();
-            self.buffer.push((l + r) * 0.5);
-            if self.buffer.len() == 2048 {
-                for (i, v) in self.buffer.iter_mut().enumerate() {
-                    *v *= 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 2048.).cos();
-                }
-                for (i, &freq) in BANDS.iter().enumerate() {
-                    let k = 2. * (std::f32::consts::TAU * freq / rate).cos();
-                    let (mut a, mut b) = (0., 0.);
-                    for &value in &self.buffer {
-                        let c = value + k * a - b;
-                        b = a;
-                        a = c;
-                    }
-                    let power = (a * a + b * b - k * a * b).max(0.);
-                    self.bars[i] = (self.bars[i] * 0.76)
-                        .max((1. + (power / 262144.).max(1e-6).log10() / 6.).clamp(0., 1.));
-                }
-                self.buffer.clear();
-            }
+            self.measure_spectrum(x.pair(), rate);
         }
         x
+    }
+
+    fn levelled(&mut self, mut x: Now, rate: f32) -> Now {
+        let power = x.used().iter().map(|v| v * v).sum::<f32>() * 0.5;
+        self.power += (power - self.power) * (2. / rate);
+        if self.power > 0.00001 {
+            let target = (0.125 / self.power.sqrt()).clamp(0.2, 4.);
+            self.gain += (target - self.gain) * (if target < self.gain { 15. } else { 0.6 } / rate);
+        }
+        x.map(|v| v * self.gain)
+    }
+
+    fn compressed(&mut self, mut x: Now, rate: f32) -> Now {
+        let p = x.peak();
+        self.peak += (p - self.peak) * (if p > self.peak { 400. } else { 7. } / rate);
+        let (threshold, ratio, makeup) = if self.dynamics == 1 {
+            (0.35, 0.67, 1.25)
+        } else {
+            (0.09, 0.87, 1.9)
+        };
+        let g = makeup * (threshold / self.peak.max(threshold)).powf(ratio);
+        x.map(|v| v * g)
+    }
+
+    fn measure_spectrum(&mut self, [l, r]: Pair, rate: f32) {
+        self.buffer.push((l + r) * 0.5);
+        if self.buffer.len() == 2048 {
+            for (i, v) in self.buffer.iter_mut().enumerate() {
+                *v *= 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 2048.).cos();
+            }
+            for (i, &freq) in BANDS.iter().enumerate() {
+                let k = 2. * (std::f32::consts::TAU * freq / rate).cos();
+                let (mut a, mut b) = (0., 0.);
+                for &value in &self.buffer {
+                    let c = value + k * a - b;
+                    b = a;
+                    a = c;
+                }
+                let power = (a * a + b * b - k * a * b).max(0.);
+                self.bars[i] = (self.bars[i] * 0.76)
+                    .max((1. + (power / 262144.).max(1e-6).log10() / 6.).clamp(0., 1.));
+            }
+            self.buffer.clear();
+        }
     }
 }
 /// Sound that is louder than in the file. What would be cut off at the loudest
@@ -372,83 +390,109 @@ impl Stretch {
         &mut self,
         time: f64,
         speed: f64,
-        rate: u32,
-        output: u32,
+        (rate, output): (u32, u32),
         source: impl Fn(usize) -> Option<Full>,
     ) -> Option<Full> {
         let center = time * rate as f64;
-        let read = |pos: f64| -> Option<Full> {
-            if pos < 0. {
-                return None;
-            }
-            let i = pos as usize;
-            let a = source(i)?;
-            let b = source(i + 1).unwrap_or(a);
-            let t = pos.fract() as f32;
-            Some(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
-        };
+        let read = |pos| interpolate(&source, pos);
         if speed == 1. {
             return read(center);
         }
         if self.offset >= self.grain.len() {
             let ratio = rate as f64 / output as f64;
             let hop = (output as usize / 80).max(1);
-            let mut best = center;
-            let mut min = f32::INFINITY;
-            if self.tail.len() == hop {
-                let radius = (output / 200) as i32;
-                for delta in (-radius..=radius).step_by(2) {
-                    let start = center + delta as f64 * ratio;
-                    if start < 0. || read(start + ratio * (hop - 1) as f64).is_none() {
-                        continue;
-                    }
-                    let mut err = 0.;
-                    for i in (0..hop).step_by(8) {
-                        let Some(x) = read(start + i as f64 * ratio) else {
-                            err = f32::INFINITY;
-                            break;
-                        };
-                        // Speech stands in the third channel.
-                        for (x, old) in x[..3].iter().zip(self.tail[i]) {
-                            err += (x - old).powi(2)
-                        }
-                        if err > min {
-                            break;
-                        }
-                    }
-                    // A slight preference for the nominal start avoids drift in silence.
-                    err += delta.unsigned_abs() as f32 * 1e-8;
-                    if err < min {
-                        best = start;
-                        min = err;
-                    }
-                }
-            }
+            let best = self.closest(center, (ratio, hop, output / 200), &read);
             read(center)?;
-            self.grain.clear();
-            self.offset = 0;
-            for i in 0..hop {
-                let Some(mut x) = read(best + i as f64 * ratio) else {
-                    break;
-                };
-                if let Some(old) = self.tail.get(i) {
-                    let t = (i + 1) as f32 / self.tail.len() as f32;
-                    for k in 0..x.len() {
-                        x[k] = old[k] + t * (x[k] - old[k]);
-                    }
-                }
-                self.grain.push(x)
-            }
-            self.tail.clear();
-            for i in self.grain.len()..self.grain.len() + hop {
-                let Some(x) = read(best + i as f64 * ratio) else {
-                    break;
-                };
-                self.tail.push(x)
-            }
+            self.refill(best, ratio, hop, read);
         }
         let x = *self.grain.get(self.offset)?;
         self.offset += 1;
         Some(x)
     }
+
+    fn closest(
+        &self,
+        center: f64,
+        (ratio, hop, radius): (f64, usize, u32),
+        read: &impl Fn(f64) -> Option<Full>,
+    ) -> f64 {
+        if self.tail.len() != hop {
+            return center;
+        }
+        let radius = radius as i32;
+        let mut best = center;
+        let mut min = f32::INFINITY;
+        for delta in (-radius..=radius).step_by(2) {
+            let start = center + delta as f64 * ratio;
+            if start < 0. || read(start + ratio * (hop - 1) as f64).is_none() {
+                continue;
+            }
+            let mut err = self.distance(start, ratio, min, read);
+            // Prefer the nominal start to avoid drift in silence.
+            err += delta.unsigned_abs() as f32 * 1e-8;
+            if err < min {
+                best = start;
+                min = err;
+            }
+        }
+        best
+    }
+
+    fn distance(
+        &self,
+        start: f64,
+        ratio: f64,
+        min: f32,
+        read: &impl Fn(f64) -> Option<Full>,
+    ) -> f32 {
+        let mut err = 0.;
+        for i in (0..self.tail.len()).step_by(8) {
+            let Some(x) = read(start + i as f64 * ratio) else {
+                return f32::INFINITY;
+            };
+            // Speech stands in the third channel.
+            for (x, old) in x[..3].iter().zip(self.tail[i]) {
+                err += (x - old).powi(2);
+            }
+            if err > min {
+                break;
+            }
+        }
+        err
+    }
+
+    fn refill(&mut self, best: f64, ratio: f64, hop: usize, read: impl Fn(f64) -> Option<Full>) {
+        self.grain.clear();
+        self.offset = 0;
+        for i in 0..hop {
+            let Some(mut x) = read(best + i as f64 * ratio) else {
+                break;
+            };
+            if let Some(old) = self.tail.get(i) {
+                let t = (i + 1) as f32 / self.tail.len() as f32;
+                for k in 0..x.len() {
+                    x[k] = old[k] + t * (x[k] - old[k]);
+                }
+            }
+            self.grain.push(x)
+        }
+        self.tail.clear();
+        for i in self.grain.len()..self.grain.len() + hop {
+            let Some(x) = read(best + i as f64 * ratio) else {
+                break;
+            };
+            self.tail.push(x)
+        }
+    }
+}
+
+fn interpolate(source: &impl Fn(usize) -> Option<Full>, pos: f64) -> Option<Full> {
+    if pos < 0. {
+        return None;
+    }
+    let i = pos as usize;
+    let a = source(i)?;
+    let b = source(i + 1).unwrap_or(a);
+    let t = pos.fract() as f32;
+    Some(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
 }

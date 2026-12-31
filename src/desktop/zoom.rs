@@ -79,41 +79,48 @@ fn wanted(video: &sdl2::VideoSubsystem, screen: i32) -> f32 {
 /// The desktop tells programs under X11 with `Xft.dpi` how large they should
 /// be. SDL has loaded the library already.
 #[cfg(all(target_os = "linux", not(test)))]
-#[allow(unsafe_code)]
 fn desktop_dpi() -> Option<f32> {
+    static FOUND: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(xresources::read)
+}
+#[cfg(all(target_os = "linux", not(test)))]
+#[allow(unsafe_code)]
+mod xresources {
+    use super::dpi_of;
     use std::ffi::{CStr, c_char, c_int, c_void};
     type Open = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type Text = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
-    static FOUND: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    // SAFETY: these are the types of Xlib. The display is not shared, and the
-    // text belongs to it, so it is read before the display is closed.
-    *FOUND.get_or_init(|| unsafe {
-        let mode = libc::RTLD_NOLOAD | libc::RTLD_LAZY;
-        let library = libc::dlopen(c"libX11.so.6".as_ptr(), mode);
-        if library.is_null() {
-            return None;
+    pub(super) fn read() -> Option<f32> {
+        // SAFETY: these are the types of Xlib. The display is not shared, and the
+        // text belongs to it, so it is read before the display is closed.
+        unsafe {
+            let mode = libc::RTLD_NOLOAD | libc::RTLD_LAZY;
+            let library = libc::dlopen(c"libX11.so.6".as_ptr(), mode);
+            if library.is_null() {
+                return None;
+            }
+            let find = |name: &CStr| {
+                let f = libc::dlsym(library, name.as_ptr());
+                (!f.is_null()).then_some(f)
+            };
+            let open: Open = std::mem::transmute(find(c"XOpenDisplay")?);
+            let text: Text = std::mem::transmute(find(c"XResourceManagerString")?);
+            let close: Close = std::mem::transmute(find(c"XCloseDisplay")?);
+            let display = open(std::ptr::null());
+            if display.is_null() {
+                return None;
+            }
+            let all = text(display);
+            let dpi = if all.is_null() {
+                None
+            } else {
+                dpi_of(&CStr::from_ptr(all).to_string_lossy())
+            };
+            close(display);
+            dpi
         }
-        let find = |name: &CStr| {
-            let f = libc::dlsym(library, name.as_ptr());
-            (!f.is_null()).then_some(f)
-        };
-        let open: Open = std::mem::transmute(find(c"XOpenDisplay")?);
-        let text: Text = std::mem::transmute(find(c"XResourceManagerString")?);
-        let close: Close = std::mem::transmute(find(c"XCloseDisplay")?);
-        let display = open(std::ptr::null());
-        if display.is_null() {
-            return None;
-        }
-        let all = text(display);
-        let dpi = if all.is_null() {
-            None
-        } else {
-            dpi_of(&CStr::from_ptr(all).to_string_lossy())
-        };
-        close(display);
-        dpi
-    })
+    }
 }
 #[cfg(any(all(unix, test), not(any(windows, target_os = "linux"))))]
 fn desktop_dpi() -> Option<f32> {

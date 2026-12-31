@@ -88,6 +88,22 @@ fn element<'a>(data: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
     Some(inside)
 }
 
+const SEQUENCE: u8 = 48;
+const INTEGER: u8 = 2;
+
+/// Read the X.509 subject public key info field.
+fn subject_key(mut certificate: &[u8]) -> Option<&[u8]> {
+    let mut whole = element(&mut certificate, SEQUENCE)?;
+    let mut body = element(&mut whole, SEQUENCE)?;
+    element(&mut body, 160)?;
+    element(&mut body, INTEGER)?;
+    // Algorithm, issuer, validity and subject.
+    for _ in 0..4 {
+        element(&mut body, SEQUENCE)?;
+    }
+    element(&mut body, SEQUENCE)
+}
+
 /// A public RSA key. Numbers have 32 bits per element, the lowest first.
 struct Key {
     modulus: Vec<u32>,
@@ -97,18 +113,8 @@ struct Key {
 }
 impl Key {
     /// The key in an X.509 certificate.
-    fn of(mut certificate: &[u8]) -> Option<Self> {
-        const SEQUENCE: u8 = 48;
-        const INTEGER: u8 = 2;
-        let mut whole = element(&mut certificate, SEQUENCE)?;
-        let mut body = element(&mut whole, SEQUENCE)?;
-        element(&mut body, 160)?;
-        element(&mut body, INTEGER)?;
-        // Algorithm, issuer, validity and subject.
-        for _ in 0..4 {
-            element(&mut body, SEQUENCE)?;
-        }
-        let mut info = element(&mut body, SEQUENCE)?;
+    fn of(certificate: &[u8]) -> Option<Self> {
+        let mut info = subject_key(certificate)?;
         let mut kind = element(&mut info, SEQUENCE)?;
         if element(&mut kind, 6)? != [42, 134, 72, 134, 247, 13, 1, 1, 1] {
             return None;

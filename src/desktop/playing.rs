@@ -79,16 +79,18 @@ impl Player {
         self.start(i, true);
         self.reset_order()
     }
-    pub fn tracks(&mut self, restore: bool) {
-        let path = self.list[self.idx].clone();
-        let abs = files::saved_path(&path).unwrap_or(path);
-        let t = self
-            .ui
+    fn resume_time(&self, path: &std::path::Path) -> f64 {
+        self.ui
             .history
             .recent
             .iter()
-            .find(|x| x.0 == abs)
-            .map_or(0., |x| self.ui.analysis.resume(x.1));
+            .find(|x| x.0 == path)
+            .map_or(0., |x| self.ui.analysis.resume(x.1))
+    }
+    pub fn tracks(&mut self, restore: bool) {
+        let path = self.list[self.idx].clone();
+        let abs = files::saved_path(&path).unwrap_or(path);
+        let t = self.resume_time(&abs);
         self.ui.audio_index = 0;
         self.ui.caption = 0;
         self.ui.sub.reset();

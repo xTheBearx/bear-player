@@ -21,6 +21,22 @@ impl Luma {
     }
 }
 
+/// Variable-length coding interleaves four 4x4 runs in each 8x8 block.
+fn interleaved(
+    r: &mut Reader,
+    counts: &mut [u8; 40],
+    at: usize,
+    mut put: impl FnMut(usize, i32),
+) -> Fault {
+    for (j, at) in [at, at + 1, at + 8, at + 9].into_iter().enumerate() {
+        let near = nearby(counts, at);
+        let n = vlc::block(r, near, 16, |i, v| put(4 * i + j, v))?;
+        counts[at] = n as u8
+    }
+
+    Some(())
+}
+
 impl<P: Sample> Slice<'_, '_, P> {
     fn luma_settings(&self, p: usize) -> Luma {
         let intra = self.kind & INTRA != 0;
@@ -39,13 +55,7 @@ impl<P: Sample> Slice<'_, '_, P> {
             0
         };
         // Intra residuals of partitioned slices come from another reader.
-        let source = if !self.i.header.partitioned {
-            0
-        } else if intra {
-            1
-        } else {
-            2
-        };
+        let source = source(self.i.header.partitioned, intra);
         Luma {
             p,
             list,
@@ -76,32 +86,19 @@ impl<P: Sample> Slice<'_, '_, P> {
     fn luma_dc(&mut self, settings: Luma, flags: &mut u16) -> Fault {
         let p = settings.p;
         let field = self.s.field as usize;
-        let cabac = self.i.pps.cabac;
-        let coeffs: &mut [i32; 256] = (&mut self.coeffs[p * 256..][..256]).try_into().unwrap();
-        let counts = &mut self.counts[p];
         let four = settings.four(self.i.pps);
         let scan = &SCAN4[field];
         let category = [0, 6, 10][p];
         let mut dc = [0; 16];
         let put = |i: usize, v: i32| dc[scan[i & 15] as usize] = v;
-        let n = if cabac {
-            let near = |m: Option<usize>| {
-                m.map_or(settings.intra, |m| self.grid.cbp[m] >> (8 + p) & 1 != 0) as usize
-            };
-            let c = CODED_BASE[category] + near(self.s.left.map(|m| m[0])) + 2 * near(self.s.top);
-            if self.e.bin(&mut self.ctx[c]) != 0 {
-                self.e.block(&mut self.ctx, category, self.s.field, 16, put)
-            } else {
-                0
-            }
-        } else {
-            vlc::block(&mut self.r[settings.source], nearby(counts, 12), 16, put)?
-        };
+
+        let n = self.dc_count((p, settings.intra), (category, 16), settings.source, put)?;
         if n > 0 {
             *flags |= 256 << p;
             if !settings.plain {
                 dc = super::super::super::transform::luma_dc(&dc, four[0] << settings.shift)
             }
+            let coeffs: &mut [i32; 256] = (&mut self.coeffs[p * 256..][..256]).try_into().unwrap();
             for (k, c) in coeffs.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                 let (x, y) = BLOCK[k];
                 c[0] = dc[y * 4 + x]
@@ -110,94 +107,78 @@ impl<P: Sample> Slice<'_, '_, P> {
         Some(())
     }
     fn luma_eight(&mut self, settings: Luma, cbp: usize) -> Fault {
-        let p = settings.p;
-        let field = self.s.field as usize;
-        let cabac = self.i.pps.cabac;
-        let coeffs: &mut [i32; 256] = (&mut self.coeffs[p * 256..][..256]).try_into().unwrap();
-        let counts = &mut self.counts[p];
-        let eight = settings.eight(self.i.pps);
-        let scan = &SCAN8[field];
         for k in 0..4 {
-            if cbp >> k & 1 == 0 {
-                continue;
-            }
-            let (x, y) = BLOCK[k * 4];
-            let at = cell(x, y);
-            let c: &mut [i32; 64] = (&mut coeffs[k * 64..][..64]).try_into().unwrap();
-            let mut put = |i: usize, v: i32| {
-                let i = scan[i & 63] as usize;
-                c[i] = if settings.plain {
-                    v
-                } else {
-                    (v.wrapping_mul(eight[i]) << settings.shift).wrapping_add(32) >> 6
-                }
-            };
-            if cabac {
-                let category = [5, 9, 13][p];
-                let mut n = 0;
-                if self.format != 3 || {
-                    let c = (counts[at - 1] != 0) as usize + 2 * (counts[at - 8] != 0) as usize;
-                    self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) != 0
-                } {
-                    n = self.e.block(&mut self.ctx, category, self.s.field, 64, put)
-                }
-                for at in [at, at + 1, at + 8, at + 9] {
-                    counts[at] = n as u8
-                }
-            } else {
-                for (j, at) in [at, at + 1, at + 8, at + 9].into_iter().enumerate() {
-                    let near = nearby(counts, at);
-                    let n = vlc::block(&mut self.r[settings.source], near, 16, |i, v| {
-                        put(4 * i + j, v)
-                    })?;
-                    counts[at] = n as u8
-                }
+            if cbp >> k & 1 != 0 {
+                self.eight_block(settings, k)?;
             }
         }
         Some(())
     }
-    fn luma_four(&mut self, settings: Luma, cbp: usize, whole: bool) -> Fault {
+
+    fn eight_block(&mut self, settings: Luma, k: usize) -> Fault {
         let p = settings.p;
         let field = self.s.field as usize;
         let cabac = self.i.pps.cabac;
-        let coeffs: &mut [i32; 256] = (&mut self.coeffs[p * 256..][..256]).try_into().unwrap();
+        let counts = &mut self.counts[p];
+        let eight = settings.eight(self.i.pps);
+        let scan = &SCAN8[field];
+        let (x, y) = BLOCK[k * 4];
+        let at = cell(x, y);
+        let c = &mut self.coeffs[p * 256 + k * 64..][..64];
+        let put = writer(c, scan, eight, (0, settings.plain, settings.shift));
+        if !cabac {
+            return interleaved(&mut self.r[settings.source], counts, at, put);
+        }
+        let category = [5, 9, 13][p];
+        let mut n = 0;
+        if self.format != 3 || {
+            let c = context(counts, at);
+            self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) != 0
+        } {
+            n = self
+                .e
+                .block(&mut self.ctx, (category, self.s.field), 64, put)
+        }
+        for at in [at, at + 1, at + 8, at + 9] {
+            counts[at] = n as u8
+        }
+        Some(())
+    }
+    fn luma_four(&mut self, settings: Luma, cbp: usize, whole: bool) -> Fault {
+        for (k, &(x, y)) in BLOCK.iter().enumerate() {
+            if cbp >> (k / 4) & 1 != 0 {
+                self.four_block(settings, (k, cell(x, y)), whole as usize)?;
+            }
+        }
+        Some(())
+    }
+
+    fn four_block(&mut self, settings: Luma, (k, at): (usize, usize), first: usize) -> Fault {
+        let p = settings.p;
+        let field = self.s.field as usize;
+        let cabac = self.i.pps.cabac;
         let counts = &mut self.counts[p];
         let four = settings.four(self.i.pps);
         let scan = &SCAN4[field];
         let category = [0, 6, 10][p];
-        let first = whole as usize;
-        for k in 0..16 {
-            if cbp >> (k / 4) & 1 == 0 {
-                continue;
+        let c = &mut self.coeffs[p * 256 + k * 16..][..16];
+        let put = writer(c, scan, four, (first, settings.plain, settings.shift));
+        counts[at] = if cabac {
+            let category = category + 2 - first;
+            let c = context(counts, at);
+            if self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) == 0 {
+                return Some(());
             }
-            let (x, y) = BLOCK[k];
-            let at = cell(x, y);
-            let c: &mut [i32; 16] = (&mut coeffs[k * 16..][..16]).try_into().unwrap();
-            let put = |i: usize, v: i32| {
-                let i = scan[(i + first) & 15] as usize;
-                c[i] = if settings.plain {
-                    v
-                } else {
-                    (v.wrapping_mul(four[i]) << settings.shift).wrapping_add(8) >> 4
-                }
-            };
-            counts[at] = if cabac {
-                let category = category + 2 - first;
-                let c = (counts[at - 1] != 0) as usize + 2 * (counts[at - 8] != 0) as usize;
-                if self.e.bin(&mut self.ctx[CODED_BASE[category] + c]) == 0 {
-                    continue;
-                }
-                self.e
-                    .block(&mut self.ctx, category, self.s.field, 16 - first, put)
-            } else {
-                vlc::block(
-                    &mut self.r[settings.source],
-                    nearby(counts, at),
-                    16 - first,
-                    put,
-                )?
-            } as u8
-        }
+            self.e
+                .block(&mut self.ctx, (category, self.s.field), 16 - first, put)
+        } else {
+            vlc::block(
+                &mut self.r[settings.source],
+                nearby(counts, at),
+                16 - first,
+                put,
+            )?
+        } as u8;
         Some(())
     }
 }

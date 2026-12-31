@@ -5,7 +5,28 @@ import math
 import random
 from struct import pack
 
-from .wma_wave import wave_bytes, write_frames
+from .lossless_impulses import difference as difference, impulses as impulses
+from .wma_wave import block_alignment, framed_packets, wave_bytes, write_frames
+
+RESETS = (0, 152, 280)
+
+
+def _predictor_errors(rng, i, average, decay):
+    reset = i in RESETS
+    body = ""
+    for j in range(512 - int(reset)):
+        error = (
+            rng.randint(-12, 12)
+            if i != 280
+            else (rng.randint(-15, 15) if j < 500 else 0)
+        )
+        k = max(0, ((average >> decay) + 1) // 2 - 1).bit_length()
+        value = 2 * abs(error) - int(error < 0)
+        body += "1" * (value >> k) + "0"
+        if k:
+            body += format(value % (1 << k), f"0{k}b")
+        average += value - (average >> decay)
+    return average, body
 
 
 def _predictor_frames():
@@ -19,7 +40,7 @@ def _predictor_frames():
         if i in (65,255):
             frames.append("00011"+"01100"+"10110001"*256+"00")
             continue
-        reset=i in (0,152,280)
+        reset = i in RESETS
         body="0000100"
         if reset:
             decay=3 if i==152 else 0
@@ -28,19 +49,8 @@ def _predictor_frames():
                 "001"+"0"*5+"00000000011111"
                 +f"{decay:03b}"+"00000000"+"0100"+"0"*32
             )
-        for j in range(512-int(reset)):
-            error = (
-                rng.randint(-12, 12)
-                if i != 280
-                else (rng.randint(-15, 15) if j < 500 else 0)
-            )
-            k=max(0,((average>>decay)+1)//2-1).bit_length()
-            value=2*abs(error)-int(error<0)
-            body+="1"*(value>>k)+"0"
-            if k:
-                body+=format(value%(1<<k),f"0{k}b")
-            average+=value-(average>>decay)
-        frames.append(body+"00")
+        average, errors = _predictor_errors(rng, i, average, decay)
+        frames.append(body + errors + "00")
     stride=(len(frames[-1])+30+7)//8
     width=(stride*8).bit_length()
     spare=stride*8-6-2*width-len(frames[-1])
@@ -49,20 +59,8 @@ def _predictor_frames():
     return frames, stride, width
 
 
-def predictor(rig):
-    frames, stride, width = _predictor_frames()
-    fmt = pack(
-        "<HHIIHHHHIIII", 0x163, 1, 8000, stride*8000//512, stride, 16,
-        18, 16, 4, 0, 0, 64,
-    )
-    data=bytearray()
-    for i,body in enumerate(frames):
-        packet=(
-            f"{i%16:04b}00"+"0"*width
-            +format(width+len(body),f"0{width}b")+body
-        )
-        assert len(packet)<=stride*8,(i,len(packet),stride*8)
-        data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+def _predictor_history(rig, fmt, frames, stride):
+    data = framed_packets(frames, stride)
     wave = wave_bytes(fmt, data)
     (rig.root/"chain.wav").write_bytes(wave)
     rig.ff("-i","chain.wav","-c","copy","-packet_size","1024","chain.wma")
@@ -73,9 +71,10 @@ def predictor(rig):
     assert actual.tobytes()==rig.example("pcm","chain.wma")
     rig.example("seek","chain.wav","chain.wma")
     print("WMA Lossless continuation, predictor checkpoints and resets OK")
+    return ref
 
-    # Partially trimmed frames still feed the full predictor history. Cover both
-    # position flags, a reset and a partial tail.
+
+def _trimmed_packets(frames, stride, width):
     trims={0:13,15:31,65:17,126:510,127:511,152:41,255:9,279:249}
     data=bytearray()
     for i,body in enumerate(frames):
@@ -89,9 +88,10 @@ def predictor(rig):
         )
         assert len(packet)<=stride*8
         data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-    wave = wave_bytes(fmt, data)
-    (rig.root/"trim.wav").write_bytes(wave)
-    rig.ff("-i","trim.wav","-c","copy","-packet_size","1024","trim.wma")
+    return trims, data
+
+
+def _check_trim(rig, frames, trims, ref):
     expected=array.array("f")
     for i in range(len(frames)):
         expected.extend(ref[i*512:(i+1)*512-trims.get(i,0)])
@@ -103,7 +103,12 @@ def predictor(rig):
     print(
         "WMA Lossless trimmed duration, predictor history and random seeks OK"
     )
+    return expected
 
+
+def _drop_wave(frames, fmt, data):
+    stride = block_alignment(fmt)
+    width = (stride * 8).bit_length()
     # Fully suppressed frames leave even the predictor state untouched.
     # Check the following samples against an independent decode.
     off=126*stride
@@ -113,7 +118,10 @@ def predictor(rig):
     data[off : off + stride] = int(packet.ljust(stride * 8, "0"), 2).to_bytes(
         stride, "big"
     )
-    wave = wave_bytes(fmt, data)
+    return wave_bytes(fmt, data)
+
+
+def _check_drop(rig, wave, expected):
     (rig.root/"drop.wav").write_bytes(wave)
     reference=array.array("f",rig.ff("-i","drop.wav","-f","f32le","-"))
     assert len(reference)==len(expected)-2
@@ -121,6 +129,42 @@ def predictor(rig):
     assert actual[::2]==actual[1::2]==reference
     rig.example("seek","drop.wav")
     print("WMA Lossless fully suppressed predictive frame OK")
+
+
+def predictor(rig):
+    frames, stride, width = _predictor_frames()
+    fmt = pack(
+        "<HHIIHHHHIIII", 0x163, 1, 8000, stride*8000//512, stride, 16,
+        18, 16, 4, 0, 0, 64,
+    )
+    ref = _predictor_history(rig, fmt, frames, stride)
+
+    # Partially trimmed frames still feed the full predictor history. Cover both
+    # position flags, a reset and a partial tail.
+    trims, data = _trimmed_packets(frames, stride, width)
+    wave = wave_bytes(fmt, data)
+    (rig.root/"trim.wav").write_bytes(wave)
+    rig.ff("-i","trim.wav","-c","copy","-packet_size","1024","trim.wma")
+    expected = _check_trim(rig, frames, trims, ref)
+    _check_drop(rig, _drop_wave(frames, fmt, data), expected)
+
+
+def _stereo_errors(rng, i, means, c):
+    reset = i % 5 == 0
+    body = ""
+    for j in range(512 - int(reset)):
+        error = (
+            rng.randint(-12, 12)
+            if i != 19
+            else (rng.randint(-15, 15) if j < 496 else 0)
+        )
+        k = max(0, means[c] - 1).bit_length()
+        value = 2 * abs(error) - int(error < 0)
+        body += "1" * (value >> k) + "0"
+        if k:
+            body += format(value % (1 << k), f"0{k}b")
+        means[c] = abs(error)
+    return body
 
 
 def _stereo_predictors(rng,channels,depth):
@@ -141,20 +185,23 @@ def _stereo_predictors(rng,channels,depth):
             body+="0"
             if reset:
                 body+="0"*depth+format(c+4,f"0{depth}b")
-            for j in range(512-int(reset)):
-                error = (
-                    rng.randint(-12, 12)
-                    if i != 19
-                    else (rng.randint(-15, 15) if j < 496 else 0)
-                )
-                k=max(0,means[c]-1).bit_length()
-                value=2*abs(error)-int(error<0)
-                body+="1"*(value>>k)+"0"
-                if k:
-                    body+=format(value%(1<<k),f"0{k}b")
-                means[c]=abs(error)
+            body += _stereo_errors(rng, i, means, c)
         frames.append(body+"00")
     return frames
+
+
+def _check_stereo(stem, mask, actual, ref):
+    channels = mask.bit_count()
+    assert len(ref)==channels*512*20 and len(actual)==2*512*20
+    speakers=[1<<i for i in range(11) if mask&(1<<i)]
+    for side,route in enumerate((0x314,0x524)):
+        extra=[c for c,bit in enumerate(speakers) if bit&route]
+        for j,v in enumerate(actual[side::2]):
+            start=j*channels
+            target = ref[start + side] + sum(
+                ref[start + c] for c in extra
+            ) / math.sqrt(2)
+            assert abs(target-v)<2e-8,(stem,side,j,target,v)
 
 
 def stereo(rig):
@@ -173,177 +220,16 @@ def stereo(rig):
         frames[-1]=frames[-1][:-12]+"10"*spare+"0"*(12-spare)
         fmt=pack("<HHIIHHHHIIII",0x163,channels,8000,stride*8000//512,stride,
                  depth,18,depth,mask,0,0,64)
-        write_frames(rig,stem,fmt,frames,stride)
+        write_frames(rig, stem, fmt, frames)
         rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(ref)==channels*512*20 and len(actual)==2*512*20
-        speakers=[1<<i for i in range(11) if mask&(1<<i)]
-        for side,route in enumerate((0x314,0x524)):
-            extra=[c for c,bit in enumerate(speakers) if bit&route]
-            for j,v in enumerate(actual[side::2]):
-                start=j*channels
-                target = ref[start + side] + sum(
-                    ref[start + c] for c in extra
-                ) / math.sqrt(2)
-                assert abs(target-v)<2e-8,(stem,side,j,target,v)
+        _check_stereo(stem, mask, actual, ref)
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
     print(
         "WMA Lossless cross-channel prediction for "
         "three through eight speakers OK"
-    )
-
-
-def impulses(rig):
-    # High-amplitude 24-bit impulses exercise the prefilter accumulator before
-    # the shift. The final reset ends exactly at a packet boundary.
-    for mode in (
-        "fixed",
-        "fixed-pair",
-        "cross",
-        "stage",
-        "cross-width",
-        "stage-width",
-    ):
-        stem=f"wide-{mode}"
-        frames=[]
-        cases = (
-            range(16)
-            if mode.endswith("-width")
-            else (8192, 16384, 32767, 32768) * 2
-        )
-        for i,weight in enumerate(cases):
-            first=7000000 if i<4 else -7000000
-            stage="00000000011111"
-            if mode.endswith("-width"):
-                # One reset per shift. The width field is absent at shift
-                # zero. At higher shifts send a nonzero width code.
-                first=1024
-                field="" if i==0 else format(1,f"0{i.bit_length()}b")
-                if mode=="cross-width":
-                    seeds="01"+"00" if i==0 else "001"+"000"
-                    body="0010001"+"0000"+f"{i:04b}"+"1"+field+seeds+"0"
-                else:
-                    body="00100001"
-                    stage = (
-                        "0000000001"
-                        + f"{i:04b}"
-                        + "0000"
-                        + field
-                        + ("01" if i == 0 else "001")
-                    )
-            elif mode=="cross":
-                # Two previous samples, signed 16-bit seeds, no stage seeds.
-                body="0010001"+"00001111"+"11110"+f"{weight:016b}"+"0"*16+"0"
-            elif mode=="stage":
-                # One explicit 17-bit seed for the 16-tap adaptive stage.
-                body="00100001"
-                stage+="00001111"+f"{weight:017b}"
-            else:
-                coefficients=[weight] if mode=="fixed" else [weight,16384]
-                body="0010100"+f"{len(coefficients)-1:04b}1111"
-                body+="".join(f"{k-1:015b}" for k in coefficients)+"0"
-            body+=stage+"0"*11+"0100"+"0"*24
-            body+=format(first%2**24,"024b")
-            # A signed unit residual moves each extreme seed across the
-            # 16-bit boundary before the third sample is reconstructed.
-            if mode in ("cross","stage") and i in (2,3):
-                body+=("110" if i==2 else "10")+"0"*510
-            else:
-                body+="0"*511
-            frames.extend([body+"00","0000100"+"0"*512+"00"])
-        # End on a reset so all frames fit the same packet size.
-        frames.pop()
-        width=max(map(len,frames)).bit_length()
-        stride=(6+2*width+max(map(len,frames))+7)//8
-        assert width==(stride*8).bit_length()
-        spare=stride*8-6-2*width-len(frames[-1])
-        # Each -1 residual with a zero Rice parameter occupies one extra bit.
-        frames[-1]=frames[-1][:-2-spare]+"10"*spare+"00"
-        fmt = pack(
-            "<HHIIHHHHIIII", 0x163, 1, 8000, stride*8000//512, stride, 24,
-            18, 24, 4, 0, 0, 64,
-        )
-        data=bytearray()
-        for i,body in enumerate(frames):
-            packet = (
-                f"{i % 16:04b}00"
-                + "0" * width
-                + format(width + len(body), f"0{width}b")
-                + body
-            )
-            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-        wave = wave_bytes(fmt, data)
-        (rig.root/f"{stem}.wav").write_bytes(wave)
-        rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
-        ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
-        actual=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(ref)==512*len(frames) and len(actual)==2*len(ref)
-        assert actual[::2]==actual[1::2]==ref,mode
-        assert actual.tobytes()==rig.example("pcm",stem+".wma")
-        rig.example("seek",stem+".wav",stem+".wma")
-        print(f"WMA Lossless 24-bit {mode} predictor accumulator and seeks OK")
-
-
-def difference(rig):
-    # A first difference may be one bit wider than either PCM endpoint.
-    # The two adaptive stages see a silent history immediately before
-    # each step. The final unit-coefficient filter integrates the delta.
-    for depth in (16,24):
-        for cross in (False,True):
-            stem=f"lossless-step-{depth}-{cross}"
-            frames=[]
-            expected=array.array("f")
-            for i in range(19):
-                reset=i%3!=1
-                sign=1 if (i//3)%2 else -1
-                first=sign*3*(1<<(depth-3))
-                if reset:
-                    body="001010"+str(int(cross))+"0"*8
-                    if cross:
-                        body+="000011110"
-                    body+="0"+"001"+"0000001"*2+"1111"*2+"0"*11
-                    body+="0100"+"0"*depth+format(first%(1<<depth),f"0{depth}b")
-                else:
-                    body="0000100"
-                if i%3==0 and i!=18:
-                    frames.append(body+"0"*511+"00")
-                    expected.extend([sign*0.75]*512)
-                    continue
-                folded=4*abs(first)-int(first>0)
-                body+="0"*(511-int(reset))+"1"*32+"0"
-                # Pad the escape integer with leading zeros so the last
-                # frame ends flush with its packet.
-                size=(folded-32).bit_length()
-                size+=(-(6+2*10+len(body)+5+size+2))%8
-                body+=f"{size-1:05b}"+format(folded-32,f"0{size}b")+"00"
-                frames.append(body)
-                expected.extend([sign*0.75]*511+[-sign*0.75])
-            stride=(6+20+len(frames[-1]))//8
-            assert (stride*8).bit_length()==10
-            fmt = pack(
-                "<HHIIHHHHIIII", 0x163, 1, 8000, stride*8000//512, stride,
-                depth, 18, depth, 4, 0, 0, 64,
-            )
-            data=bytearray()
-            for i,body in enumerate(frames):
-                packet=f"{i%16:04b}00"+"0"*10+f"{len(body)+10:010b}"+body
-                assert len(packet)<=stride*8
-                data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-            wave = wave_bytes(fmt, data)
-            (rig.root / (stem + ".wav")).write_bytes(wave)
-            assert (
-                rig.ff("-i", stem + ".wav", "-f", "f32le", "-")
-                == expected.tobytes()
-            ), stem
-            rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
-            actual=array.array("f",rig.example("pcm",stem+".wav"))
-            assert actual[::2]==actual[1::2]==expected,stem
-            assert actual.tobytes()==rig.example("pcm",stem+".wma")
-            rig.example("seek",stem+".wav",stem+".wma")
-    print(
-        "WMA Lossless wide first differences across resets and continuations OK"
     )
 
 
@@ -409,7 +295,43 @@ def _cascade_errors(rng,means,c,params):
     return body
 
 
-def _cascade_frames(n,base,peak,depth,joint,mode):
+def _cascade_position(i, c, n):
+    body = ""
+    if (i + c) % 3 == 0:
+        position = (0, n // 2, n - 1)[i // 3 % 3] if c == 0 else (i * 13) % n
+        body += "1" + format(position, f"0{n.bit_length() - 1}b")
+    else:
+        body += "0"
+    return body
+
+
+def _cascade_reset(i, c, config):
+    depth, joint, mode = config
+    body = ""
+    reset = i % 4 == 0
+    if reset:
+        initial = (
+            -(2 ** (depth - 1) + 71)
+            if mode == "plain" and joint and c and i == 24
+            else 0
+        )
+        bits = depth + int(joint)
+        body += "0" * depth + format(initial % (1 << bits), f"0{bits}b")
+    return body
+
+
+def _cascade_activity(i, joint, mode):
+    if mode == "late" and i % 4 == 0:
+        return ("01", "10", "00")[i // 4 % 3]
+    if joint and i == 5:
+        return "01"
+    if joint and i == 10:
+        return "10"
+    return "11"
+
+
+def _cascade_frames(n, base, peak, config):
+    _, joint, mode = config
     rng=random.Random(515)
     frames=[]
     for i in range(32):
@@ -419,74 +341,74 @@ def _cascade_frames(n,base,peak,depth,joint,mode):
             body=_cascade_header(i,joint,mode)
             body+=_cascade_orders(i,base,joint,mode)
             means=[0,0]
-        active="01" if joint and i==5 else "10" if joint and i==10 else "11"
-        if mode=="late" and i%4==0:
-            active=("01","10","00")[i//4%3]
+        active = _cascade_activity(i, joint, mode)
         body+="0"+active+"0"
         for c in range(2):
             if active[c]=="0":
                 continue
-            if (i+c)%3==0:
-                position=(0,n//2,n-1)[i//3%3] if c==0 else (i*13)%n
-                body+="1"+format(position,f"0{n.bit_length()-1}b")
-            else:
-                body+="0"
-            if reset:
-                initial = (
-                    -(2 ** (depth - 1) + 71)
-                    if mode == "plain" and joint and c and i == 24
-                    else 0
-                )
-                bits=depth+int(joint)
-                body+="0"*depth+format(initial%(1<<bits),f"0{bits}b")
+            body += _cascade_position(i, c, n)
+            body += _cascade_reset(i, c, config)
             body+=_cascade_errors(rng,means,c,(n,reset,i,peak))
         frames.append(body+"00")
     return frames
 
 
+def _verify_cascade(rig, stem, frames, params):
+    n, flags, depth = params
+    stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
+    width=(stride*8).bit_length()
+    spare=stride*8-6-2*width-len(frames[-1])
+    assert 0<=spare<=10
+    frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+    fmt = pack(
+        "<HHIIHHHHIIII", 0x163, 2, 8000, stride*8000//n, stride, depth,
+        18, depth, 3, 0, 0, flags,
+    )
+    write_frames(rig, stem, fmt, frames)
+    rig.ff(
+        "-i", f"{stem}.wav", "-c", "copy",
+        "-packet_size", "1024", f"{stem}.wma",
+    )
+    ref=rig.ff("-i",f"{stem}.wav","-f","f32le","-")
+    assert len(ref)==len(frames)*n*2*4
+    assert (
+        ref
+        == rig.example("pcm", f"{stem}.wav")
+        == rig.example("pcm", f"{stem}.wma")
+    )
+    rig.example("seek",f"{stem}.wav",f"{stem}.wma")
+
+
+CASCADES = [
+    (512, 64, 1, 180, 24, False, "plain"),
+    (128, 70, 23, 4000, 24, False, "plain"),
+    (512, 64, 0, 180, 16, False, "eight"),
+    (128, 70, 0, 4000, 24, True, "eight"),
+    (512, 64, 0, 240, 16, False, "seed-eight"),
+    (512, 64, 1, 180, 24, False, "late"),
+    (128, 70, 1, 4000, 24, True, "late"),
+    (512, 64, 1, 180, 16, True, "plain"),
+    (128, 70, 23, 4000, 24, True, "plain"),
+    (512, 64, 1, 180, 24, False, "cross"),
+    (512, 64, 1, 180, 24, True, "cross"),
+    (512, 64, 1, 180, 24, False, "delta"),
+    (512, 64, 1, 180, 24, True, "delta"),
+    (512, 64, 1, 180, 24, False, "fixed"),
+    (512, 64, 1, 180, 24, True, "both"),
+    (512, 64, 1, 240, 16, False, "seed"),
+    (512, 64, 1, 450, 24, True, "seed-cross"),
+]
+
+
 def cascade(rig):
     # Unequal cascades in the two channels, including orders that leave
     # a partially filled delay line at the first continuation.
-    for n,flags,base,peak,depth,joint,mode in [
-            (512,64,1,180,24,False,"plain"),(128,70,23,4000,24,False,"plain"),
-            (512,64,0,180,16,False,"eight"),
-            (128,70,0,4000,24,True,"eight"),
-            (512,64,0,240,16,False,"seed-eight"),
-            (512,64,1,180,24,False,"late"),
-            (128,70,1,4000,24,True,"late"),
-            (512,64,1,180,16,True,"plain"),(128,70,23,4000,24,True,"plain"),
-            (512,64,1,180,24,False,"cross"),
-            (512,64,1,180,24,True,"cross"),
-            (512,64,1,180,24,False,"delta"),
-            (512,64,1,180,24,True,"delta"),
-            (512,64,1,180,24,False,"fixed"),
-            (512,64,1,180,24,True,"both"),
-            (512,64,1,240,16,False,"seed"),
-            (512,64,1,450,24,True,"seed-cross")]:
+    for n, flags, base, peak, depth, joint, mode in CASCADES:
         stem=f"cascade-{n}-{joint}-{mode}"
-        frames=_cascade_frames(n,base,peak,depth,joint,mode)
-        stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
-        width=(stride*8).bit_length()
-        spare=stride*8-6-2*width-len(frames[-1])
-        assert 0<=spare<=10
-        frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
-        fmt = pack(
-            "<HHIIHHHHIIII", 0x163, 2, 8000, stride*8000//n, stride, depth,
-            18, depth, 3, 0, 0, flags,
-        )
-        write_frames(rig,stem,fmt,frames,stride)
-        rig.ff(
-            "-i", f"{stem}.wav", "-c", "copy",
-            "-packet_size", "1024", f"{stem}.wma",
-        )
-        ref=rig.ff("-i",f"{stem}.wav","-f","f32le","-")
-        assert len(ref)==len(frames)*n*2*4
-        assert (
-            ref
-            == rig.example("pcm", f"{stem}.wav")
-            == rig.example("pcm", f"{stem}.wma")
-        )
-        rig.example("seek",f"{stem}.wav",f"{stem}.wma")
+        config = depth, joint, mode
+        params = n, flags, depth
+        frames = _cascade_frames(n, base, peak, config)
+        _verify_cascade(rig, stem, frames, params)
         print(
             f"WMA Lossless {depth}-bit stereo cascades, {n} samples, "
             f"joint={joint}, {mode} OK"

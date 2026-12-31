@@ -41,16 +41,6 @@ fn audio_modes() {
     }
     assert!((peak - 0.4).abs() < 0.02);
     assert!(dsp.bars[17] > dsp.bars[5]);
-    for n in [1, 2, 6, 8] {
-        let mut data = vec![];
-        route(Now::stereo([1., -1.]), n, true, &mut data);
-        assert_eq!(data.len(), n as usize);
-        assert!(n < 6 || data[n as usize - 1] != 0.);
-        data.clear();
-        route(Now::stereo([1., -1.]), n, false, &mut data);
-        assert_eq!(data.len(), n as usize);
-        assert!(data.iter().skip(2).all(|v| *v == 0.));
-    }
     dsp.adjust(Control::Reset);
     dsp.adjust(Control::Level);
     dsp.adjust(Control::Dynamics(2));
@@ -85,7 +75,10 @@ fn every_channel_keeps_its_place() {
     let want = [0.1, 0.2, 0.3, 0.4].map(|v| v * scale);
     assert!((six[5] - 1.).abs() < 1e-6 && (six[4] - side(4)).abs() < 1e-6);
     assert!(six.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
-    // Filters work on each channel by itself.
+    check_independent_filters(x)
+}
+
+fn check_independent_filters(x: Now) {
     let mut dsp = Sound::default();
     dsp.adjust(Control::Bass(6));
     dsp.reset(48000.);
@@ -158,7 +151,7 @@ fn pitch_at_different_speeds() {
         let mut rises = 0;
         for i in 0..24000 {
             let x = synth
-                .next(i as f64 * speed / 48000., speed, 44100, 48000, |j| {
+                .next(i as f64 * speed / 48000., speed, (44100, 48000), |j| {
                     Some([(j as f64 * std::f64::consts::TAU * 440. / 44100.).sin() as f32; 8])
                 })
                 .unwrap()[0];
@@ -169,4 +162,27 @@ fn pitch_at_different_speeds() {
         }
         assert!((218..=221).contains(&rises), "{speed}x {rises}");
     }
+}
+
+#[test]
+fn stereo_routing_uses_only_requested_channels() {
+    for n in [1, 2, 6, 8] {
+        let mut data = vec![];
+        route(Now::stereo([1., -1.]), n, true, &mut data);
+        assert_eq!(data.len(), n as usize);
+        assert!(n < 6 || data[n as usize - 1] != 0.);
+        data.clear();
+        route(Now::stereo([1., -1.]), n, false, &mut data);
+        assert_eq!(data.len(), n as usize);
+        assert!(data.iter().skip(2).all(|v| *v == 0.));
+    }
+}
+
+#[test]
+fn interpolation_stops_at_the_end_and_holds_the_last_sample() {
+    let source = |i| [[0.; 8], [1.; 8]].get(i).copied();
+    assert_eq!(interpolate(&source, -0.25), None);
+    assert_eq!(interpolate(&source, 0.25), Some([0.25; 8]));
+    assert_eq!(interpolate(&source, 1.75), Some([1.; 8]));
+    assert_eq!(interpolate(&source, 2.), None);
 }

@@ -198,14 +198,18 @@ pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Co
         let (x, y) = (a.0.min(b.0), a.1.min(b.1));
         return fill(c, Rect::new(x, y, dx as u32 + 1, dy as u32 + 1), color);
     }
+    let dots = diagonal_dots(a, b, dx >= dy, z);
+    c.set_draw_color(color);
+    let _ = c.fill_rects(&dots);
+}
+fn diagonal_dots(a: (i32, i32), b: (i32, i32), across: bool, z: f32) -> Vec<Rect> {
     // Along its longer side a leaning line looks thinner than it is.
-    let across = dx >= dy;
     let turn = |p: (i32, i32)| if across { p } else { (p.1, p.0) };
     let (a, b) = (turn(a), turn(b));
     let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
     let slope = (b.1 - a.1) as f32 / (b.0 - a.0) as f32;
     let width = (z * tokens::ICON_LINE).round() as u32;
-    let dots: Vec<_> = (zoom::at(a.0)..zoom::at(b.0 + 1))
+    (zoom::at(a.0)..zoom::at(b.0 + 1))
         .map(|along| {
             let from = (along as f32 + 0.5) / z - 0.5 - a.0 as f32;
             let middle = (a.1 as f32 + 0.5 + slope * from) * z;
@@ -216,9 +220,7 @@ pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Co
                 Rect::new(start, along, width, 1)
             }
         })
-        .collect();
-    c.set_draw_color(color);
-    let _ = c.fill_rects(&dots);
+        .collect()
 }
 pub(super) fn frame(c: &mut WindowCanvas, r: Rect, color: Color) {
     c.set_draw_color(color);

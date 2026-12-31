@@ -76,6 +76,15 @@ fn set_speed(p: &mut Player, speed: f64) {
         p.seek(p.pos)
     }
 }
+fn repeat_mode(p: &Player) -> &'static str {
+    if p.repeat {
+        "Track"
+    } else if p.ui.repeat_all {
+        "Playlist"
+    } else {
+        "None"
+    }
+}
 fn snapshot(p: &Player, private: bool) -> State {
     let m = p.media.as_ref();
     State {
@@ -98,13 +107,7 @@ fn snapshot(p: &Player, private: bool) -> State {
         volume: p.volume as f64,
         speed: p.playback_rate(),
         shuffle: p.ui.shuffle,
-        repeat: if p.repeat {
-            "Track"
-        } else if p.ui.repeat_all {
-            "Playlist"
-        } else {
-            "None"
-        },
+        repeat: repeat_mode(p),
     }
 }
 pub(super) struct Controls {
@@ -170,41 +173,48 @@ fn dispatch(
             }
             Command::ToggleWindow => toggle_window(c),
             Command::Toggle => p.key(K::Space),
-            #[cfg(any(test, target_os = "linux"))]
-            Command::Play if !p.playing => p.key(K::Space),
-            #[cfg(any(test, target_os = "linux"))]
-            Command::Pause if p.playing => p.key(K::Space),
             Command::Stop => p.key(K::S),
             Command::Previous => p.key(K::P),
             Command::Next => p.key(K::N),
-            // Earlier commands in this batch can switch tracks.
             #[cfg(any(test, target_os = "linux"))]
-            Command::Jump(dt) if seekable(p).is_some() => p.seek(p.pos + dt),
-            #[cfg(any(test, target_os = "linux"))]
-            Command::Position(id, t) => set_position(p, &id, t),
-            #[cfg(target_os = "linux")]
-            Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., LOUDEST),
-            #[cfg(target_os = "linux")]
-            Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., LOUDEST),
-            #[cfg(any(test, target_os = "linux"))]
-            Command::Speed(v) => set_speed(p, v),
-            #[cfg(target_os = "linux")]
-            Command::Shuffle(value) => {
-                p.ui.shuffle = value;
-                p.reset_order()
-            }
-            #[cfg(target_os = "linux")]
-            Command::Repeat(one, all) => {
-                p.repeat = one;
-                p.ui.repeat_all = all
-            }
-            #[cfg(target_os = "linux")]
-            Command::Open(url) => open(p, url),
-            #[cfg(any(test, target_os = "linux"))]
-            _ => (),
+            other => extended_command(p, other),
         }
     }
     true
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn extended_command(p: &mut Player, cmd: Command) {
+    match cmd {
+        Command::Play if !p.playing => p.key(K::Space),
+        Command::Pause if p.playing => p.key(K::Space),
+        // Earlier commands in this batch can switch tracks.
+        Command::Jump(dt) if seekable(p).is_some() => p.seek(p.pos + dt),
+        Command::Position(id, t) => set_position(p, &id, t),
+        Command::Speed(v) => set_speed(p, v),
+        #[cfg(target_os = "linux")]
+        other => linux_command(p, other),
+        #[cfg(not(target_os = "linux"))]
+        _ => (),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command(p: &mut Player, cmd: Command) {
+    match cmd {
+        Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., LOUDEST),
+        Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., LOUDEST),
+        Command::Shuffle(value) => {
+            p.ui.shuffle = value;
+            p.reset_order()
+        }
+        Command::Repeat(one, all) => {
+            p.repeat = one;
+            p.ui.repeat_all = all
+        }
+        Command::Open(url) => open(p, url),
+        _ => (),
+    }
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -269,21 +279,23 @@ pub(super) fn exercise_slide(p: &mut Player, c: &mut WindowCanvas) {
 }
 
 #[cfg(test)]
-pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
-    let press = |p: &mut Player, c: &mut WindowCanvas, key, repeat| {
-        p.media_key(
-            &Event::KeyDown {
-                timestamp: 0,
-                window_id: c.window().id(),
-                keycode: Some(key),
-                scancode: None,
-                keymod: sdl2::keyboard::Mod::NOMOD,
-                repeat,
-            },
-            c,
-        )
-        .unwrap()
-    };
+fn press(p: &mut Player, c: &mut WindowCanvas, key: K, repeat: bool) -> bool {
+    p.media_key(
+        &Event::KeyDown {
+            timestamp: 0,
+            window_id: c.window().id(),
+            keycode: Some(key),
+            scancode: None,
+            keymod: sdl2::keyboard::Mod::NOMOD,
+            repeat,
+        },
+        c,
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
+fn exercise_media_keys(p: &mut Player, c: &mut WindowCanvas) {
     p.ui.menu = Some(Menu::Network);
     assert!(!press(p, c, K::S, false));
     assert!(press(p, c, K::AudioPlay, false));
@@ -301,6 +313,11 @@ pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
     assert!(press(p, c, K::AudioNext, false));
     assert!(press(p, c, K::AudioNext, true));
     assert_eq!(p.idx, 1);
+}
+
+#[cfg(test)]
+pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
+    exercise_media_keys(p, c);
     // A stop while opening must not be undone by a late worker completion.
     assert!(press(p, c, K::AudioStop, false));
     p.poll_open();
@@ -312,6 +329,11 @@ pub(super) fn exercise_transport(p: &mut Player, c: &mut WindowCanvas) {
     assert!(press(p, c, K::AudioPrev, false));
     p.wait_ready();
     assert_eq!(p.idx, 0);
+    exercise_playback(p, c);
+}
+
+#[cfg(test)]
+fn exercise_playback(p: &mut Player, c: &mut WindowCanvas) {
     assert!(dispatch(
         [Command::Pause, Command::Jump(3.), Command::Pause],
         p,

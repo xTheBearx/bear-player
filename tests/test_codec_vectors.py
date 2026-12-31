@@ -4,9 +4,13 @@ import struct
 import unittest
 
 from codec_cases import asf, reference, standard, standard_bands, voice_modes
-from codec_cases import vc1, vc1_transforms
+from codec_cases import lossless_impulses, professional_channels
+from codec_cases import reservoir, vc1, vc1_motion, vc1_transforms
 from codec_cases.standard_payload import Window
 from codec_cases.wma_wave import (
+    WmaFormat,
+    block_alignment,
+    framed_packets,
     peak_error,
     replace_frames,
     spectral_frames,
@@ -15,6 +19,67 @@ from codec_cases.wma_wave import (
 
 
 class WmaFixtures(unittest.TestCase):
+    def test_packet_size_fields_and_counter_wrap(self):
+        fmt = WmaFormat(1, 4, tag=0x163, rate=8000).descriptor()
+        stride = block_alignment(fmt)
+        self.assertEqual(stride, 4)
+        data = framed_packets(["101"] * 17, stride)
+        self.assertEqual(len(data), 17 * 4)
+        self.assertEqual(data[:4], data[-4:])
+        self.assertEqual(data[60] >> 4, 15)
+        # Six bits encode the total body length, including the size field.
+        self.assertEqual(int.from_bytes(data[:4], "big"), (9 << 14) | (5 << 11))
+        with self.assertRaises(AssertionError):
+            framed_packets(["0" * 15], stride)
+
+    def test_lossless_step_before_and_after_reset(self):
+        for depth in (16, 24):
+            for cross in (False, True):
+                frames, samples = lossless_impulses._difference_frames(
+                    depth, cross
+                )
+                self.assertEqual((len(frames), len(samples)), (19, 19 * 512))
+                self.assertEqual(samples[511], -0.75)
+                self.assertEqual(samples[1022], -0.75)
+                self.assertEqual(samples[1023], 0.75)
+                self.assertEqual(samples[1024], -0.75)
+                self.assertEqual(samples[-1], 0.75)
+
+    def test_shared_layout_switches_to_a_full_window_every_fifth_frame(self):
+        for depth in range(1, 5):
+            for frame in (3, 4, 19, 20):
+                packet = professional_channels._shared_packet(frame, 2, depth)
+                self.assertEqual(len(packet), 1024)
+                self.assertEqual(packet[0] >> 4, frame % 16)
+                # The layout follows a 20-bit header and a 14-bit size.
+                window = int.from_bytes(packet[4:5], "big") >> 3 & 7
+                if frame % 5 == 4:
+                    self.assertEqual(window >> 1, 2)
+                    if depth == 3:
+                        self.assertEqual(window, 4)
+                else:
+                    self.assertEqual(window >> 1, 3)
+
+    def test_stereo_reservoir_preserves_the_120_bit_split(self):
+        fmt = struct.pack(
+            "<HHIIHHHHH", 0x160, 2, 44100, 16000, 743, 16, 4, 0, 1
+        )
+        source = bytes(range(255)) * 2 + bytes(range(233))
+        for primed in (True, False):
+            wave = bytearray(wave_bytes(fmt, source))
+            reservoir._repack(wave, (1, 2, 13, primed))
+            packets = wave[wave.index(b"data") + 8 :]
+            self.assertEqual(len(packets), 2 * 746)
+            self.assertEqual(packets[0], 2 if primed else 1)
+            offset = int.from_bytes(packets[1:3], "big") >> 3
+            self.assertEqual(offset, 5824 if primed else 5827)
+            self.assertEqual(packets[746 - 15 : 746], source[:15])
+            self.assertEqual(packets[746], 17)
+            bits = int.from_bytes(packets[746:], "big") >> 123
+            self.assertEqual(
+                (bits & ((1 << 5824) - 1)).to_bytes(728, "big"), source[15:]
+            )
+
     def test_wma1_escape_widens_only_the_run_field(self):
         window = Window(8000, 512, 2, 18, 44100, 128, False)
         codes = {"0": 0, "10": 1}
@@ -139,6 +204,13 @@ class VideoFixtures(unittest.TestCase):
 
 
 class VC1Fixtures(unittest.TestCase):
+    def test_refresh_starts_escape_after_skipped_macroblocks(self):
+        first = vc1_motion.intra_coefficients(1, "000111", True)
+        later = vc1_motion.intra_coefficients(1, "000111", False)
+        prefix = "1" + "0000011001"
+        self.assertTrue(first.startswith(prefix + "000111"))
+        self.assertEqual(first, prefix + "000111" + later[len(prefix) :])
+
     def test_hybrid_prediction_uses_strict_threshold_and_alternates_side(self):
         vectors = {(1, 0): (32, 0), (0, 1): (0, 0)}
         self.assertEqual(vc1._range_predictor(vectors, 1, 1, 1), ("", (0, 0)))

@@ -23,8 +23,8 @@ pub enum Dialog {
 }
 
 #[cfg(windows)]
-fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
-    let spec = match d {
+fn dialog_spec(d: Dialog) -> &'static str {
+    match d {
         Dialog::Folder | Dialog::AddFolder => {
             "$d=New-Object System.Windows.Forms.FolderBrowserDialog"
         }
@@ -51,7 +51,11 @@ fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output>
                  $d.Filter='Captions|*.srt;*.vtt;*.ssa;*.ass;*.idx;*.sup;*.sub'"
         }
         _ => "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true",
-    };
+    }
+}
+#[cfg(windows)]
+fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
+    let spec = dialog_spec(d);
     let field = if matches!(d, Dialog::Folder | Dialog::AddFolder) {
         "SelectedPath"
     } else if many {
@@ -70,12 +74,7 @@ fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output>
         .output()
 }
 #[cfg(not(windows))]
-fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
-    let mut z = Command::new("zenity");
-    z.arg("--file-selection");
-    if many {
-        z.args(["--multiple", "--separator=\n"]);
-    }
+fn zenity_filter(z: &mut Command, d: Dialog) {
     match d {
         Dialog::Folder | Dialog::AddFolder => {
             z.arg("--directory");
@@ -101,6 +100,15 @@ fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output>
         }
         _ => (),
     }
+}
+#[cfg(not(windows))]
+fn native_dialog(d: Dialog, many: bool) -> std::io::Result<std::process::Output> {
+    let mut z = Command::new("zenity");
+    z.arg("--file-selection");
+    if many {
+        z.args(["--multiple", "--separator=\n"]);
+    }
+    zenity_filter(&mut z, d);
     z.output().or_else(|_| {
         let mut k = Command::new("kdialog");
         k.arg(match d {
@@ -245,24 +253,28 @@ impl Default for History {
         }
     }
 }
+
+fn config_dir(portable: bool) -> Option<PathBuf> {
+    let folder = std::env::var_os(if cfg!(windows) {
+        "APPDATA"
+    } else {
+        "XDG_CONFIG_HOME"
+    })
+    .map(PathBuf::from)
+    .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+    if portable {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+    } else {
+        folder
+    }
+}
 impl History {
     /// Read the settings. Also tells whether an earlier version, which always
     /// kept a list, has left one.
     pub fn read(portable: bool) -> (Self, bool) {
-        let folder = std::env::var_os(if cfg!(windows) {
-            "APPDATA"
-        } else {
-            "XDG_CONFIG_HOME"
-        })
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
-        let folder = if portable {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(PathBuf::from))
-        } else {
-            folder
-        };
+        let folder = config_dir(portable);
         let mut h = Self {
             file: folder.map(|p| p.join("bear-player").join("history.txt")),
             ..Self::default()
@@ -366,76 +378,6 @@ impl History {
             _ => Ok(()),
         }
     }
-}
-
-#[test]
-fn preferences() {
-    let dir = std::env::temp_dir().join(format!("bear-settings-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let file = dir.join("history.txt");
-    let new = || History {
-        file: Some(file.clone()),
-        ..Default::default()
-    };
-    // Nothing about played files is stored unless asked for.
-    let mut h = new();
-    assert!(!h.keep && h.skip);
-    h.record(Path::new("secret.mkv"), 5.);
-    h.look = Look::Light;
-    h.accent = Some(2);
-    h.size = Some(150);
-    h.channels = 6;
-    h.write().unwrap();
-    h.save().unwrap();
-    assert!(!file.exists());
-    let text = fs::read_to_string(dir.join("settings.txt")).unwrap();
-    assert!(!text.contains("secret"));
-    let mut read = new();
-    read.restore(&text).unwrap();
-    assert!(read.look == Look::Light && read.accent == Some(2) && !read.keep);
-    assert_eq!((read.size, read.channels), (Some(150), 6));
-    // Turned on, the list survives and stays limited.
-    h.remember(true).unwrap();
-    for i in 0..30 {
-        h.record(Path::new(&format!("{i}.wav")), i as f64)
-    }
-    h.write().unwrap();
-    let mut read = new();
-    read.restore(&fs::read_to_string(dir.join("settings.txt")).unwrap())
-        .unwrap();
-    assert!(read.keep);
-    read.list().unwrap();
-    assert_eq!(read.recent.len(), 20);
-    assert_eq!(read.recent[0].1, 29.);
-    // Turned off, it is gone.
-    read.remember(false).unwrap();
-    assert!(!file.exists() && read.recent.is_empty());
-    // Lists of earlier versions had a colour in front and a skin behind.
-    fs::write(&file, "2\n12.5\tmovie.mkv\nskin=Swiss Modern\n").unwrap();
-    let mut old = new();
-    assert!(
-        old.restore("look=unknown\naccent=99\nsize=7\nchannels=5\n")
-            .is_err()
-    );
-    assert_eq!(old.channels, 0);
-    assert!(old.look == Look::Dark && old.accent.is_none() && old.size.is_none());
-    old.remember(true).unwrap();
-    assert_eq!(old.recent, [(PathBuf::from("movie.mkv"), 12.5)]);
-    fs::remove_dir_all(dir).unwrap()
-}
-
-#[test]
-fn decoder_consent_is_never_saved_even_after_legacy_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = History {
-        file: Some(dir.path().join("history.txt")),
-        ..History::default()
-    };
-    h.restore("card=on\ndecode=on\n").unwrap();
-    h.save().unwrap();
-    let text = fs::read_to_string(h.settings().unwrap()).unwrap();
-    assert!(text.contains("card=on"));
-    assert!(!text.contains("decode="));
 }
 
 #[cfg(test)]

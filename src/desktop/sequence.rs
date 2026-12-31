@@ -28,17 +28,9 @@ impl Player {
             bag.swap(i, seed % (i + 1))
         }
     }
-    pub fn advance(&mut self, manual: bool) {
-        if self.list.is_empty() {
-            return;
-        }
-        // The end of an incomplete file may have arrived by now.
-        let reloading = self.loader.busy() && self.ui.tried.is_some_and(|t| t.0 == self.pos);
-        if !manual && (reloading || self.grown()) {
-            return;
-        }
-        if !manual
-            && let Some(path) = self.list.get(self.idx)
+
+    fn finish_navigation(&mut self) -> bool {
+        if let Some(path) = self.list.get(self.idx)
             && let Some((target, t)) = self.ui.navigation.finish(path)
         {
             if target == *path {
@@ -46,9 +38,13 @@ impl Player {
             } else {
                 self.open_destination(target, t);
             }
-            return;
+            return true;
         }
-        let next = if self.ui.shuffle {
+        false
+    }
+
+    fn next_track(&mut self, manual: bool) -> Option<usize> {
+        if self.ui.shuffle {
             if self.ui.bag.is_empty() && (manual || self.ui.repeat_all) {
                 self.reset_order()
             }
@@ -67,8 +63,18 @@ impl Player {
             Some(0)
         } else {
             None
-        };
-        if let Some(i) = next {
+        }
+    }
+    pub fn advance(&mut self, manual: bool) {
+        if self.list.is_empty() {
+            return;
+        }
+        // The end of an incomplete file may have arrived by now.
+        let reloading = self.loader.busy() && self.ui.tried.is_some_and(|t| t.0 == self.pos);
+        if !manual && (reloading || self.grown() || self.finish_navigation()) {
+            return;
+        }
+        if let Some(i) = self.next_track(manual) {
             self.start(i, false)
         } else {
             self.stop();
@@ -118,31 +124,34 @@ impl Player {
         self.ui.offset = 0;
         self.reset_order()
     }
+    fn append_tracks(&mut self, files: Vec<PathBuf>, replace: bool, position: Option<f64>) {
+        if replace {
+            self.ui.lib.replaced();
+            self.ui.lib.filter = 0;
+            self.ui.lib.query.clear();
+            self.clear()
+        }
+        let empty = self.list.is_empty();
+        if !empty && !replace {
+            self.record_edit();
+        }
+        self.list.extend(files);
+        if empty {
+            self.load(0);
+            if position.is_some() && self.idx == 0 {
+                self.ui.lib.pending = position;
+            }
+        } else {
+            self.reset_order()
+        }
+    }
     pub(super) fn add_files(&mut self, batch: playlist::Pending) {
         let replace = batch.replace;
         if !batch.files.is_empty() {
             if replace && self.ui.lib.edited() {
                 return self.prepare_replace(batch);
             }
-            if replace {
-                self.ui.lib.replaced();
-                self.ui.lib.filter = 0;
-                self.ui.lib.query.clear();
-                self.clear()
-            }
-            let empty = self.list.is_empty();
-            if !empty && !replace {
-                self.record_edit();
-            }
-            self.list.extend(batch.files);
-            if empty {
-                self.load(0);
-                if batch.position.is_some() && self.idx == 0 {
-                    self.ui.lib.pending = batch.position;
-                }
-            } else {
-                self.reset_order()
-            }
+            self.append_tracks(batch.files, replace, batch.position);
         } else if batch.captions.is_empty() {
             self.msg = "No playable entries found".into()
         }

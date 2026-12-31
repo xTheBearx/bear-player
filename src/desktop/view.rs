@@ -234,6 +234,33 @@ fn wrap(f: &Font, s: &str, px: f32, width: i32) -> Vec<String> {
     }
     lines
 }
+
+fn playback_diagnostics(p: &Player, m: &Playback) -> String {
+    format!(
+        "{:.1} ms decode   {} frames   {:.1} MiB ready   \
+             {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
+        m.decode_ms,
+        m.buffered(),
+        m.bytes() as f64 / 1048576.,
+        m.stalls,
+        m.dropped,
+        m.recovered,
+        p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
+        if let Some(i) = m.shown
+            && m.audio
+        {
+            format!(
+                "A−V {:+.1} ms",
+                1000.
+                    * (p.head
+                        - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
+                        - m.timeline.start(i, m.fps))
+            )
+        } else {
+            String::new()
+        }
+    )
+}
 /// What the player is doing, or what it has to say.
 pub(super) fn status(p: &Player) -> String {
     if p.loader.busy() {
@@ -241,44 +268,26 @@ pub(super) fn status(p: &Player) -> String {
     } else if p.diagnostics
         && let Some(m) = &p.media
     {
-        format!(
-            "{:.1} ms decode   {} frames   {:.1} MiB ready   \
-             {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
-            m.decode_ms,
-            m.buffered(),
-            m.bytes() as f64 / 1048576.,
-            m.stalls,
-            m.dropped,
-            m.recovered,
-            p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
-            if let Some(i) = m.shown
-                && m.audio
-            {
-                format!(
-                    "A−V {:+.1} ms",
-                    1000.
-                        * (p.head
-                            - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
-                            - m.timeline.start(i, m.fps))
-                )
-            } else {
-                String::new()
-            }
-        )
+        playback_diagnostics(p, m)
     } else if p.media.as_ref().is_some_and(|m| m.waiting) {
         "Buffering…".into()
     } else if !p.msg.is_empty() {
         p.msg.clone()
     } else if let Some(notice) = p.media.as_ref().and_then(|m| m.notice.as_ref()) {
         notice.clone()
-    } else if p.media.is_none() {
-        "Ctrl+O opens files, Ctrl+D a folder".into()
-    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.audio) {
-        "Playing without sound · no sound device found".into()
-    } else if p.playing {
-        "Playing".into()
     } else {
-        "Paused".into()
+        playback_label(p).into()
+    }
+}
+fn playback_label(p: &Player) -> &'static str {
+    if p.media.is_none() {
+        "Ctrl+O opens files, Ctrl+D a folder"
+    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.audio) {
+        "Playing without sound · no sound device found"
+    } else if p.playing {
+        "Playing"
+    } else {
+        "Paused"
     }
 }
 /// Whether the status is a message and no plain state.

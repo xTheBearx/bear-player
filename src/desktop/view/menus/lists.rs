@@ -150,7 +150,6 @@ fn history(ui: &Desktop, items: &mut Vec<Row>, unfinished: bool) {
 }
 
 fn play_rows(p: &Player, items: &mut Vec<Row>) {
-    let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     let play = if p.playing { "Pause" } else { "Play" };
     item(&format!("{play}    Space"), Key(K::Space));
@@ -173,12 +172,15 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
         items.push(choices::row(p, Kind::Speed));
     }
     repeat(p, items);
-    if ui.segment.busy() {
+    segment_row(p, items);
+    items.extend(p.ui.analysis.rows());
+}
+fn segment_row(p: &Player, items: &mut Vec<Row>) {
+    if p.ui.segment.busy() {
         items.push(("Cancel segment export".into(), Segment, false));
     } else if matches!(p.marks, [Some(_), Some(_)]) {
         items.push(("Export A–B segment".into(), Segment, false));
     }
-    items.extend(ui.analysis.rows());
 }
 
 fn repeat(p: &Player, items: &mut Vec<Row>) {

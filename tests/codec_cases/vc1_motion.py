@@ -62,8 +62,20 @@ def mixed_motion(rig, header, picture):
 
 
 def _ac_bits(mb, j, escape):
-    prefix = escape if mb == j == 0 else ""
+    prefix = escape if j == 0 else ""
     return "0000011001" + prefix + f"{(mb + j) % 63:06b}{j % 2}00101"
+
+
+def intra_coefficients(mb, escape, first):
+    """Emit one escape header per picture, even with initial skipped blocks."""
+    fields = ""
+    for j in range(6):
+        fields += (
+            ("01" + str((mb + j) % 2)) if j % 2 else ("1" if j < 4 else "00")
+        )
+        if escape:
+            fields += _ac_bits(mb, j, escape if first else "")
+    return fields
 
 
 def intra_bits(mb, i, escape):
@@ -71,13 +83,7 @@ def intra_bits(mb, i, escape):
     fields = ("111" if escape else "001101") + str(i % 2)
     if escape:
         fields += "11"
-    for j in range(6):
-        fields += (
-            ("01" + str((mb + j) % 2)) if j % 2 else ("1" if j < 4 else "00")
-        )
-        if escape:
-            fields += _ac_bits(mb, j, escape)
-    return fields
+    return fields + intra_coefficients(mb, escape, mb == 0)
 
 
 def refresh_motion(rig, header, extra, picture):
@@ -119,7 +125,7 @@ def _partial_intra(i, mb, count):
         if j < count or (j >= 4 and count >= 3):
             fields += "01" + str((mb + j) % 2)
             if i >= 4 and j < 4:
-                fields += _ac_bits(mb, j, "000111")
+                fields += _ac_bits(mb, j, "000111" if mb == 0 else "")
     return fields
 
 

@@ -10,6 +10,30 @@ use super::{
 mod compensate;
 mod direct;
 
+fn order(poc: [i32; 2], side: u8) -> i32 {
+    match side {
+        1 => poc[0],
+        2 => poc[1],
+        _ => poc[0].min(poc[1]),
+    }
+}
+type Timings = [Vec<(i32, bool)>; 2];
+fn factor(now: i32, a: i32, b: i32) -> i32 {
+    let clip = |a: i32, b: i32| a.wrapping_sub(b).clamp(-128, 127);
+    let (tb, td) = (clip(now, a), clip(b, a));
+    let tx = (16384 + (td / 2).abs()) / td;
+    ((tb * tx + 32) >> 6).clamp(-1024, 1023)
+}
+fn implicit_weights(row: &mut [i16; 32], now: i32, (a, long): (i32, bool), others: &[(i32, bool)]) {
+    for (j, &(b, other)) in others.iter().enumerate().take(32) {
+        if !long && !other && a != b {
+            let w = factor(now, a, b) >> 2;
+            if (-64..=128).contains(&w) {
+                row[j] = w as i16
+            }
+        }
+    }
+}
 impl<P: Sample> Slice<'_, '_, P> {
     /// Entry of a reference list as used by the current macroblock. Field
     /// macroblocks of a frame address the fields of every entry.
@@ -34,61 +58,49 @@ impl<P: Sample> Slice<'_, '_, P> {
     /// Precompute temporal scale factors and implicit weights.
     pub fn distances(&mut self) {
         let h = self.i.header;
-        let order = |poc: [i32; 2], side: u8| match side {
-            1 => poc[0],
-            2 => poc[1],
-            _ => poc[0].min(poc[1]),
-        };
         let modes = if self.mbaff { 3 } else { 1 };
         if self.i.pps.bipred == 2 {
             self.implicit = vec![[[32; 32]; 32]; modes]
         }
         for mode in 0..modes {
-            let lists: [Vec<(i32, bool)>; 2] = std::array::from_fn(|l| {
-                let list = &self.i.refs[l];
-                if mode == 0 {
-                    return list
-                        .iter()
-                        .map(|r| (order(r.poc, r.side), r.long))
-                        .collect();
-                }
-                list.iter()
-                    .flat_map(|r| {
-                        let own = mode - 1;
-                        [(r.poc[own], r.long), (r.poc[1 - own], r.long)]
-                    })
-                    .collect()
-            });
+            let lists = self.reference_times(mode);
             let now = if mode == 0 {
                 order(self.i.poc, h.side)
             } else {
                 self.i.poc[mode - 1]
             };
-            let clip = |a: i32, b: i32| a.wrapping_sub(b).clamp(-128, 127);
-            let factor = |a: i32, b: i32| {
-                let (tb, td) = (clip(now, a), clip(b, a));
-                let tx = (16384 + (td / 2).abs()) / td;
-                ((tb * tx + 32) >> 6).clamp(-1024, 1023)
-            };
-            for (i, &(a, long)) in lists[0].iter().enumerate().take(32) {
-                if let Some(&(b, _)) = lists[1].first()
-                    && !long
-                    && a != b
-                {
-                    self.scales[mode][i] = factor(a, b)
-                }
-                if self.i.pps.bipred != 2 {
-                    continue;
-                }
-                for (j, &(b, other)) in lists[1].iter().enumerate().take(32) {
-                    if !long && !other && a != b {
-                        let w = factor(a, b) >> 2;
-                        if (-64..=128).contains(&w) {
-                            self.implicit[mode][i][j] = w as i16
-                        }
-                    }
-                }
+            self.set_scales(mode, now, &lists);
+        }
+    }
+    fn reference_times(&self, mode: usize) -> Timings {
+        std::array::from_fn(|l| {
+            let list = &self.i.refs[l];
+            if mode == 0 {
+                return list
+                    .iter()
+                    .map(|r| (order(r.poc, r.side), r.long))
+                    .collect();
             }
+            list.iter()
+                .flat_map(|r| {
+                    let own = mode - 1;
+                    [(r.poc[own], r.long), (r.poc[1 - own], r.long)]
+                })
+                .collect()
+        })
+    }
+    fn set_scales(&mut self, mode: usize, now: i32, lists: &Timings) {
+        for (i, &(a, long)) in lists[0].iter().enumerate().take(32) {
+            if let Some(&(b, _)) = lists[1].first()
+                && !long
+                && a != b
+            {
+                self.scales[mode][i] = factor(now, a, b)
+            }
+            if self.i.pps.bipred != 2 {
+                continue;
+            }
+            implicit_weights(&mut self.implicit[mode][i], now, (a, long), &lists[1]);
         }
     }
     /// Reference and vector of a block in a neighbouring macroblock.
@@ -138,28 +150,32 @@ impl<P: Sample> Slice<'_, '_, P> {
             if !self.i.pps.cabac || self.kind & SKIP != 0 {
                 continue;
             }
-            let grid = &self.grid.diffs[l];
-            let load = |mb: usize, x: usize, y: usize| {
-                let mut d = grid[mb][y * 4 + x];
-                if self.mbaff {
-                    let far = self.motion.kind[mb] & FIELD != 0;
-                    if far && !s.field {
-                        d[1] = d[1].saturating_mul(2)
-                    } else if !far && s.field {
-                        d[1] /= 2
-                    }
+            self.border_diffs(l);
+        }
+    }
+    fn border_diffs(&mut self, l: usize) {
+        let s = self.s;
+        let grid = &self.grid.diffs[l];
+        let load = |mb: usize, x: usize, y: usize| {
+            let mut d = grid[mb][y * 4 + x];
+            if self.mbaff {
+                let far = self.motion.kind[mb] & FIELD != 0;
+                if far && !s.field {
+                    d[1] = d[1].saturating_mul(2)
+                } else if !far && s.field {
+                    d[1] /= 2
                 }
-                d
-            };
-            for x in 0..4 {
-                self.c.diffs[l][4 + x] = s.top.map_or([0; 2], |m| load(m, x, 3))
             }
-            for y in 0..4 {
-                self.c.diffs[l][cell(0, y) - 1] = s.left.map_or([0; 2], |m| {
-                    let (i, row) = s.beside(y, 4);
-                    load(m[i], 3, row)
-                })
-            }
+            d
+        };
+        for x in 0..4 {
+            self.c.diffs[l][4 + x] = s.top.map_or([0; 2], |m| load(m, x, 3))
+        }
+        for y in 0..4 {
+            self.c.diffs[l][cell(0, y) - 1] = s.left.map_or([0; 2], |m| {
+                let (i, row) = s.beside(y, 4);
+                load(m[i], 3, row)
+            })
         }
     }
     /// Store the motion of the macroblock for later neighbours.
@@ -185,11 +201,15 @@ impl<P: Sample> Slice<'_, '_, P> {
             self.motion.refs[1][at] = [-1; 4]
         }
     }
+
+    fn has_above_right(x: usize, y: usize, w: usize) -> bool {
+        y == 0 || x + w < 4 && (y % 2 == 0 || x + w != 2)
+    }
     /// Third neighbour of a partition: above right, else above left.
     fn third(&self, l: usize, x: usize, y: usize, w: usize) -> (i8, Vector) {
         let c = &self.c;
         let at = cell(x, y);
-        if y == 0 || x + w < 4 && (y % 2 == 0 || x + w != 2) {
+        if Self::has_above_right(x, y, w) {
             let i = at - 8 + w;
             if c.refs[l][i] != -2 {
                 return (c.refs[l][i], c.vectors[l][i]);
@@ -267,4 +287,21 @@ fn median(a: (i8, Vector), b: (i8, Vector), c: (i8, Vector), r: i8) -> Vector {
         let (a, b, c) = (a.1[i], b.1[i], c.1[i]);
         a.min(b).max(a.max(b).min(c))
     })
+}
+
+#[test]
+fn temporal_weights_skip_long_term_equal_and_out_of_range_references() {
+    let mut row = [32; 32];
+    let refs = [
+        (20, false),
+        (0, false),
+        (20, true),
+        (1, false),
+        (-20, false),
+    ];
+    implicit_weights(&mut row, 5, (0, false), &refs);
+    assert_eq!(row[..5], [16, 32, 32, 32, -16]);
+    let mut row = [32; 32];
+    implicit_weights(&mut row, 5, (0, true), &refs);
+    assert_eq!(row, [32; 32]);
 }

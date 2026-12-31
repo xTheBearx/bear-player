@@ -90,6 +90,10 @@ impl Log {
         let mi = mi[row * stride + col];
         let warp = r.warp.then(|| self.warps[at.warps]);
         at.warps += r.warp as usize;
+        Self::restore_record(r, h, mi, warp)
+    }
+    fn restore_record(r: &Record, h: &Header, mi: Mi, warp: Option<[i32; 6]>) -> Block {
+        let (row, col) = (r.row as usize, r.col as usize);
         Block {
             mi,
             row,

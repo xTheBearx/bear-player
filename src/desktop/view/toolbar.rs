@@ -46,18 +46,23 @@ fn transport_action(key: K) -> Action {
     }
 }
 
-fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
-    let (f, theme, ui) = (b.f, b.theme, &p.ui);
-    let mut x = 14;
+fn transport_controls(p: &Player) -> [(Icon, K, bool); 6] {
+    let ui = &p.ui;
     let play = if p.playing { Icon::Pause } else { Icon::Play };
-    for (icon, key, active) in [
+    [
         (Icon::Previous, K::P, false),
         (play, K::Space, false),
         (Icon::Next, K::N, false),
         (Icon::Stop, K::S, false),
         (Icon::Shuffle, K::X, ui.shuffle),
         (Icon::Repeat, K::R, p.repeat || ui.repeat_all),
-    ] {
+    ]
+}
+
+fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
+    let (theme, ui) = (b.theme, &p.ui);
+    let mut x = 14;
+    for (icon, key, active) in transport_controls(p) {
         if !ui.preferences.shows(key) {
             continue;
         }
@@ -71,7 +76,7 @@ fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
         if key == K::R && p.repeat {
             label(
                 b.c,
-                crate::ui_type::bold(f),
+                crate::ui_type::bold(b.f),
                 "1",
                 (x + 25, y + 12),
                 10.,

@@ -213,8 +213,7 @@ impl Decoder {
     pub fn start(
         &mut self,
         m: &mut Media,
-        b: &[u8],
-        size: usize,
+        (b, size): (&[u8], usize),
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
@@ -227,9 +226,9 @@ impl Decoder {
         c.canvas.name();
         let (shop, m, size) = (self.shop.clone(), m.apart(), self.size);
         if let Some(card) = &self.card {
-            return c.send(card, m, size, crew, wanted);
+            return c.send(card, m, size, (crew, wanted));
         }
-        Some(crew.run(move |stop| c.run(m, size, &shop, stop, wanted)))
+        Some(crew.run(move |stop| c.run(m, size, &shop, (stop, wanted))))
     }
     fn direct(&self) -> bool {
         matches!(self.mode, Mode::Direct)
@@ -269,17 +268,12 @@ impl Decoder {
         } else {
             self.partitions(m)
         };
-        fine.and(match kind {
-            1 | 5 => {
-                let mut data = std::mem::take(&mut self.buffer);
-                unescape(&nal[1..], &mut data);
-                if self.card.is_some() {
-                    self.raw = crate::hardware::trimmed(nal)
-                }
-                let done = self.slice(m, head, Reader::new(&data), [None; 2]);
-                self.buffer = data;
-                done
-            }
+
+        fine.and(self.dispatch_nal(m, head, kind, nal))
+    }
+    fn dispatch_nal(&mut self, m: &mut Media, head: u8, kind: u8, nal: &[u8]) -> Option<()> {
+        match kind {
+            1 | 5 => self.picture_nal(m, head, nal),
             2..=4 => {
                 self.refuse();
                 let mut data = vec![];
@@ -301,7 +295,17 @@ impl Decoder {
             9..=11 => self.end(m),
             // Auxiliary pictures, scalable and multiview extensions.
             _ => Some(()),
-        })
+        }
+    }
+    fn picture_nal(&mut self, m: &mut Media, head: u8, nal: &[u8]) -> Option<()> {
+        let mut data = std::mem::take(&mut self.buffer);
+        unescape(&nal[1..], &mut data);
+        if self.card.is_some() {
+            self.raw = crate::hardware::trimmed(nal)
+        }
+        let done = self.slice(m, (head, Reader::new(&data)), [None; 2]);
+        self.buffer = data;
+        done
     }
     /// Supplemental enhancement information, annex D.
     fn message(&mut self, b: &[u8]) {
@@ -333,7 +337,7 @@ impl Decoder {
             return Some(());
         };
         let rest = [b, c].map(|p| p.as_ref().map(|p| Reader::new(p)));
-        self.slice(m, parts.head, Reader::new(a), rest)
+        self.slice(m, (parts.head, Reader::new(a)), rest)
     }
     /// Read the configuration record of MP4 and Matroska files. Returns the
     /// size of the length fields.
@@ -358,12 +362,8 @@ impl Decoder {
         }
         Some(size)
     }
-    /// Decode one access unit: a frame or both its fields. `size` is the
-    /// width of length prefixes, or zero for start codes. The picture is
-    /// added to the frames in decoding order.
-    pub fn packet(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> Option<()> {
-        let before = m.frames.len();
-        self.hidden = false;
+
+    fn access_unit(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> (Option<()>, bool) {
         let mut fine = Some(());
         let mut cut = false;
         if size == 0 {
@@ -391,6 +391,15 @@ impl Decoder {
                 b = &rest[n..]
             }
         }
+        (fine, cut)
+    }
+    /// Decode one access unit: a frame or both its fields. `size` is the
+    /// width of length prefixes, or zero for start codes. The picture is
+    /// added to the frames in decoding order.
+    pub fn packet(&mut self, m: &mut Media, b: &[u8], size: usize) -> Option<()> {
+        let before = m.frames.len();
+        self.hidden = false;
+        let (fine, cut) = self.access_unit(m, b, size);
         let fine = self.finish(m).and(fine);
         self.damaged |= cut;
         // Keep one picture if fields and frames were mixed in one packet.

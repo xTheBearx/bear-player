@@ -127,6 +127,15 @@ pub struct Cache {
     pub refs: [[i8; 40]; 2],
     pub diffs: [[[u8; 2]; 40]; 2],
 }
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            vectors: [[[0; 2]; 40]; 2],
+            refs: [[-2; 40]; 2],
+            diffs: [[[0; 2]; 40]; 2],
+        }
+    }
+}
 /// Large buffers reused by every slice.
 pub struct Scratch {
     pub coeffs: [i32; 768],
@@ -187,32 +196,34 @@ pub struct Follow<'a> {
     pub stop: &'a AtomicBool,
 }
 type Fault = Option<()>;
+type Destination<'b, P> = (
+    &'b mut [Writer<P>; 3],
+    &'b mut Motion,
+    &'b mut Grid,
+    &'b mut Scratch,
+);
+type Job<'b> = (u32, Option<Follow<'b>>);
 impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
-    pub fn new(
-        i: &'b Input<'a>,
-        planes: &'b mut [Writer<P>; 3],
-        motion: &'b mut Motion,
-        grid: &'b mut Grid,
-        scratch: &'b mut Scratch,
-        own: u32,
-        follow: Option<Follow<'b>>,
-    ) -> Self {
+    pub fn new(i: &'b Input<'a>, dst: Destination<'b, P>, job: Job<'b>) -> Self {
         let bias = i.sps.depth.map(|d| 6 * (d as i32 - 8));
-        let mut s = Self {
+        let mut s = Self::blank(i, dst, job, bias);
+        if i.header.kind == Kind::B {
+            s.distances()
+        }
+        s
+    }
+    fn blank(i: &'b Input<'a>, dst: Destination<'b, P>, job: Job<'b>, bias: [i32; 2]) -> Self {
+        Self {
             i,
-            planes,
-            motion,
-            grid,
-            coeffs: &mut scratch.coeffs,
+            planes: dst.0,
+            motion: dst.1,
+            grid: dst.2,
+            coeffs: &mut dst.3.coeffs,
             cols: i.sps.cols,
-            own,
+            own: job.0,
             s: Spot::default(),
             kind: 0,
-            c: Cache {
-                vectors: [[[0; 2]; 40]; 2],
-                refs: [[-2; 40]; 2],
-                diffs: [[[0; 2]; 40]; 2],
-            },
+            c: Cache::default(),
             counts: [[0; 40]; 3],
             parts: [[0; 4]; 16],
             part_count: 0,
@@ -228,12 +239,8 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             ctx: [0; 1024],
             delta: false,
             good: true,
-            follow,
-        };
-        if i.header.kind == Kind::B {
-            s.distances()
+            follow: job.1,
         }
-        s
     }
     /// Whether a complete slice used all of its data and nothing more.
     pub fn exact(&self) -> bool {
@@ -263,7 +270,6 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
         let w = self.cols;
         let at = y * w + x;
         let field = self.s.field;
-        let known = |i: usize| (self.motion.slice[i] == self.own).then_some(i);
         let mut s = Spot {
             at,
             x,
@@ -272,41 +278,41 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             corner_row: 3,
             ..Default::default()
         };
-        if !self.mbaff {
-            let up = if field { 2 * w } else { w };
-            if x > 0 {
-                s.left = known(at - 1).map(|i| [i; 2])
-            }
-            if at >= up {
-                s.top = known(at - up);
-                if x > 0 {
-                    s.corner = known(at - up - 1)
-                }
-                if x + 1 < w {
-                    s.right = known(at - up + 1)
-                }
-            }
-            self.s = s;
-            return;
+
+        if self.mbaff {
+            self.pair_neighbours(&mut s)
+        } else {
+            self.frame_neighbours(&mut s)
         }
+        self.s = s
+    }
+    fn frame_neighbours(&self, s: &mut Spot) {
+        let (x, at, field, w) = (s.x, s.at, s.field, self.cols);
+        let known = |i: usize| (self.motion.slice[i] == self.own).then_some(i);
+        let up = if field { 2 * w } else { w };
+        if x > 0 {
+            s.left = known(at - 1).map(|i| [i; 2])
+        }
+        if at >= up {
+            s.top = known(at - up);
+            if x > 0 {
+                s.corner = known(at - up - 1)
+            }
+            if x + 1 < w {
+                s.right = known(at - up + 1)
+            }
+        }
+    }
+    fn pair_neighbours(&self, s: &mut Spot) {
+        let (x, y, field, w) = (s.x, s.y, s.field, self.cols);
+        let known = |i: usize| (self.motion.slice[i] == self.own).then_some(i);
         let pair = (y & !1) * w + x;
         let second = y % 2 != 0;
         let fields = |i: usize| self.motion.kind[i] & FIELD != 0;
         // The macroblock of an upper pair whose last row is adjacent.
         let above = |i: usize| i + if field && !second && fields(i) { 0 } else { w };
         let left = if x > 0 { known(pair - 1) } else { None };
-        if let Some(i) = left {
-            if fields(i) == field {
-                s.left = Some([i + if second { w } else { 0 }; 2])
-            } else {
-                s.left = Some([i, i + w]);
-                s.mix = if field {
-                    Mix::BesideFrame
-                } else {
-                    Mix::BesideField
-                }
-            }
-        }
+        self.pair_left(s, left, second);
         let inside = second && !field;
         if pair >= 2 * w {
             let up = pair - 2 * w;
@@ -319,18 +325,38 @@ impl<'a, 'b, P: Sample> Slice<'a, 'b, P> {
             }
         }
         if inside {
-            s.top = Some(pair);
-            s.right = None;
-            s.corner = left.map(|i| {
-                if fields(i) {
-                    s.corner_row = 1;
-                    i + w
-                } else {
-                    i
-                }
-            })
+            self.inside_pair(s, pair, left)
         }
-        self.s = s
+    }
+    fn pair_left(&self, s: &mut Spot, left: Option<usize>, second: bool) {
+        let (w, field) = (self.cols, s.field);
+        let fields = |i: usize| self.motion.kind[i] & FIELD != 0;
+        if let Some(i) = left {
+            if fields(i) == field {
+                s.left = Some([i + if second { w } else { 0 }; 2])
+            } else {
+                s.left = Some([i, i + w]);
+                s.mix = if field {
+                    Mix::BesideFrame
+                } else {
+                    Mix::BesideField
+                }
+            }
+        }
+    }
+    fn inside_pair(&self, s: &mut Spot, pair: usize, left: Option<usize>) {
+        let w = self.cols;
+        let fields = |i: usize| self.motion.kind[i] & FIELD != 0;
+        s.top = Some(pair);
+        s.right = None;
+        s.corner = left.map(|i| {
+            if fields(i) {
+                s.corner_row = 1;
+                i + w
+            } else {
+                i
+            }
+        })
     }
     /// Record the type of the current macroblock for its neighbours.
     pub fn mark(&mut self, kind: u16) {

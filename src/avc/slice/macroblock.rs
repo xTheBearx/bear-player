@@ -1,9 +1,7 @@
 //! Macroblock types, prediction modes and raw PCM samples.
 use super::*;
 impl<P: Sample> Slice<'_, '_, P> {
-    /// Skipped macroblock of a P or B slice.
-    pub(super) fn skip(&mut self) -> Fault {
-        let at = self.s.at;
+    fn reset_skip(&mut self, at: usize) {
         self.delta = false;
         self.grid.cbp[at] = 0;
         self.grid.counts[at] = [0; 48];
@@ -16,6 +14,11 @@ impl<P: Sample> Slice<'_, '_, P> {
                 self.grid.diffs[1][at] = [[0; 2]; 16]
             }
         }
+    }
+    /// Skipped macroblock of a P or B slice.
+    pub(super) fn skip(&mut self) -> Fault {
+        let at = self.s.at;
+        self.reset_skip(at);
         if self.i.header.kind == Kind::B {
             self.grid.direct[at] = 15;
             self.mark(INTER | SKIP | DIRECT);
@@ -39,7 +42,7 @@ impl<P: Sample> Slice<'_, '_, P> {
         let at = self.s.at;
         let kind = self.i.header.kind;
         let ty = self.mb_type();
-        let mut transform8 = self.i.pps.transform8;
+        let transform8 = self.i.pps.transform8;
         self.grid.direct[at] = 0;
         let ty = match kind {
             Kind::I => ty,
@@ -49,27 +52,32 @@ impl<P: Sample> Slice<'_, '_, P> {
                 return self.switch_intra();
             }
             Kind::Si => ty - 1,
-            Kind::P | Kind::Sp => {
-                if ty < 5 {
-                    self.mark(INTER);
-                    self.borders(1);
-                    let fine = self.inter_p(ty as usize)?;
-                    self.keep(1);
-                    return self.inter(transform8 && !fine);
-                }
-                ty - 5
-            }
-            Kind::B => {
-                if ty < 23 {
-                    self.mark(INTER | if ty == 0 { DIRECT } else { 0 });
-                    self.borders(2);
-                    transform8 &= self.inter_b(ty as usize)?;
-                    self.keep(2);
-                    return self.inter(transform8);
-                }
-                ty - 23
-            }
+
+            Kind::P | Kind::Sp if ty < 5 => return self.inter_type(ty, false, transform8),
+            Kind::P | Kind::Sp => ty - 5,
+            Kind::B if ty < 23 => return self.inter_type(ty, true, transform8),
+            Kind::B => ty - 23,
         };
+        self.intra_block_type(ty, transform8)
+    }
+    fn inter_type(&mut self, ty: u32, bidir: bool, mut transform8: bool) -> Fault {
+        if bidir {
+            self.mark(INTER | if ty == 0 { DIRECT } else { 0 });
+            self.borders(2);
+            transform8 &= self.inter_b(ty as usize)?;
+            self.keep(2);
+            self.inter(transform8)
+        } else {
+            self.mark(INTER);
+            self.borders(1);
+            let fine = self.inter_p(ty as usize)?;
+            self.keep(1);
+            self.inter(transform8 && !fine)
+        }
+    }
+    fn intra_block_type(&mut self, ty: u32, transform8: bool) -> Fault {
+        let at = self.s.at;
+        let kind = self.i.header.kind;
         if ty > 25 {
             return None;
         }
@@ -86,23 +94,7 @@ impl<P: Sample> Slice<'_, '_, P> {
             return self.raw();
         }
         if ty == 0 {
-            self.mark(NXN);
-            let mut large = false;
-            if transform8 {
-                large = self.transform_flag();
-                if large {
-                    self.kind |= LARGE;
-                    self.motion.kind[at] = self.kind
-                }
-            }
-            let modes = self.intra_modes(large);
-            self.grid.modes[at] = modes;
-            let chroma = self.chroma_mode()?;
-            let cbp = self.pattern(true)?;
-            self.update_quantizer(cbp)?;
-            self.residual(cbp, false)?;
-            self.intra_blocks(&modes, large)?;
-            return self.intra_chroma(chroma);
+            return self.nxn(at, transform8);
         }
         self.mark(WHOLE);
         self.grid.modes[at] = [2; 16];
@@ -111,6 +103,25 @@ impl<P: Sample> Slice<'_, '_, P> {
         let cbp = (ty as usize - 1) / 4 % 3 * 16 + if ty > 12 { 15 } else { 0 };
         self.residual(cbp, true)?;
         self.intra_whole((ty as u8 - 1) % 4)?;
+        self.intra_chroma(chroma)
+    }
+    fn nxn(&mut self, at: usize, transform8: bool) -> Fault {
+        self.mark(NXN);
+        let mut large = false;
+        if transform8 {
+            large = self.transform_flag();
+            if large {
+                self.kind |= LARGE;
+                self.motion.kind[at] = self.kind
+            }
+        }
+        let modes = self.intra_modes(large);
+        self.grid.modes[at] = modes;
+        let chroma = self.chroma_mode()?;
+        let cbp = self.pattern(true)?;
+        self.update_quantizer(cbp)?;
+        self.residual(cbp, false)?;
+        self.intra_blocks(&modes, large)?;
         self.intra_chroma(chroma)
     }
     /// Everything after the motion data of an inter macroblock.
@@ -160,8 +171,8 @@ impl<P: Sample> Slice<'_, '_, P> {
         self.grid.chroma[self.s.at] = v as u8;
         Some(v as u8)
     }
-    /// Prediction modes of 4x4 or 8x8 blocks in raster order.
-    pub fn intra_modes(&mut self, large: bool) -> [i8; 16] {
+
+    fn neighbour_modes(&self) -> ([i8; 4], [i8; 4]) {
         // Mode of a neighbouring block, or -1 when prediction falls back.
         let outer = |mb: usize, b: usize| {
             let kind = self.motion.kind[mb];
@@ -180,6 +191,28 @@ impl<P: Sample> Slice<'_, '_, P> {
             })
         });
         let top: [i8; 4] = std::array::from_fn(|x| self.s.top.map_or(-1, |m| outer(m, 12 + x)));
+        (left, top)
+    }
+    fn read_mode(&mut self, guess: i8) -> i8 {
+        if self.i.pps.cabac {
+            if self.bin(68) != 0 {
+                guess
+            } else {
+                let v = self.bin(69);
+                let v = v + 2 * self.bin(69);
+                let v = (v + 4 * self.bin(69)) as i8;
+                v + (v >= guess) as i8
+            }
+        } else if self.r[0].flag() {
+            guess
+        } else {
+            let v = self.r[0].get(3) as i8;
+            v + (v >= guess) as i8
+        }
+    }
+    /// Prediction modes of 4x4 or 8x8 blocks in raster order.
+    pub fn intra_modes(&mut self, large: bool) -> [i8; 16] {
+        let (left, top) = self.neighbour_modes();
         let mut modes = [2; 16];
         for k in (0..16).step_by(if large { 4 } else { 1 }) {
             let (x, y) = BLOCK[k];
@@ -187,21 +220,7 @@ impl<P: Sample> Slice<'_, '_, P> {
             let a = if x > 0 { modes[i - 1] } else { left[y] };
             let b = if y > 0 { modes[i - 4] } else { top[x] };
             let guess = if a < 0 || b < 0 { 2 } else { a.min(b) };
-            let mode = if self.i.pps.cabac {
-                if self.bin(68) != 0 {
-                    guess
-                } else {
-                    let v = self.bin(69);
-                    let v = v + 2 * self.bin(69);
-                    let v = (v + 4 * self.bin(69)) as i8;
-                    v + (v >= guess) as i8
-                }
-            } else if self.r[0].flag() {
-                guess
-            } else {
-                let v = self.r[0].get(3) as i8;
-                v + (v >= guess) as i8
-            };
+            let mode = self.read_mode(guess);
             modes[i] = mode;
             if large {
                 modes[i + 1] = mode;
@@ -211,15 +230,7 @@ impl<P: Sample> Slice<'_, '_, P> {
         }
         modes
     }
-    /// Raw samples, section 7.3.5 with macroblock type I_PCM.
-    fn raw(&mut self) -> Fault {
-        let at = self.s.at;
-        let mut r = self.r[0];
-        if self.i.pps.cabac {
-            r.pos = self.e.aligned() * 8
-        } else {
-            r.pos = r.pos.next_multiple_of(8)
-        }
+    fn raw_samples(&mut self, r: &mut Reader) {
         let first = self.luma_plane();
         for p in 0..if self.format == 0 { 1 } else { 3 } {
             let (w, h) = if p == 0 { (16, 16) } else { self.chroma_size() };
@@ -231,6 +242,17 @@ impl<P: Sample> Slice<'_, '_, P> {
                 }
             }
         }
+    }
+    /// Raw samples, section 7.3.5 with macroblock type I_PCM.
+    fn raw(&mut self) -> Fault {
+        let at = self.s.at;
+        let mut r = self.r[0];
+        if self.i.pps.cabac {
+            r.pos = self.e.aligned() * 8
+        } else {
+            r.pos = r.pos.next_multiple_of(8)
+        }
+        self.raw_samples(&mut r);
         if r.pos.div_ceil(8) + super::super::read::PAD > r.data.len() {
             return None;
         }

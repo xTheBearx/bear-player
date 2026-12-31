@@ -2,7 +2,7 @@
 use super::*;
 
 impl Task {
-    fn dxva_filters_and_segments(&self, b: &mut Bytes) {
+    fn dxva_filter(&self, b: &mut Bytes) {
         let h = &self.h;
         h.lf_level.iter().for_each(|&v| {
             b.b(v);
@@ -23,6 +23,9 @@ impl Task {
             b.w(if restored { shift as i32 } else { 8 });
         }
         b.w(0);
+    }
+    fn dxva_quantization(&self, b: &mut Bytes) {
+        let h = &self.h;
         b.b(h.delta_q_res.is_some() as usize | h.delta_q_res.unwrap_or(0) << 1);
         let [y, u, v] = h.delta_q;
         b.b(h.q).i(y[0]).i(u[0]).i(v[0]).i(u[1]).i(v[1]);
@@ -46,9 +49,9 @@ impl Task {
         b.skip(3);
         self.features(b, true);
     }
-    pub(super) fn dxva(&self, order: &Order) -> Vec<Buffer> {
+
+    fn dxva_dimensions(&self, b: &mut Bytes, order: &Order) -> usize {
         let (s, h) = (&*self.s, &self.h);
-        let mut b = Bytes::default();
         b.d(h.upscaled as u32).d(h.height as u32);
         b.d(s.width as u32).d(s.height as u32);
         b.b(order.frame.name() as usize).b(h.denom);
@@ -60,7 +63,10 @@ impl Task {
                 b.w(sizes.get(i).map_or(0, |&v| v as i32));
             });
         }
-        b.d(pack(&[
+        cols.len()
+    }
+    fn dxva_flags(s: &Sequence, h: &Header, transforms: usize) -> u32 {
+        pack(&[
             (s.sb128 as usize, 1),
             (s.intra_edge as usize, 1),
             (s.interintra as usize, 1),
@@ -83,11 +89,14 @@ impl Task {
             (h.skip_mode.is_some() as usize, 1),
             (h.reduced_tx as usize, 1),
             ((h.denom != 8) as usize, 1),
-            (self.transforms(), 2),
+            (transforms, 2),
             (h.ref_mvs as usize, 1),
             (s.ref_mvs as usize, 1),
             (1, 1),
-        ]));
+        ])
+    }
+    fn dxva_references(&self, b: &mut Bytes, order: &Order) {
+        let (s, h) = (&*self.s, &self.h);
         b.b(pack(&[
             (h.kind as usize, 2),
             (h.show as usize, 1),
@@ -111,14 +120,21 @@ impl Task {
         for f in &order.refs {
             b.b(f.as_ref().map_or(255, |f| f.name() as usize));
         }
-        self.dxva_filters_and_segments(&mut b);
+    }
+    pub(super) fn dxva(&self, order: &Order) -> Vec<Buffer> {
+        let mut b = Bytes::default();
+        let cols = self.dxva_dimensions(&mut b, order);
+        b.d(Self::dxva_flags(&self.s, &self.h, self.transforms()));
+        self.dxva_references(&mut b, order);
+        self.dxva_filter(&mut b);
+        self.dxva_quantization(&mut b);
         // No film grain.
         b.skip(158).d(0).d(crate::hardware::report());
         let picture = b.done(912);
         let (mut data, places) = self.tile_data();
         for (i, (t, at)) in self.tiles.iter().zip(places).enumerate() {
             b.d(at as u32).d(t.len() as u32);
-            b.w((i / cols.len()) as i32).w((i % cols.len()) as i32);
+            b.w((i / cols) as i32).w((i % cols) as i32);
             b.w(0).b(255).b(0);
         }
         data.resize(data.len().next_multiple_of(128), 0);

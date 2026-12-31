@@ -49,69 +49,67 @@ struct Tables {
     zeros: [Vec<Table>; 3],
     runs: Vec<Table>,
 }
-static TABLES: LazyLock<Tables> = LazyLock::new(|| {
-    let book = |n: usize| {
-        Table::new(|b| {
-            let mut bits = Bits::new(b);
-            let v = bits.code(n)?;
-            (bits.pos <= 16).then_some((v as u8, bits.pos as u8))
-        })
-    };
-    // Tables given as (length, code) pairs.
-    let pairs = |list: &[(u8, u8)]| {
-        let list = list.to_vec();
-        Table::new(move |b| {
-            let word = u16::from_be_bytes([b[0], b[1]]);
-            list.iter()
-                .position(|&(n, code)| n > 0 && word >> (16 - n) == code as u16)
-                .map(|i| (i as u8, list[i].0))
-        })
-    };
-    let wide = [
-        [(1, 1), (0, 0), (0, 0), (0, 0)],
-        [(7, 15), (2, 1), (0, 0), (0, 0)],
-        [(7, 14), (7, 13), (3, 1), (0, 0)],
-        [(9, 7), (7, 12), (7, 11), (5, 1)],
-        [(9, 6), (9, 5), (7, 10), (6, 1)],
-        [(10, 7), (10, 6), (9, 4), (7, 9)],
-        [(11, 7), (11, 6), (10, 5), (7, 8)],
-        [(12, 7), (12, 6), (11, 5), (10, 4)],
-        [(13, 7), (12, 5), (12, 4), (11, 4)],
-    ];
-    let zeros: [&[(u8, u8)]; 7] = [
-        &[
-            (1, 1),
-            (3, 2),
-            (3, 3),
-            (4, 2),
-            (4, 3),
-            (4, 1),
-            (5, 1),
-            (5, 0),
-        ],
-        &[(3, 0), (2, 1), (3, 1), (3, 4), (3, 5), (3, 6), (3, 7)],
-        &[(3, 0), (3, 1), (2, 1), (2, 2), (3, 6), (3, 7)],
-        &[(3, 6), (2, 0), (2, 1), (2, 2), (3, 7)],
-        &[(2, 0), (2, 1), (2, 2), (2, 3)],
-        &[(2, 0), (2, 1), (1, 1)],
-        &[(1, 0), (1, 1)],
-    ];
-    Tables {
-        counts: [
-            book(29),
-            book(30),
-            book(31),
-            book(32),
-            book(33),
-            pairs(wide.as_flattened()),
-        ],
-        zeros: [
-            (34..49).map(book).collect(),
-            (49..52).map(book).collect(),
-            zeros.map(pairs).into(),
-        ],
-        runs: (52..59).map(book).collect(),
-    }
+
+fn book(n: usize) -> Table {
+    Table::new(|b| {
+        let mut bits = Bits::new(b);
+        let v = bits.code(n)?;
+        (bits.pos <= 16).then_some((v as u8, bits.pos as u8))
+    })
+}
+// Tables given as (length, code) pairs.
+fn pairs(list: &[(u8, u8)]) -> Table {
+    Table::new(move |b| {
+        let word = u16::from_be_bytes([b[0], b[1]]);
+        list.iter()
+            .position(|&(n, code)| n > 0 && word >> (16 - n) == code as u16)
+            .map(|i| (i as u8, list[i].0))
+    })
+}
+const WIDE: [[(u8, u8); 4]; 9] = [
+    [(1, 1), (0, 0), (0, 0), (0, 0)],
+    [(7, 15), (2, 1), (0, 0), (0, 0)],
+    [(7, 14), (7, 13), (3, 1), (0, 0)],
+    [(9, 7), (7, 12), (7, 11), (5, 1)],
+    [(9, 6), (9, 5), (7, 10), (6, 1)],
+    [(10, 7), (10, 6), (9, 4), (7, 9)],
+    [(11, 7), (11, 6), (10, 5), (7, 8)],
+    [(12, 7), (12, 6), (11, 5), (10, 4)],
+    [(13, 7), (12, 5), (12, 4), (11, 4)],
+];
+const ZEROS: [&[(u8, u8)]; 7] = [
+    &[
+        (1, 1),
+        (3, 2),
+        (3, 3),
+        (4, 2),
+        (4, 3),
+        (4, 1),
+        (5, 1),
+        (5, 0),
+    ],
+    &[(3, 0), (2, 1), (3, 1), (3, 4), (3, 5), (3, 6), (3, 7)],
+    &[(3, 0), (3, 1), (2, 1), (2, 2), (3, 6), (3, 7)],
+    &[(3, 6), (2, 0), (2, 1), (2, 2), (3, 7)],
+    &[(2, 0), (2, 1), (2, 2), (2, 3)],
+    &[(2, 0), (2, 1), (1, 1)],
+    &[(1, 0), (1, 1)],
+];
+static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables {
+    counts: [
+        book(29),
+        book(30),
+        book(31),
+        book(32),
+        book(33),
+        pairs(WIDE.as_flattened()),
+    ],
+    zeros: [
+        (34..49).map(book).collect(),
+        (49..52).map(book).collect(),
+        ZEROS.map(pairs).into(),
+    ],
+    runs: (52..59).map(book).collect(),
 });
 
 /// A level suffix uses a special width for long unary prefixes.
@@ -162,36 +160,29 @@ fn read_levels(r: &mut Reader, n: usize, ones: usize) -> Option<[i32; 16]> {
     Some(levels)
 }
 
-/// Read one block. `around` is the predicted coefficient count, or 17 and 18
-/// for chroma DC blocks with four and eight coefficients. `put` receives scan
-/// positions and levels. Returns the coefficient count.
 #[inline(always)]
-pub fn block(
+fn zero_count(tables: &Tables, r: &mut Reader, n: usize, max: usize) -> Option<usize> {
+    if n == max {
+        return Some(0);
+    }
+    let group = match max {
+        4 => 1,
+        8 => 2,
+        _ => 0,
+    };
+    tables.zeros[group][n - 1].read(r)
+}
+
+#[inline(always)]
+fn emit(
     r: &mut Reader,
-    around: usize,
+    levels: &[i32],
     max: usize,
     mut put: impl FnMut(usize, i32),
 ) -> Option<usize> {
-    const BOOK: [u8; 19] = [0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5];
+    let n = levels.len();
     let tables = &*TABLES;
-    let token = tables.counts[BOOK[around] as usize].read(r)?;
-    if token == 0 {
-        return Some(0);
-    }
-    let (n, ones) = (token / 4, token % 4);
-    if n > max {
-        return None;
-    }
-    let levels = read_levels(r, n, ones)?;
-    let mut zeros = 0;
-    if n < max {
-        let group = match max {
-            4 => 1,
-            8 => 2,
-            _ => 0,
-        };
-        zeros = tables.zeros[group][n - 1].read(r)?
-    }
+    let mut zeros = zero_count(tables, r, n, max)?;
     let mut at = n - 1 + zeros;
     if at >= max {
         return None;
@@ -207,6 +198,30 @@ pub fn block(
     }
     put(at, levels[n - 1]);
     Some(n)
+}
+
+/// Read one block. `around` is the predicted coefficient count, or 17 and 18
+/// for chroma DC blocks with four and eight coefficients. `put` receives scan
+/// positions and levels. Returns the coefficient count.
+#[inline(always)]
+pub fn block(
+    r: &mut Reader,
+    around: usize,
+    max: usize,
+    put: impl FnMut(usize, i32),
+) -> Option<usize> {
+    const BOOK: [u8; 19] = [0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5];
+    let tables = &*TABLES;
+    let token = tables.counts[BOOK[around] as usize].read(r)?;
+    if token == 0 {
+        return Some(0);
+    }
+    let (n, ones) = (token / 4, token % 4);
+    if n > max {
+        return None;
+    }
+    let levels = read_levels(r, n, ones)?;
+    emit(r, &levels[..n], max, put)
 }
 
 #[test]

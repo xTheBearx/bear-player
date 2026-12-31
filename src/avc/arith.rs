@@ -2,38 +2,40 @@
 use super::tables::*;
 use std::sync::LazyLock;
 
+// The Cb and Cr blocks of 4:4:4 pictures start from the luma models.
+// Each entry copies `n` contexts between two offsets.
+const COPIES: &[(usize, usize, usize)] = &[
+    (460, 85, 12),
+    (472, 85, 12),
+    (484, 105, 44),
+    (528, 105, 44),
+    (572, 166, 44),
+    (616, 166, 44),
+    (660, 402, 15),
+    (675, 436, 15),
+    (690, 417, 9),
+    (699, 451, 9),
+    (708, 426, 10),
+    (718, 402, 15),
+    (733, 436, 15),
+    (748, 417, 9),
+    (757, 451, 9),
+    (766, 426, 10),
+    (776, 277, 44),
+    (820, 277, 44),
+    (864, 338, 44),
+    (908, 338, 44),
+    (952, 227, 30),
+    (982, 227, 30),
+    (1012, 93, 4),
+    (1016, 93, 4),
+    (1020, 93, 4),
+];
+
 /// Probability states for every slice type and quantizer, 1024 contexts each.
 static MODELS: LazyLock<Vec<[u8; 1024]>> = LazyLock::new(|| {
-    // The Cb and Cr blocks of 4:4:4 pictures start from the luma models.
-    // Each entry copies `n` contexts between two offsets.
     let mut source: [usize; 1024] = std::array::from_fn(|i| i);
-    for (to, from, n) in [
-        (460, 85, 12),
-        (472, 85, 12),
-        (484, 105, 44),
-        (528, 105, 44),
-        (572, 166, 44),
-        (616, 166, 44),
-        (660, 402, 15),
-        (675, 436, 15),
-        (690, 417, 9),
-        (699, 451, 9),
-        (708, 426, 10),
-        (718, 402, 15),
-        (733, 436, 15),
-        (748, 417, 9),
-        (757, 451, 9),
-        (766, 426, 10),
-        (776, 277, 44),
-        (820, 277, 44),
-        (864, 338, 44),
-        (908, 338, 44),
-        (952, 227, 30),
-        (982, 227, 30),
-        (1012, 93, 4),
-        (1016, 93, 4),
-        (1020, 93, 4),
-    ] {
+    for &(to, from, n) in COPIES {
         for i in 0..n {
             source[to + i] = from + i
         }
@@ -200,91 +202,114 @@ impl<'a> Engine<'a> {
         }
         if self.bypass() != 0 { -v } else { v }
     }
+    #[inline(always)]
+    fn significant(
+        &mut self,
+        ctx: &mut [u8; 1024],
+        found: &mut [u8; 64],
+        max: usize,
+        offsets: impl Fn(usize) -> (usize, usize),
+    ) -> usize {
+        let mut n = 0;
+        for i in 0..max - 1 {
+            let (sig, last) = offsets(i);
+            if self.bin(&mut ctx[sig & 1023]) == 0 {
+                continue;
+            }
+            found[n & 63] = i as u8;
+            n += 1;
+            if self.bin(&mut ctx[last & 1023]) != 0 {
+                return n;
+            }
+        }
+        // Without a last flag the final position is implicitly present.
+        found[n & 63] = (max - 1) as u8;
+        n + 1
+    }
+
+    #[inline(always)]
+    fn positions(
+        &mut self,
+        ctx: &mut [u8; 1024],
+        found: &mut [u8; 64],
+        (cat, field): (usize, bool),
+        max: usize,
+    ) -> usize {
+        let (sig, last) = (
+            SIG_BASE[field as usize][cat],
+            LAST_BASE[field as usize][cat],
+        );
+
+        if max == 64 {
+            let offsets = &SIG[field as usize];
+            self.significant(ctx, found, max, |i| {
+                (sig + offsets[i] as usize, last + LAST[i] as usize)
+            })
+        } else if cat == 3 {
+            let unit = max / 4;
+            self.significant(ctx, found, max, |i| {
+                let k = (i / unit).min(2);
+                (sig + k, last + k)
+            })
+        } else {
+            self.significant(ctx, found, max, |i| (sig + i, last + i))
+        }
+    }
+
+    #[inline(always)]
+    fn greater_than_one(&mut self, state: &mut u8) -> i32 {
+        let mut v = 2;
+        while v < 15 && self.bin(state) != 0 {
+            v += 1
+        }
+        if v == 15 {
+            v += self.escape(0)
+        }
+
+        v
+    }
+
+    #[inline(always)]
+    fn levels(
+        &mut self,
+        ctx: &mut [u8; 1024],
+        cat: usize,
+        found: &[u8],
+        mut put: impl FnMut(usize, i32),
+    ) {
+        let ctx: &mut [u8; 10] = (&mut ctx[LEVEL_BASE[cat]..][..10]).try_into().unwrap();
+        // One counts levels of magnitude one, larger counts all others.
+        let (mut one, mut larger) = (1usize, 0usize);
+        let most = if cat == 3 { 3 } else { 4 };
+        for &at in found.iter().rev() {
+            let mut v = 1;
+            if self.bin(&mut ctx[one]) != 0 {
+                one = 0;
+                let state = &mut ctx[5 + larger.min(most)];
+                larger += 1;
+                v = self.greater_than_one(state);
+            } else if one > 0 {
+                one = (one + 1).min(4)
+            }
+            let sign = -(self.bypass() as i32);
+            put(at as usize, (v ^ sign) - sign)
+        }
+    }
     /// Decode the coefficients of one block after its coded flag. `put`
     /// receives scan positions and levels. Returns the coefficient count.
     #[inline(always)]
     pub fn block(
         &mut self,
         ctx: &mut [u8; 1024],
-        cat: usize,
-        field: bool,
+        (cat, field): (usize, bool),
         max: usize,
-        mut put: impl FnMut(usize, i32),
+        put: impl FnMut(usize, i32),
     ) -> usize {
         // Local copies keep the state in registers.
         let mut e = *self;
         let mut found = [0u8; 64];
-        let mut n = 0;
-        let (sig, last) = (
-            SIG_BASE[field as usize][cat],
-            LAST_BASE[field as usize][cat],
-        );
-        let mut i = 0;
-        if max == 64 {
-            let offsets = &SIG[field as usize];
-            while i < 63 {
-                if e.bin(&mut ctx[(sig + offsets[i] as usize) & 1023]) != 0 {
-                    found[n & 63] = i as u8;
-                    n += 1;
-                    if e.bin(&mut ctx[(last + LAST[i] as usize) & 1023]) != 0 {
-                        break;
-                    }
-                }
-                i += 1
-            }
-        } else if cat == 3 {
-            // Chroma DC contexts depend on the number of 4x4 blocks.
-            let unit = max / 4;
-            while i < max - 1 {
-                let k = (i / unit).min(2);
-                if e.bin(&mut ctx[(sig + k) & 1023]) != 0 {
-                    found[n & 63] = i as u8;
-                    n += 1;
-                    if e.bin(&mut ctx[(last + k) & 1023]) != 0 {
-                        break;
-                    }
-                }
-                i += 1
-            }
-        } else {
-            while i < max - 1 {
-                if e.bin(&mut ctx[(sig + i) & 1023]) != 0 {
-                    found[n & 63] = i as u8;
-                    n += 1;
-                    if e.bin(&mut ctx[(last + i) & 1023]) != 0 {
-                        break;
-                    }
-                }
-                i += 1
-            }
-        }
-        if i == max - 1 {
-            found[n & 63] = i as u8;
-            n += 1
-        }
-        let ctx: &mut [u8; 10] = (&mut ctx[LEVEL_BASE[cat]..][..10]).try_into().unwrap();
-        // One counts levels of magnitude one, larger counts all others.
-        let (mut one, mut larger) = (1usize, 0usize);
-        let most = if cat == 3 { 3 } else { 4 };
-        for &at in found[..n].iter().rev() {
-            let mut v = 1;
-            if e.bin(&mut ctx[one]) != 0 {
-                one = 0;
-                let state = &mut ctx[5 + larger.min(most)];
-                larger += 1;
-                v = 2;
-                while v < 15 && e.bin(state) != 0 {
-                    v += 1
-                }
-                if v == 15 {
-                    v += e.escape(0)
-                }
-            } else if one > 0 {
-                one = (one + 1).min(4)
-            }
-            let sign = -(e.bypass() as i32);
-            put(at as usize, (v ^ sign) - sign)
-        }
+        let n = e.positions(ctx, &mut found, (cat, field), max);
+        e.levels(ctx, cat, &found[..n], put);
         *self = e;
         n
     }
@@ -314,20 +339,71 @@ const LEVEL_BASE: [usize; 14] = [
     227, 237, 247, 257, 266, 426, 952, 962, 972, 708, 982, 992, 1002, 766,
 ];
 
-#[test]
-fn matches_bit_serial_engine() {
-    // Decode pseudo-random bytes with the literal procedure of the standard.
+#[cfg(test)]
+struct Serial<'a> {
+    data: &'a [u8],
+    pos: usize,
+    offset: u32,
+    range: u32,
+}
+#[cfg(test)]
+impl Serial<'_> {
+    fn bit(&mut self) -> u32 {
+        let i = self.pos;
+        self.pos += 1;
+        (self.data[i / 8] >> (7 - i % 8)) as u32 & 1
+    }
+    fn bypass(&mut self) -> u32 {
+        self.offset = self.offset * 2 + self.bit();
+        let one = self.offset >= self.range;
+        if one {
+            self.offset -= self.range;
+        }
+        one as u32
+    }
+    fn bin(&mut self, model: &mut (usize, u32)) -> u32 {
+        let (state, mps) = *model;
+        let sub = RANGE[state][(self.range as usize >> 6) & 3] as u32;
+        self.range -= sub;
+        let mut v = mps;
+        if self.offset >= self.range {
+            self.offset -= self.range;
+            self.range = sub;
+            v ^= 1
+        }
+        let next = TRANS[state * 2 + mps as usize][v as usize] as usize;
+        *model = (next / 2, next as u32 & 1);
+        while self.range < 256 {
+            self.range *= 2;
+
+            self.offset = self.offset * 2 + self.bit();
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+fn serial_bytes() -> Vec<u8> {
     let mut seed = 1u32;
-    let data: Vec<u8> = (0..4000)
+    (0..4000)
         .map(|_| {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             (seed >> 24) as u8
         })
-        .collect();
-    let bit = |i: usize| (data[i / 8] >> (7 - i % 8)) as u32 & 1;
-    let (mut offset, mut range, mut pos) = (0, 510, 9);
-    for i in 0..9 {
-        offset = offset * 2 + bit(i)
+        .collect()
+}
+#[test]
+fn matches_bit_serial_engine() {
+    // Decode pseudo-random bytes with the literal procedure of the standard.
+    let data = serial_bytes();
+    let mut serial = Serial {
+        data: &data,
+        offset: 0,
+        range: 510,
+        pos: 0,
+    };
+    for _ in 0..9 {
+        serial.offset = serial.offset * 2 + serial.bit();
     }
     let mut e = Engine::new(&data, 0);
     let mut states = *models(1, 30);
@@ -338,31 +414,20 @@ fn matches_bit_serial_engine() {
     for i in 0..12000 {
         let k = i % 460;
         if i % 7 == 3 {
-            offset = offset * 2 + bit(pos);
-            pos += 1;
-            let one = offset >= range;
-            if one {
-                offset -= range
-            }
-            assert_eq!(e.bypass(), one as u32);
-            continue;
+            assert_eq!(e.bypass(), serial.bypass());
+        } else {
+            let v = serial.bin(&mut slow[k]);
+            assert_eq!(e.bin(&mut states[k]), v, "bin {i}");
         }
-        let (state, mps) = slow[k];
-        let sub = RANGE[state][(range as usize >> 6) & 3] as u32;
-        range -= sub;
-        let mut v = mps;
-        if offset >= range {
-            offset -= range;
-            range = sub;
-            v ^= 1
-        }
-        let next = TRANS[state * 2 + mps as usize][v as usize] as usize;
-        slow[k] = (next / 2, next as u32 & 1);
-        while range < 256 {
-            range *= 2;
-            offset = offset * 2 + bit(pos);
-            pos += 1
-        }
-        assert_eq!(e.bin(&mut states[k]), v, "bin {i}");
     }
+}
+
+#[test]
+fn implicit_last_significance_needs_no_extra_decision() {
+    let mut engine = Engine::new(&[0; 32], 0);
+    let mut ctx = [0; 1024];
+    let mut found = [0; 64];
+    let n = engine.significant(&mut ctx, &mut found, 4, |i| (i, 4 + i));
+    assert_eq!(&found[..n], &[3]);
+    assert_eq!(&ctx[4..8], &[0; 4]);
 }

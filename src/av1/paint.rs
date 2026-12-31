@@ -57,8 +57,7 @@ impl<'a> Paint<'a> {
         picture: super::Picture<'a>,
         area: Area,
         planes: &'a mut [Plane<Writer<u16>>; 3],
-        maps: &'a Maps,
-        t: &'a mut Easel,
+        (maps, t): (&'a Maps, &'a mut Easel),
     ) -> Self {
         let super::Picture { s, h, refs, scales } = picture;
         Self {
@@ -132,48 +131,64 @@ impl<'a> Paint<'a> {
         walk.each(&b, |spot| self.transform_block(spot, &mut luma, log, at))
     }
     fn transform_block(&mut self, at: Spot, luma: &mut [usize; 2], log: &Log, mark: &mut Mark) {
+        let tx = at.tx;
+        let (w, h) = (1 << TX_WIDTH_LOG2[tx], 1 << TX_HEIGHT_LOG2[tx]);
+        if !self.b.mi.inter {
+            self.intra_transform(at, luma, (w, h));
+        }
+        if !self.b.mi.skip {
+            self.add_residual(at, log, mark);
+        }
+        self.record_transform(at, (w, h));
+    }
+    fn transform_place(&self, at: Spot, (w, h): (usize, usize)) -> Place {
         let Spot {
+            plane, x, y, first, ..
+        } = at;
+        let b = &self.b;
+        let (left, above) = if plane == 0 {
+            (b.left, b.up)
+        } else {
+            (b.left_uv, b.up_uv)
+        };
+        Place {
             plane,
             x,
             y,
-            tx,
-            first,
+            w,
+            h,
+            left: !first[0] || left,
+            above: !first[1] || above,
+        }
+    }
+    fn intra_transform(&mut self, at: Spot, luma: &mut [usize; 2], (w, h): (usize, usize)) {
+        let place = self.transform_place(at, (w, h));
+        let plane = at.plane;
+        let b = &self.b;
+        if b.palette(plane) {
+            self.predict_palette(place);
+        } else {
+            let mode = if plane == 0 { b.mi.mode } else { b.mi.uv_mode };
+            let from_luma = plane > 0 && mode == modes::CFL;
+            self.predict_intra(place, if from_luma { modes::DC } else { mode });
+            if from_luma {
+                self.predict_from_luma(place, *luma);
+            }
+        }
+        if plane == 0 {
+            *luma = [at.x + w, at.y + h];
+        }
+    }
+
+    fn record_transform(&mut self, at: Spot, (w, h): (usize, usize)) {
+        let Spot {
+            plane, x, y, tx, ..
         } = at;
         let (sx, sy) = if plane > 0 {
             (self.s.sx, self.s.sy)
         } else {
             (0, 0)
         };
-        let (w, h) = (1 << TX_WIDTH_LOG2[tx], 1 << TX_HEIGHT_LOG2[tx]);
-        let b = &self.b;
-        let skip = b.mi.skip;
-        if !b.mi.inter {
-            let place = Place {
-                plane,
-                x,
-                y,
-                w,
-                h,
-                left: !first[0] || if plane == 0 { b.left } else { b.left_uv },
-                above: !first[1] || if plane == 0 { b.up } else { b.up_uv },
-            };
-            if b.palette(plane) {
-                self.predict_palette(place);
-            } else {
-                let mode = if plane == 0 { b.mi.mode } else { b.mi.uv_mode };
-                let from_luma = plane > 0 && mode == modes::CFL;
-                self.predict_intra(place, if from_luma { modes::DC } else { mode });
-                if from_luma {
-                    self.predict_from_luma(place, *luma);
-                }
-            }
-            if plane == 0 {
-                *luma = [x + w, y + h];
-            }
-        }
-        if !skip {
-            self.add_residual(at, log, mark)
-        }
         let (x4, y4, w4, h4) = (x / 4, y / 4, w / 4, h / 4);
         if plane < 2 {
             let map = &mut self.t.lf_tx[plane];

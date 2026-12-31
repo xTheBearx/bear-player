@@ -178,72 +178,8 @@ impl Params {
         Some((old + if negative { -a } else { a } + limit).rem_euclid(2 * limit) - limit)
     }
 }
-// Average of up to four samples around a half sample position.
-fn fetch(
-    (source, stride): (&[u8], usize),
-    (w, h): (usize, usize),
-    (x, y): (i32, i32),
-    (bw, bh): (usize, usize),
-    out: &mut [u8],
-    step: usize,
-    average: bool,
-) {
-    let (hx, hy) = ((x & 1) as usize, (y & 1) as usize);
-    let (x, y) = (x >> 1, y >> 1);
-    let mut copy = [0; 17 * 17];
-    let inside = x >= 0 && y >= 0 && x as usize + bw + hx <= w && y as usize + bh + hy <= h;
-    let (source, stride) = if inside {
-        (&source[y as usize * stride + x as usize..], stride)
-    } else {
-        // Damaged vectors may point anywhere.
-        for (j, row) in copy
-            .as_chunks_mut::<17>()
-            .0
-            .iter_mut()
-            .take(bh + hy)
-            .enumerate()
-        {
-            let line = (y.saturating_add(j as i32)).clamp(0, h as i32 - 1) as usize * stride;
-            for (i, v) in row.iter_mut().enumerate() {
-                *v = source[line + (x.saturating_add(i as i32)).clamp(0, w as i32 - 1) as usize]
-            }
-        }
-        (&copy[..], 17)
-    };
-    for j in 0..bh {
-        let a = &source[j * stride..][..bw + hx];
-        let b = &source[(j + hy) * stride..][..bw + hx];
-        let out = &mut out[j * step..][..bw];
-        let mut line = [0u8; 16];
-        let line = &mut line[..bw];
-        match (hx, hy) {
-            (0, 0) => line.copy_from_slice(a),
-            (1, 0) => {
-                for ((v, &p), &q) in line.iter_mut().zip(a).zip(&a[1..]) {
-                    *v = ((p as u16 + q as u16 + 1) >> 1) as u8
-                }
-            }
-            (0, _) => {
-                for ((v, &p), &q) in line.iter_mut().zip(a).zip(b) {
-                    *v = ((p as u16 + q as u16 + 1) >> 1) as u8
-                }
-            }
-            _ => {
-                for (i, v) in line.iter_mut().enumerate() {
-                    let sum = a[i] as u16 + a[i + 1] as u16 + b[i] as u16 + b[i + 1] as u16;
-                    *v = ((sum + 2) >> 2) as u8
-                }
-            }
-        }
-        if average {
-            for (o, &v) in out.iter_mut().zip(&*line) {
-                *o = ((*o as u16 + v as u16 + 1) >> 1) as u8
-            }
-        } else {
-            out.copy_from_slice(line)
-        }
-    }
-}
+mod prediction;
+use prediction::{Prediction, other};
 /// Part of a macroblock: its first line and the distance between lines.
 #[derive(Clone, Copy)]
 struct Lines {
@@ -320,53 +256,6 @@ impl Current {
             p.open(lines * self.strides[i])
         }
         self.lines.0.set(16 * rows)
-    }
-}
-impl Coded<'_> {
-    /// Predict lines from a frame or from one field of it.
-    fn predict(
-        &self,
-        (source, field): (From<'_>, Option<usize>),
-        (x, y): (usize, usize),
-        v: Vector,
-        lines: Lines,
-        out: &mut Block,
-        average: bool,
-    ) {
-        let s = self.s;
-        let source = match source {
-            From::Now(c) => c.source(),
-            From::Old(p) => {
-                // The last line, with a reserve for blocks and rounding.
-                let last = (y as i64 + v[1] as i64 / 2 + 24).max(0) as usize;
-                p.source(if field.is_some() { 2 * last } else { last })
-            }
-        };
-        for (i, plane) in source.planes.iter().enumerate() {
-            let (sx, sy) = if i == 0 { (0, 0) } else { s.shifts() };
-            let (width, height) = (source.strides[i], source.heights[i]);
-            let (plane, stride, height) = match field {
-                None => (*plane, width, height),
-                Some(f) => (&plane[f * width..], 2 * width, height / 2),
-            };
-            let first = if lines.step == 2 {
-                lines.first
-            } else {
-                lines.first >> sy
-            };
-            fetch(
-                (plane, stride),
-                (width, height),
-                (
-                    2 * (x >> sx) as i32 + v[0] / (1 << sx),
-                    2 * (y >> sy) as i32 + v[1] / (1 << sy),
-                ),
-                (16 >> sx, lines.count >> sy),
-                &mut out[i][16 * first..],
-                16 * lines.step,
-                average,
-            )
-        }
     }
 }
 /// Where a prediction comes from.
@@ -543,13 +432,6 @@ impl Part {
     }
 }
 // Vector for the field of opposite parity in dual prime prediction.
-fn other(v: Vector, delta: Vector, distance: i32, parity: usize) -> Vector {
-    let scale = |v: i32| (v * distance + i32::from(v > 0)) >> 1;
-    [
-        scale(v[0]) + delta[0],
-        scale(v[1]) + delta[1] + if parity == 0 { -1 } else { 1 },
-    ]
-}
 fn start_code(data: &[u8], from: usize) -> Option<usize> {
     let mut i = from + 2;
     while let Some(&v) = data.get(i) {

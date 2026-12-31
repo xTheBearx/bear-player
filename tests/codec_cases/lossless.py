@@ -4,10 +4,10 @@ import array
 import math
 import random
 from struct import pack
-from .wma_wave import padded_frames, wave_bytes
+from .wma_wave import WmaFormat, padded_frames, wave_bytes, write_frames
 
 
-def literal(rig):
+def _literal_continuations(rig):
     # The same packet index drives WMA Lossless. Each 16-bit mono
     # block exceeds one packet, leaving zero fill after its final bits.
     # Trim selected tails to check that padding never advances the clock.
@@ -20,9 +20,45 @@ def literal(rig):
         body=f"0101{trim:010b}010"
         bodies.append(body+"".join(f"{x%65536:016b}" for x in values)+"00")
     assert padded_frames(
-        rig, "lossless-fill",1,1024,bodies,0x163,8000
+        rig, "lossless-fill", WmaFormat(1, 1024, 0x163, 8000), bodies
     )==expected.tobytes()
     print("WMA Lossless padded continuations with tail trims OK")
+
+
+def _literal_channels(i, ch, half, n):
+    channels = []
+    for c in range(ch):
+        values = [-half, half - 1, 0, -1] + [
+            ((j * 719 + i * 103 + c * 71) % (2 * half)) - half
+            for j in range(n - 4)
+        ]
+        channels.append(values)
+    return channels
+
+
+def _literal_payload(depth, n, ch, stride):
+    width = (stride*8).bit_length()
+    data=bytearray()
+    expected=array.array("f")
+    for i in range(21):
+        shift=i%6
+        bits=depth-shift
+        half=1<<(bits-1)
+        channels = _literal_channels(i, ch, half, n)
+        trim=n//3 if i==20 else 0
+        for l,r in zip(channels[0][:n-trim],channels[-1][:n-trim]):
+            expected.extend((l/half,r/half))
+        prefix="0101"+format(trim,f"0{n.bit_length()}b") if trim else "00"
+        body=prefix+"01"+("0" if not shift else "1"+f"{shift:05b}")
+        body+="".join(format(x%(2*half),f"0{bits}b")
+                      for values in channels for x in values)+"00"
+        packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
+        data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    return data, expected
+
+
+def literal(rig):
+    _literal_continuations(rig)
     # WMA Lossless literal blocks have no priming frame. Compare directly
     # to the known source values, including both signed extrema.
     for rate,n,ch,depth,flags in [
@@ -33,33 +69,11 @@ def literal(rig):
         (37800,2048,1,24,64),(48001,4096,1,24,64),(96001,8192,1,16,64)]:
         stem=f"lossless-raw-{rate}-{flags}"
         stride=n*ch*depth//8+32
-        width=(stride*8).bit_length()
         fmt = pack(
             "<HHIIHHHHIIII", 0x163, ch, rate, stride*rate//n, stride,
             depth, 18, depth, 4 if ch == 1 else 3, 0, 0, flags,
         )
-        data=bytearray()
-        expected=array.array("f")
-        for i in range(21):
-            shift=i%6
-            bits=depth-shift
-            half=1<<(bits-1)
-            channels=[]
-            for c in range(ch):
-                values=[-half,half-1,0,-1]+[
-                    ((j*719+i*103+c*71)%(2*half))-half
-                    for j in range(n-4)
-                ]
-                channels.append(values)
-            trim=n//3 if i==20 else 0
-            for l,r in zip(channels[0][:n-trim],channels[-1][:n-trim]):
-                expected.extend((l/half,r/half))
-            prefix="0101"+format(trim,f"0{n.bit_length()}b") if trim else "00"
-            body=prefix+"01"+("0" if not shift else "1"+f"{shift:05b}")
-            body+="".join(format(x%(2*half),f"0{bits}b")
-                          for values in channels for x in values)+"00"
-            packet=f"{i%16:04b}00"+"0"*width+f"{len(body)+width:0{width}b}"+body
-            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        data, expected = _literal_payload(depth, n, ch, stride)
         wave = wave_bytes(fmt, data)
         (rig.root/(stem+".wav")).write_bytes(wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
@@ -74,6 +88,32 @@ def windows(rig):
     _surround_windows(rig)
 
 
+def _unprefixed_stream(n, capacity):
+    expected=array.array("f")
+    stream=""
+    starts=[]
+    for i in range(21):
+        trim=917 if i==20 else 0
+        values=[(j*719+i*103)%65536-32768 for j in range(n)]
+        for value in values[:n-trim]:
+            expected.extend((value/32768,)*2)
+        starts.append(len(stream))
+        body = (
+            "11111"
+            + f"{i:08b}"
+            + ("101" + f"{trim:012b}" if trim else "0")
+            + "010"
+        )
+        body+="".join(f"{x%65536:016b}" for x in values)
+        more = (
+            i < 20
+            and (len(stream) + len(body) + 1) // capacity
+            == len(stream) // capacity
+        )
+        stream+=body+str(int(more))
+    return expected, stream, starts
+
+
 def _unprefixed(rig):
     # Windows 0x1a1 carries a DRC byte, then the trim flags and tiles
     # without any frame length. Pack the same signal at three strides
@@ -86,28 +126,7 @@ def _unprefixed(rig):
             "<HHIIHHHHIIII", 0x163, 1, 44100, 88200, stride, 16,
             18, 16, 4, 0, 0, 0x1a1,
         )
-        expected=array.array("f")
-        stream=""
-        starts=[]
-        for i in range(21):
-            trim=917 if i==20 else 0
-            values=[(j*719+i*103)%65536-32768 for j in range(n)]
-            for value in values[:n-trim]:
-                expected.extend((value/32768,)*2)
-            starts.append(len(stream))
-            body = (
-                "11111"
-                + f"{i:08b}"
-                + ("101" + f"{trim:012b}" if trim else "0")
-                + "010"
-            )
-            body+="".join(f"{x%65536:016b}" for x in values)
-            more = (
-                i < 20
-                and (len(stream) + len(body) + 1) // capacity
-                == len(stream) // capacity
-            )
-            stream+=body+str(int(more))
+        expected, stream, starts = _unprefixed_stream(n, capacity)
         data=bytearray()
         for i,pos in enumerate(range(0,len(stream),capacity)):
             carry=next((x-pos for x in starts if pos<=x<pos+capacity),capacity)
@@ -119,6 +138,47 @@ def _unprefixed(rig):
         assert rig.example("pcm",name)==expected.tobytes(),stride
         rig.example("seek",name)
     print("WMA Lossless unprefixed packet groups and trimmed seeks OK")
+
+
+def _surround_frames(mask, n, width):
+    expected=array.array("f")
+    order=[j for j in range(11) if mask>>j&1]
+    frames=[]
+    for i in range(20):
+        values={k:(i+1)*(k+31)*(-1)**k for k in order}
+        l=values[0]+sum(values.get(k,0) for k in (2,4,8,9))/math.sqrt(2)
+        r=values[1]+sum(values.get(k,0) for k in (2,5,8,10))/math.sqrt(2)
+        expected.extend([l/32768,r/32768]*n)
+        body = (
+            "00010"
+            + "".join(f"{values[k] % 65536:016b}" * n for k in order)
+            + "00"
+        )
+        frames.append(f"{len(body)+width:0{width}b}"+body)
+    return frames, expected
+
+
+def _pack_surround(data, frames, stride, width):
+    # Pack frames across packet boundaries and terminate on the last tail.
+    payload=8*stride-6-width
+    remaining=""
+    seq=0
+    while frames or remaining:
+        content=remaining
+        carry=len(remaining)
+        while frames and len(content)<payload:
+            item=frames.pop(0)
+            if frames and len(content)+len(item)<payload:
+                item=item[:-1]+"1"
+            content+=item
+        remaining=content[payload:]
+        packet = (
+            f"{seq % 16:04b}00"
+            + format(carry, f"0{width}b")
+            + content[:payload]
+        )
+        data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+        seq+=1
 
 
 def _surround_windows(rig):
@@ -134,40 +194,8 @@ def _surround_windows(rig):
             18, 16, mask, 0, 0, 64,
         )
         data=bytearray()
-        expected=array.array("f")
-        order=[j for j in range(11) if mask>>j&1]
-        frames=[]
-        for i in range(20):
-            values={k:(i+1)*(k+31)*(-1)**k for k in order}
-            l=values[0]+sum(values.get(k,0) for k in (2,4,8,9))/math.sqrt(2)
-            r=values[1]+sum(values.get(k,0) for k in (2,5,8,10))/math.sqrt(2)
-            expected.extend([l/32768,r/32768]*n)
-            body = (
-                "00010"
-                + "".join(f"{values[k] % 65536:016b}" * n for k in order)
-                + "00"
-            )
-            frames.append(f"{len(body)+width:0{width}b}"+body)
-        # Pack frames across packet boundaries and terminate on the last tail.
-        payload=8*stride-6-width
-        remaining=""
-        seq=0
-        while frames or remaining:
-            content=remaining
-            carry=len(remaining)
-            while frames and len(content)<payload:
-                item=frames.pop(0)
-                if frames and len(content)+len(item)<payload:
-                    item=item[:-1]+"1"
-                content+=item
-            remaining=content[payload:]
-            packet = (
-                f"{seq % 16:04b}00"
-                + format(carry, f"0{width}b")
-                + content[:payload]
-            )
-            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-            seq+=1
+        frames, expected = _surround_frames(mask, n, width)
+        _pack_surround(data, frames, stride, width)
         wave = wave_bytes(fmt, data)
         (rig.root/(stem+".wav")).write_bytes(wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
@@ -200,8 +228,7 @@ def _adaptive_errors(rng,n,peak,decay):
     return body
 
 
-def _check_adaptive_channels(stem,actual,ref,n,ch):
-    assert len(actual)==70*n and len(ref)==35*n*ch,stem
+def _check_adaptive_channels(stem, actual, ref, ch):
     if ch<=2:
         assert all(x==ref[j//2*ch+j%ch] for j,x in enumerate(actual)),stem
     else:
@@ -212,6 +239,67 @@ def _check_adaptive_channels(stem,actual,ref,n,ch):
             assert abs(actual[k+1]-r-(center+br)/math.sqrt(2))<1e-7
 
 
+def _adaptive_header(i, ch):
+    header="001"+"0"*5
+    if ch==6 and i==5:
+        # Two prior six-channel samples and the current
+        # sample's earlier channels, in speaker order.
+        header="0010001"+"00001111"+"1"+"0110"
+        header += "".join(
+            format((j * 17) % 39, "08b")
+            for j in range(12 * ch + ch * (ch - 1) // 2)
+        )
+        header+="0"
+    for c in range(ch):
+        order=16+8*((i+c)%31)
+        header+="000"+f"{order//8-1:07b}{15-c%2:04b}"
+    return header
+
+
+def _adaptive_frames(ch, depth, n):
+    rng=random.Random(188)
+    frames=[]
+    for i in range(35):
+        header = _adaptive_header(i, ch)
+        active=0 if i==8 else 1 if i==4 else (1<<ch)-1
+        decay=i%8
+        factor=[1,2,3,5,7,10,16,256][decay]
+        omitted=(i//8)%3 if decay else 0
+        body=header+f"{decay:03b}{factor-1:08b}0{active:0{ch}b}"
+        body+=("1"+f"{omitted:05b}") if omitted else "0"
+        for c in range(ch):
+            if not active&(1<<(ch-1-c)):
+                continue
+            peak=max(1,(800 if depth==16 else 90000)//(factor<<omitted))
+            initial=rng.randint(-peak,peak)
+            body += (
+                "0"
+                + f"{peak:0{depth}b}"
+                + format(initial % (1 << depth), f"0{depth}b")
+            )
+            body+=_adaptive_errors(rng,n,peak,decay)
+        frames.append(body+"00")
+    return frames
+
+
+def _fit_packet(frames):
+    # Fill the last packet exactly. Trailing padding at EOF can be
+    # mistaken for a partial frame by the reference decoder.
+    longest=max(range(len(frames)),key=lambda i:len(frames[i]))
+    frames[-1],frames[longest]=frames[longest],frames[-1]
+    stride=len(frames[-1])//8
+    while True:
+        width=(stride*8).bit_length()
+        spare=stride*8-6-2*width-len(frames[-1])
+        if spare>=0:
+            break
+        stride+=1
+    assert longest%8==0
+    assert frames[-1].endswith("0"*10) and spare<=8
+    frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+    return stride
+
+
 def adaptive(rig):
     # Single-stage adaptive prediction. Each frame resets the filter.
     # The input includes inactive channels, both signs, initial scale
@@ -219,73 +307,18 @@ def adaptive(rig):
     for rate,n,ch,depth,mask in [(8000,512,1,16,4),(22050,1024,2,24,3),
                                   (44100,2048,1,24,4),(8000,512,6,16,63)]:
         stem=f"lossless-pred-{rate}-{ch}"
-        rng=random.Random(188)
-        frames=[]
-        for i in range(35):
-            header="001"+"0"*5
-            if ch==6 and i==5:
-                # Two prior six-channel samples and the current
-                # sample's earlier channels, in speaker order.
-                header="0010001"+"00001111"+"1"+"0110"
-                header += "".join(
-                    format((j * 17) % 39, "08b")
-                    for j in range(12 * ch + ch * (ch - 1) // 2)
-                )
-                header+="0"
-            for c in range(ch):
-                order=16+8*((i+c)%31)
-                header+="000"+f"{order//8-1:07b}{15-c%2:04b}"
-            active=0 if i==8 else 1 if i==4 else (1<<ch)-1
-            decay=i%8
-            factor=[1,2,3,5,7,10,16,256][decay]
-            omitted=(i//8)%3 if decay else 0
-            body=header+f"{decay:03b}{factor-1:08b}0{active:0{ch}b}"
-            body+=("1"+f"{omitted:05b}") if omitted else "0"
-            for c in range(ch):
-                if not active&(1<<(ch-1-c)):
-                    continue
-                peak=max(1,(800 if depth==16 else 90000)//(factor<<omitted))
-                initial=rng.randint(-peak,peak)
-                body += (
-                    "0"
-                    + f"{peak:0{depth}b}"
-                    + format(initial % (1 << depth), f"0{depth}b")
-                )
-                body+=_adaptive_errors(rng,n,peak,decay)
-            frames.append(body+"00")
-        # Fill the last packet exactly. Trailing padding at EOF can be
-        # mistaken for a partial frame by the reference decoder.
-        longest=max(range(len(frames)),key=lambda i:len(frames[i]))
-        frames[-1],frames[longest]=frames[longest],frames[-1]
-        stride=len(frames[-1])//8
-        while True:
-            width=(stride*8).bit_length()
-            spare=stride*8-6-2*width-len(frames[-1])
-            if spare>=0:
-                break
-            stride+=1
-        assert longest%8==0
-        assert frames[-1].endswith("0"*10) and spare<=8
-        frames[-1]=frames[-1][:-10]+"10"*spare+"0"*(10-spare)
+        frames = _adaptive_frames(ch, depth, n)
+        stride = _fit_packet(frames)
         fmt = pack(
             "<HHIIHHHHIIII", 0x163, ch, rate, stride*rate//n, stride, depth,
             18, depth, mask, 0, 0, 64,
         )
-        data=bytearray()
-        for i,body in enumerate(frames):
-            packet = (
-                f"{i % 16:04b}00"
-                + "0" * width
-                + format(width + len(body), f"0{width}b")
-                + body
-            )
-            data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-        wave = wave_bytes(fmt, data)
-        (rig.root/(stem+".wav")).write_bytes(wave)
+        write_frames(rig, stem, fmt, frames)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",stem+".wav"))
-        _check_adaptive_channels(stem,actual,ref,n,ch)
+        assert len(actual) == 70 * n and len(ref) == 35 * n * ch, stem
+        _check_adaptive_channels(stem, actual, ref, ch)
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
     rig.check_modes(stem+".wma", "lossless-prediction")

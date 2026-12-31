@@ -23,6 +23,27 @@ impl Map<'_> {
         let slices = &self.pic.slices;
         slices.get(i as usize).unwrap_or(&slices[0])
     }
+    fn permits_edge(&self, (x, y): (usize, usize), (px, py): (usize, usize), down: bool) -> bool {
+        let slice = self.slice(x, y);
+        if slice.disabled {
+            return false;
+        }
+        let pic = self.pic;
+        let l = self.s.ctb;
+        if (if down { y } else { x }) & ((1 << l) - 1) == 0 {
+            let at = |x: usize, y: usize| (y >> l) * pic.ctbs + (x >> l);
+            if !slice.across && self.slice(px, py).first != slice.first {
+                return false;
+            }
+            if pic.tile[at(x, y)] != pic.tile[at(px, py)]
+                && !self.p.tiles.as_ref().is_some_and(|t| t.across)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Boundary strength between a cell and its left or upper neighbour.
     fn strength(&self, x: usize, y: usize, down: bool) -> usize {
         let pic = self.pic;
@@ -41,21 +62,8 @@ impl Map<'_> {
         } else {
             (x - 1, y, q - 1)
         };
-        let slice = self.slice(x, y);
-        if slice.disabled {
+        if !self.permits_edge((x, y), (px, py), down) {
             return 0;
-        }
-        let l = self.s.ctb;
-        if (if down { y } else { x }) & ((1 << l) - 1) == 0 {
-            let at = |x: usize, y: usize| (y >> l) * pic.ctbs + (x >> l);
-            if !slice.across && self.slice(px, py).first != slice.first {
-                return 0;
-            }
-            if pic.tile[at(x, y)] != pic.tile[at(px, py)]
-                && !self.p.tiles.as_ref().is_some_and(|t| t.across)
-            {
-                return 0;
-            }
         }
         if (info | pic.info[p]) & Canvas::INTRA != 0 {
             return 2;
@@ -63,14 +71,27 @@ impl Map<'_> {
         if info & unit != 0 && (info | pic.info[p]) & Canvas::CODED != 0 {
             return 1;
         }
+        let slices = (self.slice(x, y), self.slice(px, py));
+        self.motion_strength((p, q), slices)
+    }
+
+    fn motion_strength(
+        &self,
+        (p, q): (usize, usize),
+        (slice, other): (&SliceInfo, &SliceInfo),
+    ) -> usize {
+        let pic = self.pic;
         let (a, b) = (pic.motion.all()[p], pic.motion.all()[q]);
-        let other = self.slice(px, py);
         if a == b && std::ptr::eq(slice, other) {
             return 0;
         }
         usize::from(different(a, other, b, slice))
     }
 }
+fn far(a: Vector, b: Vector) -> bool {
+    (a.x as i32 - b.x as i32).abs() >= 4 || (a.y as i32 - b.y as i32).abs() >= 4
+}
+
 fn different(a: Motion, sa: &SliceInfo, b: Motion, sb: &SliceInfo) -> bool {
     let poc = |m: Motion, s: &SliceInfo, i: usize| {
         (m.refs[i] >= 0).then(|| s.refs[i][m.refs[i] as usize & 15].0)
@@ -79,9 +100,6 @@ fn different(a: Motion, sa: &SliceInfo, b: Motion, sb: &SliceInfo) -> bool {
         [poc(a, sa, 0), poc(a, sa, 1)],
         [poc(b, sb, 0), poc(b, sb, 1)],
     );
-    let far = |a: Vector, b: Vector| {
-        (a.x as i32 - b.x as i32).abs() >= 4 || (a.y as i32 - b.y as i32).abs() >= 4
-    };
     let count = |v: &[Option<i32>; 2]| v.iter().flatten().count();
     if count(&p) != count(&q) {
         return true;
@@ -90,6 +108,10 @@ fn different(a: Motion, sa: &SliceInfo, b: Motion, sb: &SliceInfo) -> bool {
         let (i, j) = (p[0].is_none() as usize, q[0].is_none() as usize);
         return p[i] != q[j] || far(a.v[i], b.v[j]);
     }
+    different_pairs(a, p, b, q)
+}
+
+fn different_pairs(a: Motion, p: [Option<i32>; 2], b: Motion, q: [Option<i32>; 2]) -> bool {
     let straight = p == q;
     let crossed = p[0] == q[1] && p[1] == q[0];
     let near = !far(a.v[0], b.v[0]) && !far(a.v[1], b.v[1]);
@@ -110,73 +132,9 @@ struct Edge {
     exact: [bool; 2],
 }
 
-/// Four lines across a luma edge. `a` steps over the edge, `b` along it.
-fn luma(d: &mut [u16], edge: Edge, beta: i32) {
-    let Edge {
-        at,
-        across: a,
-        along: b,
-        tc,
-        max,
-        exact,
-    } = edge;
-    let v = |d: &[u16], line: usize, i: isize| {
-        d[(at + line * b).wrapping_add_signed(i * a as isize)] as i32
-    };
-    let second = |i: isize, line: usize| {
-        let s = if i < 0 { -1 } else { 1 };
-        (v(d, line, i + 2 * s) - 2 * v(d, line, i + s) + v(d, line, i)).abs()
-    };
-    let (p0, p3, q0, q3) = (second(-1, 0), second(-1, 3), second(0, 0), second(0, 3));
-    if p0 + p3 + q0 + q3 >= beta {
-        return;
-    }
-    let flat = |line: usize, sum: i32| {
-        2 * sum < beta >> 2
-            && (v(d, line, -4) - v(d, line, -1)).abs() + (v(d, line, 0) - v(d, line, 3)).abs()
-                < beta >> 3
-            && (v(d, line, -1) - v(d, line, 0)).abs() < (5 * tc + 1) >> 1
-    };
-    let strong = flat(0, p0 + q0) && flat(3, p3 + q3);
-    let side = (beta + (beta >> 1)) >> 3;
-    let (more_p, more_q) = (p0 + p3 < side, q0 + q3 < side);
-    for line in 0..4 {
-        let start = at + line * b;
-        let [p3, p2, p1, p0, q0, q1, q2, q3]: [i32; 8] =
-            std::array::from_fn(|i| d[start + i * a - 4 * a] as i32);
-        let mut set = |i: isize, v: i32| {
-            if !exact[usize::from(i >= 0)] {
-                d[start.wrapping_add_signed(i * a as isize)] = v as u16
-            }
-        };
-        if strong {
-            let near = |v: i32, old: i32| v.clamp(old - 2 * tc, old + 2 * tc);
-            set(-1, near((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3, p0));
-            set(-2, near((p2 + p1 + p0 + q0 + 2) >> 2, p1));
-            set(-3, near((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, p2));
-            set(0, near((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3, q0));
-            set(1, near((p0 + q0 + q1 + q2 + 2) >> 2, q1));
-            set(2, near((p0 + q0 + q1 + 3 * q2 + 2 * q3 + 4) >> 3, q2));
-            continue;
-        }
-        let delta = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4;
-        if delta.abs() >= 10 * tc {
-            continue;
-        }
-        let delta = delta.clamp(-tc, tc);
-        set(-1, (p0 + delta).clamp(0, max));
-        set(0, (q0 - delta).clamp(0, max));
-        let half = tc >> 1;
-        if more_p {
-            let e = ((((p2 + p0 + 1) >> 1) - p1 + delta) >> 1).clamp(-half, half);
-            set(-2, (p1 + e).clamp(0, max))
-        }
-        if more_q {
-            let e = ((((q2 + q0 + 1) >> 1) - q1 - delta) >> 1).clamp(-half, half);
-            set(1, (q1 + e).clamp(0, max))
-        }
-    }
-}
+mod luma;
+use luma::luma;
+
 fn chroma(d: &mut [u16], edge: Edge, lines: usize) {
     let Edge {
         at,
@@ -199,45 +157,8 @@ fn chroma(d: &mut [u16], edge: Edge, lines: usize) {
     }
 }
 mod edges;
-/// Run `work` over parts of a plane, each with its first row.
-fn split(
-    data: &mut [u16],
-    stride: usize,
-    size: usize,
-    shift: usize,
-    threads: usize,
-    work: impl Fn(usize, &mut [u16]) + Sync,
-) {
-    // The first part is longer by `shift` rows less than the others so that
-    // boundaries fall between edges.
-    let head = (size - shift) * stride;
-    let head = head.min(data.len());
-    let (first, rest) = data.split_at_mut(head);
-    let mut parts = vec![(0, first)];
-    for (i, part) in rest.chunks_mut(size * stride).enumerate() {
-        parts.push(((i + 1) * size - shift, part))
-    }
-    if threads < 2 || parts.len() < 2 {
-        for (row, part) in parts {
-            work(row, part)
-        }
-        return;
-    }
-    let mut groups: Vec<Vec<_>> = (0..threads).map(|_| vec![]).collect();
-    for (i, part) in parts.into_iter().enumerate() {
-        groups[i % threads].push(part)
-    }
-    std::thread::scope(|scope| {
-        for group in groups {
-            let work = &work;
-            scope.spawn(move || {
-                for (row, part) in group {
-                    work(row, part)
-                }
-            });
-        }
-    })
-}
+mod sao;
+use sao::Samples;
 /// Filter a whole picture.
 pub fn apply(s: &Sequence, p: &Parameters, pic: &mut Canvas, spare: &mut Vec<Vec<u16>>) {
     let threads = if s.w * s.h < 1 << 18 {
@@ -250,29 +171,100 @@ pub fn apply(s: &Sequence, p: &Parameters, pic: &mut Canvas, spare: &mut Vec<Vec
     let deblock = map.pic.slices.iter().any(|h| !h.disabled);
     for (c, plane) in planes.iter_mut().enumerate() {
         let dy = if c == 0 { 1 } else { s.sub().1 };
-        let size = (1 << s.ctb) / dy;
-        let stride = plane.stride;
+        let jobs = PlaneJobs {
+            size: (1 << s.ctb) / dy,
+            stride: plane.stride,
+            threads,
+            c,
+        };
+        jobs.filter(&map, plane, deblock, spare);
+    }
+    pic.planes = planes;
+}
+
+#[derive(Clone, Copy)]
+struct PlaneJobs {
+    size: usize,
+    stride: usize,
+    threads: usize,
+    c: usize,
+}
+
+impl PlaneJobs {
+    fn filter(
+        self,
+        map: &Map,
+        plane: &mut Plane<Writer<u16>>,
+        deblock: bool,
+        spare: &mut Vec<Vec<u16>>,
+    ) {
+        let Self {
+            c, size, stride, ..
+        } = self;
         if deblock {
-            split(plane.data.from(0), stride, size, 0, threads, |row, part| {
-                map.edges(c, false, part, stride, row, part.len() / stride)
+            self.split(plane.data.from(0), 0, |row, part| {
+                map.edges(c, false, part, (stride, row))
             });
             // Horizontal edges change three rows above and below them.
-            split(plane.data.from(0), stride, size, 4, threads, |row, part| {
-                map.edges(c, true, part, stride, row, part.len() / stride)
+            self.split(plane.data.from(0), 4, |row, part| {
+                map.edges(c, true, part, (stride, row))
             })
         }
         if map.pic.sao.iter().any(|v| v[c].kind != 0) {
             let mut copy = spare.pop().unwrap_or_default();
             copy.clear();
             copy.extend_from_slice(plane.data.all());
-            split(plane.data.from(0), stride, size, 0, threads, |row, part| {
+            self.split(plane.data.from(0), 0, |row, part| {
                 let lines = row..row + size;
-                map.offset(c, row / size, lines, (&copy, 0), (part, row), stride)
+                map.offset(
+                    c,
+                    row / size,
+                    lines,
+                    Samples::new((&copy, 0), (part, row), stride),
+                )
             });
             spare.push(copy)
         }
     }
-    pic.planes = planes
+
+    fn parts(self, data: &mut [u16], shift: usize) -> Vec<(usize, &mut [u16])> {
+        let Self { size, stride, .. } = self;
+        // The first part is longer by `shift` rows less than the others so that
+        // boundaries fall between edges.
+        let head = (size - shift) * stride;
+        let head = head.min(data.len());
+        let (first, rest) = data.split_at_mut(head);
+        let mut parts = vec![(0, first)];
+        for (i, part) in rest.chunks_mut(size * stride).enumerate() {
+            parts.push(((i + 1) * size - shift, part))
+        }
+        parts
+    }
+    /// Run `work` over parts of a plane, each with its first row.
+    fn split(self, data: &mut [u16], shift: usize, work: impl Fn(usize, &mut [u16]) + Sync) {
+        let threads = self.threads;
+        let parts = self.parts(data, shift);
+        if threads < 2 || parts.len() < 2 {
+            for (row, part) in parts {
+                work(row, part)
+            }
+            return;
+        }
+        let mut groups: Vec<Vec<_>> = (0..threads).map(|_| vec![]).collect();
+        for (i, part) in parts.into_iter().enumerate() {
+            groups[i % threads].push(part)
+        }
+        std::thread::scope(|scope| {
+            for group in groups {
+                let work = &work;
+                scope.spawn(move || {
+                    for (row, part) in group {
+                        work(row, part)
+                    }
+                });
+            }
+        })
+    }
 }
 
 /// Filters the rows of a picture that are ready while others are decoded, and
@@ -338,12 +330,12 @@ impl Trail {
                 for row in self.smooth..smooth {
                     let (a, b) = (row * size, ((row + 1) * size).min(h));
                     let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
-                    map.edges(c, false, part, stride, a, b - a);
+                    map.edges(c, false, part, (stride, a));
                     // Horizontal edges change three rows above them.
                     let a = a.saturating_sub(4);
                     let b = if b == h { h } else { b - 4 };
                     let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
-                    map.edges(c, true, part, stride, a, b - a);
+                    map.edges(c, true, part, (stride, a));
                 }
                 if !last {
                     end = (smooth * size).saturating_sub(4)
@@ -363,7 +355,12 @@ impl Trail {
                 copy.extend_from_slice(&plane.data.from(from * stride)[..more * stride]);
                 let out = plane.data.from(from * stride);
                 for row in from / size..end.div_ceil(size) {
-                    map.offset(c, row, from..end, (copy, top), (out, from), stride)
+                    map.offset(
+                        c,
+                        row,
+                        from..end,
+                        Samples::new((copy, top), (out, from), stride),
+                    )
                 }
                 copy.copy_within((end - 1 - top) * stride..(end - top) * stride, 0);
             }
@@ -407,58 +404,5 @@ fn chroma_respects_exact_samples_across_a_vertical_edge() {
     assert_eq!(values, [10, 10, 27, 30, 20, 20, 37, 40]);
 }
 
-// Skip taps outside the picture, slice or tile. A diagonal can reach
-// a single corner even when the center of the row is unavailable.
-fn edge_ranges(
-    lines: Range<usize>,
-    (width, height): (usize, usize),
-    (ax, ay): (isize, isize),
-    open: [[bool; 3]; 3],
-    mut line: impl FnMut(usize, usize, usize),
-) {
-    for y in lines {
-        let zone = |i: isize, n: usize| {
-            if i < 0 {
-                0
-            } else if i as usize >= n {
-                2
-            } else {
-                1
-            }
-        };
-        let edge = y == 0 || y + 1 == height;
-        let fits = |x: usize| {
-            [(-ax, -ay), (ax, ay)]
-                .iter()
-                .all(|&(i, j)| open[zone(y as isize + j, height)][zone(x as isize + i, width)])
-        };
-        let (mut a, mut b) = (0, width);
-        if ax != 0 {
-            if !fits(0) {
-                a = 1
-            }
-            if width > 1 && !fits(width - 1) {
-                b = width - 1
-            }
-        }
-        if (!edge || ay == 0 || fits(width / 2)) && a < b {
-            line(y, a, b)
-        } else if edge && ax != 0 {
-            // Only a corner block may be reachable here.
-            if a == 0 {
-                line(y, 0, 1)
-            }
-            if b == width && width > 1 {
-                line(y, width - 1, width)
-            }
-        }
-    }
-}
-#[test]
-fn horizontal_edges_exclude_closed_neighbors() {
-    let mut rows = Vec::new();
-    let mut open = [[false; 3]; 3];
-    open[1][1] = true;
-    edge_ranges(0..2, (4, 2), (1, 0), open, |y, a, b| rows.push((y, a, b)));
-    assert_eq!(rows, [(0, 1, 3), (1, 1, 3)]);
-}
+mod neighbours;
+use neighbours::Neighbours;

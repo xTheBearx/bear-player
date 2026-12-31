@@ -36,6 +36,25 @@ fn entry(line: &str) -> Option<(PathBuf, f64)> {
     Some((path.into(), t))
 }
 
+fn history_entries(text: &str) -> io::Result<std::str::Lines<'_>> {
+    let mut lines = text.lines();
+    if lines
+        .clone()
+        .next()
+        .is_some_and(|s| s.parse::<u8>().is_ok())
+    {
+        lines.next();
+        if !lines
+            .clone()
+            .next_back()
+            .is_some_and(|s| s.starts_with("skin="))
+        {
+            return Err(invalid("Incomplete legacy history"));
+        }
+        lines.next_back();
+    }
+    Ok(lines)
+}
 impl History {
     pub(super) fn list(&mut self) -> io::Result<()> {
         let Some(path) = &self.file else {
@@ -45,23 +64,7 @@ impl History {
             return Ok(());
         };
         let mut rows = self.recent.clone();
-        let mut lines = text.lines();
-        if lines
-            .clone()
-            .next()
-            .is_some_and(|s| s.parse::<u8>().is_ok())
-        {
-            lines.next();
-            if !lines
-                .clone()
-                .next_back()
-                .is_some_and(|s| s.starts_with("skin="))
-            {
-                return Err(invalid("Incomplete legacy history"));
-            }
-            lines.next_back();
-        }
-        for line in lines {
+        for line in history_entries(&text)? {
             let row = entry(line).ok_or_else(|| invalid("Invalid history"))?;
             if rows.len() < 20 && !rows.iter().any(|r| r.0 == row.0) {
                 rows.push(row);

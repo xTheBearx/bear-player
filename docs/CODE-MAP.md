@@ -116,9 +116,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/ac3.rs`](../src/ac3.rs) | ETSI TS 102 366, sections 4-7. |
 | [`src/alac.rs`](../src/alac.rs) | Apple Lossless. |
 | [`src/antivirus.rs`](../src/antivirus.rs) | Session-only, optional local scanning. |
+| [`src/asf/headers.rs`](../src/asf/headers.rs) | Read ASF stream headers from memory or a seekable file. |
 | [`src/asf/packet.rs`](../src/asf/packet.rs) | Reassemble selected ASF objects from full, partial and compressed payloads. |
+| [`src/asf/playback.rs`](../src/asf/playback.rs) | Open an indexed ASF video, schedule frames and align its audio. |
 | [`src/asf/quick/alignment.rs`](../src/asf/quick/alignment.rs) | Align the indexed audio stream with its partial view. |
 | [`src/asf/quick.rs`](../src/asf/quick.rs) | Start of an ASF film without reading all of the file first, like the start of other films in movie/quick.rs. |
+| [`src/asf/tests.rs`](../src/asf/tests.rs) | Check compressed payloads and fragmented object boundaries. |
 | [`src/asf.rs`](../src/asf.rs) | Map ASF payloads to a seekable elementary stream. |
 | [`src/av1/block/inter.rs`](../src/av1/block/inter.rs) | Inter prediction modes, reference frames and motion vectors. |
 | [`src/av1/block/intra.rs`](../src/av1/block/intra.rs) | Intra modes, segmentation, skip flags and block deltas. |
@@ -152,6 +155,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/av1/cdf_tables.rs`](../src/av1/cdf_tables.rs) | AV1 default probabilities (section 9.4), ending each CDF with its adaptation counter. |
 | [`src/av1/deblock.rs`](../src/av1/deblock.rs) | Deblocking (section 7.14 of the specification). |
 | [`src/av1/decode.rs`](../src/av1/decode.rs) | Decode superblock rows, publish reference state and replay split jobs. |
+| [`src/av1/frames.rs`](../src/av1/frames.rs) | Collect AV1 frame units and publish references only after successful submission. |
 | [`src/av1/grain.rs`](../src/av1/grain.rs) | Film grain synthesis (section 7.18.3 of the specification). |
 | [`src/av1/hardware/dxva.rs`](../src/av1/hardware/dxva.rs) | DirectX picture parameters and tile descriptors. |
 | [`src/av1/hardware/va.rs`](../src/av1/hardware/va.rs) | VA-API picture parameters and tile slices. |
@@ -223,6 +227,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/avc/slice.rs`](../src/avc/slice.rs) | Macroblock layer of a slice, ITU-T H.264 sections 7.3.4 and 7.3.5. |
 | [`src/avc/switching.rs`](../src/avc/switching.rs) | Switching pictures of the extended profile, sections 8.6.1 and 8.6.2. |
 | [`src/avc/tables.rs`](../src/avc/tables.rs) | H.264 section 9.3 initialization parameters and probability transitions. |
+| [`src/avc/tests/groups.rs`](../src/avc/tests/groups.rs) | Group maps derived from a sequence in a decoded AVC fixture. |
 | [`src/avc/tests.rs`](../src/avc/tests.rs) | Damaged streams and starts in the middle. |
 | [`src/avc/transform.rs`](../src/avc/transform.rs) | Inverse transforms, ITU-T H.264 section 8.5. |
 | [`src/avc/vlc.rs`](../src/avc/vlc.rs) | Variable length residual blocks, ITU-T H.264 section 9.2. |
@@ -479,13 +484,17 @@ changing an opening description. Edit the source for changes below.
 | [`src/dsp/tests.rs`](../src/dsp/tests.rs) | Verify routing, filter response, loudness and time stretching. |
 | [`src/dsp.rs`](../src/dsp.rs) | Process each channel independently at the output sample rate. |
 | [`src/dts/bits.rs`](../src/dts/bits.rs) | Prefix codes and number formats of DTS on top of the shared bit reader. |
+| [`src/dts/core/decoding.rs`](../src/dts/core/decoding.rs) | Decode the core and its embedded channel extensions. |
 | [`src/dts/core/extension.rs`](../src/dts/core/extension.rs) | Add rear and extension speakers or residual sample precision to a core. |
 | [`src/dts/core/frame.rs`](../src/dts/core/frame.rs) | Read each channel set and its subframes in the transmitted order. |
+| [`src/dts/core/tests.rs`](../src/dts/core/tests.rs) | Check channel layouts and extension synchronization. |
 | [`src/dts/core/wide.rs`](../src/dts/core/wide.rs) | DTS X96 upper-frequency sets, quantizers and subframe synchronization. |
 | [`src/dts/core.rs`](../src/dts/core.rs) | The core: up to five full channels and a low frequency channel, and its extensions for more channels (XCH, XXCH), bits (XBR) and bands (X96). |
 | [`src/dts/express/grid.rs`](../src/dts/express/grid.rs) | Read residual grids and reconstruct each pair of frequency bands. |
+| [`src/dts/express/payload.rs`](../src/dts/express/payload.rs) | Decode low-bitrate frame setup, residual chunks and tonal groups. |
 | [`src/dts/express/synthesis.rs`](../src/dts/express/synthesis.rs) | Apply the envelope and prediction, then synthesize PCM channel samples. |
 | [`src/dts/express.rs`](../src/dts/express.rs) | DTS Express, the low bit rate coder: tones, a residual in 32 bands of 128 samples and a coded low frequency channel. |
+| [`src/dts/lossless/channels.rs`](../src/dts/lossless/channels.rs) | Restore and combine lossless channel sets. |
 | [`src/dts/lossless/layout.rs`](../src/dts/lossless/layout.rs) | DTS-HD lossless frame, speaker placement and band coding parameters. |
 | [`src/dts/lossless/reconstruct.rs`](../src/dts/lossless/reconstruct.rs) | Invert DTS-HD prediction and combine the reconstructed frequency bands. |
 | [`src/dts/lossless.rs`](../src/dts/lossless.rs) | The lossless extension of DTS-HD Master Audio. |
@@ -526,6 +535,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/flac.rs`](../src/flac.rs) | RFC 9639. |
 | [`src/font/charstrings.rs`](../src/font/charstrings.rs) | CFF Type 2 charstring interpreter for the caption rasterizer. |
 | [`src/font/coverage.rs`](../src/font/coverage.rs) | Accumulate glyph edge coverage for one row of pixels. |
+| [`src/font/outlines.rs`](../src/font/outlines.rs) | Trace and rasterize the line segments of a glyph. |
 | [`src/font/tests.rs`](../src/font/tests.rs) | Check font parsing, layout and glyph rendering. |
 | [`src/font.rs`](../src/font.rs) | Letters of TrueType and OpenType fonts. |
 | [`src/generated/wmavoice_adaptive.rs`](../src/generated/wmavoice_adaptive.rs) | WMA Voice adaptive excitation. |
@@ -545,21 +555,29 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/context.rs`](../src/hevc/context.rs) | HEVC normative initial probability parameters, ITU-T H.265 Tables 9-5 to 9-31. |
 | [`src/hevc/decoding.rs`](../src/hevc/decoding.rs) | Decode HEVC coding tree blocks and publish finished rows to consumers. |
 | [`src/hevc/evidence.rs`](../src/hevc/evidence.rs) | Check a proposed HEVC reconstruction against decoded picture hash SEI. |
+| [`src/hevc/filter/edges.rs`](../src/hevc/filter/edges.rs) | Apply deblocking across permitted slice boundaries. |
+| [`src/hevc/filter/luma.rs`](../src/hevc/filter/luma.rs) | HEVC luma filtering with independent protection for exact samples. |
+| [`src/hevc/filter/neighbours.rs`](../src/hevc/filter/neighbours.rs) | Identify contiguous runs of available taps at tile and slice boundaries. |
+| [`src/hevc/filter/sao.rs`](../src/hevc/filter/sao.rs) | Sample adaptive offset for a row of HEVC coding tree blocks. |
 | [`src/hevc/filter.rs`](../src/hevc/filter.rs) | Deblocking and sample adaptive offset, H.265 8.7. |
 | [`src/hevc/hardware.rs`](../src/hevc/hardware.rs) | Description of pictures for decoding by a graphics card. |
 | [`src/hevc/intra.rs`](../src/hevc/intra.rs) | Intra sample prediction, H.265 8.4.4.2. |
 | [`src/hevc/mod.rs`](../src/hevc/mod.rs) | H.265 / HEVC base layer: Main, Main 10, Main 12 and the range extensions. |
+| [`src/hevc/motion/candidates.rs`](../src/hevc/motion/candidates.rs) | Build temporal and spatial motion candidates in decoding order. |
 | [`src/hevc/motion.rs`](../src/hevc/motion.rs) | Motion vector prediction and inter blocks, H.265 7.3.8.6 and 8.5.3. |
+| [`src/hevc/packet.rs`](../src/hevc/packet.rs) | Parse HEVC decoder configuration records and length-prefixed samples. |
 | [`src/hevc/params/scaling.rs`](../src/hevc/params/scaling.rs) | Build HEVC scaling matrices and diagonal scan orders. |
 | [`src/hevc/params/sequence.rs`](../src/hevc/params/sequence.rs) | Parse HEVC sequence parameter sets, including range extensions. |
 | [`src/hevc/params/slice.rs`](../src/hevc/params/slice.rs) | Keep slice references and independent header syntax in bitstream order. |
 | [`src/hevc/params.rs`](../src/hevc/params.rs) | Sequence and picture parameter sets and slice segment headers, H.265 7.3. |
 | [`src/hevc/predict.rs`](../src/hevc/predict.rs) | Inter sample prediction, H.265 8.5.3.3. |
+| [`src/hevc/probe/metadata.rs`](../src/hevc/probe/metadata.rs) | Read the display size and colour signal from SPS data. |
 | [`src/hevc/probe/profile.rs`](../src/hevc/probe/profile.rs) | Emit Main, Main 10 and range-extension profiles for recovered settings. |
 | [`src/hevc/probe/tests.rs`](../src/hevc/probe/tests.rs) | Check the reconstructed HEVC parameter sets. |
 | [`src/hevc/probe.rs`](../src/hevc/probe.rs) | Decode slices with parameters that are only assumed, to find the ones that a stream was made with after its parameter sets were lost. |
 | [`src/hevc/residual.rs`](../src/hevc/residual.rs) | Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3. |
 | [`src/hevc/slices.rs`](../src/hevc/slices.rs) | Start a picture and bind slice references before direct or queued decoding. |
+| [`src/hevc/stream.rs`](../src/hevc/stream.rs) | Manage HEVC decoder state, access units and picture output. |
 | [`src/hevc/transform.rs`](../src/hevc/transform.rs) | Inverse transforms, H.265 8.6.4. |
 | [`src/hevc/unit/reconstruction.rs`](../src/hevc/unit/reconstruction.rs) | Walk the HEVC transform tree and reconstruct luma before its chroma planes. |
 | [`src/hevc/unit/tests.rs`](../src/hevc/unit/tests.rs) | Verify the block order and chroma quantizer used by transform reconstruction. |
@@ -598,9 +616,15 @@ changing an opening description. Edit the source for changes below.
 | [`src/mdct.rs`](../src/mdct.rs) | Modified discrete cosine transforms of any even length whose half factors into two, three and five. |
 | [`src/mix.rs`](../src/mix.rs) | Stereo downmix shared by every codec. |
 | [`src/movie/audio.rs`](../src/movie/audio.rs) | Place audio packets on the movie clock and decode sample ranges. |
+| [`src/movie/gaps.rs`](../src/movie/gaps.rs) | Find missing intervals on the selected picture or sound clock. |
+| [`src/movie/quick/adopt.rs`](../src/movie/quick/adopt.rs) | Validate packet mappings and move active playback onto an expanded index. |
 | [`src/movie/quick/comparison.rs`](../src/movie/quick/comparison.rs) | Compare timestamps and content of early and complete playback. |
+| [`src/movie/quick/parity.rs`](../src/movie/quick/parity.rs) | Compare whole and partial playback with deterministic seeks and delayed indexing. |
 | [`src/movie/quick.rs`](../src/movie/quick.rs) | Start of a film without reading all of the file first. |
 | [`src/movie/tests.rs`](../src/movie/tests.rs) | Check partial movie naming and resuming pictures after gaps. |
+| [`src/movie/tracks.rs`](../src/movie/tracks.rs) | Choose playable tracks and align video, audio, captions and chapters to one origin. |
+| [`src/movie/video/jobs.rs`](../src/movie/video/jobs.rs) | Submit overlapping packet decodes and resume serial decoding after a failed job. |
+| [`src/movie/video/setup.rs`](../src/movie/video/setup.rs) | Video display order, dimensions and initial decoder state. |
 | [`src/movie/video.rs`](../src/movie/video.rs) | Decode packets in parallel and present pictures in display order. |
 | [`src/movie.rs`](../src/movie.rs) | Playback of any container described by `demux`. |
 | [`src/mp2.rs`](../src/mp2.rs) | Layer II. |
@@ -609,8 +633,12 @@ changing an opening description. Edit the source for changes below.
 | [`src/mp3/synthesis.rs`](../src/mp3/synthesis.rs) | Layer III antialiasing, windowed transforms and the shared MPEG synthesis bank. |
 | [`src/mp3/tests.rs`](../src/mp3/tests.rs) | Layer III granule boundaries, intensity scalefactors and reservoir fallback. |
 | [`src/mp3.rs`](../src/mp3.rs) | MPEG-1/2/2.5 Layer III. |
+| [`src/mpeg/headers.rs`](../src/mpeg/headers.rs) | Decode MPEG sequence and picture headers and apply size changes. |
 | [`src/mpeg/indexed.rs`](../src/mpeg/indexed.rs) | Build and seek a display-order index for MPEG elementary streams. |
+| [`src/mpeg/playback.rs`](../src/mpeg/playback.rs) | Submit MPEG access units and publish completed pictures in display order. |
+| [`src/mpeg/prediction.rs`](../src/mpeg/prediction.rs) | Frame and field motion compensation, including half-sample positions. |
 | [`src/mpeg/slice/coefficients.rs`](../src/mpeg/slice/coefficients.rs) | Decode MPEG block coefficients and add transformed samples to a plane. |
+| [`src/mpeg/slice/motion.rs`](../src/mpeg/slice/motion.rs) | Apply one direction of frame, field or dual-prime prediction. |
 | [`src/mpeg/slice.rs`](../src/mpeg/slice.rs) | Reconstruct and conceal MPEG macroblocks within a slice. |
 | [`src/mpeg/tests.rs`](../src/mpeg/tests.rs) | MPEG picture order, recovery and interlaced decoding cases. |
 | [`src/mpeg.rs`](../src/mpeg.rs) | ISO/IEC 11172-2 and 13818-2 (H.262) up to the 4:2:2 and High profiles without scalability. |
@@ -725,7 +753,10 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/tests.rs`](../src/repair/tests.rs) | Rebuild media indexes and reject noise without leaving partial files. |
 | [`src/repair/wrap/assemble.rs`](../src/repair/wrap/assemble.rs) | Interleave recovered stretches once and feed packets to both files. |
 | [`src/repair/wrap/bare.rs`](../src/repair/wrap/bare.rs) | Check the staged bytes of repairs without a container before publishing. |
+| [`src/repair/wrap/formats.rs`](../src/repair/wrap/formats.rs) | Read MPEG-4 Part 2 and packet format descriptions. |
+| [`src/repair/wrap/headers.rs`](../src/repair/wrap/headers.rs) | Read and validate container headers and identify truncated tracks. |
 | [`src/repair/wrap/invent.rs`](../src/repair/wrap/invent.rs) | Infer missing track descriptions and rebuild the corresponding container headers. |
+| [`src/repair/wrap/matching.rs`](../src/repair/wrap/matching.rs) | Match streams by packet layout and identify paired audio. |
 | [`src/repair/wrap/output.rs`](../src/repair/wrap/output.rs) | Keep the selected track's HEVC decision with both Matroska writers. |
 | [`src/repair/wrap/pictures.rs`](../src/repair/wrap/pictures.rs) | Reconstruct video descriptions for packets that lost their container header. |
 | [`src/repair/wrap/preview.rs`](../src/repair/wrap/preview.rs) | Read a bounded sample from a recording that lost its track headers. |
@@ -761,11 +792,13 @@ changing an opening description. Edit the source for changes below.
 | [`src/transition.rs`](../src/transition.rs) | Preload one successor. |
 | [`src/ui_type.rs`](../src/ui_type.rs) | Embedded desktop faces, glyph fallback, measurement and line fitting. |
 | [`src/vc1/field.rs`](../src/vc1/field.rs) | Vector prediction and reconstruction for field pictures. |
+| [`src/vc1/field_vectors.rs`](../src/vc1/field_vectors.rs) | VC-1 vector deltas, field scaling and neighbour selection. |
 | [`src/vc1/filter.rs`](../src/vc1/filter.rs) | Smoothing and deblocking of reconstructed pictures. |
 | [`src/vc1/frame.rs`](../src/vc1/frame.rs) | Frame allocation, reference lighting and output conversion. |
 | [`src/vc1/headers.rs`](../src/vc1/headers.rs) | Sequence, picture and entry point header parsing. |
 | [`src/vc1/index.rs`](../src/vc1/index.rs) | Seekable elementary stream and RCV access. |
-| [`src/vc1/inter.rs`](../src/vc1/inter.rs) | Prediction for progressive and interlaced P and B frames. |
+| [`src/vc1/inter.rs`](../src/vc1/inter.rs) | Prediction for progressive P and B frames. |
+| [`src/vc1/interlaced.rs`](../src/vc1/interlaced.rs) | Prediction for interlaced VC-1 frames. |
 | [`src/vc1/interpolate.rs`](../src/vc1/interpolate.rs) | VC-1 quarter-sample motion interpolation and field-aware edge extension. |
 | [`src/vc1/mod.rs`](../src/vc1/mod.rs) | VC-1: Simple, Main and Advanced profiles of SMPTE ST 421, with progressive pictures, interlaced frames and field pairs. |
 | [`src/vc1/params.rs`](../src/vc1/params.rs) | Profile-specific picture headers, motion ranges and field parameters. |
@@ -870,19 +903,24 @@ changing an opening description. Edit the source for changes below.
 | [`src/vvc/unit.rs`](../src/vvc/unit.rs) | Coding units, H.266 7.3.11.5, and intra prediction modes, 8.4.2 to 8.4.4. |
 | [`src/wide.rs`](../src/wide.rs) | Compile a function once for the baseline target and once with AVX2, and choose between them at run time. |
 | [`src/wma/block.rs`](../src/wma/block.rs) | WMA Standard block gains, scale envelopes and spectral reconstruction. |
+| [`src/wma/envelope.rs`](../src/wma/envelope.rs) | Reconstruct spectral envelopes from the transmitted LSP coordinates. |
+| [`src/wma/packets.rs`](../src/wma/packets.rs) | Choose a packet layout and probe activity without advancing playback. |
 | [`src/wma/setup.rs`](../src/wma/setup.rs) | WMA Standard header options and packet index construction. |
 | [`src/wma/tests.rs`](../src/wma/tests.rs) | Header, reservoir and exponent checks for WMA Standard. |
 | [`src/wma.rs`](../src/wma.rs) | WMA Standard blocks. |
+| [`src/wmalossless/prediction.rs`](../src/wmalossless/prediction.rs) | Restore predicted samples and enforce the reconstruction precision. |
 | [`src/wmalossless/reset.rs`](../src/wmalossless/reset.rs) | WMA Lossless prediction state at reset boundaries. |
 | [`src/wmalossless/tests.rs`](../src/wmalossless/tests.rs) | Regression tests for WMA Lossless prediction, channel layouts and seeking. |
 | [`src/wmalossless.rs`](../src/wmalossless.rs) | Lossless frames use the WMA Professional packet index but contribute samples immediately, without a transform window or a priming frame. |
 | [`src/wmapro/block.rs`](../src/wmapro/block.rs) | WMA Professional spectrum decoding and gain reconstruction for one block. |
 | [`src/wmapro/coupling.rs`](../src/wmapro/coupling.rs) | Group channel coupling and read the corresponding transform matrices. |
+| [`src/wmapro/frames.rs`](../src/wmapro/frames.rs) | Parse window sequences, trims and transform frames. |
 | [`src/wmapro/index.rs`](../src/wmapro/index.rs) | WMA Professional and Lossless frame indexing across packet boundaries. |
 | [`src/wmapro/playback.rs`](../src/wmapro/playback.rs) | Collect split WMA Professional frames and decode a seek range. |
 | [`src/wmapro/tests.rs`](../src/wmapro/tests.rs) | WMA Professional and Lossless packet, transform and boundary regressions. |
 | [`src/wmapro.rs`](../src/wmapro.rs) | WMA Professional, multichannel transforms with vector and run/level coding. |
 | [`src/wmavoice/packet.rs`](../src/wmavoice/packet.rs) | WMA Voice superframe parsing and bounded continuation assembly. |
+| [`src/wmavoice/playback.rs`](../src/wmavoice/playback.rs) | Load speech packets, retain checkpoints and seek between groups. |
 | [`src/wmavoice/pulse.rs`](../src/wmavoice/pulse.rs) | Decode adaptive pulse positions in two consecutive 80-sample windows. |
 | [`src/wmavoice/tests.rs`](../src/wmavoice/tests.rs) | Packet splits, pitch windows and seek regressions for WMA Voice. |
 | [`src/wmavoice.rs`](../src/wmavoice.rs) | Experimental WMA Voice ten- and sixteen-pole noise, fixed and adaptive speech frames. |
@@ -906,6 +944,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/fields.py`](../tests/codec_cases/fields.py) | VC-1 field order, motion and residual regression vectors. |
 | [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | WMA Lossless literal frames, window sizes and adaptive PCM. |
 | [`tests/codec_cases/lossless_boundaries.py`](../tests/codec_cases/lossless_boundaries.py) | WMA Lossless unit lengths, frame boundaries and channel groups. |
+| [`tests/codec_cases/lossless_impulses.py`](../tests/codec_cases/lossless_impulses.py) | WMA Lossless seeded impulses and signed deltas at the PCM extremes. |
 | [`tests/codec_cases/lossless_predictors.py`](../tests/codec_cases/lossless_predictors.py) | WMA Lossless predictors, channel differences and cascades. |
 | [`tests/codec_cases/professional.py`](../tests/codec_cases/professional.py) | WMA Professional frame boundaries, scale factors and gain. |
 | [`tests/codec_cases/professional_channels.py`](../tests/codec_cases/professional_channels.py) | WMA Professional channel groups, layouts, masks and rotations. |
@@ -914,6 +953,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/reservoir.py`](../tests/codec_cases/reservoir.py) | WMA frame reservoirs, markers and high-band substitution. |
 | [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard noise, seeking and window changes. |
 | [`tests/codec_cases/standard_bands.py`](../tests/codec_cases/standard_bands.py) | WMA Standard coding bands, transitions, dither and payloads. |
+| [`tests/codec_cases/standard_payload.py`](../tests/codec_cases/standard_payload.py) | Compare encoder coefficients under fixed and variable WMA1 windows. |
 | [`tests/codec_cases/survey_audio.py`](../tests/codec_cases/survey_audio.py) | Audio codecs and multichannel layouts in the compatibility survey. |
 | [`tests/codec_cases/survey_images.py`](../tests/codec_cases/survey_images.py) | Raw pictures, stills and animation in the compatibility survey. |
 | [`tests/codec_cases/survey_legacy.py`](../tests/codec_cases/survey_legacy.py) | Legacy video and editing formats in the compatibility survey. |
@@ -921,7 +961,8 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codec_cases/survey_video.py`](../tests/codec_cases/survey_video.py) | AVC, HEVC, VP8, VP9 and AV1 in the compatibility survey. |
 | [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
 | [`tests/codec_cases/vc1_motion.py`](../tests/codec_cases/vc1_motion.py) | Pack VC-1 pictures and exercise mixed and refreshed motion. |
-| [`tests/codec_cases/vc1_units.py`](../tests/codec_cases/vc1_units.py) | Generate Advanced profile units and compare their decoded frames. |
+| [`tests/codec_cases/vc1_transforms.py`](../tests/codec_cases/vc1_transforms.py) | VC-1 transform sizes, quadrant masks, and per-block coefficient runs. |
+| [`tests/codec_cases/vc1_units.py`](../tests/codec_cases/vc1_units.py) | Generate VC-1 bitstreams and compare their decoded frames. |
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
 | [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | WMA Voice adaptive excitation, offsets and postfilters. |
 | [`tests/codec_cases/voice_modes.py`](../tests/codec_cases/voice_modes.py) | WMA Voice interpolation, enhancement, switching and comfort noise. |
@@ -988,6 +1029,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_rust_graph.py`](../tests/test_rust_graph.py) | Exercise module discovery, dependency direction and cycle evidence. |
 | [`tests/test_timings.py`](../tests/test_timings.py) | Check the performance diagnostics for the damaged-file suite. |
 | [`tests/test_update_release.py`](../tests/test_update_release.py) | Check final checksum filenames and the installer version source. |
+| [`tests/test_wma_harness.py`](../tests/test_wma_harness.py) | Exercise the Windows Media fixture runner without a Windows SDK. |
 | [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
 | [`tests/tray_host.py`](../tests/tray_host.py) | Act as two consecutive Linux tray hosts on the private bus in mpris.sh. |
 | [`tests/video.rs`](../tests/video.rs) | Small video streams whose samples have to match FFmpeg exactly. |

@@ -26,12 +26,23 @@ def entry_point():
     return unit(14,"0100010000011000")
 
 
-def compare_stream(rig, name, stream, count, *, raw=False):
+def _remux(rig, name, stream, count):
+    (rig.root / (name + ".vc1")).write_bytes(stream)
+    rig.ff(
+        "-r", "25", "-f", "vc1", "-i", name + ".vc1", "-c", "copy",
+        "-packet_size", "512", name + ".wmv",
+    )
+    rig.compare_video(name + ".wmv", count)
+
+
+def compare_stream(rig, name, stream, count):
     """Remux an advanced profile vector and exercise decoding and seeking."""
-    (rig.root/(name+".vc1")).write_bytes(stream)
-    rig.ff("-r","25","-f","vc1",
-       "-i",name+".vc1","-c","copy","-packet_size","512",name+".wmv")
-    rig.compare_video(name+".wmv", count)
-    if raw:
-        rig.compare_video(name+".vc1", count)
-    rig.example("seek",name+".wmv")
+    _remux(rig, name, stream, count)
+    rig.example("seek", name + ".wmv")
+
+
+def compare_both(rig, name, stream, count):
+    """Check the raw elementary stream as well as the container."""
+    _remux(rig, name, stream, count)
+    rig.compare_video(name + ".vc1", count)
+    rig.example("seek", name + ".wmv")

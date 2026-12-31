@@ -19,19 +19,21 @@ impl Player {
         }
     }
 
-    pub(super) fn image_rows(&self) -> Vec<Row> {
-        let compare = if self.ui.compare.active() {
+    fn compare_label(&self) -> Title {
+        if self.ui.compare.active() {
             "Close comparison    F7"
         } else {
             "Compare image…    F7"
-        };
+        }
+    }
+    pub(super) fn image_rows(&self) -> Vec<Row> {
         let mut items = vec![
             (
                 "Image information…".into(),
                 Action::Menu(Menu::Photograph),
                 false,
             ),
-            (compare.into(), Action::Key(K::F7), false),
+            (self.compare_label().into(), Action::Key(K::F7), false),
             ("Save frame PNG    F8".into(), Action::Key(K::F8), false),
             (
                 "Actual pixels    Ctrl+Shift+1".into(),

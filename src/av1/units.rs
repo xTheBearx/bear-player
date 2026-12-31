@@ -94,3 +94,36 @@ fn tile_groups_require_order_and_bounded_sizes() {
     assert_eq!(pending.group(&[0xe0, 2]), Some(true));
     assert_eq!(pending.tiles, [&[1][..], &[2][..]]);
 }
+
+#[test]
+fn explicit_lengths_allow_eight_groups_but_never_truncate_to_u32() {
+    let data = [0x32, 0x81, 128, 128, 128, 128, 128, 128, 0, 7, 9];
+    let (obu, tail) = Obu::parse(&data).unwrap();
+    assert_eq!(obu.payload, &[7]);
+    assert_eq!(tail, &[9]);
+    assert!(Obu::parse(&[0x32, 128, 128, 128, 128, 16]).is_none());
+    assert!(Obu::parse(&[0x36, 1, 0]).is_none());
+}
+
+#[test]
+fn separate_tiles_emit_the_same_task_as_a_frame_obu_only_on_completion() {
+    let mut data = vec![0x0a, 5, 24, 12, 254, 16, 208, 0x1a, 2, 0x10, 0x00];
+    let mut decoder = Decoder::default();
+    let mut tasks = vec![];
+    let mut enqueue = |bytes: &[u8], tasks: &mut Vec<Task>| {
+        decoder.frames(bytes, &mut |t| {
+            tasks.push(t);
+            Some(())
+        })
+    };
+    assert!(enqueue(&data, &mut tasks).is_none());
+    assert!(tasks.is_empty());
+    data.extend([0x22, 1, 0xab]);
+    enqueue(&data, &mut tasks).unwrap();
+    data.truncate(7);
+    data.extend([0x32, 3, 0x10, 0x00, 0xab]);
+    enqueue(&data, &mut tasks).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].tiles, [vec![0xab]]);
+    assert_eq!(tasks[0].tiles, tasks[1].tiles);
+}

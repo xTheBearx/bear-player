@@ -29,8 +29,7 @@ impl Decoder {
         card: &Session,
         m: &mut Media,
         data: &[u8],
-        crew: &Crew,
-        wanted: bool,
+        (crew, wanted): (&Crew, bool),
     ) -> Option<Ticket<Shot>> {
         let Some((f, grain)) = self.frames(data, &mut |task| task.send(card))? else {
             self.hidden = true;
@@ -155,4 +154,34 @@ fn signed_filter_deltas_keep_reference_then_mode_order() {
     let mut bytes = Bytes::default();
     write_deltas(&mut bytes, &h);
     assert_eq!(bytes.0, [255, 2, 253, 4, 251, 6, 249, 8, 247, 10]);
+}
+
+#[test]
+fn tile_descriptors_preserve_data_sizes_and_surface_order() {
+    let data = [0x0a, 5, 24, 12, 254, 16, 208, 0x32, 3, 0x10, 0x00, 0xab];
+    let mut decoder = Decoder::default();
+    let mut task = None;
+    let (frame, _) = decoder
+        .frames(&data, &mut |t| {
+            task = Some(t);
+            Some(())
+        })
+        .unwrap()
+        .unwrap();
+    let order = Order {
+        frame,
+        refs: Default::default(),
+    };
+    let task = task.unwrap();
+    let dxva = task.dxva(&order);
+    assert_eq!(dxva[0].data.len(), 912);
+    assert_eq!(dxva[1].data.len(), 16);
+    assert_eq!(&dxva[1].data[4..8], &1u32.to_le_bytes());
+    assert_eq!(dxva[2].data.len(), 128);
+    assert_eq!(dxva[2].data[0], 0xab);
+    let va = task.va(&order);
+    assert_eq!(va[0].data.len(), 1160);
+    assert_eq!(va[1].data.len(), 40);
+    assert_eq!(&va[1].data[..4], &1u32.to_le_bytes());
+    assert_eq!(va[2].data, [0xab]);
 }

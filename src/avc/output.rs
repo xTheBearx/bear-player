@@ -14,15 +14,14 @@ impl Current {
             }
         })
     }
-    /// Describe the picture for the inspector.
-    pub(super) fn inspect(&self) -> crate::FrameInfo {
+    fn inspect_blocks(&self) -> Vec<crate::BlockInfo> {
         let (sps, motion) = (&self.sps, &self.canvas.motion[0]);
         let bias = 6 * (sps.depth[0] as i16 - 8);
         // Separate fields and mixed pairs have different spatial grids.
         // A card tells nothing about the blocks.
         let grid = self.canvas.grids.first();
         let grid = grid.filter(|_| !(self.h.field() || sps.mbaff));
-        let blocks = grid.map_or(vec![], |grid| {
+        grid.map_or(vec![], |grid| {
             (0..grid.qp.len())
                 .map(|mb| crate::BlockInfo {
                     qp: grid.qp[mb] as i16 - bias,
@@ -35,7 +34,11 @@ impl Current {
                     large: motion.kind[mb] & frame::LARGE != 0,
                 })
                 .collect()
-        });
+        })
+    }
+    /// Describe the picture for the inspector.
+    pub(super) fn inspect(&self) -> crate::FrameInfo {
+        let sps = &self.sps;
         crate::FrameInfo {
             kind: match self.kinds {
                 _ if self.h.idr => "IDR",
@@ -47,22 +50,15 @@ impl Current {
             depth: sps.depth[0],
             cols: sps.cols,
             crop: [sps.crop[0], sps.crop[2]],
-            blocks,
+            blocks: self.inspect_blocks(),
         }
     }
-    /// Decode, filter and convert a frame whose slices were collected. Rows
-    /// are published as soon as they are finished.
-    pub(super) fn run(
-        mut self,
-        mut m: Media,
-        size: (usize, usize),
-        shop: &Arc<Shop>,
+    fn decode_passes(
+        &mut self,
+        bench: &mut Bench,
+        pic: &frame::Picture,
         stop: &AtomicBool,
-        wanted: bool,
-    ) -> Option<Shot> {
-        let mut bench = shop.tools.take::<Bench>();
-        self.canvas.equip(shop);
-        let pic = self.canvas.pic.clone();
+    ) -> Option<bool> {
         let passes = std::mem::take(&mut self.passes);
         let count = passes.len();
         let mut fine = true;
@@ -71,23 +67,20 @@ impl Current {
             trail.start(&self.sps, &pass.first()?.work.h, k + 1 == count);
             fine =
                 fine && pass.into_iter().all(|t| {
-                    let follow = Follow {
-                        trail,
-                        pic: &pic,
-                        stop,
-                    };
+                    let follow = Follow { trail, pic, stop };
                     let mut r = Reader::new(&t.data);
                     r.pos = t.pos;
                     let (canvas, scratch) = (&mut self.canvas, &mut bench.scratch);
                     let follow = Some(follow);
                     let (r, lost) = ([r; 3], [false; 2]);
-                    t.work.decode(&self.sps, r, lost, canvas, scratch, follow).1
+                    t.work
+                        .decode(&self.sps, (r, lost), (canvas, scratch), follow)
+                        .1
                 }) && trail.complete()
         }
-        if !fine {
-            shop.tools.give(bench);
-            return None;
-        }
+        Some(fine)
+    }
+    pub(super) fn output_shot(&self, m: &Media) -> Shot {
         let mut shot = Shot::default();
         if !self.hidden {
             shot.field = self.first_field();
@@ -95,6 +88,34 @@ impl Current {
                 shot.info = Some(Arc::new(self.inspect()))
             }
         }
+        shot
+    }
+    fn decode_picture(
+        &mut self,
+        shop: &Arc<Shop>,
+        stop: &AtomicBool,
+    ) -> Option<(Box<Bench>, Arc<frame::Picture>)> {
+        let mut bench = shop.tools.take::<Bench>();
+        self.canvas.equip(shop);
+        let pic = self.canvas.pic.clone();
+        let fine = self.decode_passes(&mut bench, &pic, stop)?;
+        if !fine {
+            shop.tools.give(bench);
+            return None;
+        }
+        Some((bench, pic))
+    }
+    /// Decode, filter and convert a frame whose slices were collected. Rows
+    /// are published as soon as they are finished.
+    pub(super) fn run(
+        mut self,
+        mut m: Media,
+        size: (usize, usize),
+        shop: &Arc<Shop>,
+        (stop, wanted): (&AtomicBool, bool),
+    ) -> Option<Shot> {
+        let (bench, pic) = self.decode_picture(shop, stop)?;
+        let mut shot = self.output_shot(&m);
         self.canvas.close(shop);
         shop.tools.give(bench);
         if self.hidden {
@@ -104,7 +125,12 @@ impl Current {
         let shop = shop.clone();
         shot.show(wanted, move || {
             let mut planar = shop.tools.take();
-            let done = draw(&sps, side, size, pic.samples.view(), &mut planar, &mut m);
+            let done = draw(
+                (&sps, side),
+                size,
+                pic.samples.view(),
+                (&mut planar, &mut m),
+            );
             shop.tools.give(planar);
             done.map(|_| m)
         })?;
@@ -114,12 +140,10 @@ impl Current {
 /// Queue the visible part of a frame for display. `side` tells which fields
 /// are present.
 pub(super) fn draw(
-    sps: &Sps,
-    side: u8,
+    (sps, side): (&Sps, u8),
     (w, h): (usize, usize),
     planes: View,
-    planar: &mut Vec<u8>,
-    m: &mut Media,
+    (planar, m): (&mut Vec<u8>, &mut Media),
 ) -> Option<()> {
     let depth = sps.depth[0].max(sps.depth[1]);
     let out = Output {
@@ -129,15 +153,7 @@ pub(super) fn draw(
         side,
         depth,
     };
-    planar.clear();
-    match planes {
-        View::Narrow(p) => out.write(p, |v, _| [v], planar),
-        View::Wide(p) => out.write(
-            p,
-            |v, k| (v << (depth - sps.depth[(k > 0) as usize])).to_le_bytes(),
-            planar,
-        ),
-    }
+    out.planar(planes, planar);
     let signal = sps.signal.unwrap_or(m.signal);
     let chroma = match sps.format {
         2 => Chroma::C422,
@@ -158,6 +174,25 @@ struct Output<'a> {
     depth: usize,
 }
 impl Output<'_> {
+    fn planar(&self, planes: View, planar: &mut Vec<u8>) {
+        let (depth, sps) = (self.depth, self.sps);
+        planar.clear();
+        match planes {
+            View::Narrow(p) => self.write(p, |v, _| [v], planar),
+            View::Wide(p) => self.write(
+                p,
+                |v, k| (v << (depth - sps.depth[(k > 0) as usize])).to_le_bytes(),
+                planar,
+            ),
+        }
+    }
+    fn source_row(&self, y: usize) -> usize {
+        match self.side {
+            1 => y & !1,
+            2 => y | 1,
+            _ => y,
+        }
+    }
     /// Write all planes as bytes.
     fn write<P: Copy, const N: usize>(
         &self,
@@ -174,12 +209,7 @@ impl Output<'_> {
             let stride = (sps.cols * 16) >> sx;
             let width = w.div_ceil(1 << sx);
             for y in 0..h.div_ceil(1 << sy) {
-                let y = (top >> sy) + y;
-                let y = match self.side {
-                    1 => y & !1,
-                    2 => y | 1,
-                    _ => y,
-                };
+                let y = self.source_row((top >> sy) + y);
                 let line = &p[y * stride + (left >> sx)..][..width];
                 let at = out.len();
                 out.resize(at + width * N, 0);
@@ -189,10 +219,14 @@ impl Output<'_> {
             }
         }
         if sps.format == 0 {
-            let level = (1usize << (self.depth - 1)).to_le_bytes();
-            for _ in 0..2 * w.div_ceil(2) * h.div_ceil(2) {
-                out.extend_from_slice(&level[..N])
-            }
+            self.neutral_chroma::<N>(out)
+        }
+    }
+    fn neutral_chroma<const N: usize>(&self, out: &mut Vec<u8>) {
+        let (w, h) = (self.w, self.h);
+        let level = (1usize << (self.depth - 1)).to_le_bytes();
+        for _ in 0..2 * w.div_ceil(2) * h.div_ceil(2) {
+            out.extend_from_slice(&level[..N])
         }
     }
 }

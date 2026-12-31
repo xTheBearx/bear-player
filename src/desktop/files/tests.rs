@@ -100,3 +100,91 @@ fn history_can_be_repaired_or_explicitly_cleared() {
     h.remember(true).unwrap();
     assert!(h.keep);
 }
+
+#[test]
+fn preferences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("history.txt");
+    // Nothing about played files is stored unless asked for.
+    let mut h = profile(dir);
+    assert!(!h.keep && h.skip);
+    h.record(Path::new("secret.mkv"), 5.);
+    h.look = Look::Light;
+    h.accent = Some(2);
+    h.size = Some(150);
+    h.channels = 6;
+    h.write().unwrap();
+    h.save().unwrap();
+    assert!(!file.exists());
+    let text = fs::read_to_string(dir.join("settings.txt")).unwrap();
+    assert!(!text.contains("secret"));
+    let mut read = profile(dir);
+    read.restore(&text).unwrap();
+    assert!(read.look == Look::Light && read.accent == Some(2) && !read.keep);
+    assert_eq!((read.size, read.channels), (Some(150), 6));
+}
+
+#[test]
+fn history_is_bounded_and_removed_on_opt_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("history.txt");
+    let mut h = profile(dir);
+    // Turned on, the list survives and stays limited.
+    h.remember(true).unwrap();
+    for i in 0..30 {
+        h.record(Path::new(&format!("{i}.wav")), i as f64)
+    }
+    h.write().unwrap();
+    let mut read = profile(dir);
+    read.restore(&fs::read_to_string(dir.join("settings.txt")).unwrap())
+        .unwrap();
+    assert!(read.keep);
+    read.list().unwrap();
+    assert_eq!(read.recent.len(), 20);
+    assert_eq!(read.recent[0].1, 29.);
+    // Turned off, it is gone.
+    read.remember(false).unwrap();
+    assert!(!file.exists() && read.recent.is_empty());
+}
+#[test]
+fn legacy_history_can_be_restored_after_invalid_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("history.txt");
+    // Lists of earlier versions had a colour in front and a skin behind.
+    fs::write(&file, "2\n12.5\tmovie.mkv\nskin=Swiss Modern\n").unwrap();
+    let mut old = profile(dir);
+    assert!(
+        old.restore("look=unknown\naccent=99\nsize=7\nchannels=5\n")
+            .is_err()
+    );
+    assert_eq!(old.channels, 0);
+    assert!(old.look == Look::Dark && old.accent.is_none() && old.size.is_none());
+    old.remember(true).unwrap();
+    assert_eq!(old.recent, [(PathBuf::from("movie.mkv"), 12.5)]);
+}
+
+#[test]
+fn decoder_consent_is_never_saved_even_after_legacy_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History {
+        file: Some(dir.path().join("history.txt")),
+        ..History::default()
+    };
+    h.restore("card=on\ndecode=on\n").unwrap();
+    h.save().unwrap();
+    let text = fs::read_to_string(h.settings().unwrap()).unwrap();
+    assert!(text.contains("card=on"));
+    assert!(!text.contains("decode="));
+}
+
+#[test]
+fn legacy_history_requires_a_footer_even_after_complete_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = profile(dir.path());
+    fs::write(dir.path().join("history.txt"), "1\n1.5\tclip.mkv\n").unwrap();
+    assert!(h.list().is_err());
+    assert!(h.recent.is_empty());
+}

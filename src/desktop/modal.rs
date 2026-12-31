@@ -132,11 +132,36 @@ fn timer_only_steps_while_polling_and_never_recurses() {
 // Exercise SDL's actual queue. EventSender cannot construct a drop in SDL2.
 #[cfg(test)]
 #[allow(unsafe_code)]
+fn send_drops(window: u32) {
+    use sdl2::sys::{self, SDL_EventType::*};
+    for (kind, text) in [
+        (SDL_DROPFILE, c"film.mkv"),
+        (SDL_DROPTEXT, c"captions"),
+        (SDL_DROPFILE, c"été.webm"),
+    ] {
+        // SAFETY: SDL owns the duplicated C string on success and
+        // rust-sdl2 frees it during polling. On failure we still own it.
+        unsafe {
+            let file = sys::SDL_strdup(text.as_ptr());
+            assert!(!file.is_null());
+            let mut event: sys::SDL_Event = std::mem::zeroed();
+            event.drop = sys::SDL_DropEvent {
+                type_: kind as u32,
+                timestamp: 0,
+                file,
+                windowID: window,
+            };
+            if sys::SDL_PushEvent(&mut event) != 1 {
+                sys::SDL_free(file.cast());
+                panic!("SDL rejected the drop")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn exercise(ctx: &sdl2::Sdl, window: u32) {
-    use sdl2::{
-        event::WindowEvent,
-        sys::{self, SDL_EventType::*},
-    };
+    use sdl2::event::WindowEvent;
     let mut pump = ctx.event_pump().unwrap();
     let events = ctx.event().unwrap();
     #[cfg(windows)]
@@ -157,32 +182,16 @@ pub fn exercise(ctx: &sdl2::Sdl, window: u32) {
                 })
                 .unwrap();
         }
-        for (kind, text) in [
-            (SDL_DROPFILE, c"film.mkv"),
-            (SDL_DROPTEXT, c"captions"),
-            (SDL_DROPFILE, c"été.webm"),
-        ] {
-            // SAFETY: SDL owns the duplicated C string on success and
-            // rust-sdl2 frees it during polling. On failure we still own it.
-            unsafe {
-                let file = sys::SDL_strdup(text.as_ptr());
-                assert!(!file.is_null());
-                let mut event: sys::SDL_Event = std::mem::zeroed();
-                event.drop = sys::SDL_DropEvent {
-                    type_: kind as u32,
-                    timestamp: 0,
-                    file,
-                    windowID: window,
-                };
-                if sys::SDL_PushEvent(&mut event) != 1 {
-                    sys::SDL_free(file.cast());
-                    panic!("SDL rejected the drop")
-                }
-            }
-        }
+        send_drops(window);
     });
     assert_eq!(draws, 0, "redraw from inside SDL event delivery");
     let batch = collect(&mut pump, &mut || {});
+    verify_batch(batch);
+}
+
+#[cfg(test)]
+fn verify_batch(batch: Vec<Event>) {
+    use sdl2::event::WindowEvent;
     assert!(batch.iter().any(|e| matches!(
         e,
         Event::Window {

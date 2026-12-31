@@ -14,41 +14,26 @@ pub struct Obu<'a> {
     /// Unit contents excluding the header, extension and length field.
     pub payload: &'a [u8],
 }
+fn layer(h: u8, data: &[u8]) -> Option<(u8, &[u8])> {
+    if h & 4 == 0 {
+        return Some((0, data));
+    }
+    let (&v, tail) = data.split_first()?;
+    (v & 7 == 0).then_some((v, tail))
+}
 impl<'a> Obu<'a> {
     /// Parse a single open bitstream unit from a bounded sample, returning
     /// the remaining units. Without an explicit length the sample ends here.
-    pub fn parse(mut data: &'a [u8]) -> Option<(Self, &'a [u8])> {
+    pub fn parse(data: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let (&h, rest) = data.split_first()?;
         if h & 0x81 != 0 {
             return None;
         }
-        data = rest;
-        let ext = if h & 4 != 0 {
-            let (&v, tail) = data.split_first()?;
-            if v & 7 != 0 {
-                return None;
-            }
-            data = tail;
-            v
+        let (ext, data) = layer(h, rest)?;
+        let (size, data) = if h & 2 != 0 {
+            leb128(data)?
         } else {
-            0
-        };
-        let size = if h & 2 != 0 {
-            let mut value = 0u64;
-            for i in 0..8 {
-                let (&v, tail) = data.split_first()?;
-                data = tail;
-                value |= ((v & 127) as u64) << (i * 7);
-                if v & 128 == 0 {
-                    break;
-                }
-                if i == 7 {
-                    return None;
-                }
-            }
-            u32::try_from(value).ok()? as usize
-        } else {
-            data.len()
+            (data.len(), data)
         };
         let (payload, remaining) = data.split_at_checked(size)?;
         Some((
@@ -104,27 +89,32 @@ pub(super) fn split(data: &[u8]) -> Option<Vec<Obu<'_>>> {
         Some(out)
     })
 }
+fn low_overhead(data: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
+    let mut rest = data;
+    let mut start = 0;
+    while let Some((obu, tail)) = Obu::parse(rest) {
+        let at = data.len() - rest.len();
+        if obu.kind == 2 && at > start {
+            out.push(start..at);
+            start = at;
+        }
+        rest = tail;
+    }
+    // What follows a cut or damaged unit is left out.
+    let end = data.len() - rest.len();
+    if end > start {
+        out.push(start..end);
+    }
+    out
+}
 /// Find the temporal units of a raw stream, either the low overhead format of
 /// Section 5 or Annex B. `Decoder::packet` accepts the units of both.
 pub fn units(data: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
-    let mut out = vec![];
-    if data.starts_with(&[0x12, 0]) {
-        let mut rest = data;
-        let mut start = 0;
-        while let Some((obu, tail)) = Obu::parse(rest) {
-            let at = data.len() - rest.len();
-            if obu.kind == 2 && at > start {
-                out.push(start..at);
-                start = at;
-            }
-            rest = tail;
-        }
-        // What follows a cut or damaged unit is left out.
-        let end = data.len() - rest.len();
-        if end > start {
-            out.push(start..end);
-        }
+    let out = if data.starts_with(&[0x12, 0]) {
+        low_overhead(data)
     } else {
+        let mut out = vec![];
         let mut start = 0;
         while let Some((n, rest)) = leb128(&data[start..]) {
             let end = data.len() - rest.len() + n;
@@ -134,7 +124,8 @@ pub fn units(data: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
             out.push(start..end);
             start = end;
         }
-    }
+        out
+    };
     (!out.is_empty()).then_some(out)
 }
 /// Size of the pictures of a temporal unit that has a sequence header.

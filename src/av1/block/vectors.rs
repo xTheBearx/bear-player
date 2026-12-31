@@ -2,20 +2,24 @@
 use super::*;
 
 impl Tile<'_, '_> {
+    fn copy_predictor(&self, stack: &Stack) -> Mv {
+        let mut pred = stack.mv[0][0];
+        if pred == Mv::default() {
+            pred = stack.mv[1][0];
+        }
+        if pred == Mv::default() {
+            let n = if self.s.sb128 { 32 } else { 16 };
+            if self.b.row < n + self.c.area.top {
+                pred.x = -((n * 4 + 256) as i16 * 8);
+            } else {
+                pred.y = -(n as i16 * 32);
+            }
+        }
+        pred
+    }
     pub(super) fn assign_mv(&mut self, stack: &Stack, index: usize) {
         if self.b.intrabc {
-            let mut pred = stack.mv[0][0];
-            if pred == Mv::default() {
-                pred = stack.mv[1][0];
-            }
-            if pred == Mv::default() {
-                let n = if self.s.sb128 { 32 } else { 16 };
-                if self.b.row < n + self.c.area.top {
-                    pred.x = -((n * 4 + 256) as i16 * 8);
-                } else {
-                    pred.y = -(n as i16 * 32);
-                }
-            }
+            let pred = self.copy_predictor(stack);
             self.b.mi.mv[0] = self.read_mv(pred, 1);
             return;
         }
@@ -49,6 +53,13 @@ impl Tile<'_, '_> {
             x: v[1] as i16,
         }
     }
+    fn vector_bits(sym: &mut Symbols, bits: &mut [[u16; 3]]) -> usize {
+        let mut v = 0;
+        for (i, bit) in bits.iter_mut().enumerate() {
+            v |= (sym.flag(bit) as usize) << i;
+        }
+        v
+    }
     fn mv_component(&mut self, ctx: usize, comp: usize) -> i32 {
         let (sym, d) = (&mut self.c.sym, &mut self.c.cdf.mv[ctx]);
         let (integer, precise) = (self.h.integer_mv, self.h.high_precision);
@@ -65,11 +76,7 @@ impl Tile<'_, '_> {
             }
             bit << 3
         } else {
-            let mut v = 0;
-
-            for (i, bit) in d.bit[comp][..class].iter_mut().enumerate() {
-                v |= (sym.flag(bit) as usize) << i;
-            }
+            let v = Self::vector_bits(sym, &mut d.bit[comp][..class]);
             if !integer {
                 fr = sym.read(&mut d.fr[comp]);
             }

@@ -6,6 +6,28 @@ impl Tile<'_, '_> {
     pub(super) fn inter_frame_info(&mut self) {
         let h = self.h;
         self.inter_segment(true);
+        self.read_skip_mode();
+        if !self.b.mi.skip_mode {
+            self.read_skip();
+        }
+        if !h.seg_pre_skip {
+            self.inter_segment(false);
+        }
+        self.b.lossless = h.lossless[self.b.mi.segment as usize];
+        self.read_cdef();
+        self.read_block_deltas();
+        self.b.mi.inter = self.read_is_inter();
+        if self.b.mi.inter {
+            self.inter_block_info();
+        } else {
+            let ctx = SIZE_GROUP[self.b.mi.size as usize] as usize;
+            self.b.mi.mode = self.c.sym.read(&mut self.c.cdf.y_mode[ctx]) as u8;
+            self.intra_info();
+        }
+    }
+
+    fn read_skip_mode(&mut self) {
+        let h = self.h;
         if let Some(refs) = h.skip_mode
             && [SEG_SKIP, SEG_REF, SEG_GLOBALMV]
                 .iter()
@@ -20,17 +42,10 @@ impl Tile<'_, '_> {
                 self.b.mi.refs = refs.map(|v| v as i8);
             }
         }
-        if !self.b.mi.skip_mode {
-            self.read_skip();
-        }
-        if !h.seg_pre_skip {
-            self.inter_segment(false);
-        }
-        self.b.lossless = h.lossless[self.b.mi.segment as usize];
-        self.read_cdef();
-        self.read_block_deltas();
+    }
+    fn read_is_inter(&mut self) -> bool {
         let intra = |m: &Mi| m.refs[0] <= 0;
-        self.b.mi.inter = if self.b.mi.skip_mode {
+        if self.b.mi.skip_mode {
             true
         } else if let Some(r) = self.feature(SEG_REF) {
             r != 0
@@ -47,13 +62,6 @@ impl Tile<'_, '_> {
                 _ => 0,
             };
             self.c.sym.flag(&mut self.c.cdf.is_inter[ctx])
-        };
-        if self.b.mi.inter {
-            self.inter_block_info();
-        } else {
-            let ctx = SIZE_GROUP[self.b.mi.size as usize] as usize;
-            self.b.mi.mode = self.c.sym.read(&mut self.c.cdf.y_mode[ctx]) as u8;
-            self.intra_info();
         }
     }
     fn inter_block_info(&mut self) {
@@ -63,8 +71,20 @@ impl Tile<'_, '_> {
         let refs = self.b.mi.refs;
         let compound = refs[1] > 0;
         let stack = self.find_mv_stack();
+        let mode = self.inter_mode(&stack, compound);
+        self.b.mi.mode = mode;
+        let index = self.reference_index(&stack, mode);
+        self.assign_mv(&stack, index);
+        self.interintra();
+        self.motion_mode();
+        self.compound_type();
+
+        self.interpolation(refs, mode, compound);
+    }
+
+    fn inter_mode(&mut self, stack: &Stack, compound: bool) -> u8 {
         let d = &mut self.c.cdf;
-        let mode = if self.b.mi.skip_mode {
+        if self.b.mi.skip_mode {
             NEAREST_NEAREST
         } else if self.h.seg[self.b.mi.segment as usize][SEG_SKIP].is_some()
             || self.h.seg[self.b.mi.segment as usize][SEG_GLOBALMV].is_some()
@@ -81,71 +101,76 @@ impl Tile<'_, '_> {
             NEAREST
         } else {
             NEAR
-        };
-        self.b.mi.mode = mode;
+        }
+    }
+    fn reference_index(&mut self, stack: &Stack, mode: u8) -> usize {
+        let d = &mut self.c.cdf;
         let near = matches!(mode, NEAR | NEAR_NEAR | NEAR_NEW | NEW_NEAR);
         let mut index = near as usize;
         if near || matches!(mode, NEW | NEW_NEW) {
             let first = index;
             for i in first..first + 2 {
-                if stack.count > i + 1 {
-                    if !self.c.sym.flag(&mut d.drl_mode[stack.drl_ctx(i)]) {
-                        index = i;
-                        break;
-                    }
-                    index = i + 1;
+                if stack.count <= i + 1 {
+                    continue;
                 }
+                if !self.c.sym.flag(&mut d.drl_mode[stack.drl_ctx(i)]) {
+                    index = i;
+                    break;
+                }
+                index = i + 1;
             }
         }
-        self.assign_mv(&stack, index);
-        self.interintra();
-        self.motion_mode();
-        self.compound_type();
-
-        self.interpolation(refs, mode, compound);
+        index
+    }
+    fn filter_needed(&self, refs: [i8; 2], mode: u8) -> bool {
+        let h = self.h;
+        let large = self.b.w4.min(self.b.h4) >= 2;
+        let kind = |i: usize| h.gm[refs[i].max(0) as usize].0;
+        if self.b.mi.skip_mode || self.b.motion == Motion::Warped {
+            false
+        } else if large && mode == GLOBAL {
+            kind(0) == 1
+        } else if large && mode == GLOBAL_GLOBAL {
+            kind(0) == 1 || kind(1) == 1
+        } else {
+            true
+        }
     }
     fn interpolation(&mut self, refs: [i8; 2], mode: u8, compound: bool) {
         let h = self.h;
         self.b.mi.filter = [h.filter; 2];
         if h.filter == SWITCHABLE {
             self.b.mi.filter = [0; 2];
-            let large = self.b.w4.min(self.b.h4) >= 2;
-            let kind = |i: usize| h.gm[refs[i].max(0) as usize].0;
-            let needed = if self.b.mi.skip_mode || self.b.motion == Motion::Warped {
-                false
-            } else if large && mode == GLOBAL {
-                kind(0) == 1
-            } else if large && mode == GLOBAL_GLOBAL {
-                kind(0) == 1 || kind(1) == 1
-            } else {
-                true
-            };
-            if needed {
-                let dual = self.s.dual_filter;
-                for dir in 0..1 + dual as usize {
-                    let kind = |m: &Option<Mi>| match m {
-                        Some(m) if m.refs.contains(&refs[0]) => m.filter[dir],
-                        _ => 3,
-                    };
-                    let (l, a) = (kind(&self.before), kind(&self.above));
-                    let ctx = if l == a {
-                        l
-                    } else if l == 3 {
-                        a
-                    } else if a == 3 {
-                        l
-                    } else {
-                        3
-                    } as usize
-                        + (dir * 2 + compound as usize) * 4;
-                    self.b.mi.filter[dir] =
-                        self.c.sym.read(&mut self.c.cdf.interp_filter[ctx]) as u8;
-                }
-                if !dual {
-                    self.b.mi.filter[1] = self.b.mi.filter[0];
-                }
+            if !self.filter_needed(refs, mode) {
+                return;
+            }
+            let dual = self.s.dual_filter;
+            for dir in 0..1 + dual as usize {
+                let ctx = self.filter_context(refs[0], dir, compound);
+                self.b.mi.filter[dir] = self.c.sym.read(&mut self.c.cdf.interp_filter[ctx]) as u8;
+            }
+            if !dual {
+                self.b.mi.filter[1] = self.b.mi.filter[0];
             }
         }
+    }
+
+    fn filter_context(&self, reference: i8, dir: usize, compound: bool) -> usize {
+        let kind = |m: &Option<Mi>| match m {
+            Some(m) if m.refs.contains(&reference) => m.filter[dir],
+            _ => 3,
+        };
+        let (l, a) = (kind(&self.before), kind(&self.above));
+        (if l == a {
+            l
+        } else if l == 3 {
+            a
+        } else if a == 3 {
+            l
+        } else {
+            3
+        } as usize)
+            + (dir * 2 + compound as usize) * 4
     }
     pub(super) fn interintra(&mut self) {
         let size = self.b.mi.size as usize;
@@ -170,18 +195,23 @@ impl Tile<'_, '_> {
             }
         }
     }
-    fn motion_mode(&mut self) {
+    fn fixed_motion(&self) -> bool {
         let h = self.h;
         let b = &self.b;
         let r = b.mi.refs[0] as usize;
         let global = matches!(b.mi.mode, GLOBAL | GLOBAL_GLOBAL);
-        if b.mi.skip_mode
+        b.mi.skip_mode
             || !h.motion_switchable
             || b.w4.min(b.h4) < 2
             || !h.integer_mv && global && h.gm[r].0 > 1
             || b.mi.refs[1] >= 0
             || !self.overlappable()
-        {
+    }
+    fn motion_mode(&mut self) {
+        let h = self.h;
+        let b = &self.b;
+        let r = b.mi.refs[0] as usize;
+        if self.fixed_motion() {
             return;
         }
         let size = b.mi.size as usize;
@@ -202,6 +232,19 @@ impl Tile<'_, '_> {
             }
         }
     }
+
+    fn compound_context(&self, used: fn(&Mi) -> bool, far: usize) -> usize {
+        let neighbours = [self.above, self.before];
+        neighbours
+            .iter()
+            .flatten()
+            .map(|m| match m.refs {
+                [_, 1..=7] => used(m) as usize,
+                [7, _] => far,
+                _ => 0,
+            })
+            .sum()
+    }
     fn compound_type(&mut self) {
         self.b.mi.compound_idx = true;
         let refs = self.b.mi.refs;
@@ -209,21 +252,9 @@ impl Tile<'_, '_> {
             return;
         }
         let size = self.b.mi.size as usize;
-        let neighbours = [self.above, self.before];
-        let ctx = |used: fn(&Mi) -> bool, far: usize| -> usize {
-            neighbours
-                .iter()
-                .flatten()
-                .map(|m| match m.refs {
-                    [_, 1..=7] => used(m) as usize,
-                    [7, _] => far,
-                    _ => 0,
-                })
-                .sum()
-        };
         let mut group = false;
         if self.s.masked {
-            let ctx = ctx(|m| m.group_idx, 3).min(5);
+            let ctx = self.compound_context(|m| m.group_idx, 3).min(5);
             group = self.c.sym.flag(&mut self.c.cdf.comp_group_idx[ctx]);
         }
         self.b.mi.group_idx = group;
@@ -231,13 +262,18 @@ impl Tile<'_, '_> {
             if self.s.jnt_comp {
                 let equal =
                     self.distance[refs[0] as usize].abs() == self.distance[refs[1] as usize].abs();
-                let ctx = ctx(|m| m.compound_idx, 1) + equal as usize * 3;
+                let ctx = self.compound_context(|m| m.compound_idx, 1) + equal as usize * 3;
                 if !self.c.sym.flag(&mut self.c.cdf.compound_idx[ctx]) {
                     self.b.mi.compound_idx = false;
                     self.b.compound = Compound::Distance;
                 }
             }
-        } else if WEDGE_BITS[size] > 0 && !self.c.sym.flag(&mut self.c.cdf.compound_type[size]) {
+        } else {
+            self.masked_compound(size);
+        }
+    }
+    fn masked_compound(&mut self, size: usize) {
+        if WEDGE_BITS[size] > 0 && !self.c.sym.flag(&mut self.c.cdf.compound_type[size]) {
             self.b.compound = Compound::Wedge;
             self.b.wedge = self.c.sym.read(&mut self.c.cdf.wedge_index[size]);
             self.b.wedge_sign = self.c.sym.bit();
