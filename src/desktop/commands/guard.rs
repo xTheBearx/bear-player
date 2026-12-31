@@ -2,9 +2,12 @@
 use super::*;
 
 pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
-    use Menu::{Help, Updates};
+    use Action::{CancelDecoder, Consent};
+    use Menu::{Decoder, Help, Updates};
     match action {
         Action::Scan => menu != Some(Menu::Files),
+        Action::Decode => menu != Some(Menu::Video),
+        Consent(id, _) | CancelDecoder(id) => menu != Some(Decoder(id)),
         Action::CheckUpdate => !matches!(menu, Some(Help | Updates)),
         Action::Repair(choice) => !choice.shown(menu),
         _ => false,
@@ -20,5 +23,26 @@ fn only_help_and_check_again_can_start_update_checks() {
     }
     for menu in [None, Some(Files), Some(About), Some(Guide)] {
         assert!(stale(Action::CheckUpdate, menu));
+    }
+}
+
+#[test]
+fn decoder_approval_requires_the_current_prompt() {
+    let video = Some(Menu::Video);
+    let current = Some(Menu::Decoder(42));
+    assert_eq!(view::home(Menu::Decoder(42)), Menu::Video);
+    assert!(!stale(Action::Decode, video));
+    assert!(stale(Action::Decode, current));
+    assert!(stale(Action::Decode, None));
+    let actions = [
+        Action::Consent(42, false),
+        Action::Consent(42, true),
+        Action::CancelDecoder(42),
+    ];
+    for action in actions {
+        assert!(!stale(action, current));
+        for menu in [None, video, Some(Menu::Decoder(41))] {
+            assert!(stale(action, menu));
+        }
     }
 }

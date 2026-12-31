@@ -1,13 +1,10 @@
-//! Ask for a ten-bit OpenGL window only on a configured HDR10 desktop.
+//! Choose a video-capable renderer before opening the first file.
 use super::*;
 use sdl2::{VideoSubsystem, video::Window};
 
 pub(super) fn create(video: &VideoSubsystem) -> Result<Window, String> {
     #[cfg(windows)]
-    if sharing_enabled()
-        && !engine::isolated::enabled()
-        && sdl2::hint::get("SDL_RENDER_DRIVER").is_none()
-    {
+    if sharing_enabled() && sdl2::hint::get("SDL_RENDER_DRIVER").is_none() {
         sdl2::hint::set("SDL_RENDER_DRIVER", "direct3d11");
     }
     let (w, h) = desktop::zoom::first(video);

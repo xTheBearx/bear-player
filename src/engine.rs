@@ -33,6 +33,8 @@ use std::sync::{
 pub(crate) use tests::exercise;
 type OpenResult = Result<Playback, String>;
 struct Request {
+    /// An explicit foreground grant, never inherited by auxiliary readers.
+    hardware: bool,
     page: Option<usize>,
     region: Option<[usize; 4]>,
     slide: f64,
@@ -479,9 +481,14 @@ impl Playback {
             *data = rgb
         }
     }
+    /// Report the decoder that produced this item, even after policy changes.
+    pub fn isolated(&self) -> bool {
+        self.metadata.isolated
+    }
+
     /// Let the graphics card decode the video if it can.
     pub fn decode_on_card(&mut self, on: bool) {
-        self.wish.lock().unwrap().decode = on
+        self.wish.lock().unwrap().decode = on && !self.isolated()
     }
     /// The graphics card that decoded the last picture, if one did.
     pub fn device(&self) -> Option<String> {

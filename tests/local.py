@@ -57,7 +57,8 @@ DOCKER = (
 ISOLATED = (
     "cargo build --locked --release --bin bear-player && "
     'BEAR_TEST_WORKER="$(realpath "${CARGO_TARGET_DIR:-target}/release/bear-player")" '
-    "cargo test --release --locked --bin bear-player isolated::process_tests -- --ignored"
+    "cargo test --release --locked --bin bear-player -- "
+    "--ignored --test-threads=1 isolated::process_tests desktop::decoder::tests"
 )
 DESIGN = pathlib.Path(os.getenv("BEAR_DESIGN", ROOT.parent / "bear-design"))
 STEPS = [

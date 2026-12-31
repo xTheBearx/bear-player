@@ -17,6 +17,7 @@ mod capture;
 #[allow(unsafe_code)]
 mod card;
 mod compare;
+mod decoder;
 mod deinterlace;
 mod dials;
 pub mod files;
@@ -96,6 +97,7 @@ enum Menu {
     Find,
     Align,
     Video,
+    Decoder(u64),
     Chapters,
     Color,
     Size,
@@ -192,6 +194,8 @@ enum Action {
     Remember(bool),
     Card,
     Decode,
+    Consent(u64, bool),
+    CancelDecoder(u64),
     SkipMissing,
     Group(usize),
     FileType(usize),
@@ -213,6 +217,7 @@ enum Action {
 }
 #[derive(Default)]
 pub struct Desktop {
+    decoder: decoder::Decoder,
     defaults: associations::Picker,
     updates: updates::Updates,
     disc: Vec<bear_player::dvd::Destination>,
@@ -316,23 +321,6 @@ pub struct Desktop {
     told: Option<(Instant, [f32; 31])>,
 }
 impl Player {
-    /// The details of the file, and what decodes its video.
-    fn facts(&self) -> Option<bear_player::Details> {
-        let mut d = self.loader.details()?.clone();
-        let m = self.media.as_ref().filter(|m| m.video);
-        if self.ui.history.decode
-            && let Some(m) = m
-            && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
-        {
-            let device = m.device().unwrap_or("Processor".into());
-            // Before the long rows about the encoder.
-            let names = ["Codec", "Profile"];
-            let at = s.rows.iter().rposition(|r| names.contains(&r.0.as_str()));
-            s.rows
-                .insert(at.map_or(0, |i| i + 1), ("Decoded by".into(), device))
-        }
-        Some(d)
-    }
     pub(super) fn clear_preview(&mut self) {
         self.ui.sidecars.cancel();
         self.ui.capture.clear_preview();
@@ -745,6 +733,7 @@ impl Player {
             open,
             Menu::Network
                 | Menu::Playlist
+                | Menu::Decoder(_)
                 | Menu::Find
                 | Menu::Align
                 | Menu::Sound
@@ -801,7 +790,7 @@ impl Player {
                 self.start(self.idx, false);
                 return;
             }
-            self.loader.open(p, self.ui.audio_index, false)
+            self.reopen_video(p, self.ui.audio_index)
         }
     }
     pub(super) fn watch_growth(&mut self, m: &Playback) {

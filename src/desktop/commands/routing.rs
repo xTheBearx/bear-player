@@ -22,6 +22,7 @@ impl Player {
             A::Segment => self.segment_export(),
             A::Analyze(value) => self.analysis_change(value),
             A::Report => self.export_report(c)?,
+            A::Consent(id, session) => self.allow_decoder(id, session),
             A::Menu(m) => self.open_menu(m, previous.0),
             _ => return self.route_controls(a, c, previous),
         }
@@ -87,6 +88,7 @@ impl Player {
 
     fn route_queue(&mut self, a: Action, c: &mut WindowCanvas) -> Output {
         match a {
+            A::CancelDecoder(_) => self.ui.menu = Some(Menu::Video),
             A::SelectLook(_)
             | A::Accent(_)
             | A::Size(_)
@@ -185,9 +187,7 @@ impl Player {
         self.ui.preload.cancel();
         self.ui.analysis.reset();
         self.ui.capture.clear_preview();
-        if let Some(path) = self.list.get(self.idx) {
-            self.loader.reopen_pending(path);
-        }
+        self.scan_policy_changed(enabled);
         self.msg = if enabled {
             "Scan before playback is on for this session"
         } else {

@@ -6,6 +6,7 @@ use M::{About, Guide, Help, Updates};
 use dials::{Dial, Side};
 use files::Dialog as D;
 
+mod decoder;
 mod help;
 mod lists;
 mod repair;
@@ -22,8 +23,8 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
             caption_rows(menu, p, &mut items)
         }
         M::Chapters | M::Disc => disc_rows(menu, p, &mut items),
-        M::Video if p.is_photo() => items = p.image_rows(),
-        M::Video => video_rows(p, &mut items),
+        M::Video => items = video_rows(p),
+        M::Decoder(id) => items = decoder::prompt(id, p.can_trust_file()),
         M::Size | M::Color => appearance_rows(menu, p, &mut items),
         M::Sound | M::Defaults => return items,
         _ => source_rows(menu, p, &mut items, b.f),
@@ -339,7 +340,21 @@ fn disc_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
     }
 }
 
-fn video_rows(p: &Player, items: &mut Vec<Row>) {
+fn video_rows(p: &Player) -> Vec<Row> {
+    let photo = p.is_photo();
+    let mut items = if photo {
+        p.image_rows()
+    } else {
+        let mut tools = Vec::new();
+        video_tools(p, &mut tools);
+        tools
+    };
+    let graphics = !photo && p.ui.card != bear_player::Card::Nothing;
+    decoder::append(&mut items, graphics, p.ui.history.card, p.decoder_on());
+    items
+}
+
+fn video_tools(p: &Player, items: &mut Vec<Row>) {
     let ui = &p.ui;
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     if p.list
@@ -365,6 +380,10 @@ fn video_rows(p: &Player, items: &mut Vec<Row>) {
         Key(K::I),
     );
     item("Picture", Keep);
+    picture_rows(ui, items);
+}
+
+fn picture_rows(ui: &Desktop, items: &mut Vec<Row>) {
     items.extend(ui.picture.menu());
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     item(
@@ -379,14 +398,6 @@ fn video_rows(p: &Player, items: &mut Vec<Row>) {
         item(name, Slide(Dial::Tone(i)))
     }
     item("Reset picture", Adjust(picture::Adjustment::Reset));
-    if ui.card != bear_player::Card::Nothing {
-        item("Graphics card", Keep);
-        items.push(("Colours on the graphics card".into(), Card, ui.history.card));
-        items.push(decode_option(
-            crate::engine::isolated::enabled(),
-            ui.history.decode,
-        ))
-    }
 }
 
 fn appearance_rows(menu: M, p: &Player, items: &mut Vec<Row>) {

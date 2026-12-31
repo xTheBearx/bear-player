@@ -25,6 +25,26 @@ const MAX_PICTURES: usize = 4_000_000;
 /// How often the parent asks whether all of the file has been read.
 const ASK: Duration = Duration::from_millis(250);
 
+// A menu decision supersedes a legacy compatibility launch. Nothing
+// here can grant access to other decoder jobs or change a future launch.
+static RESTRICT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn restrict() {
+    RESTRICT.store(true, Ordering::Release);
+}
+
+pub(crate) fn local_file(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    !name.contains("://")
+        && !name.starts_with("//")
+        && !name.starts_with(r"\\")
+        && !bear_player::network::remote(path)
+}
+
+pub(crate) fn required(hardware: bool) -> bool {
+    crate::antivirus::enabled() || (!hardware && enabled())
+}
+
 pub(crate) fn enabled() -> bool {
     // A Rust unit-test harness has no application main. Integration runs
     // supply the real binary. Installed binaries ignore that test variable.
@@ -32,7 +52,9 @@ pub(crate) fn enabled() -> bool {
     if std::env::var_os("BEAR_TEST_WORKER").is_none() {
         return false;
     }
-    crate::antivirus::enabled() || !std::env::args_os().any(|s| s == "--compatibility")
+    crate::antivirus::enabled()
+        || RESTRICT.load(Ordering::Acquire)
+        || !std::env::args_os().any(|s| s == "--compatibility")
 }
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid decoder response")
@@ -738,6 +760,7 @@ pub(super) fn load(job: &Request, report: &Mutex<Option<Arc<Details>>>, more: bo
         layout = Layout::new(&desc)?;
         let timeline = read_timeline(r, open.end)?;
         let (mut state, commands, stop) = Playback::channel(desc, timeline, vec![]);
+        state.metadata.isolated = true;
         state.replay = open.replay.clamp(-100., 100.);
         if open.soon {
             let (tx, facts) = mpsc::channel();

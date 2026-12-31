@@ -211,8 +211,6 @@ pub struct History {
     pub skip: bool,
     /// The graphics card may convert colours.
     pub card: bool,
-    /// The graphics card may decode video.
-    pub decode: bool,
     /// Size of the interface in percent, or as large as the desktop says.
     pub(super) size: Option<usize>,
     /// Channels of the sound, or none for as many as there are speakers.
@@ -230,7 +228,6 @@ impl Default for History {
             keep: false,
             skip: true,
             card: true,
-            decode: false,
             size: None,
             channels: 0,
             leftover: false,
@@ -283,7 +280,6 @@ impl History {
                 ("recent", v) => self.keep = v == "on",
                 ("skip", v) => self.skip = v != "off",
                 ("card", v) => self.card = v != "off",
-                ("decode", v) => self.decode = v == "on",
                 ("channels", v) => {
                     self.channels = v
                         .parse()
@@ -348,12 +344,11 @@ impl History {
         fs::create_dir_all(path.parent().unwrap())?;
         let on = |v| if v { "on" } else { "off" };
         let mut s = format!(
-            "look={}\nrecent={}\nskip={}\ncard={}\ndecode={}\n",
+            "look={}\nrecent={}\nskip={}\ncard={}\n",
             self.look.name(),
             on(self.keep),
             on(self.skip),
-            on(self.card),
-            on(self.decode)
+            on(self.card)
         );
         if let Some(i) = self.accent {
             s.push_str(&format!("accent={i}\n"))
@@ -438,4 +433,18 @@ fn preferences() {
     old.remember(true).unwrap();
     assert_eq!(old.recent, [(PathBuf::from("movie.mkv"), 12.5)]);
     fs::remove_dir_all(dir).unwrap()
+}
+
+#[test]
+fn decoder_consent_is_never_saved_even_after_legacy_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History {
+        file: Some(dir.path().join("history.txt")),
+        ..History::default()
+    };
+    h.restore("card=on\ndecode=on\n");
+    h.save().unwrap();
+    let text = fs::read_to_string(h.settings().unwrap()).unwrap();
+    assert!(text.contains("card=on"));
+    assert!(!text.contains("decode="));
 }

@@ -8,6 +8,7 @@ const PLAY_INTERVAL: usize = 4; // Five seconds per picture.
 
 impl Player {
     pub(crate) fn reset_track(&mut self) {
+        self.leave_video();
         self.ui.tiles.reset();
         self.ui.analysis.reset();
         self.clear_preview();

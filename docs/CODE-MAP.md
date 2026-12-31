@@ -17,6 +17,7 @@
 | Change photo zoom, pan or transparency | `src/desktop/picture/photo.rs`, `src/desktop/picture/pixels.rs`, `src/desktop/events.rs` and `src/desktop/exercise/slides.rs` |
 | Preserve image precision through playback and export | `src/engine/isolated/photo.rs`, `src/engine/pictures.rs`, `src/desktop/capture.rs` and `src/png.rs` |
 | Load animation windows or a native photo region | `src/photos/animation.rs`, `src/photos/region.rs`, `src/desktop/tiles.rs` and `tests/photos/limits.rs` |
+| Change decoder isolation or hardware consent | `src/desktop/decoder.rs`, `src/desktop/view/menus/decoder.rs`, `src/engine/startup.rs` and `src/engine/isolated.rs`, tested in `src/desktop/decoder/tests.rs` |
 | Share video surfaces on Linux | `src/hardware/direct.rs`, `src/hardware/vaapi/export.rs`, `src/engine/direct.rs` and `src/desktop/card/opengl/dma.rs` |
 | Share video textures on Windows | `src/hardware/sharing.rs`, `src/hardware/d3d11/shared.rs`, `src/desktop/card/direct3d11/shared.rs` and `src/desktop/card/direct3d11/playback.rs` |
 | Manage still colors and display precision | `src/photos/colors.rs`, `src/desktop/card/deep.rs` and `src/desktop/view/deep.rs` |
@@ -197,6 +198,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/commands/routing.rs`](../src/desktop/commands/routing.rs) | Route desktop commands and keep popup selection in sync. |
 | [`src/desktop/commands.rs`](../src/desktop/commands.rs) | Apply a desktop action and keep menu state in sync. |
 | [`src/desktop/compare.rs`](../src/desktop/compare.rs) | A second worker shares the primary media clock. |
+| [`src/desktop/decoder/tests.rs`](../src/desktop/decoder/tests.rs) | Prove that grants end, queued opens are replaced and isolation returns. |
+| [`src/desktop/decoder.rs`](../src/desktop/decoder.rs) | Scope hardware decoding consent to the foreground file or this session. |
 | [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
@@ -251,6 +254,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
 | [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse a shared GPU surface across redraws and while waiting for a seek. |
+| [`src/desktop/view/menus/decoder.rs`](../src/desktop/view/menus/decoder.rs) | Offer a temporary decoder choice without changing GPU colour conversion. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
 | [`src/desktop/view/menus/lists.rs`](../src/desktop/view/menus/lists.rs) | Build queue, playback and recovery menus. |
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
@@ -352,7 +356,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/main/tests.rs`](../src/main/tests.rs) | Exercise transport commands and audio devices through dummy SDL drivers. |
 | [`src/main/transport.rs`](../src/main/transport.rs) | Drive the audio queue, position and input controls on the SDL thread. |
 | [`src/main/video.rs`](../src/main/video.rs) | Match video delivery to the current renderer and picture effects. |
-| [`src/main/window.rs`](../src/main/window.rs) | Ask for a ten-bit OpenGL window only on a configured HDR10 desktop. |
+| [`src/main/window.rs`](../src/main/window.rs) | Choose a video-capable renderer before opening the first file. |
 | [`src/main.rs`](../src/main.rs) | Start the SDL desktop player and connect commands to its playback state. |
 | [`src/mc.rs`](../src/mc.rs) | Motion compensation with filters of 8 taps, shared by VP8 and VP9. |
 | [`src/mdct.rs`](../src/mdct.rs) | Modified discrete cosine transforms of any even length whose half factors into two, three and five. |

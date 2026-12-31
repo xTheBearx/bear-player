@@ -217,19 +217,7 @@ fn fullscreen(p: &mut Player, c: &mut WindowCanvas, font: &Font, surface: &mut v
     );
     press(p, c, &|a| matches!(a, Action::Details));
     view::present(surface, c, font, p).unwrap();
-    p.action(Action::Decode, c).unwrap();
-    if crate::engine::isolated::enabled() {
-        assert!(!p.ui.history.decode);
-        assert_eq!(p.msg, view::DECODE_UNAVAILABLE);
-        p.msg.clear();
-    } else {
-        p.wait_ready();
-        // Such video is not for a card, if there is one.
-        let facts = p.facts().unwrap();
-        assert_eq!(facts.get("Video", "Decoded by"), Some("Processor"));
-        p.action(Action::Decode, c).unwrap();
-        p.wait_ready();
-    }
+    super::decoder::exercise(p, c, font, surface);
     p.action(Action::Hide, c).unwrap();
     assert_eq!(p.facts().unwrap().get("Video", "Decoded by"), None);
     assert!(p.ui.buttons.iter().any(|b| matches!(b.1, Action::Copy)));

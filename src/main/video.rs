@@ -12,11 +12,8 @@ fn sharing(m: &mut Playback, card: Option<Card>, ui: &Desktop) -> Option<bool> {
     };
     #[cfg(windows)]
     let supported = ui.d3d11 && window::sharing_enabled();
-    let on = card == Some(Card::Any)
-        && ui.history.decode
-        && ui.picture.aligned()
-        && !engine::isolated::enabled()
-        && supported;
+    let available = !m.isolated() && ui.picture.aligned() && supported;
+    let on = available && card == Some(Card::Any);
     m.prefer_direct(on);
     m.direct.as_ref().map(|_| !on)
 }
@@ -44,7 +41,6 @@ impl Player {
             self.ui.health.ready();
             let card = card.filter(|_| !self.ui.adaptive.wanted(m.first_field));
             m.keep_planes(card.unwrap_or_default());
-            m.decode_on_card(self.ui.history.decode);
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(retry) = sharing(m, card, &self.ui) {
                 if retry {

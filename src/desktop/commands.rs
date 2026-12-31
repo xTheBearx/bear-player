@@ -9,10 +9,6 @@ impl Player {
         if guard::stale(a, self.ui.menu) {
             return Ok(());
         }
-        if matches!(a, Action::Decode) && crate::engine::isolated::enabled() {
-            self.msg = view::DECODE_UNAVAILABLE.into();
-            return Ok(());
-        }
         let page = self.ui.page;
         let old = self.ui.menu.take();
         self.ui.page = 0;
@@ -136,7 +132,7 @@ impl Player {
             }
             Action::Audio(i) => {
                 if let Some(p) = self.list.get(self.idx) {
-                    self.loader.open(p.clone(), i, false);
+                    self.reopen_video(p.clone(), i);
                 }
             }
 
@@ -159,20 +155,7 @@ impl Player {
                 self.ui.menu = Some(Menu::Video);
                 self.store()
             }
-            Action::Decode => {
-                self.ui.history.decode = !self.ui.history.decode;
-                self.ui.menu = Some(Menu::Video);
-                self.ui.page = page;
-                if let Some(m) = &mut self.media {
-                    m.decode_on_card(self.ui.history.decode)
-                }
-                if self.media.as_ref().is_some_and(|m| m.video && !m.live) {
-                    // What is there was still decoded the other way.
-                    self.seek(self.pos)
-                }
-                self.store()
-            }
-
+            Action::Decode => self.toggle_decoder(page),
             _ => unreachable!("wrong video_action action"),
         }
     }

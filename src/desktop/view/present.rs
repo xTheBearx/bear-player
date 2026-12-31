@@ -289,8 +289,7 @@ fn palette(ui: &Desktop) -> Theme {
 }
 
 fn hide_controls(ui: &Desktop) -> bool {
-    let modal = matches!(ui.menu, Some(Menu::Playlist | Menu::Preferences(_)));
-    ui.hidden && !modal
+    ui.hidden && !ui.menu.is_some_and(modal)
 }
 
 pub(in crate::desktop) fn present(
@@ -362,7 +361,7 @@ pub(in crate::desktop) fn present(
             b.sound(x, below, h, p);
         }
         Some(menu) => {
-            if matches!(menu, Menu::Playlist | Menu::Preferences(_)) {
+            if modal(menu) {
                 titles.clear()
             }
             let items = menus::rows(menu, p, &b, frame.show);
@@ -404,7 +403,7 @@ impl Popup {
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
         let tallness = items.iter().enumerate().map(|(i, r)| tall(r, i == 0));
         let tallness = tallness.sum::<i32>() + 8;
-        if matches!(menu, M::Preferences(_)) {
+        if matches!(menu, M::Preferences(_) | M::Decoder(_)) {
             let wide = (w - 20).min(438);
             return ((w - wide) / 2, ((h - tallness) / 2).max(8), wide);
         }
@@ -440,8 +439,8 @@ impl Popup {
         let ui = &p.ui;
         let (x, y, wide) = self.position(b, ui, &items);
         let (page, rows) = page_range(ui, &items, h - y - 14);
-        use Action::{Beside, Hide};
-        b.buttons.push((rect(0, 0, w, h), Hide));
+        use Action::Beside;
+        b.buttons.push((rect(0, 0, w, h), dismiss_action(menu)));
 
         if menu == Menu::Disc {
             disc(b, ui, surface, (x, h), menu_changed)
@@ -652,10 +651,11 @@ fn hidden_playback_controls_do_not_hide_preferences_or_confirmation() {
         ..Desktop::default()
     };
     assert!(hide_controls(&ui));
-    ui.menu = Some(Menu::Preferences(preferences::Page::Main));
-    assert!(!hide_controls(&ui));
-    ui.menu = Some(Menu::Playlist);
-    assert!(!hide_controls(&ui));
+    let settings = Menu::Preferences(preferences::Page::Main);
+    for menu in [settings, Menu::Playlist, Menu::Decoder(17)] {
+        ui.menu = Some(menu);
+        assert!(!hide_controls(&ui));
+    }
     ui.history.look = Look::Contrast;
     assert_eq!(palette(&ui).ink, Color::WHITE);
 }

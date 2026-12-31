@@ -47,9 +47,17 @@ On Windows you can also download `bear-player.exe` and run it without installing
 
 **Optional antivirus check.** Before opening a file, choose **File → Scan before playback**. This turns on scanning for this session using Microsoft Defender on Windows or ClamAV on Linux. Keep the scanner and its definitions up to date. If the scanner is missing, reports a threat or can't complete the scan, playback is blocked. On Linux this includes files larger than 2,047 MiB.
 
-**What’s covered.** Ordinary files and completed web downloads use the restricted decoder. Live streams and DVD titles play outside it. You can't open them while scanning is on. Separate subtitles, playlists and repairs are handled outside the decoder and aren't covered by the playback scan.
+**What’s covered.** By default, ordinary files and completed web downloads use the restricted decoder. Live streams and DVD titles play outside it. You can't open them while scanning is on. Separate subtitles, playlists and repairs are handled outside the decoder and aren't covered by the playback scan.
 
-**Compatibility mode.** Isolation needs Windows AppContainer support or Linux system call filtering. Starting Bear Player with `--compatibility` turns off decoder isolation and its limits and makes hardware decoding available. Use it only with trusted media. While scanning is on, new files always use the restricted decoder.
+**Hardware decoding.** [The Video menu](#hardware-decoding) lets you
+turn off isolation temporarily for trusted local video. Colour conversion
+on the graphics card works with isolation on. Scanning always takes
+priority over hardware decoding.
+
+**Compatibility mode.** Isolation needs Windows AppContainer support or
+Linux system call filtering. The optional `--compatibility` launch flag
+turns off decoder isolation and its limits more broadly. Use it only for
+trusted media. You can use the graphics options without this flag.
 
 ## Safety and privacy
 
@@ -190,26 +198,43 @@ Press **V** to rotate, crop, zoom or adjust the picture. **Reset picture** resto
 
 **F8** saves a PNG of the current frame without captions. **F9** saves a sheet of 12 previews from a single local video. Both go beside the original file, so the folder must be writable.
 
+### Hardware decoding
+
+Leave **Video → Colours on the graphics card** on to let the GPU handle
+colour conversion while the decoder stays isolated.
+
+For a trusted local video, choose **Video → Decode on the graphics card**.
+This turns off decoder isolation and its resource limits for the videos
+you approve, even if your graphics card cannot decode the format and the
+processor takes over. Keep isolation on for unfamiliar files.
+
+- **Cancel** keeps your current settings. Esc and Enter also cancel.
+- **Enable for this file** applies to the current video until you change
+  queue items. Opening the same file again requires fresh approval.
+- **Enable for this session** also applies to subsequent local videos,
+  including ones a playlist opens automatically. Choose this only if
+  you trust those videos. Approval expires when you quit.
+
+Choose **Decode on the graphics card** again to turn it off. Bear Player
+reopens the current video at the same position and keeps it paused if
+you paused it. You do not need to restart the player.
+
+**File → Scan before playback** ends any approval and requires isolation.
+Turning scanning off leaves hardware decoding off. Check the current
+decoder isolation status in **Help → Diagnostics…**.
+
 ### Windows video acceleration
 
-On supported graphics cards, Bear Player can keep decoded video on the
-GPU until it reaches the screen. This saves a trip through system memory,
-which can help with high-resolution video.
+With both graphics options on, supported Windows systems can keep
+decoded frames on the graphics card until they reach the screen. This
+can help with high-resolution video. **Help → Diagnostics…** shows
+**Direct3D 11 shared texture** when this is active. NV12 means 8-bit
+video and P010 means 10-bit video.
 
-**Use this only with trusted files.** Hardware decoding requires
-`--compatibility`, which turns off decoder isolation and its resource
-limits. Leave the default protection on for unfamiliar media.
-
-1. Start Bear Player with `--compatibility`.
-2. In **Video**, enable **Decode on the graphics card** and
-   **Colours on the graphics card**.
-3. Play a local video and open **Help → Diagnostics…**. A
-   **Direct3D 11 shared texture** line shows when sharing is active.
-   NV12 means 8-bit video and P010 means 10-bit video.
-
-Bear Player automatically uses the regular playback path when a file,
-picture adjustment or graphics driver needs it. If colours look wrong,
-turn off **Colours on the graphics card**.
+Bear Player uses regular playback if the driver, format or picture
+adjustments prevent sharing. If colours look wrong, turn off **Colours
+on the graphics card**. That affects colour conversion only. Turn off
+**Decode on the graphics card** to restore isolation.
 
 ### Audio
 

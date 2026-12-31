@@ -164,7 +164,7 @@ impl Player {
         self.ui.health.restarts += 1;
         self.ui.health.action("restart");
         self.msg = format!("Restarting decoder at {}", clock(self.pos));
-        self.loader.open(path, self.ui.audio_index, false);
+        self.reopen_video(path, self.ui.audio_index);
         true
     }
 
@@ -193,6 +193,7 @@ impl Player {
             ),
             format!("UI delays over 3 s    {}", beat.count),
         ];
+        lines.push(self.decoder_status());
         if let Some(m) = &self.media {
             report_playback(&mut lines, m);
         }

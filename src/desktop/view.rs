@@ -35,31 +35,26 @@ pub(super) const TITLES: [(super::Menu, &str); 8] = [
 ];
 /// Shown at the right end of the status bar.
 pub(super) const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
-pub(super) const DECODE_UNAVAILABLE: &str = "Hardware decoding requires --compatibility";
 
-fn decode_option(isolated: bool, requested: bool) -> (String, Action, bool) {
-    if isolated {
-        (DECODE_UNAVAILABLE.into(), Action::Keep, false)
-    } else {
-        (
-            "Decode on the graphics card".into(),
-            Action::Decode,
-            requested,
-        )
+fn modal(menu: Menu) -> bool {
+    matches!(
+        menu,
+        Menu::Playlist | Menu::Preferences(_) | Menu::Decoder(_)
+    )
+}
+
+fn dismiss_action(menu: Menu) -> Action {
+    match menu {
+        Menu::Decoder(id) => Action::CancelDecoder(id),
+        _ => Action::Hide,
     }
 }
 
 #[test]
-fn isolated_playback_disables_only_the_decode_option() {
-    for requested in [false, true] {
-        let (text, action, checked) = decode_option(true, requested);
-        assert!(text.contains("--compatibility"));
-        assert!(matches!(action, Action::Keep));
-        assert!(!checked);
-        let (_, action, checked) = decode_option(false, requested);
-        assert!(matches!(action, Action::Decode));
-        assert_eq!(checked, requested);
-    }
+fn clicking_outside_the_decoder_prompt_cancels_that_request() {
+    let outside = dismiss_action(Menu::Decoder(17));
+    assert!(matches!(outside, Action::CancelDecoder(17)));
+    assert!(matches!(dismiss_action(Menu::Video), Action::Hide));
 }
 
 /// The title that a menu belongs to.
@@ -70,7 +65,7 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
         Network | Playlist | Servers | Files | Hevc(_) => Files,
         Help | Guide | Updates | About | Diagnostics => Help,
         View | Color | Size | Preferences(_) => View,
-        Photograph => Video,
+        Photograph | Decoder(_) => Video,
         Chapters | Play => Play,
         Audio | Sound | Devices => Audio,
         Subtitles | Style | Secondary | Find | Align => Subtitles,

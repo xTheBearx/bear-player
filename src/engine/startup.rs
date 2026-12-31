@@ -14,6 +14,7 @@ struct Open {
 
 #[derive(Clone, Copy, Default)]
 struct Selection {
+    hardware: bool,
     track: usize,
     restore: bool,
     page: Option<usize>,
@@ -65,6 +66,16 @@ impl Loader {
         self.start(path, selection, None);
     }
 
+    pub fn trusted(&mut self, path: PathBuf, track: usize, restore: bool) {
+        let selection = Selection {
+            hardware: true,
+            track,
+            restore,
+            ..Default::default()
+        };
+        self.start(path, selection, None);
+    }
+
     pub fn open_region(&mut self, path: PathBuf, region: [usize; 4]) {
         let selection = Selection {
             region: Some(region),
@@ -87,6 +98,7 @@ impl Loader {
         self.cancel = Some(Stop(cancel.clone()));
         let (reply, rx) = mpsc::channel();
         let job = Request {
+            hardware: selection.hardware,
             slide: self.seconds(),
             cancel,
             path,
@@ -105,9 +117,12 @@ impl Loader {
         self.pending = Some((rx, selection));
     }
 
-    pub fn reopen_pending(&mut self, path: &Path) {
+    pub fn reopen_pending(&mut self, path: &Path, hardware: bool) {
         if let Some((_, selection)) = &self.pending {
-            self.start(path.to_owned(), *selection, None);
+            let mut retry = *selection;
+            let photo = retry.page.is_some() || retry.region.is_some();
+            retry.hardware = hardware && !photo;
+            self.start(path.to_owned(), retry, None);
         }
     }
 
@@ -149,14 +164,10 @@ fn index(rx: Receiver<Open>, report: Arc<Report>) {
 }
 
 fn decode(job: &Request, report: &Report) -> OpenResult {
-    if isolated::enabled() {
+    let local = isolated::local_file(&job.path);
+    let hardware = job.hardware && local;
+    if isolated::required(hardware) {
         return isolated::load(job, report, true);
-    }
-    if crate::antivirus::enabled() {
-        if bear_player::network::remote(&job.path) {
-            return Err("Scanning requires a complete local file".into());
-        }
-        crate::antivirus::checked_file(&job.path, &job.cancel)?;
     }
     let mut opened = if let Some(region) = job.region {
         Media::playback_region(&job.path, region)
@@ -285,6 +296,7 @@ fn read_still(path: PathBuf, cancel: Arc<AtomicBool>) -> Option<Ready> {
     }
     let before = stamp(&path)?;
     let job = Request {
+        hardware: false,
         slide: 1.,
         cancel,
         page: None,
@@ -408,7 +420,8 @@ mod tests {
         assert!(flag.load(Ordering::Relaxed));
         let mut loader = Loader::default();
         loader.open_page("none.tiff".into(), 2);
-        loader.reopen_pending(Path::new("none.tiff"));
+        loader.reopen_pending(Path::new("none.tiff"), true);
+        assert!(!loader.pending.as_ref().unwrap().1.hardware);
         assert_eq!(loader.pending.as_ref().unwrap().1.page, Some(2));
         let flag = loader.cancel.as_ref().unwrap().0.clone();
         drop(loader);

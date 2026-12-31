@@ -120,12 +120,20 @@ and alpha survive without the selected background.
 
 ### Decoder isolation checks
 
+The menu regression uses a real worker with dummy SDL drivers. It
+switches a paused video between worker and in-process decoding, checks
+a second queue item, revokes a grant during an open and exercises the
+scan lockout. Run this group serially because SDL and scan state belong
+to the process. The test needs neither a GPU nor an installed antivirus scanner.
+
 On Linux, run `python3 tests/local.py isolated` for the isolated playback check. To run the worker and transport tests directly, build the desktop executable first because the Rust test harness replaces the application's entry point. Use an absolute path to the executable if you have a custom Cargo target directory.
 
 ```sh
 cargo build --locked --bin bear-player
-BEAR_TEST_WORKER="$PWD/target/debug/bear-player" \
-  cargo test --locked --bin bear-player isolated::process_tests -- --ignored
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  BEAR_TEST_WORKER="$PWD/target/debug/bear-player" \
+  cargo test --locked --bin bear-player -- --ignored --test-threads=1 \
+    isolated::process_tests desktop::decoder::tests
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy BEAR_TEST_WORKER="$PWD/target/debug/bear-player" \
   cargo test --locked --bin bear-player tests::transport
 ```
@@ -584,7 +592,9 @@ A playing video keeps the screen on. Music, and the repair of a file, keep only 
 
 ### Graphics
 
-The isolated decoder has no access to the graphics card, so hardware decoding applies to the in-process path only. Use `--compatibility` only with trusted test material. Color conversion works in both: each request to the decoder process names what the card converts, and the reply holds either RGB or the planes with their tag. `read_picture` in `src/engine/isolated.rs` accepts only the exact length for the size of the video and only formats that were asked for. To compare the speed of both paths with a film, run `BEAR_FILM=film.mkv BEAR_TEST_WORKER=$PWD/target/release/bear-player cargo test --release --bin bear-player pictures_per_second -- --ignored --nocapture`. On four cores, a 4K HDR film went from 8 to 44 pictures per second when the planes were passed on, against 57 in-process.
+The isolated decoder has no access to the graphics card. Use the **Video**
+confirmation for hardware decoding of trusted local test clips. Colour
+conversion works with either decoder. Each request to the decoder process names what the card converts, and the reply holds either RGB or the planes with their tag. `read_picture` in `src/engine/isolated.rs` accepts only the exact length for the size of the video and only formats that were asked for. To compare the speed of both paths with a film, run `BEAR_FILM=film.mkv BEAR_TEST_WORKER=$PWD/target/release/bear-player cargo test --release --bin bear-player pictures_per_second -- --ignored --nocapture`. On four cores, a 4K HDR film went from 8 to 44 pictures per second when the planes were passed on, against 57 in-process.
 
 The graphics card converts the colours of video, and turns, mirrors, crops and scales the picture. SDL converts ordinary video, which is 8-bit 4:2:0 in BT.601 or limited-range BT.709. A small colour program does the rest: 8 to 16 bits, 4:2:2 and 4:4:4, BT.2020 and high dynamic range (PQ and HLG), which is shown in standard range. The program needs Direct3D 9, Direct3D 11, or OpenGL 2 on Linux. The environment variable `SDL_RENDER_DRIVER` selects another one, such as `direct3d11`. Without them, or if the driver rejects the program, the processor converts such video. It also does so for interlaced pictures while they are filtered, changed brightness or colours, and comparisons. Turn off **Video → Colours on the graphics card** if a driver shows wrong colours. The entry is missing where SDL finds no card.
 
@@ -620,11 +630,46 @@ experimental switch does not configure the compositor, its color space
 or monitor metadata. Leave it unset on SDR desktops. HLG uses the
 tone mapper. Frame caching avoids repeat uploads on redraw.
 
+### Foreground decoder policy
+
+The desktop starts with no grant. **Video → Colours on the graphics card**
+only changes presentation. **Decode on the graphics card** opens a
+confirmation tied to a unique request. Cancel, Enter, Escape and a click
+outside the prompt leave the current decoder alone. The player rejects
+old confirmation buttons after navigation and ignores repeated clicks.
+The settings reader ignores legacy `decode=on` entries. Neither settings
+nor the recovery journal stores a grant.
+
+A file grant binds to the current queue entry and path. New selections
+expire it even when they repeat a path. A session grant can select later
+local video paths from the supported video extensions. It never applies
+to a URL, UNC share, DVD title, photo preload, comparison or preview.
+The foreground loader snapshots the choice for each open, including
+audio track changes and recovery. Other loaders retain their own policy.
+
+When changing decoder, the SDL thread retires the old stream and requests
+an asynchronous open. It retains the clock, duration, audio track and
+play state. The replacement seeks before resuming. Cancelled requests
+cannot supply a late result. The scanner takes priority at dispatch
+and when the decoder opens a file. Turning scanning on cancels grants
+and reopens unprotected playback under the scanner. Failure leaves
+playback stopped. Turning scanning off cannot revive the previous grant.
+
+Diagnostics use the active decoder's isolation state. The hardware
+preference alone cannot establish that a GPU is decoding a file.
+**Decoded by** identifies the device or processor in file details.
+Texture sharing appears separately in Diagnostics.
+
+`--compatibility` remains an explicit broad launch override for trusted
+media. Once the user approves a menu grant or enables scanning, the
+ordinary worker policy replaces that override for the rest of the run.
+Live and DVD inputs retain their separate restrictions.
+
 ### Direct video surfaces on Linux
 
 The experimental `BEAR_DMABUF=1` setting allows the in-process decoder to
 share eligible progressive 8-bit NV12 surfaces with OpenGL via EGL.
-Only use compatibility mode with trusted media. Isolated workers keep
+Use the Video menu only for trusted clips. Isolated workers keep
 their existing file and device restrictions. They never pass handles.
 
 VA-API synchronizes the surface on the decoder thread. PRIME exports
@@ -643,8 +688,8 @@ Isolated playback keeps its ordinary host-memory path.
 
 ### Direct3D 11 texture sharing on Windows
 
-For trusted local files, start with `--compatibility` and enable both
-graphics card options in **Video**. The player requests SDL's
+For trusted local files, enable both graphics options in **Video** and
+approve the decoder change. At window creation the player requests SDL's
 `direct3d11` renderer unless `SDL_RENDER_DRIVER` is set. Set
 `BEAR_D3D11_SHARE=0` before startup to disable sharing and the renderer
 preference. Isolated decoding stays on by default and never exchanges

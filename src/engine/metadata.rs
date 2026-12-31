@@ -56,6 +56,7 @@ fn fallback() -> Option<Arc<Font>> {
 /// Track late metadata from the decoder and the independent sidecar reader.
 #[derive(Default)]
 pub(super) struct Pending {
+    pub isolated: bool,
     pub facts: Option<Receiver<Facts>>,
     pub learned: bool,
     pub brought: usize,
@@ -166,6 +167,7 @@ pub(super) fn extras(mut state: Playback, source: &std::path::Path) -> Playback 
 impl Request {
     pub(super) fn preview(path: &std::path::Path) -> Self {
         Self {
+            hardware: false,
             page: None,
             region: None,
             slide: 5.,

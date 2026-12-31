@@ -19,8 +19,7 @@ fn transport() {
     engine::exercise(&mut p);
 }
 
-fn player(ctx: &sdl2::Sdl) -> Player {
-    let audio = output::Output::start(ctx);
+pub(crate) fn player(ctx: &sdl2::Sdl) -> Player {
     Player {
         ui: Default::default(),
         loader: Default::default(),
@@ -47,7 +46,7 @@ fn player(ctx: &sdl2::Sdl) -> Player {
         pos: 0.,
         head: 0.,
         msg: String::new(),
-        audio,
+        audio: output::Output::start(ctx),
     }
 }
 fn basic_transport(p: &mut Player) {

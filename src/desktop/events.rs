@@ -197,6 +197,26 @@ fn text_input(p: &mut Player, text: &str, typing: bool) {
         _ => (),
     }
 }
+fn prompt_key(p: &Player, k: K) -> Option<Input> {
+    let action = match p.ui.menu? {
+        Menu::Decoder(id) => match k {
+            K::Escape | K::Return | K::KpEnter => Action::CancelDecoder(id),
+            _ => return Some(Input::Consumed),
+        },
+        Menu::Playlist if k == K::Escape => Action::Hide,
+        Menu::Playlist if k == K::Return => {
+            let pending = p.ui.pending_playlist.as_ref();
+            if pending.is_some_and(playlist::Pending::has_local) {
+                Action::Playlist(playlist::Choice::Local)
+            } else {
+                Action::Hide
+            }
+        }
+        _ => return None,
+    };
+    Some(Input::Action(action))
+}
+
 fn key(
     p: &mut Player,
     c: &WindowCanvas,
@@ -205,34 +225,23 @@ fn key(
     ctx: &sdl2::Sdl,
     typing: bool,
 ) -> Result<Input, String> {
+    use Menu::{Bookmark, Name, Search};
     let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
     if p.gallery_key(k) || p.preference_key(k, keymod) {
         return Ok(Input::Consumed);
     }
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let menu = p.ui.menu;
-    let action = match menu {
-        Some(Menu::Playlist) if k == K::Escape => Action::Hide,
-        Some(Menu::Playlist) if k == K::Return => {
-            if p.ui
-                .pending_playlist
-                .as_ref()
-                .is_some_and(playlist::Pending::has_local)
-            {
-                Action::Playlist(playlist::Choice::Local)
-            } else {
-                Action::Hide
-            }
-        }
-        Some(Menu::Network) => return address_key(p, k, ctrl, ctx),
-        Some(menu @ (Menu::Name | Menu::Search | Menu::Bookmark)) => {
-            return Ok(library_key(p, k, menu));
-        }
-        _ if typing && k != K::Escape => return Ok(find(p, k)),
-        _ if !ctrl && p.dial_key(k, shift) => return Ok(Input::Consumed),
-        _ => return shortcut(p, c, k, keymod, ctx),
-    };
-    Ok(Input::Action(action))
+    if let Some(input) = prompt_key(p, k) {
+        return Ok(input);
+    }
+    match menu {
+        Some(Menu::Network) => address_key(p, k, ctrl, ctx),
+        Some(m @ (Name | Search | Bookmark)) => Ok(library_key(p, k, m)),
+        _ if typing && k != K::Escape => Ok(find(p, k)),
+        _ if !ctrl && p.dial_key(k, shift) => Ok(Input::Consumed),
+        _ => shortcut(p, c, k, keymod, ctx),
+    }
 }
 
 fn find(p: &mut Player, key: K) -> Input {
@@ -376,7 +385,19 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
     None
 }
 
+fn decoder_click(id: u64, hit: Option<Action>, clicks: u8) -> Option<Action> {
+    match hit {
+        Some(Action::Consent(..)) if clicks != 1 => None,
+        Some(Action::Consent(..) | Action::CancelDecoder(_)) => hit,
+        Some(Action::Keep) => None,
+        _ => Some(Action::CancelDecoder(id)),
+    }
+}
+
 fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
+    if let Some(Menu::Decoder(id)) = p.ui.menu {
+        return decoder_click(id, p.hit(x, y), clicks);
+    }
     let double = clicks.is_multiple_of(2);
     match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
         Some(Action::Line) => p.grab_line((x, y), double),
@@ -543,4 +564,19 @@ fn only_text_editors_request_sdl_input() {
     ] {
         assert!(!typing(menu));
     }
+}
+
+#[test]
+fn decoder_double_click_cannot_confirm() {
+    let consent = Action::Consent(17, true);
+    assert!(decoder_click(17, Some(consent), 2).is_none());
+    assert!(decoder_click(17, Some(consent), 3).is_none());
+    assert!(matches!(
+        decoder_click(17, None, 1),
+        Some(Action::CancelDecoder(17))
+    ));
+    assert!(matches!(
+        decoder_click(17, Some(consent), 1),
+        Some(Action::Consent(17, true))
+    ));
 }

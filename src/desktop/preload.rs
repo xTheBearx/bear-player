@@ -88,6 +88,11 @@ impl Player {
 
     pub(crate) fn open_preloaded(&mut self, restore: bool) {
         let path = self.list[self.idx].clone();
+        if self.hardware_requested() {
+            self.ui.preload.cancel();
+            self.loader.trusted(path, 0, restore);
+            return;
+        }
         if !self.allow_prefetch() {
             self.ui.preload.cancel();
         }

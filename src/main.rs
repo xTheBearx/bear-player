@@ -155,7 +155,7 @@ impl Player {
             last.opening = true;
             self.msg = format!("Skipped a damaged part at {}", clock(self.pos));
             self.pos = place;
-            self.loader.open(path, self.ui.audio_index, false);
+            self.reopen_video(path, self.ui.audio_index);
             return;
         }
         self.playing = false;
@@ -189,6 +189,7 @@ impl Player {
         self.playing = false;
         self.audio.pause();
         self.loader.cancel();
+        self.take_switch();
         self.discard_mark();
         // A live source cannot rewind. Release it now and reconnect on Play.
         if self.media.as_ref().is_some_and(|m| m.live) {
@@ -212,7 +213,7 @@ impl Player {
         self.ui.behind = false;
         self.audio.clear();
         let t = if self.is_still() { 0. } else { t };
-        self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
+        self.pos = t.clamp(0., self.seek_duration());
         if self.pos > 0. {
             self.stopped = false;
         }
@@ -255,14 +256,16 @@ impl Player {
         let Some((result, track, restore)) = self.loader.poll() else {
             return;
         };
+        let changed = self.take_switch();
         match result {
             Ok(mut media) => {
                 self.prepare_track(&mut media);
-                let switching = self.media.is_some();
+                let switching = changed || self.media.is_some();
                 if !switching {
                     self.ui.picture.turn(media.turns, media.pixel)
                 }
                 self.watch_growth(&media);
+                media.decode_on_card(self.hardware_requested());
                 self.media = Some(media);
                 if switching {
                     self.ui.audio_index = track;
