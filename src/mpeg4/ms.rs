@@ -1,6 +1,8 @@
 //! Microsoft's variants: MS-MPEG4 1 to 3 and Windows Media Video 7 and 8.
 use super::{motion::Vector, tables::*, texture::Entry, *};
 use crate::bits::Lookup;
+mod coefficients;
+mod header;
 
 /// What headers tell, and values that last for more than one macroblock.
 #[derive(Clone, Default)]
@@ -49,6 +51,24 @@ struct Windows {
     kinds: [usize; 6],
 }
 impl State {
+    fn select_books(&mut self, b: &mut Bits, version: u8, intra: bool) -> Option<()> {
+        self.local = version == 4 && self.rate > 50 * 1024 && b.flag()?;
+        if version < 3 {
+            self.books = [2; 2]
+        } else {
+            if !self.local {
+                let first = third(b)?;
+                self.books = [if intra { third(b)? } else { first }, first]
+            }
+            self.dc_book = b.get(1)?;
+            if !intra {
+                self.vector_book = b.get(1)?
+            }
+        }
+        self.type_book = 102;
+
+        Some(())
+    }
     pub fn cubic(&self) -> Option<bool> {
         self.windows.smooth.then_some(self.windows.shift)
     }
@@ -66,213 +86,6 @@ fn wrap(v: i32) -> i32 {
 }
 
 impl Decoder {
-    pub fn ms_configure(&mut self, data: &[u8]) {
-        let read = || {
-            let mut b = Bits::new(data.get(..4)?);
-            b.skip(5)?;
-            let rate = b.get(11)? * 1024;
-            let mut w = Windows::default();
-            for v in [
-                &mut w.cubic,
-                &mut w.filter,
-                &mut w.splits,
-                &mut w.other_intra,
-                &mut w.choose_vector,
-                &mut w.local,
-            ] {
-                *v = b.flag()?
-            }
-            Some((rate, w, b.get(3)?))
-        };
-        if self.flavour == Flavour::Microsoft(5)
-            && let Some((rate, w, slices)) = read()
-        {
-            self.ms.rate = rate;
-            self.modes.filter = w.filter;
-            self.ms.windows = w;
-            self.stream.slices = slices.max(1)
-        }
-    }
-    pub fn ms_packet(&mut self, m: &mut Media, data: &[u8], version: u8) -> Option<bool> {
-        let mut b = Bits::new(data);
-        b.end += SLACK;
-        self.size = self.stream.size;
-        let count = self.size.map(|v| v.div_ceil(16));
-        let few = |b: &Bits| 8 * (8 * data.len()).saturating_sub(b.pos) < count[0] * count[1];
-        if version == 5 {
-            if !self.windows_header(&mut b)? {
-                return Some(false);
-            }
-        } else {
-            if few(&b) {
-                return None;
-            }
-            self.ms_header(&mut b, version)?
-        }
-        self.transform = if version == 5 {
-            Transform::Windows
-        } else {
-            Transform::Common
-        };
-        self.stream.ready = true;
-        self.stream.pictures += 1;
-        self.decode_with(m, &mut b, |d, b| {
-            let s = &mut d.ms;
-            s.lengths = None;
-            s.coded.clear();
-            s.coded.resize(d.memory[0].dc.len(), false);
-            if version == 5 && d.windows_tables(b)? {
-                return d.other_intra(b);
-            }
-            if version == 5 && few(b) && d.head.kind == Kind::I {
-                return None;
-            }
-            while d.at[1] < d.count[1] {
-                d.ms_slice(b, version)?;
-                if b.pos > b.data.len() * 8 {
-                    return None;
-                }
-                if version < 4 {
-                    d.forget()
-                }
-            }
-            if version < 4 && d.head.kind == Kind::I {
-                d.extra(b, version)
-            }
-            Some(())
-        })
-    }
-    /// Pictures of versions 1 to 4.
-    fn ms_header(&mut self, b: &mut Bits, version: u8) -> Option<()> {
-        if version == 1 {
-            (b.get(32)? == 0x100).then_some(())?;
-            b.skip(5)?
-        }
-        self.head.kind = match b.get(2)? {
-            0 => Kind::I,
-            1 => Kind::P,
-            _ => return None,
-        };
-        self.head.quant = b.get(5)? as i32;
-        (self.head.quant > 0).then_some(())?;
-        let rows = self.size[1].div_ceil(16);
-        let s = &mut self.ms;
-        let intra = self.head.kind == Kind::I;
-        s.directed = false;
-        if intra {
-            let code = b.get(5)?;
-            s.slice = if version == 1 {
-                (1..=rows).contains(&code).then_some(code)?
-            } else {
-                rows / code.checked_sub(22).filter(|&n| n > 0)?
-            };
-            // With more slices than rows only the first one exists.
-            if s.slice == 0 {
-                s.slice = rows
-            }
-            if version == 4 {
-                b.skip(5)?;
-                s.rate = b.get(11)? * 1024;
-                s.alternates = b.flag()?
-            }
-        } else {
-            if s.slice == 0 {
-                s.slice = rows
-            }
-            s.skips = version == 1 || b.flag()?
-        }
-        s.local = version == 4 && s.rate > 50 * 1024 && b.flag()?;
-        if version < 3 {
-            s.books = [2; 2]
-        } else {
-            if !s.local {
-                let first = third(b)?;
-                s.books = [if intra { third(b)? } else { first }, first]
-            }
-            s.dc_book = b.get(1)?;
-            if !intra {
-                s.vector_book = b.get(1)?
-            }
-        }
-        s.type_book = 102;
-        let [w, h] = self.size;
-        s.directed = version == 4 && !intra && w * h < 320 * 240 && s.rate <= 128 * 1024;
-        self.head.low = intra || s.alternates && !self.head.low;
-        Some(())
-    }
-    /// Follows intra pictures up to version 3.
-    fn extra(&mut self, b: &mut Bits, version: u8) {
-        let left = (b.data.len() * 8) as i64 - b.pos as i64;
-        let need = if version == 3 { 17 } else { 16 };
-        if left < need {
-            self.ms.alternates = false
-        } else if left < need + 8 {
-            let _ = b.skip(16);
-            self.ms.alternates = version == 3 && b.flag() == Some(true)
-        }
-    }
-    /// The first header of version 5. Returns whether there is a picture.
-    fn windows_header(&mut self, b: &mut Bits) -> Option<bool> {
-        self.head.kind = if b.flag()? { Kind::P } else { Kind::I };
-        if self.head.kind == Kind::I {
-            b.skip(7)?
-        }
-        self.head.quant = b.get(5)? as i32;
-        (self.head.quant > 0).then_some(())?;
-        let [w, h] = self.size.map(|v| v.div_ceil(16));
-        self.ms.slice = (h / self.stream.slices.max(1)).max(1);
-        self.ms.directed = false;
-        if self.head.kind == Kind::P && b.peek(1) != 0 {
-            // All rows or columns may be skipped.
-            let mut b = b.clone();
-            let n = if b.get(2)? == 3 { w } else { h };
-            for _ in 0..n {
-                if !b.flag()? {
-                    return Some(true);
-                }
-            }
-            return Some(false);
-        }
-        Some(true)
-    }
-    /// Returns whether the picture is of the other intra kind.
-    fn windows_tables(&mut self, b: &mut Bits) -> Option<bool> {
-        let intra = self.head.kind == Kind::I;
-        let s = &mut self.ms;
-        let w = &mut s.windows;
-        w.smooth = false;
-        w.shift = false;
-        w.map.clear();
-        if intra {
-            self.head.low = true;
-            if w.other_intra && b.flag()? {
-                return Some(true);
-            }
-        } else {
-            let [mw, mh] = self.count;
-            w.map = skipped(b, mw, mh)?;
-            let choice = third(b)?;
-            let group = (self.head.quant as usize - 1) / 10;
-            s.type_book = 103 + (group.min(2) + 3 - choice) % 3;
-            w.smooth = w.cubic && b.flag()?;
-            w.split = Some(0);
-            if w.splits {
-                // Otherwise macroblocks tell.
-                w.split = if b.flag()? { Some(third(b)?) } else { None }
-            }
-        }
-        s.local = w.local && b.flag()?;
-        if !s.local {
-            let first = third(b)?;
-            s.books = [if intra { third(b)? } else { first }, first]
-        }
-        s.dc_book = b.get(1)?;
-        if !intra {
-            s.vector_book = b.get(1)?;
-            self.head.low = !self.head.low
-        }
-        Some(false)
-    }
     /// Rows up to the end of a slice.
     fn ms_slice(&mut self, b: &mut Bits, version: u8) -> Option<()> {
         self.start = self.at;
@@ -558,163 +371,6 @@ impl Decoder {
         }
         true
     }
-    fn ms_steps(&self, version: u8) -> [i32; 2] {
-        let q = self.quant;
-        match version {
-            ..=2 => [8; 2],
-            3 => [OLD_LUMA_DC[q as usize] as i32, 8 + (q - 3).max(0) / 2],
-            _ => [8 + (q - 4).max(0) / 2, 8 + (q - 3).max(0) / 2],
-        }
-    }
-    fn ms_block(&mut self, b: &mut Bits, n: usize, coded: bool, version: u8) -> Option<()> {
-        let q = self.quant;
-        let away = (q - 1) | 1;
-        if !self.mb.intra {
-            if !coded {
-                return Some(());
-            }
-            self.mb.coded[n] = true;
-            let how = Reader {
-                version,
-                quant: q,
-                book: &RUNS[1 + 2 * self.ms.books[0]],
-                scan: if version > 3 { &WMV_INTER } else { &ZIGZAG },
-                from: (0, usize::from(version != 2)),
-                scale: (2 * q, away),
-            };
-            return read(b, &mut self.blocks[n], how, &mut self.ms.lengths);
-        }
-        let step = self.ms_steps(version)[usize::from(n > 3)];
-        let d = self.ms_dc(b, n, version)?;
-        let (mut dc, above) = if version == 1 {
-            let last = &mut self.ms.dc[n.saturating_sub(3)];
-            *last += d;
-            (*last, false)
-        } else {
-            self.ms_expect_dc(n, d, step, version)
-        };
-        if dc < 0 && self.ms.directed {
-            dc = 0
-        }
-        if dc > 256 * step && !self.ms.directed {
-            return None;
-        }
-        if coded {
-            let scan = match (version > 3, self.mb.ac, above) {
-                (false, false, _) => &ZIGZAG,
-                (false, true, true) => &FROM_ABOVE,
-                (false, true, false) => &FROM_LEFT,
-                (true, false, _) => &WMV_INTRA,
-                (true, true, true) => &WMV_FROM_ABOVE,
-                (true, true, false) => &WMV_FROM_LEFT,
-            };
-            let book = if n < 4 {
-                &RUNS[2 * self.ms.books[0]]
-            } else {
-                &RUNS[1 + 2 * self.ms.books[1]]
-            };
-            let how = Reader {
-                version,
-                quant: q,
-                book,
-                scan,
-                from: (1, usize::from(version > 3)),
-                scale: (1, 0),
-            };
-            read(b, &mut self.blocks[n], how, &mut self.ms.lengths)?
-        }
-        self.predict_ac(n, above);
-        let c = &mut self.blocks[n];
-        c[0] = (dc * step) as i16 as i32;
-        texture::scale(c, q, away);
-        Some(())
-    }
-    /// The difference of a DC value.
-    fn ms_dc(&self, b: &mut Bits, n: usize, version: u8) -> Option<i32> {
-        let chroma = usize::from(n > 3);
-        if version < 3 {
-            let n = SECOND_DC[chroma].read(b)?;
-            if n == 0 {
-                return Some(0);
-            }
-            let v = value(b, n)?;
-            if n > 8 {
-                b.skip(1)?
-            }
-            return Some(v);
-        }
-        let mut v = MS_DC[2 * self.ms.dc_book + chroma].read(b)?;
-        if v == 119 {
-            v = b.get(8)?;
-            return Some(if b.flag()? { -(v as i32) } else { v as i32 });
-        }
-        let v = v as i32;
-        Some(if v != 0 && b.flag()? { -v } else { v })
-    }
-    /// Complete a DC value. Returns whether it is like the one above.
-    fn ms_expect_dc(&mut self, n: usize, d: i32, step: i32, version: u8) -> (i32, bool) {
-        let (k, i) = self.place(n);
-        let m = &self.memory[k];
-        let mut near = [i - 1, i - 1 - m.stride, i - m.stride].map(|i| m.dc[i] as i32);
-        if self.first && n & 2 == 0 && version < 4 {
-            near[1] = 1024;
-            near[2] = 1024
-        }
-        let [mut a, b, mut c] = near.map(|v| (v + (step >> 1)) / step);
-        let above = if version < 4 {
-            (a - b).abs() <= (b - c).abs()
-        } else if !self.ms.directed || n == 3 {
-            (a - b).abs() < (b - c).abs()
-        } else if n == 1 || n == 2 {
-            n == 2
-        } else {
-            [a, c] = self.averages(k, step);
-            match self.ms.direction {
-                0 => false,
-                1 => n == 0,
-                2 => n != 0,
-                _ => true,
-            }
-        };
-        let v = d + if above { c } else { a };
-        self.memory[k].dc[i] = (v * step) as i16;
-        (v, above)
-    }
-    /// Mean values of the decoded blocks to the left and above.
-    fn averages(&self, k: usize, step: i32) -> [i32; 2] {
-        let side = if k == 0 { 16 } else { 8 };
-        let [x, y] = self.at;
-        let stride = self.now.stride(k);
-        let at = y * side * stride + x * side;
-        let mean = |at: usize| {
-            let rows = self.now.planes[k][at..].chunks(stride).take(8);
-            let sum: i32 = rows.flat_map(|r| &r[..8]).map(|&v| v as i32).sum();
-            (sum + 4 * step) / (8 * step)
-        };
-        let edge = (1024 + (step >> 1)) / step;
-        [
-            if x == 0 { edge } else { mean(at - 8) },
-            if y == 0 { edge } else { mean(at - 8 * stride) },
-        ]
-    }
-}
-
-/// Which macroblocks a picture skips.
-fn skipped(b: &mut Bits, mw: usize, mh: usize) -> Option<Vec<bool>> {
-    let mode = b.get(2)?;
-    if mode == 0 {
-        return Some(vec![]);
-    }
-    let mut map = vec![false; mw * mh];
-    let (groups, n) = if mode == 3 { (mw, mh) } else { (mh, mw) };
-    for g in 0..groups {
-        let all = mode > 1 && b.flag()?;
-        for i in 0..n {
-            let at = if mode == 3 { i * mw + g } else { g * mw + i };
-            map[at] = all || b.flag()?
-        }
-    }
-    Some(map)
 }
 /// How to read coefficients.
 struct Reader<'a> {
@@ -810,15 +466,4 @@ fn read(
         }
         i += 1
     }
-}
-
-#[test]
-fn version_two_slice_count_uses_rows_and_rejects_zero_divisor() {
-    let mut d = Decoder::new(Flavour::Microsoft(2));
-    d.size = [64, 80];
-    let mut b = Bits::new(&[0x0b, 0x80]);
-    d.ms_header(&mut b, 2).unwrap();
-    assert_eq!(d.ms.slice, 2);
-    assert_eq!((b.pos, d.head.quant), (12, 5));
-    assert!(d.ms_header(&mut Bits::new(&[0x0b, 0x60]), 2).is_none());
 }

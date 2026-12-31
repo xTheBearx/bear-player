@@ -57,6 +57,37 @@ impl<'a> Bits<'a> {
             self.skip(z)?;
         }
     }
+    fn frame_number(&mut self) -> Option<u64> {
+        let first = self.read(8)?;
+        let n = (first as u8).leading_ones() as usize;
+        if n == 1 || n == 8 {
+            return None;
+        }
+        let mut number = (first & (0x7f >> n)) as u64;
+        for _ in 1..n {
+            let v = self.read(8)?;
+            if v >> 6 != 2 {
+                return None;
+            }
+            number = number << 6 | (v & 63) as u64
+        }
+        Some(number)
+    }
+    fn block_samples(&mut self, code: usize, rate: usize) -> Option<usize> {
+        let count = match code {
+            1 => 192,
+            2..=5 => 576 << (code - 2),
+            6 => self.read(8)? + 1,
+            7 => self.read(16)? + 1,
+            _ => 256 << (code - 8),
+        };
+        self.read(match rate {
+            12 => 8,
+            13 | 14 => 16,
+            _ => 0,
+        })?;
+        Some(count)
+    }
     fn subframe(&mut self, count: usize, width: usize) -> Option<Vec<i64>> {
         if self.read(1)? != 0 {
             return None;
@@ -245,31 +276,8 @@ impl Info {
         {
             return None;
         }
-        let first = r.read(8)?;
-        let n = (first as u8).leading_ones() as usize;
-        if n == 1 || n == 8 {
-            return None;
-        }
-        let mut number = (first & (0x7f >> n)) as u64;
-        for _ in 1..n {
-            let v = r.read(8)?;
-            if v >> 6 != 2 {
-                return None;
-            }
-            number = number << 6 | (v & 63) as u64
-        }
-        let count = match code {
-            1 => 192,
-            2..=5 => 576 << (code - 2),
-            6 => r.read(8)? + 1,
-            7 => r.read(16)? + 1,
-            _ => 256 << (code - 8),
-        };
-        r.read(match rate {
-            12 => 8,
-            13 | 14 => 16,
-            _ => 0,
-        })?;
+        let number = r.frame_number()?;
+        let count = r.block_samples(code, rate)?;
         let len = r.pos / 8;
         if crc8(&b[..len]) != *b.get(len)? {
             return None;
@@ -620,4 +628,23 @@ fn frame_headers() {
     assert_eq!(b.unary(), Some(75));
     assert_eq!(b.unary(), Some(11));
     assert_eq!(b.unary(), None);
+}
+
+#[test]
+fn explicit_block_and_rate_follow_variable_sample_address() {
+    let mut info = [0; 34];
+    info[..4].copy_from_slice(&[16, 0, 16, 0]);
+    info[10..18].copy_from_slice(&[0x0a, 0xc4, 0x42, 0xf0, 0, 0, 0, 0]);
+    let info = Info::new(&info).unwrap();
+    let mut bytes = vec![0xff, 0xf9, 0x7d, 0xa8, 0xe0, 0xa0, 0x80, 0, 63, 0xac, 0x44];
+    bytes.push(crc8(&bytes));
+    let h = info.header(&bytes).unwrap();
+    assert_eq!((h.start, h.count, h.mode, h.bits), (2048, 64, 10, 16));
+    for n in 0..bytes.len() {
+        assert!(info.header(&bytes[..n]).is_none());
+    }
+    bytes[5] = 0;
+    bytes.pop();
+    bytes.push(crc8(&bytes));
+    assert!(info.header(&bytes).is_none());
 }

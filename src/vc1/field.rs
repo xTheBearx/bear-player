@@ -237,6 +237,26 @@ impl Work<'_> {
             (v * scale + 128) >> 8
         }
     }
+    // Use the corresponding field of the next anchor, or a line pair from a frame.
+    fn direct_field(&mut self, k: usize) -> Option<()> {
+        let own = usize::from(self.p.bottom);
+        let next = self.refs[1]?;
+        let (v, same) = match next.fields[own].get(k) {
+            Some(&v) => v,
+            // The other anchor consists of a frame.
+            None => {
+                let k =
+                    (k / self.mw * 2).min(next.motion.len() / self.mw - 1) * self.mw + k % self.mw;
+                (next.motion[k][0], true)
+            }
+        };
+        for dir in 0..2 {
+            let v = v.map(|v| self.direct(v, dir));
+            self.mv[dir][4 * k..4 * k + 4].fill(v);
+            self.same[dir][4 * k..4 * k + 4].fill(Some(same))
+        }
+        Some(())
+    }
     pub(super) fn field_block(&mut self, b: &mut Bits, k: usize) -> Option<()> {
         let p = self.p;
         let modes = if p.mixed {
@@ -279,22 +299,7 @@ impl Work<'_> {
         }
         let zero = ([0; 2], false);
         if direct {
-            let own = usize::from(p.bottom);
-            let next = self.refs[1]?;
-            let (v, same) = match next.fields[own].get(k) {
-                Some(&v) => v,
-                // The other anchor consists of a frame.
-                None => {
-                    let k = (k / self.mw * 2).min(next.motion.len() / self.mw - 1) * self.mw
-                        + k % self.mw;
-                    (next.motion[k][0], true)
-                }
-            };
-            for dir in 0..2 {
-                let v = v.map(|v| self.direct(v, dir));
-                self.mv[dir][4 * k..4 * k + 4].fill(v);
-                self.same[dir][4 * k..4 * k + 4].fill(Some(same))
-            }
+            self.direct_field(k)?;
         } else if split {
             let mask = CODES.quad[p.fours].read(b)?;
             let dir = usize::from(!used[0]);

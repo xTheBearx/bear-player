@@ -2,6 +2,28 @@
 
 use super::*;
 
+struct Predictor {
+    plane: usize,
+    at: usize,
+    above: bool,
+    from: Option<Cell>,
+}
+
+fn intra_scan(p: &Params, used: bool, ac: bool, above: bool) -> &'static [usize; 64] {
+    let own = matches!(p.kind, I | BI);
+    if p.interlaced && !used || !own && p.field() {
+        &INTER_SCAN
+    } else if !own && !p.interlaced {
+        &INTER
+    } else if own && !ac || !own && !used {
+        &SCAN
+    } else if above {
+        &FROM_TOP
+    } else {
+        &FROM_LEFT
+    }
+}
+
 impl Work<'_> {
     pub(super) fn level(&mut self, b: &mut Bits, n: usize) -> Option<(bool, usize, i32)> {
         let mut v = book(b, n)?;
@@ -62,16 +84,7 @@ impl Work<'_> {
             (x, y)
         }
     }
-    // An intra block with DC and AC prediction from its neighbours.
-    pub(super) fn intra_block(
-        &mut self,
-        b: &mut Bits,
-        k: usize,
-        j: usize,
-        q: usize,
-        coded: bool,
-        ac: bool,
-    ) -> Option<()> {
+    fn predictor(&self, k: usize, j: usize, q: usize) -> Predictor {
         let p = self.p;
         let own = matches!(p.kind, I | BI);
         let plane = j.saturating_sub(3);
@@ -105,8 +118,16 @@ impl Work<'_> {
             _ => up.is_some(),
         };
         let from = if above { up } else { left };
-        let used = ac && from.is_some();
-        let from = from.unwrap_or_default();
+        Predictor {
+            plane,
+            at,
+            above,
+            from,
+        }
+    }
+
+    fn intra_dc(&self, b: &mut Bits, j: usize, q: usize, base: i32) -> Option<i32> {
+        let p = self.p;
         let mut delta = book(b, p.dc + usize::from(j >= 4))?;
         if delta != 0 {
             let extra = 3usize.saturating_sub(q);
@@ -117,26 +138,63 @@ impl Work<'_> {
             };
         }
         let delta = delta as i32;
-        let dc = from.dc
+        let dc = base
             + if delta != 0 && b.flag()? {
                 -delta
             } else {
                 delta
             };
+        Some(dc)
+    }
+
+    fn store_intra(&mut self, k: usize, j: usize, a: &[i32; 64]) {
+        let p = self.p;
+        let own = matches!(p.kind, I | BI);
+        let (plane, start, line) = self.place(k, j);
+        let wide = !self.wide[plane].is_empty();
+        // Without advanced profile the level of gray is part of the DC,
+        // unless the picture is smoothed.
+        let gray = if own && !self.s.advanced && !p.overlap {
+            0
+        } else {
+            128
+        };
+        for (i, row) in a.as_chunks::<8>().0.iter().enumerate() {
+            let at = start + i * line;
+            if wide {
+                for (o, &v) in self.wide[plane][at..at + 8].iter_mut().zip(row) {
+                    *o = v as i16
+                }
+            } else {
+                for (o, &v) in self.frame.planes[plane][at..at + 8].iter_mut().zip(row) {
+                    *o = (v + gray).clamp(0, 255) as u8
+                }
+            }
+        }
+    }
+    // An intra block with DC and AC prediction from its neighbours.
+    pub(super) fn intra_block(
+        &mut self,
+        b: &mut Bits,
+        k: usize,
+        j: usize,
+        q: usize,
+        coded: bool,
+        ac: bool,
+    ) -> Option<()> {
+        let p = self.p;
+        let Predictor {
+            plane,
+            at,
+            above,
+            from,
+        } = self.predictor(k, j, q);
+        let used = ac && from.is_some();
+        let from = from.unwrap_or_default();
+        let dc = self.intra_dc(b, j, q, from.dc)?;
         let mut a = [0i32; 64];
         if coded {
-            let scan: &[usize; 64] =
-                if p.interlaced && !used || !own && (p.field() || p.interlaced && !used) {
-                    &INTER_SCAN
-                } else if !own && !p.interlaced {
-                    &INTER
-                } else if own && !ac || !own && !used {
-                    &SCAN
-                } else if above {
-                    &FROM_TOP
-                } else {
-                    &FROM_LEFT
-                };
+            let scan = intra_scan(p, used, ac, above);
             let books = if j < 4 { p.luma } else { p.chroma };
             let mut i = 1;
             loop {
@@ -169,27 +227,7 @@ impl Work<'_> {
         }
         a[0] = (dc * dc_step(q)).clamp(-2048, 2047);
         inverse(&mut a, 8, 8);
-        let (plane, start, line) = self.place(k, j);
-        let wide = !self.wide[plane].is_empty();
-        // Without advanced profile the level of gray is part of the DC,
-        // unless the picture is smoothed.
-        let gray = if own && !self.s.advanced && !p.overlap {
-            0
-        } else {
-            128
-        };
-        for (i, row) in a.as_chunks::<8>().0.iter().enumerate() {
-            let at = start + i * line;
-            if wide {
-                for (o, &v) in self.wide[plane][at..at + 8].iter_mut().zip(row) {
-                    *o = v as i16
-                }
-            } else {
-                for (o, &v) in self.frame.planes[plane][at..at + 8].iter_mut().zip(row) {
-                    *o = (v + gray).clamp(0, 255) as u8
-                }
-            }
-        }
+        self.store_intra(k, j, &a);
         if let Some(e) = self.edges[plane].get_mut(at) {
             e.coded = 15
         }
@@ -220,11 +258,9 @@ impl Work<'_> {
         }
         Some(())
     }
-    // Residual of a predicted block, section 8.3.6.
-    pub(super) fn residual(&mut self, b: &mut Bits, k: usize, j: usize, q: usize) -> Option<()> {
+    fn transform_shape(&mut self, b: &mut Bits, rate: usize) -> Option<(usize, usize)> {
         let p = self.p;
-        let rate = usize::from(p.q >= 5) + usize::from(p.q >= 13);
-        let (kind, part) = if let Some(kind) = p.fixed {
+        let shape = if let Some(kind) = p.fixed {
             (kind, 0)
         } else if let Some((code, all)) = self.shape {
             // Further blocks signal their coded part.
@@ -238,7 +274,12 @@ impl Work<'_> {
         } else {
             SHAPE[CODES.next[rate].read(b)?]
         };
-        let order: &[usize] = if p.interlaced || p.field() {
+        Some(shape)
+    }
+
+    fn residual_scan(&self, kind: usize) -> &'static [usize] {
+        let p = self.p;
+        if p.interlaced || p.field() {
             // Tables 242–245.
             match kind {
                 0 => &INTER_SCAN,
@@ -254,7 +295,14 @@ impl Work<'_> {
             }
         } else {
             scan(kind, self.s.advanced)
-        };
+        }
+    }
+    // Residual of a predicted block, section 8.3.6.
+    pub(super) fn residual(&mut self, b: &mut Bits, k: usize, j: usize, q: usize) -> Option<()> {
+        let p = self.p;
+        let rate = usize::from(p.q >= 5) + usize::from(p.q >= 13);
+        let (kind, part) = self.transform_shape(b, rate)?;
+        let order = self.residual_scan(kind);
         let (tw, th) = [(8, 8), (8, 4), (4, 8), (4, 4)][kind];
         let parts = 64 / (tw * th);
         let present = match (kind, part) {
@@ -306,4 +354,33 @@ impl Work<'_> {
         e.split = kind as u8;
         Some(())
     }
+}
+
+#[test]
+fn scan_order_respects_field_and_prediction_availability() {
+    let intra = Params {
+        kind: I,
+        ..Params::default()
+    };
+    assert_eq!(intra_scan(&intra, false, false, false), &SCAN);
+    assert_eq!(intra_scan(&intra, false, true, false), &FROM_LEFT);
+    assert_eq!(intra_scan(&intra, true, true, true), &FROM_TOP);
+    let frame = Params {
+        kind: P,
+        interlaced: true,
+        ..Params::default()
+    };
+    assert_eq!(intra_scan(&frame, false, true, true), &INTER_SCAN);
+    assert_eq!(intra_scan(&frame, true, true, true), &FROM_TOP);
+    let field = Params {
+        kind: B,
+        pair: Some([P, B]),
+        ..Params::default()
+    };
+    assert_eq!(intra_scan(&field, true, true, true), &INTER_SCAN);
+    let predicted = Params {
+        kind: P,
+        ..Params::default()
+    };
+    assert_eq!(intra_scan(&predicted, true, true, true), &INTER);
 }

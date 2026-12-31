@@ -43,22 +43,7 @@ impl Work<'_> {
                         if !on(x, y) || !on(x - dx, y - dy) {
                             continue;
                         }
-                        for i in 0..8 {
-                            let at = base + 8 * (y * line + x) + i * step;
-                            // Lost macroblocks have nothing to smooth.
-                            if wide[at] == i16::MIN || wide[at - d] == i16::MIN {
-                                continue;
-                            }
-                            let outer = wide[at + d] - wide[at - 2 * d];
-                            let inner = outer + wide[at] - wide[at - d];
-                            let r = 4 - (i % 2) as i16;
-                            let a = (outer + r) >> 3;
-                            let b = (inner + 7 - r) >> 3;
-                            wide[at - 2 * d] += a;
-                            wide[at - d] += b;
-                            wide[at] -= b;
-                            wide[at + d] -= a
-                        }
+                        smooth_edge(wide, base + 8 * (y * line + x), d, step);
                     }
                 }
             }
@@ -102,6 +87,40 @@ impl Work<'_> {
         }
     }
 }
+
+fn smooth_edge(wide: &mut [i16], start: usize, d: usize, step: usize) {
+    for i in 0..8 {
+        let at = start + i * step;
+        // Lost macroblocks have nothing to smooth.
+        if wide[at] == i16::MIN || wide[at - d] == i16::MIN {
+            continue;
+        }
+        let outer = wide[at + d] - wide[at - 2 * d];
+        let inner = outer + wide[at] - wide[at - d];
+        let r = 4 - (i % 2) as i16;
+        let a = (outer + r) >> 3;
+        let b = (inner + 7 - r) >> 3;
+        wide[at - 2 * d] += a;
+        wide[at - d] += b;
+        wide[at] -= b;
+        wide[at + d] -= a
+    }
+}
+
+#[test]
+fn overlap_filter_skips_lost_blocks_and_alternates_rounding() {
+    let mut wide = [0i16; 32];
+    for row in wide.chunks_exact_mut(4) {
+        row.copy_from_slice(&[0, 0, 8, 4]);
+    }
+    wide[9] = i16::MIN;
+    smooth_edge(&mut wide, 2, 1, 4);
+    assert_eq!(&wide[..4], &[1, 1, 7, 3]);
+    assert_eq!(&wide[4..8], &[0, 2, 6, 4]);
+    assert_eq!(&wide[8..12], &[0, i16::MIN, 8, 4]);
+    assert_eq!(&wide[28..], &[0, 2, 6, 4]);
+}
+
 // ST 421, section 8.6. Test the third pair first. A successful
 // gradient test enables its neighbours even if the correction rounds to zero.
 fn smooth(p: &mut [u8], i: usize, d: usize, q: i32) -> bool {

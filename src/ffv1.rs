@@ -164,113 +164,8 @@ struct Setup {
     sets: Vec<Set>,
     checked: bool,
 }
+mod setup;
 impl Setup {
-    fn read(r: &mut Range) -> Option<Self> {
-        let plain = Steps::new(&[0; 256]);
-        let s = &mut [128; 32];
-        let version = r.number(s, &plain)?;
-        if !matches!(version, 0 | 1 | 3) {
-            return None;
-        }
-        let micro = if version > 2 { r.number(s, &plain)? } else { 0 };
-        let coder = r.number(s, &plain)?;
-        let mut delta = [0; 256];
-        if coder > 1 {
-            for d in &mut delta[1..] {
-                *d = r.signed(s, &plain)?
-            }
-        }
-        let rgb = match r.number(s, &plain)? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        let depth = match version {
-            0 => 0,
-            _ => r.number(s, &plain)?,
-        };
-        let depth = if depth == 0 { 8 } else { depth };
-        let chroma = r.bit(&mut s[0], &plain);
-        let shift = [r.number(s, &plain)?, r.number(s, &plain)?];
-        let alpha = r.bit(&mut s[0], &plain);
-        let (mut grid, mut count) = ([1; 2], 1);
-        if version > 2 {
-            grid = [r.number(s, &plain)? + 1, r.number(s, &plain)? + 1];
-            count = r.number(s, &plain)?
-        }
-        if coder > 2
-            || !(8..=16).contains(&depth)
-            || shift.iter().any(|&s| s > 2)
-            || rgb && (!chroma || shift != [0; 2])
-            || grid.iter().any(|&n| n > 256)
-            || !(1..=8).contains(&count)
-        {
-            return None;
-        }
-        let mut sets = vec![];
-        for _ in 0..count {
-            let mut state = [[128; 32]; 1];
-            let mut tables = Box::new([[0i16; 256]; 5]);
-            let mut scale = 1;
-            for t in tables.iter_mut() {
-                let (mut k, mut v) = (0, 0);
-                while k < 128 {
-                    let n = r.number(&mut state[0], &plain)? + 1;
-                    if n > 128 - k {
-                        return None;
-                    }
-                    t[k..k + n].fill((scale * v) as i16);
-                    k += n;
-                    v += 1
-                }
-                for i in 1..128 {
-                    t[256 - i] = -t[i]
-                }
-                t[128] = -t[127];
-                scale *= 2 * v - 1;
-                if scale > 65535 {
-                    return None;
-                }
-                state = [[128; 32]; 1]
-            }
-            sets.push(Set {
-                tables,
-                first: vec![[128; 32]; (scale as usize).div_ceil(2)],
-            })
-        }
-        let mut checked = false;
-        if version > 2 {
-            for set in &mut sets {
-                if !r.bit(&mut s[0], &plain) {
-                    continue;
-                }
-                let mut state = [[128; 32]; 32];
-                let mut last = [128u8; 32];
-                for first in &mut set.first {
-                    for (k, v) in first.iter_mut().enumerate() {
-                        let d = r.signed(&mut state[k], &plain)?;
-                        last[k] = last[k].wrapping_add(d as u8);
-                        *v = last[k]
-                    }
-                }
-            }
-            checked = r.number(s, &plain)? > 0
-        }
-        (!r.over()).then_some(Self {
-            version,
-            micro,
-            golomb: coder == 0,
-            steps: Steps::new(&delta),
-            rgb,
-            depth,
-            chroma,
-            shift,
-            alpha,
-            grid,
-            sets,
-            checked,
-        })
-    }
     fn planes(&self) -> usize {
         1 + 2 * self.chroma as usize + self.alpha as usize
     }
@@ -300,211 +195,7 @@ enum Source<'a, 'b> {
     Range(&'b mut Range<'a>),
     Golomb(Bits<'a>),
 }
-/// Two rows of samples with room for the neighbours outside.
-struct Rows {
-    above: Vec<i32>,
-    row: Vec<i32>,
-}
-/// Decode a row. The buffers hold two samples before the first.
-#[inline(always)]
-fn line(
-    source: &mut Source,
-    c: &mut (usize, Probabilities, Vec<Mean>),
-    set: &Set,
-    steps: &Steps,
-    rows: &mut Rows,
-    run: &mut usize,
-    bits: usize,
-) -> Option<()> {
-    std::mem::swap(&mut rows.above, &mut rows.row);
-    let n = rows.row.len();
-    let (above, row) = (&mut rows.above[..n], &mut rows.row[..n]);
-    let end = n - 1;
-    above[end] = above[end - 1];
-    row[1] = above[2];
-    let t = &set.tables;
-    let more = t[3][127] != 0 || t[4][127] != 0;
-    let mask = (1 << bits) - 1;
-    let signed = bits == 16 && matches!(source, Source::Range(_));
-    let (mut count, mut mode) = (0i32, 0);
-    for x in 2..end {
-        let (l, lt, top, rt) = (row[x - 1], above[x - 1], above[x], above[x + 1]);
-        let step = |i: usize, v: i32| t[i][(v & 255) as usize] as i32;
-        let mut context = step(0, l - lt) + step(1, lt - top) + step(2, top - rt);
-        if more {
-            // The row still holds the one before the last.
-            context += step(3, row[x - 2] - l) + step(4, row[x] - top)
-        }
-        let place = context.unsigned_abs() as usize;
-        let diff = match source {
-            Source::Range(r) => r.signed(c.1.get_mut(place)?, steps)?,
-            Source::Golomb(b) => {
-                if context == 0 && mode == 0 {
-                    mode = 1
-                }
-                if mode > 0 {
-                    if count == 0 && mode == 1 {
-                        let size = RUN[*run] as usize;
-                        if b.read(1)? == 1 {
-                            count = 1 << size;
-                            if x - 2 + count as usize <= end - 2 {
-                                *run = (*run + 1).min(40)
-                            }
-                        } else {
-                            count = b.read(size)? as i32;
-                            *run = run.saturating_sub(1);
-                            mode = 2
-                        }
-                    }
-                    count -= 1;
-                    if count < 0 {
-                        mode = 0;
-                        count = 0;
-                        let d = c.2.get_mut(place)?.read(b, bits)?;
-                        d + (d >= 0) as i32
-                    } else {
-                        0
-                    }
-                } else {
-                    c.2.get_mut(place)?.read(b, bits)?
-                }
-            }
-        };
-        let diff = if context < 0 { -diff } else { diff };
-        // Samples of 16 bits were compared as signed numbers.
-        let [l, top, lt] = if signed {
-            [l, top, lt].map(|v| v as i16 as i32)
-        } else {
-            [l, top, lt]
-        };
-        let slope = l + top - lt;
-        let guess = l.min(top).max(l.max(top).min(slope));
-        row[x] = (guess + diff) & mask
-    }
-    Some(())
-}
-impl Slice {
-    fn decode(&mut self, s: &Setup, key: bool, w: usize, h: usize, mut r: Range) -> Option<()> {
-        let kinds = 2 + s.alpha as usize;
-        let mut sets = [0; 3];
-        self.area = [0, 0, w, h];
-        if s.version > 2 {
-            let state = &mut [128; 32];
-            let mut next = || r.number(state, &s.steps);
-            let [x, y] = [next()?, next()?];
-            let [right, bottom] = [x + next()? + 1, y + next()? + 1];
-            if right > s.grid[0] || bottom > s.grid[1] {
-                return None;
-            }
-            for set in &mut sets[..kinds] {
-                *set = next()?;
-                if *set >= s.sets.len() {
-                    return None;
-                }
-            }
-            // Fields and the shape of a pixel.
-            for _ in 0..3 {
-                next()?;
-            }
-            let at = |v: usize, all: usize, n: usize| v * all / n;
-            let (x0, y0) = (at(x, w, s.grid[0]), at(y, h, s.grid[1]));
-            self.area = [
-                x0,
-                y0,
-                at(right, w, s.grid[0]) - x0,
-                at(bottom, h, s.grid[1]) - y0,
-            ]
-        }
-        let [_, _, w, h] = self.area;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        if key {
-            self.contexts.resize(kinds, Default::default());
-            for (c, &i) in self.contexts.iter_mut().zip(&sets) {
-                let first = &s.sets[i].first;
-                c.0 = i;
-                if s.golomb {
-                    c.2.clear();
-                    c.2.resize(first.len(), FRESH)
-                } else {
-                    c.1.clone_from(first)
-                }
-            }
-        } else if self.contexts.iter().zip(&sets).any(|(c, i)| c.0 != *i) {
-            return None;
-        }
-        let mut source = if s.golomb {
-            if s.version > 2 && s.micro > 1 {
-                r.bit(&mut 129, &s.steps);
-            }
-            Source::Golomb(Bits::new(r.data.get(r.pos - 1..)?))
-        } else {
-            Source::Range(&mut r)
-        };
-        let planes = s.planes();
-        self.out.resize(planes, vec![]);
-        let rows = |w: usize| Rows {
-            above: vec![0; w + 3],
-            row: vec![0; w + 3],
-        };
-        if s.rgb {
-            let mut lines: Vec<Rows> = (0..planes).map(|_| rows(w)).collect();
-            let mut run = 0;
-            self.out.iter_mut().for_each(|o| o.clear());
-            let offset = 1 << s.depth;
-            // The green and blue planes are exchanged at some depths.
-            let swap = (9..=15).contains(&s.depth) && !s.alpha;
-            for _ in 0..h {
-                for (p, rows) in lines.iter_mut().enumerate() {
-                    let c = &mut self.contexts[p.div_ceil(2)];
-                    let set = &s.sets[c.0];
-                    line(&mut source, c, set, &s.steps, rows, &mut run, s.depth + 1)?
-                }
-                for x in 2..2 + w {
-                    let [y, b, r] = [0, 1, 2].map(|p: usize| lines[p].row[x]);
-                    let (b, r) = (b - offset, r - offset);
-                    let g = y - ((b + r) >> 2);
-                    let (mut b, r) = (b + g, r + g);
-                    let mut g = g;
-                    if swap {
-                        std::mem::swap(&mut g, &mut b)
-                    }
-                    for (o, v) in self.out.iter_mut().zip([g, b, r]) {
-                        o.push(v as u16)
-                    }
-                }
-            }
-        } else {
-            for p in 0..planes {
-                let [w, h] = s.size(p, w, h);
-                // Planes without colour come right before transparency.
-                let kind = if p == 0 {
-                    0
-                } else if !s.chroma || p == 3 {
-                    2
-                } else {
-                    1
-                };
-                let c = &mut self.contexts[kind];
-                let set = &s.sets[c.0];
-                let mut rows = rows(w);
-                let mut run = 0;
-                let out = &mut self.out[p];
-                out.clear();
-                for _ in 0..h {
-                    line(&mut source, c, set, &s.steps, &mut rows, &mut run, s.depth)?;
-                    out.extend(rows.row[2..2 + w].iter().map(|&v| v as u16))
-                }
-            }
-        }
-        let good = match source {
-            Source::Range(r) => !r.over(),
-            Source::Golomb(_) => true,
-        };
-        good.then_some(())
-    }
-}
+mod slice;
 /// Whether the picture is coded without knowledge from earlier ones.
 pub(crate) fn key(data: &[u8]) -> bool {
     Range::new(data).bit(&mut 128, &Steps::new(&[0; 256]))
@@ -551,18 +242,39 @@ impl Decoder {
             self.setup = Some(Setup::read(&mut first)?)
         }
         let s = self.setup.as_ref()?;
+        let parts = s.parts(data, first)?;
+        let sizes = s.prepare(
+            &mut self.slices,
+            &mut self.planes,
+            (key, parts.len()),
+            [w, h],
+        );
+        s.decode(&mut self.slices, parts, key, [w, h]);
+        if !self.slices.iter().any(|s| s.ready)
+            || !m.recovery && self.slices.iter().any(|s| !s.ready)
+        {
+            return None;
+        }
+        for slice in self.slices.iter().filter(|s| s.ready) {
+            s.copy(slice, &sizes, &mut self.planes)
+        }
+        s.display(m, &self.planes)
+    }
+}
+impl Setup {
+    fn parts<'a>(&self, data: &'a [u8], first: Range<'a>) -> Option<Vec<Range<'a>>> {
         // The slices tell their sizes at their ends.
         let mut parts: Vec<Range> = vec![];
-        if s.version > 2 {
-            let tail = if s.checked { 8 } else { 3 };
+        if self.version > 2 {
+            let tail = if self.checked { 8 } else { 3 };
             let mut end = data.len();
-            while end > tail && parts.len() < s.grid[0] * s.grid[1] {
+            while end > tail && parts.len() < self.grid[0] * self.grid[1] {
                 let b = &data[end - tail..];
                 let size = (b[0] as usize) << 16 | (b[1] as usize) << 8 | b[2] as usize;
                 let start = end.checked_sub(size + tail)?;
                 let part = &data[start..end];
                 // An empty slice stands for a damaged one.
-                let usable = !s.checked || intact(part);
+                let usable = !self.checked || intact(part);
                 let mut r = Range::new(if usable { &part[..size] } else { &[] });
                 if start == 0 && usable {
                     r.bit(&mut 128, &Steps::new(&[0; 256]));
@@ -574,30 +286,42 @@ impl Decoder {
         } else {
             parts.push(first)
         }
-        if key || self.slices.len() != parts.len() {
-            self.slices.resize_with(parts.len(), Default::default);
+        Some(parts)
+    }
+    fn prepare(
+        &self,
+        slices: &mut Vec<Slice>,
+        planes: &mut Vec<Vec<u16>>,
+        (key, count): (bool, usize),
+        [w, h]: [usize; 2],
+    ) -> Vec<[usize; 2]> {
+        if key || slices.len() != count {
+            slices.resize_with(count, Default::default);
             if !key {
-                self.slices.iter_mut().for_each(|s| s.ready = false)
+                slices.iter_mut().for_each(|s| s.ready = false)
             }
         }
-        let sizes: Vec<_> = (0..s.planes()).map(|p| s.size(p, w, h)).collect();
-        if self.planes.len() != sizes.len()
-            || self
-                .planes
+        let sizes: Vec<_> = (0..self.planes()).map(|p| self.size(p, w, h)).collect();
+        if planes.len() != sizes.len()
+            || planes
                 .iter()
                 .zip(&sizes)
                 .any(|(p, s)| p.len() != s[0] * s[1])
         {
-            self.planes = sizes.iter().map(|s| vec![0; s[0] * s[1]]).collect()
+            *planes = sizes.iter().map(|s| vec![0; s[0] * s[1]]).collect()
         }
+        sizes
+    }
+
+    fn decode(&self, slices: &mut [Slice], parts: Vec<Range>, key: bool, [w, h]: [usize; 2]) {
         let work = |slice: &mut Slice, r: Range| {
             slice.ready = (key || slice.ready)
                 && !r.data.is_empty()
-                && slice.decode(s, key, w, h, r).is_some()
+                && slice.decode(self, key, w, h, r).is_some()
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         if parts.len() > 1 && threads > 1 && w * h > 1 << 16 {
-            let jobs = std::sync::Mutex::new(self.slices.iter_mut().zip(parts));
+            let jobs = std::sync::Mutex::new(slices.iter_mut().zip(parts));
             std::thread::scope(|scope| {
                 for _ in 0..threads.min(8) {
                     scope.spawn(|| {
@@ -610,33 +334,30 @@ impl Decoder {
                 }
             });
         } else {
-            for (slice, r) in self.slices.iter_mut().zip(parts) {
+            for (slice, r) in slices.iter_mut().zip(parts) {
                 work(slice, r)
             }
         }
-        if !self.slices.iter().any(|s| s.ready)
-            || !m.recovery && self.slices.iter().any(|s| !s.ready)
-        {
-            return None;
-        }
-        for slice in self.slices.iter().filter(|s| s.ready) {
-            for (p, out) in slice.out.iter().enumerate() {
-                let [sw, _] = s.size(p, slice.area[2], slice.area[3]);
-                let [mut x, mut y] = [slice.area[0], slice.area[1]];
-                if s.chroma && (p == 1 || p == 2) {
-                    x >>= s.shift[0];
-                    y >>= s.shift[1]
-                }
-                let width = sizes[p][0];
-                for (i, row) in out.chunks_exact(sw).enumerate() {
-                    if let Some(to) = self.planes[p].get_mut((y + i) * width + x..) {
-                        let n = sw.min(to.len()).min(width - x);
-                        to[..n].copy_from_slice(&row[..n])
-                    }
+    }
+    fn copy(&self, slice: &Slice, sizes: &[[usize; 2]], planes: &mut [Vec<u16>]) {
+        for (p, out) in slice.out.iter().enumerate() {
+            let [sw, _] = self.size(p, slice.area[2], slice.area[3]);
+            let [mut x, mut y] = [slice.area[0], slice.area[1]];
+            if self.chroma && (p == 1 || p == 2) {
+                x >>= self.shift[0];
+                y >>= self.shift[1]
+            }
+            let width = sizes[p][0];
+            for (i, row) in out.chunks_exact(sw).enumerate() {
+                if let Some(to) = planes[p].get_mut((y + i) * width + x..) {
+                    let n = sw.min(to.len()).min(width - x);
+                    to[..n].copy_from_slice(&row[..n])
                 }
             }
         }
-        let chroma = match (s.rgb, s.chroma, s.shift) {
+    }
+    fn display(&self, m: &mut Media, planes: &[Vec<u16>]) -> Option<()> {
+        let chroma = match (self.rgb, self.chroma, self.shift) {
             (true, ..) => Chroma::Rgb,
             (_, false, _) => Chroma::Mono,
             (.., [0, 0]) => Chroma::C444,
@@ -647,8 +368,8 @@ impl Decoder {
             (.., [2, 2]) => Chroma::C410,
             _ => return None,
         };
-        let count = if s.chroma { 3 } else { 1 };
-        let signal = if s.rgb {
+        let count = if self.chroma { 3 } else { 1 };
+        let signal = if self.rgb {
             Signal {
                 full: true,
                 ..Default::default()
@@ -656,8 +377,8 @@ impl Decoder {
         } else {
             m.signal
         };
-        let data = pack(&self.planes[..count], s.depth);
-        m.picture(&data, s.depth, chroma, signal)
+        let data = pack(&planes[..count], self.depth);
+        m.picture(&data, self.depth, chroma, signal)
     }
 }
 /// Planes one after another, as bytes or little-endian words.

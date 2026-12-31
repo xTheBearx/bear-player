@@ -531,16 +531,34 @@ impl Source {
             p = p.checked_add(n + n % 2)?;
         }
         let (d, (pos, len)) = (common?, data?);
-        let channels = be(&d, 0)? >> 16;
-        let bits = (be(&d, 6)? >> 16).next_multiple_of(8);
+        let format = Self::aiff_format(&d)?;
+        Some(Self {
+            codec: Codec::Samples(format),
+            pos,
+            len,
+            count: None,
+        })
+    }
+    fn aiff_format(d: &[u8]) -> Option<Format> {
+        let channels = be(d, 0)? >> 16;
+        let bits = (be(d, 6)? >> 16).next_multiple_of(8);
         // The rate is an 80-bit extended precision number.
-        let exponent = (be(&d, 8)? >> 16) as i32 - 16383 - 31;
-        let rate = (be(&d, 10)? as f64 * 2f64.powi(exponent)).round() as usize;
+        let exponent = (be(d, 8)? >> 16) as i32 - 16383 - 31;
+        let rate = (be(d, 10)? as f64 * 2f64.powi(exponent)).round() as usize;
         let speakers = match channels {
             0 | 65.. => return None,
             n => mix::mask_order(0, n),
         };
-        let (tag, bits, big) = match d.get(18..22).unwrap_or(b"NONE") {
+        let (tag, bits, big) = Self::aiff_codec(d.get(18..22).unwrap_or(b"NONE"), bits)?;
+        if tag == QT {
+            Format::adpcm(rate, QT, 34 * channels, &speakers)
+        } else {
+            // Signed bytes, unlike WAVE.
+            Format::new(rate, bits, tag, big || bits == 8 && tag == 1, &speakers)
+        }
+    }
+    fn aiff_codec(code: &[u8], bits: usize) -> Option<(usize, usize, bool)> {
+        Some(match code {
             b"NONE" | b"twos" => (1, bits, true),
             b"sowt" => (1, bits, false),
             b"raw " => (1, 8, false),
@@ -554,18 +572,6 @@ impl Source {
             b"alaw" | b"ALAW" => (6, 8, true),
             b"ima4" => (QT, 16, true),
             _ => return None,
-        };
-        let format = if tag == QT {
-            Format::adpcm(rate, QT, 34 * channels, &speakers)?
-        } else {
-            // Signed bytes, unlike WAVE.
-            Format::new(rate, bits, tag, big || bits == 8 && tag == 1, &speakers)?
-        };
-        Some(Self {
-            codec: Codec::Samples(format),
-            pos,
-            len,
-            count: None,
         })
     }
     fn sun<R: Read + Seek>(r: &mut R) -> Option<Self> {
@@ -648,4 +654,17 @@ fn aiff_chunk_order() {
     b.extend(b"COMM\0\0\0\x16\0\x02\0\0\0\x01\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0sowt");
     let m = Media::decode(&b).unwrap();
     assert_eq!((m.rate, &m.samples[..]), (44100, &[[0.5, -0.5]][..]));
+}
+
+#[test]
+fn aiff_skips_odd_chunk_padding_and_checks_sound_offset() {
+    use std::io::Cursor;
+    let mut b = b"FORM\0\0\0\0AIFFJUNK\0\0\0\x01X\0".to_vec();
+    b.extend(b"COMM\0\0\0\x12\0\x02\0\0\0\x01\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0");
+    b.extend(b"SSND\0\0\0\x0e\0\0\0\x02\0\0\0\0AB\x40\0\xc0\0");
+    let source = Source::open(&mut Cursor::new(&b)).unwrap();
+    assert_eq!((source.pos, source.len), (b.len() as u64 - 4, 4));
+    let offset = b.len() - 11;
+    b[offset] = 7;
+    assert!(Source::open(&mut Cursor::new(&b)).is_none());
 }

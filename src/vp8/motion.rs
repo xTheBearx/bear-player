@@ -118,30 +118,12 @@ impl Context {
         let probs = if key { &[142, 114, 183] } else { &self.uv };
         mb.uv = r.tree(&[0, 2, -2, 4, -3, -1], probs) as u8;
     }
-    pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], cols: usize, rows: usize) {
-        let idx = before.len();
-        let x = idx % cols;
-        let y = idx / cols;
-        let empty = Mb::default();
-        let neighbor = |a: usize, b: usize| {
-            if x >= a && y >= b {
-                &before[idx - a - b * cols]
-            } else {
-                &empty
-            }
-        };
-        let top = neighbor(0, 1);
-        let left = neighbor(1, 0);
-        mb.reference = if !r.bit(self.choice[1]) {
-            1
-        } else {
-            2 + r.bit(self.choice[2]) as u8
-        };
+    fn candidates(&self, [top, left, corner]: [&Mb; 3], reference: u8) -> ([usize; 4], [Mv; 4]) {
         let mut weight = [0; 4];
         let mut cand = [[0; 2]; 4];
         let mut split = 0;
         let mut used = 0;
-        for (b, w) in [(top, 2), (left, 2), (neighbor(1, 1), 1)] {
+        for (b, w) in [(top, 2), (left, 2), (corner, 1)] {
             if b.reference == 0 {
                 continue;
             }
@@ -149,7 +131,7 @@ impl Context {
                 split += w
             }
             let mut mv = b.mv[15];
-            if self.bias[b.reference as usize] != self.bias[mb.reference as usize] {
+            if self.bias[b.reference as usize] != self.bias[reference as usize] {
                 mv = mv.map(i16::wrapping_neg)
             }
             if mv == [0; 2] {
@@ -170,6 +152,28 @@ impl Context {
             weight.swap(1, 2);
             cand.swap(1, 2)
         }
+        (weight, cand)
+    }
+    pub fn modes(&self, r: &mut Reader, mb: &mut Mb, before: &[Mb], cols: usize, rows: usize) {
+        let idx = before.len();
+        let x = idx % cols;
+        let y = idx / cols;
+        let empty = Mb::default();
+        let neighbor = |a: usize, b: usize| {
+            if x >= a && y >= b {
+                &before[idx - a - b * cols]
+            } else {
+                &empty
+            }
+        };
+        let top = neighbor(0, 1);
+        let left = neighbor(1, 0);
+        mb.reference = if !r.bit(self.choice[1]) {
+            1
+        } else {
+            2 + r.bit(self.choice[2]) as u8
+        };
+        let (weight, mut cand) = self.candidates([top, left, neighbor(1, 1)], mb.reference);
         for mv in &mut cand[1..3] {
             let limit = |v: i16, at: usize, all: usize| {
                 (v as i32).clamp(-128 * (at as i32 + 1), 128 * (all - at) as i32) as i16
@@ -192,6 +196,10 @@ impl Context {
             });
             return;
         }
+        self.split_modes(r, mb, top, left, best);
+    }
+
+    fn split_modes(&self, r: &mut Reader, mb: &mut Mb, top: &Mb, left: &Mb, best: Mv) {
         let (w, h) = if !r.bit(110) {
             (1, 1)
         } else if !r.bit(111) {
