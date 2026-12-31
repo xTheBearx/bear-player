@@ -356,44 +356,16 @@ impl Bar<'_> {
         let color = if active { theme.on_chip } else { theme.ink };
         let n = measure(self.f, "CC", TEXT);
         let x = r.center().x - n / 2;
-        label(
-            self.c,
-            self.f,
-            "CC",
-            (x, r.center().y + 4),
-            TEXT,
-            color,
-            n + 2,
-        );
+        let at = (x, r.center().y + 4);
+        label(self.c, self.f, "CC", at, TEXT, color, n + 2);
         self.buttons.push((r, Action::Key(K::C)))
     }
     pub(super) fn glass(&mut self, r: Rect) {
         look::glass(self.c, r);
         self.covers.push(r)
     }
-    /// Title, panel and controls over a picture that fills the screen.
-    /// Returns the scroll position of the details.
-    pub(super) fn floating(&mut self, w: i32, h: i32, p: &Player) -> usize {
+    fn floating_title(&mut self, w: i32, p: &Player) {
         let (theme, ui) = (self.theme, &p.ui);
-        let bar = floating_bar(w, h);
-        let mut scroll = ui.scroll;
-        // The panel ends above the controls.
-        if let Some(facts) = ui.over {
-            let room = bar.y() - 32;
-            let rows = p.list.iter().filter(|p| ui.lib.accepts(p)).count() as i32;
-            let height = if facts {
-                560
-            } else {
-                queue::height(rows.clamp(3, 40))
-            };
-            let r = rect(w - 336, 16, 320, height.min(room));
-            self.glass(r);
-            if facts {
-                scroll = self.details(r.x(), r.y(), 320, r.height() as i32, p)
-            } else {
-                self.queue(r.x(), r.y(), 319, r.bottom() - 6, p)
-            }
-        }
         let title = p
             .list
             .get(p.idx)
@@ -413,19 +385,11 @@ impl Bar<'_> {
         label(self.c, self.f, &title, (62, 41), 13., theme.ink, n + 2);
         let x = 62 + n + gap;
         label(self.c, self.f, count, (x, 41), TEXT, theme.muted, more + 4);
-
-        self.glass(bar);
-        let (x, y, width) = (bar.x(), bar.y(), bar.width() as i32);
-        let (now, end) = time(p);
-        let side = measure(self.f, &now, 13.).max(measure(self.f, &end, 13.)) + 30;
-        label(self.c, self.f, &now, (x + 18, y + 26), 13., theme.ink, side);
-        let n = measure(self.f, &end, 13.);
-        let right = x + width - 18 - n;
-        label(self.c, self.f, &end, (right, y + 26), 13., theme.ink, n + 4);
-        self.position((x + side, width - 2 * side, y + 6), p);
-        let y = y + 60;
-        self.volume(x + 12, y, 92, p);
-        let middle = x + width / 2;
+    }
+    fn floating_buttons(&mut self, bar: Rect, p: &Player) {
+        let ui = &p.ui;
+        let y = bar.y() + 60;
+        let middle = bar.center().x;
         let play = if p.playing { Icon::Pause } else { Icon::Play };
         for (dx, size, icon, key) in [
             (-64, 36, Icon::Previous, K::P),
@@ -435,23 +399,22 @@ impl Bar<'_> {
             let r = rect(middle + dx, y - size / 2, size, size);
             self.flat(r, icon, Action::Key(key), false)
         }
-        let x = x + width - 12;
-        self.captions(rect(x - 156, y - 18, 36, 36), p);
+        let x = bar.right() - 12;
+        let queue = ui.over == Some(false);
         for (dx, icon, a, active) in [
-            (
-                117,
-                Icon::Queue,
-                Action::ToggleQueue,
-                ui.over == Some(false),
-            ),
+            (117, Icon::Queue, Action::ToggleQueue, queue),
             (78, Icon::Details, Action::Details, ui.over == Some(true)),
             (39, Icon::Leave, Action::Key(K::F), false),
         ] {
             self.flat(rect(x - dx, y - 18, 36, 36), icon, a, active)
         }
+    }
+    fn floating_status(&mut self, bar: Rect, w: i32, p: &Player) {
+        let theme = self.theme;
         // Playing or paused shows on the button already.
         let status = status(p);
-        if !matches!(status.as_str(), "Playing" | "Paused") && ui.capture.tile.is_none() {
+        let ordinary = matches!(status.as_str(), "Playing" | "Paused");
+        if !ordinary && p.ui.capture.tile.is_none() {
             let n = measure(self.f, &status, TEXT).min(w - 80);
             let r = rect((w - n) / 2 - 14, bar.y() - 40, n + 28, 30);
             look::glass(self.c, r);
@@ -459,7 +422,38 @@ impl Bar<'_> {
             let (x, y) = (r.x() + 14, r.y() + 19);
             label(self.c, self.f, &status, (x, y), TEXT, color, n + 4)
         }
-        scroll
+    }
+    /// Title, panel and controls over a picture that fills the screen.
+    /// Return the details scroll position and active timeline endpoints.
+    pub(super) fn floating(
+        &mut self,
+        (width, height): (i32, i32),
+        p: &Player,
+    ) -> (usize, (i32, i32, i32)) {
+        let ui = &p.ui;
+        let bar = floating_bar(width, height);
+        let mut scroll = ui.scroll;
+        // The panel ends above the controls.
+        if let Some(facts) = ui.over {
+            let room = bar.y() - 32;
+            let paths = p.list.iter();
+            let rows = paths.filter(|v| ui.lib.accepts(v)).count() as i32;
+            let rows = rows.clamp(3, 40);
+            let height = if facts { 560 } else { queue::height(rows) };
+            let r = rect(width - 336, 16, 320, height.min(room));
+            self.glass(r);
+            if facts {
+                scroll = self.details(r.x(), r.y(), 320, r.height() as i32, p)
+            } else {
+                self.queue(r.x(), r.y(), 319, r.bottom() - 6, p)
+            }
+        }
+        self.floating_title(width, p);
+        self.glass(bar);
+        let track = self.floating_track(p, bar);
+        self.floating_buttons(bar, p);
+        self.floating_status(bar, width, p);
+        (scroll, track)
     }
     /// One line of a menu. Long gaps separate a value or key from the name.
     pub(super) fn entry(&mut self, r: Rect, s: &str, a: Action, active: bool) {

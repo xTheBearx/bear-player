@@ -32,6 +32,7 @@ mod restless;
 use look::Look;
 mod sidecars;
 mod signature;
+mod slideshow;
 mod updates;
 mod upnp;
 mod view;
@@ -213,6 +214,7 @@ enum Action {
     Remove,
     Track(usize),
     Seek,
+    Interval,
     /// Seconds forward, or back.
     Skip(i32),
     Volume,
@@ -284,7 +286,7 @@ pub struct Desktop {
     full: bool,
     /// Panel over the full screen picture: details, or else the queue.
     over: Option<bool>,
-    /// Left end, width and top of the seek bar as last drawn.
+    /// Left end, width and top of the seek or interval track.
     track: (i32, i32, i32),
     mend: mend::Mend,
     fit: zoom::Fit,
@@ -832,12 +834,6 @@ impl Player {
     fn store(&mut self) {
         if let Err(e) = self.ui.history.save() {
             self.msg = format!("Settings error · {e}")
-        }
-    }
-    fn scrub(&mut self, x: i32) {
-        let (left, width, _) = self.ui.track;
-        if let Some(m) = &self.media {
-            self.seek((x - left) as f64 / width.max(1) as f64 * m.duration())
         }
     }
 }

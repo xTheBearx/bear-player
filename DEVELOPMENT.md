@@ -413,6 +413,8 @@ F3 shows the latest chunk decode time, ready frames, local decoded queue memory,
 | Equalizer and effects | Ctrl+E |
 | Network address, with the one that was copied | Ctrl+N, Ctrl+V |
 | Play or pause, stop | Space, S |
+| Cycle still-image auto-advance | I |
+| Focus the still-image slider, adjust, choose Manual or 30 seconds | Tab, arrows, Home or End |
 | Pause and step one frame backward or forward | Comma or Shift+E, period or E |
 | Mark loop start, end and clear | Left bracket, right bracket, backslash |
 | Toggle playback diagnostics | F3 |
@@ -690,7 +692,9 @@ The desktop holds local and saved playlist imports with network addresses outsid
 
 ### Slideshows
 
-Open a folder or add still images to the queue. Each image displays for five seconds. Press I to cycle through 10, 15, 30, 1, 2, 3 and 5 seconds. Use Space to hold the current image, P and N to move between slides, and Repeat all to loop. Animated GIFs use frame delays instead. Images are decoded in memory with an 8192-pixel limit on either axis and a 512 MiB decoded frame budget.
+The session starts in Manual mode. A single-frame picture has no deadline until the user chooses a timed interval. The Auto-advance slider and I key use the same stops (Manual, 1, 2, 3, 5, 10, 15 and 30 seconds). Space starts a five-second slideshow from Manual or pauses and resumes a timed slide. P and N step through the queue. Double-click the slider to return to Manual.
+
+The decoder always receives a positive frame duration. The event thread retimes the displayed picture in place, independently of video speed, and applies the current setting when a pending image finishes opening. Multi-frame GIFs keep their original timing. Images are decoded in memory with an 8192-pixel limit on either axis and a 512 MiB decoded frame budget.
 
 ### Picture and chapters
 

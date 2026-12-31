@@ -10,6 +10,7 @@ pub fn across(hz: f32) -> f32 {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Dial {
+    Interval,
     Tone(usize),
     Zoom,
     Bass,
@@ -133,6 +134,10 @@ impl Player {
         };
         let db = |v: i8| level(v as i32, -12, 12, 0, 1);
         match dial {
+            Dial::Interval => {
+                let end = engine::SLIDE_SECONDS.len() as i32 - 1;
+                level(self.loader.interval as i32, 0, end, 0, 1)
+            }
             Dial::Tone(i) => level(self.ui.picture.tone(i), -10, 10, 0, 1),
             Dial::Zoom => level(self.ui.picture.zoom(), 100, 200, 100, 25),
             Dial::Bass => db(self.sound.bass),
@@ -153,6 +158,7 @@ impl Player {
             return;
         }
         match dial {
+            Dial::Interval => self.set_interval(value as usize),
             Dial::Tone(i) => self.repaint(Adjustment::Tone(i, value)),
             Dial::Zoom => self.repaint(Adjustment::Zoom(value)),
             Dial::Bass => self.retune(Control::Bass(value as i8)),
@@ -165,8 +171,7 @@ impl Player {
         self.ui.picture.adjust(a);
         self.ui.generation = self.ui.generation.wrapping_add(1)
     }
-    /// Change the sound from here on, without a gap. Sound that is ready to
-    /// play lasts for an eighth of a second only.
+    /// Retune without interrupting the eighth of a second already queued.
     pub(super) fn retune(&mut self, control: Control) {
         if let Control::Bands(fine) = control
             && fine != self.sound.fine
@@ -301,12 +306,11 @@ impl Player {
             self.shift_sound()
         }
     }
-    fn nudge(&mut self, dial: Dial, steps: i32) {
+    pub(super) fn nudge(&mut self, dial: Dial, steps: i32) {
         let level = self.level(dial);
         self.turn(dial, level.value + steps * level.step)
     }
-    /// The wheel moves the slider under the mouse, but goes through a menu that
-    /// is longer than its place. Returns whether it was used.
+    /// Scroll long menus instead of changing their sliders.
     pub(super) fn roll(&mut self, y: i32) -> bool {
         let sound = self.ui.menu == Some(Menu::Sound);
         let dial = match self.hit(self.ui.mouse.0, self.ui.mouse.1) {
@@ -323,18 +327,14 @@ impl Player {
     }
     /// Keys for the sliders of the open menu. Returns whether it was used.
     pub(super) fn dial_key(&mut self, k: K, back: bool) -> bool {
-        // The line is one stop, and inside it the keys go from band to band.
+        use Dial::{Band, Bass, Delay, Tone, Treble, Zoom};
+        // The equalizer line is one stop. Arrows move between bands.
         let all = match self.ui.menu {
-            Some(Menu::Video) => [0, 1, 2, 3].map(Dial::Tone).into(),
-            Some(Menu::Sound) => vec![Dial::Treble, Dial::Delay, Dial::Band(self.band())],
+            None if self.is_still() => return self.interval_key(k),
+            Some(Menu::Video) => vec![Zoom, Tone(0), Tone(1), Tone(2), Tone(3)],
+            Some(Menu::Sound) => vec![Bass, Treble, Delay, Band(self.band())],
             _ => return false,
         };
-        let first = if self.ui.menu == Some(Menu::Video) {
-            Dial::Zoom
-        } else {
-            Dial::Bass
-        };
-        let all = [vec![first], all].concat();
         let next = match (k, self.ui.focus) {
             (K::Tab, focus) => {
                 let place = focus.and_then(|d| all.iter().position(|v| *v == d));

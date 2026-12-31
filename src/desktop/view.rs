@@ -11,6 +11,7 @@ mod queue;
 #[cfg(test)]
 pub(super) mod seek;
 mod stage;
+mod still;
 pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
@@ -227,6 +228,9 @@ fn notable(p: &Player) -> bool {
 /// Controls over a picture that fills the screen.
 /// Where the volume shows on a full screen, if it was changed just now.
 fn volume_plate(w: i32, p: &Player) -> Option<Rect> {
+    if p.is_still() {
+        return None;
+    }
     let recent = |t: Instant| t.elapsed() < Duration::from_millis(1500);
     let shown = p.ui.full && p.ui.pip.is_none() && p.ui.loud.is_some_and(recent);
     // An open panel keeps its place.

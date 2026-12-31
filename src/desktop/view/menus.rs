@@ -492,7 +492,7 @@ fn video_rows(p: &Player, items: &mut Vec<Row>) {
     item("Save frame PNG    F8", Key(K::F8));
     item("Save contact sheet    F9", Key(K::F9));
     item(
-        &format!("Slideshow    {} s    I", p.loader.seconds()),
+        &format!("Slideshow · {}    I", p.loader.interval_label()),
         Key(K::I),
     );
     item("Picture", Keep);

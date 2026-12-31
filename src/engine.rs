@@ -4,6 +4,8 @@ use super::*;
 pub(crate) mod isolated;
 mod metadata;
 mod producer;
+mod slides;
+pub use slides::SLIDE_SECONDS;
 #[cfg(test)]
 mod tests;
 use bear_player::{
@@ -40,9 +42,6 @@ pub struct Loader {
     report: Arc<Mutex<Option<Arc<Details>>>>,
 }
 impl Loader {
-    pub fn seconds(&self) -> f64 {
-        [5., 10., 15., 30., 1., 2., 3.][self.interval]
-    }
     pub fn cancel(&mut self) {
         if let Some(flag) = self.cancel.take() {
             flag.store(true, Ordering::Relaxed);

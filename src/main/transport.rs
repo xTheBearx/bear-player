@@ -25,8 +25,9 @@ impl Player {
                 return Ok(());
             }
         } else {
-            self.head = (self.head + dt * self.speed)
-                .min(previous + (0.25 * self.speed).max(dt * self.speed));
+            let speed = self.playback_rate();
+            let limit = previous + dt.max(0.25) * speed;
+            self.head = (self.head + dt * speed).min(limit);
             self.pos = self.head
         }
         self.present_due(previous);
@@ -290,6 +291,9 @@ impl Player {
     }
 
     fn toggle_playback(&mut self) {
+        if self.play_manual_slide() {
+            return;
+        }
         if self.stopped && self.media.is_none() && !self.list.is_empty() {
             self.start(self.idx, false);
             return;
@@ -298,12 +302,8 @@ impl Player {
             return;
         }
         self.stopped = false;
-        if !self.playing
-            && self
-                .media
-                .as_ref()
-                .is_some_and(|m| !m.live && self.pos >= m.duration())
-        {
+        let ended = |m: &Playback| !m.live && self.pos >= m.duration();
+        if !self.playing && self.media.as_ref().is_some_and(ended) {
             self.seek(0.);
         }
         self.playing = !self.playing;

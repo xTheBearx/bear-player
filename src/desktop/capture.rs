@@ -217,7 +217,7 @@ impl Player {
         let position = self.preview_position(w, h);
         let cap = &mut self.ui.capture;
         if position.is_none()
-            || !self.media.as_ref().is_some_and(|m| m.video)
+            || !self.media.as_ref().is_some_and(|m| m.video && !m.still)
             || self
                 .list
                 .get(self.idx)

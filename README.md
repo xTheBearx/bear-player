@@ -133,7 +133,11 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
 
 ### Slideshows
 
-Open a folder of pictures. Each still image stays on screen for five seconds by default. Press **I** to change the interval, **Space** to hold an image and **P** or **N** to move between pictures.
+Still images open in **Manual** mode by default. The picture stays on screen until you click **Previous** or **Next**, press **P** or **N**, or choose another file.
+
+For a slideshow, drag **Auto-advance** to 1, 2, 3, 5, 10, 15 or 30 seconds. This slider replaces the timeline only for still images. Click **Play** or press **Space** in Manual mode to start at five seconds per picture. Press **Space** again to pause or resume.
+
+Press **I** to cycle through the settings. Double-click the slider or move it all the way left to return to **Manual**. Videos and animated GIFs keep their usual timeline.
 
 ## Partly downloaded files
 

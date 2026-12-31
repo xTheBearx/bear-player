@@ -9,6 +9,7 @@
 | Add or change a menu command | `src/desktop/commands.rs` in `Player::action` and the row builders in `src/desktop/view/menus.rs` |
 | Change drawing, hit targets or overlays | `src/desktop/view/present.rs` in `present` and `layout` |
 | Keep the last picture visible while seeking | `src/desktop/view/stage.rs` in `stage` and `video`, tested in `src/desktop/view/seek.rs` |
+| Adjust still-image timing | `src/desktop/slideshow.rs`, `src/engine/slides.rs` and `src/desktop/view/still.rs`, tested in `src/desktop/exercise/slides.rs` |
 | Debug transport, seeking or cancellation | `src/engine.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
 | Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
 | Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
@@ -172,6 +173,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
+| [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
 | [`src/desktop/files.rs`](../src/desktop/files.rs) | Open file dialogs and persist settings, recent files and playlists. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
@@ -190,6 +192,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
 | [`src/desktop/sidecars.rs`](../src/desktop/sidecars.rs) | A slow directory should not stop the event loop, or a manually opened track. |
 | [`src/desktop/signature.rs`](../src/desktop/signature.rs) | The signed list of the installers of a release. |
+| [`src/desktop/slideshow.rs`](../src/desktop/slideshow.rs) | Map still-image controls to the slideshow clock on the event thread. |
 | [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
@@ -203,6 +206,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/queue.rs`](../src/desktop/view/queue.rs) | The queue: its title row with what can be done to it, and its files. |
 | [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
+| [`src/desktop/view/still.rs`](../src/desktop/view/still.rs) | Draw the still-image interval in place of the playback timeline. |
 | [`src/desktop/view.rs`](../src/desktop/view.rs) | Share rendering state, geometry and text measurements between desktop views. |
 | [`src/desktop/windows.rs`](../src/desktop/windows.rs) | A hidden top-level window receives tray callbacks and the shell's TaskbarCreated broadcast. |
 | [`src/desktop/zoom.rs`](../src/desktop/zoom.rs) | The size of the interface. |
@@ -230,6 +234,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
 | [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
 | [`src/engine/producer.rs`](../src/engine/producer.rs) | Produce pictures and PCM for local playback and worker requests. |
+| [`src/engine/slides.rs`](../src/engine/slides.rs) | Keep still-image timing independent of the decoder and video speed. |
 | [`src/engine/tests.rs`](../src/engine/tests.rs) | Exercise seeking, stalled playback and live streams. |
 | [`src/engine.rs`](../src/engine.rs) | SDL stays on the main thread. |
 | [`src/ffv1.rs`](../src/ffv1.rs) | FFV1 versions 0, 1 and 3, RFC 9043. |

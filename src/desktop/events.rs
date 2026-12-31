@@ -403,9 +403,8 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
                 p.slide(x);
                 return None;
             }
-            Some(Action::Seek) => {
-                p.ui.scrub = true;
-                p.scrub(x);
+            Some(a @ (Action::Seek | Action::Interval)) => {
+                p.grab_track(a, x, clicks);
                 return None;
             }
             Some(a) => a,
@@ -440,16 +439,16 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
 }
 
 fn wheel(p: &mut Player, y: i32) -> Option<Action> {
+    let (x, top) = p.ui.mouse;
+    let volume = Action::Key(if y > 0 { K::Up } else { K::Down });
     let action = match y {
-        _ if y != 0 && matches!(p.hit(p.ui.mouse.0, p.ui.mouse.1), Some(Action::Volume)) => {
-            Action::Key(if y > 0 { K::Up } else { K::Down })
-        }
+        0 => return None,
+        _ if p.interval_wheel(y) => return None,
+        _ if matches!(p.hit(x, top), Some(Action::Volume)) => volume,
         _ if p.ui.menu.is_none() && p.ui.bindings.wheel(y).is_some() => {
             p.ui.bindings.wheel(y).unwrap()
         }
-        _ if y != 0 && p.on_film(p.ui.mouse.0, p.ui.mouse.1) => {
-            Action::Key(if y > 0 { K::Up } else { K::Down })
-        }
+        _ if p.on_film(x, top) => volume,
         _ if p.ui.menu.is_some() && p.roll(y) => return None,
         _ => {
             if p.ui.menu.is_some() {

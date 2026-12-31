@@ -90,6 +90,9 @@ impl Player {
     }
     /// Take up the sound again from the same place.
     fn seek_quietly(&mut self) {
+        if self.is_still() {
+            return;
+        }
         let msg = std::mem::take(&mut self.msg);
         self.seek(self.pos);
         self.msg = msg;
@@ -199,11 +202,12 @@ impl Player {
         self.ui.generation = self.ui.generation.wrapping_add(1);
         self.ui.behind = false;
         self.audio.clear();
+        let t = if self.is_still() { 0. } else { t };
         self.pos = t.clamp(0., self.media.as_ref().map_or(0., Playback::duration));
         if self.pos > 0. {
             self.stopped = false;
         }
-        if let Some(m) = &mut self.media {
+        if let Some(m) = self.media.as_mut().filter(|m| !m.still) {
             m.delay = self.sound.delay;
             m.seek(self.pos)
         }
@@ -225,7 +229,7 @@ impl Player {
         self.seek(0.);
         self.discard_mark();
         self.enter_disc();
-        self.clear_preview();
+        self.reset_track();
         self.cues.clear();
         self.ui.captions.clear();
         self.ui.audio_index = 0;
@@ -243,15 +247,7 @@ impl Player {
         };
         match result {
             Ok(mut media) => {
-                if media.live {
-                    self.marks = [None; 2];
-                }
-                self.sound.set_track(media.replay);
-                if self.sound.delay != 0 {
-                    media.delay = self.sound.delay;
-                    media.seek(0.);
-                }
-
+                self.prepare_track(&mut media);
                 let switching = self.media.is_some();
                 if !switching {
                     self.ui.picture.turn(media.turns, media.pixel)
@@ -271,6 +267,17 @@ impl Player {
                     self.playing = false
                 }
             }
+        }
+    }
+    fn prepare_track(&mut self, media: &mut Playback) {
+        if media.live {
+            self.marks = [None; 2];
+        }
+        self.open_slide(media);
+        self.sound.set_track(media.replay);
+        if !media.still && self.sound.delay != 0 {
+            media.delay = self.sound.delay;
+            media.seek(0.);
         }
     }
     #[cfg(test)]

@@ -47,6 +47,22 @@ struct State {
 fn accepts_position(track: &str, current: usize, time: f64, duration: f64) -> bool {
     time >= 0. && time <= duration && track == format!("/org/mpris/MediaPlayer2/track/{current}")
 }
+fn seekable(p: &Player) -> Option<&Playback> {
+    p.media.as_ref().filter(|m| !m.live && !m.still)
+}
+fn set_position(p: &mut Player, id: &str, time: f64) {
+    if let Some(media) = seekable(p)
+        && accepts_position(id, p.idx, time, media.duration())
+    {
+        p.seek(time)
+    }
+}
+fn set_speed(p: &mut Player, speed: f64) {
+    if speed.is_finite() && !p.is_still() {
+        p.speed = speed.clamp(0.5, 2.);
+        p.seek(p.pos)
+    }
+}
 fn snapshot(p: &Player, private: bool) -> State {
     let m = p.media.as_ref();
     State {
@@ -64,10 +80,10 @@ fn snapshot(p: &Player, private: bool) -> State {
         stopped: p.stopped,
         can_play: m.is_some() || p.loader.busy() || (p.stopped && !p.list.is_empty()),
         loaded: m.is_some(),
-        seek: m.is_some_and(|m| !m.live),
+        seek: seekable(p).is_some(),
         next: p.list.len() > 1,
         volume: p.volume as f64,
-        speed: p.speed,
+        speed: p.playback_rate(),
         shuffle: p.ui.shuffle,
         repeat: if p.repeat {
             "Track"
@@ -146,22 +162,11 @@ fn dispatch(
             Command::Previous => p.key(K::P),
             Command::Next => p.key(K::N),
             // Earlier commands in this batch can switch tracks.
-            Command::Jump(delta) if p.media.as_ref().is_some_and(|m| !m.live) => {
-                p.seek(p.pos + delta)
-            }
-            Command::Position(id, t)
-                if p.media
-                    .as_ref()
-                    .is_some_and(|m| !m.live && accepts_position(&id, p.idx, t, m.duration())) =>
-            {
-                p.seek(t)
-            }
+            Command::Jump(dt) if seekable(p).is_some() => p.seek(p.pos + dt),
+            Command::Position(id, t) => set_position(p, &id, t),
             Command::AdjustVolume(step) => p.volume = (p.volume + step).clamp(0., LOUDEST),
             Command::Volume(v) if v.is_finite() => p.volume = v.clamp(0., LOUDEST),
-            Command::Speed(v) if v.is_finite() => {
-                p.speed = v.clamp(0.5, 2.);
-                p.seek(p.pos)
-            }
+            Command::Speed(v) => set_speed(p, v),
             Command::Shuffle(value) => {
                 p.ui.shuffle = value;
                 p.reset_order()
@@ -220,6 +225,21 @@ fn positions_require_the_current_track_and_a_valid_time() {
     assert!(!accepts_position(track, 8, 1., 20.));
     assert!(!accepts_position(track, 7, -1., 20.));
     assert!(!accepts_position(track, 7, 21., 20.));
+}
+
+#[cfg(test)]
+pub(super) fn exercise_slide(p: &mut Player, c: &mut WindowCanvas) {
+    let state = snapshot(p, true);
+    assert!(!state.seek);
+    assert_eq!(state.speed, 1.);
+    let before = (p.pos, p.speed);
+    let commands = [
+        Command::Position(state.track, 1.),
+        Command::Jump(1.),
+        Command::Speed(0.5),
+    ];
+    assert!(dispatch(commands, p, c));
+    assert_eq!((p.pos, p.speed), before);
 }
 
 #[cfg(test)]

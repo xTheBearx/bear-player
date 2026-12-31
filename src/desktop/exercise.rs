@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod slides;
+
 pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     let dir = std::env::temp_dir().join(format!(
         "bear-ui-{}-{}",
@@ -495,21 +497,7 @@ fn history(p: &mut Player, c: &mut WindowCanvas, dir: &std::path::Path, data: &[
 }
 
 fn slideshow(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &std::path::Path) {
-    let image = fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .find(|e| extension(&e.path()) == "png")
-        .unwrap()
-        .path();
-    p.ingest(vec![image.clone(), image], true);
-    p.wait_ready();
-    assert_eq!(p.media.as_ref().unwrap().duration(), 5.);
-    p.action(Action::Key(K::I), c).unwrap();
-    p.wait_ready();
-    assert_eq!(p.media.as_ref().unwrap().duration(), 10.);
-    p.tick(10.1).unwrap();
-    p.wait_ready();
-    assert_eq!(p.idx, 1);
+    slides::exercise(p, c, font, dir);
     let films = ["a", "b", "c"].map(|n| dir.join(format!("{n}.y4m")));
     library::exercise(p, c, font, films.to_vec());
     playlist::exercise(p, c, font, dir);
@@ -681,17 +669,27 @@ fn large_files(p: &mut Player, dir: &std::path::Path) {
     p.wait_ready();
     p.tick(1.).unwrap();
     assert_eq!(p.pos, t);
-    let m = p.media.as_mut().unwrap();
-
-    assert_eq!(m.frames, [vec![255; 6]]);
+    assert_eq!(p.media.as_ref().unwrap().frames, [vec![255; 6]]);
     p.key(K::Space);
     p.wait_ready();
-    p.tick(0.041).unwrap();
+    resume_one_frame(p);
     p.wait_ready();
-    let m = p.media.as_mut().unwrap();
-
-    assert_eq!(m.frames, [vec![0; 6]]);
+    assert_eq!(p.media.as_ref().unwrap().frames, [vec![0; 6]]);
     p.seek(0.);
     p.wait_ready();
     p.clear()
+}
+
+#[cfg(unix)]
+fn resume_one_frame(p: &mut Player) {
+    let previous = p.pos;
+    let start = Instant::now();
+    p.tick(0.041).unwrap();
+    // The isolated worker may still be delivering the next picture.
+    // Retry the same requested instant without running the clock ahead.
+    while p.pos == previous {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+        p.tick(0.).unwrap();
+    }
 }

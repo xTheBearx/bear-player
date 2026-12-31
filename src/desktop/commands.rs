@@ -90,7 +90,7 @@ impl Player {
             | A::Repair(_)
             | A::Clear
             | A::Remove => self.queue_action(a),
-            A::Seek | A::Hide | A::Volume => (),
+            A::Seek | A::Interval | A::Hide | A::Volume => (),
         }
         Ok(())
     }
@@ -421,15 +421,7 @@ impl Player {
                 self.seek(self.pos);
                 self.msg = format!("Audio crossfade · {} s", self.fade);
             }
-            Action::Key(K::I) => {
-                self.loader.interval = (self.loader.interval + 1) % 7;
-                if self.media.as_ref().is_some_and(|m| m.still) {
-                    let paused = !self.playing;
-                    self.start(self.idx, false);
-                    self.playing = !paused;
-                }
-                self.msg = format!("Slideshow · {} s per image", self.loader.seconds());
-            }
+            Action::Key(K::I) => self.cycle_interval(),
             Action::Key(K::F10) => {
                 self.ui.inspector = (self.ui.inspector + 1) % 4;
             }

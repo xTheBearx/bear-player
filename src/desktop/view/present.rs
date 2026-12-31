@@ -98,12 +98,8 @@ impl Frame {
         let mut scroll = ui.scroll;
         let track;
         if full {
-            scroll = b.floating(w, h, p);
+            (scroll, track) = b.floating((w, h), p);
             b.changed_volume(w, p);
-            let seek = b.buttons.iter().find(|b| matches!(b.1, Action::Seek));
-            track = seek.map_or((0, 1, 0), |(r, _)| {
-                (r.x() + 8, r.width() as i32 - 16, r.y())
-            });
             places.extend(TITLES.map(|(menu, _)| (menu, 16)));
             places.push((super::Menu::Main, 16))
         } else {
@@ -246,12 +242,31 @@ impl Frame {
 }
 
 fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> (i32, i32, i32) {
-    let (f, theme, ui) = (b.f, b.theme, &p.ui);
+    let theme = b.theme;
     fill(b.c, rect(0, bottom, w, 112), theme.chrome);
     look::line(b.c, (0, bottom), (w, bottom), theme.edge);
     look::line(b.c, (0, bottom + 84), (w, bottom + 84), theme.edge);
-    let track = (20, w - 40, bottom);
-    b.position(track, p);
+    let y = bottom + if p.is_still() { 61 } else { 54 };
+    let x = transport_buttons(b, p, y);
+    let full = rect(w - 46, y - 16, 32, 32);
+    b.flat(full, Icon::Full, Action::Key(K::F), false);
+    if p.is_still() {
+        b.still_controls(x, bottom, w, p)
+    } else {
+        let track = (20, w - 40, bottom);
+        b.position(track, p);
+        b.captions(rect(x, y - 16, 32, 32), p);
+        let (now, end) = time(p);
+        let text = format!("{now} / {end}");
+        let at = (x + 44, y + 5);
+        label(b.c, b.f, &text, at, 14., theme.ink, w - 244 - x);
+        b.volume(w - 190, y, 92, p);
+        track
+    }
+}
+
+fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
+    let (f, theme, ui) = (b.f, b.theme, &p.ui);
     let mut x = 14;
     let play = if p.playing { Icon::Pause } else { Icon::Play };
     for (icon, key, active) in [
@@ -264,38 +279,30 @@ fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> (i32, i32, i32) {
     ] {
         let size = if key == K::Space { 40 } else { 32 };
         if key == K::X {
-            look::line(b.c, (x + 5, bottom + 42), (x + 5, bottom + 66), theme.edge);
+            look::line(b.c, (x + 5, y - 12), (x + 5, y + 12), theme.edge);
             x += 12
         }
-        let r = rect(x, bottom + 54 - size / 2, size, size);
+        let r = rect(x, y - size / 2, size, size);
         b.flat(r, icon, Action::Key(key), active);
         if key == K::R && p.repeat {
-            label(b.c, f, "1", (x + 25, bottom + 66), 10., theme.on_chip, 8)
+            label(b.c, f, "1", (x + 25, y + 12), 10., theme.on_chip, 8)
         }
         x += size + 2
     }
-    b.captions(rect(x, bottom + 38, 32, 32), p);
-    x += 44;
-    let (now, end) = time(p);
-    let time = format!("{now} / {end}");
-    label(b.c, f, &time, (x, bottom + 59), 14., theme.ink, w - 200 - x);
-    let r = rect(w - 46, bottom + 38, 32, 32);
-    b.flat(r, Icon::Full, Action::Key(K::F), false);
-    b.volume(w - 190, bottom + 54, 92, p);
-
-    track
+    x
 }
 
-fn footer(b: &mut Bar, p: &Player, w: i32, bottom: i32) {
-    let (f, theme, ui) = (b.f, b.theme, &p.ui);
-    let status = status(p);
+fn summary(p: &Player) -> Vec<String> {
     let mut parts = vec![];
     if let Some(d) = p.loader.details() {
         let short = |s: &String| s.split(" (").next().unwrap_or_default().to_string();
         parts.extend(d.summary.iter().map(short))
     }
+    if p.is_still() {
+        return parts;
+    }
     if p.media.as_ref().is_some_and(|m| m.audio_tracks() > 1) {
-        parts.push(format!("Track {}", ui.audio_index + 1))
+        parts.push(format!("Track {}", p.ui.audio_index + 1))
     }
     if p.delay.abs() > 0.01 {
         parts.push(format!("Captions {:+.1} s", p.delay))
@@ -307,33 +314,25 @@ fn footer(b: &mut Bar, p: &Player, w: i32, bottom: i32) {
         parts.clear()
     }
     parts.push(VERSION.into());
+    parts
+}
+
+fn footer(b: &mut Bar, p: &Player, w: i32, bottom: i32) {
+    let (f, theme) = (b.f, b.theme);
+    let status = still::instructions(p);
     let mut end = w - 8;
-    for part in parts.iter().rev() {
+    for part in summary(p).iter().rev() {
         let n = measure(f, part, TEXT);
         if end - n < w / 2 {
             break;
         }
-        label(
-            b.c,
-            f,
-            part,
-            (end - n - 8, bottom + 103),
-            TEXT,
-            theme.muted,
-            n + 4,
-        );
+        let at = (end - n - 8, bottom + 103);
+        label(b.c, f, part, at, TEXT, theme.muted, n + 4);
         end -= n + 17;
         look::line(b.c, (end, bottom + 90), (end, bottom + 106), theme.edge)
     }
-    label(
-        b.c,
-        f,
-        &status,
-        (14, bottom + 103),
-        TEXT,
-        if notable(p) { theme.warn } else { theme.muted },
-        end - 22,
-    );
+    let color = if notable(p) { theme.warn } else { theme.muted };
+    label(b.c, f, &status, (14, bottom + 103), TEXT, color, end - 22);
 }
 
 fn update_indicators(p: &mut Player) -> bool {
