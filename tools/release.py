@@ -12,7 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADINGS = ("New", "Changed", "Fixed")
-VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+STABLE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+VERSION = re.compile(STABLE.pattern + r"(?:-rc\.[1-9][0-9]*)?")
 SIGNED = "bear-player-update.txt"
 CERT = "Bear-Player.cer"
 SUMS = "SHA256SUMS"
@@ -25,7 +26,7 @@ def version(root):
     package = manifest["package"]
     value = package["version"]
     if package["name"] != "bear-player" or not VERSION.fullmatch(value):
-        raise ValueError("Expected a stable Bear Player version in Cargo.toml")
+        raise ValueError("Expected a stable or RC Bear Player version in Cargo.toml")
     locked = tomllib.loads((root / "Cargo.lock").read_text("utf8"))
     copies = [p for p in locked["package"] if p["name"] == package["name"]]
     if len(copies) != 1 or copies[0]["version"] != value:
@@ -160,7 +161,9 @@ def check_debs(folder, value):
     for arch in ("amd64", "arm64"):
         path = folder / installers(value)[f"linux-{arch}"]
         expected_fields = {
-            "Package": "bear-player", "Architecture": arch, "Version": value
+            "Package": "bear-player",
+            "Architecture": arch,
+            "Version": value.replace("-rc.", "~rc."),
         }
         for field, wanted in expected_fields.items():
             command = ["dpkg-deb", "-f", path, field]
@@ -215,6 +218,11 @@ def validate_evidence(record, template):
         validate_target(key, targets[key], expected_target, template["tag"])
 
 
+def version_key(value):
+    core, _, candidate = value.partition("-rc.")
+    return (*map(int, core.split(".")), not candidate, int(candidate or 0))
+
+
 def validate_target(key, record, expected_target, tag):
     if not isinstance(record, dict):
         raise ValueError(f"Missing test record for {key}")
@@ -226,8 +234,7 @@ def validate_target(key, record, expected_target, tag):
     previous = record.get("previous_version", "")
     if not isinstance(previous, str) or not VERSION.fullmatch(previous):
         raise ValueError(f"Record the previous version on {key}")
-    old = tuple(map(int, previous.split(".")))
-    if old >= tuple(map(int, tag[1:].split("."))):
+    if version_key(previous) >= version_key(tag[1:]):
         raise ValueError(f"Upgrade needs an older version on {key}")
     for run in STEPS:
         if record.get(run) != "pass":

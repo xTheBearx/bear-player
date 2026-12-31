@@ -39,6 +39,24 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.version(self.folder)
 
+    def test_candidate_metadata_and_upgrade_order(self):
+        rc = "0.6.7-rc.1"
+        package = f'name = "bear-player"\nversion = "{rc}"'
+        (self.folder / "Cargo.toml").write_text("[package]\n" + package)
+        (self.folder / "Cargo.lock").write_text("[[package]]\n" + package)
+        release.check_tag(release.version(self.folder), "v" + rc)
+        for invalid in ["0.6.7-rc.0", "0.6.7-rc.01", "0.6.7-beta"]:
+            self.assertIsNone(release.VERSION.fullmatch(invalid))
+        order = ["0.6.6", rc, "0.6.7-rc.10", "0.6.7", "0.6.8-rc.1"]
+        self.assertEqual(sorted(reversed(order), key=release.version_key), order)
+        with patch.object(subprocess, "check_output") as read:
+            read.side_effect = [
+                f"{field}\n"
+                for arch in ("amd64", "arm64")
+                for field in ("bear-player", arch, "0.6.7~rc.1")
+            ]
+            release.check_debs(self.folder, rc)
+
     def test_changes_have_one_order_and_keep_wrapped_lines(self):
         changes = self.folder / "z.md"
         changes.write_text("## New\n\n- A\n  detail\n\n## Changed\n- B")

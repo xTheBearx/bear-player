@@ -110,3 +110,17 @@ belongs only with local candidate evidence.
 Check the final release page and download links. Retain the reviewed
 notes in the change log, then remove only the included fragments in a
 follow-up commit before preparing the next release.
+
+## Preview builds
+
+Use a Cargo version such as `0.6.7-rc.1` with the matching tag
+`v0.6.7-rc.1`. Mark the GitHub release as a prerelease and leave the
+latest stable release in place. Describe any outstanding validation in
+the notes. A preview does not count as evidence for a stable release.
+
+The asset filenames keep the Cargo version. The Debian control field
+uses `0.6.7~rc.1` so that package managers rank it below `0.6.7`.
+Windows uses the numeric core for its fixed version fields and shows
+the complete candidate version in the installation record. Update
+checks accept only published stable releases, including the final
+version of the installed candidate.

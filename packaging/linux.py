@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ):
         (staging / name).mkdir(parents=True)
     (staging / "DEBIAN/control").write_text(f"""Package: bear-player
-Version: {version}
+Version: {version.replace("-rc.", "~rc.")}
 Architecture: {arch}
 Maintainer: Bear Player project <noreply@github.com>
 Section: video
