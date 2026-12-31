@@ -10,14 +10,15 @@ if ($LASTEXITCODE -ne 0) { throw "Cannot read Cargo metadata" }
 $packages = ($json | ConvertFrom-Json).packages
 $player = @($packages | Where-Object { $_.name -eq 'bear-player' })
 $version = $player[0].version
-if ($player.Count -ne 1 -or $version -notmatch '^\d+\.\d+\.\d+$') {
+if ($player.Count -ne 1 -or $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') {
     throw "Cargo.toml must provide a release version"
 }
 if ($env:GITHUB_EVENT_NAME -eq 'release' -and
     $env:GITHUB_REF_NAME -cne "v$version") {
     throw "The release tag must match Cargo.toml"
 }
-$options = @("/DVersion=$version")
+$numeric = ($version -split '-')[0]
+$options = @("/DVersion=$version", "/DNumericVersion=$numeric")
 $binary = 'target\release\bear-player.exe'
 $installer = 'target\release\bear-player-setup.exe'
 
@@ -111,7 +112,7 @@ try {
     $file = (Resolve-Path -LiteralPath $installer).Path
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
     $built = $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
-    if (($built -join '.') -ne $version -or $info.FilePrivatePart -ne 0) {
+    if (($built -join '.') -ne $numeric -or $info.FilePrivatePart -ne 0) {
         throw "Installer version differs from Cargo.toml"
     }
     if ($signing) { Assert-Signer $installer $id }

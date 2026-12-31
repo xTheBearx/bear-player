@@ -72,10 +72,11 @@ fn packaged(exe: &Path, data: &str, files: &str, arch: &str) -> bool {
         "aarch64" => "arm64",
         _ => return false,
     };
+    let version = CURRENT.replace("-rc.", "~rc.");
     let path = "/usr/bin/bear-player";
     exe == Path::new(path)
         && files.lines().any(|line| line == path)
-        && data.trim() == format!("install ok installed {CURRENT} {arch}")
+        && data.trim() == format!("install ok installed {version} {arch}")
 }
 
 pub(super) fn open_page(worker: &Worker) -> Result<Event> {
@@ -131,13 +132,14 @@ mod tests {
         let bin = Path::new("/usr/bin/bear-player");
         let list = "/usr/bin\n/usr/bin/bear-player\n";
         for (arch, pkg) in [("x86_64", "amd64"), ("aarch64", "arm64")] {
-            let data = format!("install ok installed {CURRENT} {pkg}");
+            let debian = CURRENT.replace("-rc.", "~rc.");
+            let data = format!("install ok installed {debian} {pkg}");
             assert!(packaged(bin, &data, list, arch));
             assert!(!packaged(bin, &data, "", arch));
             assert!(!packaged(bin, &data, list, "unknown"));
             let copy = Path::new("/tmp/bear-player");
             assert!(!packaged(copy, &data, list, arch));
-            let old = data.replace(CURRENT, "0.0.0");
+            let old = data.replace(&debian, "0.0.0");
             assert!(!packaged(bin, &old, list, arch));
         }
     }

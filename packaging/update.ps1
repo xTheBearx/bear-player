@@ -8,7 +8,7 @@ param(
     [string]$Public = (Join-Path $PSScriptRoot 'Bear-Player.cer')
 )
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a version' }
+if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$') { throw 'Expected a version' }
 $publicPath = (Resolve-Path -LiteralPath $Public).Path
 $known = [Convert]::ToBase64String([IO.File]::ReadAllBytes($publicPath))
 if ([Convert]::ToBase64String($Certificate.RawData) -ne $known) {

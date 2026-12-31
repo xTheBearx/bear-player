@@ -13,7 +13,9 @@ SetupArchitecture=x64
 #endif
 AppPublisher=xTheBearx
 AppUpdatesURL=https://github.com/xTheBearx/bear-player/releases
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#Version}
+VersionInfoProductTextVersion={#Version}
 CloseApplications=yes
 RestartApplications=no
 UsePreviousAppDir=yes

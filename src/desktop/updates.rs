@@ -48,6 +48,19 @@ fn package(v: &str) -> Result<String> {
         _ => Err("No package for this platform"),
     }
 }
+// An installed release candidate can move to its final version. Remote
+// releases still have to pass the stricter stable-only tag and metadata checks.
+fn newer_stable(remote: &str, installed: &str) -> Result<bool> {
+    let Some((core, number)) = installed.split_once("-rc.") else {
+        return Ok(version(remote)? > version(installed)?);
+    };
+    let n = number.parse::<u32>().map_err(|_| BAD)?;
+    if n == 0 || n.to_string() != number {
+        return Err(BAD);
+    }
+    Ok(version(remote)? >= version(core)?)
+}
+
 fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     let json: Value = serde_json::from_slice(bytes).map_err(|_| BAD)?;
     if json["draft"] != false || json["prerelease"] != false {
@@ -55,7 +68,7 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     }
     let tag = json["tag_name"].as_str().ok_or(BAD)?;
     let v = tag.strip_prefix('v').unwrap_or(tag);
-    if version(v)? <= version(current)? {
+    if !newer_stable(v, current)? {
         return Ok(None);
     }
     let name = package(v)?;
@@ -358,6 +371,19 @@ mod tests {
         j["assets"].as_array_mut().unwrap().pop();
         assert_eq!(offer(j).unwrap_err(), "The update has no signature");
     }
+    #[test]
+    fn candidates_upgrade_to_final_without_joining_a_preview_channel() {
+        let bytes = fixture().to_string();
+        let check = |installed| parse(bytes.as_bytes(), installed);
+        assert!(check("0.10.0-rc.1").unwrap().is_some());
+        assert!(check("0.10.1-rc.2").unwrap().is_none());
+        assert!(check("0.10.0-rc.01").is_err());
+        let mut candidate = fixture();
+        candidate["prerelease"] = json!(true);
+        assert!(parse(candidate.to_string().as_bytes(), "0.9.0").is_err());
+        assert!(newer_stable("0.10.0-rc.1", "0.9.0").is_err());
+    }
+
     #[test]
     fn stable_updates_only() {
         let bytes = fixture().to_string();

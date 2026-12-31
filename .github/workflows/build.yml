@@ -132,12 +132,13 @@ jobs:
         shell: bash
         run: |
           version=${TAG#v}
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          deb_version=${version/-rc./~rc.}
           packages=(installers/bear-player-setup.exe installers/bear-player.exe installers/Bear-Player.cer
                     installers/LICENSE.txt installers/THIRD-PARTY.txt)
           for arch in amd64 arm64; do
             deb="installers/bear-player_${version}_${arch}.deb"
-            test "$(dpkg-deb -f "$deb" Version)" = "$version"
+            test "$(dpkg-deb -f "$deb" Version)" = "$deb_version"
             test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
             packages+=("$deb")
           done
@@ -170,7 +171,7 @@ jobs:
           from pathlib import Path
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["TAG"]
-          if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", tag):
+          if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?", tag):
               raise SystemExit("Expected a version tag")
           version = tag.removeprefix("v")
           api = ["gh", "api", f"repos/{repo}/releases/tags/{tag}"]
