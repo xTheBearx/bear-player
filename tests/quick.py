@@ -73,7 +73,9 @@ JOBS.update(ISOLATED)
 
 def tests(kind):
     build = ["cargo", "test", "--release", "--locked", *kind, "--no-run"]
-    out = subprocess.run(build, cwd=ROOT, capture_output=True, text=True, check=True).stderr
+    out = subprocess.run(
+        build, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stderr
     return str(ROOT / re.findall(r"\(([^()]*bear_player-[^()]*)\)", out)[0])
 
 
@@ -89,16 +91,26 @@ def main():
         "bear-player",
         "--message-format=json",
     ]
-    out = subprocess.run(build, cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    player = [m["executable"] for m in map(json.loads, out.splitlines()) if m.get("executable")][-1]
+    out = subprocess.run(
+        build, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    player = [
+        m["executable"]
+        for m in map(json.loads, out.splitlines())
+        if m.get("executable")
+    ][-1]
     with tempfile.TemporaryDirectory() as folder:
         text = pathlib.Path(folder, "text.srt")
         text.write_text(TEXT)
 
         def check(name):
             path = pathlib.Path(folder, name)
-            command = JOBS[name].replace("'", "").replace("TEXT", str(text)).split()
-            subprocess.run(["ffmpeg", "-v", "error", "-y", *command, path], check=True)
+            command = (
+                JOBS[name].replace("'", "").replace("TEXT", str(text)).split()
+            )
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", *command, path], check=True
+            )
             if name.startswith("joined"):
                 path.write_bytes(path.read_bytes() * 2)
             late = {"BEAR_LATE": "1"} if name.startswith("late") else {}
@@ -122,7 +134,9 @@ def main():
         with cf.ThreadPoolExecutor(3) as pool:
             for name, good, text in pool.map(check, sys.argv[1:] or list(JOBS)):
                 bad += not good
-                print("ok  " if good else "FAIL", f"{name:16}", text, flush=True)
+                print(
+                    "ok  " if good else "FAIL", f"{name:16}", text, flush=True
+                )
     sys.exit(bool(bad))
 
 

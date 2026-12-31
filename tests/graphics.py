@@ -21,8 +21,16 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 VIDEOS = ROOT / "tests/graphics"
 RESULTS = ROOT / "tests/results/graphics"
 WINDOWS = os.name == "nt"
-TOOL = ROOT / "target/release/examples" / ("hardware.exe" if WINDOWS else "hardware")
-ENV = {**os.environ, "SDL_AUDIODRIVER": "dummy", "CMAKE_POLICY_VERSION_MINIMUM": "3.5"}
+TOOL = (
+    ROOT
+    / "target/release/examples"
+    / ("hardware.exe" if WINDOWS else "hardware")
+)
+ENV = {
+    **os.environ,
+    "SDL_AUDIODRIVER": "dummy",
+    "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+}
 for name in (
     "SDL_VIDEODRIVER",
     "SDL_RENDER_DRIVER",
@@ -32,7 +40,9 @@ for name in (
     "CARGO_BUILD_TARGET",
 ):
     ENV.pop(name, None)
-RENDERERS = ["direct3d", "direct3d11", "opengl"] if WINDOWS else ["opengl", "opengles2"]
+RENDERERS = (
+    ["direct3d", "direct3d11", "opengl"] if WINDOWS else ["opengl", "opengles2"]
+)
 # More than this is no rounding any more.
 ROUNDING = 2
 
@@ -40,7 +50,11 @@ ROUNDING = 2
 def clean(text):
     """Without folders that may hold names."""
     for path, name in ((ROOT, "."), (pathlib.Path.home(), "~")):
-        for form in (str(path), str(path).replace("\\", "/"), str(path).replace("\\", "\\\\")):
+        for form in (
+            str(path),
+            str(path).replace("\\", "/"),
+            str(path).replace("\\", "\\\\"),
+        ):
             if len(form) > 3:
                 text = text.replace(form, name)
     return text
@@ -91,9 +105,12 @@ def windows_system(info):
         return found if isinstance(found, list) else [found]
 
     info["system"] = (
-        " ".join(o["Caption"] for o in ask("Win32_OperatingSystem", "Caption")) or "Windows"
+        " ".join(o["Caption"] for o in ask("Win32_OperatingSystem", "Caption"))
+        or "Windows"
     )
-    info["processor"] = " ".join((o["Name"] or "").strip() for o in ask("Win32_Processor", "Name"))
+    info["processor"] = " ".join(
+        (o["Name"] or "").strip() for o in ask("Win32_Processor", "Name")
+    )
     info["cards"] = [
         f"{o['Name']}, driver {o['DriverVersion']}"
         for o in ask("Win32_VideoController", "Name,DriverVersion")
@@ -110,19 +127,25 @@ def linux_devices(info):
         ]
     if shutil.which("nvidia-smi"):
         info["nvidia driver"] = text(
-            "nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"
+            "nvidia-smi",
+            "--query-gpu=name,driver_version",
+            "--format=csv,noheader",
         )
     if shutil.which("glxinfo"):
         info["opengl"] = [
             l.strip()
             for l in text("glxinfo", "-B").splitlines()
-            if re.match(r"OpenGL (renderer|core profile version|version)", l.strip())
+            if re.match(
+                r"OpenGL (renderer|core profile version|version)", l.strip()
+            )
         ]
     if shutil.which("vainfo"):
         status, out, errors = run(["vainfo", "--display", "drm"], 30)
         lines = [l.strip() for l in (out + errors).splitlines()]
         info["vainfo"] = [
-            l for l in lines if re.search(r"Driver version|VAEntrypointVLD|error|fail", l)
+            l
+            for l in lines
+            if re.search(r"Driver version|VAEntrypointVLD|error|fail", l)
         ]
     nodes = (
         sorted(pathlib.Path("/dev/dri").glob("renderD*"))
@@ -130,7 +153,8 @@ def linux_devices(info):
         else []
     )
     info["devices"] = [
-        f"{n}{'' if os.access(n, os.R_OK | os.W_OK) else ' (no permission)'}" for n in nodes
+        f"{n}{'' if os.access(n, os.R_OK | os.W_OK) else ' (no permission)'}"
+        for n in nodes
     ]
     return info
 
@@ -211,7 +235,13 @@ def colours(program, renderer):
     """Draw pictures of every kind in a window and read them back."""
     # The name of a renderer that SDL does not have is ignored without a word.
     status, out, errors = run(
-        [program, "tests::transport", "--exact", "--nocapture", "--test-threads=1"],
+        [
+            program,
+            "tests::transport",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ],
         180,
         {"SDL_RENDER_DRIVER": renderer},
     )
@@ -260,19 +290,29 @@ def decode(path, card):
         result["verdict"] = "by the card"
     if result.get("largest_difference"):
         result["verdict"] += (
-            ", rounding" if result["largest_difference"] <= ROUNDING else ", WRONG PICTURES"
+            ", rounding"
+            if result["largest_difference"] <= ROUNDING
+            else ", WRONG PICTURES"
         )
     return result
 
 
 def speed(result, side):
-    return f"{1000 * (result['pictures'] - 1) / max(result[side], 1):.0f}" if side in result else ""
+    return (
+        f"{1000 * (result['pictures'] - 1) / max(result[side], 1):.0f}"
+        if side in result
+        else ""
+    )
 
 
 def table(head, rows):
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     return "\n".join(
-        lines + ["| " + " | ".join(str(v).replace("|", "/") for v in r) + " |" for r in rows]
+        lines
+        + [
+            "| " + " | ".join(str(v).replace("|", "/") for v in r) + " |"
+            for r in rows
+        ]
     )
 
 
@@ -283,7 +323,8 @@ def report(r):
     ]
     parts.append(
         "\n".join(
-            f"- {k}: {'; '.join(v) if isinstance(v, list) else v}" for k, v in r["system"].items()
+            f"- {k}: {'; '.join(v) if isinstance(v, list) else v}"
+            for k, v in r["system"].items()
         )
     )
     parts.append("## Colours in a window")
@@ -292,8 +333,17 @@ def report(r):
         verdict = "passed" if c["passed"] else "FAILED"
         if not c["counts"]:
             verdict = f"not available, SDL took {c['used']}: {verdict}"
-        rows.append((c["renderer"], c["colours"] or "", c.get("largest difference", ""), verdict))
-    parts.append(table(["Renderer", "Converts", "Largest difference", "Result"], rows))
+        rows.append(
+            (
+                c["renderer"],
+                c["colours"] or "",
+                c.get("largest difference", ""),
+                verdict,
+            )
+        )
+    parts.append(
+        table(["Renderer", "Converts", "Largest difference", "Result"], rows)
+    )
     parts.append("## Decoding")
     if not r["decoding"]:
         parts.append("No card that can decode was found.")
@@ -371,9 +421,17 @@ def save_report(result, devices):
         ("json", json.dumps(result, indent=1, ensure_ascii=False) + "\n"),
         ("md", report(result)),
     ):
-        (RESULTS / f"{name}.{ending}").write_text(clean(content), encoding="utf-8", newline="\n")
-        print(f"Saved {(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}")
-    bad = [c["renderer"] for c in result["colours"] if c["counts"] and not c["passed"]]
+        (RESULTS / f"{name}.{ending}").write_text(
+            clean(content), encoding="utf-8", newline="\n"
+        )
+        print(
+            f"Saved {(RESULTS / f'{name}.{ending}').relative_to(ROOT).as_posix()}"
+        )
+    bad = [
+        c["renderer"]
+        for c in result["colours"]
+        if c["counts"] and not c["passed"]
+    ]
     bad += [
         v["file"]
         for d in result["decoding"]
@@ -385,7 +443,8 @@ def save_report(result, devices):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--card", type=int, help="number of the card, from 1")
     parser.add_argument("files", nargs="*", type=pathlib.Path)
@@ -398,7 +457,9 @@ def main():
     result = {
         "date": datetime.date.today().isoformat(),
         "commit": text("git", "rev-parse", "--short", "HEAD"),
-        "changed": bool(text("git", "status", "--porcelain", "--untracked-files=no")),
+        "changed": bool(
+            text("git", "status", "--porcelain", "--untracked-files=no")
+        ),
         "system": system(),
         "colours": [],
         "decoding": [],

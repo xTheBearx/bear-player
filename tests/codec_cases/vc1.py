@@ -6,7 +6,13 @@ def predicted(prefix,i):
     m=i%4
     head=prefix+"001100"+"0000"+"00000"+f"{m:02b}"*2+"110"
     mv=["000000","00000","000","000000000000000"][m]
-    motion=(head if m!=1 else prefix+"01001"+head[len(prefix)+6:])+"0"+mv+f"{i%4:02b}"+"1"*79
+    motion = (
+        (head if m != 1 else prefix + "01001" + head[len(prefix) + 6 :])
+        + "0"
+        + mv
+        + f"{i % 4:02b}"
+        + "1" * 79
+    )
     zero=["010","01","1","0001"][m]
     mask=["000001","001","00001","01"][m]
     residual=head
@@ -23,8 +29,15 @@ def predicted(prefix,i):
 
 
 def chunk(bits):
-    payload=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
-    return b"00dc"+len(payload).to_bytes(4,"little")+payload+bytes(len(payload)%2)
+    payload = int(bits.ljust((len(bits) + 7) // 8 * 8, "0"), 2).to_bytes(
+        (len(bits) + 7) // 8, "big"
+    )
+    return (
+        b"00dc"
+        + len(payload).to_bytes(4, "little")
+        + payload
+        + bytes(len(payload) % 2)
+    )
 
 
 def profiles(rig):
@@ -34,7 +47,12 @@ def profiles(rig):
            "-c:v","wmv2","-f","avi","-")
     header=bytearray(avi[:avi.index(b"movi")+4].replace(b"WMV2",b"WMV3"))
     extra=header.index(b"strf")+48
-    for profile,tag in [(0x06,"simple"),(0x46,"main"),(0x46,"filtered"),(0x46,"overlap")]:
+    for profile, tag in [
+        (0x06, "simple"),
+        (0x46, "main"),
+        (0x46, "filtered"),
+        (0x46, "overlap"),
+    ]:
         header[extra:extra+4]=bytes([profile,0xa9 if tag=="filtered" else 0xa1,
                                      0x82 if tag=="overlap" else 0x80,0x0d])
         movie=bytearray(header)
@@ -47,7 +65,11 @@ def profiles(rig):
             for mb in range(80):
                 picture+=("011100" if mb==0 else "00101")+"0"
                 for j in range(6):
-                    escape=("1111010" if j<4 else "1110011") if high else "0000011"
+                    escape = (
+                        ("1111010" if j < 4 else "1110011")
+                        if high
+                        else "0000011"
+                    )
                     picture+=("1" if j<4 else "00")+escape+"001"
                     if mb==j==0:
                         picture+=("101" if q<8 else "0001")+"11"
@@ -127,8 +149,16 @@ def reordering(rig, header, extra, anchors):
     for case in range(4):
         movie=bytearray(header)
         for i,picture in enumerate(anchors):
-            movie+=chunk("0001"+picture[3:])+chunk(predicted("001",i)[1 if case==0 else 2])
-            bits="0000"+("000","001","010","000")[case]+"0011001"+"00000"*2+"0000110"
+            movie += chunk("0001" + picture[3:]) + chunk(
+                predicted("001", i)[1 if case == 0 else 2]
+            )
+            bits = (
+                "0000"
+                + ("000", "001", "010", "000")[case]
+                + "0011001"
+                + "00000" * 2
+                + "0000110"
+            )
             for mb in range(80):
                 mode=("0","10","11")[(mb+i)%3]
                 if mb%5==4 and case==3:
@@ -169,14 +199,25 @@ def prediction_bits(tag, kind, overlap, i):
             for k in range(4 if kind==3 else 2):
                 bits+="0000011001"+("10111" if first else "")
                 first=False
-                bits+=format((mb+k)%(16 if kind==3 else 32),"06b")+str(mb%2)+"00101"
+                bits += (
+                    format((mb + k) % (16 if kind == 3 else 32), "06b")
+                    + str(mb % 2)
+                    + "00101"
+                )
     return bits
 
 
 def prediction(rig, header, extra, anchors):
     # Exercise non-skipped B macroblocks. Intra and direct modes share the
     # same anchor pair. The split transforms use alternating residual signs.
-    cases = [("intra",0),("ac",0),("wide",1),("tall",2),("small",3),("overlap",0)]
+    cases = [
+        ("intra", 0),
+        ("ac", 0),
+        ("wide", 1),
+        ("tall", 2),
+        ("small", 3),
+        ("overlap", 0),
+    ]
     for tag,kind in cases:
         # ST 421 section 8.4.5.15 disables smoothing in B pictures even
         # with OVERLAP set and a high quantizer on adjacent intra blocks.
@@ -205,12 +246,18 @@ def quantizers(rig, header, extra, anchors):
     cases = ["0","100010","10100111"+"10110","10111011","11001000",
              "11010001","1111010","1110","010"]
     for case,dq in enumerate(cases):
-        header[extra:extra+4]=bytes.fromhex("46a1901d" if case!=8 else "46a1a01d")
+        header[extra : extra + 4] = bytes.fromhex(
+            "46a1901d" if case != 8 else "46a1a01d"
+        )
         movie=bytearray(header)
         for i in range(3):
             movie+=chunk("0001"+anchors[-1][3:])
             for direct in (False,True):
-                prefix = "0000000"+"10011"+"1"+"00000"*2 if direct else "001"+"10011"+"1"+"00000"
+                prefix = (
+                    "0000000" + "10011" + "1" + "00000" * 2
+                    if direct
+                    else "001" + "10011" + "1" + "00000"
+                )
                 bits = prefix+"0000"+dq+"110"
                 for mb in range(80):
                     bits+=("10" if direct else "0010")+"000001"
@@ -218,14 +265,20 @@ def quantizers(rig, header, extra, anchors):
                         bits+=str((mb+i)%2)
                     if case==7:
                         bits+=("000","011","11101011")[(mb+i)%3]
-                    bits+="0000011001"+(("10111" if 0<case<8 else "000111") if mb==0 else "")
+                    bits += "0000011001" + (
+                        ("10111" if 0 < case < 8 else "000111")
+                        if mb == 0
+                        else ""
+                    )
                     bits+=f"{(mb+i)%64:06b}{mb%2}00101"
                 movie+=chunk(bits)
         name=f"bidirectional-dq{case}"
         (rig.root/(name+".avi")).write_bytes(movie)
         rig.ff("-i",name+".avi","-c","copy","-packet_size","512",name+".wmv")
         if case==8:
-            assert rig.example("rgb",name+".wmv")==rig.example("rgb","bidirectional-dq1.wmv")
+            assert rig.example("rgb", name + ".wmv") == rig.example(
+                "rgb", "bidirectional-dq1.wmv"
+            )
         else:
             rig.compare_video(name+".wmv",9)
         rig.example("seek",name+".wmv")
@@ -234,7 +287,9 @@ def quantizers(rig, header, extra, anchors):
     header[extra:extra+4]=bytes.fromhex("46a1800d")
     movie=bytearray(header)
     remapped=[]
-    for i,(scale,shift) in enumerate([(0,0),(0,40),(1,31),(63,32),(42,13),(20,56)]):
+    for i, (scale, shift) in enumerate(
+        [(0, 0), (0, 40), (1, 31), (63, 32), (42, 13), (20, 56)]
+    ):
         q=6 if i%2==0 else 19
         primary="001100" if q==6 else "10011"
         mode=["1","01","001","001","000","1"][i]
@@ -402,7 +457,11 @@ def transforms(rig, header, extra, anchors):
                     if first:
                         fields+=("101" if q<8 else "0001")+"11"
                         first=False
-                    fields+=format((mb+k)%(16 if kind==3 else 32),"06b")+str(mb%2)+"00101"
+                    fields += (
+                        format((mb + k) % (16 if kind == 3 else 32), "06b")
+                        + str(mb % 2)
+                        + "00101"
+                    )
             split_fields.append("00"+fields)
             movie+=chunk(picture)+chunk("001"+fields)
     (rig.root/"split.avi").write_bytes(movie)
@@ -472,7 +531,9 @@ def ranges(rig, header, extra, anchors):
     header[extra:extra+4]=bytes.fromhex("46a1c00d")
     displacements=[]
     movie=bytearray(header)
-    for r,(code,kx,ky) in enumerate([("0",9,8),("10",10,9),("110",12,10),("111",13,11)]):
+    for r, (code, kx, ky) in enumerate(
+        [("0", 9, 8), ("10", 10, 9), ("110", 12, 10), ("111", 13, 11)]
+    ):
         # Insert MVRANGE after PQINDEX in the last intra fixture.
         movie+=chunk(picture[:15]+code+picture[15:])
         dx,dy=[(51,-38),(-76,43),(320,-180),(-514,269)][r]
@@ -492,7 +553,14 @@ def ranges(rig, header, extra, anchors):
                     pred=(dx,dy)
                 else:
                     bits+="1"
-                    if x and y and any(sum(abs(a-b) for a,b in zip(pred,v))>32 for v in (top,left)):
+                    if (
+                        x
+                        and y
+                        and any(
+                            sum(abs(a - b) for a, b in zip(pred, v)) > 32
+                            for v in (top, left)
+                        )
+                    ):
                         bits+=str(r%2)
                         pred=top if r%2 else left
                 vectors[x,y]=pred

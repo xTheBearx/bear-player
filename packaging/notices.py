@@ -11,7 +11,11 @@ parser.add_argument("--check", action="store_true")
 args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
-TARGETS = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+TARGETS = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
 START = """Third-party notices for Bear Player
 
 Bear Player is free software under the GNU General Public License, version 3.
@@ -83,11 +87,18 @@ def title(text):
 
 
 def read(path):
-    return "\n".join(line.rstrip() for line in path.read_text().strip().splitlines()) + "\n"
+    return (
+        "\n".join(
+            line.rstrip() for line in path.read_text().strip().splitlines()
+        )
+        + "\n"
+    )
 
 
 def cargo(*words):
-    return subprocess.check_output(["cargo", *words, "--locked"], cwd=root, text=True)
+    return subprocess.check_output(
+        ["cargo", *words, "--locked"], cwd=root, text=True
+    )
 
 
 packages = {
@@ -96,7 +107,9 @@ packages = {
 }
 used = set()
 for t in TARGETS:
-    for line in cargo("tree", "-e", "normal", "--prefix", "none", "--target", t).splitlines():
+    for line in cargo(
+        "tree", "-e", "normal", "--prefix", "none", "--target", t
+    ).splitlines():
         name, version = line.split()[:2]
         used.add((name, version.removeprefix("v")))
 out = START
@@ -142,9 +155,15 @@ for name, version in sorted(used):
     else:
         out += "\nPart of the project of sdl2, whose license stands above.\n"
         for part, file in [
-            ("SDL, included in the Windows version and the Linux packages", "LICENSE.txt"),
+            (
+                "SDL, included in the Windows version and the Linux packages",
+                "LICENSE.txt",
+            ),
             ("HIDAPI, part of SDL", "src/hidapi/LICENSE-bsd.txt"),
-            ("Conversion of YUV pictures, part of SDL", "src/video/yuv2rgb/LICENSE"),
+            (
+                "Conversion of YUV pictures, part of SDL",
+                "src/video/yuv2rgb/LICENSE",
+            ),
         ]:
             out += title(part) + read(folder / "SDL" / file)
 destination = root / "THIRD-PARTY.txt"

@@ -88,8 +88,13 @@ def depth(rig):
             size=19200+2*{"420":4800,"422":9600,"444":19200}[grid]
             assert len(samples)==20*size
             raw=name+".y4m"
-            (rig.root/raw).write_bytes(f"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C{grid}\n".encode()+
-                b"".join(b"FRAME\n"+samples[i:i+size] for i in range(0,len(samples),size)))
+            (rig.root / raw).write_bytes(
+                f"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C{grid}\n".encode()
+                + b"".join(
+                    b"FRAME\n" + samples[i : i + size]
+                    for i in range(0, len(samples), size)
+                )
+            )
             assert rig.example("rgb",name)==rig.example("rgb",raw),name
             rig.example("seek",name)
             print(name,"20 matching RGB frames and indexed seeks")
@@ -111,7 +116,9 @@ def precision(rig):
         for frame in range(12):
             start=frame*57600
             for channel,offset in enumerate((38400,0,19200)):
-                expected[start+channel:start+57600:3]=planes[start+offset:start+offset+19200]
+                expected[start + channel : start + 57600 : 3] = planes[
+                    start + offset : start + offset + 19200
+                ]
         assert rig.example("rgb",name)==expected,name
         rig.example("seek",name)
         print(name,"12 matching lossless frames and indexed seeks")
@@ -149,7 +156,10 @@ def precision(rig):
 def slices(rig):
     # Exercise the B-slice 4x4 significance context that differed in the
     # early H.265 table. Check both display order and random access.
-    for name,opts in [("rect.mp4","amp=1:rect=1:rd=5"),("rect.hevc","rect=1:qp=40")]:
+    for name, opts in [
+        ("rect.mp4", "amp=1:rect=1:rd=5"),
+        ("rect.hevc", "rect=1:qp=40"),
+    ]:
         rig.ff("-f","lavfi","-i","testsrc2=s=160x120:r=25","-frames:v","40","-c:v","libx265",
            "-x265-params","log-level=error:pools=none:wpp=0:"+opts,name)
         rig.compare_video(name,40)
@@ -169,8 +179,14 @@ def slices(rig):
     rig.compare_video("tiles.hevc",1)
     rig.example("seek","tiles.hevc")
     # Same YCbCr samples, different transfer characteristics.
-    (rig.root/"gray.yuv").write_bytes(b"".join(v.to_bytes(2,"little") for v in [509]*256+[512]*128))
-    for transfer,level in [("smpte2084",213),("arib-std-b67",189),("bt709",130)]:
+    (rig.root / "gray.yuv").write_bytes(
+        b"".join(v.to_bytes(2, "little") for v in [509] * 256 + [512] * 128)
+    )
+    for transfer, level in [
+        ("smpte2084", 213),
+        ("arib-std-b67", 189),
+        ("bt709", 130),
+    ]:
         primaries="bt709" if transfer=="bt709" else "bt2020"
         matrix="bt709" if transfer=="bt709" else "bt2020nc"
         name=transfer+".264"
@@ -178,5 +194,7 @@ def slices(rig):
            "-c:v","libx264","-qp","12","-x264-params",
            f"transfer={transfer}:colorprim={primaries}:colormatrix={matrix}","-f","h264",name)
         pixels=rig.example("rgb",name)
-        assert len(pixels)==768 and max(abs(p-level) for p in pixels)<=2, (transfer,pixels[:3])
+        assert (
+            len(pixels) == 768 and max(abs(p - level) for p in pixels) <= 2
+        ), (transfer, pixels[:3])
         rig.example("seek",name)

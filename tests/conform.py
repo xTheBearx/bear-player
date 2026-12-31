@@ -8,6 +8,7 @@ JVT, JCT-VC, libvpx or Argon conformance suites. Streams are never stored in
 the repository. FFmpeg digests are cached beside the build output. H.266 needs
 FFmpeg 7.1 or later, which BEAR_FFMPEG can name as well.
 """
+
 import argparse, collections, concurrent.futures, hashlib, json, os, pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -16,14 +17,40 @@ CACHE = ROOT / "target/conform"
 FFMPEG = os.environ.get("BEAR_FFMPEG", "ffmpeg")
 SKIP = {".md5", ".txt", ".pcm", ".wav", ".yuv", ".s16", ".sw", ".sh", ".f32"}
 # Codecs for which FFmpeg has faster code that rounds in other ways.
-LOOSE = {"mpeg4", "h263", "h263p", "h263i", "flv1", "msmpeg4v1", "msmpeg4v2", "msmpeg4v3",
-         "wmv1", "wmv2", "vp6", "vp6f", "vp6a"}
+LOOSE = {
+    "mpeg4",
+    "h263",
+    "h263p",
+    "h263i",
+    "flv1",
+    "msmpeg4v1",
+    "msmpeg4v2",
+    "msmpeg4v3",
+    "wmv1",
+    "wmv2",
+    "vp6",
+    "vp6f",
+    "vp6a",
+}
 
 
 def reference(path):
     codec = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
-         "-of", "default=nw=1:nk=1", path], capture_output=True, text=True).stdout.split()
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=nw=1:nk=1",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
     exact = bool(LOOSE & set(codec))
     # Versions of FFmpeg differ in what they can decode.
     tool = "" if FFMPEG == "ffmpeg" else FFMPEG
@@ -36,18 +63,57 @@ def reference(path):
         return saved.read_text().split()
     # Alpha is not decoded here.
     form = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt",
-         "-of", "csv=p=0", path], capture_output=True, text=True).stdout.split()
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=pix_fmt",
+            "-of",
+            "csv=p=0",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
     form = form[0].strip(",") if form else ""
     plain = form.replace("yuva", "yuv").replace("gbrap", "gbrp")
     # Without the flag FFmpeg rounds odd cropping to aligned addresses.
     out = subprocess.run(
-        [FFMPEG, "-nostdin", "-v", "error", "-threads", "1",
-         "-flags", "unaligned" + "+bitexact" * exact, "-noautorotate", "-i", path, "-map", "0:v:0",
-         *(["-pix_fmt", plain] if plain != form else []),
-         "-fps_mode", "passthrough", "-noautoscale", "-f", "framehash", "-hash", "sha256", "-"],
-        capture_output=True, text=True)
-    rows = [l.split(",")[-1].strip()[:16] for l in out.stdout.splitlines() if l and l[0] != "#"]
+        [
+            FFMPEG,
+            "-nostdin",
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-flags",
+            "unaligned" + "+bitexact" * exact,
+            "-noautorotate",
+            "-i",
+            path,
+            "-map",
+            "0:v:0",
+            *(["-pix_fmt", plain] if plain != form else []),
+            "-fps_mode",
+            "passthrough",
+            "-noautoscale",
+            "-f",
+            "framehash",
+            "-hash",
+            "sha256",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    rows = [
+        l.split(",")[-1].strip()[:16]
+        for l in out.stdout.splitlines()
+        if l and l[0] != "#"
+    ]
     CACHE.mkdir(parents=True, exist_ok=True)
     saved.write_text("\n".join(rows))
     return rows
@@ -56,7 +122,9 @@ def reference(path):
 def check(path):
     want = reference(path)
     try:
-        run = subprocess.run([TOOL, path], capture_output=True, text=True, timeout=300)
+        run = subprocess.run(
+            [TOOL, path], capture_output=True, text=True, timeout=300
+        )
     except subprocess.TimeoutExpired:
         return path, "timeout", 0, len(want)
     lines = run.stdout.splitlines()
@@ -73,9 +141,12 @@ def check(path):
         return path, None, len(want), len(want)
     if not error:
         first = next(
-            (i for i, (a, b) in enumerate(zip(want, have)) if a != b), min(len(want), len(have))
+            (i for i, (a, b) in enumerate(zip(want, have)) if a != b),
+            min(len(want), len(have)),
         )
-        extra = sum((collections.Counter(want) & collections.Counter(have)).values())
+        extra = sum(
+            (collections.Counter(want) & collections.Counter(have)).values()
+        )
         error = f"{len(have)} pictures, first difference {first}, {extra} match in any order"
     return path, error, same, len(want)
 
@@ -91,7 +162,11 @@ def main():
     FFMPEG = a.ffmpeg
     files = []
     for path in a.paths:
-        files += sorted(f for f in path.rglob("*") if f.is_file()) if path.is_dir() else [path]
+        files += (
+            sorted(f for f in path.rglob("*") if f.is_file())
+            if path.is_dir()
+            else [path]
+        )
     files = [f.resolve() for f in files if f.suffix.lower() not in SKIP]
     good, rows = 0, {}
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:

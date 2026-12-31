@@ -16,7 +16,16 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXE = ROOT / "target/release/examples/partial"
 FFMPEG = os.environ.get("BEAR_FFMPEG", "ffmpeg")
-X264 = ["-c:v", "libx264", "-preset", "veryfast", "-g", "25", "-pix_fmt", "yuv420p"]
+X264 = [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-g",
+    "25",
+    "-pix_fmt",
+    "yuv420p",
+]
 X265 = [
     "-c:v",
     "libx265",
@@ -33,7 +42,9 @@ FILES = {
     "h264.mkv": X264 + AAC,
     "h264.ts": X264 + AAC,
     "h264-front.mp4": X264 + AAC + ["-movflags", "faststart"],
-    "h264-fragments.mp4": X264 + AAC + ["-movflags", "frag_keyframe+empty_moov+default_base_moof"],
+    "h264-fragments.mp4": X264
+    + AAC
+    + ["-movflags", "frag_keyframe+empty_moov+default_base_moof"],
     "h264-end.mp4": X264 + AAC,
     "h264-inband.mp4": X264 + ["-bsf:v", "dump_extra", "-tag:v", "avc3"] + AAC,
     "hevc.mkv": X265 + AAC,
@@ -67,19 +78,98 @@ FILES = {
         "-c:a",
         "libvorbis",
     ],
-    "av1.mkv": ["-c:v", "libsvtav1", "-g", "25", "-preset", "12", "-c:a", "flac"],
-    "mpeg2.mpg": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "mp2"],
+    "av1.mkv": [
+        "-c:v",
+        "libsvtav1",
+        "-g",
+        "25",
+        "-preset",
+        "12",
+        "-c:a",
+        "flac",
+    ],
+    "mpeg2.mpg": [
+        "-c:v",
+        "mpeg2video",
+        "-g",
+        "15",
+        "-b:v",
+        "2M",
+        "-c:a",
+        "mp2",
+    ],
     "mpeg2.ts": ["-c:v", "mpeg2video", "-g", "15", "-b:v", "2M", "-c:a", "ac3"],
     "dts.mkv": X264 + DTS,
     "dts.ts": X264 + DTS,
     "h264.avi": X264 + ["-c:a", "libmp3lame"],
-    "xvid.avi": ["-c:v", "libxvid", "-bf", "2", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame"],
-    "mpeg4.mp4": ["-c:v", "mpeg4", "-g", "25", "-b:v", "1M", "-movflags", "faststart"] + AAC,
-    "mpeg4.ts": ["-c:v", "mpeg4", "-g", "25", "-bf", "2", "-b:v", "1M", "-c:a", "mp2"],
-    "div3.avi": ["-c:v", "msmpeg4", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame"],
-    "spark.flv": ["-c:v", "flv", "-g", "25", "-b:v", "1M", "-c:a", "libmp3lame", "-ar", "44100"],
+    "xvid.avi": [
+        "-c:v",
+        "libxvid",
+        "-bf",
+        "2",
+        "-g",
+        "25",
+        "-b:v",
+        "1M",
+        "-c:a",
+        "libmp3lame",
+    ],
+    "mpeg4.mp4": [
+        "-c:v",
+        "mpeg4",
+        "-g",
+        "25",
+        "-b:v",
+        "1M",
+        "-movflags",
+        "faststart",
+    ]
+    + AAC,
+    "mpeg4.ts": [
+        "-c:v",
+        "mpeg4",
+        "-g",
+        "25",
+        "-bf",
+        "2",
+        "-b:v",
+        "1M",
+        "-c:a",
+        "mp2",
+    ],
+    "div3.avi": [
+        "-c:v",
+        "msmpeg4",
+        "-g",
+        "25",
+        "-b:v",
+        "1M",
+        "-c:a",
+        "libmp3lame",
+    ],
+    "spark.flv": [
+        "-c:v",
+        "flv",
+        "-g",
+        "25",
+        "-b:v",
+        "1M",
+        "-c:a",
+        "libmp3lame",
+        "-ar",
+        "44100",
+    ],
     "h264.flv": X264 + AAC + ["-ar", "44100"],
-    "theora.ogv": ["-c:v", "libtheora", "-g", "25", "-b:v", "1M", "-c:a", "libvorbis"],
+    "theora.ogv": [
+        "-c:v",
+        "libtheora",
+        "-g",
+        "25",
+        "-b:v",
+        "1M",
+        "-c:a",
+        "libvorbis",
+    ],
     "ffv1.mkv": ["-c:v", "ffv1", "-level", "3", "-g", "25", "-c:a", "flac"],
     "huffyuv.avi": ["-c:v", "huffyuv", "-c:a", "pcm_s16le"],
     "h264.h264": X264 + ["-an"],
@@ -127,14 +217,43 @@ FILES = {
         "-movflags",
         "faststart",
     ],
-    "dv.dv": ["-s", "720x576", "-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
-    "dv.mxf": ["-s", "720x576", "-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"],
+    "dv.dv": [
+        "-s",
+        "720x576",
+        "-c:v",
+        "dvvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s16le",
+    ],
+    "dv.mxf": [
+        "-s",
+        "720x576",
+        "-c:v",
+        "dvvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s16le",
+    ],
     "wav.wav": ["-vn", "-c:a", "pcm_s16le"],
 }
-VVC = ["-c:v", "libvvenc", "-preset", "faster", "-g", "25", "-pix_fmt", "yuv420p10le"]
+VVC = [
+    "-c:v",
+    "libvvenc",
+    "-preset",
+    "faster",
+    "-g",
+    "25",
+    "-pix_fmt",
+    "yuv420p10le",
+]
 if (
     " libvvenc "
-    in sp.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    in sp.run(
+        [FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True
+    ).stdout
 ):
     FILES |= {
         "vvc.mkv": VVC + AAC,
@@ -274,7 +393,9 @@ def check(job):
         part = folder / f"{path.stem}-{kind}{path.suffix}"
         part.write_bytes(data)
         parts.append((kind, part))
-    p = sp.run([EXE, path, *[f for _, f in parts]], capture_output=True, text=True)
+    p = sp.run(
+        [EXE, path, *[f for _, f in parts]], capture_output=True, text=True
+    )
     rows = [json.loads(line) for line in p.stdout.splitlines()]
     return name, list(zip([k for k, _ in parts], rows)), p.stderr[-300:]
 
@@ -300,7 +421,8 @@ def playback_errors(name, kind, r):
         kind not in ("cut", "noise")
         and (name, kind) not in SHORT
         and not silent
-        and abs(r["duration"] - r["whole"]) > (3 if loose or kind == "end" else 1.5)
+        and abs(r["duration"] - r["whole"])
+        > (3 if loose or kind == "end" else 1.5)
     ):
         bad.append(f"duration {r['duration']:.1f}")
     return bad
@@ -308,14 +430,20 @@ def playback_errors(name, kind, r):
 
 def report(name, kind, r):
     bad = playback_errors(name, kind, r)
-    expected = bad and ((name, kind) in INDEX or kind == "noise" and name not in NOISE)
+    expected = bad and (
+        (name, kind) in INDEX or kind == "noise" and name not in NOISE
+    )
     state = "note" if expected else "FAIL" if bad else "ok  "
     text = (
         ""
         if r["error"]
         else f"video {r['video']:.2f} ({r['kept']:.2f}) audio {r['audio']:.2f} {r['duration']:.1f}s"
     )
-    gaps = "" if r["error"] else " ".join(f"{a:.1f}-{b:.1f}" for a, b in r["missing"][:5])
+    gaps = (
+        ""
+        if r["error"]
+        else " ".join(f"{a:.1f}-{b:.1f}" for a, b in r["missing"][:5])
+    )
     print(state, f"{name:20} {kind:7}", text, "; ".join(bad), gaps)
     if bad and not r["error"]:
         print("     ", r["map"])
@@ -324,14 +452,24 @@ def report(name, kind, r):
 
 def main():
     sp.run(
-        ["cargo", "build", "--release", "--locked", "--quiet", "--example", "partial"],
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--quiet",
+            "--example",
+            "partial",
+        ],
         cwd=ROOT,
         check=True,
     )
     names = sys.argv[1:] or list(FILES)
     failed = 0
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
-        for name, rows, note in pool.map(check, [(n, pathlib.Path(folder)) for n in names]):
+        for name, rows, note in pool.map(
+            check, [(n, pathlib.Path(folder)) for n in names]
+        ):
             if rows is None or len(rows) < 6:
                 print("FAIL", name, note)
                 failed += 1

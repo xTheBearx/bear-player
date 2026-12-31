@@ -90,7 +90,12 @@ def main():
                 "SECONDS_TO_PLAY=12",
             ]
         else:
-            command += ["-e", "SDL_VIDEODRIVER=dummy", "-e", "SECONDS_TO_PLAY=6"]
+            command += [
+                "-e",
+                "SDL_VIDEODRIVER=dummy",
+                "-e",
+                "SECONDS_TO_PLAY=6",
+            ]
         process = subprocess.Popen(
             [*command, system, "timeout", "-k", "5", "400", "bash", "-c", SCRIPT],
             text=True,
@@ -102,7 +107,9 @@ def main():
             text += line
             if screen and line.startswith("glibc"):
                 time.sleep(8)
-                name = args.screens / (system.replace(":", "-").replace("/", "-") + ".png")
+                name = args.screens / (
+                    system.replace(":", "-").replace("/", "-") + ".png"
+                )
                 subprocess.run(
                     ["import", "-window", "root", name],
                     env=dict(os.environ, DISPLAY=f":{150 + at}"),
@@ -120,14 +127,25 @@ def main():
             "-f lavfi -i testsrc2=s=640x360:r=25:d=20 -f lavfi "
             "-i sine=d=20 -c:v libx264 -pix_fmt yuv420p -c:a aac"
         )
-        subprocess.run(["ffmpeg", "-v", "error", *make.split(), folder / "film.mp4"], check=True)
+        subprocess.run(
+            ["ffmpeg", "-v", "error", *make.split(), folder / "film.mp4"],
+            check=True,
+        )
         bad = 0
         with cf.ThreadPoolExecutor(args.jobs) as pool:
-            jobs = [pool.submit(run, i, s, folder) for i, s in enumerate(args.systems)]
+            jobs = [
+                pool.submit(run, i, s, folder)
+                for i, s in enumerate(args.systems)
+            ]
             for system, job in zip(args.systems, jobs):
                 code, text = job.result()
                 bad += code != 0
-                print("ok  " if code == 0 else f"FAIL {code}", f"{system:14}", text, flush=True)
+                print(
+                    "ok  " if code == 0 else f"FAIL {code}",
+                    f"{system:14}",
+                    text,
+                    flush=True,
+                )
     sys.exit(bool(bad))
 
 

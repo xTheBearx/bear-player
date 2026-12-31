@@ -21,7 +21,10 @@ def frames(rig):
         assert size==743 and wave[flag]==1
         wave[flag]=3
         wave[32:34]=(size+3).to_bytes(2,"little")
-        frames=[int.from_bytes(wave[i:i+size],"big") for i in range(start,len(wave),size)]
+        frames = [
+            int.from_bytes(wave[i : i + size], "big")
+            for i in range(start, len(wave), size)
+        ]
         split=120 if version==1 and channels==2 else 121
         tail=8*size-split
         padding=16-width
@@ -45,7 +48,13 @@ def frames(rig):
         ref=array.array("f",rig.ff("-i",oracle,"-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",stem+".wma"))
         assert len(actual)==2*len(ref)//channels and max(ref)>0.05
-        assert max(abs(x-ref[i//2*channels+i%channels]) for i,x in enumerate(actual))<0.00002
+        assert (
+            max(
+                abs(x - ref[i // 2 * channels + i % channels])
+                for i, x in enumerate(actual)
+            )
+            < 0.00002
+        )
         assert actual.tobytes()==rig.example("pcm",stem+".wav")
         if not primed:
             assert actual.tobytes()==rig.example("pcm",stem+"-source.wav")
@@ -74,9 +83,16 @@ def substitution(rig):
     start=wave.index(b"data")+8
     stride=int.from_bytes(wave[32:34],"little")
     for i,offset in enumerate(range(start,len(wave),stride)):
-        flags,gains=[("1000",""),("1111","0011"*3),("1010","0111"),("0011","111")][i%4]
+        flags, gains = [
+            ("1000", ""),
+            ("1111", "0011" * 3),
+            ("1010", "0111"),
+            ("0011", "111"),
+        ][i % 4]
         packet="010"+"1001000"+flags+"0101010"+gains+"0"*21+"1010"+"100"*3+"111101"
-        wave[offset:offset+stride]=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
+        wave[offset : offset + stride] = int(
+            packet.ljust(8 * stride, "0"), 2
+        ).to_bytes(stride, "big")
     (rig.root/"substitute.wav").write_bytes(wave)
     expected=array.array("f",rig.ff("-i","substitute.wav","-f","f32le","-"))
     actual=array.array("f",rig.example("pcm","substitute.wav"))
@@ -85,7 +101,13 @@ def substitution(rig):
     rig.example("seek","substitute.wav")
     print("Low-bitrate WMA and high-band noise substitution OK")
     # The 0x0d WMA2 compatibility marker is specific to extended headers.
-    for rate,ch,extra in [(8000,1,8),(16000,2,10),(22050,1,10),(44100,2,8),(48000,1,10)]:
+    for rate, ch, extra in [
+        (8000, 1, 8),
+        (16000, 2, 10),
+        (22050, 1, 10),
+        (44100, 2, 8),
+        (48000, 1, 10),
+    ]:
         stem=f"extended-vlc-{rate}"
         rig.ff("-f","lavfi","-i",f"anoisesrc=r={rate}:d=1.1:a=0.2:seed=431",
            "-ac",str(ch),"-c:a","wmav2","-b:a","128k",stem+"-base.wav")
@@ -101,7 +123,11 @@ def substitution(rig):
         expected=rig.ff("-i",stem+"-base.wav","-f","f32le","-")
         assert expected==rig.ff("-i",stem+".wav","-f","f32le","-")
         actual=rig.example("pcm",stem+".wav")
-        assert actual==rig.example("pcm",stem+"-base.wav")==rig.example("pcm",stem+".wma")
+        assert (
+            actual
+            == rig.example("pcm", stem + "-base.wav")
+            == rig.example("pcm", stem + ".wma")
+        )
         rig.example("seek",stem+".wav",stem+".wma")
         print(stem,"fixed VLC marker OK")
 
@@ -109,9 +135,13 @@ def substitution(rig):
 def escapes(rig):
     # An escaped run uses the full frame width even in short blocks.
     # Follow it with two more coefficients so a one-bit error propagates.
-    for version,rate,counts in [(1,44100,[25,25,25,25,22]),(2,44100,[25,25,17,15,12]),
-                                (2,22050,[23,23,14,10]),(2,8000,[18,18,17]),
-                                (2,16000,[22,21,17])]:
+    for version, rate, counts in [
+        (1, 44100, [25, 25, 25, 25, 22]),
+        (2, 44100, [25, 25, 17, 15, 12]),
+        (2, 22050, [23, 23, 14, 10]),
+        (2, 8000, [18, 18, 17]),
+        (2, 16000, [22, 21, 17]),
+    ]:
         full=2048 if rate==44100 else 1024 if rate==22050 else 512
         width=full.bit_length()-1
         stem=f"escape-v{version}-{rate}"
@@ -133,9 +163,25 @@ def escapes(rig):
             for i in range(9):
                 packet=size*2 if i==0 else ""
                 for j in range(1<<shift):
-                    packet+=size+"1"+"1001010"+("0000" if rate==16000 else "")+"1"
-                    packet+="01010"+"0"*(counts[shift]-1) if version==1 else "0"*counts[shift]
-                    packet+="111100000001"+f"{24:09b}{17:0{width}b}"+"0"+"000"*2+"011110"
+                    packet += (
+                        size
+                        + "1"
+                        + "1001010"
+                        + ("0000" if rate == 16000 else "")
+                        + "1"
+                    )
+                    packet += (
+                        "01010" + "0" * (counts[shift] - 1)
+                        if version == 1
+                        else "0" * counts[shift]
+                    )
+                    packet += (
+                        "111100000001"
+                        + f"{24:09b}{17:0{width}b}"
+                        + "0"
+                        + "000" * 2
+                        + "011110"
+                    )
                 frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
             wave[start:]=frames
             wave[start-4:start]=len(frames).to_bytes(4,"little")
@@ -154,9 +200,19 @@ def escapes(rig):
                     phase=math.pi*(t+0.5)/n
                     value=sum(m*math.cos((phase+math.pi/2)*(k+20.5))
                               for k,m in enumerate((24,1,1)))
-                    return value*math.sin(phase/2)*10**(75/20)*math.sqrt(2/n)/32768
+                    return (
+                        value
+                        * math.sin(phase / 2)
+                        * 10 ** (75 / 20)
+                        * math.sqrt(2 / n)
+                        / 32768
+                    )
+
                 period=[sample(t)+sample(t+n) for t in range(n)]
-                error=max(abs(x-period[(i-full//2+n//2)%n]) for i,x in enumerate(pcm[:-full]))
+                error = max(
+                    abs(x - period[(i - full // 2 + n // 2) % n])
+                    for i, x in enumerate(pcm[:-full])
+                )
             else:
                 ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
                 assert len(ref)==len(pcm)

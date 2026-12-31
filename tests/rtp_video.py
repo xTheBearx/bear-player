@@ -113,7 +113,9 @@ def check_combined(test, packets, params):
                 with server.accept()[0] as conn:
                     conn.settimeout(10)
                     f = conn.makefile("rb")
-                    for seq, verb in enumerate(["DESCRIBE", "SETUP", "SETUP", "PLAY"], 1):
+                    for seq, verb in enumerate(
+                        ["DESCRIBE", "SETUP", "SETUP", "PLAY"], 1
+                    ):
                         first = f.readline()
                         assert first.startswith(verb.encode())
                         lines = []
@@ -136,7 +138,9 @@ def check_combined(test, packets, params):
                                 f"sprop-parameter-sets={params}\r\na=control:video\r\n"
                             )
                         elif seq < 4:
-                            assert (b"/video " if seq == 2 else b"/audio ") in first
+                            assert (
+                                b"/video " if seq == 2 else b"/audio "
+                            ) in first
                             channels = "4-5" if seq == 2 else "6-7"
                             headers = (
                                 f"Transport: RTP/AVP/TCP;interleaved={channels}\r\n"
@@ -149,7 +153,10 @@ def check_combined(test, packets, params):
 
                     send = partial(interleave, conn)
 
-                    for ch, src, stamp in [(5, 19, 3584), (7, 22, 260 - 160 * offset)]:
+                    for ch, src, stamp in [
+                        (5, 19, 3584),
+                        (7, 22, 260 - 160 * offset),
+                    ]:
                         send(ch, struct.pack(">BBHIIIIII", 128, 200, 6, src, 123, 0, stamp, 0, 0))
                         assert f.read(4) == bytes([36, ch, 0, 56])
                         report = f.read(56)
@@ -165,7 +172,9 @@ def check_combined(test, packets, params):
                                 i = (tick + 16) // 3600 - 1
                                 send(
                                     6,
-                                    struct.pack(">BBHII", 128, 97, i, 260 + i * 320, 22)
+                                    struct.pack(
+                                        ">BBHII", 128, 97, i, 260 + i * 320, 22
+                                    )
                                     + struct.pack(">h", 4096 * (i + 1)) * 320,
                                 )
 

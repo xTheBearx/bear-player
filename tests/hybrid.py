@@ -48,4 +48,6 @@ def packet(snr, mode, pointers, *, silent=False):
         assert mode == 0 and min(bins) >= 8
         payload = "0" * len(payload)
     frame = header + audio + block + payload + "0000" * 5
-    return checksum(bytearray(int(frame.ljust(8192, "0"), 2).to_bytes(1024, "big")))
+    return checksum(
+        bytearray(int(frame.ljust(8192, "0"), 2).to_bytes(1024, "big"))
+    )

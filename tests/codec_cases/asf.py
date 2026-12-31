@@ -25,19 +25,35 @@ def audio(rig):
                             (2,32000,2),(2,44100,2),(2,48000,1),(2,48000,2)]
     low=[(1,r,c,k) for r in (8000,11025,12000,16000,22050,24000,44100,48000)
          for c in (1,2) for k in (24,28)]+[(1,22050,2,32),(1,24000,2,40)]
-    low.extend((1,32000,c,k) for c in (1,2) for k in (24,28,32,38,39,40,48,51,52,56))
-    low.extend((2,r,c,k) for r in (8000,11025,12000,16000,22050,24000,32000,44100,48000)
-               for c in (1,2) for k in (24,28))
+    low.extend(
+        (1, 32000, c, k)
+        for c in (1, 2)
+        for k in (24, 28, 32, 38, 39, 40, 48, 51, 52, 56)
+    )
+    low.extend(
+        (2, r, c, k)
+        for r in (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+        for c in (1, 2)
+        for k in (24, 28)
+    )
     for version,rate,ch,k in [(v,r,c,128) for v,r,c in fixed]+low:
         name=f"audio-v{version}-{rate}-{ch}"+(f"-{k}" if k!=128 else "")
-        source=(f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2" if ch==1 else
-                f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1")
+        source = (
+            f"anoisesrc=seed=53:r={rate}:d=1.1:a=0.2"
+            if ch == 1
+            else f"aevalsrc=0.1*sin(2*PI*410*t)|0.12*sin(2*PI*620*t):s={rate}:d=1.1"
+        )
         rig.ff("-f","lavfi","-i",source,"-c:a",f"wmav{version}","-b:a",f"{k}k",name+".wav")
         rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
         actual=array.array("f",rig.example("pcm",name+".wma"))
         ref=array.array("f",rig.ff("-i",name+".wma","-f","f32le","-"))
         assert len(actual)==2*len(ref)//ch and len(ref)>rate//2
-        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(actual))<0.00002,name
+        assert (
+            max(
+                abs(x - ref[i // 2 * ch + i % ch]) for i, x in enumerate(actual)
+            )
+            < 0.00002
+        ), name
         assert actual.tobytes()==rig.example("pcm",name+".wav")
         rig.example("seek",name+".wav",name+".wma")
     print("WMA Standard v1/v2 PCM, ASF fragments and indexed seeking OK")
@@ -51,8 +67,12 @@ def audio(rig):
         data[data.index(b"data")+8+12345*4+1]^=32
         (rig.root/reference).write_bytes(data)
         exe=rig.binary("compare_pcm")
-        mismatch=sp.run([exe,rig.root/encoded,rig.root/reference],capture_output=True)
-        assert mismatch.returncode and b"frame 12345, channel 1" in mismatch.stderr
+        mismatch = sp.run(
+            [exe, rig.root / encoded, rig.root / reference], capture_output=True
+        )
+        assert (
+            mismatch.returncode and b"frame 12345, channel 1" in mismatch.stderr
+        )
     print("PCM reference comparison and mismatch location OK")
 
 
@@ -92,7 +112,13 @@ def spectral(rig):
         ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
         samples=array.array("f",rig.example("pcm",name+".wma"))
         assert len(samples)==18*n and len(ref)==9*n*ch and max(ref)>0.001
-        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.00002,name
+        assert (
+            max(
+                abs(x - ref[i // 2 * ch + i % ch])
+                for i, x in enumerate(samples)
+            )
+            < 0.00002
+        ), name
         rig.example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate noise boundaries and indexed seek OK")
     # Noise flags measured with low-rate WMA2 line spectral pairs.

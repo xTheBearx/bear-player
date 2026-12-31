@@ -67,7 +67,9 @@ def parity_predictors(rig):
         distance=["00","01","10","110"][case%4]
         stream=sequence()+unit(14,"0101010000011000")
         order=str(case%2)+"010"
-        stream+=unit(13,"11000"+order+distance+field_body(1))+unit(12,field_body(2))
+        stream += unit(13, "11000" + order + distance + field_body(1)) + unit(
+            12, field_body(2)
+        )
         for i in range(8):
             for j in range(2):
                 prefix="11011"+order+distance if j==0 else ""
@@ -79,7 +81,10 @@ def parity_predictors(rig):
                     else ("001"+dx+str((i+j+mb//5)%2)) for mb in range(40)
                 )
                 if case>=4:
-                    body="".join("001"+(alt if mb%3==1 else dx+str((mb+i)%2)) for mb in range(40))
+                    body = "".join(
+                        "001" + (alt if mb % 3 == 1 else dx + str((mb + i) % 2))
+                        for mb in range(40)
+                    )
                 stream+=unit(13-j,prefix+head+body)
         name=f"tworef-{case}"
         compare_stream(rig, name, stream, 9)
@@ -111,7 +116,9 @@ def residual(rig):
     for filtered in (False,True):
         for kind in range(4):
             stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
-            stream+=unit(14,"0100110001011000" if filtered else "0100010001011000")
+            stream += unit(
+                14, "0100110001011000" if filtered else "0100010001011000"
+            )
             for i in range(8):
                 stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
                 header="10011001"+f"{i:03b}00{i:03b}1{kind:02b}110"
@@ -125,20 +132,34 @@ def residual_motion(rig):
     # Accumulate signed motion along each axis. Exercise both precisions,
     # FASTUVMC after the field offset, and moving blocks with residuals.
     for variant in range(16):
-        stream=sequence()+unit(14,"0100"+str(int(variant%8>=4))+str(variant//8)+"0000011000")
+        stream = sequence() + unit(
+            14,
+            "0100"
+            + str(int(variant % 8 >= 4))
+            + str(variant // 8)
+            + "0000011000",
+        )
         for i in range(8):
             stream+=unit(13,"11001"+str(i%2)+"010"+field_body(i))
             quant="01001" if variant%4<2 else "10011"
             head=quant+"001"+f"{i:03b}{i%4:02b}000110"
             mode=["001","01","0","1011","011","10","0001","101"][i]
-            delta=[["101","111","010","1101"],["00","110","10","011"]][variant%2][i%4]
+            delta = [["101", "111", "010", "1101"], ["00", "110", "10", "011"]][
+                variant % 2
+            ][i % 4]
             body="".join(mode+delta+str((mb//5+i)%2) for mb in range(40))
             if variant%8>=4:
                 both=["0001","0001","101","100","00","11","01","0"][i]
                 body=""
                 for mb in range(40):
                     motion=delta+str((mb//5+i)%2)
-                    body+=both+motion+"010010011"+"0000011001"+("000111" if mb==0 else "")
+                    body += (
+                        both
+                        + motion
+                        + "010010011"
+                        + "0000011001"
+                        + ("000111" if mb == 0 else "")
+                    )
                     body+=f"{(mb+i)%64:06b}{(mb+i)%2}00101"
             stream+=unit(12,head+body)
         name=f"pmotion-{variant}"
@@ -159,7 +180,11 @@ def intra_body(case, i):
         for j in range(6):
             body+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
             if case%2:
-                body+="0000011001"+("000111" if first else "")+f"{(mb+j)%63:06b}{j%2}00101"
+                body += (
+                    "0000011001"
+                    + ("000111" if first else "")
+                    + f"{(mb + j) % 63:06b}{j % 2}00101"
+                )
                 first=False
     return body
 
@@ -169,11 +194,15 @@ def intra(rig):
     # eight 1-MV tables, alternate AC prediction and omit raw direction
     # flags on intra macroblocks even with a raw FORWARDMB plane.
     for case in range(8):
-        stream=sequence()+ (unit(14,"0100110000011000") if case%4>=2 else entry_point())
+        stream = sequence() + (
+            unit(14, "0100110000011000") if case % 4 >= 2 else entry_point()
+        )
         for i in range(8):
             order=str(i%2)+f"0{(i//2)%2}0"
             if case>=4:
-                stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+                stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                    12, field_body(2 * i + 1)
+                )
                 if not i:
                     continue
             else:
@@ -201,7 +230,14 @@ def direct_fields(rig):
                 raw=(i+j)%2
                 mode=["1","1","11","11","10","011","001","1001"][i]
                 mask="00000" if raw else "0010"+"0"*4
-                body="100111"+mask+f"{i:03b}"+"0"*6+"110"+(mode+("0" if raw else "")+"10")*40
+                body = (
+                    "100111"
+                    + mask
+                    + f"{i:03b}"
+                    + "0" * 6
+                    + "110"
+                    + (mode + ("0" if raw else "") + "10") * 40
+                )
                 if (kind,j) in ((5,1),(6,0)):
                     body=field_body(i+5)
                 pairs+=unit(13-j,(head if j==0 else "")+body)
@@ -210,14 +246,25 @@ def direct_fields(rig):
 
 def maps(rig):
     # Explicit B directions with no residual or differential motion.
-    for label,direction in [("forward","1"),("backward","00"),("interp","0110"),("mixed","")]:
+    for label, direction in [
+        ("forward", "1"),
+        ("backward", "00"),
+        ("interp", "0110"),
+        ("mixed", ""),
+    ]:
         stream=sequence()+entry_point()
         for i in range(8):
             order=str(i%2)+f"0{(i//2)%2}0"
-            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                12, field_body(2 * i + 1)
+            )
             if i:
                 quant="10011" if i<4 else "01001"
-                modes=("1"+direction)*40 if direction else ("11"+"100"+"10110"+"100")*10
+                modes = (
+                    ("1" + direction) * 40
+                    if direction
+                    else ("11" + "100" + "10110" + "100") * 10
+                )
                 body=quant+"1"+"00000"+"0"*9+"110"+modes
                 stream+=unit(13,"11100"+order+"000"+body)+unit(12,body)
         name="bfields-"+label
@@ -233,7 +280,9 @@ def direct_maps(rig):
         stream=sequence()+entry_point()
         for i in range(8):
             order=str(i%2)+f"0{(i//2)%2}0"
-            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                12, field_body(2 * i + 1)
+            )
             if not i:
                 continue
             for j in range(2):
@@ -263,7 +312,9 @@ def reference_maps(rig):
         stream=sequence()+unit(14,"0100000000011000")
         for i in range(8):
             order=str(i%2)+f"0{(i//2)%2}0"
-            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                12, field_body(2 * i + 1)
+            )
             if not i:
                 continue
             for j in range(2):
@@ -274,7 +325,11 @@ def reference_maps(rig):
                     body+="001"+("1","00","0111")[mode]
                     for d in range(2 if mode==2 else 1):
                         axis=(case//4+d)%2
-                        codes = altbooks if variant>=8 and mb%7==0 else diffbooks
+                        codes = (
+                            altbooks
+                            if variant >= 8 and mb % 7 == 0
+                            else diffbooks
+                        )
                         body+=codes[book][axis]+str((mb+i+j+d)%2)
                 stream+=unit(13-j,("11100"+order+"000" if not j else "")+body)
         name=f"bmov{variant}"
@@ -336,7 +391,9 @@ def four_vector_b(rig):
         stream=sequence()+unit(14,"0100000000011000")
         for i in range(8):
             order=str(i%2)+f"0{(i//2)%2}0"
-            stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+            stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                12, field_body(2 * i + 1)
+            )
             if not i:
                 continue
             for j in range(2):
@@ -375,7 +432,9 @@ def intensity(rig):
         for i in range(8):
             order=str(case%2)+f"0{(i//2)%2}0"
             if not i%2:
-                stream+=unit(13,"11000"+order+field_body(2*i))+unit(12,field_body(2*i+1))
+                stream += unit(13, "11000" + order + field_body(2 * i)) + unit(
+                    12, field_body(2 * i + 1)
+                )
                 continue
             top=f"{[20,44,0,32][i//2]:06b}{(i*7)%64:06b}"
             bottom=f"{[32,0,40,16][i//2]:06b}{(i*9)%64:06b}"
@@ -392,20 +451,37 @@ def field_escapes(rig):
     # Each B field restarts the escape lengths. A second forward field
     # must read the first field after its residual has been added.
     for filtered in (False,True):
-        directions = [("direct","010"),("forward","1"),("backward","00"),("interp","0110")]
+        directions = [
+            ("direct", "010"),
+            ("forward", "1"),
+            ("backward", "00"),
+            ("interp", "0110"),
+        ]
         for label,direction in directions:
             stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"11001000")
-            stream+=unit(14,"0100110001011000" if filtered else "0100010001011000")
+            stream += unit(
+                14, "0100110001011000" if filtered else "0100010001011000"
+            )
             for i in range(9):
                 order=str(i%2)+"010"
-                stream+=unit(13,"11000"+order+field_body(i))+unit(12,field_body(i+1))
+                stream += unit(13, "11000" + order + field_body(i)) + unit(
+                    12, field_body(i + 1)
+                )
                 if i:
                     for j in range(2):
                         idx=(i+j)%8
                         kind=idx%4
                         prefix="11100"+order+"000" if j==0 else ""
-                        head="10011100000"+f"{idx:03b}000{idx:03b}1{kind:02b}110"
-                        stream+=unit(13-j,prefix+head+field_residual(idx,kind,direction))
+                        head = (
+                            "10011100000"
+                            + f"{idx:03b}000{idx:03b}1{kind:02b}110"
+                        )
+                        stream += unit(
+                            13 - j,
+                            prefix
+                            + head
+                            + field_residual(idx, kind, direction),
+                        )
             name=f"bfield-residual-{label}-{filtered}"
             compare_stream(rig, name, stream, 17)
 
@@ -455,14 +531,24 @@ def mixed_distances(rig):
         stream=sequence()+unit(14,"0101000000011000")
         for i in range(9):
             order=str(i%2)+"010"
-            stream+=unit(13,"11000"+order+["00","01","10","110"][i%4]+field_body(i))
+            stream += unit(
+                13,
+                "11000"
+                + order
+                + ["00", "01", "10", "110"][i % 4]
+                + field_body(i),
+            )
             stream+=unit(12,field_body(i+1))
             if not i:
                 continue
             for j in range(2):
                 idx=(i+j)%8
                 prefix="11100"+order+"000" if j==0 else ""
-                head=("10011" if i<5 else "01001")+"100000"+f"000{idx:03b}000110"
+                head = (
+                    ("10011" if i < 5 else "01001")
+                    + "100000"
+                    + f"000{idx:03b}000110"
+                )
                 dx=["1100","011","0100","000","0101","1101","001","11"][idx]
                 if case>=4:
                     dx=["1111","1111","1011","011","1101","1001","0100","010"][idx]

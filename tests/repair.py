@@ -334,7 +334,9 @@ ISLANDS = {
 
 
 def run(*command):
-    return subprocess.run([str(c) for c in command], capture_output=True, text=True)
+    return subprocess.run(
+        [str(c) for c in command], capture_output=True, text=True
+    )
 
 
 def record(path, seed, seconds, options, size="640x360", fps=30, rate=48000):
@@ -479,7 +481,11 @@ def repair(bad, good, out):
         )
     except subprocess.TimeoutExpired:
         return 1, "no result after 200 s", 200
-    return r.returncode, r.stdout.strip() + r.stderr.strip()[-300:], time.time() - start
+    return (
+        r.returncode,
+        r.stdout.strip() + r.stderr.strip()[-300:],
+        time.time() - start,
+    )
 
 
 def recovery(mode, name, folder):
@@ -507,7 +513,12 @@ def recovery(mode, name, folder):
             faults.append(f"{keep}: {text}")
         else:
             faults += compare(
-                whole, out, keep, options, 6, mode == "alone" and "yuv420p10le" in options
+                whole,
+                out,
+                keep,
+                options,
+                6,
+                mode == "alone" and "yuv420p10le" in options,
             )
     return faults, notes
 
@@ -613,7 +624,9 @@ def pictures(path):
         "-",
     )
     rows = [l.split(",") for l in r.stdout.splitlines() if l and l[0] != "#"]
-    return [(int(x[2]) / 90000, x[-1].strip()) for x in rows], r.stderr.strip()[:200]
+    return [(int(x[2]) / 90000, x[-1].strip()) for x in rows], r.stderr.strip()[
+        :200
+    ]
 
 
 def noise(kind, n, other, rng):
@@ -644,7 +657,10 @@ def damaged_islands(name, whole, other, rng):
         stale = rng.randbytes(len(stale))
     n = limits[1] - limits[0]
     parts = [(0.12, 0.3), (0.45, 0.6), (0.72, 0.93)]
-    parts = [tuple(int(limits[0] + n * v) + rng.randrange(1000) for v in p) for p in parts]
+    parts = [
+        tuple(int(limits[0] + n * v) + rng.randrange(1000) for v in p)
+        for p in parts
+    ]
     # The islands lie far apart after long damage.
     damaged = b"" if rng.random() < 0.5 else data[:300]
     if "-front" in name:
@@ -656,7 +672,12 @@ def damaged_islands(name, whole, other, rng):
         damaged = data[:300]
     places = []
     for i, (a, b) in enumerate(parts):
-        damaged += noise(i % 3, rng.randrange(2, 9) * 1_000_000 + rng.randrange(4096), stale, rng)
+        damaged += noise(
+            i % 3,
+            rng.randrange(2, 9) * 1_000_000 + rng.randrange(4096),
+            stale,
+            rng,
+        )
         damaged += noise((i + 1) % 3, 3_000_000, stale, rng)
         damaged += data[a:b]
         places.append((a, b))
@@ -679,7 +700,11 @@ def island_reference(name, whole, folder, places):
     source = packets(whole, "v")
     expected = 0
     for a, b in places:
-        inside = [p for p in source if p[2] is not None and a <= p[2] < b - p[1] * 1.1 - 400]
+        inside = [
+            p
+            for p in source
+            if p[2] is not None and a <= p[2] < b - p[1] * 1.1 - 400
+        ]
         keys = [i for i, p in enumerate(inside) if p[3]]
         expected += len(inside) - keys[0] if keys else 0
     return shown, sound, expected
@@ -708,7 +733,9 @@ def check_pictures(out, shown, expected, places, label):
         or len(have) < expected * 0.9
         or any(a[1] > b[1] for a, b in zip(times, times[1:]))
     ):
-        faults.append(f"{label}: {len(have)} pictures of about {expected}, {wrong} wrong")
+        faults.append(
+            f"{label}: {len(have)} pictures of about {expected}, {wrong} wrong"
+        )
     return faults, times, len(have), wrong
 
 
@@ -727,7 +754,9 @@ def islands(name, folder):
     options = ISLANDS[name]
     end = pathlib.Path(name).suffix
     rng = random.Random(name)
-    whole, other, good = (folder / f"i-{name}-{n}{end}" for n in ["whole", "other", "good"])
+    whole, other, good = (
+        folder / f"i-{name}-{n}{end}" for n in ["whole", "other", "good"]
+    )
     record(whole, 2, 20, options)
     record(other, 5, 6, options, "480x270", 25)
     record(good, 1, 3, options)
@@ -758,13 +787,20 @@ def islands(name, folder):
             if issue:
                 faults.append(issue)
             continue
-        issues, times, count, wrong = check_pictures(out, shown, expected, places, label)
+        issues, times, count, wrong = check_pictures(
+            out, shown, expected, places, label
+        )
         faults.extend(issues)
         shifts = sound_shifts(out, sound, times)
         if shifts:
-            low, high = shifts[len(shifts) // 20], shifts[-1 - len(shifts) // 20]
+            low, high = (
+                shifts[len(shifts) // 20],
+                shifts[-1 - len(shifts) // 20],
+            )
             if max(abs(low), abs(high)) > 0.08:
-                faults.append(f"{label}: sound is off by {low:.3f} to {high:.3f} s")
+                faults.append(
+                    f"{label}: sound is off by {low:.3f} to {high:.3f} s"
+                )
             notes.append(
                 f"{label}: {count} of {expected} pictures, {wrong} wrong, "
                 f"sound off by {shifts[len(shifts) // 2]:.3f} s"
@@ -779,7 +815,10 @@ def large(name, folder):
     if shutil.disk_usage(folder).free < 8 << 30:
         return ["not enough space"], []
     (folder / "large").mkdir()
-    whole, bad, out = (folder / n for n in ["large-whole.mp4", "large/large.mp4", "large-out.mp4"])
+    whole, bad, out = (
+        folder / n
+        for n in ["large-whole.mp4", "large/large.mp4", "large-out.mp4"]
+    )
     record(whole, 2, 10, CASES["avc-aac.mp4"])
     data = whole.read_bytes()
     place, size = next((p, n) for k, p, n in boxes(data) if k == b"mdat")
@@ -794,7 +833,11 @@ def large(name, folder):
     length = bad.stat().st_size
     code, text, took = repair(bad, None, out)
     bad.unlink()
-    faults = [text] if code else compare(whole, out, 1.0, [*CASES["avc-aac.mp4"], "-an"], 10)
+    faults = (
+        [text]
+        if code
+        else compare(whole, out, 1.0, [*CASES["avc-aac.mp4"], "-an"], 10)
+    )
     if not code:
         # Decoded sound depends on the first packet, which may be left out.
         want, have = ({p[4] for p in packets(f, "a")} for f in [whole, out])

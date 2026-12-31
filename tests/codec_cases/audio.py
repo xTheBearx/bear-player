@@ -185,7 +185,9 @@ def coupling(rig):
         params="00100"*3+f"{gain:05b}"*3+"0"*19
         encoded=bits[:110]+header+params+bits[173:-18]
         encoded=encoded[:21]+f"{385:011b}"+encoded[32:]
-        packet=checksum(bytearray(int(encoded.ljust(772*8,"0"),2).to_bytes(772,"big")))
+        packet = checksum(
+            bytearray(int(encoded.ljust(772 * 8, "0"), 2).to_bytes(772, "big"))
+        )
         name=f"ecpl-{gain}.eac3"
         (rig.root/name).write_bytes(packet*8)
         samples=array.array("f",rig.example("pcm",name))
@@ -320,7 +322,11 @@ def disc(rig):
             "angles/" + filename,
         )
     interleave(angles)
-    rig.example("seek","angles/VIDEO_TS.IFO","angles/VTS_01_0.IFO/Title 01 Angle 2.dvd")
+    rig.example(
+        "seek",
+        "angles/VIDEO_TS.IFO",
+        "angles/VTS_01_0.IFO/Title 01 Angle 2.dvd",
+    )
 
 
 def dither(rig):
@@ -370,7 +376,12 @@ def dither(rig):
     rig.example("seek","audio.webm")
     print("Vorbis mono/stereo, five rates, Ogg and WebM seek OK")
     # Short speech-mode vectors exercise all SILK bandwidths and frame lengths.
-    for hz, bitrate, ms in [(8000,9000,10),(12000,11000,40),(16000,16000,60),(16000,16000,20)]:
+    for hz, bitrate, ms in [
+        (8000, 9000, 10),
+        (12000, 11000, 40),
+        (16000, 16000, 60),
+        (16000, 16000, 20),
+    ]:
         name=f"speech-{hz}-{ms}.opus"
         rig.ff(
             "-f",
@@ -390,9 +401,9 @@ def dither(rig):
         reference=array.array("f",rig.ff("-i",name,"-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",name))
         assert len(actual)==len(reference)*2 and actual[::2]==actual[1::2]
-        assert sum((x - y) ** 2 for x, y in zip(actual[::2], reference)) < 0.03 * sum(
-            x * x for x in reference
-        )
+        assert sum(
+            (x - y) ** 2 for x, y in zip(actual[::2], reference)
+        ) < 0.03 * sum(x * x for x in reference)
         rig.ff("-i",name,"-c","copy",name+".webm")
         assert rig.example("pcm",name+".webm")==actual.tobytes()
         rig.example("seek",name,name+".webm")
@@ -433,7 +444,9 @@ def opus(rig):
         assert len(a)==69120 and len(b)==34560*channels
         for c in range(2):
             x,y=a[c::2],b[c%channels::channels]
-            assert sum((i-j)**2 for i,j in zip(x,y))<0.04*sum(j*j for j in y),name
+            assert sum((i - j) ** 2 for i, j in zip(x, y)) < 0.04 * sum(
+                j * j for j in y
+            ), name
         rig.ff("-i",name,"-c","copy",name+".webm")
         assert rig.example("pcm",name+".webm")==a.tobytes()
         rig.example("seek",name,name+".webm")
@@ -442,7 +455,9 @@ def opus(rig):
     for ms,br,channels in [(10,24,1),(20,18,1),(20,32,2)]:
         source="anoisesrc=seed=10:d=0.9:r=48000:a=0.25"
         if channels==2:
-            source="aevalsrc=0.1*sin(2*PI*329*t)|0.1*sin(2*PI*437*t):s=48000:d=0.9"
+            source = (
+                "aevalsrc=0.1*sin(2*PI*329*t)|0.1*sin(2*PI*437*t):s=48000:d=0.9"
+            )
         name=f"hybrid-{ms}-{br}.opus"
         rig.ff("-f","lavfi","-i",source,"-c:a","libopus","-application","voip",
            "-b:a",f"{br}k","-frame_duration",str(ms),name)
@@ -451,13 +466,25 @@ def opus(rig):
         assert len(a)==86400 and len(b)==43200*channels
         for c in range(2):
             x,y=a[c::2],b[c%channels::channels]
-            assert sum((i-j)**2 for i,j in zip(x,y))<0.05*sum(j*j for j in y),name
+            assert sum((i - j) ** 2 for i, j in zip(x, y)) < 0.05 * sum(
+                j * j for j in y
+            ), name
         rig.example("seek",name)
     print("Opus hybrid waveform and seeking OK")
     # Compare the family 1 stereo mix, with the center and surrounds
     # 3 dB lower and all weights scaled so that they cannot overflow.
-    for layout,ch in [("3.0",3),("quad",4),("5.0",5),("5.1",6),("6.1",7),("7.1",8)]:
-        tones="|".join(f"0.08*sin(2*PI*{hz}*t)" for hz in [320,410,510,90,620,750,830,940][:ch])
+    for layout, ch in [
+        ("3.0", 3),
+        ("quad", 4),
+        ("5.0", 5),
+        ("5.1", 6),
+        ("6.1", 7),
+        ("7.1", 8),
+    ]:
+        tones = "|".join(
+            f"0.08*sin(2*PI*{hz}*t)"
+            for hz in [320, 410, 510, 90, 620, 750, 830, 940][:ch]
+        )
         name=f"surround-{layout}.opus"
         rig.ff("-f","lavfi","-i",f"aevalsrc={tones}:c={layout}:s=48000:d=0.38",
            "-c:a","libopus","-mapping_family","1","-b:a",f"{64*ch}k",name)

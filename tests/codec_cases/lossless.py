@@ -96,16 +96,32 @@ def _unprefixed(rig):
             for value in values[:n-trim]:
                 expected.extend((value/32768,)*2)
             starts.append(len(stream))
-            body="11111"+f"{i:08b}"+("101"+f"{trim:012b}" if trim else "0")+"010"
+            body = (
+                "11111"
+                + f"{i:08b}"
+                + ("101" + f"{trim:012b}" if trim else "0")
+                + "010"
+            )
             body+="".join(f"{x%65536:016b}" for x in values)
-            more=i<20 and (len(stream)+len(body)+1)//capacity==len(stream)//capacity
+            more = (
+                i < 20
+                and (len(stream) + len(body) + 1) // capacity
+                == len(stream) // capacity
+            )
             stream+=body+str(int(more))
         data=bytearray()
         for i,pos in enumerate(range(0,len(stream),capacity)):
             carry=next((x-pos for x in starts if pos<=x<pos+capacity),capacity)
             packet=f"{i%16:04b}10"+f"{carry:0{width}b}"+stream[pos:pos+capacity]
             data+=int(packet.ljust(stride*8,"1"),2).to_bytes(stride,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         name=f"lossless-unprefixed-{stride}.wav"
         (rig.root/name).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         assert rig.example("pcm",name)==expected.tobytes(),stride
@@ -131,7 +147,11 @@ def _surround_windows(rig):
             l=values[0]+sum(values.get(k,0) for k in (2,4,8,9))/math.sqrt(2)
             r=values[1]+sum(values.get(k,0) for k in (2,5,8,10))/math.sqrt(2)
             expected.extend([l/32768,r/32768]*n)
-            body="00010"+"".join(f"{values[k]%65536:016b}"*n for k in order)+"00"
+            body = (
+                "00010"
+                + "".join(f"{values[k] % 65536:016b}" * n for k in order)
+                + "00"
+            )
             frames.append(f"{len(body)+width:0{width}b}"+body)
         # Pack frames across packet boundaries and terminate on the last tail.
         payload=8*stride-6-width
@@ -146,10 +166,21 @@ def _surround_windows(rig):
                     item=item[:-1]+"1"
                 content+=item
             remaining=content[payload:]
-            packet=f"{seq%16:04b}00"+format(carry,f"0{width}b")+content[:payload]
+            packet = (
+                f"{seq % 16:04b}00"
+                + format(carry, f"0{width}b")
+                + content[:payload]
+            )
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
             seq+=1
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         actual=array.array("f",rig.example("pcm",stem+".wav"))
@@ -157,7 +188,9 @@ def _surround_windows(rig):
         assert max(abs(a-b) for a,b in zip(actual,expected))<1e-7,stem
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
-    print("WMA Lossless packet continuations and multichannel speaker routing OK")
+    print(
+        "WMA Lossless packet continuations and multichannel speaker routing OK"
+    )
 
 
 def _adaptive_errors(rng,n,peak,decay):
@@ -206,7 +239,10 @@ def adaptive(rig):
                 # Two prior six-channel samples and the current
                 # sample's earlier channels, in speaker order.
                 header="0010001"+"00001111"+"1"+"0110"
-                header+="".join(format((j*17)%39,"08b") for j in range(12*ch+ch*(ch-1)//2))
+                header += "".join(
+                    format((j * 17) % 39, "08b")
+                    for j in range(12 * ch + ch * (ch - 1) // 2)
+                )
                 header+="0"
             for c in range(ch):
                 order=16+8*((i+c)%31)
@@ -222,7 +258,11 @@ def adaptive(rig):
                     continue
                 peak=max(1,(800 if depth==16 else 90000)//(factor<<omitted))
                 initial=rng.randint(-peak,peak)
-                body+="0"+f"{peak:0{depth}b}"+format(initial%(1<<depth),f"0{depth}b")
+                body += (
+                    "0"
+                    + f"{peak:0{depth}b}"
+                    + format(initial % (1 << depth), f"0{depth}b")
+                )
                 body+=_adaptive_errors(rng,n,peak,decay)
             frames.append(body+"00")
         # Fill the last packet exactly. Trailing padding at EOF can be
@@ -242,9 +282,21 @@ def adaptive(rig):
         fmt=pack("<HHIIHHHHIIII",0x163,ch,rate,stride*rate//n,stride,depth,18,depth,mask,0,0,64)
         data=bytearray()
         for i,body in enumerate(frames):
-            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            packet = (
+                f"{i % 16:04b}00"
+                + "0" * width
+                + format(width + len(body), f"0{width}b")
+                + body
+            )
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
@@ -305,7 +357,12 @@ def _unit_block(i,j,sizes,dimensions):
 def lengths(rig):
     # Variable-length lossless blocks can span any integral number of
     # minimum units. The last single unit has no explicit size.
-    for shift,rate,n,ch in [(1,8000,512,1),(2,8000,512,2),(3,22050,1024,1),(4,44100,2048,2)]:
+    for shift, rate, n, ch in [
+        (1, 8000, 512, 1),
+        (2, 8000, 512, 2),
+        (3, 22050, 1024, 1),
+        (4, 44100, 2048, 2),
+    ]:
         stem=f"lossless-units-{shift}"
         units=1<<shift
         frames=[]
@@ -354,7 +411,10 @@ def _boundary_frame(i,shift):
             body+="100000"+"00000000011111"*2+"0"*11+"0110"
             for c in range(2):
                 body+="0"*17+format(100+i*10+j+c,"016b")
-                body+="".join(("10","110","0")[(i+j+c+k)%3] for k in range(length-1))
+                body += "".join(
+                    ("10", "110", "0")[(i + j + c + k) % 3]
+                    for k in range(length - 1)
+                )
     return body+"00"
 
 
@@ -373,17 +433,35 @@ def _independent_boundaries(rig):
         fmt=pack("<HHIIHHHHIIII",0x163,2,8000,stride*8000//512,stride,16,18,16,3,0,0,64+8*shift)
         data=bytearray()
         for i,body in enumerate(frames):
-            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            packet = (
+                f"{i % 16:04b}00"
+                + "0" * width
+                + format(width + len(body), f"0{width}b")
+                + body
+            )
             assert len(packet)<=stride*8 and (i!=34 or len(packet)==stride*8)
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
         stem=f"lossless-independent-{shift}"
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         ref=rig.ff("-i",stem+".wav","-f","f32le","-")
         actual=rig.example("pcm",stem+".wav")
-        assert len(ref)==35*512*8 and actual==ref,(
-            stem,len(ref),next((i//8 for i,(a,b) in enumerate(zip(actual,ref)) if a!=b),None))
+        assert len(ref) == 35 * 512 * 8 and actual == ref, (
+            stem,
+            len(ref),
+            next(
+                (i // 8 for i, (a, b) in enumerate(zip(actual, ref)) if a != b),
+                None,
+            ),
+        )
         assert actual==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
         print(stem,"independent channel blocks and seeks OK")
@@ -403,7 +481,10 @@ def _surround_boundaries(rig):
                     if i==19:
                         body+="110"*(length-11)+"0"*10
                     else:
-                        body+="".join(("10","110","0")[(i+j+c+k)%3] for k in range(length-1))
+                        body += "".join(
+                            ("10", "110", "0")[(i + j + c + k) % 3]
+                            for k in range(length - 1)
+                        )
             frames.append(body+"00")
         stride=(len(frames[-1])+6+2*len(frames[-1]).bit_length()+7)//8
         width=(stride*8).bit_length()
@@ -413,10 +494,22 @@ def _surround_boundaries(rig):
         fmt=pack("<HHIIHHHHIIII",0x163,ch,8000,stride*8000//512,stride,16,18,16,mask,0,0,72)
         data=bytearray()
         for i,body in enumerate(frames):
-            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            packet = (
+                f"{i % 16:04b}00"
+                + "0" * width
+                + format(width + len(body), f"0{width}b")
+                + body
+            )
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
         stem=f"lossless-groups-{ch}"
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
@@ -426,7 +519,9 @@ def _surround_boundaries(rig):
         for j in range(20*512):
             values=dict(zip(order,ref[j*ch:(j+1)*ch]))
             for side,other in enumerate(((2,4,8,9),(2,5,8,10))):
-                value=values[side]+sum(values.get(k,0) for k in other)/math.sqrt(2)
+                value = values[side] + sum(
+                    values.get(k, 0) for k in other
+                ) / math.sqrt(2)
                 assert abs(actual[2*j+side]-value)<1e-7,(ch,j,side)
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
@@ -452,7 +547,11 @@ def predictor(rig):
             average=0
             body="001"+"0"*5+"00000000011111"+f"{decay:03b}"+"00000000"+"0100"+"0"*32
         for j in range(512-int(reset)):
-            error=rng.randint(-12,12) if i!=280 else (rng.randint(-15,15) if j<500 else 0)
+            error = (
+                rng.randint(-12, 12)
+                if i != 280
+                else (rng.randint(-15, 15) if j < 500 else 0)
+            )
             k=max(0,((average>>decay)+1)//2-1).bit_length()
             value=2*abs(error)-int(error<0)
             body+="1"*(value>>k)+"0"
@@ -489,7 +588,12 @@ def predictor(rig):
     for i,body in enumerate(frames):
         if i in trims:
             body="111"+f"{i:010b}1{trims[i]:010b}"+body[2:]
-        packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+        packet = (
+            f"{i % 16:04b}00"
+            + "0" * width
+            + format(width + len(body), f"0{width}b")
+            + body
+        )
         assert len(packet)<=stride*8
         data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
     wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
@@ -503,7 +607,9 @@ def predictor(rig):
     assert actual[::2]==actual[1::2]==expected
     assert actual.tobytes()==rig.example("pcm","trim.wma")
     rig.example("seek","trim.wav","trim.wma")
-    print("WMA Lossless trimmed duration, predictor history and random seeks OK")
+    print(
+        "WMA Lossless trimmed duration, predictor history and random seeks OK"
+    )
 
     # Fully suppressed frames leave even the predictor state untouched.
     # Check the following samples against an independent decode.
@@ -511,7 +617,9 @@ def predictor(rig):
     body="0101"+f"{512:010b}"+frames[126][2:]
     packet="111000"+"0"*width+format(width+len(body),f"0{width}b")+body
     assert len(packet)<=stride*8
-    data[off:off+stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    data[off : off + stride] = int(packet.ljust(stride * 8, "0"), 2).to_bytes(
+        stride, "big"
+    )
     wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
     (rig.root/"drop.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
     reference=array.array("f",rig.ff("-i","drop.wav","-f","f32le","-"))
@@ -541,7 +649,11 @@ def _stereo_predictors(rng,channels,depth):
             if reset:
                 body+="0"*depth+format(c+4,f"0{depth}b")
             for j in range(512-int(reset)):
-                error=rng.randint(-12,12) if i!=19 else (rng.randint(-15,15) if j<496 else 0)
+                error = (
+                    rng.randint(-12, 12)
+                    if i != 19
+                    else (rng.randint(-15, 15) if j < 496 else 0)
+                )
                 k=max(0,means[c]-1).bit_length()
                 value=2*abs(error)-int(error<0)
                 body+="1"*(value>>k)+"0"
@@ -578,7 +690,9 @@ def stereo(rig):
             extra=[c for c,bit in enumerate(speakers) if bit&route]
             for j,v in enumerate(actual[side::2]):
                 start=j*channels
-                target=ref[start+side]+sum(ref[start+c] for c in extra)/math.sqrt(2)
+                target = ref[start + side] + sum(
+                    ref[start + c] for c in extra
+                ) / math.sqrt(2)
                 assert abs(target-v)<2e-8,(stem,side,j,target,v)
         assert actual.tobytes()==rig.example("pcm",stem+".wma")
         rig.example("seek",stem+".wav",stem+".wma")
@@ -588,10 +702,21 @@ def stereo(rig):
 def impulses(rig):
     # High-amplitude 24-bit impulses exercise the prefilter accumulator before
     # the shift. The final reset ends exactly at a packet boundary.
-    for mode in ("fixed","fixed-pair","cross","stage","cross-width","stage-width"):
+    for mode in (
+        "fixed",
+        "fixed-pair",
+        "cross",
+        "stage",
+        "cross-width",
+        "stage-width",
+    ):
         stem=f"wide-{mode}"
         frames=[]
-        cases=range(16) if mode.endswith("-width") else (8192,16384,32767,32768)*2
+        cases = (
+            range(16)
+            if mode.endswith("-width")
+            else (8192, 16384, 32767, 32768) * 2
+        )
         for i,weight in enumerate(cases):
             first=7000000 if i<4 else -7000000
             stage="00000000011111"
@@ -605,7 +730,13 @@ def impulses(rig):
                     body="0010001"+"0000"+f"{i:04b}"+"1"+field+seeds+"0"
                 else:
                     body="00100001"
-                    stage="0000000001"+f"{i:04b}"+"0000"+field+("01" if i==0 else "001")
+                    stage = (
+                        "0000000001"
+                        + f"{i:04b}"
+                        + "0000"
+                        + field
+                        + ("01" if i == 0 else "001")
+                    )
             elif mode=="cross":
                 # Two previous samples, signed 16-bit seeds, no stage seeds.
                 body="0010001"+"00001111"+"11110"+f"{weight:016b}"+"0"*16+"0"
@@ -637,9 +768,21 @@ def impulses(rig):
         fmt=pack("<HHIIHHHHIIII",0x163,1,8000,stride*8000//512,stride,24,18,24,4,0,0,64)
         data=bytearray()
         for i,body in enumerate(frames):
-            packet=f"{i%16:04b}00"+"0"*width+format(width+len(body),f"0{width}b")+body
+            packet = (
+                f"{i % 16:04b}00"
+                + "0" * width
+                + format(width + len(body), f"0{width}b")
+                + body
+            )
             data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/f"{stem}.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
@@ -693,15 +836,29 @@ def difference(rig):
                 packet=f"{i%16:04b}00"+"0"*10+f"{len(body)+10:010b}"+body
                 assert len(packet)<=stride*8
                 data+=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
-            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
-            (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
-            assert rig.ff("-i",stem+".wav","-f","f32le","-")==expected.tobytes(),stem
+            wave = (
+                b"WAVEfmt "
+                + pack("<I", len(fmt))
+                + fmt
+                + b"data"
+                + pack("<I", len(data))
+                + data
+            )
+            (rig.root / (stem + ".wav")).write_bytes(
+                b"RIFF" + pack("<I", len(wave)) + wave
+            )
+            assert (
+                rig.ff("-i", stem + ".wav", "-f", "f32le", "-")
+                == expected.tobytes()
+            ), stem
             rig.ff("-i",stem+".wav","-c","copy",stem+".wma")
             actual=array.array("f",rig.example("pcm",stem+".wav"))
             assert actual[::2]==actual[1::2]==expected,stem
             assert actual.tobytes()==rig.example("pcm",stem+".wma")
             rig.example("seek",stem+".wav",stem+".wma")
-    print("WMA Lossless wide first differences across resets and continuations OK")
+    print(
+        "WMA Lossless wide first differences across resets and continuations OK"
+    )
 
 
 def _cascade_header(i,joint,mode):
@@ -789,7 +946,11 @@ def _cascade_frames(n,base,peak,depth,joint,mode):
             else:
                 body+="0"
             if reset:
-                initial=-(2**(depth-1)+71) if mode=="plain" and joint and c and i==24 else 0
+                initial = (
+                    -(2 ** (depth - 1) + 71)
+                    if mode == "plain" and joint and c and i == 24
+                    else 0
+                )
                 bits=depth+int(joint)
                 body+="0"*depth+format(initial%(1<<bits),f"0{bits}b")
             body+=_cascade_errors(rng,means,c,(n,reset,i,peak))
@@ -828,6 +989,10 @@ def cascade(rig):
         rig.ff("-i",f"{stem}.wav","-c","copy","-packet_size","1024",f"{stem}.wma")
         ref=rig.ff("-i",f"{stem}.wav","-f","f32le","-")
         assert len(ref)==len(frames)*n*2*4
-        assert ref==rig.example("pcm",f"{stem}.wav")==rig.example("pcm",f"{stem}.wma")
+        assert (
+            ref
+            == rig.example("pcm", f"{stem}.wav")
+            == rig.example("pcm", f"{stem}.wma")
+        )
         rig.example("seek",f"{stem}.wav",f"{stem}.wma")
         print(f"WMA Lossless {depth}-bit stereo cascades, {n} samples, joint={joint}, {mode} OK")

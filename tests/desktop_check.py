@@ -26,7 +26,9 @@ def fixture(path, second=False, seconds=30):
         w, h = (W, H) if kind == b"vids" else (0, 0)
         header = pack("<4s4sIHH8I4h", kind, handler, 0, 0, 0, 0, scale, rate,
                       0, count, 0, 0xffffffff, unit, 0, 0, w, h)
-        return chunk(b"LIST", b"strl" + chunk(b"strh", header) + chunk(b"strf", fmt))
+        return chunk(
+            b"LIST", b"strl" + chunk(b"strh", header) + chunk(b"strf", fmt)
+        )
 
     main = pack("<14I", 1000000 // FPS, size * FPS + RATE * 4, 0, 0, frames,
                 0, 2, size, W, H, 0, 0, 0, 0)
@@ -40,9 +42,14 @@ def fixture(path, second=False, seconds=30):
     for channel in range(2):
         tone = bytearray()
         for i in range(count):
-            level = round(3500 * math.sin(math.pi * i / count) ** 2 *
-                          math.sin(2 * math.pi * (440 + 220 * channel) * i / RATE))
-            tone.extend(pack("<hh", 0, level) if channel else pack("<hh", level, 0))
+            level = round(
+                3500
+                * math.sin(math.pi * i / count) ** 2
+                * math.sin(2 * math.pi * (440 + 220 * channel) * i / RATE)
+            )
+            tone.extend(
+                pack("<hh", 0, level) if channel else pack("<hh", level, 0)
+            )
         pulses.append(tone)
     background = bytes((30, 95, 160) if second else (115, 78, 15))
     movie = bytearray(b"movi")
@@ -52,11 +59,15 @@ def fixture(path, second=False, seconds=30):
         row = bytearray(background * W)
         if tick < 2:
             start = side * W // 2 * 3
-            row[start:start + size // (2 * H)] = bytes((215, 215, 215)) * (W // 2)
+            row[start : start + size // (2 * H)] = bytes((215, 215, 215)) * (
+                W // 2
+            )
         x = tick * (W - 3) // (FPS - 1)
         row[x*3:x*3+9] = bytes((125, 255, 150)) * 3
         movie.extend(chunk(b"00db", row * H))
-        movie.extend(chunk(b"01wb", pulses[side] if tick == 0 else bytes(4 * count)))
+        movie.extend(
+            chunk(b"01wb", pulses[side] if tick == 0 else bytes(4 * count))
+        )
     path.write_bytes(chunk(b"RIFF", b"AVI " + header + chunk(b"LIST", movie)))
 
 
@@ -98,7 +109,9 @@ def main():
         paths = [Path(folder) / name for name in ("Blue.avi", "Orange.avi")]
         for i, path in enumerate(paths):
             fixture(path, bool(i))
-        print("Start at low volume. Enable Repeat all. Replay a clip as needed.")
+        print(
+            "Start at low volume. Enable Repeat all. Replay a clip as needed."
+        )
         player = subprocess.Popen([args.player.resolve(), "--private", *paths])
         try:
             for key, question in checks.items():
@@ -106,8 +119,12 @@ def main():
                     break
                 answer = ""
                 while answer not in ("y", "n", "s"):
-                    answer = input(question + " [y/n/s to skip] ").strip().lower()
-                results[key] = {"y": "pass", "n": "fail", "s": "skipped"}[answer]
+                    answer = (
+                        input(question + " [y/n/s to skip] ").strip().lower()
+                    )
+                results[key] = {"y": "pass", "n": "fail", "s": "skipped"}[
+                    answer
+                ]
             print("Close Bear Player to finish.")
             code = player.wait()
         finally:

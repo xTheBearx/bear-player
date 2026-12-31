@@ -35,7 +35,11 @@ def _spectral_index(rng,wide,sustained):
     spectral=34 if wide else 24
     # Vary just the low five bits to exercise pitch
     # reinforcement without abrupt spectral changes.
-    index=(0x41ae3f^rng.getrandbits(5)) if sustained else rng.getrandbits(spectral)
+    index = (
+        (0x41AE3F ^ rng.getrandbits(5))
+        if sustained
+        else rng.getrandbits(spectral)
+    )
     return f"{index:0{spectral}b}"
 
 
@@ -57,7 +61,11 @@ def _adaptive_data(rate,mode,sustained):
                 continue
             bits+="11"*(m//3)+f"{m%3:02b}"
             if m<8:
-                pitch=(pitch+rng.randrange(-8,9))%span if i%7 else rng.randrange(span)
+                pitch = (
+                    (pitch + rng.randrange(-8, 9)) % span
+                    if i % 7
+                    else rng.randrange(span)
+                )
                 n=(span-1).bit_length()
                 bits+=f"{pitch:0{n}b}"
             bits+=_adaptive_blocks(rng,m,rate)
@@ -92,7 +100,9 @@ def _postfilter(rig,key,wave):
     ref=array.array("f",rig.ff("-i",key+".wav","-f","f32le","-"))
     assert len(actual)==len(ref)==132*480
     ref=[max(-1,min(1,b)) for b in ref]
-    ratio=math.sqrt(sum((a-b)**2 for a,b in zip(actual,ref))/sum(b*b for b in ref))
+    ratio = math.sqrt(
+        sum((a - b) ** 2 for a, b in zip(actual, ref)) / sum(b * b for b in ref)
+    )
     print(key,"relative RMS",ratio)
     return ratio
 
@@ -107,7 +117,12 @@ def _adaptive_filters(rig,stem,settings,errors):
     rate,mode,sustained=settings
     wide=rate>=16000
     for preset in ((0,11) if sustained else (0,5,10,11)):
-        flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
+        flags = (
+            1
+            | (preset << 2)
+            | (64 if preset % 2 else 0)
+            | ((9 if preset % 3 == 2 else 0) << 7)
+        )
         key=f"{stem}-post-{preset}"
         if sustained:
             flags &= ~0x780
@@ -128,7 +143,10 @@ def adaptive(rig):
     sustained_errors=[]
     transient_errors=[]
     for rate in [8000,11025,12000,16000,22050]:
-        cases=[(m,False) for m in (range(3,20) if rate in (8000,16000) else [17,18,19])]
+        cases = [
+            (m, False)
+            for m in (range(3, 20) if rate in (8000, 16000) else [17, 18, 19])
+        ]
         if rate in (8000,16000):
             cases.extend((m,True) for m in (17,18,19))
         for mode,sustained in cases:
@@ -166,14 +184,24 @@ def _offset_data(rate,case,sustained):
         for j in range(3):
             k=3*i+j
             bits+=_spectral_index(rng,rate>=16000,sustained)
-            pitch=100 if case=="steady" else first+k%10 if case=="low" else 60+(k*3)%80
+            pitch = (
+                100
+                if case == "steady"
+                else first + k % 10
+                if case == "low"
+                else 60 + (k * 3) % 80
+            )
             if case=="high":
                 pitch=first+span-1-(k%15)
             if case=="mixed" and k%5==2:
                 bits+="01"+f"{20:08b}{32:06b}{87:08b}{32:06b}"
                 continue
             off=(k*37)%94
-            prefix=f"{off:06b}" if off<54 else f"{54+(off-54)//4:06b}{(off-54)%4:02b}"
+            prefix = (
+                f"{off:06b}"
+                if off < 54
+                else f"{54 + (off - 54) // 4:06b}{(off - 54) % 4:02b}"
+            )
             bits+="10"+f"{pitch-first:0{n}b}"+prefix
             bits+=_offset_blocks(rng,off)
         data+=int(bits.ljust(1152,"0"),2).to_bytes(144,"big")
@@ -231,13 +259,25 @@ def _interpolated_voice(rig):
         width=60 if flags&4096 else 48
         data=bytearray()
         for i in range(135):
-            bits=f"{i%16:04b}1000001"+"0"*9+"10"+f"{rng.getrandbits(width):0{width}b}"
+            bits = (
+                f"{i % 16:04b}1000001"
+                + "0" * 9
+                + "10"
+                + f"{rng.getrandbits(width):0{width}b}"
+            )
             for j in range(3):
                 bits+="01"
                 for k in (i*6+j*2,i*6+j*2+1):
                     bits+=f"{k*37%256:08b}{k*11%41:06b}"
             data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        body = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         raw=rig.example("pcm",stem+".wav")
@@ -246,7 +286,10 @@ def _interpolated_voice(rig):
         actual=array.array("f",raw)[::2]
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         assert len(actual)==len(ref)==135*480
-        err=math.sqrt(sum((a-max(-1,min(1,b)))**2 for a,b in zip(actual,ref))/len(ref))
+        err = math.sqrt(
+            sum((a - max(-1, min(1, b))) ** 2 for a, b in zip(actual, ref))
+            / len(ref)
+        )
         print(stem,"RMS error",err,"peak",max(ref))
         assert err<0.00001 and max(ref)>0.01
 
@@ -276,7 +319,14 @@ def _fixed_voice(rig):
                 for k in (i*6+j*2,i*6+j*2+1):
                     bits+=f"{k*37%256:08b}{k*11%64:06b}"
             data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        body = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         raw=rig.example("pcm",stem+".wav")
@@ -285,7 +335,10 @@ def _fixed_voice(rig):
         actual=array.array("f",raw)[::2]
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         assert len(actual)==len(ref)==135*480
-        err=math.sqrt(sum((a-max(-1,min(1,b)))**2 for a,b in zip(actual,ref))/len(ref))
+        err = math.sqrt(
+            sum((a - max(-1, min(1, b))) ** 2 for a, b in zip(actual, ref))
+            / len(ref)
+        )
         print(stem,"RMS error",err,"peak",max(ref))
 
         assert err<0.00002 and max(ref)>0.5
@@ -298,7 +351,12 @@ def enhancement(rig):
     post_errors=[]
     for wide in [False,True]:
         for preset in range(12):
-            flags=1|(preset<<2)|(64 if preset%2 else 0)|((9 if preset%3==2 else 0)<<7)
+            flags = (
+                1
+                | (preset << 2)
+                | (64 if preset % 2 else 0)
+                | ((9 if preset % 3 == 2 else 0) << 7)
+            )
             flags|=4096 if wide else 0
             stem=f"post-{flags}"
             private=bytearray(46)
@@ -317,7 +375,14 @@ def enhancement(rig):
                     for k in range(2):
                         bits+=f"{rng.getrandbits(8):08b}{rng.randrange(12,40):06b}"
                 data+=int(bits.ljust(480,"0"),2).to_bytes(60,"big")
-            body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+            body = (
+                b"WAVEfmt "
+                + pack("<I", len(fmt))
+                + fmt
+                + b"data"
+                + pack("<I", len(data))
+                + data
+            )
             wave=bytearray(b"RIFF"+pack("<I",len(body))+body)
             (rig.root/(stem+".wav")).write_bytes(wave)
             raw=rig.example("pcm",stem+".wav")
@@ -331,7 +396,11 @@ def enhancement(rig):
             dry=array.array("f",rig.example("pcm","dry.wav"))[::2]
             assert len(actual)==len(ref)==len(dry)==131*480
             def relative_error(signal):
-                return math.sqrt(sum((a-b)**2 for a,b in zip(signal,ref))/sum(b*b for b in ref))
+                return math.sqrt(
+                    sum((a - b) ** 2 for a, b in zip(signal, ref))
+                    / sum(b * b for b in ref)
+                )
+
             err=relative_error(actual)
             baseline=relative_error(dry)
             print(stem,"relative RMS",round(err,5),"dry",round(baseline,5),"peak",round(max(ref),3))
@@ -398,7 +467,14 @@ def comfort(rig):
         payload=header+3*f"{idx:0{width}b}{noise_code}{gain:08b}"
         data=b"".join(int((f"{i%16:04b}0000001"+"0"*9+payload).ljust(480,"0"),2)
                       .to_bytes(60,"big") for i in range(135))
-        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        body = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","1024",stem+".wma")
         raw=rig.example("pcm",stem+".wav")
@@ -432,8 +508,11 @@ def comfort(rig):
         assert relative<0.0001
         def spectrum(x):
             energy=sum(a*a for a in x)
-            return math.sqrt(energy/len(x)),[sum(a*b for a,b in zip(x,x[k:]))/energy
-                                             for k in (1,2,3,5,10,20,46,56,78,119)]
+            return math.sqrt(energy / len(x)), [
+                sum(a * b for a, b in zip(x, x[k:])) / energy
+                for k in (1, 2, 3, 5, 10, 20, 46, 56, 78, 119)
+            ]
+
         level,corr=spectrum(actual[::2])
         expected,shape=spectrum(ref)
         error=max(abs(a-b) for a,b in zip(corr,shape))

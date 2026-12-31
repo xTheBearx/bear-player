@@ -22,7 +22,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 def play(program, file, threads, options):
     env = dict(os.environ, BEAR_THREADS=str(threads))
     r = subprocess.run(
-        [program, *options, file], capture_output=True, text=True, env=env, timeout=600
+        [program, *options, file],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=600,
     )
     if r.returncode or "panicked" in r.stderr:
         return [f"exit code {r.returncode}: {r.stderr[:400]}"]
@@ -74,12 +78,18 @@ def main():
     args.threads = [int(n) for n in args.threads.split(",")]
     files = []
     for f in args.files:
-        files += sorted(x for x in f.rglob("*") if x.is_file()) if f.is_dir() else [f]
+        files += (
+            sorted(x for x in f.rglob("*") if x.is_file())
+            if f.is_dir()
+            else [f]
+        )
     text = {".md5", ".txt", ".sh"}
     files = [f for f in files if f.suffix not in text and f.stat().st_size]
     with tempfile.TemporaryDirectory() as folder:
         copies = [
-            damaged(f, n, pathlib.Path(folder)) for f in files for n in range(args.damage)
+            damaged(f, n, pathlib.Path(folder))
+            for f in files
+            for n in range(args.damage)
         ]
         bad = 0
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

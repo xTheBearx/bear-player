@@ -10,8 +10,12 @@ from gi.repository import Gio, GLib
 
 BUS = "org.freedesktop.DBus"
 PLAYER = "org.mpris.MediaPlayer2.Player"
-KDE = ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit",
-       "org.freedesktop.PowerManagement.Inhibit", "ss")
+KDE = (
+    "org.freedesktop.PowerManagement",
+    "/org/freedesktop/PowerManagement/Inhibit",
+    "org.freedesktop.PowerManagement.Inhibit",
+    "ss",
+)
 GNOME = ("org.gnome.SessionManager", "/org/gnome/SessionManager",
          "org.gnome.SessionManager", "susu")
 
@@ -47,19 +51,36 @@ def check(player, song, film, service):
             gone.append(name)
 
     def call(target, where, kind, method, *args):
-        return bus.call_sync(target, where, kind, method, *args, None, 0, 3000, None)
+        return bus.call_sync(
+            target, where, kind, method, *args, None, 0, 3000, None
+        )
 
     def order(method):
-        call("org.mpris.MediaPlayer2.bearplayer", "/org/mpris/MediaPlayer2", PLAYER, method, None)
+        call(
+            "org.mpris.MediaPlayer2.bearplayer",
+            "/org/mpris/MediaPlayer2",
+            PLAYER,
+            method,
+            None,
+        )
 
     bus.register_object(path, info.interfaces[0], inhibit, None, None)
     bus.signal_subscribe(BUS, BUS, "NameOwnerChanged", None, None, 0, owner)
-    call(BUS, "/org/freedesktop/DBus", BUS, "RequestName", GLib.Variant("(su)", (name, 4)))
+    call(
+        BUS,
+        "/org/freedesktop/DBus",
+        BUS,
+        "RequestName",
+        GLib.Variant("(su)", (name, 4)),
+    )
     run = subprocess.Popen([player, "--private", song, film])
     try:
         spin(lambda: asked)
         sender, body = asked[0]
-        assert body in [("Bear Player", "Playing"), ("Bear Player", 0, "Playing", 4)], body
+        assert body in [
+            ("Bear Player", "Playing"),
+            ("Bear Player", 0, "Playing", 4),
+        ], body
         order("Pause")
         spin(lambda: sender in gone)
         order("Play")
@@ -82,7 +103,10 @@ def main():
             f.setparams((1, 2, 8000, 0, "NONE", ""))
             f.writeframes(bytes(16000 * 60))
         with open(film, "wb") as f:
-            f.write(b"YUV4MPEG2 W16 H16 F10:1 C420\n" + (b"FRAME\n" + bytes(384)) * 500)
+            f.write(
+                b"YUV4MPEG2 W16 H16 F10:1 C420\n"
+                + (b"FRAME\n" + bytes(384)) * 500
+            )
         for service in (KDE, GNOME):
             check(player, song, film, service)
     print("The computer stays awake for music only while it plays")

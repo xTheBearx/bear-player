@@ -44,10 +44,20 @@ def ordering(rig):
         movement+=int(moving)
     assert movement>0
     print("AVC inspector frame type and size matched ffprobe after seeks")
-    rig.ff("-i","video.y4m",*high,"-x264-params","cabac=0:ref=1:bframes=0","high-cavlc.h264")
+    rig.ff(
+        "-i",
+        "video.y4m",
+        *high,
+        "-x264-params",
+        "cabac=0:ref=1:bframes=0",
+        "high-cavlc.h264",
+    )
     rig.ff("-i","gops.mp4","-f","lavfi","-i","sine=frequency=440:duration=2:sample_rate=48000",
        "-c:v","copy","-c:a","aac","-aac_pns","0","clean.mp4")
-    for stream,packet,name in [("v",7,"broken-video.mp4"),("a",30,"broken-audio.mp4")]:
+    for stream, packet, name in [
+        ("v", 7, "broken-video.mp4"),
+        ("a", 30, "broken-audio.mp4"),
+    ]:
         info=json.loads(sp.check_output(["ffprobe","-v","error","-select_streams",stream,
              "-show_entries","packet=pos,size","-of","json","clean.mp4"],cwd=rig.root))
         p=info["packets"][packet]
@@ -69,7 +79,14 @@ def ordering(rig):
     )
     rig.compare_video("fragments.mp4")
     rig.example("seek","fragments.mp4")
-    videos=["high-cavlc.h264","main.h264","high.h264","high.mp4","high.mkv","gops.mp4"]
+    videos = [
+        "high-cavlc.h264",
+        "main.h264",
+        "high.h264",
+        "high.mp4",
+        "high.mkv",
+        "gops.mp4",
+    ]
     # Preserve a deliberate 40/80 ms cadence across B-picture reordering.
     rig.ff("-i","video.y4m","-vf","setpts=N+floor(N/2)","-fps_mode","vfr",
        *high,"-use_editlist","0","vfr.mp4")
@@ -141,7 +158,9 @@ def fields(rig, high, videos):
         for start in range(2):
             for temporal in range(2):
                 name = f"transition-{start}-{bottom}-{temporal}.h264"
-                (rig.root / name).write_bytes(transitions(start, bottom, temporal))
+                (rig.root / name).write_bytes(
+                    transitions(start, bottom, temporal)
+                )
                 rig.compare_video(name, 6)
                 print(rig.example("seek", name).decode())
     (rig.root / "cabac-pairs.h264").write_bytes(cabac_pairs())
@@ -174,12 +193,16 @@ def aac(rig):
         assert len(actual)==len(reference)
         rate=int(rig.example("check",name).split()[-5])
         assert rate==(48000 if name=="hf.aac" else 44100)
-        rms=math.sqrt(sum((x-y)**2 for x,y in zip(actual,reference))/len(actual))
+        rms = math.sqrt(
+            sum((x - y) ** 2 for x, y in zip(actual, reference)) / len(actual)
+        )
         print(name,rate,"Hz, RMS error",rms)
         assert rms < (0.004 if name=="hf.aac" else 0.001)
         if name.startswith(("ps.", "wide.")):
             # A dual-mono fallback must never pass this test.
-            assert max(abs(l-r) for l, r in zip(actual[::2], actual[1::2])) > 0.2
+            assert (
+                max(abs(l - r) for l, r in zip(actual[::2], actual[1::2])) > 0.2
+            )
         if name=="hf.aac":
             # The two narrow peaks are above the 12 kHz core Nyquist limit.
             for channel,hz in enumerate([15187.5,14062.5]):

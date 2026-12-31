@@ -33,7 +33,10 @@ def program(rig):
            "-bf","2","-q:v","3",*flags,name)
         rig.compare_video(name,24,True)
         rig.example("seek",name)
-    for name,source,fmt in [("film.mpg","test.m1v","mpeg"),("disc.vob","test.m2v","vob")]:
+    for name, source, fmt in [
+        ("film.mpg", "test.m1v", "mpeg"),
+        ("disc.vob", "test.m2v", "vob"),
+    ]:
         rig.ff("-i",source,"-i","48000-192.mp2","-c","copy","-f",fmt,name)
         rig.example("seek",name)
         assert rig.example("rgb",name)==rig.example("rgb",source)
@@ -45,7 +48,10 @@ def program(rig):
         # reports the next one, which is shown 40 ms later.
         shift+=1920*(fmt=="vob")
         pcm=rig.example("pcm","48000-192.mp2")
-        assert rig.example("pcm",name)==bytes(8*max(0,shift))+pcm[8*max(0,-shift):]
+        assert (
+            rig.example("pcm", name)
+            == bytes(8 * max(0, shift)) + pcm[8 * max(0, -shift) :]
+        )
 
 
 def covers(rig):
@@ -65,7 +71,11 @@ def covers(rig):
         assert actual==expected,(image,len(actual),len(expected))
         print(image,"exact RGB")
     rig.ff(
-        "-f", "lavfi", "-i", "aevalsrc=0.6*sin(300*t)|0.4*cos(533*t):s=44100:d=0.55", "signal.wav"
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc=0.6*sin(300*t)|0.4*cos(533*t):s=44100:d=0.55",
+        "signal.wav",
     )
     rig.ff("-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.5", "video.y4m")
     for ext in ["flac", "au"]:
@@ -100,7 +110,9 @@ def covers(rig):
         f.seek(shift)
         f.write(relocate(src, shift))
     assert (rig.root / "sparse.mp4").stat().st_size > shift
-    (rig.root / "test.srt").write_text("1\n00:00:00,000 --> 00:00:00,400\nBear test\n")
+    (rig.root / "test.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:00,400\nBear test\n"
+    )
     for ext, sub in [("mp4", "mov_text"), ("mkv", "srt")]:
         rig.ff("-i", "movie.mp4", "-i", "signal.wav", "-i", "test.srt",
            "-map", "0:v", "-map", "0:a", "-map", "1:a", "-map", "2:s",
@@ -149,9 +161,16 @@ def tracks(rig):
         f.write(b"\0\0\0\1free"+shift.to_bytes(8, "big"))
         f.seek(shift)
         f.write(relocate((rig.root / "tracks.mp4").read_bytes(), shift))
-    sp.run(["cargo", "test", "--locked", "--bin", "bear-player", "transport"],
-           env=dict(os.environ, SDL_AUDIODRIVER="dummy", SDL_VIDEODRIVER="dummy",
-                    BEAR_TEST_MOVIE=str(rig.root / "large-tracks.mp4")), check=True)
+    sp.run(
+        ["cargo", "test", "--locked", "--bin", "bear-player", "transport"],
+        env=dict(
+            os.environ,
+            SDL_AUDIODRIVER="dummy",
+            SDL_VIDEODRIVER="dummy",
+            BEAR_TEST_MOVIE=str(rig.root / "large-tracks.mp4"),
+        ),
+        check=True,
+    )
     rig.ff("-i","movie.mp4","-c","copy","-f","mpegts","movie.ts")
     rig.compare_video("movie.ts")
     rig.example("seek","movie.ts")

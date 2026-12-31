@@ -3,6 +3,7 @@
 
 Usage: python3 tests/lossless.py [WORD...]
 """
+
 import pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -36,11 +37,43 @@ V3 = [
 ]
 for p in V1:
     for coder in ["0", "1", "2"]:
-        case(f"ffv1-0-{p}-{coder}.avi", "174x98", p, "-c:v", "ffv1", "-level", "0", "-coder", coder)
+        case(
+            f"ffv1-0-{p}-{coder}.avi",
+            "174x98",
+            p,
+            "-c:v",
+            "ffv1",
+            "-level",
+            "0",
+            "-coder",
+            coder,
+        )
 for p in ["yuv420p", "yuv422p10", "gbrp10", "gray16"]:
-    case(f"ffv1-1-{p}.mkv", "173x99", p, "-c:v", "ffv1", "-level", "1", "-coder", "1")
+    case(
+        f"ffv1-1-{p}.mkv",
+        "173x99",
+        p,
+        "-c:v",
+        "ffv1",
+        "-level",
+        "1",
+        "-coder",
+        "1",
+    )
 for p in V3:
-    case(f"ffv1-3-{p}.mkv", "355x291", p, "-c:v", "ffv1", "-level", "3", "-slices", "4", "-g", "5")
+    case(
+        f"ffv1-3-{p}.mkv",
+        "355x291",
+        p,
+        "-c:v",
+        "ffv1",
+        "-level",
+        "3",
+        "-slices",
+        "4",
+        "-g",
+        "5",
+    )
 for p, plain in [
     ("yuva420p", "yuv420p"),
     ("yuva444p10", "yuv444p10"),
@@ -105,8 +138,24 @@ case("ffv1.mov", "640x360", "yuv420p", "-c:v", "ffv1", "-level", "3")
 case("ffv1.avi", "640x360", "yuv420p", "-c:v", "ffv1", "-level", "3")
 for guess in ["left", "plane", "median"]:
     for tall in ["176x144", "176x320"]:
-        case(f"huff-{guess}-{tall}-yuv422p.avi", tall, "yuv422p", "-c:v", "huffyuv", "-pred", guess)
-        case(f"ffvh-{guess}-{tall}-yuv420p.avi", tall, "yuv420p", "-c:v", "ffvhuff", "-pred", guess)
+        case(
+            f"huff-{guess}-{tall}-yuv422p.avi",
+            tall,
+            "yuv422p",
+            "-c:v",
+            "huffyuv",
+            "-pred",
+            guess,
+        )
+        case(
+            f"ffvh-{guess}-{tall}-yuv420p.avi",
+            tall,
+            "yuv420p",
+            "-c:v",
+            "ffvhuff",
+            "-pred",
+            guess,
+        )
         case(
             f"ffvh-{guess}-{tall}-yuv422p.mkv",
             tall,
@@ -175,8 +224,21 @@ for p in [
     "gbrp14",
 ]:
     case(f"ffvh-{p}.avi", "176x144", p, "-c:v", "ffvhuff", "-pred", "median")
-for p, plain in [("yuva420p", "yuv420p"), ("yuva444p16", "yuv444p16"), ("gbrap", "gbrp")]:
-    case(f"ffvh-{p}.avi", "176x144", p, "-c:v", "ffvhuff", "-pred", "median", plain=plain)
+for p, plain in [
+    ("yuva420p", "yuv420p"),
+    ("yuva444p16", "yuv444p16"),
+    ("gbrap", "gbrp"),
+]:
+    case(
+        f"ffvh-{p}.avi",
+        "176x144",
+        p,
+        "-c:v",
+        "ffvhuff",
+        "-pred",
+        "median",
+        plain=plain,
+    )
 
 
 def run(*command):
@@ -203,7 +265,9 @@ def check(name, folder):
         path,
     )
     if r.returncode:
-        return name, "FFmpeg cannot write this: " + r.stderr.decode()[-150:].strip()
+        return name, "FFmpeg cannot write this: " + r.stderr.decode()[
+            -150:
+        ].strip()
     # FFmpeg rounds when it drops transparency, so the last plane goes here.
     cut = pixels.startswith(("yuva", "gbrap"))
     if cut:
@@ -231,13 +295,17 @@ def check(name, folder):
         part = w * h * (1 if pixels[-1] in "pa" else 2)
         small = part // 2 if "420" in pixels else part * 2
         frame = part * 2 + small
-        want = b"".join(want[i:i + frame - part] for i in range(0, len(want), frame))
+        want = b"".join(
+            want[i : i + frame - part] for i in range(0, len(want), frame)
+        )
     out = folder / (name + ".raw")
     r = run(TOOL, path, out)
     have = out.read_bytes() if out.exists() else b""
     if have == want and want:
         return name, None
-    first = next((i for i, (a, b) in enumerate(zip(want, have)) if a != b), None)
+    first = next(
+        (i for i, (a, b) in enumerate(zip(want, have)) if a != b), None
+    )
     return (
         name,
         (
@@ -251,7 +319,9 @@ def main():
     words = sys.argv[1:]
     names = [n for n in CASES if not words or any(w in n for w in words)]
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(3) as pool:
-        results = list(pool.map(lambda n: check(n, pathlib.Path(folder)), names))
+        results = list(
+            pool.map(lambda n: check(n, pathlib.Path(folder)), names)
+        )
     for name, fault in results:
         if fault:
             print(f"FAIL {name}: {fault}")

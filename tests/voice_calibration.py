@@ -46,9 +46,18 @@ def pcm(values, gains=None, flags=0, fixed=None, residual=False):
                 for k in (first, first+1):
                     bits += f"{fixed[0][k]:08b}{fixed[1][k]:06b}"
         data += int(bits.ljust(480, "0"), 2).to_bytes(60, "big")
-    body = b"WAVEfmt " + pack("<I", len(fmt)) + fmt + b"data" + pack("<I", len(data)) + data
+    body = (
+        b"WAVEfmt "
+        + pack("<I", len(fmt))
+        + fmt
+        + b"data"
+        + pack("<I", len(data))
+        + data
+    )
     wav = b"RIFF" + pack("<I", len(body)) + body
-    output = sp.check_output("ffmpeg -v error -xerror -i - -f f32le -".split(), input=wav)
+    output = sp.check_output(
+        "ffmpeg -v error -xerror -i - -f f32le -".split(), input=wav
+    )
     assert len(output) == len(values)*480*4
     return np.frombuffer(output, "<f4").astype(float)
 
@@ -98,7 +107,9 @@ def infer(values, flags=0):
 
 
 def spectral(wide):
-    order, width, size, flags = (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
+    order, width, size, flags = (
+        (16, 34, 640, 4096) if wide else (10, 24, 384, 0)
+    )
     v = np.random.default_rng(9876).integers(0, 1 << width, 12000)
     obs = infer(v, flags)
     if wide:
@@ -106,9 +117,16 @@ def spectral(wide):
                 448+((v >> 7)&63), 512+(v&127)]
     else:
         cols = [v >> 16, 256+((v >> 10)&63), 320+((v >> 5)&31), 352+(v&31)]
-    design = ss.csr_matrix((np.ones(len(v)*len(cols)),
-                            (np.repeat(np.arange(len(v)), len(cols)),
-                             np.stack(cols, axis=1).flatten())), shape=(len(v), size))
+    design = ss.csr_matrix(
+        (
+            np.ones(len(v) * len(cols)),
+            (
+                np.repeat(np.arange(len(v)), len(cols)),
+                np.stack(cols, axis=1).flatten(),
+            ),
+        ),
+        shape=(len(v), size),
+    )
     book = []
     for j in range(order):
         # Exclude enforced minimum gaps and reserve 1000 indices for validation.
@@ -152,7 +170,9 @@ def fit():
     frames = np.convolve(b, coeff)[160:len(b)].reshape(-1, 160)
     frames /= np.std(e[160:])
     tree = cKDTree(frames[:, :6])
-    representatives = {min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)}
+    representatives = {
+        min(xs) for xs in tree.query_ball_point(frames[:, :6], 1e-4)
+    }
     assert len(representatives) == 840
     following = {}
     for i in representatives:
@@ -166,7 +186,9 @@ def fit():
         start = following.get(start)
     assert start is None and positions.min() == 0
     taps = positions[:, None] + np.arange(160)
-    shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(taps.ravel())
+    shape = np.bincount(taps.ravel(), frames.ravel()) / np.bincount(
+        taps.ravel()
+    )
     assert len(shape) == 999 and np.std(frames-shape[taps]) < 1e-5
     return gains, shape
 
@@ -181,7 +203,10 @@ def comfort_table(noise):
 def tables(co,shift,gains,noise,wide,offset):
     def row(values):
         return "["+", ".join(f"{v:.9e}" for v in values)+"]"
-    print("// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py")
+
+    print(
+        "// Estimated from synthetic WMA Voice probes by tests/voice_calibration.py"
+    )
     print("#[rustfmt::skip]\nstatic BOOK: [[f64; 10]; 384] = [")
     for r in co:
         print("    "+row(r)+",")
@@ -209,7 +234,9 @@ def fixed_tables():
         return np.convolve(data, coeff)[:len(data)].reshape(-1, 80)[2:]
     windows = residual(offsets, np.full(len(offsets), 32))
     taps = offsets[2:, None] + np.arange(80)
-    shape = np.bincount(taps.ravel(), windows.ravel()) / np.bincount(taps.ravel())
+    shape = np.bincount(taps.ravel(), windows.ravel()) / np.bincount(
+        taps.ravel()
+    )
     assert np.std(windows-shape[taps]) < 1e-7
     levels = np.arange(1032) % 64
     measured = residual(np.zeros(len(levels), dtype=int), levels)
@@ -236,10 +263,16 @@ def generate(comfort_only):
 GENERATED = Path(__file__).resolve().parents[1] / "src" / "generated"
 
 
-def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10):
+def check_tables(
+    generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10
+):
     def parse(text):
-        arrays = re.findall(r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S)
-        parsed = {name: np.asarray(ast.literal_eval(body)) for name, body in arrays}
+        arrays = re.findall(
+            r"(?:const|static) (\w+): [^=]+ = (\[.*?\]);", text, re.S
+        )
+        parsed = {
+            name: np.asarray(ast.literal_eval(body)) for name, body in arrays
+        }
         if len(parsed) != len(arrays):
             raise ValueError("duplicate constant in WMA Voice calibration")
         return parsed
@@ -255,8 +288,15 @@ def check_tables(generated, source, comfort_only=False, *, rtol=2e-9, atol=2e-10
             raise ValueError(f"invalid coefficients for {name}")
         # Rounding in different least-squares implementations can move
         # estimates across a last-digit boundary in the printed tables.
-        np.testing.assert_allclose(values, reference, atol=atol, rtol=rtol, err_msg=name)
-        print(name, values.size, "maximum absolute difference", np.max(abs(values-reference)))
+        np.testing.assert_allclose(
+            values, reference, atol=atol, rtol=rtol, err_msg=name
+        )
+        print(
+            name,
+            values.size,
+            "maximum absolute difference",
+            np.max(abs(values - reference)),
+        )
 
 
 def run_calibration(description, generate, table, *, rtol=2e-9, atol=2e-10):

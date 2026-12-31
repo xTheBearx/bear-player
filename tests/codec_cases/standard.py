@@ -27,17 +27,32 @@ def check_wma1_split(rig, stem, fmt, layout, packets, raw, group):
         length=capacity-len(head)
         assert len(carry)<=length<1<<offset_bits
         count=group if i<len(records) else 1
-        packet=f"{i%16:04b}{count:04b}{length:0{offset_bits}b}"+carry.ljust(length,"0")+head
+        packet = (
+            f"{i % 16:04b}{count:04b}{length:0{offset_bits}b}"
+            + carry.ljust(length, "0")
+            + head
+        )
         data+=int(packet,2).to_bytes(stride,"big")
         carry=rest
     split=bytearray(fmt)
     split[12:14]=pack("<H",stride)
     split[20]|=2
-    body=b"WAVEfmt "+pack("<I",len(split))+split+b"data"+pack("<I",len(data))+data
+    body = (
+        b"WAVEfmt "
+        + pack("<I", len(split))
+        + split
+        + b"data"
+        + pack("<I", len(data))
+        + data
+    )
     name=stem+f"-split-{group}"
     (rig.root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
     rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
-    assert raw==rig.example("pcm",name+".wav")==rig.example("pcm",name+".wma"),name
+    assert (
+        raw
+        == rig.example("pcm", name + ".wav")
+        == rig.example("pcm", name + ".wma")
+    ), name
     rig.example("seek",name+".wav",name+".wma")
 
 
@@ -61,12 +76,25 @@ def noise(rig):
                             for k,width in enumerate([3]+[4]*7+[3]*2))
             packet+="000"*5+("011110" if rate<32000 else "111101")
             frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(frames))+frames
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(frames))
+            + frames
+        )
         (rig.root/(name+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
         samples=array.array("f",rig.example("pcm",name+".wav"))
         assert len(samples)==18*n and len(ref)==9*n*ch and max(ref)>0.00001
-        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.000002,name
+        assert (
+            max(
+                abs(x - ref[i // 2 * ch + i % ch])
+                for i, x in enumerate(samples)
+            )
+            < 0.000002
+        ), name
         rig.ff("-i",name+".wav","-c","copy",name+".wma")
         assert rig.example("pcm",name+".wma")==samples.tobytes()
         rig.example("seek",name+".wav",name+".wma")
@@ -91,11 +119,18 @@ def seeking(rig):
         for shift in sequence:
             packet="0000" if pos==0 else ""
             for sub in range(1<<shift):
-                packet+=f"{sizes[pos+1]:02b}"+("1" if ch==1 else "011")+"0110000"
+                packet += (
+                    f"{sizes[pos + 1]:02b}"
+                    + ("1" if ch == 1 else "011")
+                    + "0110000"
+                )
                 if shift:
                     packet+="1" if sub==0 else "0"
                 if sub==0:
-                    packet+=ch*"".join(format(pos%8,f"0{width}b") for width in [3]+[4]*7+[3]*2)
+                    packet += ch * "".join(
+                        format(pos % 8, f"0{width}b")
+                        for width in [3] + [4] * 7 + [3] * 2
+                    )
                 for channel in range(ch):
                     packet+=("000" if channel==0 else "001")*12+"011110"
                     if ch==2:
@@ -110,7 +145,13 @@ def seeking(rig):
         ref=array.array("f",rig.ff("-i",name+".wav","-f","f32le","-"))
         samples=array.array("f",rig.example("pcm",name+".wma"))
         assert len(samples)==2*len(ref)//ch==2*134*512 and max(ref)>0.001
-        assert max(abs(x-ref[i//2*ch+i%ch]) for i,x in enumerate(samples))<0.000002,name
+        assert (
+            max(
+                abs(x - ref[i // 2 * ch + i % ch])
+                for i, x in enumerate(samples)
+            )
+            < 0.000002
+        ), name
         assert samples.tobytes()==rig.example("pcm",name+".wav")
         rig.example("seek",name+".wav",name+".wma")
     print("WMA1 low-rate mixed windows and indexed seek OK")
@@ -138,7 +179,9 @@ def windows(rig):
         # At 44.1 kHz the first 32 audible frames fit both layouts.
         # The ordinary grid interprets 102 zero deltas as 34 coefficients.
         flat=32 if rate==44100 else 0
-        sequence=[0]*(lead+flat)+pattern*(24 if rate in (16000,44100,48000) else 4)
+        sequence = [0] * (lead + flat) + pattern * (
+            24 if rate in (16000, 44100, 48000) else 4
+        )
         packets=[]
         data=bytearray()
         for i,k in enumerate(sequence):
@@ -165,7 +208,14 @@ def windows(rig):
                 packet+=("000" if (i+j)%2 else "001")*40+"011110"
             packets.append(packet)
             data+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
-        body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        body = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         raw=rig.example("pcm",stem+".wav")
@@ -178,7 +228,9 @@ def windows(rig):
         print(stem,"peak error",error,"signal",max(ref))
         assert error<0.000001 and max(ref)>0.01
         for group in (1,2):
-            check_wma1_split(rig,stem,fmt,(full,sequence,width),packets,raw,group)
+            check_wma1_split(
+                rig, stem, fmt, (full, sequence, width), packets, raw, group
+            )
     rig.check_modes(stem+"-split-2.wma", "wma1-short-vlc",
                     "wma1-alternate-vlc", "wma1-compact-noise")
 
@@ -196,7 +248,13 @@ def flags(rig):
             size=f"{shift:0{width}b}"
             silent=(size+"0")*(1<<shift)
             # Delay the first useful layout evidence past packet 16.
-            lead=255 if rate==16000 and shift==1 else 40 if rate==12000 and shift==1 else 2
+            lead = (
+                255
+                if rate == 16000 and shift == 1
+                else 40
+                if rate == 12000 and shift == 1
+                else 2
+            )
             packets=[size*2+silent]+[silent]*(lead-1)
             sizes=[shift]*lead
             for i in range(65 if shift==1 else 7):
@@ -211,9 +269,21 @@ def flags(rig):
                                     size+"10101000"+"0"*flags+lsp+"000"*8+"011110"])
                 else:
                     packets.extend([short,silent])
-            data=b"".join(int(p.ljust(stride*8,"0"),2).to_bytes(stride,"big") for p in packets)
-            body=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
-            (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(body))+body)
+            data = b"".join(
+                int(p.ljust(stride * 8, "0"), 2).to_bytes(stride, "big")
+                for p in packets
+            )
+            body = (
+                b"WAVEfmt "
+                + pack("<I", len(fmt))
+                + fmt
+                + b"data"
+                + pack("<I", len(data))
+                + data
+            )
+            (rig.root / (stem + ".wav")).write_bytes(
+                b"RIFF" + pack("<I", len(body)) + body
+            )
             rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
             raw=rig.example("pcm",stem+".wav")
             assert raw==rig.example("pcm",stem+".wma")
@@ -231,7 +301,9 @@ def flags(rig):
     start=wave.index(b"data")+8
     stride=int.from_bytes(wave[32:34],"little")
     packet="10101000"+"1"+"1011010"+"01010"+"0"*24+"011110"
-    wave[start+2*stride:start+3*stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    wave[start + 2 * stride : start + 3 * stride] = int(
+        packet.ljust(stride * 8, "0"), 2
+    ).to_bytes(stride, "big")
     (rig.root/"wma1-band.wav").write_bytes(wave)
     expected=array.array("f",rig.ff("-i","wma1-band.wav","-f","f32le","-"))
     actual=array.array("f",rig.example("pcm","wma1-band.wav"))
@@ -243,7 +315,9 @@ def flags(rig):
     start=wave.index(b"data")+8
     stride=int.from_bytes(wave[32:34],"little")
     packet="10101000"+"10"+"1011010"+"01010"+"0"*24+"011110110"
-    wave[start+2*stride:start+3*stride]=int(packet.ljust(stride*8,"0"),2).to_bytes(stride,"big")
+    wave[start + 2 * stride : start + 3 * stride] = int(
+        packet.ljust(stride * 8, "0"), 2
+    ).to_bytes(stride, "big")
     (rig.root/"wma1-band32.wav").write_bytes(wave)
     expected=array.array("f",rig.ff("-i","wma1-band32.wav","-f","f32le","-"))
     actual=array.array("f",rig.example("pcm","wma1-band32.wav"))
@@ -264,7 +338,10 @@ def _basic_windows(rig,stem,wave,expected,actual):
         rig.ff("-i",name+".wav","-c","copy",name+".wma")
         for ext in (".wav",".wma"):
             pcm=array.array("f",rig.ff("-i",name+ext,"-f","f32le","-"))
-            assert pcm==expected and rig.example("pcm",name+ext)==actual.tobytes(),name
+            assert (
+                pcm == expected
+                and rig.example("pcm", name + ext) == actual.tobytes()
+            ), name
         rig.example("seek",name+".wav",name+".wma")
 
 
@@ -283,7 +360,10 @@ def _short_pairs(rig,stem,wave,version,start,stride):
             if shift:
                 packet+="1" if sub==0 else "0"
             if sub==0:
-                packet+="".join(format(pos%8,f"0{width}b") for width in [3]+[4]*7+[3]*2)
+                packet += "".join(
+                    format(pos % 8, f"0{width}b")
+                    for width in [3] + [4] * 7 + [3] * 2
+                )
             packet+="000"*32+"011110"
             pos+=1
         frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
@@ -324,7 +404,11 @@ def pairs(rig):
             for i in range(40):
                 indices="".join(format((i*(2*j+1)+j*j)%(1<<width),f"0{width}b")
                                 for j,width in enumerate([3]+[4]*7+[3]*2))
-                noise=("1000"+"0101111" if i%2 else "0000") if rate==16000 else ""
+                noise = (
+                    ("1000" + "0101111" if i % 2 else "0000")
+                    if rate == 16000
+                    else ""
+                )
                 packet="10111100"+noise+indices+"000"*120+"011110"
                 frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
             wave[start:]=frames
@@ -335,7 +419,9 @@ def pairs(rig):
             expected=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
             actual=array.array("f",rig.example("pcm",stem+".wma"))
             assert len(actual)==2*len(expected) and max(expected)>0.00001
-            assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
+            assert (
+                max(abs(x - y) for x, y in zip(actual[::2], expected)) < 0.00002
+            ), stem
             rig.example("seek",stem+".wav",stem+".wma")
             _basic_windows(rig,stem,wave,expected,actual)
             if rate==44100:
@@ -360,7 +446,11 @@ def band(rig):
             for block in range(1<<shift):
                 packet+=size+"1"+"0111011"
                 # At 128 samples three adjacent band boundaries coincide.
-                packet+=("1"+"01010"+"1010"+"0"*(20 if n==128 else 23)) if block==0 else "0"
+                packet += (
+                    ("1" + "01010" + "1010" + "0" * (20 if n == 128 else 23))
+                    if block == 0
+                    else "0"
+                )
                 packet+="000"*6+"011110"
             frames+=int(packet.ljust(8*stride,"0"),2).to_bytes(stride,"big")
         wave[start:]=frames
@@ -369,15 +459,26 @@ def band(rig):
         (rig.root/(stem+".wav")).write_bytes(wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         pcm=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(pcm)==7*2048*2 and pcm.tobytes()==rig.example("pcm",stem+".wma")
+        assert len(pcm) == 7 * 2048 * 2 and pcm.tobytes() == rig.example(
+            "pcm", stem + ".wma"
+        )
         edge={1024:5,512:2,256:1,128:1}[n]
         def sample(t):
             phase=math.pi*(t+0.5)/n
-            value=sum((10**(-1/16) if j<edge else 1)*math.cos((phase+math.pi/2)*(j+3.5))
-                      for j in range(6))
+            value = sum(
+                (10 ** (-1 / 16) if j < edge else 1)
+                * math.cos((phase + math.pi / 2) * (j + 3.5))
+                for j in range(6)
+            )
             return value*math.sin(phase/2)*1000*math.sqrt(2/n)/32768
         period=[sample(i)+sample(i+n) for i in range(n)]
-        assert max(abs(x-period[(i-1024+n//2)%n]) for i,x in enumerate(pcm[::2][:6*2048]))<1e-7
+        assert (
+            max(
+                abs(x - period[(i - 1024 + n // 2) % n])
+                for i, x in enumerate(pcm[::2][: 6 * 2048])
+            )
+            < 1e-7
+        )
         rig.example("seek",stem+".wav",stem+".wma")
     print("WMA1 variable VLC blocks and direct IMDCT comparison OK")
 
@@ -417,10 +518,24 @@ def transitions(rig):
                 phase=math.pi*(1.5+(t+0.5)/n)
                 value=sum((10**(-1/16) if k<edge else 1)*math.cos(phase*(k+3.5))
                           for k in range(6))
-                period[(center+t)%2048]+=value*math.sin(math.pi*ramp/2)*1000*math.sqrt(2/n)/32768
+                period[(center + t) % 2048] += (
+                    value
+                    * math.sin(math.pi * ramp / 2)
+                    * 1000
+                    * math.sqrt(2 / n)
+                    / 32768
+                )
         pcm=array.array("f",rig.example("pcm",stem+".wav"))
-        assert len(pcm)==131*2048*2 and pcm.tobytes()==rig.example("pcm",stem+".wma")
-        assert max(abs(x-period[i%2048]) for i,x in enumerate(pcm[::2][:-2048]))<1e-7
+        assert len(pcm) == 131 * 2048 * 2 and pcm.tobytes() == rig.example(
+            "pcm", stem + ".wma"
+        )
+        assert (
+            max(
+                abs(x - period[i % 2048])
+                for i, x in enumerate(pcm[::2][:-2048])
+            )
+            < 1e-7
+        )
         rig.example("seek",stem+".wav",stem+".wma")
         # Split inside each of the three size indices, the gain, the
         # first exponent and the coefficient payload. Checkpoint 128
@@ -440,7 +555,11 @@ def transitions(rig):
             name=f"{stem}-split-{prefix}"
             (rig.root/(name+".wav")).write_bytes(wave)
             rig.ff("-i",name+".wav","-c","copy","-packet_size","512",name+".wma")
-            assert pcm.tobytes()==rig.example("pcm",name+".wav")==rig.example("pcm",name+".wma")
+            assert (
+                pcm.tobytes()
+                == rig.example("pcm", name + ".wav")
+                == rig.example("pcm", name + ".wma")
+            )
             rig.example("seek",name+".wav",name+".wma")
     print("WMA1 mixed windows across split packets and checkpoint seeks OK")
 
@@ -462,7 +581,10 @@ def dither(rig):
         active=size+"10101000"+"1000"+"0111011"+"1"+"01010"+"0"*21+"011110"
         packet=active+(size+"0")*((1<<shift)-1)
         frames=[size*2+silence,silence,packet,silence,silence]
-        wave[start:]=b"".join(int(p.ljust(stride*8,"0"),2).to_bytes(stride,"big") for p in frames)
+        wave[start:] = b"".join(
+            int(p.ljust(stride * 8, "0"), 2).to_bytes(stride, "big")
+            for p in frames
+        )
         wave[start-4:start]=len(wave[start:]).to_bytes(4,"little")
         wave[4:8]=(len(wave)-8).to_bytes(4,"little")
         (rig.root/(stem+".wav")).write_bytes(wave)
@@ -480,7 +602,12 @@ def dither(rig):
             phase=math.pi*(t+0.5)/n
             expected=math.sin(phase/2)*sum(v*math.cos((phase+math.pi/2)*(j+0.5))
                                           for j,v in enumerate(spectrum))
-            assert abs(pcm[512-n+2*t]-expected)<1e-8,(n,t,pcm[512-n+2*t],expected)
+            assert abs(pcm[512 - n + 2 * t] - expected) < 1e-8, (
+                n,
+                t,
+                pcm[512 - n + 2 * t],
+                expected,
+            )
         rig.example("seek",stem+".wav",stem+".wma")
     print("WMA1 short-block noise and direct IMDCT comparison OK")
 
@@ -510,7 +637,12 @@ def cutoff(rig):
                 envelope="01010"+"0"*short+"1010"+"0"*(bands-2-short)
                 packet=header+("1" if short else "")+envelope
                 if short:
-                    packet=("0101" if i==0 else "")+"01001"+packet+"0"*(25-bands)
+                    packet = (
+                        ("0101" if i == 0 else "")
+                        + "01001"
+                        + packet
+                        + "0" * (25 - bands)
+                    )
                 else:
                     frames+=bytes(stride)
                 packet+="000"*12+("111101" if short and kbps==16 else "011110")
@@ -520,7 +652,9 @@ def cutoff(rig):
             wave[start:]=frames
             wave[start-4:start]=len(frames).to_bytes(4,"little")
             wave[4:8]=(len(wave)-8).to_bytes(4,"little")
-            (rig.root/(stem+(".wav" if short else "-fixed.wav"))).write_bytes(wave)
+            (
+                rig.root / (stem + (".wav" if short else "-fixed.wav"))
+            ).write_bytes(wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+"-fixed.wav","-f","f32le","-"))
         # Two discarded packets and the half-window centering offset.
@@ -564,7 +698,11 @@ def fixed(rig):
         actual=array.array("f",rig.example("pcm",stem+".wma"))
         assert len(actual)==2*len(expected) and max(expected)>0.01
         assert max(abs(x-y) for x,y in zip(actual[::2],expected))<0.00002,stem
-        assert actual.tobytes()==rig.example("pcm",stem+".wav")==rig.example("pcm",source)
+        assert (
+            actual.tobytes()
+            == rig.example("pcm", stem + ".wav")
+            == rig.example("pcm", source)
+        )
         rig.example("seek",stem+".wav",stem+".wma")
     print("WMA1 encoder VLC payloads in full-size variable windows OK")
 
@@ -579,7 +717,8 @@ def _widen_runs(codes,payload,n,shift,gain):
         start=pos
         while payload[start:pos] not in codes:
             pos+=1
-            if pos>len(payload): raise ValueError("truncated WMA1 coefficient code")
+            if pos > len(payload):
+                raise ValueError("truncated WMA1 coefficient code")
         symbol=codes[payload[start:pos]]
         result+=payload[start:pos]
         if symbol==0:
@@ -603,10 +742,14 @@ def _write_window_pair(rig,stem,wave,inputs,settings):
     fixed,packets,start,stride=inputs
     stereo,rate,target,kbps=settings
     dest_stride=(max(map(len,packets))+7)//8
-    variable=b"".join(int(p.ljust(8*dest_stride,"0"),2).to_bytes(dest_stride,"big")
-                      for p in packets)
-    for name,frames,hz,width,flags in [(stem+"-control.wav",fixed,rate,stride,1),
-                                       (stem+".wav",variable,target,dest_stride,5)]:
+    variable = b"".join(
+        int(p.ljust(8 * dest_stride, "0"), 2).to_bytes(dest_stride, "big")
+        for p in packets
+    )
+    for name, frames, hz, width, flags in [
+        (stem + "-control.wav", fixed, rate, stride, 1),
+        (stem + ".wav", variable, target, dest_stride, 5),
+    ]:
         if stereo and flags==5:
             wave[22:24]=(2).to_bytes(2,"little")
             wave[28:32]=(kbps*250).to_bytes(4,"little")
@@ -627,9 +770,12 @@ def payload(rig):
            for key,value in (entry.split(":") for entry in entries)}
     # Compare short windows with independently decoded fixed transforms
     # of the same length. Each source packet follows silent transforms.
-    for rate,n,shift,bands,target,kbps,stereo in [(22050,1024,1,23,44100,128,False),
-            (8000,512,2,18,44100,128,False),(8000,512,1,18,22050,28,False),
-            (8000,512,1,18,22050,28,True)]:
+    for rate, n, shift, bands, target, kbps, stereo in [
+        (22050, 1024, 1, 23, 44100, 128, False),
+        (8000, 512, 2, 18, 44100, 128, False),
+        (8000, 512, 1, 18, 22050, 28, False),
+        (8000, 512, 1, 18, 22050, 28, True),
+    ]:
         # Below 32 kb/s flag 5 uses a one-bit window index. At 22.05 kHz
         # the full transform spans 1024 samples and has 23 exponent bands.
         full=1024 if target==22050 else 2048
@@ -654,9 +800,23 @@ def payload(rig):
             # Verify the encoder's flat VLC envelope before extending
             # it to the destination grid.
             end=13+bands-1
-            assert body[0]=="1" and body[1:8]!="1111111" and body[13:end]=="0"*(bands-1)
-            packet=(size*2 if i==start else "")+(size+("000" if stereo else "0"))*silent+size
-            packet+=("001" if stereo else "1")+body[1:8]+"1"+body[8:end]+"0"*(target_bands-bands)
+            assert (
+                body[0] == "1"
+                and body[1:8] != "1111111"
+                and body[13:end] == "0" * (bands - 1)
+            )
+            packet = (
+                (size * 2 if i == start else "")
+                + (size + ("000" if stereo else "0")) * silent
+                + size
+            )
+            packet += (
+                ("001" if stereo else "1")
+                + body[1:8]
+                + "1"
+                + body[8:end]
+                + "0" * (target_bands - bands)
+            )
             if stereo:
                 # Silent left channel still ends at the next byte boundary.
                 packet+="0"*(-len(packet)%8)
@@ -665,14 +825,19 @@ def payload(rig):
         _write_window_pair(rig,stem,wave,(fixed,packets,start,stride),
                            (stereo,rate,target,kbps))
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
-        reference=array.array("f",rig.ff("-i",stem+"-control.wav","-f","f32le","-"))
+        reference = array.array(
+            "f", rig.ff("-i", stem + "-control.wav", "-f", "f32le", "-")
+        )
         actual=array.array("f",rig.example("pcm",stem+".wma"))
         assert actual.tobytes()==rig.example("pcm",stem+".wav")
         # Account for two discarded frames and the centered short window.
         pad=(full-n)//2
         expected=reference[2*(full-n)-pad:]+array.array("f",[0])*pad
         assert len(expected)*2==len(actual) and max(expected)>0.01
-        assert max(abs(x-y) for x,y in zip(actual[int(stereo)::2],expected))<0.00002
+        assert (
+            max(abs(x - y) for x, y in zip(actual[int(stereo) :: 2], expected))
+            < 0.00002
+        )
         if stereo:
             assert not any(actual[::2])
         rig.example("seek",stem+".wav",stem+".wma")

@@ -1,4 +1,5 @@
 """Optional AV1 encoder matrix. FFmpeg is used only for synthetic fixtures and expected pixels."""
+
 import argparse
 import hashlib
 import itertools
@@ -24,24 +25,53 @@ def check(root, size, bits, quality, lookahead, delta=False, motion=None):
         # Rotate, zoom or pan a fixed image to isolate global motion.
         count, speed = 12, "3"
         path = root / f"{motion}.ivf"
-        effect = {"rotate": "rotate=0.007*n:bilinear=1,crop=320:240",
-                  "zoom": "zoompan=z=1+on*0.01:d=1:s=320x240",
-                  "pan": "crop=320:240:2*n:0"}[motion]
-        source = (r"testsrc2=size=352x256,select=eq(n\,0),loop=loop=-1:size=1:start=0,"
-                  + effect + ",format=yuv420p")
-    subprocess.run(ff + ["-f", "lavfi", "-i", source,
-                         "-frames:v", str(count), "-c:v", "libaom-av1", "-crf", str(quality),
-                         "-g", "30"] + opts + ([] if lookahead else ["-lag-in-frames", "0"])
-                   + ["-cpu-used", speed, str(path)], check=True)
-    raw = subprocess.check_output(ff + ["-i", str(path), "-vsync", "0", "-f", "rawvideo", "-"])
-    lines = subprocess.check_output([examples / ("conform" + suffix), path], text=True).split("\n")
+        effect = {
+            "rotate": "rotate=0.007*n:bilinear=1,crop=320:240",
+            "zoom": "zoompan=z=1+on*0.01:d=1:s=320x240",
+            "pan": "crop=320:240:2*n:0",
+        }[motion]
+        source = (
+            r"testsrc2=size=352x256,select=eq(n\,0),loop=loop=-1:size=1:start=0,"
+            + effect
+            + ",format=yuv420p"
+        )
+    subprocess.run(
+        ff
+        + [
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-frames:v",
+            str(count),
+            "-c:v",
+            "libaom-av1",
+            "-crf",
+            str(quality),
+            "-g",
+            "30",
+        ]
+        + opts
+        + ([] if lookahead else ["-lag-in-frames", "0"])
+        + ["-cpu-used", speed, str(path)],
+        check=True,
+    )
+    raw = subprocess.check_output(
+        ff + ["-i", str(path), "-vsync", "0", "-f", "rawvideo", "-"]
+    )
+    lines = subprocess.check_output(
+        [examples / ("conform" + suffix), path], text=True
+    ).split("\n")
     actual = [line.split()[0] for line in lines if line]
     size = len(raw) // count
     if len(actual) != count or size * count != len(raw):
         raise AssertionError(f"{path.name}: incomplete decode")
     # Native samples are compared, before any colour conversion.
     for frame in range(count):
-        if actual[frame] != hashlib.sha256(raw[frame * size:][:size]).hexdigest()[:16]:
+        if (
+            actual[frame]
+            != hashlib.sha256(raw[frame * size :][:size]).hexdigest()[:16]
+        ):
             raise AssertionError(f"{path.name}: frame {frame}")
     subprocess.run([examples / ("seek" + suffix), path], check=True)
     print(path.name, count, "frames and indexed seeks passed", flush=True)
@@ -49,14 +79,32 @@ def check(root, size, bits, quality, lookahead, delta=False, motion=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--full", action="store_true", help="Include 320x240 and 640x360")
+    parser.add_argument(
+        "--full", action="store_true", help="Include 320x240 and 640x360"
+    )
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--motion", action="store_true", help="Test rotation, zoom and pan")
-    group.add_argument("--delta-lf", action="store_true",
-                       help="Test superblock loop-filter adjustments")
+    group.add_argument(
+        "--motion", action="store_true", help="Test rotation, zoom and pan"
+    )
+    group.add_argument(
+        "--delta-lf",
+        action="store_true",
+        help="Test superblock loop-filter adjustments",
+    )
     args = parser.parse_args()
-    subprocess.run(["cargo", "build", "--locked", "--release", "--example", "conform",
-                    "--example", "seek"], check=True)
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--release",
+            "--example",
+            "conform",
+            "--example",
+            "seek",
+        ],
+        check=True,
+    )
     sizes = [(160, 120)]
     if args.full:
         sizes.extend([(320, 240), (640, 360)])
@@ -66,5 +114,7 @@ if __name__ == "__main__":
                 check(Path(directory), (320, 240), 8, 32, True, motion=effect)
             sys.exit(0)
         modes = [True] if args.delta_lf else [False, True]
-        for size, bits, quality, ahead in itertools.product(sizes, [8, 10, 12], [25, 45], modes):
+        for size, bits, quality, ahead in itertools.product(
+            sizes, [8, 10, 12], [25, 45], modes
+        ):
             check(Path(directory), size, bits, quality, ahead, args.delta_lf)

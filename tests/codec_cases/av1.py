@@ -43,7 +43,10 @@ def lossless(rig):
                 j=start+size+(i//w//2)*(w//2)+i%w//2
                 y=298*(raw[start+i]-16)+128
                 u,v=raw[j]-128,raw[j+size//4]-128
-                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+                expected.extend(
+                    max(0, min(255, x >> 8))
+                    for x in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u)
+                )
         assert rig.example("rgb",name)==expected,name
         rig.example("seek",name)
         print(name,frames,"lossless AV1 frames matched and seek OK")
@@ -53,8 +56,14 @@ def edges(rig):
     # Exercise frame-edge partitions, chroma-from-luma, palette caching
     # and directional prediction. Keep the comparison independent of
     # the encoder's decisions by using uncompressed source samples.
-    for w,h,noise in [(160,120,False),(320,240,True),(640,360,True),(159,117,True),(17,31,True),
-                      (384,64,True)]:
+    for w, h, noise in [
+        (160, 120, False),
+        (320, 240, True),
+        (640, 360, True),
+        (159, 117, True),
+        (17, 31, True),
+        (384, 64, True),
+    ]:
         size=w*h
         stride=(w+1)//2
         uv=stride*((h+1)//2)
@@ -66,7 +75,9 @@ def edges(rig):
             # Six repeated 64-pixel strips. The last strip can copy the
             # first across the four-column intra block copy delay.
             rng=random.Random(1022)
-            raw=b"".join(rng.randbytes(n)*6 for n in (64,32,32) for _ in range(n))
+            raw = b"".join(
+                rng.randbytes(n) * 6 for n in (64, 32, 32) for _ in range(n)
+            )
             options=["-cpu-used","2","-enable-intrabc","1",
                      "-aom-params","tune-content=screen:sb-size=64"]
         name=f"av1-{w}x{h}.ivf"
@@ -80,7 +91,10 @@ def edges(rig):
                 j=start+size+(i//w//2)*stride+i%w//2
                 y=298*(raw[start+i]-16)+128
                 u,v=raw[j]-128,raw[j+uv]-128
-                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+                expected.extend(
+                    max(0, min(255, x >> 8))
+                    for x in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u)
+                )
         assert actual==expected,name
         rig.example("seek",name)
         print(name,"partitioned AV1 pixels and seeking OK")
@@ -178,7 +192,10 @@ def filtered(rig):
             k=w*h+(i//w//2)*(w//2)+(i%w)//2
             y=298*(raw[i]-16)+128
             u,v=raw[k]-128,raw[k+w*h//4]-128
-            expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+            expected.extend(
+                max(0, min(255, x >> 8))
+                for x in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u)
+            )
         assert rig.example("rgb",name)==expected
         rig.example("seek",name)
         print(name,"quantized AV1 pixels and seeking OK")
@@ -347,7 +364,10 @@ def warped_motion(rig):
                 j=4096+(i//128)*32+(i%64)//2
                 y=298*(frame[i]-16)+128
                 u,v=frame[j]-128,frame[j+1024]-128
-                expected.extend(max(0,min(255,x>>8)) for x in (y+409*v,y-100*u-208*v,y+516*u))
+                expected.extend(
+                    max(0, min(255, x >> 8))
+                    for x in (y + 409 * v, y - 100 * u - 208 * v, y + 516 * u)
+                )
         assert rig.example("rgb",name)==expected,name
         rig.example("seek",name)
         print(name,"AV1 motion and seeking OK")
@@ -359,7 +379,10 @@ def warped_motion(rig):
     (rig.root/"motion-order.ivf").write_bytes(vector("motion-order"))
     motion=rig.ff("-i","motion-order.ivf","-f","rawvideo","-")
     assert len(motion)==6144*4
-    check_small_av1("motion-order.ivf",[motion[i:i+6144] for i in range(0,len(motion),6144)])
+    check_small_av1(
+        "motion-order.ivf",
+        [motion[i : i + 6144] for i in range(0, len(motion), 6144)],
+    )
 
     # Synthetic color bars with shared chroma deltas, distinct U/V offsets
     # and a negative luma delta that clips to quantizer index zero.
@@ -378,7 +401,9 @@ def warped_motion(rig):
         (rig.root/name).write_bytes(base64.b64decode(encoded))
         samples=rig.ff("-i",name,"-f","rawvideo","-")
         assert len(samples)==4*6144
-        check_small_av1(name,[samples[i:i+6144] for i in range(0,len(samples),6144)])
+        check_small_av1(
+            name, [samples[i : i + 6144] for i in range(0, len(samples), 6144)]
+        )
 
     # Opposing translations with a weighted transition at each boundary.
     # The libaom 3.12.1 encodes exercise overlap, intra/inter blending,
@@ -432,8 +457,12 @@ def reuse(rig):
             assert len(tiled)==512*384*3*2
         else:
             assert rig.example("rgb",name)==tiled
-    for name,options in [("tiled.webm",[]),("tiled.mkv",[]),("tiled.mp4",[]),
-                         ("tiled-frag.mp4",["-movflags","frag_keyframe+empty_moov"])]:
+    for name, options in [
+        ("tiled.webm", []),
+        ("tiled.mkv", []),
+        ("tiled.mp4", []),
+        ("tiled-frag.mp4", ["-movflags", "frag_keyframe+empty_moov"]),
+    ]:
         rig.ff("-i","tilegroups-1.ivf","-c","copy",*options,name)
         assert rig.example("rgb",name)==tiled
         rig.example("seek",name)

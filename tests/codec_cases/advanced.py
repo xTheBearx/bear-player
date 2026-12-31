@@ -5,7 +5,9 @@ from .vc1 import predicted
 
 def unit(kind,bits):
     bits+="1"
-    payload=int(bits.ljust((len(bits)+7)//8*8,"0"),2).to_bytes((len(bits)+7)//8,"big")
+    payload = int(bits.ljust((len(bits) + 7) // 8 * 8, "0"), 2).to_bytes(
+        (len(bits) + 7) // 8, "big"
+    )
     out=bytearray([0,0,1,kind])
     for byte in payload:
         if out[-2:]==bytes(2) and byte<4:
@@ -35,7 +37,10 @@ def progressive(rig):
     # Start code emulation prevention applies independently to each unit.
     sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"00001000")
     entry=entry_point()
-    progressive=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")+entry
+    progressive = (
+        unit(15, "1101001011010100" + f"{79:012b}{59:012b}" + "01001000")
+        + entry
+    )
     interlaced=bytearray(progressive)
     movie=sequence+entry
     advanced_anchors=[]
@@ -96,8 +101,12 @@ def interlaced(rig, entry):
     # and all-field planes. Mix prediction and both kinds of filtering.
     inter_sequence=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+"01001000")
     inter_anchors=[]
-    for name,entry_bits in [("fieldtx","0100010000011000"),("field-filter","0100110000011000"),
-                            ("field-overlap","0100010000111000"),("field-both","0100110000111000")]:
+    for name, entry_bits in [
+        ("fieldtx", "0100010000011000"),
+        ("field-filter", "0100110000011000"),
+        ("field-overlap", "0100010000111000"),
+        ("field-both", "0100110000111000"),
+    ]:
         stream=inter_sequence+unit(14,entry_bits)
         for i in range(8):
             raw=i%2==0
@@ -107,7 +116,11 @@ def interlaced(rig, entry):
                 packet+=(str((mb+i//2)%2) if raw else "")
                 packet+=("011100" if mb==0 else "00101")+str(int(mb%3!=0))
                 for j in range(6):
-                    packet+=("01"+str(mb%2) if j%2==0 else ("1" if j<4 else "00"))+"0000011001"
+                    packet += (
+                        "01" + str(mb % 2)
+                        if j % 2 == 0
+                        else ("1" if j < 4 else "00")
+                    ) + "0000011001"
                     if mb==j==0:
                         packet+="000111"
                     packet+=f"{(mb+5*j+i)%63:06b}{(mb+i+j)%2}00101"
@@ -179,7 +192,9 @@ def differences(rig, entry, inter_sequence, inter_anchors):
                 bits="101010"+"10011"+"000"+"0"+"0010"+"0"*8+"00000"+"0"*11+"110"
                 for mb in range(80):
                     skip=mb%5==2
-                    bits+=("1" if skip else "000")+("0" if mode=="backward" else "10")
+                    bits += ("1" if skip else "000") + (
+                        "0" if mode == "backward" else "10"
+                    )
                     if not skip:
                         bits+=("101","00")[(mb+i)%2]+str(int((mb+i)%4>=2))
             else:
@@ -189,13 +204,23 @@ def differences(rig, entry, inter_sequence, inter_anchors):
         compare_stream(rig, name, stream, 24 if mode=="direct" else 15)
         # Reuse the exact motion stream with the interlaced loop filter.
         # The last eight luma rows fall outside the visible 120 lines.
-        filtered=inter_sequence+unit(14,"0100110000011000")+stream[len(inter_sequence+entry):]
+        filtered = (
+            inter_sequence
+            + unit(14, "0100110000011000")
+            + stream[len(inter_sequence + entry) :]
+        )
         name+="-filter"
         compare_stream(rig, name, filtered, 24 if mode=="direct" else 15)
     # All four 2MVBP tables. Section 10.7.3.7 ignores FASTUVMC
     # for interlaced frame motion, including the second prediction.
-    for book,patterns in enumerate([("10","01","00","11"),("1","00","010","011"),
-                                    ("010","00","011","1"),("1","011","010","00")]):
+    for book, patterns in enumerate(
+        [
+            ("10", "01", "00", "11"),
+            ("1", "00", "010", "011"),
+            ("010", "00", "011", "1"),
+            ("1", "011", "010", "00"),
+        ]
+    ):
         stream=inter_sequence+unit(14,"0100000000011000")
         for i,packet in enumerate(inter_anchors):
             stream+=unit(13,packet)
@@ -216,13 +241,17 @@ def differences(rig, entry, inter_sequence, inter_anchors):
             (rig.root/"fast-pair.vc1").write_bytes(alt)
             rig.ff("-r","25","-f","vc1","-i","fast-pair.vc1",
                    "-c","copy","-packet_size","512","fast-pair.wmv")
-            assert rig.example("rgb","fast-pair.wmv")==rig.example("rgb",name+".wmv")
+            assert rig.example("rgb", "fast-pair.wmv") == rig.example(
+                "rgb", name + ".wmv"
+            )
             rig.example("seek","fast-pair.wmv")
 
 
 def residual(rig, entry, inter_sequence, inter_anchors):
     # All eight interlaced CBPCY tables, frame and field residuals.
-    for case,code in enumerate(["010010011","001001","101001","0011","01101","1101","011","111"]):
+    for case, code in enumerate(
+        ["010010011", "001001", "101001", "0011", "01101", "1101", "011", "111"]
+    ):
         stream=inter_sequence+entry
         for i,packet in enumerate(inter_anchors):
             stream+=unit(13,packet)
@@ -242,7 +271,9 @@ def split_residual(rig, inter_sequence, inter_anchors):
     # Split transforms and direct B prediction with frame and field corrections.
     for filtered in (False,True):
         for kind in (1,2,3):
-            stream=inter_sequence+unit(14,"0100110001011000" if filtered else "0100010001011000")
+            stream = inter_sequence + unit(
+                14, "0100110001011000" if filtered else "0100010001011000"
+            )
             for i,packet in enumerate(inter_anchors):
                 stream+=unit(13,packet)
                 bits="10010"+"10011"+"00"+"00000"+"0"*9+"1"+f"{kind:02b}"+"110"
@@ -357,7 +388,9 @@ def refresh(rig, inter_sequence, inter_anchors):
     for variant in range(16):
         case=variant%8
         coded=variant<8
-        stream=inter_sequence+unit(14,"0100100000011000" if case%2 else "0100000000011000")
+        stream = inter_sequence + unit(
+            14, "0100100000011000" if case % 2 else "0100000000011000"
+        )
         for i,packet in enumerate(inter_anchors):
             stream+=unit(13,packet)
             if case>=4 and not i:
@@ -373,10 +406,18 @@ def refresh(rig, inter_sequence, inter_anchors):
                     continue
                 bits+="010111"+str(case%2)+("11" if coded else "0")+str(i%2)
                 for j in range(6):
-                    bits+=("01"+str((mb+j)%2)) if j%2 else ("1" if j<4 else "00")
+                    bits += (
+                        ("01" + str((mb + j) % 2))
+                        if j % 2
+                        else ("1" if j < 4 else "00")
+                    )
                     if not coded:
                         continue
-                    bits+="0000011001"+("000111" if first else "")+f"{(mb+j)%63:06b}{j%2}00101"
+                    bits += (
+                        "0000011001"
+                        + ("000111" if first else "")
+                        + f"{(mb + j) % 63:06b}{j % 2}00101"
+                    )
                     first=False
             stream+=unit(13,bits)
         name=f"interrefresh{variant}"
@@ -401,9 +442,13 @@ def paired_fields(rig):
     for name in ("fpair","fbottom","fref","fbi"):
         seq_flags="11001000" if name=="fbottom" else "01001000"
         stream=unit(15,"1101001011010100"+f"{79:012b}{59:012b}"+seq_flags)
-        stream+=unit(14,"0101110000011000" if name=="fref" else "0100010000011000")
+        stream += unit(
+            14, "0101110000011000" if name == "fref" else "0100010000011000"
+        )
         for i in range(8):
-            prefix={"fbottom":"110000010","fref":"110001001"}.get(name,"1100010")
+            prefix = {"fbottom": "110000010", "fref": "110001001"}.get(
+                name, "1100010"
+            )
             if name=="fbi" and i and i%2==0:
                 prefix="1111110000"
             for field in range(2):
@@ -435,7 +480,9 @@ def quantizers(rig, sequence):
 
 def predicted_pairs(rig, streams, predictions):
     sequence, entry, picture, *_ = streams
-    remapped, mixed, intra, partial, split, changing, displacements = predictions
+    remapped, mixed, intra, partial, split, changing, displacements = (
+        predictions
+    )
     for name, prefix, parts, count in (
         ("light", entry, remapped, 12),
         ("four", unit(14,"0100110000011000"), mixed, 12),
@@ -458,7 +505,11 @@ def compare_profiles(rig, streams):
     sequence, entry, _, movie, overlap, fcm, interlace = streams
     compare_stream(rig, "overlap", overlap, 8)
     compare_stream(rig, "advanced", movie, 48)
-    filtered=sequence+unit(14,"0100110000011000")+movie[len(sequence)+len(entry):]
+    filtered = (
+        sequence
+        + unit(14, "0100110000011000")
+        + movie[len(sequence) + len(entry) :]
+    )
     compare_stream(rig, "filtered", filtered, 48)
     compare_stream(rig, "fcm", fcm, 40, raw=True)
     compare_stream(rig, "interlace", interlace, 15, raw=True)

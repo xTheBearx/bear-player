@@ -4,6 +4,7 @@ Use codec/{wmapro,wmalossless}/testdata/corpus at 689f5a78b526cf996a783dae16ff93
 The test never downloads media. FFmpeg supplies decoded channels, independently
 mixed here to match Bear Player's stereo speaker routing.
 """
+
 import argparse
 import array
 import math
@@ -50,8 +51,11 @@ SPAN_STRIDES = {
 
 
 def saturated_tail(path, final, carry, length, joined):
-    if (path.stem != "pro-44100-6ch-16-128k-long" or carry != length
-            or not final):
+    if (
+        path.stem != "pro-44100-6ch-16-128k-long"
+        or carry != length
+        or not final
+    ):
         raise ValueError("unexpected saturated continuation")
     # Measured length including prefix and trailer, from section
     # 4.4 of WaxFlow's docs/notes/wma-pro-bitstream.md.
@@ -62,14 +66,14 @@ def saturated_tail(path, final, carry, length, joined):
 
 
 def split_frames(path, raw, stride):
-    width = (stride*8).bit_length()
+    width = (stride * 8).bit_length()
     frames = []
     pending = ""
     saturated = False
     for offset in range(0, len(raw), stride):
-        packet = f'{int.from_bytes(raw[offset:offset+stride], "big"):0{stride*8}b}'
-        carry = int(packet[6:6+width], 2)
-        payload = packet[6+width:]
+        packet = f"{int.from_bytes(raw[offset : offset + stride], 'big'):0{stride * 8}b}"
+        carry = int(packet[6 : 6 + width], 2)
+        payload = packet[6 + width :]
         if bool(carry) != bool(pending):
             raise ValueError("unexpected continuation")
         if pending:
@@ -77,23 +81,25 @@ def split_frames(path, raw, stride):
             joined = pending + payload[:carry]
             if len(joined) < length:
                 raise ValueError("incomplete frame")
-            if length == stride*8:
-                length = saturated_tail(path, offset+stride == len(raw), carry, length, joined)
+            if length == stride * 8:
+                length = saturated_tail(
+                    path, offset + stride == len(raw), carry, length, joined
+                )
                 saturated = True
-            frames.append(joined[width:length-1])
+            frames.append(joined[width : length - 1])
             pending = ""
         payload = payload[carry:]
         while payload:
             length = int(payload[:width], 2)
             if not length and "1" not in payload:
                 break
-            if not width+1 < length <= stride*8:
+            if not width + 1 < length <= stride * 8:
                 raise ValueError("unexpected frame size")
             if length > len(payload):
                 pending = payload
                 break
-            frames.append(payload[width:length-1])
-            if payload[length-1] == "0":
+            frames.append(payload[width : length - 1])
+            if payload[length - 1] == "0":
                 break
             payload = payload[length:]
     if pending:
@@ -103,106 +109,181 @@ def split_frames(path, raw, stride):
 
 def repack(frames, saturated, size):
     # Rewrite only the size and next-frame flag. Preserve all audio bits.
-    width = (size*8).bit_length()
-    capacity = size*8-6-width
+    width = (size * 8).bit_length()
+    capacity = size * 8 - 6 - width
     starts = [0]
     chunks = []
     for i, frame in enumerate(frames):
-        length = width+len(frame)+1
-        prefix = size*8 if saturated and i+1 == len(frames) else length
-        if prefix >= 1 << width or (prefix == size*8 and length <= prefix):
+        length = width + len(frame) + 1
+        prefix = size * 8 if saturated and i + 1 == len(frames) else length
+        if prefix >= 1 << width or (prefix == size * 8 and length <= prefix):
             raise ValueError("frame does not fit new length field")
-        starts.append(starts[-1]+length)
-        chunks.append(f"{prefix:0{width}b}"+frame+str(int(i+1 < len(frames))))
-    if not any((b-1)//capacity-a//capacity >= 2 for a, b in zip(starts, starts[1:])):
+        starts.append(starts[-1] + length)
+        chunks.append(
+            f"{prefix:0{width}b}" + frame + str(int(i + 1 < len(frames)))
+        )
+    if not any(
+        (b - 1) // capacity - a // capacity >= 2
+        for a, b in zip(starts, starts[1:])
+    ):
         raise ValueError("no frame spans three packets")
     bits = "".join(chunks)
     data = bytearray()
     for i, start in enumerate(range(0, len(bits), capacity)):
-        carry = min(capacity, next(b for b in starts if b >= start)-start)
-        if saturated and start+capacity >= len(bits):
-            carry = size*8
-        header = f"{i%16:04b}10{carry:0{width}b}"
-        packet = header+bits[start:start+capacity].ljust(capacity, "0")
+        carry = min(capacity, next(b for b in starts if b >= start) - start)
+        if saturated and start + capacity >= len(bits):
+            carry = size * 8
+        header = f"{i % 16:04b}10{carry:0{width}b}"
+        packet = header + bits[start : start + capacity].ljust(capacity, "0")
         data.extend(int(packet, 2).to_bytes(size, "big"))
     return data
 
 
 def reframe(path, size):
     wav = subprocess.check_output(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-c:a", "copy", "-f", "wav", "-"],
-        timeout=60)
-    fmt = wav[20:20+int.from_bytes(wav[16:20], "little")]
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            path,
+            "-c:a",
+            "copy",
+            "-f",
+            "wav",
+            "-",
+        ],
+        timeout=60,
+    )
+    fmt = wav[20 : 20 + int.from_bytes(wav[16:20], "little")]
     if len(fmt) == 58 and fmt[:2] == b"\xfe\xff":
         # WAV wraps multichannel and high-resolution formats in WAVEFORMATEXTENSIBLE.
-        fmt = fmt[24:26]+fmt[2:16]+pack("<H", 18)+fmt[40:]
+        fmt = fmt[24:26] + fmt[2:16] + pack("<H", 18) + fmt[40:]
     if len(fmt) != 36 or fmt[:2] != b"\x62\x01":
         raise ValueError("expected WMA Pro WAVEFORMATEX")
-    raw = wav[wav.index(b"data\xff\xff\xff\xff", 56)+8:]
+    raw = wav[wav.index(b"data\xff\xff\xff\xff", 56) + 8 :]
     stride = int.from_bytes(fmt[12:14], "little")
     frames, saturated = split_frames(path, raw, stride)
     data = repack(frames, saturated, size)
-    fmt = fmt[:12]+pack("<H", size)+fmt[14:]
-    body = b"WAVEfmt "+pack("<I", len(fmt))+fmt+b"data"+pack("<I", len(data))+data
-    return b"RIFF"+pack("<I", len(body))+body
+    fmt = fmt[:12] + pack("<H", size) + fmt[14:]
+    body = (
+        b"WAVEfmt "
+        + pack("<I", len(fmt))
+        + fmt
+        + b"data"
+        + pack("<I", len(data))
+        + data
+    )
+    return b"RIFF" + pack("<I", len(body)) + body
 
 
 def stereo(samples, channels):
     for i in range(0, len(samples), channels):
-        left, right = samples[i:i+2]
+        left, right = samples[i : i + 2]
         if channels > 2:
-            center, _, rear_l, rear_r = samples[i+2:i+6]
+            center, _, rear_l, rear_r = samples[i + 2 : i + 6]
             left += (center + rear_l) / math.sqrt(2)
             right += (center + rear_r) / math.sqrt(2)
         if channels == 8:
-            left += samples[i+6] / math.sqrt(2)
-            right += samples[i+7] / math.sqrt(2)
+            left += samples[i + 6] / math.sqrt(2)
+            right += samples[i + 7] / math.sqrt(2)
         yield left
         yield right
 
 
 def check(path, examples, channels, frames):
     suffix = ".exe" if os.name == "nt" else ""
-    raw = subprocess.check_output([examples/("pcm"+suffix), path], timeout=60)
+    raw = subprocess.check_output(
+        [examples / ("pcm" + suffix), path], timeout=60
+    )
     out = array.array("f", raw)
-    ref = array.array("f", subprocess.check_output(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-f", "f32le", "-"], timeout=60))
+    ref = array.array(
+        "f",
+        subprocess.check_output(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                path,
+                "-f",
+                "f32le",
+                "-",
+            ],
+            timeout=60,
+        ),
+    )
     if sys.byteorder != "little":
         out.byteswap()
         ref.byteswap()
-    if len(out) != frames*2 or len(ref) != frames*channels:
-        raise ValueError(f"{path.name} expected {frames} frames, "
-                         f"got {len(out)//2} and {len(ref)//channels}")
-    if not all(map(math.isfinite, out)) or not all(map(math.isfinite, ref)) or not any(ref):
+    if len(out) != frames * 2 or len(ref) != frames * channels:
+        raise ValueError(
+            f"{path.name} expected {frames} frames, "
+            f"got {len(out) // 2} and {len(ref) // channels}"
+        )
+    if (
+        not all(map(math.isfinite, out))
+        or not all(map(math.isfinite, ref))
+        or not any(ref)
+    ):
         raise ValueError(f"{path.name} invalid PCM")
-    error = max(abs(a-b) for a, b in zip(out, stereo(ref, channels), strict=True))
+    error = max(
+        abs(a - b) for a, b in zip(out, stereo(ref, channels), strict=True)
+    )
     exact = path.stem in LOSSLESS and channels == 2
     if error > (0.0 if exact else 0.000002):
         raise ValueError(f"{path.name} peak error {error}")
-    subprocess.run([examples/("seek"+suffix), "--exact-audio", path], check=True, timeout=60)
+    subprocess.run(
+        [examples / ("seek" + suffix), "--exact-audio", path],
+        check=True,
+        timeout=60,
+    )
     scope = " (base layer only)" if path.stem == "pro-32000-2ch-16-32k" else ""
     if path.stem in PRO:
         sizes = [SPAN_STRIDES[path.stem]]
         if path.stem == "pro-44100-6ch-16-128k-long":
             sizes.extend([2048, 1024, 560])
         with TemporaryDirectory() as tmp:
-            split = Path(tmp)/"split.wav"
+            split = Path(tmp) / "split.wav"
             for size in sizes:
                 split.write_bytes(reframe(path, size))
-                if subprocess.check_output([examples/("pcm"+suffix), split], timeout=60) != raw:
-                    raise ValueError(f"{path.name} split PCM mismatch at {size} bytes")
-                subprocess.run([examples/("seek"+suffix), "--exact-audio", split],
-                               check=True, timeout=60)
-                print(f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK", flush=True)
-    print(f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK", flush=True)
+                if (
+                    subprocess.check_output(
+                        [examples / ("pcm" + suffix), split], timeout=60
+                    )
+                    != raw
+                ):
+                    raise ValueError(
+                        f"{path.name} split PCM mismatch at {size} bytes"
+                    )
+                subprocess.run(
+                    [examples / ("seek" + suffix), "--exact-audio", split],
+                    check=True,
+                    timeout=60,
+                )
+                print(
+                    f"{path.name}{scope} repacked at {size} bytes, PCM and seeks OK",
+                    flush=True,
+                )
+    print(
+        f"{path.name}{scope} {frames} frames, peak error {error:.3g}, seek OK",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--examples", type=Path,
-                        default=Path(__file__).resolve().parents[1]/"target/release/examples")
+    parser.add_argument(
+        "--examples",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "target/release/examples",
+    )
     parser.add_argument("--lossless", action="store_true")
     args = parser.parse_args()
-    for stem, (channels, frames) in (LOSSLESS if args.lossless else PRO).items():
-        check(args.directory/(stem+".wma"), args.examples, channels, frames)
+    for stem, (channels, frames) in (
+        LOSSLESS if args.lossless else PRO
+    ).items():
+        check(args.directory / (stem + ".wma"), args.examples, channels, frames)

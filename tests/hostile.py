@@ -57,7 +57,14 @@ def seeds(folder, more):
 def films(folder):
     scene = "-f lavfi -i testsrc2=s=96x64:r=25:d=14 -f lavfi -i sine=r=44100:d=14 -pix_fmt yuv420p"
     for name, options in FILMS.items():
-        command = ["ffmpeg", "-v", "error", *scene.split(), *options.split(), folder / name]
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            *scene.split(),
+            *options.split(),
+            folder / name,
+        ]
         subprocess.run(command, check=True)
     return [folder / name for name in FILMS]
 
@@ -93,9 +100,40 @@ def others(folder):
         found.append(folder / name)
     size = bytes([0, 64, 0, 48])
     sup = [
-        segment(0x16, 1, size + bytes([0, 0, 0, 128, 0, 0, 1, 0, 1, 0, 0, 0, 3, 0, 2])),
+        segment(
+            0x16,
+            1,
+            size + bytes([0, 0, 0, 128, 0, 0, 1, 0, 1, 0, 0, 0, 3, 0, 2]),
+        ),
         segment(0x14, 1, bytes([0, 0, 1, 235, 128, 128, 128])),
-        segment(0x15, 1, bytes([0, 1, 0, 192, 0, 0, 14, 0, 8, 0, 2, 0, 0x88, 1, 0, 0, 0, 8, 0, 0])),
+        segment(
+            0x15,
+            1,
+            bytes(
+                [
+                    0,
+                    1,
+                    0,
+                    192,
+                    0,
+                    0,
+                    14,
+                    0,
+                    8,
+                    0,
+                    2,
+                    0,
+                    0x88,
+                    1,
+                    0,
+                    0,
+                    0,
+                    8,
+                    0,
+                    0,
+                ]
+            ),
+        ),
         segment(0x80, 1, b""),
         segment(0x16, 3, size + bytes([0, 0, 1, 0, 0, 0, 0])),
         segment(0x80, 3, b""),
@@ -104,7 +142,9 @@ def others(folder):
     found.append(folder / "a.sup")
     # Captions of a DVD: a picture of two by two in two halves.
     spu = bytes.fromhex(
-        "001e00069 0a00000000601033210 04fff005000001000001 06000400 05ff".replace(" ", "")
+        "001e00069 0a00000000601033210 04fff005000001000001 06000400 05ff".replace(
+            " ", ""
+        )
     )
     sub = folder / "captions"
     sub.mkdir(exist_ok=True)
@@ -115,8 +155,13 @@ def others(folder):
         "timestamp: 00:00:02:500, filepos: 000000000\n"
     )
     found.append(sub / "a.idx")
-    fonts = ["truetype/dejavu/DejaVuSansMono.ttf", "opentype/inter/Inter-Thin.otf"]
-    return found + [p for f in fonts if (p := pathlib.Path("/usr/share/fonts", f)).exists()]
+    fonts = [
+        "truetype/dejavu/DejaVuSansMono.ttf",
+        "opentype/inter/Inter-Thin.otf",
+    ]
+    return found + [
+        p for f in fonts if (p := pathlib.Path("/usr/share/fonts", f)).exists()
+    ]
 
 
 def run(program, files, first, count, folder):
@@ -127,7 +172,9 @@ def run(program, files, first, count, folder):
     while first < end:
         work = pathlib.Path(tempfile.mkdtemp(dir=folder))
         command = [program, work, first, end - first, *files]
-        got = subprocess.run([str(v) for v in command], capture_output=True, text=True)
+        got = subprocess.run(
+            [str(v) for v in command], capture_output=True, text=True
+        )
         case = name = None
         for line in got.stdout.split("\n"):
             if not line:
@@ -146,7 +193,14 @@ def run(program, files, first, count, folder):
         if case is None:
             sys.exit(f"The program did not start: {got.stderr[:500]}")
         lines = got.stderr.strip().splitlines()
-        text = next((v for v in lines if "HANG" in v or "MEMORY" in v or "overflow" in v), "")
+        text = next(
+            (
+                v
+                for v in lines
+                if "HANG" in v or "MEMORY" in v or "overflow" in v
+            ),
+            "",
+        )
         faults.append((case, name, f"ENDED {got.returncode} {text}"))
         first = case + 1
     return faults, results
@@ -200,8 +254,10 @@ def main():
                 results += counts
     for line in summaries(faults):
         print(line)
-    print(f"{options.cases} damaged files, {len(files)} seeds: "
-          f"{results['played']} played in part, {results['refused']} refused, {len(faults)} faults")
+    print(
+        f"{options.cases} damaged files, {len(files)} seeds: "
+        f"{results['played']} played in part, {results['refused']} refused, {len(faults)} faults"
+    )
     sys.exit(bool(faults))
 
 

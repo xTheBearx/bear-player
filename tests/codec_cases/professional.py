@@ -796,7 +796,9 @@ def levels(rig):
             body="00000"+transform+used
             if used!="00":
                 counts=[i%5,(i+2)%5]
-                body+="1"+"".join(format(v,f"0{n.bit_length()-2}b") for v in counts)
+                body += "1" + "".join(
+                    format(v, f"0{n.bit_length() - 2}b") for v in counts
+                )
                 body+=f"{(i-14)%64:06b}"+("00000","010110101","001011")[i%3]
                 for ch in range(2):
                     body+=f"{(i+ch)%4:02b}"
@@ -805,7 +807,10 @@ def levels(rig):
                     if used[ch]=="1":
                         book=(i+ch)%2
                         body+=str(book)+("100000"+f"{i%16:04b}")*counts[ch]
-                        body+=("000" if ch==0 else "001")*67+("0101011","1111111")[book]
+                        body += ("000" if ch == 0 else "001") * 67 + (
+                            "0101011",
+                            "1111111",
+                        )[book]
             body+="00"
             packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
             data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
@@ -831,8 +836,17 @@ def levels(rig):
         rig.example("seek",stem+".wav",stem+".wma")
         if rate==32000:
             fmt=fmt[:-2]+pack("<H",0x20c6)
-            wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(extended))+extended
-            (rig.root/"pro-base.wav").write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
+            wave = (
+                b"WAVEfmt "
+                + pack("<I", len(fmt))
+                + fmt
+                + b"data"
+                + pack("<I", len(extended))
+                + extended
+            )
+            (rig.root / "pro-base.wav").write_bytes(
+                b"RIFF" + pack("<I", len(wave)) + wave
+            )
             rig.ff("-i","pro-base.wav","-c","copy","-packet_size","512","pro-base.wma")
             for ext in (".wav",".wma"):
                 assert rig.example("pcm","pro-base"+ext)==actual.tobytes()
@@ -844,11 +858,18 @@ def levels(rig):
 def runs(rig):
     # Every ordinary run/level code with both signs. Read only the code
     # bits from the project table. The oracle supplies positions and levels.
-    tables=(Path(__file__).resolve().parents[2]/"src/wmapro_vlc.txt").read_text().splitlines()
+    tables = (
+        (Path(__file__).resolve().parents[2] / "src/wmapro_vlc.txt")
+        .read_text()
+        .splitlines()
+    )
     for book in range(2):
         stem=f"pro-book-{book}"
         fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,128,16,18,16,4,0,0,64)
-        words=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[book].split()]
+        words = [
+            bin(int(pair.split(":")[0], 16))[3:]
+            for pair in tables[book].split()
+        ]
         end,esc=[("0101011","01001010"),("1111111","111100010")][book]
         data=bytearray()
         codes=[word for word in words if word not in (end,esc)]
@@ -857,7 +878,14 @@ def runs(rig):
             body="00011"+"0"*18+"1"*26+str(book)+code+str(int(i>=len(codes)))+end+"00"
             packet=f"{i%16:04b}00"+"0"*11+f"{len(body)+11:011b}"+body
             data+=int(packet.ljust(1024,"0"),2).to_bytes(128,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
         actual=array.array("f",rig.example("pcm",stem+".wav"))
@@ -866,7 +894,9 @@ def runs(rig):
     print("All 512 WMA Professional run/level pairs with both signs OK")
     # The second band changes level while the first stays fixed. Place
     # eight unit coefficients on each side of the 44.1 kHz boundary.
-    scale_codes=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[2].split()]
+    scale_codes = [
+        bin(int(pair.split(":")[0], 16))[3:] for pair in tables[2].split()
+    ]
     assert len(scale_codes)==121
     stem="pro-all-scales"
     fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,128,16,18,16,4,0,0,64)
@@ -896,7 +926,12 @@ def changes(rig, tables):
     fmt=pack("<HHIIHHHHIIII",0x162,1,44100,16000,512,16,18,16,4,0,0,72)
     words=[bin(int(pair.split(":")[0],16))[3:] for pair in tables[6].split()]
     esc="100001100"
-    updates=[word+sign+"01" for sign in "01" for word in words if word not in (esc,"01")]
+    updates = [
+        word + sign + "01"
+        for sign in "01"
+        for word in words
+        if word not in (esc, "01")
+    ]
     assert len(updates)==236
     updates+=["01","11011101",esc+"0000011100110101",esc+"00000011110010","01"]
     data=bytearray()
@@ -909,7 +944,10 @@ def changes(rig, tables):
     (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
     ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))
     actual=array.array("f",rig.example("pcm",stem+".wav"))
-    assert len(actual)==2*len(ref)==(len(updates)-1)*4096 and max(map(abs,ref))>0.001
+    assert (
+        len(actual) == 2 * len(ref) == (len(updates) - 1) * 4096
+        and max(map(abs, ref)) > 0.001
+    )
     assert max(abs(a-b) for a,b in zip(actual[::2],ref))<0.000002,stem
     rig.example("seek",stem+".wav")
     print("WMA Professional sparse scale updates and seeks OK")
@@ -924,16 +962,32 @@ def changes(rig, tables):
             book=i%2
             esc=("01001010","111100010")[book]
             body="00011"+"0"*(n.bit_length()-2)+"10000100"+"1"*bands+str(book)
-            body+=("010000111010001001001","1111110011110000000100")[book]+str(i//2%2)
+            body += ("010000111010001001001", "1111110011110000000100")[
+                book
+            ] + str(i // 2 % 2)
             long_run="110"+format(n//2,f"0{n.bit_length()-1}b")
             for j,run in enumerate(["0","1000","1001","1010","1011",long_run]):
                 width=8*(1+j%3)
                 value=(137,327,672)[j%3]+i
-                body+=esc+"1"*(width//8-1)+"0"+format(value,f"0{width}b")+run+str((j+i)%2)
+                body += (
+                    esc
+                    + "1" * (width // 8 - 1)
+                    + "0"
+                    + format(value, f"0{width}b")
+                    + run
+                    + str((j + i) % 2)
+                )
             body+=("0101011","1111111")[book]+"00"
             packet=f"{i%16:04b}00"+"0"*12+f"{len(body)+12:012b}"+body
             data+=int(packet.ljust(2048,"0"),2).to_bytes(256,"big")
-        wave=b"WAVEfmt "+pack("<I",len(fmt))+fmt+b"data"+pack("<I",len(data))+data
+        wave = (
+            b"WAVEfmt "
+            + pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + pack("<I", len(data))
+            + data
+        )
         (rig.root/(stem+".wav")).write_bytes(b"RIFF"+pack("<I",len(wave))+wave)
         rig.ff("-i",stem+".wav","-c","copy","-packet_size","512",stem+".wma")
         ref=array.array("f",rig.ff("-i",stem+".wav","-f","f32le","-"))

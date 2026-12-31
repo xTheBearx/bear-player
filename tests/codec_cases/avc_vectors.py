@@ -64,7 +64,11 @@ def field_pairs(bottom_first, temporal):
             if kind == 1:
                 bits += str(int(not temporal)) + '1' + ue(1)*2
                 # Put the opposite-parity field of frame 0 first in list 0.
-                bits += '1' + ue(0) + ue(2*number) + ue(3) + '0' if frame == 1 else '00'
+                bits += (
+                    "1" + ue(0) + ue(2 * number) + ue(3) + "0"
+                    if frame == 1
+                    else "00"
+                )
                 bits += ue(2)*2
                 bits += '1' + ue(5) + ue(3) + '1' + (ue(7) + ue(2))*2 + '00'
                 bits += '1' + ue(9) + ue(2) + '000'
@@ -78,7 +82,10 @@ def field_pairs(bottom_first, temporal):
                     bits += ue(25)
                     bits += '0' * (-len(bits)%8)
                     bits += f'{32+frame*20+parity*14+i:08b}'*256
-                    bits += f'{91+i+20*parity:08b}'*64 + f'{163-i-20*parity:08b}'*64
+                    bits += (
+                        f"{91 + i + 20 * parity:08b}" * 64
+                        + f"{163 - i - 20 * parity:08b}" * 64
+                    )
             elif kind == 0:
                 bits += (ue(0)*2 + ue(1) + ue(2) + ue(0))*40
             else:
@@ -187,7 +194,9 @@ def residual_pairs(bottom_first,large=False):
                 bits += ue(0)
             bits += ue(0)+ue(1)
             bits += '1' * (-len(bits)%8)
-            bits += ''.join(f'{b:08b}' for b in field_cabac_payload(kind,side,large))
+            bits += "".join(
+                f"{b:08b}" for b in field_cabac_payload(kind, side, large)
+            )
             data += nal(101 if idr else 1 if kind == 1 else 65, bits)
     return data
 
@@ -209,7 +218,11 @@ def cabac_pairs():
         + "0"
     )
     data = nal(103, sps) + bytes.fromhex('0000000168ee32c8')
-    payloads = ['0023e0', '2161', 'fedace1ca881183ded955689b887d4744cb9c2bb63ff0800d1007ec1']
+    payloads = [
+        "0023e0",
+        "2161",
+        "fedace1ca881183ded955689b887d4744cb9c2bb63ff0800d1007ec1",
+    ]
     for number, (frame, kind) in enumerate([(0, 2), (2, 0), (1, 1)]):
         for side in range(2):
             idr = not frame and not side
@@ -228,7 +241,9 @@ def cabac_pairs():
             bits += ue([0, 3, 6][kind]) + ue(1)
             bits += '1' * (-len(bits)%8)
             data += bytes([0,0,0,1,101 if idr else 1 if kind == 1 else 65])
-            data += int(bits,2).to_bytes(len(bits)//8,'big') + bytes.fromhex(payloads[kind])
+            data += int(bits, 2).to_bytes(
+                len(bits) // 8, "big"
+            ) + bytes.fromhex(payloads[kind])
     return data
 
 
@@ -263,7 +278,10 @@ def high12():
             else:
                 bits+=ue(25)
                 bits+='0'*(-len(bits)%8)
-                bits+=''.join(format(256+(i*27+j*5+frame*393)%3504,'012b') for j in range(256))
+                bits += "".join(
+                    format(256 + (i * 27 + j * 5 + frame * 393) % 3504, "012b")
+                    for j in range(256)
+                )
                 bits+=format(2048,'012b')*128
         data+=nal(101,bits)
     return data

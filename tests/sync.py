@@ -28,14 +28,20 @@ def fixtures(run, marks, hybrid):
     samples = array.array("h", [0]) * (48000 * 6 // 5)
     for index in marks:
         for n in range(480):
-            samples[index * 1920 + n] = round(24000 * math.sin(2 * math.pi * n / 48))
+            samples[index * 1920 + n] = round(
+                24000 * math.sin(2 * math.pi * n / 48)
+            )
     with wave.open(str(root / "clicks.wav"), "wb") as w:
         w.setparams((1, 2, 48000, 0, "NONE", ""))
         w.writeframes(samples.tobytes())
     with (root / "flash.y4m").open("wb") as v:
         v.write(b"YUV4MPEG2 W160 H120 F25:1 Ip A1:1 C420\n")
         for i in range(30):
-            v.write(b"FRAME\n" + bytes([235 if i in marks else 16]) * 19200 + b"\x80" * 9600)
+            v.write(
+                b"FRAME\n"
+                + bytes([235 if i in marks else 16]) * 19200
+                + b"\x80" * 9600
+            )
     cases = encodings()
     if hybrid:
         from hybrid import packet
@@ -57,7 +63,12 @@ def encodings():
             "hevc.mp4",
             "libx265",
             "aac",
-            ["-x265-params", "log-level=error:pools=none:wpp=0:open-gop=0", "-aac_pns", "0"],
+            [
+                "-x265-params",
+                "log-level=error:pools=none:wpp=0:open-gop=0",
+                "-aac_pns",
+                "0",
+            ],
         ),
         ("vp8.webm", "libvpx", "libvorbis", []),
         ("vp9.webm", "libvpx-vp9", "libvorbis", []),
@@ -107,7 +118,12 @@ def encodings():
         ),
         ("wmv1.asf", "wmv1", "wmav1", []),
         ("wmv2.asf", "wmv2", "wmav2", []),
-        ("opus.webm", "libvpx", "libopus", ["-ar", "16000", "-application", "voip"]),
+        (
+            "opus.webm",
+            "libvpx",
+            "libopus",
+            ["-ar", "16000", "-application", "voip"],
+        ),
         ("hybrid.webm", "libvpx", "libopus", ["-application", "voip"]),
         (
             "celt.webm",
@@ -155,8 +171,18 @@ def compare(run, marks, hybrid, case):
         sound = ["-itsoffset", str(intentional / 1000), "-i", "clicks.wav"]
         layout = ["-b:a", bitrate, "-ac", str(channels)]
     ff(
-        "-i", "flash.y4m", *sound, "-threads", "1", "-c:v", video,
-        "-c:a", audio, *layout, *flags, name,
+        "-i",
+        "flash.y4m",
+        *sound,
+        "-threads",
+        "1",
+        "-c:v",
+        video,
+        "-c:a",
+        audio,
+        *layout,
+        *flags,
+        name,
     )
     verify(ff, (name, path, run.program), channels, marks, intentional)
 
@@ -166,12 +192,20 @@ def verify(ff, source, channels, marks, intentional):
     output = subprocess.check_output([program, path], text=True)
 
     def times(tag):
-        return [float(s.split()[1]) for s in output.splitlines() if s.startswith(tag)]
+        return [
+            float(s.split()[1])
+            for s in output.splitlines()
+            if s.startswith(tag)
+        ]
 
     vid, aud = times("video"), times("audio")
-    rgb = ff("-i", name, "-vsync", "0", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+    rgb = ff(
+        "-i", name, "-vsync", "0", "-pix_fmt", "gray", "-f", "rawvideo", "-"
+    )
     assert [i for i, v in enumerate(rgb[::19200]) if v > 128] == marks
-    pcm = array.array("f", ff("-i", name, "-ar", "48000", "-f", "f32le", "-"))[::channels]
+    pcm = array.array("f", ff("-i", name, "-ar", "48000", "-f", "f32le", "-"))[
+        ::channels
+    ]
     probe = json.loads(
         subprocess.check_output(
             [
@@ -196,7 +230,12 @@ def verify(ff, source, channels, marks, intentional):
 
     skew = origin("audio") - origin("video")
     ref = [
-        next(j for j in range(i * 1920 - 3000, i * 1920 + 3000) if abs(pcm[j]) > 0.25) / 48000
+        next(
+            j
+            for j in range(i * 1920 - 3000, i * 1920 + 3000)
+            if abs(pcm[j]) > 0.25
+        )
+        / 48000
         for i in marks
     ]
     assert len(aud) == len(vid) == 3, (name, aud, vid)
@@ -205,7 +244,10 @@ def verify(ff, source, channels, marks, intentional):
     # counts 256 priming samples if they come before the start.
     starts = [v - i / 25 for v, i in zip(vid, marks)]
     assert max(starts) - min(starts) < 0.001
-    assert min(abs(starts[0] - v) for v in (0, max(0, -skew - 256 / 48000))) < 0.001, (
+    assert (
+        min(abs(starts[0] - v) for v in (0, max(0, -skew - 256 / 48000)))
+        < 0.001
+    ), (
         name,
         starts,
         skew,
@@ -226,7 +268,8 @@ def verify(ff, source, channels, marks, intentional):
 
 if __name__ == "__main__":
     subprocess.run(
-        ["cargo", "build", "--release", "--locked", "--example", "sync"], check=True
+        ["cargo", "build", "--release", "--locked", "--example", "sync"],
+        check=True,
     )
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp))

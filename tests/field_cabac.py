@@ -5,7 +5,9 @@ from pathlib import Path
 
 def table(name):
     text = (Path(__file__).parents[1] / 'src/avc/tables.rs').read_text()
-    return ast.literal_eval(text.split('const ' + name + ':')[1].split(' = ')[1].split(';')[0])
+    return ast.literal_eval(
+        text.split("const " + name + ":")[1].split(" = ")[1].split(";")[0]
+    )
 
 
 INIT, RANGE, TRANS = map(table, ('INIT', 'RANGE', 'TRANS'))
@@ -49,11 +51,24 @@ class Encoder:
         # One signed coefficient at a varying non-DC field scan position.
         if category != 5:
             self.put(85+4*category+neighbors, 1)
-        pos = (seed*7)%62 if category==5 else seed % (3 if category == 3 else 13)
+        pos = (
+            (seed * 7) % 62
+            if category == 5
+            else seed % (3 if category == 3 else 13)
+        )
         for i in range(pos+1):
-            context = 436+SIG[i] if category == 5 else [277,292,306,321,324][category]+i
+            context = (
+                436 + SIG[i]
+                if category == 5
+                else [277, 292, 306, 321, 324][category] + i
+            )
             self.put(context, int(i == pos))
-        self.put(451+LAST[pos] if category==5 else [338,353,367,382,385][category]+pos, 1)
+        self.put(
+            451 + LAST[pos]
+            if category == 5
+            else [338, 353, 367, 382, 385][category] + pos,
+            1,
+        )
         base = [227,237,247,257,266,426][category]
         self.put(base+1, 1)
         self.put(base+5, 0)
