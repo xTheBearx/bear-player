@@ -13,6 +13,8 @@ use crate::{
     index,
 };
 use std::time::Instant;
+mod trials;
+use trials::ROOM;
 /// Sizes of pictures by how common they are.
 pub const SIZES: [[usize; 2]; 52] = [
     [1920, 1080],
@@ -143,6 +145,17 @@ fn share((good, count): (usize, usize)) -> f64 {
         good as f64 / count as f64
     }
 }
+/// Only keep parameter sets used by more than one in twenty slices.
+fn common_ids(units: &[Unit]) -> Vec<usize> {
+    let mut ids: Vec<_> = units.iter().map(|u| u.head.id).collect();
+    ids.sort_unstable();
+    ids.chunk_by(|a, b| a == b)
+        .filter(|group| group.len() * 20 > units.len())
+        .take(8)
+        .map(|group| group[0])
+        .collect()
+}
+
 pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Video> {
     let deep = search.deep;
     let units: Vec<Unit> = sample
@@ -158,13 +171,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         .collect();
     let told = told(notes);
     let say = |key: &str| told.as_ref().and_then(|t| t(key));
-    let mut ids: Vec<usize> = units.iter().map(|u| u.head.id).collect();
-    ids.sort();
-    // Units that only look like slices are rare.
-    let often = |id: &usize| units.iter().filter(|u| u.head.id == *id).count() * 20 > units.len();
-    ids.retain(often);
-    ids.dedup();
-    ids.truncate(8);
+    let ids = common_ids(&units);
     // Numbers first: how many bits they have and whether fields occur.
     let mut plans: Vec<(f64, Plan)> = vec![];
     for frame_only in [true, false] {
@@ -191,6 +198,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
     let whole = |h: &Head| if fresh { h.idr } else { h.kind.intra() };
     let mut heads: Vec<(f64, Plan)> = vec![];
     for (score, plan) in plans {
+        index::active()?;
         for n in 0..if plan.poc_type == 0 { 8 } else { 4 } {
             let plan = Plan {
                 cabac: n & 1 == 0,
@@ -233,6 +241,7 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
         let Some(&key) = keys.get(k) else { continue };
         tried.clear();
         for (_, plan) in heads.iter().take(if all { 8 } else { 40 }) {
+            index::active()?;
             // Plans that read this slice in the same way.
             let (sps, pps) = plan.parsed()?;
             let Some(h) = key.piece.header(&sps, &pps).filter(|h| h.aligned) else {
@@ -278,19 +287,6 @@ pub fn search(sample: &Sample, notes: &[String], search: &Search) -> Option<Vide
     }
     None
 }
-/// Quantizers at the start of a slice, usual ones first. `step` is what the
-/// slice adds to the value looked for.
-fn quantizers(step: i32) -> Vec<i32> {
-    let mut list: Vec<i32> = (0..=51).map(|v| v - step).collect();
-    let usual = |v: &i32| match v {
-        26 => 0,
-        18..=28 => 1 + (v - 23).abs(),
-        _ => 20 + (v - 26).abs(),
-    };
-    list.retain(|v| (-26..=51).contains(v));
-    list.sort_by_key(usual);
-    list
-}
 /// Sizes and coding tools with which a slice ends exactly.
 fn shapes(
     plan: &Plan,
@@ -300,20 +296,10 @@ fn shapes(
     say: &dyn Fn(&str) -> Option<f64>,
 ) -> Option<Vec<Plan>> {
     let all = search.deep;
-    let mut widths: Vec<usize> = vec![];
-    if all {
-        widths.extend(4..=256)
-    } else {
-        for s in SIZES {
-            let cols = s[0].div_ceil(16);
-            if !widths.contains(&cols) {
-                widths.push(cols)
-            }
-        }
-    }
+    let widths = trials::widths(all);
     // Without arithmetic coding the quantizer does not affect the reading.
     let levels = if plan.cabac {
-        quantizers(step)
+        trials::quantizers(step)
     } else {
         vec![26]
     };
@@ -334,7 +320,6 @@ fn shapes(
             }
         }
     }
-    const ROOM: usize = 36864;
     let begin = Instant::now();
     let work = |bench: &mut Bench, i: usize| -> Option<Plan> {
         if search.late() || all && begin.elapsed().as_secs() > guess::PATIENCE / 4 {
@@ -354,7 +339,7 @@ fn shapes(
         let o = bench.run(&key.piece, &h, &sps, &pps);
         (o.exact && o.done > 8).then_some(plan)
     };
-    let found = index::share(tries.len(), index::threads(), || Bench::new(ROOM), work)?;
+    let found = trials::run(tries.len(), ROOM, work)?;
     Some(found.into_iter().flatten().collect())
 }
 /// Complete a plan that fits one slice, or refuse it.
@@ -366,7 +351,7 @@ fn refine(
     say: &dyn Fn(&str) -> Option<f64>,
 ) -> Option<Plan> {
     // The slices of a picture add up to its height.
-    let mut bench = Bench::new(36864);
+    let mut bench = Bench::new(trials::area(&plan)?);
     let (sps, pps) = plan.parsed()?;
     let run = |bench: &mut Bench, u: &Unit| -> Option<Outcome> {
         let h = u.piece.header(&sps, &pps)?.header;
@@ -443,6 +428,21 @@ fn seams(
     }
     Some(sum)
 }
+/// Score the possible quantizers with a workspace sized to this picture.
+fn curve(
+    units: &[Unit],
+    room: usize,
+    plans: Vec<(i32, Plan)>,
+    test: &(dyn Fn(&Bench) -> f64 + Sync),
+) -> Option<Vec<(i32, f64)>> {
+    let work = |bench: &mut Bench, i: usize| {
+        let (v, p) = &plans[i];
+        Some((*v, seams(bench, units, p, test)?))
+    };
+    let list = trials::run(plans.len(), room, work)?;
+    Some(list.into_iter().flatten().collect())
+}
+
 /// What only shows in the samples, and in pictures that need others.
 fn pictures(
     sample: &Sample,
@@ -531,7 +531,8 @@ fn pictures(
         plan.refs = plan.refs.max(4)
     }
     plan.refs = plan.refs.min(16);
-    let size = plan.cols * plan.rows * 256;
+    let room = trials::area(&plan)?;
+    let size = room * 256;
     let lists = |plan: &Plan, list: &[usize]| {
         let list = list
             .iter()
@@ -559,14 +560,6 @@ fn pictures(
         };
         plan = reel.smoothest(vec![plan, other], Plan::sets, size)?
     }
-    let curve = |plans: Vec<(i32, Plan)>, test: &(dyn Fn(&Bench) -> f64 + Sync)| {
-        let work = |bench: &mut Bench, i: usize| {
-            let (v, p) = &plans[i];
-            Some((*v, seams(bench, units, p, test)?))
-        };
-        let list = index::share(plans.len(), index::threads(), || Bench::new(36864), work)?;
-        Some(list.into_iter().flatten().collect::<Vec<_>>())
-    };
     let [cols, rows] = [plan.cols, plan.rows];
     if !plan.cabac {
         // Another quantizer changes the contrast as a whole. Nothing tells the
@@ -580,7 +573,7 @@ fn pictures(
         plan.qp = told.unwrap_or(usual);
         if told.is_none() {
             let list = (12..=usual).map(|qp| (qp, Plan { qp, ..plan.clone() }));
-            let list = curve(list.collect(), &|b| {
+            let list = curve(units, room, list.collect(), &|b| {
                 measure::clipped(b.plane(0, cols, rows))
             })?;
             let limit = |v: &&(i32, f64)| v.1 < if v.0 == usual { 8e-3 } else { 4e-3 };
@@ -605,11 +598,12 @@ fn pictures(
                 let side = |i| measure::edges(b.plane(i, cols, rows), cols * 8);
                 side(1) + side(2)
             };
-            measure::dip(&curve(list.collect(), &edges)?, 0)
+            measure::dip(&curve(units, room, list.collect(), &edges)?, 0)
         }
     };
     // Lines behind the last ones shown repeat them.
-    let mut bench = Bench::new(36864);
+    index::active()?;
+    let mut bench = Bench::new(room);
     seams(&mut bench, units, &plan, |_| 0.);
     let steps = [16, if plan.frame_only { 16 } else { 32 }];
     let crops = crops([plan.cols * 16, plan.rows * 16], steps);

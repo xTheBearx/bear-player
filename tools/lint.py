@@ -9,6 +9,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = ROOT / "quality" / "clippy.json"
+TOOLCHAIN = "1.101.0"
+CLIPPY = "0.1.101"
+INSTALL = f"rustup toolchain install {TOOLCHAIN} --profile minimal -c clippy"
+
+
+def command():
+    """Use the reviewed Clippy without switching the default compiler."""
+    for prefix in (["rustup", "run", TOOLCHAIN], []):
+        args = [*prefix, "cargo", "clippy"]
+        try:
+            version = subprocess.run(
+                [*args, "--version"], cwd=ROOT, capture_output=True, text=True
+            )
+        except FileNotFoundError:
+            continue
+        banner = version.stdout.split()[:2]
+        if version.returncode == 0 and banner == ["clippy", CLIPPY]:
+            return args
+    return None
 
 
 def diagnostic(message):
@@ -52,8 +71,12 @@ def compare(current, records):
 
 
 def main():
-    args = ["cargo", "clippy", "--locked", "--all-targets"]
-    args.append("--message-format=json")
+    args = command()
+    if args is None:
+        print(f"Clippy {CLIPPY} required. Run {INSTALL}", file=sys.stderr)
+        return 2
+    print(f"Checking with Clippy {CLIPPY}", flush=True)
+    args.extend(["--locked", "--all-targets", "--message-format=json"])
     run = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE)
     locations = {}
     current = warnings(run.stdout.splitlines(), locations)

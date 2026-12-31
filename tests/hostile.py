@@ -152,6 +152,23 @@ def run(program, files, first, count, folder):
     return faults, results
 
 
+def summaries(faults):
+    """Keep every slow case reproducible, including its phase timings."""
+    groups = collections.defaultdict(list)
+    for case, name, text in faults:
+        label = f"{case} {pathlib.Path(name).name}"
+        if text.startswith("SLOW "):
+            yield f"{label} {text}"
+            continue
+        key = text
+        if not text.startswith("PANIC"):
+            key = re.sub(r"\d+ (ms|MiB)|SIZE.*", r"\1", text)
+        groups[key].append(label)
+    for key, cases in sorted(groups.items(), key=lambda g: -len(g[1])):
+        some = ", ".join(cases[:4])
+        yield f"{len(cases):5} {key}\n      {some}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cases", type=int, default=3000)
@@ -181,13 +198,8 @@ def main():
                 found, counts = w.result()
                 faults += found
                 results += counts
-    groups = collections.defaultdict(list)
-    for case, name, text in faults:
-        key = text if text.startswith("PANIC") else re.sub(r"\d+ (ms|MiB)|SIZE.*", r"\1", text)
-        groups[key].append((case, pathlib.Path(name).name, text))
-    for key, cases in sorted(groups.items(), key=lambda g: -len(g[1])):
-        some = ", ".join(f"{c} {n}" for c, n, _ in cases[:4])
-        print(f"{len(cases):5} {key}\n      {some}")
+    for line in summaries(faults):
+        print(line)
     print(f"{options.cases} damaged files, {len(files)} seeds: "
           f"{results['played']} played in part, {results['refused']} refused, {len(faults)} faults")
     sys.exit(bool(faults))

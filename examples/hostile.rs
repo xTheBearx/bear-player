@@ -323,6 +323,21 @@ fn play(path: &Path) -> Result<(usize, usize), String> {
     Ok((pictures, samples))
 }
 
+fn check_limits(time: u64, played: Option<u64>, before: usize) {
+    let peak = PEAK.load(Relaxed).saturating_sub(before) >> 20;
+    if time > 4000 {
+        if let Some(play) = played {
+            let repair = time.saturating_sub(play);
+            println!("! SLOW {time} ms (play {play} ms, repair {repair} ms)")
+        } else {
+            println!("! SLOW {time} ms")
+        }
+    }
+    if peak > 1000 {
+        println!("! LARGE {peak} MiB")
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let folder = PathBuf::from(args.next().expect("folder"));
@@ -383,23 +398,18 @@ fn main() {
         START.store(start.max(1), Relaxed);
         let result = std::panic::catch_unwind(|| {
             let result = play(&path);
+            let played = begin.elapsed().as_millis() as u64 - start;
             if case % 12 == 0 && path.parent() == Some(&folder) {
                 mend(&path, (case % 24 == 0).then_some(&files[i]))
             }
-            result
+            (result, played)
         });
         START.store(0, Relaxed);
         let time = begin.elapsed().as_millis() as u64 - start;
-        let peak = PEAK.load(Relaxed).saturating_sub(before) >> 20;
+        check_limits(time, result.as_ref().ok().map(|v| v.1), before);
         for f in std::mem::take(&mut *FAULTS.lock().unwrap_or_else(|e| e.into_inner())) {
             let caught = if result.is_err() { "" } else { " (caught)" };
             println!("! {f}{caught}")
-        }
-        if time > 4000 {
-            println!("! SLOW {time} ms")
-        }
-        if peak > 1000 {
-            println!("! LARGE {peak} MiB")
         }
         if path.parent() == Some(&folder) {
             let _ = std::fs::remove_file(&path);
@@ -407,7 +417,7 @@ fn main() {
             let _ = std::fs::write(&path, &data[i]);
         }
         // How far it came.
-        match result {
+        match result.map(|v| v.0) {
             Ok(Ok((pictures, samples))) => println!("= {pictures} {samples}"),
             Ok(Err(e)) => println!("- {}", e.lines().next().unwrap_or_default()),
             Err(_) => (),

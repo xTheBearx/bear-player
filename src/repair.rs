@@ -242,6 +242,7 @@ impl Job<'_> {
         // What looks like one kind of data may be another by chance.
         let mut result = Err(NOTHING.into());
         for s in shapes.into_iter().filter(|s| !s.boxed()).take(3) {
+            index::active().ok_or(STOP)?;
             self.depth.reset();
             result = self.other(s, good);
             if result.is_ok() || self.depth.stop() {
@@ -253,11 +254,10 @@ impl Job<'_> {
 
     fn try_shapes(&mut self, shapes: Vec<Shape>) -> Done {
         let mut result = Err(NOTHING.into());
-        // What looks like one kind of data may be another by chance.
-        let mut list: Vec<_> = shapes.into_iter().take(3).map(Some).collect();
-        // Sound alone may leave no trace that is sure.
-        list.push(None);
+        // Try sound alone last, even if no shape was recognized.
+        let list = shapes.into_iter().take(3).map(Some).chain([None]);
         for shape in list {
+            index::active().ok_or(STOP)?;
             self.depth.reset();
             result = match shape {
                 Some(s) if !s.boxed() => self.other(s, None),

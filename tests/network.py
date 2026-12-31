@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 import threading
 
+import network_player
+
 subprocess.run(["cargo","build","--locked","--release","--example","remote"],check=True)
+player = network_player.build()
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp)
     def run(*args):
@@ -143,21 +146,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     BEAR_HLS=f"https://127.0.0.1:{http.server_port}/{name}",
                     BEAR_EXPECT=str(serve / "movie.ts"),
                 )
-                subprocess.run(
-                    [
-                        "cargo",
-                        "test",
-                        "--locked",
-                        "--bin",
-                        "bear-player",
-                        "live_segments",
-                        "--",
-                        "--ignored",
-                    ],
-                    check=True,
-                    env=env,
-                    timeout=90,
-                )
+                player("live_segments", env, 90)
                 assert hits.count("/show1.ts")==1 and hits.count("/show0.ts")==1
                 if name.startswith("adaptive"):
                     assert "/high.m3u8" in hits
@@ -165,25 +154,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert hits.count("/refresh.m3u8")==2
                 assert not list(root.glob("bear-net-*"))
             import rtp_video
-            rtp_video.check(root,run,env)
+            rtp_video.check(root, run, env, player)
             env["BEAR_HLS"]=f"https://127.0.0.1:{http.server_port}/low.m3u8"
             hits.clear()
             env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-            subprocess.run(
-                [
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "--bin",
-                    "bear-player",
-                    "cancel_hls",
-                    "--",
-                    "--ignored",
-                ],
-                check=True,
-                env=env,
-                timeout=30,
-            )
+            player("cancel_hls", env, 30)
             assert hits.count("/show0.ts")==2, hits
             assert not list(root.glob("bear-net-*"))
         finally:

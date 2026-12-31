@@ -19,15 +19,19 @@ export BEAR_DESIGN="$(cd ../bear-design && pwd)"
 python3 -m venv ../player-checks
 . ../player-checks/bin/activate
 python -m pip install -r "$BEAR_DESIGN/tools/requirements-parsers.txt" numpy
-rustup component add clippy rustfmt
+rustup component add rustfmt
+rustup toolchain install 1.101.0 --profile minimal -c clippy
 python tests/local.py --list
 python tests/local.py
 ```
 
 The [developer guide](../DEVELOPMENT.md) lists the SDL, FFmpeg and platform
 prerequisites. Check the summary for skipped steps. The source and lint
-commands below are also useful independently. Run Clippy with Rust 1.101.0
-to reproduce the reviewed warnings. The minimum compiler is still 1.93.0.
+commands below are also useful independently. The minimum build compiler
+is still Rust 1.93.0. The lint command selects Rust 1.101.0 through rustup
+or accepts a matching standalone Clippy 0.1.101. It leaves your default
+compiler unchanged. When that version is absent, the local suite reports
+the missing prerequisite and the standalone lint command exits with code 2.
 
 ```sh
 python tools/code_map.py
@@ -114,7 +118,7 @@ the tracked data. The normal checks never write baselines.
 code and a hash of the primary source text. Multiple targets can emit the
 same warning. The gate counts each source occurrence once, reports new
 locations, and refuses compiler warnings in the baseline. Use
-`cargo clippy --locked --all-targets` to read the diagnostics. Review lint
+`rustup run 1.101.0 cargo clippy --locked --all-targets` to read the diagnostics. Review lint
 changes separately when switching toolchains.
 
 The [PCM comparison](../tests/pcm_reference.py) writes eight deterministic

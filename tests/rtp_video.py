@@ -5,13 +5,26 @@ from functools import partial
 import re
 import socket
 import struct
-import subprocess
 import threading
 import time
 
+FIRST_CLOCK = (65529, 0xFFFFFFF0)  # Sequence number and timestamp.
+FRAME_TICKS = 3600  # 90 kHz at 25 frames per second.
 
-def packets(sets, frames, send, inband):
-    seq = 65529
+
+def send_frame(packet, frame, index):
+    if index == 1 or len(frame) <= 401:
+        packet(frame, index + 1, True)
+        return
+    for pos in range(1, len(frame), 400):
+        end = pos + 400 >= len(frame)
+        flags = (128 if pos == 1 else 0) + (64 if end else 0)
+        header = bytes([(frame[0] & 224) | 28, (frame[0] & 31) | flags])
+        packet(header + frame[pos : pos + 400], index + 1, end)
+
+
+def packets(sets, frames, send, udp_clock=None):
+    seq, stamp = udp_clock or FIRST_CLOCK
 
     def packet(data, i, last):
         nonlocal seq
@@ -21,33 +34,29 @@ def packets(sets, frames, send, inband):
                 128,
                 96 + 128 * last,
                 seq & 65535,
-                (0xFFFFFFF0 + 3600 * i) & 0xFFFFFFFF,
+                (stamp + FRAME_TICKS * i) & 0xFFFFFFFF,
                 19,
             )
             + data
         )
         seq += 1
 
-    if inband:
-        packet(b"\x78" + b"".join(struct.pack(">H", len(s)) + s for s in sets), 0, False)
+    if udp_clock is not None:
+        params = b"".join(struct.pack(">H", len(s)) + s for s in sets)
+        packet(b"\x78" + params, 0, False)
     # Lose an IDR fragment, then supply a complete new IDR.
     packet(bytes([124, 133]) + frames[0][1:32], 0, False)
     seq += 1
     packet(bytes([124, 69]) + frames[0][50:80], 0, True)
     for i, v in enumerate(frames):
-        if i == 1:
-            packet(v, i + 1, True)
-        else:
-            for p in range(1, len(v), 400):
-                end = p + 400 >= len(v)
-                flags = (128 if p == 1 else 0) + (64 if end else 0)
-                if flags == 192:
-                    packet(v, i + 1, True)
-                else:
-                    packet(
-                        bytes([(v[0] & 224) | 28, (v[0] & 31) | flags]) + v[p : p + 400], i + 1, end
-                    )
+        send_frame(packet, v, i)
         time.sleep(0.025)
+    # Include the initial damaged picture when advancing the media clock.
+    return seq & 65535, (stamp + FRAME_TICKS * (len(frames) + 1)) & 0xFFFFFFFF
+
+
+def interleave(conn, channel, payload):
+    conn.sendall(struct.pack(">BBH", 36, channel, len(payload)) + payload)
 
 
 def check_rtsp(test, packets, params):
@@ -83,7 +92,7 @@ def check_rtsp(test, packets, params):
                         f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n{headers}"
                         f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
                     )
-                packets(lambda v: conn.sendall(b"$\0" + struct.pack(">H", len(v)) + v), False)
+                packets(partial(interleave, conn, 0))
 
         thread = threading.Thread(target=rtsp, daemon=True)
         thread.start()
@@ -138,8 +147,7 @@ def check_combined(test, packets, params):
                             f"Content-Length: {len(sdp)}\r\n\r\n{sdp}".encode()
                         )
 
-                    def send(channel, payload):
-                        conn.sendall(struct.pack(">BBH", 36, channel, len(payload)) + payload)
+                    send = partial(interleave, conn)
 
                     for ch, src, stamp in [(5, 19, 3584), (7, 22, 260 - 160 * offset)]:
                         send(ch, struct.pack(">BBHIIIIII", 128, 200, 6, src, 123, 0, stamp, 0, 0))
@@ -161,7 +169,7 @@ def check_combined(test, packets, params):
                                     + struct.pack(">h", 4096 * (i + 1)) * 320,
                                 )
 
-                    packets(combined, False)
+                    packets(combined)
                     if offset < 0:
                         send(
                             6,
@@ -177,6 +185,28 @@ def check_combined(test, packets, params):
             assert verified.is_set()
 
 
+def send_udp(packets, write, stop):
+    # A late listener may first receive a predicted frame. Restarting the
+    # sequence would make the next parameter sets look like old packets.
+    clock = FIRST_CLOCK
+    while not stop.wait(0.2):
+        # Swap two fragments of each complete IDR, across wrap on pass one.
+        swap = (clock[0] + 6) & 65535
+        held = None
+
+        def send(v):
+            nonlocal held
+            if int.from_bytes(v[2:4], "big") == swap:
+                held = v
+                return
+            write(v)
+            if held is not None:
+                write(held)
+                held = None
+
+        clock = packets(send, clock)
+
+
 def check_udp(test, packets):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
@@ -185,21 +215,7 @@ def check_udp(test, packets):
 
     def udp():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            while not stop.wait(0.2):
-                # Swap two fragments in the complete IDR across sequence wrap.
-                held = None
-
-                def send(v):
-                    nonlocal held
-                    if v[2:4] == b"\xff\xff":
-                        held = v
-                        return
-                    sock.sendto(v, dest)
-                    if held is not None:
-                        sock.sendto(held, dest)
-                        held = None
-
-                packets(send, True)
+            send_udp(packets, lambda v: sock.sendto(v, dest), stop)
 
     thread = threading.Thread(target=udp, daemon=True)
     thread.start()
@@ -210,7 +226,7 @@ def check_udp(test, packets):
         thread.join()
 
 
-def check(root, run, env):
+def make_clip(root, run):
     run(
         "ffmpeg",
         "-loglevel",
@@ -234,15 +250,17 @@ def check(root, run, env):
     sets = [v for v in units if v[0] & 31 in [7, 8]]
     frames = [v for v in units if v[0] & 31 in [1, 5]]
     assert len(frames) == 6 and len(sets) == 2
+    return file, sets, frames
+
+
+def check(root, run, env, player):
+    file, sets, frames = make_clip(root, run)
     params = ",".join(base64.b64encode(v).decode() for v in sets)
 
     def test(url, dual=False):
-        subprocess.run(
-            ["cargo", "test", "--locked", "--bin", "bear-player", "video_rtp", "--", "--ignored"],
-            env=dict(env, BEAR_RTP=url, BEAR_EXPECT=str(file), BEAR_DUAL=str(int(dual))),
-            check=True,
-            timeout=35,
-        )
+        settings = dict(env, BEAR_RTP=url, BEAR_EXPECT=str(file))
+        settings["BEAR_DUAL"] = str(int(dual))
+        player("video_rtp", settings, 35)
 
     stream = partial(packets, sets, frames)
     check_rtsp(test, stream, params)

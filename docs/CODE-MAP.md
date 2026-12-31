@@ -15,6 +15,9 @@
 | Add a media type or find a decoder | `src/lib.rs` in `Media::open`, the format reader in `src/demux/` and the codec module below |
 | Resolve playlist entries and subtitles | `src/text.rs` in `parse_playlist` and `subtitles` |
 | Open a network stream | `src/network.rs` in `fetch` and `open` |
+| Test late UDP joins and RTP packet order | `tests/rtp_video.py` and `tests/test_rtp_video.py` |
+| Test menu interactions and media controls | `src/desktop/restless.rs`, `src/desktop/mpris_tests.rs` and `tests/desktop_bus.py` |
+| Investigate slow H.264 repair | `src/repair/avc/trials.rs`, `examples/hostile.rs` and `tests/hostile.py` |
 | Repair an incomplete recording | `src/repair.rs` in `repair`, `src/repair/parts.rs`, `src/repair/scan/units.rs` and `tests/repair_packets.py` |
 | Recover HEVC settings | `src/repair/settings.rs`, `src/repair/hevc.rs` in `search`, `src/repair/hevc/x265.rs` and `tests/repair.py` |
 | Decide HEVC bit depth and save alternatives | `src/repair/depth.rs`, `src/repair/depth/evidence.rs`, `src/hevc/evidence.rs`, `src/desktop/mend.rs` and `tests/repair_depth.py` |
@@ -187,6 +190,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/mend.rs`](../src/desktop/mend.rs) | Repair of a damaged movie, on a thread of its own. |
 | [`src/desktop/mod.rs`](../src/desktop/mod.rs) | Own desktop state, queue operations and file selection for the player. |
 | [`src/desktop/modal.rs`](../src/desktop/modal.rs) | Windows runs a nested message loop while a window is being moved or sized. |
+| [`src/desktop/mpris_tests.rs`](../src/desktop/mpris_tests.rs) | Exercise MPRIS and tray callbacks without a desktop bus. |
 | [`src/desktop/picture.rs`](../src/desktop/picture.rs) | Apply picture geometry, tone controls and display conversions. |
 | [`src/desktop/playlist.rs`](../src/desktop/playlist.rs) | Keep playlist addresses outside the playback queue until the user chooses. |
 | [`src/desktop/restless.rs`](../src/desktop/restless.rs) | Uses the window like somebody in a hurry: opens menus, moves over others, chooses at random, loses the mouse button to another program and comes back. |
@@ -316,6 +320,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/qmf/noise.rs`](../src/qmf/noise.rs) | ISO/IEC 14496-3 SBR complex noise sequence. |
 | [`src/qmf.rs`](../src/qmf.rs) | Synthesis window and offset tables for quadrature mirror filtering. |
 | [`src/range.rs`](../src/range.rs) | Boolean decoder of VP8 (RFC 6386 section 7) and VP9 (section 9.2). |
+| [`src/repair/avc/trials.rs`](../src/repair/avc/trials.rs) | Size H.264 repair workspaces and keep parallel trials in priority order. |
 | [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
 | [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
@@ -476,6 +481,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temporary directory. |
 | [`tests/compat.py`](../tests/compat.py) | Compatibility survey for every claimed codec. |
 | [`tests/conform.py`](../tests/conform.py) | Compare decoded pictures bit for bit with FFmpeg. |
+| [`tests/desktop_bus.py`](../tests/desktop_bus.py) | Check whether this host can start the private desktop test bus. |
 | [`tests/desktop_check.py`](../tests/desktop_check.py) | Generate local A/V cues and record a human desktop playback check. |
 | [`tests/distros.py`](../tests/distros.py) | Install the Linux package on old and new systems and play a film there. |
 | [`tests/dvd_fixture.py`](../tests/dvd_fixture.py) | Minimal unencrypted VMG and VTS tables with a split VOB and two chapters. |
@@ -491,6 +497,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/mpris.sh`](../tests/mpris.sh) | Exercise media keys and the Linux tray in a private D-Bus session. |
 | [`tests/network.py`](../tests/network.py) | Loopback HTTPS, HLS and cleanup checks. |
 | [`tests/network.rs`](../tests/network.rs) | Check remote playback, playlists and streaming with local servers. |
+| [`tests/network_player.py`](../tests/network_player.py) | Build the network test executable before starting loopback deadlines. |
 | [`tests/partial.py`](../tests/partial.py) | Play files with missing parts and compare them with the whole ones. |
 | [`tests/partial.rs`](../tests/partial.rs) | Files of which parts have not arrived yet: zeros in place of the data, or an end that is too early. |
 | [`tests/pcm_reference.py`](../tests/pcm_reference.py) | Compare seeded PCM vectors with exact, independently scaled sample pairs. |
@@ -508,7 +515,11 @@ changing an opening description. Edit the source for changes below.
 | [`tests/stumble.py`](../tests/stumble.py) | Play difficult Matroska files on a player that stumbles, and see whether it ever stands still. |
 | [`tests/surround.rs`](../tests/surround.rs) | Films with more than two channels keep them all, next to the stereo mix. |
 | [`tests/sync.py`](../tests/sync.py) | Check synchronized flashes and pulses through the indexed player and test oracle. |
+| [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
+| [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, warning budgets and PCM checks. |
+| [`tests/test_rtp_video.py`](../tests/test_rtp_video.py) | Check late UDP joins without depending on socket or build timing. |
+| [`tests/test_timings.py`](../tests/test_timings.py) | Check the performance diagnostics for the damaged-file suite. |
 | [`tests/threads.py`](../tests/threads.py) | Play files with different numbers of decoding threads and compare what comes out: pixels, inspector data, field order and lost packets. |
 | [`tests/tray_host.py`](../tests/tray_host.py) | Act as two consecutive Linux tray hosts on the private bus in mpris.sh. |
 | [`tests/video.rs`](../tests/video.rs) | Small video streams whose samples have to match FFmpeg exactly. |

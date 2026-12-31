@@ -60,6 +60,9 @@ impl Reel {
         };
         let (mut good, mut count) = (0, 0);
         for (k, data) in &self.list {
+            if index::active().is_none() {
+                break;
+            }
             // Pictures that need more do not matter for others.
             if *k > rank {
                 continue;
@@ -69,7 +72,7 @@ impl Reel {
                 good += fine as usize;
                 count += 1;
                 // Nothing fits after some failures.
-                if count == limit || count == 2 && good == 0 || index::active().is_none() {
+                if count == limit || count == 2 && good == 0 {
                     break;
                 }
             }

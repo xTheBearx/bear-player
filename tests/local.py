@@ -12,7 +12,12 @@ needed for the comparisons, mingw-w64 for the Windows build and Wine to run it.
 
 import os, pathlib, shutil, subprocess as sp, sys, time
 
+import desktop_bus
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import lint
+
 MSRV = "1.93.0"
 WINDOWS = "x86_64-pc-windows-gnu"
 ARM = "aarch64-unknown-linux-gnu"
@@ -56,7 +61,13 @@ ISOLATED = (
 )
 DESIGN = pathlib.Path(os.getenv("BEAR_DESIGN", ROOT.parent / "bear-design"))
 STEPS = [
-    ("quality tests", [PY, "tests/test_quality.py"], None, True, {}),
+    (
+        "quality tests",
+        [PY, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+        None,
+        True,
+        {},
+    ),
     ("code map", [PY, "tools/code_map.py"], None, True, {}),
     (
         "source standard",
@@ -69,7 +80,7 @@ STEPS = [
     (
         "lint",
         [PY, "tools/lint.py"],
-        None if shutil.which("cargo-clippy") else "Clippy",
+        None if lint.command() else lint.INSTALL,
         False,
         {},
     ),
@@ -117,7 +128,7 @@ STEPS = [
     (
         "desktop bus",
         ["bash", "-c", "cargo build --locked && dbus-run-session -- bash tests/mpris.sh"],
-        None if shutil.which("dbus-run-session") and shutil.which("gdbus") else "D-Bus",
+        desktop_bus.missing(),
         False,
         {},
     ),

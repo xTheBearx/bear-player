@@ -35,6 +35,9 @@ Start with the quick check or run the full suite locally. Use Python 3.10+
 and complete the [checker setup](docs/QUALITY.md#setup) for the full run.
 The quick check includes code-map freshness and the seeded PCM comparison.
 The full run checks the source standard and Clippy, including test targets.
+Clippy uses the reviewed Rust 1.101.0 toolchain independently of the default
+build compiler. Run `rustup toolchain install 1.101.0 --profile minimal -c clippy`
+once. The normal Rust tests still run with 1.93.0 when installed.
 
 ```sh
 python3 tests/local.py --quick
@@ -44,6 +47,9 @@ python3 tests/local.py
 The quick check covers formatting, unit tests, release builds and selected file checks. The full suite adds FFmpeg comparisons, an ARM64 check, a Windows build with mingw-w64 and Windows tests under Wine. Steps with missing tools are reported as skipped.
 
 Use `python3 tests/local.py --list` to list checks or `python3 tests/local.py windows` to run a subset. Each step writes its output to `target/local`.
+
+The quality tests discover the Python regressions under `tests/test_*.py`.
+Run them directly with `python3 -m unittest discover -s tests -p 'test_*.py'`.
 
 The steps can also be run directly. Set `SDL_AUDIODRIVER=dummy` to exercise transport without speakers. The transport test covers SDL file and text drops, the output menu, delayed caption reads, bookmarks and queue switching. It also checks the track details and playback clock after every crossfade setting.
 
@@ -68,6 +74,19 @@ later cases consume streams made by earlier ones. See the
 [WMA table guide](docs/WMA-TABLES.md) for coefficient checks.
 
 `tests/quick.py` compares films that start before they have been read completely with a complete reading, picture by picture, for each container that can do so. `tests/stumble.py` checks for stalls during delayed playback of intact and damaged Matroska files. `tests/restless.py` exercises menus and application switching, checking that the window stays responsive and playback continues.
+
+Run `python3 tests/restless.py --first 3 --seeds 1` to repeat the GUI
+scenario that selected **File → Scan before playback**. The driver exercises
+the toggle and restores the test session's initial setting before reopening
+its generated clip. This keeps the playback check independent of ClamAV.
+The installed player still blocks a file if a requested scan cannot run.
+
+Run `python3 tests/network.py` for local HTTPS, HLS, RTSP and RTP playback.
+The driver builds the test executable once before starting any playback
+deadlines. The UDP sender repeats a short clip so a late listener can receive the next
+complete keyframe. Sequence numbers and the 90 kHz timestamp continue across
+repetitions, including wraparound. The fixture still drops and reorders
+packets. `tests/test_rtp_video.py` checks those properties without a socket.
 
 Run `python tests/av1_matrix.py --full` for 36 generated AV1 sequences with and without encoder lookahead. This optional test needs FFmpeg with libaom and 8-, 10- and 12-bit encoding. It compares 720 displayed frames and checks indexed seeking. Omit `--full` for the 160×120 subset. Use `--full --delta-lf` for 18 five-frame sequences with adaptive quantization and superblock deblocking adjustments. Use `--motion` for rotation, zoom and pan playback and seek tests.
 
@@ -104,6 +123,19 @@ Run `python3 tests/repair.py` to check recording recovery. See the [repair refer
 
 `python3 tests/hostile.py` damages small files of every kind at random and plays or repairs them. It reports crashes, faults, endless loops, excessive memory and pictures of the wrong size. Give it `--cases` and `--jobs` for a longer run.
 
+Each case over four seconds fails the check. The log lists every slow case
+with the time spent on playback and repair. Repeat one with
+`python3 tests/hostile.py --first 228 --cases 1 --jobs 1` using the same
+seed files and FFmpeg setup. Compare it with the default parallel run.
+The repair check still requests cancellation after 1.5 seconds.
+
+H.264 repair budgets parallel scratch space for four full-size trial
+pictures. Once the geometry is known, it sizes each workspace to the
+candidate, allowing more small trials in parallel. Cancellation is checked
+between candidates and while scoring reference frames. Run
+`cargo test --locked --lib repair::avc::trials` to check the budget,
+candidate order, size limits and cancellation.
+
 ### Graphics and desktop integration
 
 `python3 tests/graphics.py` tests the card of a computer and saves a report in `tests/results/graphics`. It builds the player, draws in small windows with every renderer, and compares the pictures that the card decodes from the videos in `tests/graphics` with those of the processor. It downloads nothing besides what Cargo needs, and the report names the system, processor, cards and drivers, but no user, computer or folder.
@@ -114,6 +146,13 @@ With `python3-gi` installed for the system Python, two simulated tray
 hosts check registration across a host restart, metadata, middle-click
 and scroll commands. The test uses dummy SDL devices. Use the
 [physical check](#physical-desktop-check) for real keys and icon visibility.
+
+The local runner probes a private bus before launching the live check.
+It reports a skip for missing tools or an explicit socket permission
+denial. Other startup errors and failed MPRIS assertions still fail the
+check. The Linux Rust tests exercise the callbacks without a bus, including
+status, metadata, commands, seek units and notifications. Run them with
+`cargo test --locked --bin bear-player desktop::integration::platform::tests`.
 
 ### Physical desktop check
 

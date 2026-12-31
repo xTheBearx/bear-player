@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -79,6 +80,30 @@ class RepairChecks(unittest.TestCase):
                 probe.return_value.stdout = raw
                 with self.subTest(raw=raw), self.assertRaises(ValueError):
                     repair.video_format("test")
+
+
+class LintToolchainTests(unittest.TestCase):
+    @patch("lint.subprocess.run")
+    def test_pinned_toolchain_precedes_the_build_compiler(self, run):
+        pinned = ["rustup", "run", "1.101.0", "cargo", "clippy"]
+        run.return_value = CompletedProcess([], 0, "clippy 0.1.101 (build)")
+        self.assertEqual(lint.command(), pinned)
+        self.assertEqual(run.call_args.args[0], [*pinned, "--version"])
+
+    @patch("lint.subprocess.run")
+    def test_matching_standalone_install_without_rustup(self, run):
+        correct = CompletedProcess([], 0, "clippy 0.1.101")
+        run.side_effect = [FileNotFoundError(), correct]
+        self.assertEqual(lint.command(), ["cargo", "clippy"])
+
+    @patch("lint.subprocess.run")
+    def test_old_compiler_cannot_reinterpret_the_baseline(self, run):
+        missing = CompletedProcess([], 1, "")
+        old = CompletedProcess([], 0, "clippy 0.1.93")
+        run.side_effect = [missing, old]
+        with patch("sys.stderr"):
+            self.assertEqual(lint.main(), 2)
+        self.assertEqual(run.call_count, 2)
 
 
 class QualityTests(unittest.TestCase):

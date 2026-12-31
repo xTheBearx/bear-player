@@ -22,6 +22,8 @@ pub struct Beat {
     pip: bool,
     playing: bool,
     ready: bool,
+    scanning: bool,
+    scan_row: Option<Rect>,
     pos: f64,
     shown: Option<usize>,
     about: String,
@@ -35,24 +37,31 @@ static BEAT: Mutex<Option<Beat>> = Mutex::new(None);
 type Seen = (Vec<std::mem::Discriminant<Menu>>, usize, bool);
 static SEEN: Mutex<Seen> = Mutex::new((vec![], 0, false));
 static OVER: AtomicBool = AtomicBool::new(false);
-/// A film to open, as if it was dropped on the window.
-static DROP: Mutex<Option<String>> = Mutex::new(None);
+/// The generated film and the scan preference it opened with.
+static DROP: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+fn record(menu: Option<Menu>, asking: bool) {
+    let mut seen = SEEN.lock().unwrap();
+    if let Some(menu) = menu.as_ref().map(std::mem::discriminant)
+        && !seen.0.contains(&menu)
+    {
+        seen.0.push(menu)
+    }
+    seen.1 += usize::from(asking && !seen.2);
+    seen.2 = asking;
+}
+
 pub fn beat(p: &mut Player) {
-    if let Some(film) = DROP.lock().unwrap().take() {
+    if let Some((film, scan)) = DROP.lock().unwrap().take() {
+        crate::antivirus::set(scan);
         p.ingest(vec![film.into()], true)
     }
     let mut last = BEAT.lock().unwrap();
     let round = last.as_ref().map_or(0, |b| b.round + 1);
     let m = p.media.as_ref();
-    let mut seen = SEEN.lock().unwrap();
-    if let Some(menu) = p.ui.menu.as_ref().map(std::mem::discriminant)
-        && !seen.0.contains(&menu)
-    {
-        seen.0.push(menu)
-    }
     let asking = p.ui.asking.is_some();
-    seen.1 += usize::from(asking && !seen.2);
-    seen.2 = asking;
+    record(p.ui.menu, asking);
+    let scan = p.ui.buttons.iter().find(|b| matches!(b.1, Action::Scan));
     *last = Some(Beat {
         at: Instant::now(),
         round,
@@ -64,6 +73,8 @@ pub fn beat(p: &mut Player) {
         // A screenshot reopened by the random clicks has a slideshow
         // clock, but only one frame. Reopen the film before testing motion.
         ready: m.is_some_and(|m| m.video && !m.still),
+        scanning: crate::antivirus::enabled(),
+        scan_row: scan.map(|b| b.0),
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
         about: format!(
@@ -91,6 +102,7 @@ struct Hand {
     send: sdl2::event::EventSender,
     window: u32,
     seed: u64,
+    initial_scan: bool,
     mouse: (i32, i32),
     /// What was done last.
     trail: Vec<String>,
@@ -98,6 +110,34 @@ struct Hand {
     /// What goes wrong while it waits.
     fault: Option<String>,
 }
+impl Hand {
+    /// Seed 3 chose Scan before playback. Exercise it on every run.
+    fn toggle_scan(&mut self) {
+        let Some(row) = self.look().scan_row else {
+            self.fault.get_or_insert("Missing scan command".into());
+            return;
+        };
+        let (x, y) = self.mouse;
+        self.go(row.center().x, row.center().y, false);
+        self.button(true);
+        self.button(false);
+        let initial = self.initial_scan;
+        self.until("Scan did not toggle", |b| b.scanning != initial);
+        self.go(x, y, false);
+        self.settle()
+    }
+
+    /// Random menu choices must not change the next replay's prerequisites.
+    fn restore_film(&mut self, film: &str) {
+        let scan = self.initial_scan;
+        let ready = |b: &Beat| b.ready && b.scanning == scan;
+        if !ready(&self.look()) {
+            *DROP.lock().unwrap() = Some((film.into(), scan));
+            self.until("The film does not open", ready)
+        }
+    }
+}
+
 impl Hand {
     fn below(&mut self, n: i32) -> i32 {
         self.seed ^= self.seed << 13;
@@ -199,8 +239,7 @@ impl Hand {
             win_event,
         })
     }
-    /// What went wrong before, each on its own.
-    fn known(&mut self, film: &str) {
+    fn known_menus(&mut self) {
         // Menus follow the mouse, but only while one is open.
         let titles = self.look().titles;
         let at = |i: usize| (titles[i].0.center().x, titles[i].0.center().y);
@@ -215,10 +254,17 @@ impl Hand {
             self.settle();
             self.expect(Some(titles[i].1), "The menu does not follow")
         }
+        self.toggle_scan();
         self.button(true);
         self.button(false);
         self.settle();
         self.expect(None, "The menu does not close");
+    }
+
+    /// What went wrong before, each on its own.
+    fn known(&mut self, film: &str) {
+        self.known_menus();
+        self.restore_film(film);
         // Another program takes the mouse while it holds the seek bar.
         let (left, width, top) = self.look().track;
         self.go(left + width / 3, top + 6, false);
@@ -354,10 +400,7 @@ impl Hand {
             self.settle()
         }
         self.key(K::Backslash);
-        if !self.look().ready {
-            *DROP.lock().unwrap() = Some(film.into());
-            self.until("The film does not open", |b| b.ready)
-        }
+        self.restore_film(film);
         for _ in 0..3 {
             self.settle();
             if !self.look().playing {
@@ -372,14 +415,15 @@ impl Hand {
         })
     }
 }
+fn number(name: &str, default: u64) -> u64 {
+    let text = std::env::var(name).ok();
+    text.map_or(default, |v| v.parse().unwrap())
+}
+
 #[test]
 #[ignore = "takes minutes, see tests/restless.py"]
 fn restless() {
     let film = std::env::var("BEAR_PLAY").expect("BEAR_PLAY names a film");
-    let number = |name, other| {
-        let text = std::env::var(name).ok();
-        text.map_or(other, |v| v.parse::<u64>().unwrap())
-    };
     let (seed, seconds) = (number("BEAR_SEED", 1), number("BEAR_SECONDS", 40));
     let (mut p, c, ctx, font) = crate::initialize().unwrap();
     p.ingest(vec![film.clone().into()], true);
@@ -388,6 +432,7 @@ fn restless() {
         send: events.event_sender(),
         window: c.window().id(),
         seed: seed.wrapping_mul(0x9e3779b97f4a7c15) | 1,
+        initial_scan: crate::antivirus::enabled(),
         mouse: (0, 0),
         trail: vec![],
         worst: Duration::ZERO,
