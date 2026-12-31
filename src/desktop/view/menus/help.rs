@@ -32,7 +32,7 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             items.push((VERSION.into(), Keep, false));
             items.push(("GNU GPL version 3 or later".into(), Keep, false));
         }
-        M::Updates => update_rows(&p.ui, items),
+        M::Updates => return update_rows(&p.ui, items),
         _ => unreachable!("not a Help menu"),
     }
     if menu != M::Help {
@@ -64,10 +64,18 @@ fn update_rows(ui: &Desktop, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     item(concat!("Installed   ", env!("CARGO_PKG_VERSION")), Keep);
     item(&ui.updates.message, Keep);
-    if ui.updates.tag().is_some() {
-        item("Open installer and quit", InstallUpdate);
+    if let Some(percent) = ui.updates.percent() {
+        item(&format!("{percent} % · Verification follows"), Keep);
     }
-    if !ui.updates.busy() {
+    if ui.updates.installing() {
+        return;
+    }
+    if ui.updates.tag().is_some() {
+        item("Download and verify", DownloadUpdate);
+    } else if ui.updates.ready() {
+        item("Install and quit", InstallUpdate);
+    } else if !ui.updates.busy() {
         item("Check again", CheckUpdate);
     }
+    item("Cancel    Esc", Hide);
 }

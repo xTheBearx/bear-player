@@ -16,7 +16,7 @@ pub(super) fn rows(menu: M, p: &Player, items: &mut Vec<Row>) {
         M::Continue => history(&p.ui, items, true),
         M::Play => play_rows(p, items),
         M::Name | M::Search | M::AddTo | M::Bookmark => {
-            input(menu, &p.ui, items);
+            input(menu, items);
         }
         _ => unreachable!("expected a queue menu"),
     }
@@ -32,10 +32,19 @@ fn tabs(p: &Player, items: &mut Vec<Row>) {
     }
     items.push((String::new(), Keep, false));
     items.push(("New queue    Ctrl+T".into(), Tab(None), false));
+    if ui.lib.can_reopen() {
+        items.push(("Reopen queue    Ctrl+Shift+T".into(), ReopenTab, false));
+    }
 }
 
 fn library(ui: &Desktop, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
+    if ui.lib.can_undo(false) {
+        item("Undo    Ctrl+Z", Revision(false));
+    }
+    if ui.lib.can_undo(true) {
+        item("Redo    Ctrl+Y", Revision(true));
+    }
     item("Sort and filter    ›", Beside(Side::Sort));
     item("Save as playlist…    Ctrl+S", Dialog(D::Save));
     item("Saved playlists    ›", Beside(Side::Saved));
@@ -73,7 +82,7 @@ fn saved(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
     }
 }
 
-fn input(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
+fn input(menu: M, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
         M::AddTo => {
@@ -82,14 +91,11 @@ fn input(menu: M, ui: &Desktop, items: &mut Vec<Row>) {
             item("Network address…", AddAddress);
         }
         M::Search => {
-            item(&format!("Filter   {}_", ui.lib.query), Hide);
-            item("Enter to apply · Escape to clear", Hide);
+            item("Filter", Field);
+            item("Esc clears the filter, then closes it", Keep);
         }
         M::Name | M::Bookmark => {
-            item(
-                &format!("Name    {}_", ui.lib.input),
-                Store(menu == M::Bookmark),
-            );
+            item("Name", Field);
             item("Save    Enter", Store(menu == M::Bookmark));
         }
 
@@ -172,4 +178,27 @@ fn repeat(p: &Player, items: &mut Vec<Row>) {
     items.push(("Shuffle    X".into(), Key(K::X), ui.shuffle));
     items.push(choices::row(p, Kind::Repeat));
     items.push(("Skip missing parts".into(), SkipMissing, ui.history.skip));
+}
+
+pub(super) fn question(lib: &library::Library) -> Vec<Row> {
+    use library::Decision;
+    let mut items = Vec::new();
+    if let Some((question, count)) = lib.question() {
+        items.push((question.into(), Keep, false));
+        if lib.saving {
+            items.push(("Waiting for the playlist save…".into(), Keep, false));
+        } else if count > 0 {
+            items.push((
+                format!("Save all ({count})"),
+                Resolve(Decision::Save),
+                false,
+            ));
+            items.push(("Discard changes".into(), Resolve(Decision::Discard), false));
+        } else {
+            let remove = Resolve(Decision::Discard);
+            items.push(("Delete permanently".into(), remove, false));
+        }
+    }
+    items.push(("Cancel    Esc".into(), Hide, false));
+    items
 }

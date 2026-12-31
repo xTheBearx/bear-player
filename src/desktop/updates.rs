@@ -3,11 +3,11 @@
 use super::signature;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Read, Write},
-    process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
-};
+use std::io::Write;
+use std::process::Command;
+use std::sync::mpsc::Sender;
+mod transfer;
+use transfer::{Task, Worker};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "xTheBearx/bear-player";
@@ -79,51 +79,6 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
         digest: digest.into(),
     }))
 }
-fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut child = bear_player::system::program("curl")
-        .args([
-            "--disable",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "-fsSL",
-            "--write-out",
-            "%{http_code}",
-            "--max-redirs",
-            "5",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "120",
-            "--user-agent",
-            concat!("Bear-Player/", env!("CARGO_PKG_VERSION")),
-            url,
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Cannot start curl")?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .unwrap()
-        .take(limit + 4)
-        .read_to_end(&mut bytes);
-    let status = child.wait().map_err(|_| "GitHub request failed")?;
-    if status.code() == Some(22) && bytes == b"404" && url.ends_with("/releases/latest") {
-        return Err("No stable release published");
-    }
-    if !status.success()
-        || read.is_err()
-        || bytes.len() as u64 > limit + 3
-        || !bytes.ends_with(b"200")
-    {
-        return Err("GitHub request failed");
-    }
-    bytes.truncate(bytes.len() - 3);
-    Ok(bytes)
-}
 impl Release {
     fn verify(&self, bytes: &[u8]) -> Result<()> {
         if bytes.len() as u64 != self.size
@@ -144,9 +99,9 @@ impl Release {
             .map(|_| ())
             .ok_or("Wrong signature. The update was not installed")
     }
-    fn install(self) -> Result<Event> {
+    fn download(&self, worker: &Worker) -> Result<Event> {
         let get = |name: &str, limit| {
-            fetch(
+            worker.fetch(
                 &format!(
                     "https://github.com/{REPO}/releases/download/{}/{name}",
                     self.tag
@@ -156,15 +111,22 @@ impl Release {
         };
         let list = get(signature::NAME, 64 * 1024)?;
         self.vouched(&list, signature::PUBLISHER)?;
+        worker.report(Event::Downloading(self.size))?;
         let bytes = get(&self.name, self.size)?;
+        worker.report(Event::Verifying)?;
         self.verify(&bytes)?;
+        worker.handoff()?;
+        self.launch(&bytes)
+    }
+
+    fn launch(&self, bytes: &[u8]) -> Result<Event> {
         let dir = tempfile::Builder::new()
             .prefix("bear-update-")
             .tempdir()
             .map_err(|_| "Cannot create update folder")?;
         let path = dir.path().join(&self.name);
         std::fs::File::create_new(&path)
-            .and_then(|mut f| f.write_all(&bytes))
+            .and_then(|mut f| f.write_all(bytes))
             .map_err(|_| "Cannot save installer")?;
         #[cfg(windows)]
         Command::new(&path)
@@ -186,66 +148,166 @@ impl Release {
 }
 enum Event {
     Checked(Option<Release>),
+    Downloading(u64),
+    Verifying,
+    Ready(Sender<()>),
     Started,
 }
+
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Checking,
+    Offered(Release),
+    Preparing,
+    Downloading(u64),
+    Verifying,
+    Ready(Sender<()>),
+    Installing,
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
     pub message: String,
-    offer: Option<Release>,
-    pending: Option<Receiver<Result<Event>>>,
+    stage: Stage,
+    pending: Option<Task>,
 }
+
 impl Updates {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
     pub fn tag(&self) -> Option<&str> {
-        self.offer.as_ref().map(|r| r.tag.as_str())
+        match &self.stage {
+            Stage::Offered(r) => Some(&r.tag),
+            _ => None,
+        }
     }
-    fn start(&mut self, f: impl FnOnce() -> Result<Event> + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(f());
-        });
+    pub fn ready(&self) -> bool {
+        matches!(self.stage, Stage::Ready(_))
+    }
+    pub fn installing(&self) -> bool {
+        matches!(self.stage, Stage::Installing)
+    }
+    pub fn percent(&self) -> Option<usize> {
+        let Stage::Downloading(total) = self.stage else {
+            return None;
+        };
+        let received = self.pending.as_ref()?.bytes() as u64;
+        Some((100 * received / total).min(100) as usize)
+    }
+    pub fn cancel(&mut self) {
+        if !self.installing() {
+            *self = Self::default();
+        }
+    }
+    fn begin(&mut self, stage: Stage, label: &str, task: Result<Task>) {
+        match task {
+            Ok(job) => {
+                self.pending = Some(job);
+                self.stage = stage;
+                self.message = label.into();
+            }
+            Err(e) => self.message = e.into(),
+        }
     }
     pub fn check(&mut self) {
         if self.busy() {
             return;
         }
-        self.offer = None;
-        self.message = "Checking GitHub…".into();
-        self.start(|| {
-            let bytes = fetch(
+        self.cancel();
+        let task = Task::start(|worker| {
+            let bytes = worker.fetch(
                 &format!("https://api.github.com/repos/{REPO}/releases/latest"),
                 2 * 1024 * 1024,
             )?;
             parse(&bytes, CURRENT).map(Event::Checked)
-        })
+        });
+        self.begin(Stage::Checking, "Checking GitHub…", task);
+    }
+    pub fn download(&mut self) {
+        if self.busy() {
+            return;
+        }
+        if let Stage::Offered(r) = std::mem::take(&mut self.stage) {
+            let task = Task::start(move |worker| r.download(worker));
+            self.begin(Stage::Preparing, "Checking signature…", task);
+        }
     }
     pub fn install(&mut self) {
-        if let Some(r) = self.offer.take() {
-            self.message = "Downloading and verifying…".into();
-            self.start(move || r.install())
+        if let Stage::Ready(decision) = &self.stage {
+            if decision.send(()).is_ok() {
+                self.stage = Stage::Installing;
+                self.message = "Opening installer…".into();
+            } else {
+                self.cancel();
+                self.message = "Update interrupted".into();
+            }
         }
     }
     pub fn poll(&mut self) -> Option<bool> {
-        let result = match self.pending.as_ref()?.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return None,
-            Err(_) => Err("Update interrupted"),
-        };
-        self.pending = None;
-        self.message = match result {
+        let event = self.pending.as_ref()?.receive()?;
+        match event {
+            Ok(Event::Downloading(total)) => {
+                self.stage = Stage::Downloading(total);
+                self.message = "Downloading update…".into();
+            }
+            Ok(Event::Verifying) => {
+                self.stage = Stage::Verifying;
+                self.message = "Verifying download…".into();
+            }
+            Ok(Event::Ready(decision)) => {
+                self.stage = Stage::Ready(decision);
+                self.message = "Verified. Ready to install.".into();
+            }
+            completed => return Some(self.finish(completed)),
+        }
+        Some(false)
+    }
+    fn finish(&mut self, event: Result<Event>) -> bool {
+        let started = matches!(event, Ok(Event::Started));
+        let installed = self.installing() && started;
+        *self = Self::default();
+        self.message = match event {
             Ok(Event::Checked(Some(release))) => {
                 let msg = format!("Available   {}", release.tag);
-                self.offer = Some(release);
+                self.stage = Stage::Offered(release);
                 msg
             }
             Ok(Event::Checked(None)) => "Bear Player is up to date".into(),
-            Ok(Event::Started) => return Some(true),
+            Ok(Event::Started) if installed => "Installer opened".into(),
             Err(e) => e.into(),
+            _ => "Unexpected update reply".into(),
         };
-        Some(false)
+        installed
+    }
+}
+
+impl super::Player {
+    pub(super) fn update_action(&mut self, action: super::Action) {
+        use super::Action::{CheckUpdate, DownloadUpdate, InstallUpdate};
+        self.ui.menu = Some(super::Menu::Updates);
+        match action {
+            CheckUpdate => self.ui.updates.check(),
+            DownloadUpdate => self.ui.updates.download(),
+            InstallUpdate => self.request_install(),
+            _ => unreachable!("expected an update command"),
+        }
+    }
+
+    pub(super) fn request_install(&mut self) {
+        if self.ui.updates.ready() && self.confirm_exit(true) {
+            self.ui.updates.install();
+        }
+    }
+
+    pub(super) fn poll_update(&mut self) -> Option<bool> {
+        use super::Menu::{Updates, Unsaved};
+        if !matches!(self.ui.menu, Some(Updates | Unsaved)) {
+            self.ui.updates.cancel();
+        }
+        self.ui.updates.poll()
     }
 }
 
@@ -325,14 +387,72 @@ mod tests {
         let mut u = Updates::default();
         u.install();
         assert!(!u.busy());
-        let (tx, rx) = mpsc::channel();
-        u.pending = Some(rx);
-        tx.send(Ok(Event::Checked(
-            parse(fixture().to_string().as_bytes(), "0.1.0").unwrap(),
-        )))
-        .unwrap();
-        assert_eq!(u.poll(), Some(false));
+        let reply = parse(fixture().to_string().as_bytes(), "0.1.0").unwrap();
+        let job = Task::start(move |_| Ok(Event::Checked(reply)));
+        u.pending = Some(job.unwrap());
+        assert!(!next(&mut u));
         assert_eq!(u.tag(), Some("v0.10.0"));
         assert!(!u.busy());
+    }
+
+    fn next(u: &mut Updates) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(v) = u.poll() {
+                return v;
+            }
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        }
+    }
+
+    fn fake(u: &mut Updates) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = Task::start(move |worker| {
+            worker.report(Event::Downloading(3))?;
+            worker.report(Event::Verifying)?;
+            worker.handoff()?;
+            tx.send(()).unwrap();
+            Ok(Event::Started)
+        });
+        u.begin(Stage::Checking, "Checking…", task);
+        rx
+    }
+
+    #[test]
+    fn closing_at_each_stage_drops_every_late_reply() {
+        let limit = std::time::Duration::from_secs(5);
+        for n in 0..=3 {
+            let mut u = Updates::default();
+            let old = fake(&mut u);
+            for _ in 0..n {
+                assert!(!next(&mut u));
+            }
+            assert_eq!(u.ready(), n == 3);
+            u.cancel();
+            u.install();
+            assert_eq!(u.poll(), None);
+            assert_eq!(
+                old.recv_timeout(limit),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_final_handoff_can_exit() {
+        let mut u = Updates::default();
+        let started = fake(&mut u);
+        for _ in 0..3 {
+            u.install();
+            assert!(!next(&mut u));
+        }
+        assert!(u.ready());
+        u.install();
+        u.install();
+        assert!(u.installing());
+        assert!(next(&mut u));
+        assert_eq!(started.into_iter().count(), 1);
+        assert_eq!(u.poll(), None);
     }
 }

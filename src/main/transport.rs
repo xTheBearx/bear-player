@@ -3,7 +3,7 @@
 use super::*;
 
 impl Player {
-    pub(super) fn tick(&mut self, dt: f64) -> Result<(), String> {
+    pub(super) fn tick(&mut self, dt: f64) -> Result<(), engine::Failure> {
         self.poll_open();
         self.ui.behind = false;
         if !self.compare_ready() || !self.output_ready() {
@@ -15,7 +15,7 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
-        if !m.poll(self.pos)? {
+        if !m.frame_ready(self.pos)? {
             self.audio.pause();
             return Ok(());
         }
@@ -172,7 +172,7 @@ impl Player {
         }
     }
 
-    fn finish_tick(&mut self, previous: f64) -> Result<(), String> {
+    fn finish_tick(&mut self, previous: f64) -> Result<(), engine::Failure> {
         if let [Some(a), Some(b)] = self.marks
             && self.pos + 1e-9 >= b
         {
@@ -187,7 +187,7 @@ impl Player {
         let Some(m) = &mut self.media else {
             return Ok(());
         };
-        if self.pos < m.duration() && !m.poll(self.pos)? {
+        if self.pos < m.duration() && !m.frame_ready(self.pos)? {
             self.pos = previous;
             self.audio.pause();
             self.ui.behind = false;

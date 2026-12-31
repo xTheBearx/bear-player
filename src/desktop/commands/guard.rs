@@ -11,6 +11,7 @@ pub(super) fn stale(action: Action, menu: Option<Menu>) -> bool {
         Action::Scan => menu != Some(Menu::Files),
         Action::Decode => menu != Some(Menu::Video),
         Consent(id, _) | CancelDecoder(id) => menu != Some(Decoder(id)),
+        Action::InstallUpdate | Action::DownloadUpdate => menu != Some(Updates),
         Action::CheckUpdate => !matches!(menu, Some(Help | Updates)),
         Action::Repair(choice) => !choice.shown(menu),
         _ => false,

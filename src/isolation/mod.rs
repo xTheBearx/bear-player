@@ -164,17 +164,18 @@ impl Session {
         limit: Duration,
         cancel: &Arc<AtomicBool>,
         run: impl FnOnce(&mut dyn Write, &mut dyn Read) -> io::Result<T>,
-    ) -> Result<T, String> {
+    ) -> Result<T, crate::engine::Failure> {
+        use crate::engine::Failure;
         *self.active.lock().unwrap() = Some((Instant::now() + limit, cancel.clone()));
         let result = run(&mut self.send, &mut self.recv);
         *self.active.lock().unwrap() = None;
         if cancel.load(Ordering::Relaxed) {
-            return Err("Open cancelled".into());
+            return Err(Failure::Cancelled);
         }
         if self.timeout.load(Ordering::Acquire) {
-            return Err("The decoder exceeded its time limit".into());
+            return Err(Failure::Timeout);
         }
-        result.map_err(|e| format!("Isolated decoder stopped: {e}"))
+        result.map_err(|e| Failure::Stopped(format!("Isolated decoder stopped: {e}")))
     }
 }
 impl Drop for Session {

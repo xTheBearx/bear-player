@@ -3,6 +3,8 @@
 use super::*;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+mod failure;
+pub(crate) use failure::Failure;
 pub(crate) mod isolated;
 mod metadata;
 mod pictures;
@@ -104,7 +106,7 @@ struct Chunk {
     elapsed: Duration,
     last: bool,
 }
-type Output = Result<Chunk, String>;
+type Output = Result<Chunk, Failure>;
 struct Seek {
     delay: i64,
     time: f64,
@@ -155,7 +157,7 @@ pub struct Playback {
     pub dropped: u64,
     pub recovered: u64,
     end: bool,
-    failure: Option<String>,
+    failure: Option<Failure>,
     pub video: bool,
     pub live: bool,
     pub still: bool,
@@ -368,7 +370,7 @@ impl Playback {
                     }));
                     let result = result.unwrap_or_else(|_| Err("The decoder failed".into()));
                     if let Err(e) = result {
-                        let _ = job.output.send(Err(e));
+                        let _ = job.output.send(Err(e.into()));
                     }
                 }
             })
@@ -499,6 +501,12 @@ impl Playback {
     }
     /// Buffer ahead of the mix cursor, keeping PCM back to the audible time.
     pub fn poll_retaining(&mut self, time: f64, audible: f64) -> Result<bool, String> {
+        Ok(self.poll_frames(time, audible)?)
+    }
+    pub(crate) fn frame_ready(&mut self, time: f64) -> Result<bool, Failure> {
+        self.poll_frames(time, time)
+    }
+    fn poll_frames(&mut self, time: f64, audible: f64) -> Result<bool, Failure> {
         let played = (time * self.rate as f64) as usize;
         self.receive_pending(played)?;
         let target = self.timeline.frame(time, self.fps);
@@ -525,7 +533,7 @@ impl Playback {
         Ok(ready)
     }
 
-    fn receive_pending(&mut self, played: usize) -> Result<(), String> {
+    fn receive_pending(&mut self, played: usize) -> Result<(), Failure> {
         while self.failure.is_none()
             && !self.end
             && self.queue.len() < self.capacity
@@ -538,7 +546,10 @@ impl Playback {
                     break;
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(_) => return Err("Decode worker stopped unexpectedly".into()),
+                Err(_) => {
+                    let message = "Decode worker stopped unexpectedly";
+                    return Err(Failure::Stopped(message.into()));
+                }
             };
             self.accept(chunk);
         }

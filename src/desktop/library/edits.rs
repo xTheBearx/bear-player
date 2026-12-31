@@ -1,0 +1,160 @@
+//! Bounded per-queue undo, redo and reopening a recently closed tab.
+
+use super::*;
+use std::collections::VecDeque;
+
+const MAX_STEPS: usize = 32;
+const MAX_PATHS: usize = 100_000;
+const MAX_CLOSED: usize = 8;
+
+#[derive(Default)]
+pub(super) struct Edits {
+    current: u64,
+    saved: u64,
+    next: u64,
+    past: VecDeque<State>,
+    future: VecDeque<State>,
+}
+
+struct State {
+    paths: Vec<PathBuf>,
+    index: usize,
+    revision: u64,
+}
+
+impl Edits {
+    pub(super) fn dirty(&self) -> bool {
+        self.current != self.saved
+    }
+
+    pub(super) fn saved(&mut self) {
+        self.saved = self.current;
+    }
+
+    pub(super) fn record(&mut self, paths: &[PathBuf], index: usize) {
+        self.past.push_back(State {
+            paths: paths.to_owned(),
+            index,
+            revision: self.current,
+        });
+        self.future.clear();
+        self.next = self.next.wrapping_add(1);
+        self.current = self.next;
+        let mut count = self.past.iter().map(|v| v.paths.len()).sum::<usize>();
+        while self.past.len() > MAX_STEPS || count > MAX_PATHS && self.past.len() > 1 {
+            count -= self.past.pop_front().unwrap().paths.len();
+        }
+    }
+
+    fn move_to(&mut self, redo: bool, paths: &mut Vec<PathBuf>, idx: &mut usize) -> bool {
+        let (from, to) = if redo {
+            (&mut self.future, &mut self.past)
+        } else {
+            (&mut self.past, &mut self.future)
+        };
+        let Some(mut state) = from.pop_back() else {
+            return false;
+        };
+        std::mem::swap(paths, &mut state.paths);
+        std::mem::swap(idx, &mut state.index);
+        std::mem::swap(&mut self.current, &mut state.revision);
+        to.push_back(state);
+        true
+    }
+}
+
+impl Library {
+    pub(in crate::desktop) fn replaced(&mut self) {
+        self.edits = Default::default();
+    }
+
+    pub(in crate::desktop) fn edited(&self) -> bool {
+        self.edits.dirty()
+    }
+
+    pub(in crate::desktop) fn can_undo(&self, redo: bool) -> bool {
+        if redo {
+            !self.edits.future.is_empty()
+        } else {
+            !self.edits.past.is_empty()
+        }
+    }
+
+    pub(in crate::desktop) fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    pub(super) fn remember_closed(&mut self, tab: Tab) {
+        if self.closed.len() >= MAX_CLOSED {
+            self.closed.remove(0);
+        }
+        self.closed.push(tab);
+    }
+}
+
+impl Player {
+    pub(in crate::desktop) fn record_edit(&mut self) {
+        self.ui.lib.edits.record(&self.list, self.idx);
+    }
+
+    pub(in crate::desktop) fn revision(&mut self, redo: bool) {
+        let before = self.list.get(self.idx).cloned();
+        let running = self.playing;
+        let edits = &mut self.ui.lib.edits;
+        if !edits.move_to(redo, &mut self.list, &mut self.idx) {
+            return;
+        }
+        self.ui.offset = 0;
+        self.reset_order();
+        if self.list.is_empty() {
+            self.clear();
+        } else if before.as_ref() != self.list.get(self.idx) {
+            self.load(self.idx);
+            self.playing &= running;
+        }
+    }
+
+    pub(in crate::desktop) fn reopen_queue(&mut self) {
+        if let Some(tab) = self.ui.lib.closed.pop() {
+            self.switch_tab(None);
+            self.show_tab(self.ui.lib.place, tab);
+        }
+    }
+
+    pub(super) fn park_current(&mut self) -> Tab {
+        let lib = &mut self.ui.lib;
+        Tab {
+            name: lib.title().to_string(),
+            paths: std::mem::take(&mut self.list),
+            idx: self.idx,
+            position: lib
+                .pending
+                .take()
+                .or_else(|| self.media.as_ref().filter(|m| !m.live).map(|_| self.pos)),
+            offset: self.ui.offset,
+            query: std::mem::take(&mut lib.query),
+            filter: lib.filter,
+            edits: std::mem::take(&mut lib.edits),
+        }
+    }
+}
+
+#[test]
+fn revisions_keep_duplicate_indices_and_discard_a_redo_branch() {
+    let mut changes = Edits::default();
+    let mut paths = vec![PathBuf::from("A"); 3];
+    let mut idx = 2;
+    changes.record(&paths, idx);
+    paths.remove(0);
+    idx = 1;
+    changes.saved();
+    assert!(changes.move_to(false, &mut paths, &mut idx));
+    assert_eq!((idx, paths.len()), (2, 3));
+    assert!(changes.dirty());
+    assert!(changes.move_to(true, &mut paths, &mut idx));
+    assert!(!changes.dirty());
+    assert!(changes.move_to(false, &mut paths, &mut idx));
+    changes.record(&paths, idx);
+    assert!(changes.dirty());
+    assert!(!changes.move_to(true, &mut paths, &mut idx));
+}

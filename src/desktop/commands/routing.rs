@@ -2,7 +2,7 @@
 use super::*;
 use Action as A;
 use Action::{Audio, Browse, Channels, Connect, Device};
-use Action::{Beside, Keep, Line, Playlist, Scan, Slide};
+use Action::{Beside, Field, Keep, Line, Playlist, Scan, Slide};
 
 type Output = Result<(), String>;
 type Previous = (Option<Menu>, usize);
@@ -50,10 +50,12 @@ impl Player {
         (old, page): Previous,
     ) -> Result<(), String> {
         match a {
-            Playlist(_) | Scan | Keep | Slide(_) | Line | Beside(_) => {
+            Playlist(_) | Scan | Field | Keep | Slide(_) | Line | Beside(_) => {
                 self.menu_action(a, old, page)
             }
-            A::Tab(_)
+            A::Revision(_)
+            | A::ReopenTab
+            | A::Tab(_)
             | A::CloseTab(_)
             | A::Sort(_)
             | A::Watch
@@ -92,9 +94,10 @@ impl Player {
             A::Group(_)
             | A::FileType(_)
             | A::ResetSelection
-            | A::ApplyDefaults
-            | A::CheckUpdate
-            | A::InstallUpdate => self.settings_action(a, old),
+            | A::ApplyDefaults => self.settings_action(a, old),
+            A::CheckUpdate | A::DownloadUpdate | A::InstallUpdate => {
+                self.update_action(a);
+            }
             _ => return self.route_queue(a, c),
         }
         Ok(())
@@ -115,7 +118,7 @@ impl Player {
             A::Recovery => self.session_toggle(),
             A::RestoreQueue => self.session_restore(),
             A::DiscardQueue => self.session_discard(),
-            A::Drop(i) if i == self.idx => self.action(A::Remove, c)?,
+            A::Drop(i) if i == self.idx => self.queue_action(A::Remove),
             A::Seek | A::Interval | A::Hide | A::Volume => (),
             _ => self.queue_action(a),
         }
@@ -164,7 +167,7 @@ impl Player {
                 self.ui.page = page;
                 self.ui.menu = old
             }
-            Keep | Slide(_) | Line | Beside(_) => {
+            A::Field | Keep | Slide(_) | Line | Beside(_) => {
                 if let Action::Beside(side) = a {
                     self.ui.focus = None;
                     self.ui.beside.select(Some(side))

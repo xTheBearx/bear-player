@@ -390,6 +390,7 @@ pub(in crate::desktop) fn present(
     p.ui.track = track;
     (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
     p.ui.covers = b.covers;
+    p.ui.input_owner = p.ui.menu;
     b.c.present();
     Ok(())
 }

@@ -8,6 +8,9 @@ impl Player {
         let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
         let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
+        if ctrl && shift && k == K::T {
+            return Action::ReopenTab;
+        }
         if ctrl && let Some(action) = self.control_shortcut(k) {
             return action;
         }
@@ -48,7 +51,9 @@ impl Player {
             K::Tab => Action::Tab(Some(self.ui.lib.following())),
             K::N => Action::Menu(Menu::Network),
             K::O => Action::Dialog(Dialog::Open),
-            K::S | K::Y => Action::Dialog(Dialog::Save),
+            K::S => Action::Dialog(Dialog::Save),
+            K::Z | K::Y => Action::Revision(k == K::Y),
+            K::W => Action::CloseTab(self.ui.lib.place()),
             K::D => Action::Dialog(Dialog::Folder),
             K::A => Action::Dialog(Dialog::Add),
             K::E => Action::Menu(Menu::Sound),
@@ -95,6 +100,10 @@ impl Player {
 
     pub(super) fn wheel(&mut self, y: i32, ctrl: bool) -> Option<Action> {
         if y == 0 || self.scroll_menu(y) {
+            return None;
+        }
+        if self.ui.menu.is_some() {
+            self.scroll_panel(y);
             return None;
         }
         if ctrl && self.zoom_wheel(y) {
@@ -158,6 +167,7 @@ impl Player {
 #[cfg(test)]
 pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     shortcut_keys(p);
+    events::dialog_actions(p, c, font);
     let creator = c.texture_creator();
     let mut surface = view::Surface::new(&creator);
     let mut draw = |p: &mut Player, c: &mut WindowCanvas| {

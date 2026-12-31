@@ -291,7 +291,7 @@ fn keeps_playing() {
 }
 
 fn retry_decoder(p: &mut Player) {
-    let error = "Decode worker stopped unexpectedly".to_owned();
+    let error = Failure::Stopped("Worker connection closed".into());
     p.rescue(error.clone());
     assert_eq!(p.pos, 5.);
     p.wait_ready();

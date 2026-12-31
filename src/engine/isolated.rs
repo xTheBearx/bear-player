@@ -311,7 +311,7 @@ fn part(r: &mut dyn Read, pic: Option<Layout>, card: Card) -> ResultIo<Output> {
     let header: Result<Part, String> = read_json(r, MAX_INFO)?;
     let h = match header {
         Ok(h) => h,
-        Err(e) => return Ok(Err(e)),
+        Err(e) => return Ok(Err(e.into())),
     };
     let known = h.news.map(|news| read_news(news, r)).transpose()?;
     let image = match h.image {

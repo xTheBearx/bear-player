@@ -29,13 +29,13 @@ impl Player {
         false
     }
 
-    pub(super) fn prepare_video(&mut self) -> Result<(), String> {
+    pub(super) fn prepare_video(&mut self) -> Result<(), engine::Failure> {
         let card = self.ui.history.card.then_some(self.ui.card);
         self.ui.picture.card = card.is_some_and(|c| c != Card::Nothing);
         let plain = !self.ui.picture.toned() && !self.ui.compare.active();
         let card = card.filter(|_| plain);
         if let Some(m) = self.media.as_mut()
-            && m.poll(self.pos)?
+            && m.frame_ready(self.pos)?
             && !m.frames.is_empty()
         {
             self.ui.health.ready();

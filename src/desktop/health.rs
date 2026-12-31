@@ -139,12 +139,12 @@ fn category(error: &str) -> &'static str {
 }
 
 impl Player {
-    pub(crate) fn restart_decoder(&mut self, error: &str) -> bool {
-        let stopped = error.starts_with("Isolated decoder stopped")
-            || error == "Decode worker stopped unexpectedly"
-            || error == "Decoder stopped"
-            || error == "The decoder exceeded its time limit";
-        if !stopped || self.media.as_ref().is_none_or(|m| m.live) {
+    pub(crate) fn restart_decoder(&mut self, error: &engine::Failure) -> bool {
+        if !self
+            .media
+            .as_ref()
+            .is_some_and(|m| error.restartable(m.live))
+        {
             return false;
         }
         let Some(path) = self.list.get(self.idx).cloned() else {
@@ -156,7 +156,7 @@ impl Player {
             self.playing = false;
             self.media = None;
             self.loader.cancel();
-            self.msg = self.ui.health.failure(error);
+            self.msg = self.ui.health.failure(&error.to_string());
             return true;
         }
         self.ui.rescue.retry = Some(self.pos);

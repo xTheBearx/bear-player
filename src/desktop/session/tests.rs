@@ -168,6 +168,7 @@ pub(in crate::desktop) fn exercise(p: &mut Player, dir: &Path) {
     let path = dir.join("recovery.json");
     interrupt(&path, &files);
     p.ingest(vec![dir.join("c.y4m")], true);
+    p.drain_storage().unwrap();
     p.session_start(true);
     assert_eq!(settle(&mut p.ui.session), None);
     p.session_tick();

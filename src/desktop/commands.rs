@@ -6,13 +6,21 @@ mod routing;
 
 impl Player {
     pub(super) fn action(&mut self, a: Action, c: &mut WindowCanvas) -> Result<(), String> {
-        if guard::stale(a, self.ui.menu) {
+        if self.defer_queue_action(a) || guard::stale(a, self.ui.menu) {
             return Ok(());
         }
         if let Action::Choose(kind, _) = a
             && !self.ui.beside.accepts(kind, self.ui.menu)
         {
             return Ok(());
+        }
+        if matches!(
+            a,
+            Action::Clear | Action::Remove | Action::Drop(_) | Action::Sort(_)
+        ) && !self.list.is_empty()
+        {
+            self.cancel_import();
+            self.record_edit();
         }
         let page = self.ui.page;
         let old = self.ui.menu.take();
@@ -27,6 +35,9 @@ impl Player {
             self.ui.menu = old
         }
         if self.ui.menu != old {
+            self.let_go();
+            self.ui.pressed = false;
+            self.ui.editor = Default::default();
             self.close_preview(old);
             self.ui.beside = Default::default();
             self.ui.focus = None
@@ -37,6 +48,9 @@ impl Player {
     }
 
     fn close_preview(&mut self, old: Option<Menu>) {
+        if old == Some(Menu::Updates) && self.ui.menu.is_none() {
+            self.ui.updates.cancel();
+        }
         if old == Some(Menu::Sound) && self.ui.audition.is_some() {
             self.finish_sound(false)
         }
@@ -47,6 +61,8 @@ impl Player {
 
     fn library_action(&mut self, a: Action) {
         match a {
+            Action::Revision(redo) => self.revision(redo),
+            Action::ReopenTab => self.reopen_queue(),
             Action::Tab(i) => self.switch_tab(i),
             Action::CloseTab(i) => self.close_tab(i),
             Action::Sort(kind) => self.sort_list(kind),
@@ -62,7 +78,7 @@ impl Player {
             }
             Action::Store(bookmark) => {
                 self.msg = match self.save_named(bookmark) {
-                    Ok(()) => "Saved".into(),
+                    Ok(()) => "Saving…".into(),
                     Err(e) => e,
                 };
             }
@@ -318,19 +334,10 @@ impl Player {
             Action::ApplyDefaults if old == Some(Menu::Defaults) => {
                 self.msg = self.ui.defaults.apply();
             }
-            Action::CheckUpdate => {
-                self.ui.updates.check();
-                self.ui.menu = Some(Menu::Updates);
-            }
-            Action::InstallUpdate if old == Some(Menu::Updates) => {
-                self.ui.updates.install();
-                self.ui.menu = old;
-            }
             Action::Group(_)
             | Action::FileType(_)
             | Action::ResetSelection
-            | Action::ApplyDefaults
-            | Action::InstallUpdate => (),
+            | Action::ApplyDefaults => (),
 
             _ => unreachable!("wrong settings_action action"),
         }
@@ -355,19 +362,10 @@ impl Player {
                 self.store()
             }
             Action::Remember(on) => {
-                if let Err(e) = self.ui.history.remember(on) {
-                    self.msg = format!("Settings error · {e}")
-                } else if on {
-                    self.remember()
-                }
+                self.change_recent(on);
                 self.ui.menu = Some(Menu::Recent)
             }
-            Action::Forget => {
-                if let Err(e) = self.ui.history.forget() {
-                    self.msg = e.to_string()
-                }
-            }
-
+            Action::Forget => self.clear_recent(),
             _ => unreachable!("wrong history_action action"),
         }
     }

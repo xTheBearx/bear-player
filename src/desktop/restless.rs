@@ -428,6 +428,7 @@ fn restless() {
     let (seed, seconds) = (number("BEAR_SEED", 1), number("BEAR_SECONDS", 40));
     let (mut p, c, ctx, font) = crate::initialize().unwrap();
     p.ingest(vec![film.clone().into()], true);
+    p.drain_storage().unwrap();
     let events = ctx.event().unwrap();
     let mut hand = Hand {
         send: events.event_sender(),

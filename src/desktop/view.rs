@@ -6,6 +6,7 @@ mod controls;
 mod deep;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
+mod field;
 mod flyout;
 mod menus;
 mod navigator;
@@ -43,6 +44,7 @@ fn dialog_name(menu: Menu) -> Option<&'static str> {
     use Menu::*;
     Some(match menu {
         Network => "Network address",
+        Unsaved => "Confirm changes",
         Playlist => "Open playlist",
         Servers => "Media servers",
         Find => "Find caption text",
@@ -69,7 +71,7 @@ fn other_dialog(menu: Menu) -> Option<&'static str> {
     })
 }
 
-fn modal(menu: Menu) -> bool {
+pub(super) fn modal(menu: Menu) -> bool {
     use Menu::{Defaults, Preferences, Sound, Style};
     let editor = matches!(menu, Preferences(_) | Style | Sound | Defaults);
     editor || dialog_name(menu).is_some()

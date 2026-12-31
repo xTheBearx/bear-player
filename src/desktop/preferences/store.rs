@@ -53,16 +53,14 @@ impl Player {
             keys: keys.collect(),
             hidden: self.ui.preferences.hidden.clone(),
         };
-        let result = serde_json::to_string_pretty(&data)
-            .map_err(std::io::Error::other)
-            .and_then(|s| {
-                if let Some(dir) = path.parent() {
-                    fs::create_dir_all(dir)?;
-                }
-                files::atomic(&path, &s)
-            });
-        if let Err(error) = result {
-            self.msg = format!("Could not save preferences · {error}");
-        }
+        let write = move || {
+            let s = serde_json::to_string_pretty(&data)
+                .map_err(std::io::Error::other)?;
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            files::atomic(&path, &s)
+        };
+        self.store_snapshot(storage::Kind::Preferences, write);
     }
 }

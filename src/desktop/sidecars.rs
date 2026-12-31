@@ -313,6 +313,10 @@ pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
     let manual = dir.join("other.srt");
     fs::write(&manual, "1\n00:00:00,000 --> 00:00:03,000\nManual").unwrap();
     p.ingest(vec![dir.into(), manual.clone()], true);
+    p.drain_storage().unwrap();
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
+    p.action(Action::Resolve(library::Decision::Discard), c)
+        .unwrap();
     p.poll_sidecars();
     assert!(p.ui.captions.is_empty());
     p.wait_ready();
@@ -327,6 +331,7 @@ pub(super) fn exercise(p: &mut Player, dir: &Path, c: &mut WindowCanvas) {
             .position(|(n, _)| n == "a.en.srt")
             .unwrap();
     p.ingest(vec![manual.clone()], false);
+    p.drain_storage().unwrap();
     p.poll_sidecars();
     p.action(Action::Subtitle(i), c).unwrap();
     p.key(K::C);

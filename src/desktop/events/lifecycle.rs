@@ -37,17 +37,21 @@ fn configure(p: &mut Player, portable: bool) {
     if channels != p.audio.wanted() {
         let _ = p.audio.switch(None, channels);
     }
-    if old {
+    if let Some(error) = p.ui.history.problem.take() {
+        p.msg = error;
+    } else if old {
         p.msg = "To keep recently played files, enable Recent".into();
         p.store()
     }
     if let Some(dir) = p.ui.history.file.as_ref().and_then(|p| p.parent()) {
         let _ = bear_player::set_index_directory(dir.join("indexes"));
-        if let Ok(text) = fs::read_to_string(dir.join("bindings.txt")) {
-            match bindings::Bindings::parse(&text) {
+        match files::optional(&dir.join("bindings.txt"), 64 << 10) {
+            Ok(Some(text)) => match bindings::Bindings::parse(&text) {
                 Ok(keys) => p.ui.bindings = keys,
                 Err(e) => p.msg = e,
-            }
+            },
+            Ok(None) => (),
+            Err(e) => p.msg = format!("Repair bindings.txt and restart · {e}"),
         }
     }
 }

@@ -29,7 +29,12 @@ On the [latest release page](https://github.com/xTheBearx/bear-player/releases/l
 
 On Windows you can also download `bear-player.exe` and run it without installing. Installing Bear Player leaves your [default apps](#default-applications) unchanged.
 
-**To update**, choose **Help → Check for updates…** and then **Open installer and quit**. In version 0.6.6, look under **File** instead. Bear Player verifies the download before closing. Confirm the upgrade in the installer. If verification fails, the player stays open. If a release has just appeared, the installers may still be uploading.
+Choose **Help → Check for updates…** and **Download and verify**.
+After verification, choose **Install and quit**. You can cancel the
+download or verification by closing the dialog. If you have edited a queue,
+decide whether to save it before the installer starts. Confirm the upgrade
+in the installer. If verification fails, the player stays open.
+
 
 ## Protection against harmful media files
 
@@ -348,6 +353,12 @@ Drag rows to reorder the queue. Click the cross on a row to remove it from the l
   **All** for the queue or **Off** to stop repeating. Press **R** for
   the next repeat mode.
 
+Queue edits have their own undo history for each tab. You can reopen a
+recently closed queue during the same session. When replacing or closing
+an edited queue, choose whether to save, discard the edits or cancel.
+Cancelling a save leaves your changes open. The player asks before
+clearing Recent or deleting a session recovery record.
+
 ### Resume playback
 
 Choose **Playback → Resume profile** to change how Bear Player uses a
@@ -356,6 +367,15 @@ position. **Movies** backs up 5 seconds and **Audiobooks** backs up 10.
 **Music** and **Photos** start at the beginning. Enable history under
 **Recent** to remember positions between sessions. Opening a bookmark or
 restoring an interrupted queue uses its own saved position.
+
+If the player cannot read your history, it leaves the file untouched.
+Back up and repair `history.txt` in your Bear Player settings folder, then
+enable **Recent** again. Only clear the list if you want to discard it.
+For an unreadable `settings.txt` or `bindings.txt`, close the player,
+back up the file, correct it or move it aside, then restart. The folder is
+`%APPDATA%\bear-player` on Windows and `$XDG_CONFIG_HOME/bear-player`
+on Linux, usually `~/.config/bear-player`. Portable mode uses the
+`bear-player` folder beside the executable.
 
 ### Viewing photos
 

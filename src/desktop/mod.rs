@@ -4,6 +4,7 @@ use bear_player::system::read_text;
 mod cascade;
 mod choices;
 mod commands;
+mod editor;
 mod events;
 mod sound;
 pub use events::run;
@@ -40,6 +41,7 @@ mod preload;
 mod restless;
 mod segment;
 mod session;
+mod storage;
 mod tiles;
 mod viewer;
 use look::Look;
@@ -107,6 +109,7 @@ enum Menu {
     View,
     Play,
     Repeat,
+    Unsaved,
     Defaults,
     Help,
     Diagnostics,
@@ -137,6 +140,7 @@ pub struct Rescue {
 enum Action {
     /// Leaves the menu as it is. In a menu, a heading or a line.
     Keep,
+    Field,
     Slide(dials::Dial),
     /// The line of the equalizer.
     Line,
@@ -152,6 +156,9 @@ enum Action {
     Key(K),
     Tab(Option<usize>),
     CloseTab(usize),
+    Revision(bool),
+    ReopenTab,
+    Resolve(library::Decision),
     /// Take a file out of the queue.
     Drop(usize),
     /// Enter an address to add to the queue.
@@ -207,6 +214,7 @@ enum Action {
     FileType(usize),
     ApplyDefaults,
     CheckUpdate,
+    DownloadUpdate,
     InstallUpdate,
     ResetSelection,
     ToggleQueue,
@@ -232,6 +240,7 @@ pub struct Desktop {
     disc_picture: Option<bear_player::dvd::MenuPicture>,
     servers: upnp::Browser,
     url: String,
+    editor: editor::Editor,
     buffer: usize,
     pub(super) generation: u64,
     pub(super) inspector: usize,
@@ -268,6 +277,8 @@ pub struct Desktop {
     drag: Option<usize>,
     hover: Option<usize>,
     menu: Option<Menu>,
+    /// Owner of the last complete set of pointer targets.
+    input_owner: Option<Menu>,
     page: usize,
     buttons: Vec<(Rect, Action)>,
     /// The menu bar as last drawn.
@@ -313,6 +324,7 @@ pub struct Desktop {
     pub rescue: Rescue,
     pub(crate) health: health::Health,
     session: session::Session,
+    storage: storage::Storage,
     pub(crate) analysis: analysis::Analysis,
     segment: segment::Segment,
     pub(crate) tiles: tiles::Tiles,
@@ -413,15 +425,11 @@ impl Player {
     /// Store the position now and then. This is no time to wait for a disk.
     fn checkpoint(&mut self) {
         self.note();
-        if let Err(e) = self.ui.history.write_soon() {
-            self.msg = format!("History error · {e}")
-        }
+        self.queue_history(false);
     }
     pub fn remember(&mut self) {
         self.note();
-        if let Err(e) = self.ui.history.write() {
-            self.msg = format!("History error · {e}")
-        }
+        self.queue_history(true);
     }
     fn note(&mut self) {
         if self.ui.history.file.is_some()
@@ -580,43 +588,21 @@ impl Player {
         self.ui.offset = 0;
         self.reset_order()
     }
-    fn ingest(&mut self, paths: Vec<PathBuf>, replace: bool) {
-        let mut batch = self.playlist_batch(replace);
-        for path in paths {
-            if bear_player::network::remote(&path) {
-                batch.files.push(path)
-            } else if matches!(
-                extension(&path).as_str(),
-                "srt" | "vtt" | "ass" | "ssa" | "sub" | "idx" | "sup"
-            ) {
-                batch.captions.push(path)
-            } else if let Some(titles) = disc_entries(&path) {
-                batch.files.extend(titles)
-            } else if path.is_dir() {
-                match files::folder(&path) {
-                    Ok(v) => batch.files.extend(v),
-                    Err(e) => self.msg = e,
-                }
-            } else {
-                match extension(&path).as_str() {
-                    "pls" | "m3u" | "m3u8" => match read_text(&path, 16 << 20) {
-                        Ok(s) => batch.extend(&path, parse_playlist(&path, &s, true)),
-                        Err(e) => self.msg = e,
-                    },
-                    _ => batch.files.push(path),
-                }
-            }
-        }
-        self.review_playlist(batch)
-    }
     fn add_files(&mut self, songs: Vec<PathBuf>, subs: Vec<PathBuf>, replace: bool) {
         if !songs.is_empty() {
+            if replace && self.ui.lib.edited() {
+                return self.prepare_replace(songs, subs);
+            }
             if replace {
+                self.ui.lib.replaced();
                 self.ui.lib.filter = 0;
                 self.ui.lib.query.clear();
                 self.clear()
             }
             let empty = self.list.is_empty();
+            if !empty && !replace {
+                self.record_edit();
+            }
             self.list.extend(songs);
             if empty {
                 self.load(0)
@@ -631,7 +617,8 @@ impl Player {
         }
     }
     fn dialog(&mut self, d: Dialog) {
-        if self.list.is_empty() && matches!(d, Dialog::Save | Dialog::Healthy) {
+        let empty = self.list.is_empty() && !self.ui.lib.edited();
+        if empty && matches!(d, Dialog::Save | Dialog::Healthy) {
             self.msg = match d {
                 Dialog::Save => "Nothing to save",
                 _ => "Open the damaged file first",
@@ -672,12 +659,14 @@ impl Player {
         else {
             return;
         };
+        if d == Dialog::Save && chosen.is_err() {
+            self.save_cancelled();
+        }
         match chosen {
+            Ok(v) if v.is_empty() && d == Dialog::Save => self.save_cancelled(),
             Ok(v) if v.is_empty() => (),
             Ok(v) if d == Dialog::Save => {
-                self.msg = files::save(&v[0], &list)
-                    .err()
-                    .unwrap_or_else(|| "Playlist saved".into())
+                self.save_playlist(v[0].clone(), list);
             }
             Ok(mut v) if d == Dialog::Healthy => self.repair(file, v.remove(0)),
             Ok(mut v) if d == Dialog::Compare => {
@@ -757,6 +746,7 @@ impl Player {
     /// button was let go, and the player would wait for that for ever.
     fn let_go(&mut self) {
         self.ui.dial = None;
+        self.ui.editor.dragging = false;
         self.release();
         self.ui.scrub = false;
         self.ui.drag = None;
@@ -830,8 +820,9 @@ impl Player {
         changed
     }
     fn store(&mut self) {
-        if let Err(e) = self.ui.history.save() {
-            self.msg = format!("Settings error · {e}")
+        if self.ui.history.file.is_some() {
+            let settings = self.ui.history.clone();
+            self.store_snapshot(storage::Kind::Settings, move || settings.save());
         }
     }
 }

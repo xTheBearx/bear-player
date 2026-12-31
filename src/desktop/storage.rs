@@ -1,0 +1,253 @@
+//! Ordered desktop I/O. Only delivery closures touch the live player.
+
+mod import;
+use super::*;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+
+type Reply = Box<dyn FnOnce(&mut Player) + Send>;
+type Work = Box<dyn FnOnce() -> Reply + Send>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    History,
+    Settings,
+    Preferences,
+    Privacy,
+    Discovery,
+    Import,
+    Save,
+}
+
+#[derive(Default)]
+pub(super) struct Storage {
+    pending: VecDeque<(Kind, Work)>,
+    active: Option<(Kind, mpsc::Receiver<Reply>)>,
+    cancel: Arc<AtomicBool>,
+    privacy: u64,
+}
+
+impl Storage {
+    fn queue(&mut self, kind: Kind, job: Work) -> Result<(), String> {
+        use Kind::*;
+        // Reserve one slot each for final profile state and deletion.
+        if !matches!(kind, Save | Import) {
+            self.pending.retain(|(k, _)| *k != kind);
+        }
+        if kind == Privacy {
+            self.pending
+                .retain(|(k, _)| !matches!(k, History | Settings));
+        }
+        if matches!(kind, Save | Import) && self.pending.len() >= 16 {
+            return Err("Storage is busy. Retry when saving finishes.".into());
+        }
+        self.pending.push_back((kind, job));
+        self.start()
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        if self.active.is_some() {
+            return Ok(());
+        }
+        let Some((kind, job)) = self.pending.pop_front() else {
+            return Ok(());
+        };
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("bear-storage".into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            })
+            .map_err(|e| format!("Cannot start storage worker · {e}"))?;
+        self.active = Some((kind, rx));
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Result<Option<Reply>, String> {
+        self.start()?;
+        let Some((_, rx)) = &self.active else {
+            return Ok(None);
+        };
+        let reply = rx.try_recv();
+        if matches!(reply, Err(mpsc::TryRecvError::Empty)) {
+            return Ok(None);
+        }
+        self.active = None;
+        reply
+            .map(Some)
+            .map_err(|_| "Storage worker stopped. Retry.".into())
+    }
+
+    fn busy(&self) -> bool {
+        self.active.is_some() || !self.pending.is_empty()
+    }
+
+    fn cancel_reads(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::default();
+        self.pending.retain(|(k, _)| *k != Kind::Import);
+    }
+}
+
+impl Player {
+    pub(super) fn schedule<T: Send + 'static>(
+        &mut self,
+        kind: Kind,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Player, T) + Send + 'static,
+    ) -> Result<(), String> {
+        self.ui.storage.queue(
+            kind,
+            Box::new(move || {
+                let value = work();
+                Box::new(move |p| done(p, value))
+            }),
+        )
+    }
+
+    pub(super) fn storage_tick(&mut self) {
+        match self.ui.storage.poll() {
+            Ok(Some(apply)) => apply(self),
+            Err(e) => self.msg = e,
+            _ => (),
+        }
+    }
+
+    pub(crate) fn drain_storage(&mut self) -> Result<(), String> {
+        let start = Instant::now();
+        while self.ui.storage.busy() {
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err("Storage did not finish. Check saved changes.".into());
+            }
+            self.storage_tick();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    pub(super) fn end_storage(&mut self) -> Result<(), String> {
+        self.ui.storage.cancel_reads();
+        self.drain_storage()
+    }
+
+    pub(super) fn store_snapshot(
+        &mut self,
+        kind: Kind,
+        write: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) {
+        let status = self.schedule(kind, write, |p, result| {
+            if let Err(e) = result {
+                p.msg = format!("Cannot save changes · {e}");
+            }
+        });
+        if let Err(e) = status {
+            self.msg = e;
+        }
+    }
+
+    pub(super) fn queue_history(&mut self, flush: bool) {
+        if !self.ui.history.keep || self.ui.history.file.is_none() {
+            return;
+        }
+        let history = self.ui.history.clone();
+        self.store_snapshot(Kind::History, move || {
+            if flush {
+                history.write()
+            } else {
+                history.write_soon()
+            }
+        });
+    }
+
+    pub(super) fn change_recent(&mut self, on: bool) {
+        let s = &mut self.ui.storage;
+        if on && s.privacy_busy() {
+            self.msg = "Wait for Recent to finish, then retry".into();
+            return;
+        }
+        s.privacy = s.privacy.wrapping_add(1);
+        let id = s.privacy;
+        self.ui.history.keep = false;
+        if !on {
+            self.ui.history.recent.clear();
+        }
+        let mut snapshot = self.ui.history.clone();
+        let run = move || snapshot.remember(on).map(|()| snapshot);
+        let result = self.schedule(Kind::Privacy, run, move |p, result| {
+            if p.ui.storage.privacy != id {
+                return;
+            }
+            match result {
+                Ok(saved) => p.recent_changed(saved),
+                Err(e) => p.msg = format!("Recent failed · {e}"),
+            }
+        });
+        if let Err(e) = result {
+            self.msg = e;
+        }
+    }
+
+    fn recent_changed(&mut self, saved: History) {
+        let current = &mut self.ui.history;
+        current.keep = saved.keep;
+        current.leftover = false;
+        for row in saved.recent {
+            if current.recent.len() < 20 && !current.recent.iter().any(|r| r.0 == row.0) {
+                current.recent.push(row);
+            }
+        }
+        self.store();
+        if saved.keep {
+            self.remember();
+        }
+    }
+
+    pub(super) fn clear_recent(&mut self) {
+        let s = &mut self.ui.storage;
+        s.privacy = s.privacy.wrapping_add(1);
+        self.ui.history.recent.clear();
+        self.ui.history.leftover = false;
+        let mut snapshot = self.ui.history.clone();
+        self.store_snapshot(Kind::Privacy, move || {
+            snapshot.forget()?;
+            snapshot.save()
+        });
+    }
+
+    pub(super) fn save_playlist(&mut self, path: PathBuf, list: Vec<PathBuf>) {
+        let write = move || (files::save(&path, &list), list);
+        self.msg = "Saving playlist…".into();
+        let status = self.schedule(Kind::Save, write, |p, (result, saved)| {
+            if result.is_ok() && saved == p.list {
+                p.playlist_saved();
+            } else {
+                p.save_cancelled();
+            }
+            p.msg = match result {
+                Ok(()) if saved == p.list => "Playlist saved".into(),
+                Ok(()) => "Previous playlist saved".into(),
+                Err(e) => format!("Cannot save playlist · {e}"),
+            };
+        });
+        if let Err(e) = status {
+            self.save_cancelled();
+            self.msg = e;
+        }
+    }
+}
+
+impl Storage {
+    fn privacy_busy(&self) -> bool {
+        self.active.as_ref().is_some_and(|v| v.0 == Kind::Privacy)
+            || self.pending.iter().any(|v| v.0 == Kind::Privacy)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

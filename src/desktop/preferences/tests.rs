@@ -51,6 +51,7 @@ fn apply(p: &mut Player) {
     assert!(p.preference_key(K::Return, Mod::LCTRLMOD));
     p.ui.preferences = Default::default();
     p.ui.bindings.aliases.clear();
+    p.drain_storage().unwrap();
     p.load_preferences();
     assert!(!p.ui.preferences.shows(K::N));
     assert!(p.ui.bindings.lookup(K::F12, false).is_some());

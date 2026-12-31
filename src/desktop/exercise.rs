@@ -57,6 +57,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl) {
     assert_eq!(p.list.len(), 3);
     picture::card_draws_the_same(&ctx.video().unwrap());
     integration::exercise_transport(p, &mut c);
+    storage::tests::exercise(p, &mut c);
     sidecars::exercise(p, &dir, &mut c);
     mend::exercise(p, &mut c, &font);
     compare_video(p, &mut c, &font, &dir, data.clone());
@@ -446,21 +447,26 @@ fn history(p: &mut Player, c: &mut WindowCanvas, dir: &std::path::Path, data: &[
     p.action(Action::Accent(Some(2)), c).unwrap();
     assert!(!dir.join("history.txt").exists());
     p.action(Action::Remember(true), c).unwrap();
+    p.drain_storage().unwrap();
     let persisted = fs::read_to_string(dir.join("history.txt")).unwrap();
     assert!(persisted.starts_with("6\t"));
     let settings = fs::read_to_string(dir.join("settings.txt")).unwrap();
     assert!(settings.contains("accent=2") && settings.contains("recent=on"));
     p.ui.lib.input = "Scene".into();
     p.save_named(true).unwrap();
+    p.drain_storage().unwrap();
     p.discover();
+    p.drain_storage().unwrap();
     assert_eq!(p.ui.lib.marks[0].2, 6.);
     p.ui.lib.input = "My queue".into();
     p.ui.lib.smart = false;
     p.save_named(false).unwrap();
+    p.drain_storage().unwrap();
     p.ui.lib.input = "Episodes".into();
     p.ui.lib.smart = true;
     p.ui.lib.filter = 2;
     p.save_named(false).unwrap();
+    p.drain_storage().unwrap();
     fs::write(dir.join("d.y4m"), data).unwrap();
     let n =
         p.ui.lib

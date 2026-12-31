@@ -39,6 +39,14 @@ impl Pending {
             self.files.push(entry)
         }
     }
+    pub(super) fn append(&mut self, mut next: Self) {
+        let offset = self.files.len();
+        self.external
+            .extend(next.external.into_iter().map(|i| i + offset));
+        self.files.append(&mut next.files);
+        self.captions.append(&mut next.captions);
+    }
+
     pub fn has_local(&self) -> bool {
         self.files.len() > self.external.len() || !self.captions.is_empty()
     }
@@ -177,6 +185,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     )
     .unwrap();
     p.ingest(vec![source.clone()], true);
+    p.drain_storage().unwrap();
     assert_eq!(p.ui.menu, Some(Menu::Playlist));
     assert_eq!(p.list, original);
     view::draw(c, font, p).unwrap();
@@ -186,9 +195,11 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     assert!(p.ui.pending_playlist.is_none());
     // Opening the same file again never substitutes for consent.
     p.ingest(vec![source.clone()], true);
+    p.drain_storage().unwrap();
     assert_eq!(p.ui.menu, Some(Menu::Playlist));
     view::draw(c, font, p).unwrap();
     p.ingest(vec![a.clone()], false);
+    p.drain_storage().unwrap();
     assert!(p.ui.buttons.is_empty());
     press(p, c, Choice::Local);
     p.wait_ready();
@@ -196,6 +207,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
 
     // No playback or preloading occurs in this check of the approved list.
     p.ingest(vec![source.clone()], false);
+    p.drain_storage().unwrap();
     fs::write(&source, "[playlist]\nFile1=https://changed.invalid/other\n").unwrap();
     press(p, c, Choice::Allow);
     assert_eq!(p.list, [b.clone(), a.clone(), url, b.clone()]);
@@ -203,6 +215,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
 
     // An all-network playlist must wait even on an empty queue.
     p.ingest(vec![source], true);
+    p.drain_storage().unwrap();
     view::draw(c, font, p).unwrap();
     assert!(p.list.is_empty() && !p.loader.busy());
     assert!(
@@ -218,6 +231,7 @@ pub(super) fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, dir: &
     fs::write(&snapshot, "a.y4m\nhttps://example.invalid/playlist.mp3").unwrap();
     p.ui.lib.saved = vec![snapshot];
     p.open_saved(0).unwrap();
+    p.drain_storage().unwrap();
     assert!(p.list.is_empty());
     assert_eq!(p.ui.menu, Some(Menu::Playlist));
     press(p, c, Choice::Local);

@@ -126,13 +126,13 @@ impl Player {
             self.rescue(e)
         }
     }
-    fn rescue(&mut self, error: String) {
+    fn rescue(&mut self, error: engine::Failure) {
         self.audio.clear();
         self.audio.pause();
         if self.restart_decoder(&error) {
             return;
         }
-        self.pass_damage(error)
+        self.pass_damage(error.into())
     }
     fn pass_damage(&mut self, error: String) {
         let last = &mut self.ui.rescue;
@@ -298,6 +298,7 @@ impl Player {
     }
     #[cfg(test)]
     fn wait_ready(&mut self) {
+        self.drain_storage().unwrap();
         let start = Instant::now();
         loop {
             self.poll_open();

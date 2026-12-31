@@ -1,6 +1,8 @@
 //! Open file dialogs and persist settings, recent files and playlists.
 
+mod profile;
 use super::*;
+pub(super) use profile::optional;
 #[cfg(not(windows))]
 use std::process::Command;
 use std::{io::Write, path::Path};
@@ -134,12 +136,15 @@ pub fn choose(d: Dialog) -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn folder(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut paths = fs::read_dir(path)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|d| d.path())
-        .filter(|p| p.is_file() && associations::media_extension(&extension(p)))
-        .collect::<Vec<_>>();
+    let mut paths = vec![];
+    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if associations::media_extension(&extension(&p))
+            && p.metadata().map_err(|e| e.to_string())?.is_file()
+        {
+            paths.push(p);
+        }
+    }
     paths.sort_by_cached_key(|p| p.to_string_lossy().to_lowercase());
     Ok(paths)
 }
@@ -202,7 +207,10 @@ fn replace(path: &Path, s: &str, last: bool) -> std::io::Result<()> {
 }
 /// Settings, and the recently played files with their positions. The list is
 /// only stored while the user wants it.
+#[derive(Clone)]
 pub struct History {
+    pub(super) problem: Option<String>,
+    read_only: bool,
     pub recent: Vec<(PathBuf, f64)>,
     pub(super) accent: Option<usize>,
     pub(super) look: Look,
@@ -223,6 +231,8 @@ impl Default for History {
     fn default() -> Self {
         Self {
             recent: vec![],
+            problem: None,
+            read_only: false,
             accent: None,
             look: Look::default(),
             keep: false,
@@ -257,11 +267,16 @@ impl History {
             file: folder.map(|p| p.join("bear-player").join("history.txt")),
             ..Self::default()
         };
-        let text = h.settings().and_then(|p| fs::read_to_string(p).ok());
-        let old = text.is_none() && h.file.as_ref().is_some_and(|p| p.exists());
-        h.restore(&text.unwrap_or_default());
-        if h.keep {
-            h.list()
+        let old = h.load().unwrap_or_else(|e| {
+            h.read_only = true;
+            h.problem = Some(format!("Repair settings.txt and restart · {e}"));
+            false
+        });
+        if h.keep
+            && let Err(e) = h.list()
+        {
+            h.keep = false;
+            h.problem = Some(format!("Repair history.txt and retry Recent · {e}"));
         }
         h.leftover = !h.keep && h.file.as_ref().is_some_and(|p| p.exists());
         (h, old)
@@ -269,49 +284,11 @@ impl History {
     fn settings(&self) -> Option<PathBuf> {
         Some(self.file.as_ref()?.with_file_name("settings.txt"))
     }
-    fn restore(&mut self, s: &str) {
-        for (key, value) in s.lines().filter_map(|l| l.split_once('=')) {
-            match (key.trim(), value.trim()) {
-                ("look", v) => {
-                    let look = Look::ALL.into_iter().find(|l| l.name() == v);
-                    self.look = look.unwrap_or_default()
-                }
-                ("accent", v) => self.accent = v.parse().ok().filter(|&i: &usize| i < COLORS.len()),
-                ("recent", v) => self.keep = v == "on",
-                ("skip", v) => self.skip = v != "off",
-                ("card", v) => self.card = v != "off",
-                ("channels", v) => {
-                    self.channels = v
-                        .parse()
-                        .ok()
-                        .filter(|v| matches!(v, 1 | 2 | 6 | 8))
-                        .unwrap_or(0)
-                }
-                ("size", v) => self.size = v.parse().ok().filter(|v| zoom::SIZES.contains(v)),
-                _ => (),
-            }
-        }
-    }
-    /// Add the stored list behind what this session has played.
-    fn list(&mut self) {
-        let text = self.file.as_ref().and_then(|p| fs::read_to_string(p).ok());
-        for line in text.unwrap_or_default().lines() {
-            if let Some((n, p)) = line.split_once('\t')
-                && let Ok(t) = n.parse::<f64>()
-                && t.is_finite()
-                && t >= 0.
-                && !self.recent.iter().any(|r| r.0.as_path() == Path::new(p))
-            {
-                self.recent.push((p.into(), t));
-            }
-        }
-        self.recent.truncate(20)
-    }
     pub fn record(&mut self, path: &Path, t: f64) {
         let Ok(p) = std::path::absolute(path) else {
             return;
         };
-        if p.to_string_lossy().contains(['\r', '\n']) {
+        if !t.is_finite() || t < 0. || p.to_str().is_none_or(|s| s.contains(['\r', '\n'])) {
             return;
         }
         self.recent.retain(|(old, _)| old != &p);
@@ -338,6 +315,9 @@ impl History {
         replace(path, &s, last)
     }
     pub(super) fn save(&self) -> std::io::Result<()> {
+        if self.read_only {
+            return Err(std::io::Error::other("Repair settings.txt and restart"));
+        }
         let Some(path) = self.settings() else {
             return Ok(());
         };
@@ -363,14 +343,19 @@ impl History {
     }
     /// Turn the list on or off. Off also deletes what was stored.
     pub(super) fn remember(&mut self, on: bool) -> std::io::Result<()> {
-        self.keep = on;
-        if on {
-            self.leftover = false;
-            self.list()
-        } else {
-            self.forget()?
+        self.keep = false;
+        if !on {
+            self.forget()?;
+            return self.save();
         }
-        self.save()?;
+        self.list()
+            .map_err(|e| std::io::Error::new(e.kind(), format!("Retry Recent · {e}")))?;
+        self.keep = true;
+        if let Err(e) = self.save() {
+            self.keep = false;
+            return Err(e);
+        }
+        self.leftover = false;
         self.write()
     }
     pub(super) fn forget(&mut self) -> std::io::Result<()> {
@@ -406,7 +391,7 @@ fn preferences() {
     let text = fs::read_to_string(dir.join("settings.txt")).unwrap();
     assert!(!text.contains("secret"));
     let mut read = new();
-    read.restore(&text);
+    read.restore(&text).unwrap();
     assert!(read.look == Look::Light && read.accent == Some(2) && !read.keep);
     assert_eq!((read.size, read.channels), (Some(150), 6));
     // Turned on, the list survives and stays limited.
@@ -416,9 +401,10 @@ fn preferences() {
     }
     h.write().unwrap();
     let mut read = new();
-    read.restore(&fs::read_to_string(dir.join("settings.txt")).unwrap());
+    read.restore(&fs::read_to_string(dir.join("settings.txt")).unwrap())
+        .unwrap();
     assert!(read.keep);
-    read.list();
+    read.list().unwrap();
     assert_eq!(read.recent.len(), 20);
     assert_eq!(read.recent[0].1, 29.);
     // Turned off, it is gone.
@@ -427,7 +413,10 @@ fn preferences() {
     // Lists of earlier versions had a colour in front and a skin behind.
     fs::write(&file, "2\n12.5\tmovie.mkv\nskin=Swiss Modern\n").unwrap();
     let mut old = new();
-    old.restore("look=unknown\naccent=99\nsize=7\nchannels=5\n");
+    assert!(
+        old.restore("look=unknown\naccent=99\nsize=7\nchannels=5\n")
+            .is_err()
+    );
     assert_eq!(old.channels, 0);
     assert!(old.look == Look::Dark && old.accent.is_none() && old.size.is_none());
     old.remember(true).unwrap();
@@ -442,9 +431,12 @@ fn decoder_consent_is_never_saved_even_after_legacy_settings() {
         file: Some(dir.path().join("history.txt")),
         ..History::default()
     };
-    h.restore("card=on\ndecode=on\n");
+    h.restore("card=on\ndecode=on\n").unwrap();
     h.save().unwrap();
     let text = fs::read_to_string(h.settings().unwrap()).unwrap();
     assert!(text.contains("card=on"));
     assert!(!text.contains("decode="));
 }
+
+#[cfg(test)]
+mod tests;

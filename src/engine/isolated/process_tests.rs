@@ -130,7 +130,7 @@ fn worker_deadline_and_cancellation() {
             .unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(4));
         assert!(
-            e.contains(if cancelled { "cancelled" } else { "time limit" }),
+            e.to_string().contains(if cancelled { "cancelled" } else { "time limit" }),
             "{e}"
         );
     }

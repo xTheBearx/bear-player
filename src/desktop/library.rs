@@ -2,8 +2,12 @@
 
 use super::*;
 use std::path::Path;
+mod confirm;
+mod edits;
+pub(super) use confirm::Decision;
 #[derive(Default)]
 struct Tab {
+    edits: edits::Edits,
     name: String,
     paths: Vec<PathBuf>,
     idx: usize,
@@ -15,6 +19,11 @@ struct Tab {
 }
 #[derive(Default)]
 pub(super) struct Library {
+    edits: edits::Edits,
+    closed: Vec<Tab>,
+    pending_action: Option<confirm::Pending>,
+    pub saving: bool,
+    pub exit: bool,
     /// The queues that are not shown, and where the shown one stands.
     parked: Vec<Tab>,
     place: usize,
@@ -109,8 +118,10 @@ fn natural(p: &Path) -> String {
 }
 impl Library {
     pub fn accepts(&self, path: &Path) -> bool {
-        (self.filter == 0 || category(path) == self.filter)
-            && (self.query.is_empty() || filename(path).to_lowercase().contains(&self.query))
+        if self.filter != 0 && category(path) != self.filter {
+            return false;
+        }
+        self.query.is_empty() || editor::matches_all(&filename(path), &self.query)
     }
     /// Name and number of files of every queue, given those of the shown one.
     pub fn tabs(&self, files: usize) -> Vec<(&str, usize)> {
@@ -136,22 +147,6 @@ impl Library {
             &self.name
         }
     }
-    pub fn edit(&mut self, text: &str, menu: Menu) {
-        let s = if menu == Menu::Search {
-            &mut self.query
-        } else {
-            &mut self.input
-        };
-        if text.is_empty() {
-            s.pop();
-        } else if s.len() < 120 {
-            if menu == Menu::Search {
-                s.push_str(&text.to_lowercase());
-            } else {
-                s.push_str(text);
-            }
-        }
-    }
 }
 impl Player {
     /// Show another queue, or a new one.
@@ -161,20 +156,9 @@ impl Player {
             return;
         }
         self.remember();
+        self.cancel_import();
+        let old = self.park_current();
         let lib = &mut self.ui.lib;
-        let old = Tab {
-            name: lib.title().to_string(),
-            paths: std::mem::take(&mut self.list),
-            idx: self.idx,
-            // The same file can be open at different positions in two tabs.
-            // Also retain a seek waiting for a background open to complete.
-            position: lib
-                .pending
-                .or_else(|| self.media.as_ref().filter(|m| !m.live).map(|_| self.pos)),
-            offset: self.ui.offset,
-            query: std::mem::take(&mut lib.query),
-            filter: lib.filter,
-        };
         lib.parked.insert(lib.place, old);
         if let Some(i) = to {
             let tab = lib.parked.remove(i);
@@ -193,6 +177,7 @@ impl Player {
         let lib = &mut self.ui.lib;
         lib.place = place;
         lib.name = tab.name;
+        lib.edits = tab.edits;
         lib.query = tab.query;
         lib.filter = tab.filter;
         self.list = tab.paths;
@@ -211,11 +196,16 @@ impl Player {
         if lib.parked.is_empty() {
             self.msg = "Keep one queue open".into()
         } else if i == lib.place {
+            self.remember();
+            let old = self.park_current();
+            let lib = &mut self.ui.lib;
+            lib.remember_closed(old);
             let next = i.min(lib.parked.len() - 1);
             let tab = lib.parked.remove(next);
             self.show_tab(next, tab)
         } else if i <= lib.parked.len() {
-            lib.parked.remove(i - usize::from(i > lib.place));
+            let old = lib.parked.remove(i - usize::from(i > lib.place));
+            lib.remember_closed(old);
             lib.place -= usize::from(i < lib.place)
         }
     }
@@ -241,150 +231,8 @@ impl Player {
         self.ui.offset = 0;
         self.reset_order();
     }
-    fn storage(&self) -> Option<PathBuf> {
-        Some(self.ui.history.file.as_ref()?.parent()?.join("playlists"))
-    }
-    pub(super) fn discover(&mut self) {
-        self.ui.lib.saved.clear();
-        self.ui.lib.marks.clear();
-        let Some(dir) = self.storage() else { return };
-        self.ui.lib.saved = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| matches!(extension(p).as_str(), "m3u8" | "smart"))
-            .take(1000)
-            .collect();
-        self.ui.lib.saved.sort();
-        match read_bookmarks(&dir.join("bookmarks.txt")) {
-            Ok(entries) => self.ui.lib.marks = entries,
-            Err(e) => self.msg = e,
-        }
-    }
-    pub(super) fn save_named(&mut self, bookmark: bool) -> Result<(), String> {
-        let name = self.ui.lib.input.trim().to_owned();
-        if name.is_empty()
-            || name.len() > 125
-            || name.contains([
-                '/', '\\', ':', '\r', '\n', '\t', '*', '?', '"', '<', '>', '|',
-            ])
-            || name.starts_with('.')
-        {
-            return Err("Choose a short name without path separators".into());
-        }
-        let dir = self.storage().ok_or("Local history is disabled")?;
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if bookmark {
-            if self.media.as_ref().ok_or("Open a track first")?.live {
-                return Err("Live streams cannot seek to a bookmark".into());
-            }
-            let path = self.list.get(self.idx).ok_or("Open a track first")?;
-            self.ui.lib.marks = add_bookmark(&dir.join("bookmarks.txt"), name, path, self.pos)?;
-            return Ok(());
-        }
-        let smart = self.ui.lib.smart;
-        let dest = dir.join(format!("{name}.{}", if smart { "smart" } else { "m3u8" }));
-        if dest.exists() {
-            return Err("That playlist name already exists".into());
-        }
-        let selected = self
-            .list
-            .iter()
-            .filter(|p| self.ui.lib.accepts(p))
-            .cloned()
-            .collect::<Vec<_>>();
-        if smart {
-            let roots = self
-                .list
-                .iter()
-                .filter(|p| !bear_player::network::remote(p))
-                .filter_map(|p| std::path::absolute(p).ok()?.parent().map(PathBuf::from))
-                .collect::<std::collections::BTreeSet<_>>();
-            if roots.is_empty() {
-                return Err("Add tracks before saving a folder rule".into());
-            }
-            let mut content = format!("{}\n{}\n", self.ui.lib.filter, self.ui.lib.query);
-            for root in roots {
-                let p = root.to_str().ok_or("Invalid folder name")?;
-                if p.contains(['\n', '\r']) {
-                    return Err("Invalid folder name".into());
-                }
-                content.push_str(p);
-                content.push('\n');
-            }
-            files::atomic(&dest, &content).map_err(|e| e.to_string())?;
-        } else {
-            files::save(&dest, &selected)?;
-        }
-        self.ui.lib.name = name;
-        self.discover();
-        Ok(())
-    }
-    pub(super) fn open_saved(&mut self, i: usize) -> Result<(), String> {
-        let path = self.ui.lib.saved.get(i).ok_or("Missing playlist")?.clone();
-        let data = read_text(&path, 16 << 20)?;
-        let (files, rule) = if extension(&path) == "smart" {
-            let mut lines = data.lines();
-            let filter = lines
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .filter(|&n| n < 4)
-                .ok_or("Invalid rule")?;
-            let query = lines.next().ok_or("Missing filter")?.to_owned();
-            let folders = lines
-                .take(512)
-                .map(PathBuf::from)
-                .filter(|p| !bear_player::network::remote(p))
-                .collect();
-            (folders, Some((filter, query)))
-        } else {
-            (parse_playlist(&path, &data, true), None)
-        };
-        if files.is_empty() {
-            return Err("No matching tracks".into());
-        }
-        let name = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let mut batch = playlist::Pending::new(true);
-        batch.saved = Some(Saved { name, rule });
-        batch.extend(&path, files);
-        self.review_playlist(batch);
-        Ok(())
-    }
-    // A smart playlist contains folders. Read them only after the user
-    // has had a chance to exclude network paths from the list.
-    pub(super) fn use_saved(&mut self, saved: Saved, entries: Vec<PathBuf>) {
-        let list = if let Some((filter, query)) = saved.rule {
-            let rule = Library {
-                query,
-                filter,
-                ..Default::default()
-            };
-            let mut all = vec![];
-            for folder in entries {
-                if let Ok(paths) = files::folder(&folder) {
-                    all.extend(paths.into_iter().filter(|p| rule.accepts(p)));
-                }
-            }
-            all.sort_by_cached_key(|p| natural(p));
-            all
-        } else {
-            entries
-        };
-        if list.is_empty() {
-            self.msg = "No matching tracks".into();
-            return;
-        }
-        self.switch_tab(None);
-        self.ui.lib.name = saved.name;
-        self.list = list;
-        self.load(0);
-    }
 }
+mod lists;
 #[test]
 fn episodes() {
     let mut paths = ["S1E10.mp4", "S2E3.mp4", "S1E2.mp4"].map(PathBuf::from);
@@ -578,6 +426,11 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     // Closing one that is not shown changes nothing else. Its name is free.
     press(p, c, &menu(Menu::Tabs));
     press(p, c, &|a| matches!(a, Action::CloseTab(0)));
+    assert_eq!(p.ui.menu, Some(Menu::Unsaved));
+    p.action(Action::Hide, c).unwrap();
+    assert_eq!(p.ui.lib.place(), 1);
+    p.action(Action::CloseTab(0), c).unwrap();
+    p.action(Action::Resolve(Decision::Discard), c).unwrap();
     assert!(p.list == files && p.media.is_some() && p.ui.lib.place() == 0);
     p.switch_tab(None);
     assert_eq!(p.ui.lib.tabs(0), [("Queue 2", files.len()), ("Queue 1", 0)]);
@@ -618,11 +471,22 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     view::draw(c, font, p).unwrap();
     p.ui.url = "http://127.0.0.1:9/a.mp3".into();
     p.action(Action::Connect(false), c).unwrap();
+    p.drain_storage().unwrap();
     assert!(p.list.len() == files.len() + 1 && p.list[..files.len()] == files);
     p.action(Action::Menu(Menu::Network), c).unwrap();
     assert!(!p.ui.append);
     p.action(Action::Hide, c).unwrap();
 
+    let old = p.list.clone();
+    assert!(!p.confirm_exit(true));
+    p.save_cancelled();
+    assert_eq!(p.list, old);
+    p.revision(false);
+    assert_eq!(p.list, files);
+    p.revision(true);
+    assert_eq!(p.list, old);
+    p.playlist_saved();
+    assert!(p.confirm_exit(false));
     queue_history(p, c, &files);
 }
 
@@ -644,6 +508,7 @@ fn queue_history(p: &mut Player, c: &mut WindowCanvas, files: &[PathBuf]) {
         p.action(Action::Store(true), c).unwrap();
     }
     p.discover();
+    p.drain_storage().unwrap();
     assert_eq!(p.ui.lib.marks.len(), 2);
     assert_eq!(p.ui.lib.marks[1].0, "Previous session");
     p.switch_tab(None);

@@ -58,6 +58,7 @@ impl Bar<'_> {
                 let ink = self.theme.muted;
                 label(self.c, self.f, name, pos, 11., ink, width - 38)
             }
+            Action::Field => self.field(r, name, p),
             Action::Slide(dial) => {
                 let at = rect(x + 26, r.y(), width - 38, r.height() as i32);
                 self.dial(at, name, 82, dial, p)

@@ -210,11 +210,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/decoder.rs`](../src/desktop/decoder.rs) | Scope hardware decoding consent to the foreground file or this session. |
 | [`src/desktop/deinterlace.rs`](../src/desktop/deinterlace.rs) | Display-only filter. |
 | [`src/desktop/dials.rs`](../src/desktop/dials.rs) | Sliders and switches of the menus: what they stand for, and how the mouse, the wheel and the keys move them. |
+| [`src/desktop/editor.rs`](../src/desktop/editor.rs) | Single-line UTF-8 editing shared by addresses, search and save dialogs. |
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
+| [`src/desktop/files/profile.rs`](../src/desktop/files/profile.rs) | Validate a whole profile document before publishing any of its records. |
+| [`src/desktop/files/tests.rs`](../src/desktop/files/tests.rs) | Check that profile errors never authorize destructive migrations. |
 | [`src/desktop/files.rs`](../src/desktop/files.rs) | Open file dialogs and persist settings, recent files and playlists. |
 | [`src/desktop/gallery/draw.rs`](../src/desktop/gallery/draw.rs) | Draw one bounded page and publish only the controls visible over it. |
 | [`src/desktop/gallery/tests.rs`](../src/desktop/gallery/tests.rs) | Check page ownership, navigation, filtering and real desktop selection. |
@@ -223,6 +226,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/icon.rs`](../src/desktop/icon.rs) | Decode the packaged desktop icon and restore its rounded alpha mask. |
 | [`src/desktop/integration.rs`](../src/desktop/integration.rs) | Dispatch desktop media commands and publish playback state. |
 | [`src/desktop/keys.rs`](../src/desktop/keys.rs) | What the keys and the picture under the mouse do. |
+| [`src/desktop/library/confirm.rs`](../src/desktop/library/confirm.rs) | One decision for all affected queues, including asynchronous saves. |
+| [`src/desktop/library/edits.rs`](../src/desktop/library/edits.rs) | Bounded per-queue undo, redo and reopening a recently closed tab. |
+| [`src/desktop/library/lists.rs`](../src/desktop/library/lists.rs) | Read and write named queues and bookmarks on the storage worker. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
 | [`src/desktop/look.rs`](../src/desktop/look.rs) | Colours and controls of the interface. |
@@ -259,12 +265,17 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/soak/mixed.rs`](../src/desktop/soak/mixed.rs) | Exercise rapid replacement, sound changes and mixed playback over time. |
 | [`src/desktop/soak.rs`](../src/desktop/soak.rs) | Optional long-running playback, display and large-file checks with SDL. |
 | [`src/desktop/sound.rs`](../src/desktop/sound.rs) | Audition audio changes during playback and roll them back on dismissal. |
+| [`src/desktop/storage/import.rs`](../src/desktop/storage/import.rs) | Read a dropped or opened batch in the original order before queue review. |
+| [`src/desktop/storage/tests.rs`](../src/desktop/storage/tests.rs) | Deterministic back pressure and cancellation checks without real disk stalls. |
+| [`src/desktop/storage.rs`](../src/desktop/storage.rs) | Ordered desktop I/O. |
 | [`src/desktop/tiles.rs`](../src/desktop/tiles.rs) | Refine the visible portion of a large photograph after panning stops. |
+| [`src/desktop/updates/transfer.rs`](../src/desktop/updates/transfer.rs) | A request has its own channel, cancellation flag and transfer counter. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
 | [`src/desktop/view/direct.rs`](../src/desktop/view/direct.rs) | Reuse a shared GPU surface across redraws and while waiting for a seek. |
+| [`src/desktop/view/field.rs`](../src/desktop/view/field.rs) | Lay out a clipped single-line field and its exact pointer boundaries. |
 | [`src/desktop/view/flyout.rs`](../src/desktop/view/flyout.rs) | Place a single child menu against its parent and scroll the two separately. |
 | [`src/desktop/view/menus/decoder.rs`](../src/desktop/view/menus/decoder.rs) | Offer a temporary decoder choice without changing GPU colour conversion. |
 | [`src/desktop/view/menus/help.rs`](../src/desktop/view/menus/help.rs) | In-app help, playback diagnostics and manual update controls. |
@@ -307,6 +318,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/dts/tables.rs`](../src/dts/tables.rs) | Numeric tables of ETSI TS 102 114. |
 | [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
 | [`src/engine/direct.rs`](../src/engine/direct.rs) | Reserve at most two pending surface leases for local hardware playback. |
+| [`src/engine/failure.rs`](../src/engine/failure.rs) | Keep retry policy independent of decoder and operating system wording. |
 | [`src/engine/isolated/part_tests.rs`](../src/engine/isolated/part_tests.rs) | Check partial worker playback while the index grows. |
 | [`src/engine/isolated/photo.rs`](../src/engine/isolated/photo.rs) | Carry opacity and original high-depth samples with each RGB picture. |
 | [`src/engine/isolated/process_tests.rs`](../src/engine/isolated/process_tests.rs) | Compare isolated playback with the local decoder on Linux. |

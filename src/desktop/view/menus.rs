@@ -16,6 +16,7 @@ pub(super) type Row = (String, Action, bool);
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
     let mut items = vec![];
     match menu {
+        M::Unsaved => items = lists::question(&p.ui.lib),
         M::Photograph => items = p.photo_info_rows(),
         M::View => view_rows(b, p, show, &mut items),
         M::Devices | M::Audio => audio_rows(menu, p, &mut items),
@@ -80,24 +81,7 @@ fn network_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             }
         }
         M::Network => {
-            let tail = ui
-                .url
-                .chars()
-                .rev()
-                .take(34)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<String>();
-            item(
-                if tail.is_empty() {
-                    "Type or paste URL    Ctrl+V"
-                } else {
-                    "Network address"
-                },
-                Menu(M::Network),
-            );
-            item(&format!("{tail}_"), Connect(false));
+            item("Address", Field);
             item(
                 if ui.append {
                     "Add to the queue     Enter"
@@ -258,20 +242,13 @@ fn caption_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
         }
         M::Find | M::Align => {
             let sync = menu == M::Align;
-            let query = ui.sub.query.to_lowercase();
-            item(
-                &format!(
-                    "{}   {}_",
-                    if sync { "Sync cue" } else { "Find" },
-                    ui.sub.query
-                ),
-                Hide,
-            );
+            let query = &ui.sub.query;
+            item(if sync { "Sync cue" } else { "Find" }, Field);
             for (i, (t, _, s)) in p
                 .cues
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.2.to_lowercase().contains(&query))
+                .filter(|(_, c)| editor::matches_all(&c.2, query))
                 .take(4096)
             {
                 item(

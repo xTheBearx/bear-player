@@ -14,8 +14,13 @@ fn paste(ctx: &sdl2::Sdl) -> Result<Option<String>, String> {
 }
 
 fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
+    if p.ui.lib.exit {
+        p.remember();
+        return false;
+    }
     p.ui.fit.update(c, p.ui.history.size, p.ui.pip.is_some());
     let (w, h) = zoom::size(c).unwrap_or((1100, 680));
+    p.storage_tick();
     p.session_tick();
     p.gallery_tick();
     p.segment_tick();
@@ -25,7 +30,7 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     p.poll_sidecars();
     p.refresh_folder();
     p.ui.servers.poll();
-    if let Some(started) = p.ui.updates.poll() {
+    if let Some(started) = p.poll_update() {
         if started {
             p.remember();
             return false;
@@ -96,6 +101,9 @@ impl Timing {
             self.activity = Instant::now();
             p.ui.hidden = false;
         }
+        if blocks_background(&p.ui, &e) {
+            return Ok(Outcome::Handled);
+        }
         match p.media_key(&e, c) {
             Ok(false) => (),
             Ok(true) => return Ok(Outcome::Handled),
@@ -121,6 +129,9 @@ impl Timing {
             },
             Event::TextInput { text, .. } => {
                 text_input(p, &text, typing);
+                return Ok(Outcome::Handled);
+            }
+            Event::Quit { .. } if !p.confirm_exit(false) => {
                 return Ok(Outcome::Handled);
             }
             Event::Quit { .. } => {
@@ -167,6 +178,27 @@ impl Timing {
     }
 }
 
+// A whole batch of SDL events can arrive between presentations. A previous
+// frame's targets may belong to a queue now covered by a dialog, or a
+// dialog that has already gone away.
+fn blocks_background(ui: &Desktop, event: &Event) -> bool {
+    match event {
+        Event::MouseButtonDown { .. }
+        | Event::MouseButtonUp { .. }
+        | Event::MouseMotion { .. }
+        | Event::MouseWheel { .. } => {
+            ui.input_owner != ui.menu
+                && (ui.input_owner.is_some_and(view::modal) || ui.menu.is_some_and(view::modal))
+        }
+        Event::DropFile { .. } => ui.menu.is_some_and(view::modal),
+        Event::KeyDown {
+            keycode: Some(K::AudioPlay | K::AudioStop | K::AudioPrev | K::AudioNext),
+            ..
+        } => ui.menu.is_some_and(view::modal),
+        _ => false,
+    }
+}
+
 enum Outcome {
     Handled,
     Exit,
@@ -179,30 +211,19 @@ enum Input {
     Exit,
 }
 
-fn text_input(p: &mut Player, text: &str, typing: bool) {
-    match p.ui.menu {
-        Some(Menu::Network) => {
-            if p.ui.url.len() + text.len() <= 8192 {
-                p.ui.url.push_str(text)
-            }
-        }
-        Some(menu @ (Menu::Name | Menu::Search | Menu::Bookmark)) => {
-            p.ui.lib.edit(text, menu);
-            p.ui.offset = 0;
-        }
-        _ if typing && p.ui.sub.query.len() < 160 => {
-            p.ui.sub.query.push_str(text);
-            p.ui.page = 0;
-        }
-        _ => (),
+fn text_input(p: &mut Player, text: &str, active: bool) {
+    if active && typing(p.ui.menu) {
+        p.ui.insert(text);
     }
 }
+
 fn prompt_key(p: &Player, k: K) -> Option<Input> {
     let action = match p.ui.menu? {
         Menu::Decoder(id) => match k {
             K::Escape | K::Return | K::KpEnter => Action::CancelDecoder(id),
             _ => return Some(Input::Consumed),
         },
+        Menu::Unsaved if k == K::Escape => Action::Hide,
         Menu::Playlist if k == K::Escape => Action::Hide,
         Menu::Playlist if k == K::Return => {
             let pending = p.ui.pending_playlist.as_ref();
@@ -240,9 +261,8 @@ fn key(
     k: K,
     keymod: Mod,
     ctx: &sdl2::Sdl,
-    typing: bool,
+    _typing: bool,
 ) -> Result<Input, String> {
-    use Menu::{Bookmark, Name, Search};
     let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
     if p.gallery_key(k) || p.preference_key(k, keymod) {
         return Ok(Input::Consumed);
@@ -256,26 +276,21 @@ fn key(
         return Ok(Input::Action(a));
     }
     match menu {
-        Some(Menu::Network) => address_key(p, k, ctrl, ctx),
-        Some(m @ (Name | Search | Bookmark)) => Ok(library_key(p, k, m)),
-        _ if typing && k != K::Escape => Ok(find(p, k)),
+        Some(m) if typing(Some(m)) => field_key(p, k, keymod, ctx),
+        Some(m) if view::modal(m) => Ok(match k {
+            K::Escape => Input::Action(Action::Hide),
+            _ => Input::Consumed,
+        }),
         _ if !ctrl && p.dial_key(k, shift) => Ok(Input::Consumed),
         _ => shortcut(p, c, k, keymod, ctx),
     }
 }
 
-fn find(p: &mut Player, key: K) -> Input {
-    if key == K::Backspace {
-        p.ui.sub.query.pop();
-        p.ui.page = 0;
-    }
-    if key != K::Return {
-        return Input::Consumed;
-    }
+fn select_match(p: &Player) -> Input {
     let jump = |a: &Action| matches!(a, Action::Jump(_) | Action::Sync(_));
     let mut buttons = p.ui.buttons.iter();
     let action = buttons.find_map(|(_, a)| jump(a).then_some(*a));
-    Input::Action(action.unwrap_or(Action::Hide))
+    action.map_or(Input::Consumed, Input::Action)
 }
 
 fn shortcut(
@@ -300,6 +315,7 @@ fn shortcut(
             let menu = Menu::Preferences(preferences::Page::Main);
             Ok(Input::Action(Action::Menu(menu)))
         }
+        K::Q if only && !p.confirm_exit(false) => Ok(Input::Consumed),
         K::Q if only => {
             p.remember();
             Ok(Input::Exit)
@@ -322,56 +338,58 @@ fn escape(p: &mut Player, c: &WindowCanvas) -> Input {
     } else if c.window().fullscreen_state() != FullscreenType::Off {
         Action::Key(K::F)
     } else {
-        p.remember();
-        return Input::Exit;
+        return Input::Consumed;
     };
     Input::Action(action)
 }
 
-fn address_key(p: &mut Player, k: K, ctrl: bool, ctx: &sdl2::Sdl) -> Result<Input, String> {
-    let action = match k {
-        K::Return => Action::Connect(ctrl),
-        K::Escape => {
-            p.ui.url.clear();
-            Action::Hide
-        }
-        K::Backspace => {
-            if ctrl {
-                p.ui.url.clear()
-            } else {
-                p.ui.url.pop();
-            }
-            return Ok(Input::Consumed);
-        }
+type Handled = Result<Input, String>;
+fn field_key(p: &mut Player, k: K, mods: Mod, ctx: &sdl2::Sdl) -> Handled {
+    let ctrl = mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+        && !mods.intersects(Mod::LALTMOD | Mod::RALTMOD);
+    let shift = mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+    match k {
+        K::Return | K::KpEnter => return Ok(submit(p, ctrl)),
+        K::Escape => return Ok(close_field(&mut p.ui)),
+        K::C | K::X if ctrl => p.ui.copy_field(ctx, k == K::X)?,
         K::V if ctrl => {
             if let Some(text) = paste(ctx)? {
-                p.ui.url = text
+                p.ui.insert(&text);
             }
-            return Ok(Input::Consumed);
         }
-        _ => return Ok(Input::Consumed),
-    };
-    Ok(Input::Action(action))
+        _ => p.ui.move_caret(k, ctrl, shift),
+    }
+    Ok(Input::Consumed)
 }
 
-fn library_key(p: &mut Player, k: K, menu: Menu) -> Input {
-    let action = match k {
-        K::Backspace => {
-            p.ui.lib.edit("", menu);
-            p.ui.offset = 0;
-            return Input::Consumed;
-        }
-        K::Escape => {
-            if menu == Menu::Search {
-                p.ui.lib.query.clear()
-            }
-            Action::Hide
-        }
-        K::Return if menu == Menu::Search => Action::Hide,
-        K::Return => Action::Store(menu == Menu::Bookmark),
-        _ => return Input::Consumed,
+fn submit(p: &Player, ctrl: bool) -> Input {
+    let action = match p.ui.menu {
+        Some(Menu::Network) => Action::Connect(ctrl),
+        Some(Menu::Search) => Action::Hide,
+        Some(Menu::Name) => Action::Store(false),
+        Some(Menu::Bookmark) => Action::Store(true),
+        _ => return select_match(p),
     };
     Input::Action(action)
+}
+
+fn close_field(ui: &mut Desktop) -> Input {
+    let query = match ui.menu {
+        Some(Menu::Search) => Some(&mut ui.lib.query),
+        Some(Menu::Find | Menu::Align) => Some(&mut ui.sub.query),
+        _ => None,
+    };
+    if let Some(s) = query.filter(|s| !s.is_empty()) {
+        s.clear();
+        ui.editor = Default::default();
+        ui.offset = 0;
+        ui.page = 0;
+        return Input::Consumed;
+    }
+    if ui.menu == Some(Menu::Network) {
+        ui.url.clear()
+    }
+    Input::Action(Action::Hide)
 }
 
 fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
@@ -421,6 +439,7 @@ fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
     p.ui.beside.nav.pointer();
     let double = clicks.is_multiple_of(2);
     match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
+        Some(Action::Field) => p.ui.editor.point(x, false),
         Some(Action::Line) => p.grab_line((x, y), double),
         Some(Action::Slide(dial)) => p.grab(dial, (x, y), double),
         Some(Action::Track(i)) => {
@@ -451,6 +470,7 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
     if i == j {
         return Some(Action::Track(i));
     }
+    p.record_edit();
     p.reorder(i, j);
     None
 }
@@ -458,6 +478,10 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
 fn motion(p: &mut Player, c: &mut WindowCanvas, x: i32, y: i32, left: bool) {
     p.ui.beside.nav.pointer();
     p.ui.mouse = (x, y);
+    if left && p.ui.editor.dragging {
+        p.ui.editor.point(x, true);
+        return;
+    }
     if left && p.pan_image(x, y) {
         return;
     }
@@ -514,7 +538,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         #[cfg(test)]
         restless::beat(&mut p);
         p.ui.health.pulse("background tasks");
-        if !controls.tick(&mut p, &mut c) {
+        if !controls.tick(&mut p, &mut c) && p.confirm_exit(false) {
             break;
         }
         awake.update(p.need(), &video);
@@ -568,8 +592,10 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         finish_cycle(&p, cycle);
     }
     p.session_close();
-    Ok(())
+    p.end_storage()
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::dialog_actions;
