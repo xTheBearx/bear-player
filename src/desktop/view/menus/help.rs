@@ -41,7 +41,7 @@ fn about(items: &mut Vec<Row>) {
         "Bear Player",
         VERSION,
         "Play videos and music and view photos.",
-        "GNU GPL version 3 or later",
+        "GNU GPL version 3",
     ] {
         items.push((line.into(), Keep, false));
     }

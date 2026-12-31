@@ -541,4 +541,4 @@ clears the current checkpoint. Turning recovery off removes the saved queue.
 
 Copyright (C) 2026 xTheBearx and contributors
 
-Bear Player is free software under the [GNU General Public License, version 3 or later](https://github.com/xTheBearx/bear-player/blob/main/LICENSE). It comes without any warranty. See the [third-party notices](THIRD-PARTY.txt) and [decoder credits](docs/DECODERS.md#numerical-data-and-references) for the libraries and data used, including material from FFmpeg and x264. The license does not cover patents others may hold on media formats.
+Bear Player is free software under the [GNU General Public License, version 3](https://github.com/xTheBearx/bear-player/blob/main/LICENSE). It comes without any warranty. See the [third-party notices](THIRD-PARTY.txt) and [decoder credits](docs/DECODERS.md#numerical-data-and-references) for the libraries and data used, including material from FFmpeg and x264. The license does not cover patents others may hold on media formats.

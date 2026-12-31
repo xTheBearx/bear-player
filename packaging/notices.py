@@ -14,8 +14,8 @@ root = Path(__file__).resolve().parents[1]
 TARGETS = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 START = """Third-party notices for Bear Player
 
-Bear Player is free software under the GNU General Public License, version 3
-or later. See LICENSE. This file names the work of others that it contains or
+Bear Player is free software under the GNU General Public License, version 3.
+See LICENSE. This file names the work of others that it contains or
 refers to. It is written by packaging/notices.py.
 \n
 FFmpeg and x264
