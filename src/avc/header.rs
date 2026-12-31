@@ -311,3 +311,6 @@ impl Log for usize {
         (usize::BITS - self.leading_zeros()) as usize
     }
 }
+
+#[cfg(test)]
+mod tests;

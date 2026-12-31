@@ -883,3 +883,6 @@ fn lace_boundaries() {
     assert_eq!(lace(&data, 6).unwrap(), (3, vec![2, 3, 4]));
     assert!(lace(&[2, 200, 200, 1], 2).is_none());
 }
+
+#[cfg(test)]
+mod tests;

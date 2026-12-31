@@ -1286,3 +1286,6 @@ fn synthetic_packet_ranges() {
         assert!(samples.iter().flatten().all(|v| v.is_finite()));
     }
 }
+
+#[cfg(test)]
+mod tests;

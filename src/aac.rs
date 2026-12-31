@@ -1471,3 +1471,6 @@ fn configurations() {
     assert_eq!(config(&[0x1a, 0x10]), None);
     assert_eq!(config(&[0x12]), None);
 }
+
+#[cfg(test)]
+mod tests;

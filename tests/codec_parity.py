@@ -10,6 +10,11 @@ from pathlib import Path
 import compat
 
 CASES = (
+    "aac.aac", "aac-51.m4a", "aac-tns-is.m4a", "aac-main-like.mka",
+    "h264-slices.mp4", "h264-baseline.mp4", "h264-interlaced.mp4",
+    "h264-opengop.mkv", "h264-hi10.mkv", "h264-opus.mkv", "h264-51.mkv",
+    "h264-default.ts", "h264-fragmented.mp4", "vp9-default.webm",
+    "hevc-default.mkv", "hevc-main10.mkv",
     "ac3.ac3", "eac3.eac3", "opus.opus", "opus-51.opus", "opus-voip.opus",
     "opus-60ms.opus", "mpeg1.m1v", "mpeg2.m2v", "mpeg2-interlaced.mpg",
     "mpeg2-dvd.vob", "mpeg4-asp.mp4", "dts.dts", "dts-51.dts",
