@@ -201,6 +201,16 @@ impl Stream {
         }
         true
     }
+
+    fn begin_payload(&mut self, head: &[u8], at: u64, n: usize, time: f64) -> Option<()> {
+        self.left = match word(head, 4)? {
+            0 => None,
+            size => Some((6 + size).saturating_sub(n)),
+        };
+        self.begin(at, n, time);
+
+        Some(())
+    }
     fn payload(&mut self, c: Cell<'_>, here: u64, clock: &mut Clock) -> Option<()> {
         if c.start {
             self.open = false;
@@ -222,11 +232,7 @@ impl Stream {
                 return Some(());
             }
             let time = pts.map_or(f64::NAN, |p| clock.at(p, dts, self.lost));
-            self.left = match word(&head, 4)? {
-                0 => None,
-                size => Some((6 + size).saturating_sub(n)),
-            };
-            self.begin(at, n, time);
+            self.begin_payload(&head, at, n, time)?;
             gathered = head;
             data = &gathered[n.min(gathered.len())..]
         }

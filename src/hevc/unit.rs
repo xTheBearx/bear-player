@@ -124,16 +124,19 @@ impl Worker<'_> {
             } else if row > 0 && self.reaches(k - self.pic.ctbs) && self.r.bin(SAOM) {
                 values = self.pic.sao[k - self.pic.ctbs]
             } else {
-                for i in 0..self.pic.planes.len() {
-                    let uv = i.min(1);
-                    if !self.h.sao[uv] {
-                        continue;
-                    }
-                    values[i] = self.sao_plane(i, values[1])
-                }
+                self.read_offsets(&mut values);
             }
         }
-        self.pic.sao[k] = values
+        self.pic.sao[k] = values;
+    }
+    fn read_offsets(&mut self, values: &mut [Sao; 3]) {
+        for i in 0..self.pic.planes.len() {
+            let uv = i.min(1);
+            if !self.h.sao[uv] {
+                continue;
+            }
+            values[i] = self.sao_plane(i, values[1])
+        }
     }
     // The second chroma plane shares the type and edge class with the first.
     fn sao_plane(&mut self, i: usize, first: Sao) -> Sao {
@@ -152,6 +155,13 @@ impl Worker<'_> {
                 *a += 1
             }
         }
+        self.sign_offsets(i, &mut v);
+        for a in &mut v.offset {
+            *a <<= self.p.sao_shift[uv]
+        }
+        v
+    }
+    fn sign_offsets(&mut self, i: usize, v: &mut Sao) {
         if v.kind == 1 {
             for a in &mut v.offset {
                 if *a > 0 && self.r.bypass() {
@@ -166,10 +176,6 @@ impl Worker<'_> {
                 v.start = self.r.raw(2) as u8
             }
         }
-        for a in &mut v.offset {
-            *a <<= self.p.sao_shift[uv]
-        }
-        v
     }
     fn qp_delta(&mut self) -> Option<()> {
         let mut n = 0;
@@ -204,33 +210,11 @@ impl Worker<'_> {
             return Some(());
         }
         let depth = s.ctb - l;
-        let split = if x + n <= s.w && y + n <= s.h && l > s.min {
-            let deeper = |w: &Self, nx: isize, ny: isize| {
-                w.known(x, y, nx, ny)
-                    && w.pic.depth[w.pic.cell(nx as usize, ny as usize)] as usize > depth
-            };
-            let c = deeper(self, x as isize - 1, y as isize) as usize
-                + deeper(self, x as isize, y as isize - 1) as usize;
-            self.r.bin(SPLIT + c)
-        } else {
-            l > s.min
-        };
+        let split = self.tree_split((x, y), l, depth);
         let group = self.p.qdepth.unwrap_or(0);
         // Quantisation groups start at their smallest size or at larger units.
         if depth == group || depth < group && !split {
-            self.state.delta = false;
-            let mask = (1 << s.ctb) - 1;
-            let near = |inside: bool, at: usize| {
-                if inside {
-                    self.pic.qp[at] as i32
-                } else {
-                    self.qp
-                }
-            };
-            let cell = self.pic.cell(x, y);
-            let a = near(x & mask != 0, cell.wrapping_sub(1));
-            let b = near(y & mask != 0, cell.wrapping_sub(self.pic.cols));
-            self.qp = (a + b + 1) >> 1
+            self.start_group(x, y)
         }
         if self.h.chroma_offsets && depth <= self.p.chroma_depth {
             self.state.offset = false
@@ -243,23 +227,84 @@ impl Worker<'_> {
         }
         self.unit(x, y, l, depth)
     }
+
+    fn tree_split(&mut self, (x, y): (usize, usize), l: usize, depth: usize) -> bool {
+        let n = 1 << l;
+        let s = self.s;
+        if x + n <= s.w && y + n <= s.h && l > s.min {
+            let deeper = |w: &Self, nx: isize, ny: isize| {
+                w.known(x, y, nx, ny)
+                    && w.pic.depth[w.pic.cell(nx as usize, ny as usize)] as usize > depth
+            };
+            let c = deeper(self, x as isize - 1, y as isize) as usize
+                + deeper(self, x as isize, y as isize - 1) as usize;
+            self.r.bin(SPLIT + c)
+        } else {
+            l > s.min
+        }
+    }
+    fn start_group(&mut self, x: usize, y: usize) {
+        let s = self.s;
+        self.state.delta = false;
+        let mask = (1 << s.ctb) - 1;
+        let near = |inside: bool, at: usize| {
+            if inside {
+                self.pic.qp[at] as i32
+            } else {
+                self.qp
+            }
+        };
+        let cell = self.pic.cell(x, y);
+        let a = near(x & mask != 0, cell.wrapping_sub(1));
+        let b = near(y & mask != 0, cell.wrapping_sub(self.pic.cols));
+        self.qp = (a + b + 1) >> 1
+    }
     fn unit(&mut self, x: usize, y: usize, l: usize, depth: usize) -> Option<()> {
         let n = 1 << l;
         let s = self.s;
         self.state.lossless = self.p.loss && self.r.bin(LOSS);
-        let mut skip = false;
-        if self.h.kind != 2 {
-            let skipped = |w: &Self, nx: isize, ny: isize| {
-                w.known(x, y, nx, ny)
-                    && w.pic.info[w.pic.cell(nx as usize, ny as usize)] & Canvas::SKIP != 0
-            };
-            let c = skipped(self, x as isize - 1, y as isize) as usize
-                + skipped(self, x as isize, y as isize - 1) as usize;
-            skip = self.r.bin(SKIP + c)
-        }
+        let skip = self.read_skip(x, y);
         let inter = skip || self.h.kind != 2 && !self.r.bin(PRED);
         self.state.inter = inter;
         self.state.small = false;
+        self.mark_unit((x, y), n, depth, skip);
+        self.state.split = false;
+        let residual = if inter {
+            let (merged, mode) = self.inter_block((x, y), l, depth, skip)?;
+            let residual = !skip && (merged || self.r.bin(ROOT));
+            self.state.split = s.max_split[0] == 0 && mode != 0;
+            residual
+        } else {
+            self.intra_unit(x, y, l)?
+        };
+        if residual {
+            self.state.depth = if inter {
+                s.max_split[0]
+            } else {
+                s.max_split[1] + self.state.small as usize
+            };
+            self.transforms(Node::root(x, y, l), [[true; 2]; 2])?
+        }
+        let qp = self.qp as i8;
+        self.pic.fill(x, y, n, |c, i| c.qp[i] = qp);
+        Some(())
+    }
+
+    fn read_skip(&mut self, x: usize, y: usize) -> bool {
+        if self.h.kind == 2 {
+            return false;
+        }
+        let skipped = |w: &Self, nx: isize, ny: isize| {
+            w.known(x, y, nx, ny)
+                && w.pic.info[w.pic.cell(nx as usize, ny as usize)] & Canvas::SKIP != 0
+        };
+        let c = skipped(self, x as isize - 1, y as isize) as usize
+            + skipped(self, x as isize, y as isize - 1) as usize;
+        self.r.bin(SKIP + c)
+    }
+
+    fn mark_unit(&mut self, (x, y): (usize, usize), n: usize, depth: usize, skip: bool) {
+        let inter = self.state.inter;
         let mut info = 0;
         if skip {
             info |= Canvas::SKIP
@@ -277,38 +322,23 @@ impl Worker<'_> {
             c.modes[i] = 1;
         });
         self.pic.mark([x, y, n, n], Canvas::UNITS);
-        let mut residual = !skip;
-        let mut limit = s.max_split[0];
-        self.state.split = false;
-        if inter {
-            let (merged, mode) = self.inter_block(x, y, l, depth, skip)?;
-            if residual && !merged {
-                residual = self.r.bin(ROOT)
-            }
-            self.state.split = s.max_split[0] == 0 && mode != 0
-        } else {
-            self.pic
-                .fill(x, y, n, |c, i| c.motion.from(i)[0] = Motion::INTRA);
-            self.state.small = l == s.min && !self.r.bin(PART);
-            if !self.state.small
-                && let Some(pcm) = s.pcm
-                && (pcm.min..=pcm.max).contains(&l)
-                && self.r.terminate()
-            {
-                self.samples(x, y, l, pcm)?;
-                residual = false
-            } else {
-                self.directions(x, y, n);
-                limit = s.max_split[1] + self.state.small as usize
-            }
+    }
+    fn intra_unit(&mut self, x: usize, y: usize, l: usize) -> Option<bool> {
+        let n = 1 << l;
+        let s = self.s;
+        self.pic
+            .fill(x, y, n, |c, i| c.motion.from(i)[0] = Motion::INTRA);
+        self.state.small = l == s.min && !self.r.bin(PART);
+        if !self.state.small
+            && let Some(pcm) = s.pcm
+            && (pcm.min..=pcm.max).contains(&l)
+            && self.r.terminate()
+        {
+            self.samples(x, y, l, pcm)?;
+            return Some(false);
         }
-        if residual {
-            self.state.depth = limit;
-            self.transforms(Node::root(x, y, l), [[true; 2]; 2])?
-        }
-        let qp = self.qp as i8;
-        self.pic.fill(x, y, n, |c, i| c.qp[i] = qp);
-        Some(())
+        self.directions(x, y, n);
+        Some(true)
     }
     fn samples(&mut self, x: usize, y: usize, l: usize, pcm: params::Pcm) -> Option<()> {
         let n = 1 << l;
@@ -346,33 +376,36 @@ impl Worker<'_> {
         }
         for (i, &is_predicted) in predicted[..count].iter().enumerate() {
             let (px, py) = (x + i % 2 * size, y + i / 2 * size);
-            let index = if is_predicted {
-                if !self.r.bypass() {
-                    0
-                } else {
-                    1 + self.r.bypass() as usize
-                }
-            } else {
-                self.r.raw(5) as usize
-            };
-            let near = |nx: isize, ny: isize| {
-                if self.known(px, py, nx, ny) {
-                    self.pic.modes[self.pic.cell(nx as usize, ny as usize)] as usize
-                } else {
-                    1
-                }
-            };
-            let a = near(px as isize - 1, py as isize);
-            let b = if py & ((1 << self.s.ctb) - 1) == 0 {
-                1
-            } else {
-                near(px as isize, py as isize - 1)
-            };
-            let mode = intra_mode(a, b, is_predicted, index);
+            let mode = self.read_direction(px, py, is_predicted);
             self.state.modes[i] = mode;
             self.pic.fill(px, py, size, |c, i| c.modes[i] = mode as u8);
         }
         self.chroma_directions(count)
+    }
+    fn read_direction(&mut self, px: usize, py: usize, is_predicted: bool) -> usize {
+        let index = if is_predicted {
+            if !self.r.bypass() {
+                0
+            } else {
+                1 + self.r.bypass() as usize
+            }
+        } else {
+            self.r.raw(5) as usize
+        };
+        let near = |nx: isize, ny: isize| {
+            if self.known(px, py, nx, ny) {
+                self.pic.modes[self.pic.cell(nx as usize, ny as usize)] as usize
+            } else {
+                1
+            }
+        };
+        let a = near(px as isize - 1, py as isize);
+        let b = if py & ((1 << self.s.ctb) - 1) == 0 {
+            1
+        } else {
+            near(px as isize, py as isize - 1)
+        };
+        intra_mode(a, b, is_predicted, index)
     }
 
     fn chroma_directions(&mut self, count: usize) {

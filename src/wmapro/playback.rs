@@ -117,6 +117,10 @@ impl Packets {
 }
 
 impl Track {
+    pub(super) fn lossless_format(&self) -> crate::wmalossless::Format<'_> {
+        crate::wmalossless::Format::new(self.window.len() - 1, &self.mix, self.depth as usize)
+    }
+
     fn lossless_frame(
         &self,
         mut frame: Bits,
@@ -125,27 +129,11 @@ impl Track {
     ) -> Option<Vec<crate::surround::Mixed>> {
         let width = (self.stride * 8).ilog2() as usize + 1;
         let mut all = vec![[0.; 10]; self.n];
+        let format = self.lossless_format();
         let kept = if self.unprefixed {
-            crate::wmalossless::payload(
-                state,
-                &mut frame,
-                self.window.len() - 1,
-                &self.mix,
-                self.depth as usize,
-                &mut all,
-                true,
-            )?
-            .1
+            format.payload(state, &mut frame, &mut all, true)?.1
         } else {
-            crate::wmalossless::decode_frame(
-                state,
-                &mut frame,
-                width,
-                self.window.len() - 1,
-                &self.mix,
-                self.depth as usize,
-                &mut all,
-            )?
+            format.decode_frame(state, &mut frame, width, &mut all)?
         };
         if kept != self.origin(index + 1) - self.origin(index) {
             return None;

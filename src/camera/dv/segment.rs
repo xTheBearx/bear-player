@@ -128,53 +128,64 @@ pub(super) fn segment(s: System, table: &[[i32; 64]], b: &[u8]) -> Segment {
         apart: (0..5).any(|m| status(m) == 14 || status(m) != status(0)),
         ..Status::default()
     };
-    let mut again = false;
-    let (blocks, cells) = loop {
+
+    let mut decoded = state.decode(s, table, b);
+    // After an error blocks keep to their own space.
+    if state.apart {
+        decoded = state.decode(s, table, b)
+    }
+    let (blocks, cells) = decoded;
+    out.fields = state.fields;
+    out.transform(&blocks, &cells);
+    out
+}
+impl Segment {
+    fn transform(&mut self, blocks: &[dct::Block], cells: &[Cell]) {
+        for ((c, cell), o) in blocks.iter().zip(cells).zip(&mut self.blocks) {
+            let mut wide = [0; 64];
+            if cell.fields {
+                dct::fields(c, &mut wide)
+            } else {
+                dct::store::<{ dct::EIGHT }>(c, 0, &mut wide, 8, 0, 255)
+            }
+            *o = wide.map(|v| v as u8)
+        }
+    }
+}
+
+impl Status {
+    fn decode<'a>(
+        &mut self,
+        s: System,
+        table: &'a [[i32; 64]],
+        b: &[u8],
+    ) -> (Vec<dct::Block>, Vec<Cell<'a>>) {
+        let count = s.blocks();
         let mut blocks = vec![[0i16; 64]; 5 * count];
         let mut cells: Vec<Cell> = Vec::with_capacity(5 * count);
         let mut shared = Pool::new();
         for m in 0..5 {
             let dest = &mut blocks[m * count..][..count];
-            let pool = state.macroblock(s, table, &b[80 * m..][..80], m, dest, &mut cells);
-            if state.spoiled[m] {
+            let pool = self.macroblock((s, table), (&b[80 * m..][..80], m), dest, &mut cells);
+            if self.spoiled[m] {
                 continue;
             }
-            state.finish(m, &mut cells[m * count..], dest, pool.run(), &mut shared);
+            self.finish(m, (&mut cells[m * count..], dest), pool.run(), &mut shared);
         }
         let mut run = shared.run();
         for (cell, block) in cells.iter_mut().zip(&mut blocks) {
-            if cell.open() && run.pos < run.end && !state.apart {
+            if cell.open() && run.pos < run.end && !self.apart {
                 cell.read(&mut run, block)
             }
-            state.apart |= cell.damaged()
+            self.apart |= cell.damaged()
         }
-        // After an error blocks keep to their own space.
-        if !state.apart || again {
-            break (blocks, cells);
-        }
-        again = true
-    };
 
-    out.fields = state.fields;
-    for ((c, cell), o) in blocks.iter().zip(&cells).zip(&mut out.blocks) {
-        let mut wide = [0; 64];
-        if cell.fields {
-            dct::fields(c, &mut wide)
-        } else {
-            dct::store::<{ dct::EIGHT }>(c, 0, &mut wide, 8, 0, 255)
-        }
-        *o = wide.map(|v| v as u8)
+        (blocks, cells)
     }
-    out
-}
-
-impl Status {
     fn macroblock<'a>(
         &mut self,
-        s: System,
-        table: &'a [[i32; 64]],
-        b: &[u8],
-        m: usize,
+        (s, table): (System, &'a [[i32; 64]]),
+        (b, m): (&[u8], usize),
         blocks: &mut [dct::Block],
         cells: &mut Vec<Cell<'a>>,
     ) -> Pool {
@@ -189,36 +200,9 @@ impl Status {
         for (j, block) in blocks.iter_mut().enumerate() {
             let (own, rest) = data.split_at(sizes[j]);
             data = rest;
-            let head = u16::from_be_bytes([own[0], own[1]]);
-            // Nine bits of the first value, the transform and the class.
-            block[0] = ((head as i16 >> 7) << 2) + 1024;
-            let fields = head & 64 != 0;
-            let class = (head >> 4 & 3) as usize;
-            let place = if s.high() {
-                if j == 0 {
-                    self.fields[m] = fields
-                }
-                usize::from(j > 3) * 64 + class * 16 + quantiser
-            } else {
-                let row = quantiser + [6, 3, 0, 1][class];
-                usize::from(class == 3) * 44 + usize::from(fields) * 22 + row
-            };
-            let mut cell = Cell {
-                at: 0,
-                rest: 0,
-                held: 0,
-                factors: &table[place],
-                fields: fields && !s.high(),
-            };
-            let mut run = Run {
-                data: own,
-                pos: 12,
-                end: own.len() * 8,
-            };
-            cell.read(&mut run, block);
-            if !cell.open() {
-                pool.take(&mut run)
-            }
+
+            let mut cell = self.head((s, table), (own, m), (j, quantiser), block);
+            cell.start(own, block, &mut pool);
             if cell.damaged() {
                 self.spoiled[m] = true;
                 self.apart = true
@@ -228,11 +212,40 @@ impl Status {
 
         pool
     }
+
+    fn head<'a>(
+        &mut self,
+        (s, table): (System, &'a [[i32; 64]]),
+        (own, m): (&[u8], usize),
+        (j, quantiser): (usize, usize),
+        block: &mut dct::Block,
+    ) -> Cell<'a> {
+        let head = u16::from_be_bytes([own[0], own[1]]);
+        // Nine bits of the first value, the transform and the class.
+        block[0] = ((head as i16 >> 7) << 2) + 1024;
+        let fields = head & 64 != 0;
+        let class = (head >> 4 & 3) as usize;
+        let place = if s.high() {
+            if j == 0 {
+                self.fields[m] = fields
+            }
+            usize::from(j > 3) * 64 + class * 16 + quantiser
+        } else {
+            let row = quantiser + [6, 3, 0, 1][class];
+            usize::from(class == 3) * 44 + usize::from(fields) * 22 + row
+        };
+        Cell {
+            at: 0,
+            rest: 0,
+            held: 0,
+            factors: &table[place],
+            fields: fields && !s.high(),
+        }
+    }
     fn finish(
         &mut self,
         m: usize,
-        cells: &mut [Cell],
-        blocks: &mut [dct::Block],
+        (cells, blocks): (&mut [Cell], &mut [dct::Block]),
         mut run: Run,
         shared: &mut Pool,
     ) {
@@ -253,6 +266,20 @@ impl Status {
         }
         if !open {
             shared.take(&mut run)
+        }
+    }
+}
+
+impl Cell<'_> {
+    fn start(&mut self, own: &[u8], block: &mut dct::Block, pool: &mut Pool) {
+        let mut run = Run {
+            data: own,
+            pos: 12,
+            end: own.len() * 8,
+        };
+        self.read(&mut run, block);
+        if !self.open() {
+            pool.take(&mut run)
         }
     }
 }

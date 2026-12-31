@@ -202,7 +202,18 @@ mod tests {
         let writers = files.writers(false, &targets).unwrap();
         assert_eq!(writers.len(), 2);
         for mut writer in writers {
-            writer.add(1, 0., 0.04, 128, &[0; 8], true).unwrap();
+            writer
+                .add(
+                    matroska::Block {
+                        track: 1,
+                        time: 0.,
+                        length: 0.04,
+                        flags: 128,
+                        picture: true,
+                    },
+                    &[0; 8],
+                )
+                .unwrap();
             writer.finish().unwrap();
         }
         let main = header(&files.main);

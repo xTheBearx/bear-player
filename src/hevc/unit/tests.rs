@@ -28,3 +28,11 @@ fn subsampled_chroma_uses_the_nonlinear_quantization_table() {
         assert_eq!(chroma_qp(57, format), 51);
     }
 }
+
+#[test]
+fn predicted_modes_wrap_and_unpredicted_modes_skip_candidates() {
+    assert_eq!([0, 1, 2].map(|i| intra_mode(2, 2, true, i)), [2, 33, 3]);
+    assert_eq!([0, 1, 2].map(|i| intra_mode(1, 1, true, i)), [0, 1, 26]);
+    assert_eq!(intra_mode(1, 1, false, 24), 27);
+    assert_eq!(intra_mode(26, 1, false, 0), 2);
+}

@@ -198,18 +198,12 @@ impl PlaneJobs {
         deblock: bool,
         spare: &mut Vec<Vec<u16>>,
     ) {
+        if deblock {
+            self.deblock(map, plane);
+        }
         let Self {
             c, size, stride, ..
         } = self;
-        if deblock {
-            self.split(plane.data.from(0), 0, |row, part| {
-                map.edges(c, false, part, (stride, row))
-            });
-            // Horizontal edges change three rows above and below them.
-            self.split(plane.data.from(0), 4, |row, part| {
-                map.edges(c, true, part, (stride, row))
-            })
-        }
         if map.pic.sao.iter().any(|v| v[c].kind != 0) {
             let mut copy = spare.pop().unwrap_or_default();
             copy.clear();
@@ -225,6 +219,16 @@ impl PlaneJobs {
             });
             spare.push(copy)
         }
+    }
+    fn deblock(self, map: &Map, plane: &mut Plane<Writer<u16>>) {
+        let Self { c, stride, .. } = self;
+        self.split(plane.data.from(0), 0, |row, part| {
+            map.edges(c, false, part, (stride, row))
+        });
+        // Horizontal edges change three rows above and below them.
+        self.split(plane.data.from(0), 4, |row, part| {
+            map.edges(c, true, part, (stride, row))
+        })
     }
 
     fn parts(self, data: &mut [u16], shift: usize) -> Vec<(usize, &mut [u16])> {
@@ -322,55 +326,85 @@ impl Trail {
         let smooth = if last { ready } else { ready - 1 };
         let mut lines = s.h;
         for (c, plane) in planes.iter_mut().enumerate() {
-            let dy = if c == 0 { 1 } else { s.sub().1 };
-            let size = (1 << s.ctb) / dy;
-            let (stride, h) = (plane.stride, plane.h);
-            let mut end = if last { h } else { ready * size };
-            if self.deblock {
-                for row in self.smooth..smooth {
-                    let (a, b) = (row * size, ((row + 1) * size).min(h));
-                    let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
-                    map.edges(c, false, part, (stride, a));
-                    // Horizontal edges change three rows above them.
-                    let a = a.saturating_sub(4);
-                    let b = if b == h { h } else { b - 4 };
-                    let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
-                    map.edges(c, true, part, (stride, a));
-                }
-                if !last {
-                    end = (smooth * size).saturating_sub(4)
-                }
-            }
-            let from = self.done[c];
-            if !last && (self.offset || !self.deblock) {
-                // Offsets depend on the next line.
-                end = end.saturating_sub(1)
-            }
-            if self.offset && end > from {
-                let copy = &mut self.lines[c];
-                let top = from.saturating_sub(1);
-                // The line before is there from the last time.
-                copy.truncate((from - top) * stride);
-                let more = (end + 1).min(h) - from;
-                copy.extend_from_slice(&plane.data.from(from * stride)[..more * stride]);
-                let out = plane.data.from(from * stride);
-                for row in from / size..end.div_ceil(size) {
-                    map.offset(
-                        c,
-                        row,
-                        from..end,
-                        Samples::new((copy, top), (out, from), stride),
-                    )
-                }
-                copy.copy_within((end - 1 - top) * stride..(end - top) * stride, 0);
-            }
-            self.done[c] = end.max(from);
-            plane.data.open(self.done[c] * stride);
-            lines = lines.min(self.done[c] * dy)
+            lines = lines.min(self.advance_plane(&map, plane, c, (smooth, last)));
         }
         self.smooth = smooth;
         pic.planes = planes;
         pic.image.lines.set(lines)
+    }
+    fn advance_plane(
+        &mut self,
+        map: &Map,
+        plane: &mut Plane<Writer<u16>>,
+        c: usize,
+        (smooth, last): (usize, bool),
+    ) -> usize {
+        let s = map.s;
+        let dy = if c == 0 { 1 } else { s.sub().1 };
+        let size = (1 << s.ctb) / dy;
+        let (stride, h) = (plane.stride, plane.h);
+        let mut end = if last { h } else { self.ready * size };
+        if self.deblock {
+            self.deblock_plane(map, plane, (c, size), smooth);
+            if !last {
+                end = (smooth * size).saturating_sub(4)
+            }
+        }
+        let from = self.done[c];
+        if !last && (self.offset || !self.deblock) {
+            // Offsets depend on the next line.
+            end = end.saturating_sub(1)
+        }
+        if self.offset && end > from {
+            self.offset_plane(map, plane, (c, size), (from, end));
+        }
+        self.done[c] = end.max(from);
+        plane.data.open(self.done[c] * stride);
+        self.done[c] * dy
+    }
+    fn deblock_plane(
+        &self,
+        map: &Map,
+        plane: &mut Plane<Writer<u16>>,
+        (c, size): (usize, usize),
+        smooth: usize,
+    ) {
+        let (stride, h) = (plane.stride, plane.h);
+        for row in self.smooth..smooth {
+            let (a, b) = (row * size, ((row + 1) * size).min(h));
+            let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
+            map.edges(c, false, part, (stride, a));
+            // Horizontal edges change three rows above them.
+            let a = a.saturating_sub(4);
+            let b = if b == h { h } else { b - 4 };
+            let part = &mut plane.data.from(a * stride)[..(b - a) * stride];
+            map.edges(c, true, part, (stride, a));
+        }
+    }
+    fn offset_plane(
+        &mut self,
+        map: &Map,
+        plane: &mut Plane<Writer<u16>>,
+        (c, size): (usize, usize),
+        (from, end): (usize, usize),
+    ) {
+        let (stride, h) = (plane.stride, plane.h);
+        let copy = &mut self.lines[c];
+        let top = from.saturating_sub(1);
+        // The line before is there from the last time.
+        copy.truncate((from - top) * stride);
+        let more = (end + 1).min(h) - from;
+        copy.extend_from_slice(&plane.data.from(from * stride)[..more * stride]);
+        let out = plane.data.from(from * stride);
+        for row in from / size..end.div_ceil(size) {
+            map.offset(
+                c,
+                row,
+                from..end,
+                Samples::new((copy, top), (out, from), stride),
+            )
+        }
+        copy.copy_within((end - 1 - top) * stride..(end - top) * stride, 0);
     }
 }
 wide! {
@@ -406,3 +440,21 @@ fn chroma_respects_exact_samples_across_a_vertical_edge() {
 
 mod neighbours;
 use neighbours::Neighbours;
+
+#[test]
+fn trail_publishes_contiguous_rows_even_when_tiles_arrive_out_of_order() {
+    let mut trail = Trail {
+        left: vec![2, 2, 2],
+        ..Default::default()
+    };
+    assert!(!trail.step(1));
+    assert!(!trail.step(1));
+    assert!(!trail.step(0));
+    assert_eq!(trail.ready, 0);
+    assert!(trail.step(0));
+    assert_eq!(trail.ready, 2);
+    assert!(!trail.complete());
+    assert!(!trail.step(2));
+    assert!(trail.step(2));
+    assert!(trail.complete());
+}

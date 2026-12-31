@@ -47,13 +47,22 @@ impl Neighbours {
             if (!edge || ay == 0 || self.fits(width / 2, y)) && a < b {
                 line(y, a, b)
             } else if edge && ax != 0 {
-                if a == 0 {
-                    line(y, 0, 1)
-                }
-                if b == width && width > 1 {
-                    line(y, width - 1, width)
-                }
+                self.corners(y, (a, b), &mut line)
             }
+        }
+    }
+    fn corners(
+        &self,
+        y: usize,
+        (a, b): (usize, usize),
+        line: &mut impl FnMut(usize, usize, usize),
+    ) {
+        let width = self.size.0;
+        if a == 0 {
+            line(y, 0, 1)
+        }
+        if b == width && width > 1 {
+            line(y, width - 1, width)
         }
     }
 }

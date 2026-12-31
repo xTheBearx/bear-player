@@ -41,7 +41,7 @@ impl Track {
             return crate::wmalossless::header(&mut bits, n, max_shift, channels);
         }
         if max_shift != 0 {
-            Self::layout(&mut bits, channels, n, max_shift, |_, _, _| {})?;
+            self.layout(&mut bits, |_, _, _| {})?;
         }
         Some((false, Self::trim(&mut bits, channels, n, drc)?.len()))
     }
@@ -68,13 +68,8 @@ impl Track {
 
     fn unprefixed_index(&mut self, r: &mut (impl Read + Seek), base: u64) -> Option<()> {
         let Self {
-            n,
-            packets,
-            stride,
-            depth,
-            ..
+            n, packets, stride, ..
         } = *self;
-        let max_shift = self.window.len() - 1;
         let mut data = vec![0; stride];
         let mut packet = 0;
         let mut state = Default::default();
@@ -88,15 +83,9 @@ impl Track {
                 }
                 let offset = bits.pos as u32;
                 pcm.fill([0.; 10]);
-                let info = crate::wmalossless::payload(
-                    &mut state,
-                    &mut bits,
-                    max_shift,
-                    &self.mix,
-                    depth as usize,
-                    &mut pcm,
-                    true,
-                )?;
+                let info = self
+                    .lossless_format()
+                    .payload(&mut state, &mut bits, &mut pcm, true)?;
                 self.record(self.starts.len(), info)?;
                 self.starts.push((packet, offset));
                 if !bits.flag()? {

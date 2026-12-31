@@ -349,11 +349,11 @@ impl<'a> Unit<'a> {
                 let (step, high) = (step * stride, (1 << h.depth) - 1);
                 match (h.depth, some) {
                     (8, true) => dct::store::<{ dct::EIGHT }>(&block, 0, out, step, 0, high),
-                    (8, _) => dct::flat::<{ dct::EIGHT }>(block[0], 0, out, step, 0, high),
+                    (8, _) => dct::flat::<{ dct::EIGHT }>(block[0], 0, (out, step), (0, high)),
                     (10, true) => dct::store::<{ dct::TEN }>(&block, 0, out, step, 0, high),
-                    (10, _) => dct::flat::<{ dct::TEN }>(block[0], 0, out, step, 0, high),
+                    (10, _) => dct::flat::<{ dct::TEN }>(block[0], 0, (out, step), (0, high)),
                     (_, true) => dct::store::<{ dct::TWELVE }>(&block, 0, out, step, 0, high),
-                    _ => dct::flat::<{ dct::TWELVE }>(block[0], 0, out, step, 0, high),
+                    _ => dct::flat::<{ dct::TWELVE }>(block[0], 0, (out, step), (0, high)),
                 }
             }
             if b.pos > b.data.len() * 8 {
@@ -435,6 +435,6 @@ impl Decoder {
         if matches!(signal.matrix, 0 | 2) {
             signal.matrix = matrix
         }
-        super::show(m, &self.out, depth, chroma, signal, (shape.w, shape.h))
+        super::show(m, &self.out, (depth, chroma, signal), (shape.w, shape.h))
     }
 }

@@ -2,28 +2,33 @@
 use super::{Bits, Channel, CrossFilter, Filter, FixedFilter, State, seed_width};
 
 impl CrossFilter {
+    fn seeds(b: &mut Bits, weights: &mut [Vec<i16>], channels: usize, width: usize) -> Option<()> {
+        for (ch, row) in weights.iter_mut().enumerate() {
+            // Previous sample times are newest first, but within
+            // each time the channels are written left to right.
+            for group in row[ch..].chunks_exact_mut(channels) {
+                for weight in group.iter_mut().rev() {
+                    *weight = b.get(width)? as i16;
+                }
+            }
+        }
+        // Coefficients for the current sample follow the complete
+        // history matrix, in lower triangular channel order.
+        for (ch, row) in weights.iter_mut().enumerate() {
+            for weight in row[..ch].iter_mut().rev() {
+                *weight = b.get(width)? as i16;
+            }
+        }
+        Some(())
+    }
+
     fn read(b: &mut Bits, channels: usize) -> Option<Self> {
         let order = 2 * (1 + b.get(4)?) * channels;
         let shift = b.get(4)?;
         let mut weights: Vec<_> = (0..channels).map(|ch| vec![0; order + ch]).collect();
         if b.flag()? {
             let width = seed_width(b, shift)?;
-            for (ch, row) in weights.iter_mut().enumerate() {
-                // Previous sample times are newest first, but within
-                // each time the channels are written left to right.
-                for group in row[ch..].chunks_exact_mut(channels) {
-                    for weight in group.iter_mut().rev() {
-                        *weight = b.get(width)? as i16;
-                    }
-                }
-            }
-            // Coefficients for the current sample follow the complete
-            // history matrix, in lower triangular channel order.
-            for (ch, row) in weights.iter_mut().enumerate() {
-                for weight in row[..ch].iter_mut().rev() {
-                    *weight = b.get(width)? as i16;
-                }
-            }
+            Self::seeds(b, &mut weights, channels, width)?;
         }
 
         Some(Self {
@@ -64,12 +69,7 @@ impl Channel {
 }
 
 impl State {
-    pub(super) fn reset(&mut self, b: &mut Bits, channels: usize) -> Option<()> {
-        if b.flag()? {
-            #[cfg(feature = "wma-trace")]
-            crate::wma_trace::record("lossless-arithmetic");
-            return None;
-        } // arithmetic coding
+    fn filters(&mut self, b: &mut Bits, channels: usize) -> Option<()> {
         let fixed = b.flag()?;
         self.joint = b.flag()?;
         if self.joint && channels != 2 {
@@ -87,6 +87,16 @@ impl State {
         } else {
             None
         };
+        Some(())
+    }
+
+    pub(super) fn reset(&mut self, b: &mut Bits, channels: usize) -> Option<()> {
+        if b.flag()? {
+            #[cfg(feature = "wma-trace")]
+            crate::wma_trace::record("lossless-arithmetic");
+            return None;
+        } // arithmetic coding
+        self.filters(b, channels)?;
         let seeded = b.flag()?;
         // Filter orders precede the shifts within each channel.
         self.channels.clear();

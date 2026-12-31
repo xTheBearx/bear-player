@@ -36,6 +36,11 @@ impl State {
         if first.starts_with(b"\x7fFLAC") {
             return self.flac(layout);
         }
+
+        self.old_or_other(layout)
+    }
+    fn old_or_other(&mut self, layout: &mut Layout) -> Option<Track> {
+        let first = &self.heads[0];
         if let Some(kind) = first.strip_prefix(&[1])
             && first.len() >= 53
             && ["video", "audio", "text"]

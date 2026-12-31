@@ -18,15 +18,7 @@ impl Scanner {
     pub(super) fn test(&mut self, b: &[u8], pos: u64) -> Option<u64> {
         match b[0] {
             b'G' => self.transport(b, pos),
-            0 if b[1] == 0 && b[2] == 1 => {
-                if pack(b).is_some() && b[3] != 0xb9 {
-                    let size = |b: &[u8]| pack(b).map(|n| n as u64);
-                    if let Some(end) = self.chain(pos, Shape::Program, size) {
-                        return Some(end);
-                    }
-                }
-                self.prefixed(b, pos)
-            }
+            0 if b[1] == 0 && b[2] == 1 => self.program_or_stream(b, pos),
             0 => self.unit(b, pos),
 
             8 | 9 | 18 => self.flash(b, pos),
@@ -51,6 +43,15 @@ impl Scanner {
 
             _ => self.media(b, pos),
         }
+    }
+    fn program_or_stream(&mut self, b: &[u8], pos: u64) -> Option<u64> {
+        if pack(b).is_some() && b[3] != 0xb9 {
+            let size = |b: &[u8]| pack(b).map(|n| n as u64);
+            if let Some(end) = self.chain(pos, Shape::Program, size) {
+                return Some(end);
+            }
+        }
+        self.prefixed(b, pos)
     }
     fn transport(&mut self, b: &[u8], pos: u64) -> Option<u64> {
         let step = [188, 192, 204].into_iter().find(|&step| {
@@ -119,29 +120,21 @@ impl Scanner {
         }
         None
     }
+    fn movie_index(&mut self, at: u64) -> Option<()> {
+        let head = self.walk.peek(at, 16);
+        if be(head, 0)? > 16 && matches!(head.get(12..16)?, b"mvhd" | b"cmov" | b"trak") {
+            self.map.indexes.push(at)
+        }
+        Some(())
+    }
     fn metadata(&mut self, b: &[u8], pos: u64) -> Option<u64> {
+        if let Some(shape) = header_shape(b) {
+            self.map.heads.push((shape, pos));
+            return None;
+        }
         match b[0] {
-            0x1a if b.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) => {
-                self.map.heads.push((Shape::Matroska, pos));
-                None
-            }
-            0x16 if b.starts_with(&[0x16, 0x54, 0xae, 0x6b]) => {
-                self.map.heads.push((Shape::Matroska, pos));
-                None
-            }
-            b'L' if b.starts_with(b"LIST") && b[8..12] == *b"hdrl" => {
-                self.map.heads.push((Shape::Avi, pos));
-                None
-            }
-            b'F' if b.starts_with(b"FLV\x01") => {
-                self.map.heads.push((Shape::Flash, pos));
-                None
-            }
             b'm' if pos >= 4 && b.starts_with(b"moov") => {
-                let head = self.walk.peek(pos - 4, 16).to_vec();
-                if be(&head, 0)? > 16 && matches!(&head[12..16], b"mvhd" | b"cmov" | b"trak") {
-                    self.map.indexes.push(pos - 4)
-                }
+                self.movie_index(pos - 4)?;
                 None
             }
             b'c' | b'm' if colour_box(b) => {
@@ -161,4 +154,34 @@ impl Scanner {
             _ => None,
         }
     }
+}
+
+fn header_shape(b: &[u8]) -> Option<Shape> {
+    match b {
+        [0x1a, 0x45, 0xdf, 0xa3, ..] | [0x16, 0x54, 0xae, 0x6b, ..] => Some(Shape::Matroska),
+        [
+            b'L',
+            b'I',
+            b'S',
+            b'T',
+            _,
+            _,
+            _,
+            _,
+            b'h',
+            b'd',
+            b'r',
+            b'l',
+            ..,
+        ] => Some(Shape::Avi),
+        [b'F', b'L', b'V', 1, ..] => Some(Shape::Flash),
+        _ => None,
+    }
+}
+
+#[test]
+fn avi_track_headers_require_a_complete_list_type() {
+    assert_eq!(header_shape(b"LIST1234hdrl"), Some(Shape::Avi));
+    assert_eq!(header_shape(b"LIST1234hdr"), None);
+    assert_eq!(header_shape(b"LIST1234movi"), None);
 }

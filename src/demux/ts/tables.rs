@@ -35,7 +35,6 @@ impl Psi {
 }
 /// Codec and language of a stream listed in a program map.
 fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
-    let name = |s: &str| Codec::Other(s.into());
     let mut language = String::new();
     let mut speakers = 2;
     let mut codec = registered(kind, bluray);
@@ -57,6 +56,13 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
         desc = &desc[2 + n..]
     }
     let mut t = Track::new(codec, format!("{kind:#04x}"));
+
+    configure_opus(&mut t, speakers);
+    t.language = language;
+    t
+}
+fn configure_opus(t: &mut Track, speakers: usize) {
+    let name = |s: &str| Codec::Other(s.into());
     if t.codec == Codec::Opus {
         t.channels = speakers.max(2);
         match crate::opus::head(speakers) {
@@ -64,8 +70,6 @@ fn describe(kind: u8, mut desc: &[u8], bluray: bool) -> Track {
             None => t.codec = name("Opus with an unusual channel layout"),
         }
     }
-    t.language = language;
-    t
 }
 
 fn registered(kind: u8, bluray: bool) -> Codec {

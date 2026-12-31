@@ -43,7 +43,7 @@ impl Program {
         })
     }
     fn packet(&mut self, input: &mut Input) -> Option<()> {
-        let (pos, end) = (self.pos, self.end);
+        let pos = self.pos;
         let b = input.peek(pos, 512).to_vec();
         let id = if b.len() >= 4 && b[..3] == [0, 0, 1] {
             b[3]
@@ -54,12 +54,16 @@ impl Program {
             self.recover(input, &b);
             return Some(());
         };
-        let here = pos;
         self.pos += n as u64;
         if !matches!(id, 0xbd | 0xc0..=0xef | 0xfd) {
             return Some(());
         }
-        let Some((mut from, pts, dts)) = header(&b).filter(|h| h.0 > 0) else {
+
+        self.body(input, pos, n, &b)
+    }
+    fn body(&mut self, input: &mut Input, here: u64, n: usize, b: &[u8]) -> Option<()> {
+        let id = b[3];
+        let Some((mut from, pts, dts)) = header(b).filter(|h| h.0 > 0) else {
             return Some(());
         };
 
@@ -68,14 +72,7 @@ impl Program {
         let (key, fresh) = if id == 0xbd && !bare {
             self.substream(body, &mut from)
         } else {
-            let key = id as usize;
-            let fresh = if self.streams.iter().any(|s| s.id == key) {
-                None
-            } else {
-                let more = input.peek(here + from as u64, n.saturating_sub(from));
-                guess(id, more)
-            };
-            (key, fresh)
+            self.identify(input, id, here + from as u64, n.saturating_sub(from))
         };
         let streams = &mut self.streams;
         if let Some(t) = fresh
@@ -90,9 +87,20 @@ impl Program {
             return Some(());
         }
         let time = pts.map_or(f64::NAN, |p| self.clock.at(p, dts, s.lost));
-        let size = (n - from).min((end - here).saturating_sub(from as u64) as usize);
+        let size = (n - from).min((self.end - here).saturating_sub(from as u64) as usize);
         s.begin(here + from as u64, size, time);
         s.push(input.peek(here + from as u64, size))
+    }
+
+    fn identify(&self, input: &mut Input, id: u8, at: u64, n: usize) -> (usize, Option<Track>) {
+        let key = id as usize;
+        let fresh = if self.streams.iter().any(|s| s.id == key) {
+            None
+        } else {
+            let more = input.peek(at, n);
+            guess(id, more)
+        };
+        (key, fresh)
     }
     fn packet_size(input: &mut Input, pos: u64, id: u8, b: &[u8]) -> Option<usize> {
         match id {

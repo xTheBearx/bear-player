@@ -240,7 +240,7 @@ impl Quick {
         let limit = (stop, self.end * 1000. + self.origin as f64);
         self.input.stride(1 << 16);
         let (film, input) = (&self.film, &mut self.input);
-        let place = search(self.marks.as_mut()?, limit, at, 1000., &mut |pos| {
+        let place = search(self.marks.as_mut()?, limit, (at, 1000.), &mut |pos| {
             Self::stamp(film, input, pos)
         });
         self.input.read_ahead();

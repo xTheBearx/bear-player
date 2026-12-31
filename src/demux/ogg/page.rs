@@ -1,13 +1,16 @@
 //! Reassemble packets across page boundaries and handle gaps and chained streams.
 use super::*;
 impl Reader {
+    fn recover(&mut self, input: &mut Input) {
+        self.layout.damaged |= self.pos > 0;
+        let end = input.len;
+        self.pos = input
+            .find(self.pos + 1, end, 4, |b| b.starts_with(b"OggS"))
+            .unwrap_or(end);
+    }
     pub(super) fn page(&mut self, input: &mut Input) -> Option<()> {
         let Some(page) = read(input, self.pos) else {
-            self.layout.damaged |= self.pos > 0;
-            let end = input.len;
-            self.pos = input
-                .find(self.pos + 1, end, 4, |b| b.starts_with(b"OggS"))
-                .unwrap_or(end);
+            self.recover(input);
             return Some(());
         };
         let offset = 27 + page[26] as usize;
@@ -82,14 +85,8 @@ struct Stream<'a> {
     chained: bool,
 }
 impl Stream<'_> {
-    fn packets(
-        &mut self,
-        input: &mut Input,
-        page: &[u8],
-        offset: usize,
-        body: u64,
-    ) -> Option<bool> {
-        let mut base = self
+    fn join_page(&mut self, page: &[u8], offset: usize, body: u64) -> (u64, bool, u64) {
+        let base = self
             .state
             .chunks
             .last()
@@ -98,14 +95,25 @@ impl Stream<'_> {
             .chunks
             .push((base, body, (page.len() - offset) as u32));
         // The first packet continues one whose beginning was lost.
-        let mut orphan = page[5] & 1 != 0 && self.state.open.is_none();
-        let mut start = if page[5] & 1 != 0 {
+        let orphan = page[5] & 1 != 0 && self.state.open.is_none();
+        let start = if page[5] & 1 != 0 {
             self.state.open
         } else {
             None
         }
         .unwrap_or(base);
         self.state.open = None;
+
+        (base, orphan, start)
+    }
+    fn packets(
+        &mut self,
+        input: &mut Input,
+        page: &[u8],
+        offset: usize,
+        body: u64,
+    ) -> Option<bool> {
+        let (mut base, mut orphan, mut start) = self.join_page(page, offset, body);
         let mut fresh = false;
         for (k, &v) in page[27..offset].iter().enumerate() {
             base += v as u64;
@@ -127,16 +135,8 @@ impl Stream<'_> {
     }
     fn packet(&mut self, input: &mut Input, at: u64, n: usize) -> Option<bool> {
         let s = &mut *self.state;
-        let load = |input: &mut Input, n: usize, chunks: &mut Vec<_>| {
-            let joined = Joined::Chunks(std::mem::take(chunks));
-            let data = joined.read(input, at, n);
-            if let Joined::Chunks(c) = joined {
-                *chunks = c
-            }
-            data
-        };
         if s.heads.len() < s.need {
-            let head = load(input, n, &mut s.chunks)?;
+            let head = s.load(input, at, n)?;
             s.heads.push(head);
 
             if s.heads.len() == s.need {
@@ -149,7 +149,7 @@ impl Stream<'_> {
         if *self.total > COUNT {
             return None;
         }
-        let head = load(input, n.min(16), &mut s.chunks)?;
+        let head = s.load(input, at, n.min(16))?;
         let t = &mut self.layout.tracks[i];
 
         if s.skip(&head, n) {
@@ -160,6 +160,15 @@ impl Stream<'_> {
     }
 }
 impl State {
+    fn load(&mut self, input: &mut Input, at: u64, n: usize) -> Option<Vec<u8>> {
+        let chunks = &mut self.chunks;
+        let joined = Joined::Chunks(std::mem::take(chunks));
+        let data = joined.read(input, at, n);
+        if let Joined::Chunks(c) = joined {
+            *chunks = c
+        }
+        data
+    }
     fn sequence(&mut self, sequence: usize, layout: &mut Layout) {
         if self.sequence != Some(sequence) && !std::mem::take(&mut self.entered) {
             self.open = None;

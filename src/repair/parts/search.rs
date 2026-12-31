@@ -7,14 +7,10 @@ pub(super) fn scan(
     found: &mut Found,
 ) -> Option<()> {
     let Range { start, end } = range;
-    let mut pos = start;
     let units = parts.iter().position(|p| matches!(p.kind, Kind::Units(..)));
     let codec = units.map(|i| parts[i].track.codec.clone());
     let marked = parts.iter().any(|p| !p.track.codec.audio());
-    let mut count = 0u64;
     let mut begin = start;
-    // Packets since the last gap.
-    let mut row = 0;
     if let Some(Kind::Units(framer, ..)) = units.map(|i| &mut parts[i].kind) {
         framer.mark(f64::NAN, true)
     }
@@ -27,32 +23,7 @@ pub(super) fn scan(
         marked,
         end,
     };
-    while pos < end {
-        count += 1;
-        if count % 1024 == 0 {
-            index::active()?
-        }
-        let head = input.peek(pos, HEAD).to_vec();
-        if let Some(n) = filler(&head) {
-            pos += n;
-            continue;
-        }
-
-        if let Some((i, n)) = search.choose(input, pos, &head) {
-            search.parts[i].add(pos, n, &head)?;
-            pos += n;
-            row += 1;
-            continue;
-        }
-
-        let blank = head.iter().all(|&v| v == 0);
-        let steady = std::mem::take(&mut row) > 2;
-        let next = search.next(input, pos, blank, steady)?;
-        if blank || !search.pcm(&head, pos, next)? {
-            search.gap(pos, next, blank, &mut begin);
-        }
-        pos = next;
-    }
+    search.walk(input, start, &mut begin)?;
     if end > begin {
         search.found.runs.push(begin..end)
     }
@@ -68,37 +39,75 @@ struct Search<'a> {
     end: u64,
 }
 impl Search<'_> {
+    fn walk(&mut self, input: &mut Input, mut pos: u64, begin: &mut u64) -> Option<()> {
+        let mut count = 0u64;
+
+        // Packets since the last gap.
+        let mut row = 0;
+        while pos < self.end {
+            count += 1;
+            if count % 1024 == 0 {
+                index::active()?
+            }
+            let head = input.peek(pos, HEAD).to_vec();
+            if let Some(n) = filler(&head) {
+                pos += n;
+                continue;
+            }
+
+            if let Some((i, n)) = self.choose(input, pos, &head) {
+                self.parts[i].add(pos, n, &head)?;
+                pos += n;
+                row += 1;
+                continue;
+            }
+
+            let blank = head.iter().all(|&v| v == 0);
+            let steady = std::mem::take(&mut row) > 2;
+            let next = self.next(input, pos, blank, steady)?;
+            if blank || !self.pcm(&head, pos, next)? {
+                self.gap(pos, next, blank, begin);
+            }
+            pos = next;
+        }
+        Some(())
+    }
+    // Random data that looks like a large unit can contain valid packets.
+    fn nested(&mut self, input: &mut Input, i: usize, range: Range<u64>) -> Option<usize> {
+        if Some(i) != self.units {
+            return Some(0);
+        }
+        let known = &self.found.known;
+        let place = |v| known.partition_point(|&k| k <= v);
+        let first = place(range.start);
+        let count = place(range.end - 1) - first;
+        if count > 0 && follows(input, self.parts, known[first], self.end) {
+            return None;
+        }
+        Some(count)
+    }
     fn choose(&mut self, input: &mut Input, pos: u64, head: &[u8]) -> Option<(usize, u64)> {
-        let (parts, end, units, found) = (&mut *self.parts, self.end, self.units, &self.found);
+        let end = self.end;
         let mut choice = None;
-        for i in 0..parts.len() {
-            if matches!(parts[i].kind, Kind::Jpeg) && head.starts_with(&[255, 216, 255]) {
+        for i in 0..self.parts.len() {
+            if matches!(self.parts[i].kind, Kind::Jpeg) && head.starts_with(&[255, 216, 255]) {
                 if let Some(e) = picture(input, pos, end) {
-                    choice = Some((i, e - pos));
-                    break;
+                    return Some((i, e - pos));
                 }
                 continue;
             }
-            let Some(n) = parts[i].measure(head).filter(|n| pos + n <= end) else {
+            let Some(n) = self.parts[i].measure(head).filter(|n| pos + n <= end) else {
                 continue;
             };
 
-            let known = confirmed(input, parts, i, (pos + n, head.get(n as usize..)));
-            // Random data that looks like a large unit contains others.
-            let mut inside = 0;
-            if Some(i) == units {
-                let place = |v: u64| found.known.partition_point(|&k| k <= v);
-                let first = place(pos);
-                inside = place(pos + n - 1) - first;
-                if inside > 0 && follows(input, parts, found.known[first], end) {
-                    continue;
-                }
-            }
+            let known = confirmed(input, self.parts, i, (pos + n, head.get(n as usize..)));
+            let Some(inside) = self.nested(input, i, pos..pos + n) else {
+                continue;
+            };
             if known {
-                choice = Some((i, n));
-                break;
+                return Some((i, n));
             }
-            let video = Some(i) == units && parts[i].picture(pos, head);
+            let video = Some(i) == self.units && self.parts[i].picture(pos, head);
             if video && choice.is_none() && inside < 3 {
                 choice = Some((i, n))
             }

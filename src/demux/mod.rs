@@ -16,6 +16,7 @@ use crate::{color::Signal, index, mpeg4::Flavour, pcm, text::Cue, vp6::Form};
 use std::ops::Range;
 
 mod input;
+mod names;
 mod probe;
 pub(crate) use input::{Holes, Input, Source};
 pub(crate) use probe::{holes, open};
@@ -114,59 +115,6 @@ impl Codec {
             Self::Jpeg | Self::Raw(_) | Self::Huff | Self::Prores | Self::Dnx | Self::Dv
         )
     }
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Avc => "H.264 / AVC",
-            Self::Hevc => "H.265 / HEVC",
-            Self::Vvc => "H.266 / VVC",
-            Self::Vp8 => "VP8",
-            Self::Vp9 => "VP9",
-            Self::Av1 => "AV1",
-            Self::Mpeg => "MPEG-1/2 video",
-            Self::Mpeg4(f) => f.name(),
-            Self::Vp6(_) => "On2 VP6",
-            Self::Jpeg => "Motion JPEG",
-            Self::Theora => "Theora",
-            Self::Ffv1 => "FFV1",
-            Self::Huff => "HuffYUV",
-            Self::Vc1 => "VC-1",
-            Self::Prores => "Apple ProRes",
-            Self::Dnx => "Avid DNxHD (VC-3)",
-            Self::Dv => "DV",
-            Self::Raw(_) => "Uncompressed video",
-            Self::Aac
-            | Self::Mpa
-            | Self::Dolby
-            | Self::Dts
-            | Self::Opus
-            | Self::Vorbis
-            | Self::Flac
-            | Self::Alac
-            | Self::Pcm
-            | Self::DvSound
-            | Self::Text
-            | Self::Script
-            | Self::Other(_) => self.audio_or_text_name(),
-        }
-    }
-    fn audio_or_text_name(&self) -> &str {
-        match self {
-            Self::Aac => "AAC",
-            Self::Mpa => "MPEG audio",
-            Self::Dolby => "Dolby Digital",
-            Self::Dts => "DTS",
-            Self::Opus => "Opus",
-            Self::Vorbis => "Vorbis",
-            Self::Flac => "FLAC",
-            Self::Alac => "Apple Lossless",
-            Self::Pcm => "PCM",
-            Self::DvSound => "DV audio",
-            Self::Text => "Text",
-            Self::Script => "SubStation Alpha",
-            Self::Other(name) => name,
-            _ => unreachable!("video names handled separately"),
-        }
-    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Packet {
@@ -240,7 +188,12 @@ impl Joined {
             match self {
                 Self::Chunks(_) => out.extend_from_slice(input.get(at + skip as u64, want)?),
                 Self::Transport { pid, step, .. } => {
-                    ts::collect(input, *pid, *step, at, size as usize + skip, want, &mut out)?
+                    let source = ts::Payload {
+                        pid: *pid,
+                        step: *step,
+                        pos: at,
+                    };
+                    source.collect(input, size as usize + skip, want, &mut out)?
                 }
             }
             pos += want as u64;

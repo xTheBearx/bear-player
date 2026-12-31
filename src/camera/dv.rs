@@ -63,7 +63,14 @@ pub(crate) fn system(b: &[u8], size: Option<usize>) -> Option<System> {
     let kind = source & 31;
     // Some writers forget the mark in the header.
     let fifty = b[3] & 128 != 0 || kind == 0 && source & 32 != 0 && size == Some(144_000);
-    let make = |w, h, chroma, channels, pace: f64| {
+    // DVCPRO uses the American sampling with 625 lines as well.
+    let narrow = !fifty || kind == 0 && b[4] & 7 != 0;
+    let usual = if narrow { Chroma::C411 } else { Chroma::C420 };
+
+    tape(source, fifty, usual)
+}
+fn tape(source: u8, fifty: bool, usual: Chroma) -> Option<System> {
+    let make = |[w, h]: [usize; 2], chroma, channels, pace: f64| {
         let sequences = if fifty { 12 } else { 10 };
         let rate = if fifty { 25. } else { 30000. / 1001. };
         Some(System {
@@ -77,17 +84,14 @@ pub(crate) fn system(b: &[u8], size: Option<usize>) -> Option<System> {
         })
     };
     let lines = if fifty { 576 } else { 480 };
-    // DVCPRO uses the American sampling with 625 lines as well.
-    let narrow = !fifty || kind == 0 && b[4] & 7 != 0;
-    let usual = if narrow { Chroma::C411 } else { Chroma::C420 };
-    match kind {
-        0 => make(720, lines, usual, 1, 1.),
-        1 if fifty => make(720, lines, usual, 1, 1.),
-        4 => make(720, lines, Chroma::C422, 2, 1.),
-        0x14 => make(if fifty { 1440 } else { 1280 }, 1080, Chroma::C422, 4, 1.),
-        0x18 => make(960, 720, Chroma::C422, 2, 2.),
+    match source & 31 {
+        0 => make([720, lines], usual, 1, 1.),
+        1 if fifty => make([720, lines], usual, 1, 1.),
+        4 => make([720, lines], Chroma::C422, 2, 1.),
+        0x14 => make([if fifty { 1440 } else { 1280 }, 1080], Chroma::C422, 4, 1.),
+        0x18 => make([960, 720], Chroma::C422, 2, 2.),
         // Early QuickTime left out the description of the picture.
-        _ if source == 255 => make(720, lines, usual, 1, 1.),
+        _ if source == 255 => make([720, lines], usual, 1, 1.),
         _ => None,
     }
 }
@@ -128,6 +132,8 @@ pub(crate) struct Decoder {
     segments: Vec<(usize, [(usize, usize); 5])>,
     out: Vec<u8>,
 }
+
+type Decoded = Vec<Vec<Option<Segment>>>;
 impl Decoder {
     pub fn picture(&mut self, m: &mut Media, data: &[u8]) -> Option<()> {
         let last = self.system.filter(|s| s.size == data.len());
@@ -142,10 +148,28 @@ impl Decoder {
         // Pictures of 720 lines take turns in filling two halves of a tape
         // frame, the second of which begins further down.
         let shifted = s.h == 720 && data[1] & 12 == 0;
+
+        let (done, absent) = self.read_segments(s, data, m.recovery)?;
+        let lost = self.paint(s, &done, shifted, absent)?;
+        m.recovered += u64::from(lost);
+        let flags = control(data).map_or(0, |v| v[1]);
+        m.first_field = match s.h {
+            720 => None,
+            1080 => Some(usize::from(flags & 64 == 0)),
+            _ => (flags & 16 != 0).then_some(usize::from(flags & 64 != 0)),
+        };
+        let mut signal = m.signal;
+        if s.high() && matches!(signal.matrix, 0 | 2) {
+            signal.matrix = 1
+        }
+        super::show(m, &self.out, (8, s.chroma, signal), (s.w, s.h))
+    }
+
+    fn read_segments(&self, s: System, data: &[u8], recovery: bool) -> Option<(Decoded, bool)> {
         // The end of the last frame of a file may be missing.
         let absent = AtomicUsize::new(0);
         let segments = self.segments.chunks(27);
-        let mut done: Vec<Vec<Option<Segment>>> = segments.clone().map(|_| vec![]).collect();
+        let mut done: Decoded = segments.clone().map(|_| vec![]).collect();
         let items = done.iter_mut().zip(segments).collect();
         each(
             items,
@@ -163,9 +187,13 @@ impl Decoder {
             },
         );
         let absent = absent.into_inner();
-        if absent > 0 && !m.recovery || absent == self.segments.len() {
+        if absent > 0 && !recovery || absent == self.segments.len() {
             return None;
         }
+
+        Some((done, absent > 0))
+    }
+    fn paint(&mut self, s: System, done: &Decoded, shifted: bool, mut lost: bool) -> Option<bool> {
         let (y, rest) = self.out.split_at_mut(s.w * s.h);
         let (u, v) = rest.split_at_mut(rest.len() / 2);
         let width = s.w / s.chroma.factors()?.0;
@@ -173,7 +201,6 @@ impl Decoder {
             planes: [y, u, v],
             strides: [s.w, width, width],
         };
-        let mut lost = absent > 0;
         for ((_, places), one) in self.segments.iter().zip(done.iter().flatten()) {
             let Some(one) = one else { continue };
             for (i, &(x, y)) in places.iter().enumerate() {
@@ -191,18 +218,8 @@ impl Decoder {
                 canvas.macroblock(s, (x, y), blocks, one.fields[i])
             }
         }
-        m.recovered += u64::from(lost);
-        let flags = control(data).map_or(0, |v| v[1]);
-        m.first_field = match s.h {
-            720 => None,
-            1080 => Some(usize::from(flags & 64 == 0)),
-            _ => (flags & 16 != 0).then_some(usize::from(flags & 64 != 0)),
-        };
-        let mut signal = m.signal;
-        if s.high() && matches!(signal.matrix, 0 | 2) {
-            signal.matrix = 1
-        }
-        super::show(m, &self.out, 8, s.chroma, signal, (s.w, s.h))
+
+        Some(lost)
     }
 }
 /// The sound inside a frame.
@@ -271,68 +288,89 @@ fn expand(v: u16) -> i16 {
     };
     if v < 0 { !size } else { size }
 }
+
+impl Voice {
+    fn pair(self, s: System, pair: usize) -> Option<(usize, std::ops::Range<usize>)> {
+        let sequences = s.sequences();
+        let half = sequences / 2;
+        // In high definition frames of 720 lines the pairs three and four have
+        // frames of their own.
+        let pair = if s.h == 720 { pair % 2 } else { pair };
+        let (channel, side) = if self.twelve {
+            (pair / 2, pair % 2)
+        } else {
+            (pair, 0)
+        };
+        if channel >= s.channels {
+            return None;
+        }
+        let list = if self.twelve {
+            side * half..(side + 1) * half
+        } else {
+            0..sequences
+        };
+        Some((channel, list))
+    }
+}
 /// Unpack one pair of channels of a frame.
 pub(crate) fn sound(b: &[u8], pair: usize, out: &mut crate::Pcm) -> Option<()> {
     let s = system(b, Some(b.len()))?;
     let v = voice(b, s)?;
-    let sequences = s.sequences();
-    let half = sequences / 2;
-    // In high definition frames of 720 lines the pairs three and four have
-    // frames of their own.
-    let pair = if s.h == 720 { pair % 2 } else { pair };
-    let (channel, side) = if v.twelve {
-        (pair / 2, pair % 2)
-    } else {
-        (pair, 0)
-    };
-    if channel >= s.channels {
-        return None;
-    }
+    let (channel, list) = v.pair(s, pair)?;
     let start = out.len();
     out.resize(start + v.count);
     let out = &mut out[start..];
-    let (step, turn) = if s.fifty {
-        (36, [0, 26, 16])
-    } else {
-        (30, [0, 20, 10])
-    };
-    let list = if v.twelve {
-        side * half..(side + 1) * half
-    } else {
-        0..sequences
-    };
     for i in list {
+        let at = (channel * s.sequences() + i) * 12000;
+        if let Some(bytes) = b.get(at..) {
+            s.sound_sequence(bytes, i, v.twelve, out)
+        }
+    }
+    Some(())
+}
+impl System {
+    fn sound_sequence(self, b: &[u8], i: usize, twelve: bool, out: &mut [[f32; 2]]) {
+        let half = self.sequences() / 2;
+        let (step, turn) = if self.fifty {
+            (36, [0, 26, 16])
+        } else {
+            (30, [0, 20, 10])
+        };
         for j in 0..9 {
-            let at = ((channel * sequences + i) * 150 + 6 + j * 16) * 80 + 8;
+            let at = (6 + j * 16) * 80 + 8;
             let Some(data) = b.get(at..at + 72) else {
                 continue;
             };
             // Samples are spread so that a scratch leaves neighbours.
             let first = (6 * (i % half) + turn[j / 3]) % step + j % 3 * step;
-            let mut put = |k: usize, side: usize, v: i16| {
+
+            let put = |k: usize, side: usize, v: i16| {
                 // Pairs of samples alternate, two at a time.
                 let place = first + k * step * 3;
                 if let Some(o) = out.get_mut(place / 2) {
                     o[side] = v as f32 / 32768.
                 }
             };
-            if v.twelve {
-                for (k, d) in data.as_chunks::<3>().0.iter().enumerate() {
-                    let low = [d[2] >> 4, d[2] & 15];
-                    for side in 0..2 {
-                        let v = (d[side] as u16) << 4 | low[side] as u16;
-                        put(k, side, expand(v))
-                    }
-                }
-            } else {
-                for (k, d) in data.as_chunks::<2>().0.iter().enumerate() {
-                    let v = i16::from_be_bytes(*d);
-                    put(k, i / half, if v == i16::MIN { 0 } else { v })
-                }
-            }
+
+            unpack(data, twelve, i / half, put)
         }
     }
-    Some(())
+}
+fn unpack(data: &[u8], twelve: bool, channel: usize, mut put: impl FnMut(usize, usize, i16)) {
+    if twelve {
+        for (k, d) in data.as_chunks::<3>().0.iter().enumerate() {
+            let low = [d[2] >> 4, d[2] & 15];
+            for side in 0..2 {
+                let v = (d[side] as u16) << 4 | low[side] as u16;
+                put(k, side, expand(v))
+            }
+        }
+    } else {
+        for (k, d) in data.as_chunks::<2>().0.iter().enumerate() {
+            let v = i16::from_be_bytes(*d);
+            put(k, channel, if v == i16::MIN { 0 } else { v })
+        }
+    }
 }
 #[cfg(test)]
 mod tests;

@@ -205,21 +205,25 @@ const SHIFTS: [[u8; 4]; 22] = [
     [0; 4],
 ];
 const STEPS: [i32; 16] = [1, 1, 2, 3, 4, 5, 6, 7, 8, 16, 18, 20, 22, 24, 28, 52];
+fn high_factors(s: System) -> Vec<[i32; 64]> {
+    let mut out = vec![];
+    for weights in &HIGH[usize::from(s.h == 720)] {
+        for class in 0..4 {
+            for step in STEPS {
+                out.push(weights.map(|w| (step << (class + 9)) * w as i32))
+            }
+        }
+    }
+    out
+}
 /// Factors of the coefficients with 14 bits of fraction. Standard definition
 /// orders them by class 3, transform and quantiser, high definition by
 /// colour, class and quantiser.
 pub(super) fn factors(s: System) -> Vec<[i32; 64]> {
-    let mut out = vec![];
     if s.high() {
-        for weights in &HIGH[usize::from(s.h == 720)] {
-            for class in 0..4 {
-                for step in STEPS {
-                    out.push(weights.map(|w| (step << (class + 9)) * w as i32))
-                }
-            }
-        }
-        return out;
+        return high_factors(s);
     }
+    let mut out = vec![];
     for double in 0..2 {
         for weights in &WEIGHTS {
             for shifts in SHIFTS {

@@ -88,17 +88,7 @@ pub fn entry(t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<Vec<u8>> {
     let id = d.identify(t, first, raw)?;
     let Description { private, mut extra } = d;
     let sound = id.starts_with('A');
-    let shape = if sound {
-        let mut a = float(0xb5, t.rate as f64);
-        a.extend(number(0x9f, t.channels.max(1)));
-        if t.bits > 0 {
-            a.extend(number(0x6264, t.bits))
-        }
-        element(0xe1, &[&a])
-    } else {
-        let [w, h] = t.size;
-        element(0xe0, &[&number(0xb0, w), &number(0xba, h)])
-    };
+    let shape = track_shape(t, sound);
     if !private.is_empty() {
         extra.extend(element(0x63a2, &[&private]))
     }
@@ -114,6 +104,42 @@ pub fn entry(t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<Vec<u8>> {
         ]
         .concat(),
     )
+}
+
+fn track_shape(t: &Track, sound: bool) -> Vec<u8> {
+    if sound {
+        let mut a = float(0xb5, t.rate as f64);
+        a.extend(number(0x9f, t.channels.max(1)));
+        if t.bits > 0 {
+            a.extend(number(0x6264, t.bits))
+        }
+        element(0xe1, &[&a])
+    } else {
+        let [w, h] = t.size;
+        element(0xe0, &[&number(0xb0, w), &number(0xba, h)])
+    }
+}
+
+fn framed_audio(codec: &Codec, first: &[u8]) -> Option<&'static str> {
+    if *codec == Codec::Dolby {
+        return Some(if first.get(5)? >> 3 > 10 {
+            "A_EAC3"
+        } else {
+            "A_AC3"
+        });
+    }
+    Some(match first.get(1)? >> 1 & 3 {
+        1 => "A_MPEG/L3",
+        2 => "A_MPEG/L2",
+        _ => "A_MPEG/L1",
+    })
+}
+pub(crate) struct Block {
+    pub track: usize,
+    pub time: f64,
+    pub length: f64,
+    pub flags: u8,
+    pub picture: bool,
 }
 
 struct Description {
@@ -143,38 +169,28 @@ impl Description {
                 self.private.clear();
                 "V_MJPEG"
             }
-            c if c.video() || raw.is_some_and(|r| r.len() >= 40 && !c.audio() && t.size[0] > 0) => {
-                self.private = match raw {
-                    Some(r) => r.to_vec(),
-                    None if *c == Codec::Vc1 => bitmap(*b"WVC1", t.size, 24, &t.private),
-                    None => return None,
-                };
-                "V_MS/VFW/FOURCC"
-            }
-
-            _ => return self.audio(t, first, raw),
+            _ => return self.fallback(t, first, raw),
         })
+    }
+    fn fallback(&mut self, t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<&'static str> {
+        let c = &t.codec;
+        if !c.video() && !raw.is_some_and(|r| r.len() >= 40 && !c.audio() && t.size[0] > 0) {
+            return self.audio(t, first, raw);
+        }
+        self.private = match raw {
+            Some(r) => r.to_vec(),
+            None if *c == Codec::Vc1 => bitmap(*b"WVC1", t.size, 24, &t.private),
+            None => return None,
+        };
+        Some("V_MS/VFW/FOURCC")
     }
     fn audio(&mut self, t: &Track, first: &[u8], raw: Option<&[u8]>) -> Option<&'static str> {
         Some(match &t.codec {
             Codec::Aac => "A_AAC",
-            Codec::Mpa => {
+            Codec::Mpa | Codec::Dolby => {
                 self.private.clear();
-                match first.get(1)? >> 1 & 3 {
-                    1 => "A_MPEG/L3",
-                    2 => "A_MPEG/L2",
-                    _ => "A_MPEG/L1",
-                }
+                framed_audio(&t.codec, first)?
             }
-            Codec::Dolby => {
-                self.private.clear();
-                if first.get(5)? >> 3 > 10 {
-                    "A_EAC3"
-                } else {
-                    "A_AC3"
-                }
-            }
-
             Codec::Opus => self.opus(t),
             Codec::Vorbis => "A_VORBIS",
             Codec::Flac => {
@@ -258,15 +274,14 @@ impl<'a> Output<'a> {
     }
     /// Add a packet in decoding order. `track` counts from zero, `flags` are
     /// those of the block: 128 for a key picture, 8 for a hidden one.
-    pub fn add(
-        &mut self,
-        track: usize,
-        time: f64,
-        length: f64,
-        flags: u8,
-        data: &[u8],
-        picture: bool,
-    ) -> io::Result<()> {
+    pub fn add(&mut self, block: Block, data: &[u8]) -> io::Result<()> {
+        let Block {
+            track,
+            time,
+            length,
+            flags,
+            picture,
+        } = block;
         let ms = (time * 1000.).round().max(0.) as i64;
         let far = ms - self.clock;
         let split = picture && flags & 128 != 0 && (far > 500 || self.cluster.is_empty());
@@ -279,12 +294,7 @@ impl<'a> Output<'a> {
             self.clock = ms;
             self.cluster = number(0xe7, ms as usize);
             if split {
-                let place = [
-                    number(0xf7, track + 1),
-                    number(0xf1, (self.pos - self.body) as usize),
-                ];
-                let point = [number(0xb3, ms as usize), element(0xb7, &[&place.concat()])];
-                self.cues.extend(element(0xbb, &[&point.concat()]))
+                self.cue(track, ms);
             }
         }
         let [a, b] = ((ms - self.clock) as i16).to_be_bytes();
@@ -292,6 +302,14 @@ impl<'a> Output<'a> {
         self.cluster.extend(element(0xa3, &[&head, data]));
         self.end = self.end.max(ms + (length * 1000.) as i64);
         Ok(())
+    }
+    fn cue(&mut self, track: usize, ms: i64) {
+        let place = [
+            number(0xf7, track + 1),
+            number(0xf1, (self.pos - self.body) as usize),
+        ];
+        let point = [number(0xb3, ms as usize), element(0xb7, &[&place.concat()])];
+        self.cues.extend(element(0xbb, &[&point.concat()]))
     }
     fn flush(&mut self) -> io::Result<()> {
         if self.cluster.is_empty() {
@@ -324,7 +342,17 @@ fn files_play_again() {
     let mut o = Output::new(&file, false, &list).unwrap();
     for i in 0..100u8 {
         let data = vec![i; 1 + i as usize * 3];
-        o.add(0, i as f64 * 0.04, 0.04, 128, &data, true).unwrap()
+        o.add(
+            Block {
+                track: 0,
+                time: i as f64 * 0.04,
+                length: 0.04,
+                flags: 128,
+                picture: true,
+            },
+            &data,
+        )
+        .unwrap()
     }
     o.finish().unwrap();
     let mut input = crate::demux::Input::new(Box::new(file)).unwrap();

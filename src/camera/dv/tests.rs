@@ -14,6 +14,30 @@ fn code_table_is_full() {
     assert_eq!(CODES.short.len(), 1 << 10);
     const { assert!(DONE >= 64 + 62 && 127 + 1 >= DONE) }
 }
+
+fn check_places(s: System) {
+    let mut seen = vec![0u8; s.chroma.samples(s.w, s.h)];
+    let (y, rest) = seen.split_at_mut(s.w * s.h);
+    let (u, v) = rest.split_at_mut(rest.len() / 2);
+    let width = s.w / s.chroma.factors().unwrap().0;
+    let mut c = Canvas {
+        planes: [y, u, v],
+        strides: [s.w, width, width],
+    };
+    let blocks = [[1; 64]; 8];
+    for (_, places) in segments(s) {
+        for (x, y) in places {
+            c.macroblock(s, (x, y), &blocks, false)
+        }
+    }
+    let empty = seen.iter().filter(|&&v| v == 0).count();
+    assert_eq!(empty, 0, "{s:?}");
+    let mut places: Vec<_> = segments(s).iter().flat_map(|s| s.1).collect();
+    let count = places.len();
+    places.sort();
+    places.dedup();
+    assert_eq!(count, places.len());
+}
 #[test]
 fn every_place_is_used_once() {
     for (fifty, source) in [
@@ -30,43 +54,29 @@ fn every_place_is_used_once() {
             let mut b = example(fifty, source);
             b[4] = narrow;
             let s = system(&b, None).unwrap();
-            let mut seen = vec![0u8; s.chroma.samples(s.w, s.h)];
-            let (y, rest) = seen.split_at_mut(s.w * s.h);
-            let (u, v) = rest.split_at_mut(rest.len() / 2);
-            let width = s.w / s.chroma.factors().unwrap().0;
-            let mut c = Canvas {
-                planes: [y, u, v],
-                strides: [s.w, width, width],
-            };
-            let blocks = [[1; 64]; 8];
-            for (_, places) in segments(s) {
-                for (x, y) in places {
-                    c.macroblock(s, (x, y), &blocks, false)
-                }
-            }
-            let empty = seen.iter().filter(|&&v| v == 0).count();
-            assert_eq!(empty, 0, "{s:?}");
-            let mut places: Vec<_> = segments(s).iter().flat_map(|s| s.1).collect();
-            let count = places.len();
-            places.sort();
-            places.dedup();
-            assert_eq!(count, places.len());
+            check_places(s);
         }
     }
+}
+
+fn audio_frame(fifty: bool) -> Vec<u8> {
+    let mut b = example(fifty, 0);
+    b.truncate(if fifty { 144_000 } else { 120_000 });
+    for i in 0..if fifty { 12 } else { 10 } {
+        for j in 0..9 {
+            let at = i * 12000 + (6 + j * 16) * 80;
+            b[at + 3] = 0x50;
+            b[at + 4] = if fifty { 24 } else { 22 };
+            b[at + 8..at + 80].fill(0x40)
+        }
+    }
+
+    b
 }
 #[test]
 fn sound_samples_have_places() {
     for fifty in [false, true] {
-        let mut b = example(fifty, 0);
-        b.truncate(if fifty { 144_000 } else { 120_000 });
-        for i in 0..if fifty { 12 } else { 10 } {
-            for j in 0..9 {
-                let at = i * 12000 + (6 + j * 16) * 80;
-                b[at + 3] = 0x50;
-                b[at + 4] = if fifty { 24 } else { 22 };
-                b[at + 8..at + 80].fill(0x40)
-            }
-        }
+        let b = audio_frame(fifty);
         let mut out = crate::Pcm::default();
         sound(&b, 0, &mut out).unwrap();
         assert_eq!(out.len(), if fifty { 1920 } else { 1602 });
@@ -107,4 +117,18 @@ fn lost_macroblocks_and_field_flags_survive_separate_retry() {
         assert_eq!(result.blocks.len(), 5 * s.blocks());
         assert!(result.blocks.iter().flatten().all(|&v| v == 128));
     }
+}
+
+#[test]
+fn sound_channels_ignore_padding_and_missing_samples() {
+    let mut out = vec![];
+    unpack(&[0x01, 0x80, 0x20, 0xff], true, 1, |k, side, v| {
+        out.push((k, side, v))
+    });
+    assert_eq!(out, [(0, 0, 0x12), (0, 1, 0)]);
+    out.clear();
+    unpack(&[0x80, 0, 0xff, 0xfe, 0x04], false, 1, |k, side, v| {
+        out.push((k, side, v))
+    });
+    assert_eq!(out, [(0, 1, 0), (1, 1, -2)]);
 }

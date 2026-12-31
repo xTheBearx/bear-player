@@ -270,6 +270,55 @@ fn blank(b: &[u8]) -> bool {
     let (words, rest) = b.as_chunks::<64>();
     words.iter().all(|w| w.iter().fold(0, |a, &v| a | v) == 0) && rest.iter().all(|&v| v == 0)
 }
+impl Scanner {
+    fn scan_part(&mut self, input: &mut Input, mut pos: u64, progress: impl Fn(u64)) {
+        let stop = self.stop;
+        while pos < stop && index::active().is_some() {
+            let b = input.peek(pos, BLOCK + AHEAD);
+            if b.is_empty() {
+                break;
+            }
+            let last = b.len() < BLOCK + AHEAD;
+            let n = (b.len() - if last { 0 } else { AHEAD }).min((stop - pos) as usize);
+
+            let next = self.block(b, n, pos);
+            progress(next.min(stop) - pos);
+            pos = next;
+        }
+    }
+    fn block(&mut self, b: &[u8], n: usize, pos: u64) -> u64 {
+        let mut i = 0;
+
+        while i < n {
+            if i % 4096 == 0 && blank(&b[i..(i + 4096).min(n)]) {
+                let k = 4096.min(n - i);
+                self.map.blank += k as u64;
+                i += k;
+                continue;
+            }
+            let edge = (i + 1).next_multiple_of(4096).min(n);
+            let Some(k) = b[i..edge].iter().position(|&v| FIRST[v as usize]) else {
+                i = edge;
+                continue;
+            };
+            i += k;
+            let rest = &b[i..];
+            if !recognizable(rest) {
+                i += 1;
+                continue;
+            }
+            match self.test(&rest[..rest.len().min(AHEAD)], pos + i as u64) {
+                Some(to) if to >= pos + n as u64 => {
+                    return to;
+                }
+                Some(to) if to > pos + i as u64 => i = (to - pos) as usize,
+                _ => i += 1,
+            }
+        }
+
+        pos + n as u64
+    }
+}
 /// Scan the file at `path`. `report` hears of the bytes that are done.
 pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
     let len = std::fs::metadata(path).ok()?.len();
@@ -288,49 +337,10 @@ pub fn scan(path: &Path, report: &(dyn Fn(u64, u64) + Sync)) -> Option<Map> {
             map: Map::default(),
             stop,
         };
-        let mut pos = start;
-        while pos < stop && index::active().is_some() {
-            let b = input.peek(pos, BLOCK + AHEAD);
-            if b.is_empty() {
-                break;
-            }
-            let last = b.len() < BLOCK + AHEAD;
-            let n = (b.len() - if last { 0 } else { AHEAD }).min((stop - pos) as usize);
-            let mut i = 0;
-            let mut jump = None;
-            while i < n {
-                if i % 4096 == 0 && blank(&b[i..(i + 4096).min(n)]) {
-                    let k = 4096.min(n - i);
-                    s.map.blank += k as u64;
-                    i += k;
-                    continue;
-                }
-                let edge = (i + 1).next_multiple_of(4096).min(n);
-                let Some(k) = b[i..edge].iter().position(|&v| FIRST[v as usize]) else {
-                    i = edge;
-                    continue;
-                };
-                i += k;
-                let rest = &b[i..];
-                if !recognizable(rest) {
-                    i += 1;
-                    continue;
-                }
-                match s.test(&rest[..rest.len().min(AHEAD)], pos + i as u64) {
-                    Some(to) if to >= pos + n as u64 => {
-                        jump = Some(to);
-                        break;
-                    }
-                    Some(to) if to > pos + i as u64 => i = (to - pos) as usize,
-                    _ => i += 1,
-                }
-            }
-            let next = jump.unwrap_or(pos + n as u64);
-            let step = next.min(stop) - pos;
+        s.scan_part(input, start, |step| {
             let all = done.fetch_add(step, Ordering::Relaxed) + step;
             report(all, len);
-            pos = next
-        }
+        });
         state.1 = Some(s.walk);
         (s.hits, s.map)
     };
@@ -364,10 +374,8 @@ fn join(hits: Vec<Hit>) -> Vec<Island> {
     out.sort_by_key(|i| i.range.start);
     out
 }
-/// Pieces that look right by chance lie among those that are. Follow the
-/// chains with the greatest weight.
-fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
-    let (gap, need) = shape.chain();
+type Link = (u32, Option<usize>);
+fn predecessors(shape: Shape, list: &[&Hit], gap: u64) -> Vec<Link> {
     let units = matches!(shape, Shape::Avc | Shape::Hevc);
     // Pieces by their ends, and the weight up to each and the one before it.
     let mut ends: BTreeMap<(u64, usize), ()> = BTreeMap::new();
@@ -388,6 +396,9 @@ fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
         best.push((h.weight + before.map_or(0, |i| best[i].0), before));
         ends.insert((h.range.end, k), ());
     }
+    best
+}
+fn strong_chains(shape: Shape, list: &[&Hit], best: &[Link], need: u32) -> Vec<(Island, u32)> {
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(best[i].0));
     let mut used = vec![false; list.len()];
@@ -416,6 +427,14 @@ fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
             found.push((island, weight))
         }
     }
+    found
+}
+/// Pieces that look right by chance lie among those that are. Follow the
+/// chains with the greatest weight.
+fn chains(shape: Shape, list: &[&Hit], out: &mut Vec<Island>) {
+    let (gap, need) = shape.chain();
+    let best = predecessors(shape, list, gap);
+    let mut found = strong_chains(shape, list, &best, need);
     found.sort_by_key(|f| f.0.range.start);
     let mut open: Option<(Island, u32)> = None;
     for (island, weight) in found {

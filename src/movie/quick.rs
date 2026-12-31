@@ -132,7 +132,7 @@ fn first_part(input: &mut Input) -> Option<First> {
     if played.any(|t| t.packets.is_empty() && (t.codec.video() || t.codec.audio())) {
         return None;
     }
-    let start = Start::new(input, &*reader, head, &layout, first?)?;
+    let start = Start::new(input, &*reader, head, (&layout, first?))?;
 
     Some(First {
         reader,

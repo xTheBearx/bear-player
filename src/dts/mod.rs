@@ -152,28 +152,11 @@ pub(crate) fn about(b: &[u8]) -> Option<About> {
     let mut fixed = substream::Fixed::default();
     let asset = substream::read(rest, &mut fixed).unwrap_or_default();
     if asset.lossless.is_some() {
-        return Some(About {
-            name: "DTS-HD Master Audio",
-            rate: fixed.rate as usize,
-            channels: fixed.channels,
-            low: fixed.low || head.is_some_and(|h| h.mask() >> core::LFE & 1 > 0),
-            depth: fixed.depth,
-        });
+        return Some(master_info(fixed, head));
     }
     let mut d = Decoder::default();
     let s = d.decode(&b)?;
-    let (more, wide) = d.core.extensions();
-    let name = if head.is_none() {
-        "DTS Express"
-    } else if asset.bits.is_some() || asset.more.is_some() || asset.bands.is_some() {
-        "DTS-HD High Resolution Audio"
-    } else if wide {
-        "DTS 96/24"
-    } else if more {
-        "DTS-ES"
-    } else {
-        "DTS"
-    };
+    let name = profile(head.is_some(), &asset, d.core.extensions());
     Some(About {
         name,
         rate: s.rate as usize,
@@ -185,6 +168,37 @@ pub(crate) fn about(b: &[u8]) -> Option<About> {
         },
     })
 }
+fn master_info(fixed: substream::Fixed, head: Option<core::Header>) -> About {
+    About {
+        name: "DTS-HD Master Audio",
+        rate: fixed.rate as usize,
+        channels: fixed.channels,
+        low: fixed.low || head.is_some_and(|h| h.mask() >> core::LFE & 1 > 0),
+        depth: fixed.depth,
+    }
+}
+
+fn profile(cored: bool, asset: &substream::Asset, (more, wide): (bool, bool)) -> &'static str {
+    if !cored {
+        "DTS Express"
+    } else if asset.bits.is_some() || asset.more.is_some() || asset.bands.is_some() {
+        "DTS-HD High Resolution Audio"
+    } else if wide {
+        "DTS 96/24"
+    } else if more {
+        "DTS-ES"
+    } else {
+        "DTS"
+    }
+}
+
+#[derive(PartialEq)]
+enum Refinement {
+    Missing,
+    Full,
+    Delayed,
+}
+
 #[derive(Default)]
 pub(crate) struct Decoder {
     core: core::Core,
@@ -259,81 +273,107 @@ impl Decoder {
         self.lone = false;
         let warm = std::mem::take(&mut self.warm);
         let exact = std::mem::take(&mut self.exact);
-        let mut has_core = false;
-        let mut rest = data;
-        if order(data).is_some() {
-            if self.core.read(data).is_none() {
-                self.core.clear();
-                self.lossless.clear();
-                return None;
-            }
-            has_core = true;
-            let n = self.core.header.as_ref()?.size.next_multiple_of(4);
-            rest = data.get(n..).unwrap_or_default();
-        }
+        let (has_core, rest) = self.read_core(data)?;
         let asset = substream::read(rest, &mut self.fixed);
         let part = |r: &Option<std::ops::Range<usize>>| rest.get(r.clone()?);
         // Only the first substream belongs to this program.
         let asset = asset.unwrap_or_default();
         let refined = [&asset.lossless, &asset.bands, &asset.more, &asset.bits];
         self.lone = !has_core && refined.iter().any(|r| r.is_some());
-        let mut lossless = false;
-        let mut skip = false;
-        if let Some(data) = part(&asset.lossless) {
-            let source = lossless::Source {
-                data,
-                sync: asset.sync,
-                stream: asset.stream,
-                placed: self.fixed.placed,
-            };
-            match self.lossless.read(&source) {
-                Ok(()) => lossless = true,
-                Err(lossless::Failure::Late) if exact && has_core && self.lossless.layers() > 0 => {
-                    (lossless, skip) = (true, true)
-                }
-                Err(e) => self.lone &= matches!(e, lossless::Failure::Late),
-            }
-        }
+        let refinement = self.refinement(part(&asset.lossless), &asset, has_core, exact);
         if has_core {
-            let bands = (!lossless).then(|| part(&asset.bands));
+            let bands = (refinement == Refinement::Missing).then(|| part(&asset.bands));
             self.core
                 .extend(data, part(&asset.more), part(&asset.bits), bands)
         }
-        if lossless {
-            let core = if has_core {
-                let double = self.lossless.rate() == 96000
-                    && self.core.header.as_ref().is_some_and(|h| h.rate == 48000);
-                skip |= !warm && self.lossless.dependent() && self.lossless.layers() > 1;
-                self.warm = true;
-                Some(self.core.filter(double, true)?)
-            } else {
-                None
-            };
-            if let Some(sound) = self.lossless.finish(core.as_ref(), skip) {
-                self.exact = true;
-                return Some(sound);
-            }
-            let mut sound = core?;
-            self.core.separate(&mut sound)?;
-            return Some(sound);
+        if refinement != Refinement::Missing {
+            return self.finish_lossless(has_core, warm, refinement == Refinement::Delayed);
         }
         if !has_core {
-            let sound = self.express.read(part(&asset.express)?)?;
-            return Some(sound);
+            return self.express.read(part(&asset.express)?);
         }
         let mut sound = self.core.filter(false, asset.lossless.is_some())?;
         self.warm = true;
         self.core.separate(&mut sound)?;
         Some(sound)
     }
-    fn mix(&mut self, s: &core::Sound, out: &mut Pcm) {
+    fn read_core<'a>(&mut self, data: &'a [u8]) -> Option<(bool, &'a [u8])> {
+        if order(data).is_none() {
+            return Some((false, data));
+        }
+        if self.core.read(data).is_none() {
+            self.core.clear();
+            self.lossless.clear();
+            return None;
+        }
+        let n = self.core.header.as_ref()?.size.next_multiple_of(4);
+        Some((true, data.get(n..).unwrap_or_default()))
+    }
+
+    fn refinement(
+        &mut self,
+        data: Option<&[u8]>,
+        asset: &substream::Asset,
+        has_core: bool,
+        exact: bool,
+    ) -> Refinement {
+        let Some(data) = data else {
+            return Refinement::Missing;
+        };
+        let source = lossless::Source {
+            data,
+            sync: asset.sync,
+            stream: asset.stream,
+            placed: self.fixed.placed,
+        };
+        match self.lossless.read(&source) {
+            Ok(()) => Refinement::Full,
+            Err(lossless::Failure::Late) if exact && has_core && self.lossless.layers() > 0 => {
+                Refinement::Delayed
+            }
+            Err(e) => {
+                self.lone &= matches!(e, lossless::Failure::Late);
+                Refinement::Missing
+            }
+        }
+    }
+
+    fn finish_lossless(
+        &mut self,
+        has_core: bool,
+        warm: bool,
+        mut skip: bool,
+    ) -> Option<core::Sound> {
+        let core = if has_core {
+            let double = self.lossless.rate() == 96000
+                && self.core.header.as_ref().is_some_and(|h| h.rate == 48000);
+            skip |= !warm && self.lossless.dependent() && self.lossless.layers() > 1;
+            self.warm = true;
+            Some(self.core.filter(double, true)?)
+        } else {
+            None
+        };
+        if let Some(sound) = self.lossless.finish(core.as_ref(), skip) {
+            self.exact = true;
+            return Some(sound);
+        }
+        let mut sound = core?;
+        self.core.separate(&mut sound)?;
+        Some(sound)
+    }
+    fn weights(s: &core::Sound) -> Vec<mix::Gains> {
         let list = &s.channels;
         let table = speakers(s);
         let speakers: Vec<_> = list
             .iter()
             .map(|c| table.get(c.0 as usize).copied().unwrap_or(mix::NONE))
             .collect();
-        let weights = mix::weights(&speakers);
+        mix::weights(&speakers)
+    }
+
+    fn mix(&mut self, s: &core::Sound, out: &mut Pcm) {
+        let weights = Self::weights(s);
+        let list = &s.channels;
         let scale = 1. / (1 << 23) as f32;
         let n = list.first().map_or(0, |c| c.1.len());
         let mut all = vec![mix::Gains::default(); n];

@@ -254,10 +254,12 @@ impl Picture<'_> {
                 let plain = block[1..].iter().all(|&v| v == 0);
                 match (self.twelve, plain) {
                     (false, true) => {
-                        dct::flat::<{ dct::SHIFTED }>(block[0], 8192, out, stride, 4, 1019)
+                        dct::flat::<{ dct::SHIFTED }>(block[0], 8192, (out, stride), (4, 1019))
                     }
                     (false, _) => dct::store::<{ dct::SHIFTED }>(block, 8192, out, stride, 4, 1019),
-                    (_, true) => dct::flat::<{ dct::TWELVE }>(block[0], 8192, out, stride, 4, 4091),
+                    (_, true) => {
+                        dct::flat::<{ dct::TWELVE }>(block[0], 8192, (out, stride), (4, 4091))
+                    }
                     _ => dct::store::<{ dct::TWELVE }>(block, 8192, out, stride, 4, 4091),
                 }
             }
@@ -372,9 +374,7 @@ impl Decoder {
         super::show(
             m,
             &self.out,
-            depth,
-            chroma,
-            signal,
+            (depth, chroma, signal),
             (self.shape.w, self.shape.h),
         )
     }

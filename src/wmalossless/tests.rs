@@ -3,14 +3,25 @@ use super::*;
 #[test]
 fn independent_layout_bounds() {
     // Empty masks cannot advance any channel.
-    assert!(layout(&mut Bits::new(&[0; 8]), 512, 2, 2, false).is_none());
+    assert!(
+        Grid {
+            shift: 2,
+            channels: 2
+        }
+        .layout(&mut Bits::new(&[0; 8]), 512, false)
+        .is_none()
+    );
     // Left uses a full frame. Right selects two halves. The last
     // ready channel and the last unit both have implicit fields.
     let data = [0b01010010];
     for end in 0..=7 {
         let mut bits = Bits::new(&data);
         bits.end = end;
-        let parsed = layout(&mut bits, 512, 1, 2, false);
+        let parsed = Grid {
+            shift: 1,
+            channels: 2,
+        }
+        .layout(&mut bits, 512, false);
         assert_eq!(parsed.is_some(), end == 7);
         if let Some(plan) = parsed {
             assert_eq!(plan.sizes[0][..2], [2, 0]);
@@ -138,49 +149,35 @@ fn reject_truncated_or_nonliteral_frames() {
     // Five-bit length, 0001 literal, no omitted bits, one signed word.
     let bytes = 0xE0A00000u32.to_be_bytes();
     let mut samples = [[0.; 10]; 1];
-    assert!(
-        decode_frame(
-            &mut State::default(),
-            &mut Bits::new(&bytes),
-            5,
-            0,
-            &[[1.; 10]],
-            16,
-            &mut samples
-        )
-        .is_some()
-    );
+    let frame = Format::new(0, &[[1.; 10]], 16);
+    let decode = |b: &mut Bits, samples: &mut [Mixed]| {
+        frame.decode_frame(&mut State::default(), b, 5, samples)
+    };
+    assert_eq!(decode(&mut Bits::new(&bytes), &mut samples), Some(1));
     assert_eq!(samples, [[-1.; 10]]);
     for limit in 0..28 {
         let mut b = Bits::new(&bytes);
         b.end = limit;
-        assert!(
-            decode_frame(
-                &mut State::default(),
-                &mut b,
-                5,
-                0,
-                &[[1.; 10]],
-                16,
-                &mut samples
-            )
-            .is_none()
-        );
+        assert!(decode(&mut b, &mut samples).is_none());
     }
     let mut invalid = bytes;
     invalid[1] = 0;
-    assert!(
-        decode_frame(
-            &mut State::default(),
-            &mut Bits::new(&invalid),
-            5,
-            0,
-            &[[1.; 10]],
-            16,
-            &mut samples
-        )
-        .is_none()
+    assert!(decode(&mut Bits::new(&invalid), &mut samples).is_none());
+}
+
+#[test]
+fn shared_intervals_route_once_in_first_channel_order() {
+    let mut plan = Layout::default();
+    plan.sizes[0][0] = 2;
+    plan.sizes[1][..2].copy_from_slice(&[1, 1]);
+    plan.sizes[2][0] = 2;
+    assert_eq!(
+        plan.intervals(3, 2).collect::<Vec<_>>(),
+        [(0, 2), (0, 1), (1, 1)]
     );
+    let mix = [[1.; 10], [2.; 10], [3.; 10]];
+    let routing = plan.routing(&mix, 0, 2);
+    assert_eq!(&routing[..3], &[mix[0], [0.; 10], mix[2]]);
 }
 
 #[test]

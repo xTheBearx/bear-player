@@ -64,30 +64,36 @@ fn cell(p: &[u8]) -> Option<Cell<'_>> {
         },
     })
 }
-/// Read part of the payload of one stream, starting at its packet at `pos`.
-pub fn collect(
-    input: &mut Input,
-    pid: usize,
-    step: usize,
-    mut pos: u64,
-    mut skip: usize,
-    mut want: usize,
-    out: &mut Vec<u8>,
-) -> Option<()> {
-    let mut last = None;
-    while want > 0 {
-        let c = cell(input.get(pos, 188)?)?;
-        pos += step as u64;
-        if c.pid != pid || c.data.is_empty() || last.replace(c.count) == Some(c.count) {
-            continue;
+
+pub(super) struct Payload {
+    pub pos: u64,
+    pub pid: usize,
+    pub step: usize,
+}
+impl Payload {
+    /// Read part of the payload of one stream, starting at its packet at `pos`.
+    pub(super) fn collect(
+        mut self,
+        input: &mut Input,
+        mut skip: usize,
+        mut want: usize,
+        out: &mut Vec<u8>,
+    ) -> Option<()> {
+        let mut last = None;
+        while want > 0 {
+            let c = cell(input.get(self.pos, 188)?)?;
+            self.pos += self.step as u64;
+            if c.pid != self.pid || c.data.is_empty() || last.replace(c.count) == Some(c.count) {
+                continue;
+            }
+            let from = skip.min(c.data.len());
+            let n = (c.data.len() - from).min(want);
+            out.extend_from_slice(&c.data[from..from + n]);
+            skip -= from;
+            want -= n
         }
-        let from = skip.min(c.data.len());
-        let n = (c.data.len() - from).min(want);
-        out.extend_from_slice(&c.data[from..from + n]);
-        skip -= from;
-        want -= n
+        Some(())
     }
-    Some(())
 }
 /// Length and time stamps of a packetised stream header. `None` asks for
 /// more data, a length of zero reports an unusable header.
@@ -108,6 +114,11 @@ fn header(b: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
         let dts = (b[7] & 192 == 192).then(|| clock(b.get(14..n)?)).flatten();
         return Some((n, pts, dts));
     }
+
+    legacy_header(b)
+}
+fn legacy_header(b: &[u8]) -> Option<(usize, Option<i64>, Option<i64>)> {
+    let bad = Some((0, None, None));
     // ISO 11172-1 stuffing and an optional buffer size.
     let mut i = 6;
     while *b.get(i)? == 255 {
@@ -279,6 +290,23 @@ impl Stream {
         }
         self.open = true
     }
+
+    fn whole(track: &mut Track, p: &mut Packet, data: &[u8]) {
+        if p.size == 0 {
+            // An entry point stands in front of every picture
+            // that needs no other.
+            let code = |w: &[u8]| w[..3] == [0, 0, 1] && matches!(w[3], 14 | 15);
+            p.key = track.codec != Codec::Vc1 || data.windows(4).take(64).any(code);
+            if track.codec == Codec::Vc1
+                && track.private.is_empty()
+                && data.windows(4).take(64).any(|w| w == [0, 0, 1, 15])
+            {
+                let end = data.windows(4).position(|w| w == [0, 0, 1, 13]);
+                track.private = data[..end.unwrap_or(data.len())].to_vec()
+            }
+        }
+        p.size += data.len() as u32
+    }
     fn push(&mut self, data: &[u8]) -> Option<()> {
         let n = self.left.unwrap_or(usize::MAX).min(data.len());
         if let Some(l) = &mut self.left {
@@ -291,21 +319,7 @@ impl Stream {
             Sink::Audio(s) => s.push(data)?,
             Sink::Whole(p) => {
                 if let Some(p) = p.last_mut() {
-                    if p.size == 0 {
-                        // An entry point stands in front of every picture
-                        // that needs no other.
-                        let code = |w: &[u8]| w[..3] == [0, 0, 1] && matches!(w[3], 14 | 15);
-                        p.key =
-                            self.track.codec != Codec::Vc1 || data.windows(4).take(64).any(code);
-                        if self.track.codec == Codec::Vc1
-                            && self.track.private.is_empty()
-                            && data.windows(4).take(64).any(|w| w == [0, 0, 1, 15])
-                        {
-                            let end = data.windows(4).position(|w| w == [0, 0, 1, 13]);
-                            self.track.private = data[..end.unwrap_or(data.len())].to_vec()
-                        }
-                    }
-                    p.size += n as u32
+                    Self::whole(&mut self.track, p, data);
                 }
             }
             Sink::None => (),
@@ -346,37 +360,37 @@ fn resync(input: &mut Input, pos: u64, step: usize) -> Option<u64> {
     });
     Some(next.unwrap_or(end))
 }
+
+fn video_codec(id: u8, b: &[u8]) -> Option<Codec> {
+    // Data from the middle of a picture says little. Wait for a
+    // header that only one codec has.
+    let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
+    let codes: Vec<_> = codes.map(|w| (w[3], w[4])).collect();
+    // Rows of MPEG-2 count up and pass the codes of other codecs.
+    let rows = |w: &[(u8, u8)]| {
+        w[1].0 == w[0].0.wrapping_add(1) && w[1].0 < 0xb0 && !matches!(w[0].0, 0x27 | 0x47 | 0x67)
+    };
+    if codes.windows(2).any(rows) {
+        return Some(Codec::Mpeg);
+    }
+    codes.into_iter().find_map(|c| {
+        Some(match c {
+            (0xb0 | 0xb6 | 0x20..=0x26, _) => Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
+            (0, 0x71 | 0x79 | 0x81 | 0xa1) => Codec::Vvc,
+            (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
+            (0x0f, 0xc0..) => Codec::Vc1,
+            (0x0d, _) if id == 0xfd => Codec::Vc1,
+            (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,
+            (0x67 | 0x27 | 0x47 | 0x68 | 0x28 | 0x48, _) => Codec::Avc,
+            (9, v) if v & 31 == 16 => Codec::Avc,
+            _ => return None,
+        })
+    })
+}
 /// Codec of a stream that nothing describes.
 fn guess(id: u8, b: &[u8]) -> Option<Track> {
     let codec = match id {
-        0xe0..=0xef | 0xfd => {
-            // Data from the middle of a picture says little. Wait for a
-            // header that only one codec has.
-            let codes = b.windows(5).filter(|w| w[..3] == [0, 0, 1]);
-            let codes: Vec<_> = codes.map(|w| (w[3], w[4])).collect();
-            // Rows of MPEG-2 count up and pass the codes of other codecs.
-            let rows = |w: &[(u8, u8)]| {
-                w[1].0 == w[0].0.wrapping_add(1)
-                    && w[1].0 < 0xb0
-                    && !matches!(w[0].0, 0x27 | 0x47 | 0x67)
-            };
-            if codes.windows(2).any(rows) {
-                return Some(Track::new(Codec::Mpeg, format!("{id:#04x}")));
-            }
-            codes.into_iter().find_map(|c| {
-                Some(match c {
-                    (0xb0 | 0xb6 | 0x20..=0x26, _) => Codec::Mpeg4(Flavour::Mpeg4([0; 4])),
-                    (0, 0x71 | 0x79 | 0x81 | 0xa1) => Codec::Vvc,
-                    (0xb3 | 0xb5 | 0xb8 | 0, _) => Codec::Mpeg,
-                    (0x0f, 0xc0..) => Codec::Vc1,
-                    (0x0d, _) if id == 0xfd => Codec::Vc1,
-                    (0x40 | 0x42 | 0x44 | 0x46, 1) => Codec::Hevc,
-                    (0x67 | 0x27 | 0x47 | 0x68 | 0x28 | 0x48, _) => Codec::Avc,
-                    (9, v) if v & 31 == 16 => Codec::Avc,
-                    _ => return None,
-                })
-            })?
-        }
+        0xe0..=0xef | 0xfd => video_codec(id, b)?,
         0xc0..=0xdf if crate::aac::header(b).is_some() => Codec::Aac,
         0xc0..=0xdf => Codec::Mpa,
         0xbd if b.starts_with(&[0x0b, 0x77]) => Codec::Dolby,
@@ -417,4 +431,24 @@ fn clocks_wrap_and_restart() {
     assert_eq!(c.at(12600, None, false), (top + 21600) as f64 / 90000.);
     // Lost data leaves a gap.
     assert_eq!(c.at(8_600_000, None, true), cut + 40.);
+}
+
+#[test]
+fn transport_payload_ignores_duplicate_counters_and_foreign_streams() {
+    let mut bytes = Vec::new();
+    for (id, count, v) in [(1, 3, 5), (1, 3, 9), (2, 4, 8), (1, 4, 7)] {
+        let mut data = [v; 188];
+        data[..4].copy_from_slice(&[71, 0, id, 16 | count]);
+        bytes.extend(data);
+    }
+    let mut input = Input::new(Box::new(std::io::Cursor::new(bytes))).unwrap();
+    let mut out = vec![];
+    Payload {
+        pid: 1,
+        step: 188,
+        pos: 0,
+    }
+    .collect(&mut input, 182, 4, &mut out)
+    .unwrap();
+    assert_eq!(out, [5, 5, 7, 7]);
 }

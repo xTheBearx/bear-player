@@ -185,17 +185,22 @@ impl Holes {
             .collect::<Option<Vec<_>>>()?;
         let (mut holes, start) = Self::boundaries(input, &points, &state)?;
         if let Some(s) = start {
-            // The last bytes do not fill a block.
-            let tail = blocks * BLOCK;
-            let n = (input.len - tail) as usize;
-            let rest = input
-                .get(tail, n)
-                .is_some_and(|b| b.iter().any(|&v| v != 0));
-            holes.0.push(s..if rest { tail } else { input.len })
+            holes.0.push(s..Self::end(input, blocks))
         }
         // A short run of zeros is ordinary padding.
         holes.0.retain(|h| h.end - h.start >= 4 * BLOCK);
         Some(holes)
+    }
+
+    fn end(input: &mut Input, blocks: u64) -> u64 {
+        // The last bytes do not fill a block.
+        let tail = blocks * BLOCK;
+        let n = (input.len - tail) as usize;
+        let rest = input
+            .get(tail, n)
+            .is_some_and(|b| b.iter().any(|&v| v != 0));
+
+        if rest { tail } else { input.len }
     }
 
     fn boundaries(

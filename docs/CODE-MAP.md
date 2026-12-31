@@ -295,6 +295,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/demux/mxf/video.rs`](../src/demux/mxf/video.rs) | Build MXF video packets from individual elements, fixed strides or picture headers. |
 | [`src/demux/mxf/walk.rs`](../src/demux/mxf/walk.rs) | Walk KLV elements and reconstruct content packages after damaged partitions. |
 | [`src/demux/mxf.rs`](../src/demux/mxf.rs) | MXF, SMPTE ST 377: files of cameras and editing systems. |
+| [`src/demux/names.rs`](../src/demux/names.rs) | Codec display names, with explicit routing for each supported format. |
 | [`src/demux/ogg/headers.rs`](../src/demux/ogg/headers.rs) | Interpret codec-specific header packets and OGM stream metadata. |
 | [`src/demux/ogg/page.rs`](../src/demux/ogg/page.rs) | Reassemble packets across page boundaries and handle gaps and chained streams. |
 | [`src/demux/ogg.rs`](../src/demux/ogg.rs) | Ogg with video, sound and OGM headers. |
@@ -585,6 +586,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/probe/profile.rs`](../src/hevc/probe/profile.rs) | Emit Main, Main 10 and range-extension profiles for recovered settings. |
 | [`src/hevc/probe/tests.rs`](../src/hevc/probe/tests.rs) | Check the reconstructed HEVC parameter sets. |
 | [`src/hevc/probe.rs`](../src/hevc/probe.rs) | Decode slices with parameters that are only assumed, to find the ones that a stream was made with after its parameter sets were lost. |
+| [`src/hevc/residual/levels.rs`](../src/hevc/residual/levels.rs) | Decode coefficient levels, Rice adaptation and sign hiding. |
 | [`src/hevc/residual.rs`](../src/hevc/residual.rs) | Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3. |
 | [`src/hevc/slices.rs`](../src/hevc/slices.rs) | Start a picture and bind slice references before direct or queued decoding. |
 | [`src/hevc/stream.rs`](../src/hevc/stream.rs) | Manage HEVC decoder state, access units and picture output. |
@@ -933,6 +935,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/wma/setup.rs`](../src/wma/setup.rs) | WMA Standard header options and packet index construction. |
 | [`src/wma/tests.rs`](../src/wma/tests.rs) | Header, reservoir and exponent checks for WMA Standard. |
 | [`src/wma.rs`](../src/wma.rs) | WMA Standard blocks. |
+| [`src/wmalossless/blocks.rs`](../src/wmalossless/blocks.rs) | Read each distinct channel interval and reconstruct its coded planes. |
 | [`src/wmalossless/prediction.rs`](../src/wmalossless/prediction.rs) | Restore predicted samples and enforce the reconstruction precision. |
 | [`src/wmalossless/reset.rs`](../src/wmalossless/reset.rs) | WMA Lossless prediction state at reset boundaries. |
 | [`src/wmalossless/tests.rs`](../src/wmalossless/tests.rs) | Regression tests for WMA Lossless prediction, channel layouts and seeking. |

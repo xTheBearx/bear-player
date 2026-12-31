@@ -34,6 +34,25 @@ fn wave(data: &[u8]) -> Vec<u8> {
     b.extend(data);
     b
 }
+fn encodings(b: &[u8], size: usize) -> [Vec<u8>; 5] {
+    let mut narrowed = vec![];
+    let mut padded = vec![];
+    for f in b.chunks(size) {
+        narrowed.extend(narrow(f));
+        // As long as the samples in whose place it is.
+        padded.extend(swap(f));
+        padded.resize(padded.len().next_multiple_of(2048), 0)
+    }
+    let little = swap(&narrowed);
+    [
+        swap(b),
+        narrowed,
+        wave(&[&little[..], &[0; 2]].concat()),
+        little,
+        wave(&padded),
+    ]
+}
+
 #[test]
 fn tones_in_every_order_of_bytes() {
     let b = stream();
@@ -45,22 +64,7 @@ fn tones_in_every_order_of_bytes() {
         assert!((level(&m, channel, f) - want).abs() < 0.01);
         assert!(level(&m, 1 - channel, f) < 0.01);
     }
-    let mut narrowed = vec![];
-    let mut padded = vec![];
-    for f in b.chunks(info.size) {
-        narrowed.extend(narrow(f));
-        // As long as the samples in whose place it is.
-        padded.extend(swap(f));
-        padded.resize(padded.len().next_multiple_of(2048), 0)
-    }
-    let little = swap(&narrowed);
-    for b in [
-        swap(&b),
-        narrowed,
-        wave(&[&little[..], &[0; 2]].concat()),
-        little,
-        wave(&padded),
-    ] {
+    for b in encodings(&b, info.size) {
         let other = Media::decode(&b).unwrap();
         let wrong = other
             .samples
@@ -97,9 +101,7 @@ impl Writer {
 fn folded(v: i32) -> usize {
     (v << 1 ^ v >> 31) as usize
 }
-/// A lossless frame of two channels with 16 bits and no core. The first
-/// has differences in Rice codes, the second plain numbers.
-fn lossless(samples: &[[i32; 2]; 512]) -> Vec<u8> {
+fn lossless_samples(samples: &[[i32; 2]; 512]) -> Vec<u8> {
     let mut data = Writer::default();
     // One segment: coding of both channels and the size of their numbers.
     data.put(4, 0b0100);
@@ -113,7 +115,10 @@ fn lossless(samples: &[[i32; 2]; 512]) -> Vec<u8> {
     for s in samples {
         data.put(16, folded(s[1]));
     }
-    let data = data.bytes();
+    data.bytes()
+}
+
+fn lossless_body(data: Vec<u8>) -> Vec<u8> {
     let mut set = Writer::default();
     set.put(10, 10).put(4, 1).put(2, 3).put(5, 15).put(5, 15);
     // 48 kHz, a primary set for left and right.
@@ -136,7 +141,13 @@ fn lossless(samples: &[[i32; 2]; 512]) -> Vec<u8> {
     while frame.0.len() < 112 {
         frame.put(1, 0);
     }
-    let body = [frame.checked(4), set, sizes, data].concat();
+    [frame.checked(4), set, sizes, data].concat()
+}
+
+/// A lossless frame of two channels with 16 bits and no core. The first
+/// has differences in Rice codes, the second plain numbers.
+fn lossless(samples: &[[i32; 2]; 512]) -> Vec<u8> {
+    let body = lossless_body(lossless_samples(samples));
     let mut head = Writer::default();
     head.put(32, 0x64582025).put(8, 0).put(2, 0).put(1, 0);
     head.put(8, 31).put(16, 32 + body.len() - 1);
@@ -213,6 +224,25 @@ fn damage_is_harmless() {
     hurt(&b[n..2 * n], 1);
     hurt(&lossless(&noise()), 7);
 }
+fn express_packet(rate: u8, mask: u8, random: &mut impl FnMut() -> u32) -> Vec<u8> {
+    let ids = [
+        0x0a, 0x16, 0x11, 0x13, 0x15, 0x30, 0x31, 0x32, 0x40, 0x41, 0x42, 0x50, 0x51, 0x52, 0x60,
+        0x61, 0x62,
+    ];
+    let mut b = vec![
+        0x0a, 0x80, 0x19, 0x21, 2, rate, mask, 0, 0, 8, 0x16, 0, 0, 200, 0, 200,
+    ];
+    let mut body = vec![];
+    for id in ids {
+        let n = random() as usize;
+        body.extend([id, n as u8]);
+        body.extend((0..n).map(|_| random() as u8))
+    }
+    b.push(0x86);
+    b.extend((body.len() as u16).to_be_bytes());
+    b.extend(body);
+    b
+}
 /// The low bit rate coder with a valid header and arbitrary contents.
 #[test]
 fn random_express_is_harmless() {
@@ -222,26 +252,11 @@ fn random_express_is_harmless() {
         seed >> 24
     };
     let mut d = express::Express::default();
-    let ids = [
-        0x0a, 0x16, 0x11, 0x13, 0x15, 0x30, 0x31, 0x32, 0x40, 0x41, 0x42, 0x50, 0x51, 0x52, 0x60,
-        0x61, 0x62,
-    ];
     for round in 0..300 {
         let mask = [15, 6, 1, 7][round / 8 % 4];
         // 48 and 24 kHz.
         let rate = [12, 11][round / 32 % 2];
-        let mut b = vec![
-            0x0a, 0x80, 0x19, 0x21, 2, rate, mask, 0, 0, 8, 0x16, 0, 0, 200, 0, 200,
-        ];
-        let mut body = vec![];
-        for id in ids {
-            let n = random() as usize;
-            body.extend([id, n as u8]);
-            body.extend((0..n).map(|_| random() as u8))
-        }
-        b.push(0x86);
-        b.extend((body.len() as u16).to_be_bytes());
-        b.extend(body);
+        let b = express_packet(rate, mask, &mut random);
         let s = d.read(&b).unwrap();
         // The low frequency channel needs 48 kHz.
         let count = [5, 4, 1, 5][round / 8 % 4] + usize::from(rate == 12);
@@ -252,4 +267,18 @@ fn random_express_is_harmless() {
                 .all(|c| c.1.len() == 2048 << (rate == 12) as usize)
         )
     }
+}
+
+#[test]
+fn damaged_core_clears_lossless_and_filter_state_before_new_frame() {
+    let mut d = Decoder::default();
+    let b = lossless(&noise());
+    assert!(d.decode(&b).is_some());
+    assert!(d.exact);
+    d.warm = true;
+    assert!(d.decode(&stream()[..6]).is_none());
+    assert!(!d.exact && !d.warm && !d.lone);
+    assert!(d.core.header.is_none());
+    assert!(d.decode(&b).is_some());
+    assert!(d.exact);
 }

@@ -52,9 +52,9 @@ pub fn video(head: &[u8]) -> bool {
     has(b"\x80theora") || has(b"OVP80\x01") || has(b"\x01video") || has(b"BBCD\0")
 }
 impl State {
-    fn new(first: &[u8]) -> Self {
+    fn codec(first: &[u8]) -> (Kind, usize) {
         let xiph = first.starts_with(b"\x01vorbis") || theora::info(first).is_some();
-        let (kind, need) = if xiph {
+        if xiph {
             (Kind::Other, 3)
         } else if first.starts_with(b"OpusHead") {
             (Kind::Opus(short(first, 10).unwrap_or(0)), 2)
@@ -68,7 +68,10 @@ impl State {
             )
         } else {
             (Kind::Other, 2)
-        };
+        }
+    }
+    fn new(first: &[u8]) -> Self {
+        let (kind, need) = Self::codec(first);
         Self {
             serial: 0,
             track: None,
@@ -109,6 +112,24 @@ impl State {
             _ => (frames::length(t, head).unwrap_or(0.) * self.rate).round() as i64,
         }
     }
+
+    fn start(&self, list: &mut [Packet], video: bool, from: Option<i64>, last: bool) -> i64 {
+        // The end of the last packet may be cut off, others follow each other.
+        let slack = if video { 0 } else { self.rate as i64 / 50 };
+        match (self.clock, from) {
+            (Some(c), Some(f)) if last || (c - f).abs() <= slack => c,
+            // Pictures left out because they repeat the one before.
+            (Some(c), Some(f)) if video && f > c => {
+                if let Some(p) = list.last_mut() {
+                    p.length += ((f - c) as f64 / self.rate) as f32
+                }
+                c
+            }
+            (None, Some(f)) if last => f.max(0),
+            (_, Some(f)) => f,
+            (c, None) => c.unwrap_or(0),
+        }
+    }
     /// Give the packets since the last position their times, given the
     /// position after them.
     fn place(&mut self, t: &mut Track, end: Option<i64>, last: bool) {
@@ -117,25 +138,8 @@ impl State {
         let units = |p: &Packet| (p.length as f64 * self.rate).round() as i64;
         let sum: i64 = list.iter().map(units).sum();
         let from = end.map(|e| e - sum);
-        // The end of the last packet may be cut off, others follow each other.
-        let slack = if t.codec.video() {
-            0
-        } else {
-            self.rate as i64 / 50
-        };
-        let start = match (self.clock, from) {
-            (Some(c), Some(f)) if last || (c - f).abs() <= slack => c,
-            // Pictures left out because they repeat the one before.
-            (Some(c), Some(f)) if t.codec.video() && f > c => {
-                if let Some(p) = list.last_mut() {
-                    p.length += ((f - c) as f64 / self.rate) as f32
-                }
-                c
-            }
-            (_, Some(f)) if last && self.clock.is_none() => f.max(0),
-            (_, Some(f)) => f,
-            (c, None) => c.unwrap_or(0),
-        };
+
+        let start = self.start(list, t.codec.video(), from, last);
         let mut at = start;
         for p in list {
             p.time = self.offset + at as f64 / self.rate - t.skip;
@@ -177,6 +181,20 @@ impl Reader {
             total: 0,
         }
     }
+
+    fn subtitles(input: &mut Input, t: &mut Track, joined: Joined) -> Option<()> {
+        for p in std::mem::take(&mut t.packets) {
+            let text = joined.read(input, p.pos, p.size as usize)?;
+            let text = String::from_utf8_lossy(&text);
+            let text = text.trim_matches(['\0', ' ', '\r', '\n']);
+            if !text.is_empty() {
+                let end = p.time + p.length as f64;
+                t.cues.push((p.time, end, text.to_owned()))
+            }
+        }
+
+        Some(())
+    }
     fn finish(self, input: &mut Input) -> Option<Layout> {
         let Self {
             mut layout,
@@ -195,15 +213,8 @@ impl Reader {
         for (t, chunks) in layout.tracks.iter_mut().zip(chunks) {
             if t.codec.text() {
                 let joined = Joined::Chunks(chunks);
-                for p in std::mem::take(&mut t.packets) {
-                    let text = joined.read(input, p.pos, p.size as usize)?;
-                    let text = String::from_utf8_lossy(&text);
-                    let text = text.trim_matches(['\0', ' ', '\r', '\n']);
-                    if !text.is_empty() {
-                        let end = p.time + p.length as f64;
-                        t.cues.push((p.time, end, text.to_owned()))
-                    }
-                }
+
+                Self::subtitles(input, t, joined)?;
             } else {
                 t.joined = Some(Joined::Chunks(chunks))
             }
@@ -286,7 +297,8 @@ fn read(input: &mut Input, pos: u64) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn page(serial: u32, number: u32, flags: u8, granule: i64, packets: &[&[u8]]) -> Vec<u8> {
+
+    fn page((serial, number): (u32, u32), flags: u8, granule: i64, packets: &[&[u8]]) -> Vec<u8> {
         let mut p = b"OggS\0".to_vec();
         p.push(flags);
         p.extend(granule.to_le_bytes());
@@ -312,8 +324,8 @@ mod tests {
         let times = t.packets.iter().map(|p| (p.time * 1000.).round() / 1000.);
         times.collect()
     }
-    #[test]
-    fn old_headers() {
+
+    fn old_video() -> Vec<u8> {
         let mut video = b"\x01video\0\0\0MJPG".to_vec();
         video.extend(56u32.to_le_bytes());
         video.extend(400_000u64.to_le_bytes());
@@ -322,6 +334,12 @@ mod tests {
         video.extend([24, 0, 0, 0]);
         video.extend(320u32.to_le_bytes());
         video.extend(240u32.to_le_bytes());
+
+        video
+    }
+    #[test]
+    fn old_headers() {
+        let video = old_video();
         let mut text = b"\x01text\0\0\0\0\0\0\0\0".to_vec();
         text.extend(56u32.to_le_bytes());
         text.extend(10_000u64.to_le_bytes());
@@ -329,13 +347,13 @@ mod tests {
         text.extend([0; 20]);
         let note = b"\x03vorbis\0\0\0\0\0\0\0\0\x01";
         let file = [
-            page(1, 0, 2, 0, &[&video]),
-            page(2, 0, 2, 0, &[&text]),
-            page(1, 1, 0, 0, &[note]),
-            page(2, 1, 0, 0, &[note]),
-            page(1, 2, 0, 1, &[b"\x08one", b"\0second"]),
-            page(2, 2, 0, 500, &[b"\x40\xc8Hello\0"]),
-            page(1, 3, 4, 2, &[b"\0last"]),
+            page((1, 0), 2, 0, &[&video]),
+            page((2, 0), 2, 0, &[&text]),
+            page((1, 1), 0, 0, &[note]),
+            page((2, 1), 0, 0, &[note]),
+            page((1, 2), 0, 1, &[b"\x08one", b"\0second"]),
+            page((2, 2), 0, 500, &[b"\x40\xc8Hello\0"]),
+            page((1, 3), 4, 2, &[b"\0last"]),
         ];
         let l = open(file.concat());
         assert_eq!((l.format, l.tracks.len()), ("OGM", 2));
@@ -365,6 +383,12 @@ mod tests {
             two.tracks[1].packets.len(),
             2 * whole.tracks[1].packets.len()
         );
+    }
+    #[test]
+    fn damaged_pages_keep_other_times() {
+        let file = crate::codec_tests::fixture(include_str!("../../tests/fixtures/theora.ogv.b64"));
+        let whole = open(file.clone());
+        let first = times(&whole.tracks[0]);
         // A damaged page leaves the times of the others as they are.
         let mut starts: Vec<usize> = (0..file.len() - 4)
             .filter(|&i| file[i..].starts_with(b"OggS"))

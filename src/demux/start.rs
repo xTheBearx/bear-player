@@ -92,57 +92,38 @@ fn played(layout: &Layout) -> impl Iterator<Item = &Track> {
         .filter(kinds)
         .filter(|t| !t.packets.is_empty())
 }
-impl Start {
-    /// See what else can be known early, given the first seconds. `first` is
-    /// the time where they begin. None if there are tracks without any data
-    /// there.
-    pub fn new(
+
+/// Two measured timestamps and the byte offset at the second.
+struct Span {
+    first: f64,
+    place: u64,
+    last: f64,
+}
+impl Span {
+    fn tail(
+        &self,
         input: &mut Input,
         walk: &dyn Walk,
-        head: Option<mkv::Head>,
-        layout: &Layout,
-        first: f64,
-    ) -> Option<Self> {
-        let index = match head {
-            Some(head) => Some(Box::new(head) as Box<dyn Index>),
-            None => walk.index(input),
-        };
-        if let Some(index) = index {
-            return Some(Self {
-                end: index.end(),
-                way: Way::Index(index),
-            });
-        }
-        let (place, last) = (walk.place(), walk.last());
-        let pace = (last - first) / place.max(1) as f64;
-        let mut new = Self {
-            way: Way::Nothing,
-            end: walk.length().unwrap_or(first + input.len as f64 * pace),
-        };
-        let Some(seed) = walk.enter(input, place) else {
-            return Some(new);
-        };
+        seed: &dyn Walk,
+        pace: f64,
+    ) -> Option<(u64, Layout)> {
         // The end tells the length and which tracks there are.
         let size = (3. / pace) as u64;
         let tail = input.len.saturating_sub(size.clamp(1 << 20, 32 << 20));
-        let end = seed.enter(input, tail).and_then(|mut w| {
-            while w.step(input)? {}
-            (w.steady() && walk.steady() && w.last() > last).then_some(())?;
-            w.layout(input)
-        });
-        let Some(end) = end else {
-            return Some(new);
-        };
-        if played(&end).any(|t| played(layout).all(|o| o.id != t.id)) {
-            return None;
-        }
-        let ends = played(&end).flat_map(|t| {
-            let fps = if t.fps > 0. { t.fps } else { 25. };
-            let least = if t.codec.video() { 1. / fps } else { 0. };
-            let end = move |p: &Packet| p.time + (p.length as f64).max(least);
-            t.packets.iter().map(end).filter(|t| t.is_finite())
-        });
-        let end = ends.fold(last, f64::max);
+
+        let mut w = seed.enter(input, tail)?;
+        while w.step(input)? {}
+        (w.steady() && walk.steady() && w.last() > self.last).then_some(())?;
+        Some((tail, w.layout(input)?))
+    }
+    fn finish(
+        &self,
+        input: &mut Input,
+        seed: Box<dyn Walk>,
+        mut new: Start,
+        (tail, end): (u64, f64),
+    ) -> Option<Start> {
+        let Self { first, last, place } = *self;
         let mut marks = vec![(0, first), (place, last)];
         input.stride(1 << 16);
         for i in 1..6 {
@@ -160,6 +141,60 @@ impl Start {
         new.way = Way::Search(seed, marks);
         Some(new)
     }
+}
+fn playable_end(end: &Layout, last: f64) -> f64 {
+    let ends = played(end).flat_map(|t| {
+        let fps = if t.fps > 0. { t.fps } else { 25. };
+        let least = if t.codec.video() { 1. / fps } else { 0. };
+        let end = move |p: &Packet| p.time + (p.length as f64).max(least);
+        t.packets.iter().map(end).filter(|t| t.is_finite())
+    });
+    ends.fold(last, f64::max)
+}
+impl Start {
+    /// See what else can be known early, given the first seconds. `first` is
+    /// the time where they begin. None if there are tracks without any data
+    /// there.
+    pub fn new(
+        input: &mut Input,
+        walk: &dyn Walk,
+        head: Option<mkv::Head>,
+        (layout, first): (&Layout, f64),
+    ) -> Option<Self> {
+        let index = match head {
+            Some(head) => Some(Box::new(head) as Box<dyn Index>),
+            None => walk.index(input),
+        };
+        if let Some(index) = index {
+            return Some(Self {
+                end: index.end(),
+                way: Way::Index(index),
+            });
+        }
+
+        Self::estimated(input, walk, layout, first)
+    }
+    fn estimated(input: &mut Input, walk: &dyn Walk, layout: &Layout, first: f64) -> Option<Self> {
+        let (place, last) = (walk.place(), walk.last());
+        let pace = (last - first) / place.max(1) as f64;
+        let new = Self {
+            way: Way::Nothing,
+            end: walk.length().unwrap_or(first + input.len as f64 * pace),
+        };
+        let Some(seed) = walk.enter(input, place) else {
+            return Some(new);
+        };
+
+        let span = Span { first, place, last };
+        let Some((tail, end)) = span.tail(input, walk, &*seed, pace) else {
+            return Some(new);
+        };
+        if played(&end).any(|t| played(layout).all(|o| o.id != t.id)) {
+            return None;
+        }
+
+        span.finish(input, seed, new, (tail, playable_end(&end, last)))
+    }
     /// Time stamp of the end of the file.
     pub fn end(&self) -> f64 {
         self.end
@@ -173,7 +208,7 @@ impl Start {
             Way::Search(seed, marks) => {
                 input.stride(1 << 16);
                 let limit = (input.len, self.end);
-                let place = search(marks, limit, time, 1., &mut |pos| {
+                let place = search(marks, limit, (time, 1.), &mut |pos| {
                     stamp(input, &**seed, pos)
                 });
                 input.read_ahead();
@@ -189,8 +224,7 @@ impl Start {
 pub(crate) fn search(
     marks: &mut Vec<(u64, f64)>,
     limit: (u64, f64),
-    time: f64,
-    second: f64,
+    (time, second): (f64, f64),
     stamp: &mut dyn FnMut(u64) -> Option<f64>,
 ) -> Option<u64> {
     for turn in 0.. {
@@ -215,4 +249,28 @@ pub(crate) fn search(
         marks.insert(i, (pos, found.unwrap_or(high.1).clamp(low.1, high.1)))
     }
     Some(0)
+}
+
+#[test]
+fn seek_marks_use_the_same_clock_as_the_requested_time() {
+    for second in [1., 1000.] {
+        let mut marks = vec![(0, 0.), (5_000_000, 5. * second)];
+        let found = search(
+            &mut marks,
+            (10_000_000, 10. * second),
+            (5.5 * second, second),
+            &mut |_| panic!("close enough"),
+        );
+        assert_eq!(found, Some(5_000_000));
+    }
+}
+
+#[test]
+fn playable_end_adds_one_frame_for_video_without_a_duration() {
+    let mut t = Track::new(Codec::Avc, "");
+    t.fps = 0.;
+    t.packets.push(Packet::new(0, 10, 2.));
+    let mut layout = Layout::new("test");
+    layout.tracks.push(t);
+    assert_eq!(playable_end(&layout, 1.), 2.04);
 }

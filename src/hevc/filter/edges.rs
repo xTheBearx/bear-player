@@ -13,6 +13,19 @@ struct Grid {
 }
 
 impl Grid {
+    fn new(s: &Sequence, c: usize, down: bool, (stride, first): (usize, usize)) -> Self {
+        let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
+        let depth = s.depth[c.min(1)];
+        Self {
+            c,
+            down,
+            stride,
+            first,
+            dx,
+            dy,
+            depth,
+        }
+    }
     fn edge(&self, (x, y): (usize, usize), exact: [bool; 2], i: i32) -> Edge {
         let (across, along) = if self.down {
             (self.stride, 1)
@@ -42,8 +55,8 @@ impl Map<'_> {
     ) {
         let rows = data.len() / stride;
         let s = self.s;
-        let (dx, dy) = if c == 0 { (1, 1) } else { s.sub() };
-        let depth = s.depth[c.min(1)];
+        let geometry = Grid::new(s, c, down, (stride, first));
+        let (dx, dy) = (geometry.dx, geometry.dy);
         // Chroma edges lie on a grid of eight chroma samples.
         let grid = 8 * if down { dy } else { dx };
         let (step_x, step_y) = if down { (4, grid) } else { (grid, 4) };
@@ -54,15 +67,6 @@ impl Map<'_> {
         } else {
             top
         };
-        let geometry = Grid {
-            c,
-            down,
-            stride,
-            first,
-            dx,
-            dy,
-            depth,
-        };
         for y in (start..bottom.min(s.h)).step_by(step_y) {
             for x in (if down { 0 } else { grid }..s.w).step_by(step_x) {
                 self.filter_edge(&geometry, (x, y), data);
@@ -71,14 +75,7 @@ impl Map<'_> {
     }
 
     fn filter_edge(&self, grid: &Grid, (x, y): (usize, usize), data: &mut [u16]) {
-        let Grid {
-            c,
-            down,
-            dx,
-            dy,
-            depth,
-            ..
-        } = *grid;
+        let (c, down) = (grid.c, grid.down);
         let bs = self.strength(x, y, down);
         if bs == 0 || c > 0 && bs < 2 {
             return;
@@ -89,7 +86,7 @@ impl Map<'_> {
         let qp = (self.pic.qp[q] as i32 + self.pic.qp[p] as i32 + 1) >> 1;
         let exact = [p, q].map(|i| self.pic.info[i] & Canvas::EXACT != 0);
         if c == 0 {
-            let scale = 1 << (depth - 8);
+            let scale = 1 << (grid.depth - 8);
             let beta = BETA[(qp + slice.beta).clamp(0, 51) as usize] as i32 * scale;
             let i = (qp + 2 * (bs as i32 - 1) + slice.tc).clamp(0, 53);
             luma(data, grid.edge((x, y), exact, i), beta)
@@ -97,7 +94,7 @@ impl Map<'_> {
             let qp = qp + self.p.chroma[c - 1];
             let qp = unit::chroma_qp(qp, self.s.format);
             let i = (qp + 2 + slice.tc).clamp(0, 53);
-            let lines = 4 / if down { dx } else { dy };
+            let lines = 4 / if down { grid.dx } else { grid.dy };
             chroma(data, grid.edge((x, y), exact, i), lines)
         }
     }

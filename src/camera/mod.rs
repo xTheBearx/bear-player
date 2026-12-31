@@ -29,9 +29,7 @@ pub(crate) fn guess(b: &[u8]) -> Option<Codec> {
 fn show(
     m: &mut Media,
     data: &[u8],
-    depth: usize,
-    chroma: Chroma,
-    signal: Signal,
+    (depth, chroma, signal): (usize, Chroma, Signal),
     size: (usize, usize),
 ) -> Option<()> {
     if m.w == 0 {
@@ -156,6 +154,17 @@ struct Strip<'a> {
     planes: [&'a mut [u8]; 3],
 }
 impl Strip<'_> {
+    fn line(bytes: usize, line: &mut [u8], source: &[u16]) {
+        if bytes == 1 {
+            for (o, &v) in line.iter_mut().zip(source) {
+                *o = v as u8
+            }
+        } else {
+            for (o, &v) in line.as_chunks_mut::<2>().0.iter_mut().zip(source) {
+                *o = v.to_le_bytes()
+            }
+        }
+    }
     /// Copy some columns of a band, from line `first` on every `step` lines.
     fn put(&mut self, band: &Band, x: Range<usize>, first: usize, step: usize) {
         let widths = self.shape.widths();
@@ -168,15 +177,7 @@ impl Strip<'_> {
             let source = band.planes[c].chunks(band.stride(c));
             for (line, source) in lines.step_by(step).zip(source) {
                 let (line, source) = (&mut line[from * bytes..to * bytes], &source[from..to]);
-                if bytes == 1 {
-                    for (o, &v) in line.iter_mut().zip(source) {
-                        *o = v as u8
-                    }
-                } else {
-                    for (o, &v) in line.as_chunks_mut::<2>().0.iter_mut().zip(source) {
-                        *o = v.to_le_bytes()
-                    }
-                }
+                Self::line(bytes, line, source);
             }
         }
     }
