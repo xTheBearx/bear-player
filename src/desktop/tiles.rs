@@ -54,7 +54,7 @@ impl Tiles {
         if let Some(m) = &mut self.waiting
             && m.poll(0.)?
         {
-            if [m.w, m.h] != target[2..] || m.frames.is_empty() {
+            if [m.source.w, m.source.h] != target[2..] || m.output.frames.is_empty() {
                 return Err("Image changed while loading detail".into());
             }
             self.ready = Some((target, self.waiting.take().unwrap()));
@@ -77,9 +77,9 @@ impl Tiles {
 impl Player {
     fn target(&self) -> Option<Region> {
         let m = self.media.as_ref()?;
-        let (w, h) = m.photo_source?;
+        let (w, h) = m.source.photo_source?;
         let pic = &self.ui.picture;
-        if !pic.native() || !pic.aligned() || pic.toned() || m.pages.1 > 1 {
+        if !pic.native() || !pic.aligned() || pic.toned() || m.source.pages.1 > 1 {
             return None;
         }
         let film = zoom::area(self.ui.film?);

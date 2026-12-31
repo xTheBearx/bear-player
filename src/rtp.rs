@@ -311,8 +311,10 @@ impl Stream {
                 m,
                 p,
                 ts,
-                last.is_some_and(|v| v.wrapping_add(1) != seq),
-                data[1] & 128 != 0,
+                video::PacketFlags {
+                    gap: last.is_some_and(|v| v.wrapping_add(1) != seq),
+                    mark: data[1] & 128 != 0,
+                },
             ) {
                 if let Source::Control(c) = &mut self.source {
                     c.start[0].get_or_insert(ts);

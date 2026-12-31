@@ -51,7 +51,7 @@ fn check(p: &mut Player, gpu: bool, mut draw: impl FnMut(&Player) -> Vec<u8>) {
     assert!(last != opening);
     for x in [75, 10] {
         p.scrub(x);
-        assert!(p.media.as_ref().unwrap().shown.is_none());
+        assert!(p.media.as_ref().unwrap().output.shown.is_none());
         assert!(draw(p) == last);
     }
     p.idx = 1;
@@ -61,7 +61,7 @@ fn check(p: &mut Player, gpu: bool, mut draw: impl FnMut(&Player) -> Vec<u8>) {
     p.wait_ready();
     let target = draw(p);
     assert!(target != last && target != opening);
-    assert_eq!(p.media.as_ref().unwrap().shown, Some(2));
+    assert_eq!(p.media.as_ref().unwrap().output.shown, Some(2));
     p.seek(0.);
     assert!(draw(p) == target);
     p.wait_ready();
@@ -77,8 +77,8 @@ fn change_renderer(p: &mut Player, shader: bool) {
         let m = p.media.as_mut().unwrap();
         // Two 10-bit monochrome samples and their colour tag.
         let bytes = vec![0, 1, 0, 3, 10, 0, 0, 1, 1, 1, 0, 0];
-        let planes = bear_player::Planes::read(&bytes, m.w, m.h).unwrap();
-        m.planes = Some(planes);
-        m.frames[0] = bytes;
+        let planes = bear_player::Planes::read(&bytes, m.source.w, m.source.h).unwrap();
+        m.output.planes = Some(planes);
+        m.output.frames[0] = bytes;
     }
 }

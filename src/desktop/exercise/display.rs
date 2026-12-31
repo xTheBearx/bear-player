@@ -263,13 +263,13 @@ fn overlays(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
             .any(|(_, a)| matches!(a, Action::Key(k) if *k == key))
     };
     for live in [false, true] {
-        p.media.as_mut().unwrap().live = live;
+        p.media.as_mut().unwrap().source.live = live;
         view::draw(c, font, p).unwrap();
         for k in [K::LeftBracket, K::RightBracket] {
             assert_eq!(has_marker(p, k), !live);
         }
     }
-    p.media.as_mut().unwrap().live = false;
+    p.media.as_mut().unwrap().source.live = false;
     check_outputs(p, c, font);
     dials::exercise(p, c, font);
     sound::exercise(p, c, font);

@@ -27,7 +27,7 @@ impl Next {
         if remaining > length {
             return x;
         }
-        let Some(other) = m.channels((self.mixed * m.rate as f64) as usize, wide) else {
+        let Some(other) = m.channels((self.mixed * m.source.rate as f64) as usize, wide) else {
             return x;
         };
         self.mixed += step;
@@ -51,8 +51,8 @@ impl Player {
             || self.marks[1].is_some()
             || self.speed != 1.
             || self.sound.delay != 0
-            || m.video
-            || !m.audio
+            || m.source.video
+            || !m.source.audio
             || self.loader.busy()
             || m.duration() - self.pos > self.fade as f64 + 8.
         {
@@ -81,8 +81,8 @@ impl Player {
             n.loader.open(path.clone(), 0, false);
         }
         if let Some((Ok(media), _, _)) = n.loader.poll()
-            && media.audio
-            && !media.video
+            && media.source.audio
+            && !media.source.video
         {
             n.media = Some(media);
         }
@@ -166,11 +166,11 @@ pub fn exercise(p: &mut Player) {
             if let Some(m) = &p.next.media
                 && p.next.ready
             {
-                let first = ((p.next.mixed - lead).max(0.) * m.rate as f64) as usize;
+                let first = ((p.next.mixed - lead).max(0.) * m.source.rate as f64) as usize;
                 assert!(m.sample(first).is_some());
                 assert!(m.bytes() <= 48000 * 8, "more than a second of PCM retained");
                 // Give the preloader time to keep up with the simulated clock.
-                if m.sample(((p.next.mixed + lead) * m.rate as f64) as usize)
+                if m.sample(((p.next.mixed + lead) * m.source.rate as f64) as usize)
                     .is_some()
                 {
                     p.audio.clear();
@@ -186,7 +186,7 @@ pub fn exercise(p: &mut Player) {
         assert!((p.head - fade as f64).abs() < 0.001);
         assert!(p.pos <= p.head && p.head - p.pos <= lead + 1e-9);
         let m = p.media.as_ref().unwrap();
-        assert!(m.sample((p.pos * m.rate as f64) as usize).is_some());
+        assert!(m.sample((p.pos * m.source.rate as f64) as usize).is_some());
         if fade > 0 {
             assert!(m.origin() > 0, "old PCM should be discarded");
             assert!(p.head - p.pos + 1e-9 >= p.queued() as f64 / p.audio.spec().freq as f64);
@@ -194,7 +194,7 @@ pub fn exercise(p: &mut Player) {
         advance(p, fade as f64 + 3.);
     }
     // The transport must reject either loop marker before changing state.
-    p.media.as_mut().unwrap().live = true;
+    p.media.as_mut().unwrap().source.live = true;
     for key in [K::RightBracket, K::LeftBracket, K::RightBracket] {
         p.key(key);
         assert_eq!(p.marks, [None; 2]);

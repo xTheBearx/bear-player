@@ -76,7 +76,7 @@ pub(super) fn reserve(
 impl Playback {
     pub fn prefer_direct(&mut self, on: bool) {
         let mut wish = self.wish.lock().unwrap();
-        wish.direct = on && !self.still && !self.live && wish.slots.is_some();
+        wish.direct = on && !self.source.still && !self.source.live && wish.slots.is_some();
     }
 
     /// A failed import disables sharing for this playback, including seeks.
@@ -88,7 +88,7 @@ impl Playback {
 
     pub(super) fn surface_bytes(&self) -> usize {
         let pending = self.queue.iter().filter(|i| i.direct.is_some()).count();
-        (pending + usize::from(self.direct.is_some())) * self.w * self.h * 4
+        (pending + usize::from(self.output.direct.is_some())) * self.source.w * self.source.h * 4
     }
 }
 

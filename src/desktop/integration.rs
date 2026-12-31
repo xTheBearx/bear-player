@@ -59,7 +59,9 @@ fn accepts_position(track: &str, current: usize, time: f64, duration: f64) -> bo
     time >= 0. && time <= duration && track == format!("/org/mpris/MediaPlayer2/track/{current}")
 }
 fn seekable(p: &Player) -> Option<&Playback> {
-    p.media.as_ref().filter(|m| !m.live && !m.still)
+    p.media
+        .as_ref()
+        .filter(|m| !m.source.live && !m.source.still)
 }
 #[cfg(any(test, target_os = "linux"))]
 fn set_position(p: &mut Player, id: &str, time: f64) {
@@ -95,7 +97,7 @@ fn snapshot(p: &Player, private: bool) -> State {
         },
         track: format!("/org/mpris/MediaPlayer2/track/{}", p.idx),
         length: m
-            .filter(|m| !m.live)
+            .filter(|m| !m.source.live)
             .map_or(0, |m| (m.duration() * 1e6) as i64),
         position: (p.pos * 1e6) as i64,
         playing: p.playing,
@@ -349,7 +351,7 @@ fn exercise_playback(p: &mut Player, c: &mut WindowCanvas) {
     p.wait_ready();
     assert!(p.playing && !p.stopped);
     // Exercise the no-rewind path without needing a network stream.
-    p.media.as_mut().unwrap().live = true;
+    p.media.as_mut().unwrap().source.live = true;
     p.audio.queue_audio(&[0.; 128]).unwrap();
     assert!(dispatch([Command::Stop], p, c));
     assert!(p.media.is_none() && snapshot(p, true).can_play);

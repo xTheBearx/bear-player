@@ -6,7 +6,7 @@ pub(super) fn run(p: &mut Player, c: &mut WindowCanvas, f: &Font, dir: &Path) {
     p.ingest(vec![wave.clone()], true);
     p.wait_ready();
     assert_eq!(
-        p.media.as_ref().unwrap().art.as_ref().unwrap().data,
+        p.media.as_ref().unwrap().output.art.as_ref().unwrap().data,
         [10, 20, 30]
     );
     view::draw(c, f, p).unwrap();
@@ -100,7 +100,7 @@ fn switch_tracks(p: &mut Player, c: &mut WindowCanvas) {
         p.tick(0.04).unwrap();
         assert_eq!(p.pos, 0.32);
         p.wait_ready();
-        let frame = p.media.as_ref().unwrap().frames[0].clone();
+        let frame = p.media.as_ref().unwrap().output.frames[0].clone();
         p.action(Action::Audio(1), c).unwrap();
         p.wait_ready();
         assert_eq!(p.ui.audio_index, 1);
@@ -109,7 +109,7 @@ fn switch_tracks(p: &mut Player, c: &mut WindowCanvas) {
         assert!(!p.playing);
         assert_eq!(p.pos, 0.32);
         p.wait_ready();
-        assert!(p.media.as_ref().unwrap().frames[0] == frame);
+        assert!(p.media.as_ref().unwrap().output.frames[0] == frame);
         p.key(K::Space);
         p.tick(0.04).unwrap();
         assert!(p.head > 0.32);

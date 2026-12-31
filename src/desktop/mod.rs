@@ -378,7 +378,7 @@ pub struct Desktop {
 }
 /// The captions that a film brings itself, with their names.
 fn embedded(m: &Playback) -> Vec<(String, Vec<Cue>)> {
-    let name = |i: usize| m.languages.get(i).map_or("", String::as_str);
+    let name = |i: usize| m.source.languages.get(i).map_or("", String::as_str);
     let tracks = m.subtitle_tracks().iter().enumerate();
     tracks
         .map(|(i, cues)| (format!("Embedded {} {}", i + 1, name(i)), cues.clone()))

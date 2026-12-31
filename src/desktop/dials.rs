@@ -122,7 +122,7 @@ impl Player {
         if self
             .media
             .as_ref()
-            .is_some_and(|m| !m.live && m.delay != self.sound.delay)
+            .is_some_and(|m| !m.source.live && m.delay != self.sound.delay)
         {
             self.seek(self.pos)
         }

@@ -49,8 +49,8 @@ fn movie_soak() -> Result<(), String> {
         p.ingest(vec![file], true);
         p.wait_ready();
         let m = p.media.as_ref().ok_or_else(|| p.msg.clone())?;
-        assert!(m.is_streaming() && !m.samples.is_empty());
-        assert!((m.duration() - 274.).abs() < 0.1 && m.fps == 20.);
+        assert!(m.is_streaming() && !m.output.samples.is_empty());
+        assert!((m.duration() - 274.).abs() < 0.1 && m.source.fps == 20.);
 
         let seen = play_movie(p, draw)?;
         seek_movie(p, draw, &seen)
@@ -72,11 +72,11 @@ fn pause_movie(p: &mut Player) -> Check {
 
 fn record_frame(p: &Player, seen: &mut Vec<(usize, u64)>) {
     let m = p.media.as_ref().unwrap();
-    let i = m.shown.unwrap();
-    assert_eq!(i, m.timeline.frame(p.pos, m.fps));
-    assert_eq!(m.dropped, 0);
+    let i = m.output.shown.unwrap();
+    assert_eq!(i, m.timeline.frame(p.pos, m.source.fps));
+    assert_eq!(m.stats.dropped, 0);
     if seen.last().is_none_or(|&(n, _)| n != i) {
-        seen.push((i, checksum(&m.frames[0])));
+        seen.push((i, checksum(&m.output.frames[0])));
     }
 }
 
@@ -134,7 +134,7 @@ fn seek_movie(p: &mut Player, draw: &mut Draw<'_>, seen: &[(usize, u64)]) -> Che
         assert_eq!(p.pos, target);
         let m = p.media.as_mut().unwrap();
 
-        assert_eq!(checksum(&m.frames[0]), expected);
+        assert_eq!(checksum(&m.output.frames[0]), expected);
         draw(p)?;
         eprintln!("paused seek to {target} s in {:?}", now.elapsed());
         p.key(K::Space);
@@ -217,12 +217,12 @@ impl Progress {
 
     fn update(&mut self, p: &Player, now: Instant) {
         let m = p.media.as_ref().unwrap();
-        self.record(m.shown, now);
+        self.record(m.output.shown, now);
         assert!(p.playing && self.progress.elapsed() < Duration::from_secs(5));
-        assert_eq!(m.dropped, 0);
-        assert_eq!(m.recovered, 0);
+        assert_eq!(m.stats.dropped, 0);
+        assert_eq!(m.stats.recovered, 0);
         if self.start.elapsed().as_secs() >= self.report {
-            self.log(m.stalls);
+            self.log(m.stats.stalls);
             self.report += 60;
         }
     }
@@ -261,7 +261,7 @@ fn display_run(p: &mut Player, draw: &mut Draw<'_>) -> Check {
             write_display(&path, (w, h), fps);
             p.ingest(vec![path.clone()], true);
             p.wait_ready();
-            assert_eq!(p.media.as_ref().unwrap().fps, fps as f64);
+            assert_eq!(p.media.as_ref().unwrap().source.fps, fps as f64);
             let start = Instant::now();
 
             let n = display_frames(p, draw, start)?;
@@ -301,9 +301,9 @@ fn display_frames(p: &mut Player, draw: &mut Draw<'_>, start: Instant) -> Result
             break;
         }
         let m = p.media.as_ref().unwrap();
-        assert_eq!(m.dropped, 0);
-        if m.shown == Some(n) {
-            assert_eq!(m.frames[0][0], ((n * 16 * 298 + 128) >> 8) as u8);
+        assert_eq!(m.stats.dropped, 0);
+        if m.output.shown == Some(n) {
+            assert_eq!(m.output.frames[0][0], ((n * 16 * 298 + 128) >> 8) as u8);
             draw(p)?;
             n += 1;
         }

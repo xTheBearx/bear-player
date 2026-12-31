@@ -19,10 +19,10 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, t: Track<'_>, area: Stage) {
     let width = w - left - 28;
     let y = h / 3;
     let sub = theme.muted;
-    let summary = p
-        .loader
-        .details()
-        .map_or_else(|| format!("{} Hz", m.rate), |d| d.summary.join("  ·  "));
+    let summary = p.loader.details().map_or_else(
+        || format!("{} Hz", m.source.rate),
+        |d| d.summary.join("  ·  "),
+    );
     label(c, f, "Now playing", (left, y - 34), 13., sub, width);
     label(c, f, &name, (left, y), 26., theme.ink, width);
     label(c, f, &summary, (left, y + 33), 14., sub, width);
@@ -31,7 +31,7 @@ pub(super) fn draw(c: &mut WindowCanvas, f: &Font, t: Track<'_>, area: Stage) {
 
 fn artwork(c: &mut WindowCanvas, m: &Playback, size: Bounds) -> Option<i32> {
     let (w, h) = size;
-    let art = m.art.as_ref()?;
+    let art = m.output.art.as_ref()?;
     let creator = c.texture_creator();
     let size = (h / 3).min(w / 3).min(220);
     let format = PixelFormatEnum::RGB24;
@@ -63,8 +63,8 @@ fn spectrum(c: &mut WindowCanvas, p: &Player, m: &Playback, area: Stage) {
         return;
     }
     for i in 0..(w - 64) / 5 {
-        let n = i as usize * 5 * m.samples.len() / (w - 64) as usize;
-        let amplitude = m.samples[n..]
+        let n = i as usize * 5 * m.output.samples.len() / (w - 64) as usize;
+        let amplitude = m.output.samples[n..]
             .iter()
             .take(128)
             .map(|x| x[0].abs())
@@ -72,7 +72,7 @@ fn spectrum(c: &mut WindowCanvas, p: &Player, m: &Playback, area: Stage) {
             .min(1.);
         let a = (amplitude * 55.) as i32;
         let bar = rect(32 + 5 * i, h * 3 / 5 - a, 3, 2 * a + 2);
-        let past = (n + m.origin()) as f64 / m.rate as f64 <= p.pos;
+        let past = (n + m.origin()) as f64 / m.source.rate as f64 <= p.pos;
         fill(c, bar, if past { theme.accent } else { theme.faint })
     }
 }

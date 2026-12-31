@@ -114,7 +114,7 @@ mod lease {
 impl Player {
     pub(super) fn need(&self) -> Need {
         match &self.media {
-            Some(m) if self.playing && m.video => Need::Screen,
+            Some(m) if self.playing && m.source.video => Need::Screen,
             Some(_) if self.playing => Need::System,
             _ if self.ui.mend.busy() => Need::System,
             _ => Need::Nothing,

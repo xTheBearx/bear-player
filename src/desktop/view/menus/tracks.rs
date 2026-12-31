@@ -110,9 +110,9 @@ fn subtitles(p: &Player, items: &mut Vec<Row>) {
 }
 
 fn chapter_rows(p: &Player, items: &mut Vec<Row>) {
-    if let Some(m) = p.media.as_ref().filter(|m| !m.chapters.is_empty()) {
-        let n = m.chapters.partition_point(|(t, _)| *t <= p.pos);
-        for (i, (t, title)) in m.chapters.iter().enumerate() {
+    if let Some(m) = p.media.as_ref().filter(|m| !m.source.chapters.is_empty()) {
+        let n = m.source.chapters.partition_point(|(t, _)| *t <= p.pos);
+        for (i, (t, title)) in m.source.chapters.iter().enumerate() {
             items.push((format!("{}   {}", clock(*t), title), Chapter(i), i + 1 == n))
         }
     } else {

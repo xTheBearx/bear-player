@@ -28,14 +28,14 @@ impl Bar<'_> {
         let place = |t| track.place(t);
         if let Some(m) = p.media.as_ref().filter(|_| duration > 0.) {
             // Parts of the file that are not there.
-            for &(a, z) in &m.missing {
+            for &(a, z) in &m.source.missing {
                 let (a, z) = (place(a), place(z).max(place(a) + 2));
                 fill(self.c, rect(a, y - 4, z - a, 9), theme.chrome);
                 for x in (a..z).step_by(4) {
                     fill(self.c, rect(x, y - 3, 2.min(z - x), 7), theme.warn)
                 }
             }
-            for (t, _) in &m.chapters {
+            for (t, _) in &m.source.chapters {
                 fill(self.c, rect(place(*t) - 1, y - 5, 2, 11), theme.muted)
             }
             for t in p.marks.into_iter().flatten() {

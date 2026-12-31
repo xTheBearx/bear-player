@@ -282,7 +282,7 @@ impl Player {
             }
             Action::Chapter(i) => {
                 let current = self.media.as_ref();
-                if let Some((t, _)) = current.and_then(|m| m.chapters.get(i)) {
+                if let Some((t, _)) = current.and_then(|m| m.source.chapters.get(i)) {
                     self.seek(*t)
                 }
             }

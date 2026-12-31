@@ -136,7 +136,7 @@ fn compare(p: &mut Player, c: &mut WindowCanvas, font: &Font, path: PathBuf) {
 
         wait_for_comparison(p, time);
         assert_eq!(
-            p.ui.compare.reference.as_ref().unwrap().shown,
+            p.ui.compare.reference.as_ref().unwrap().output.shown,
             Some(((2. * time) as usize).min(19))
         );
         p.action(Action::Key(K::F10), c).unwrap();

@@ -20,49 +20,17 @@ impl Playback {
             capacity: m.queue_capacity(),
             origin: 0,
             queue: VecDeque::new(),
-            live: m.live,
-            duration: m.duration,
-            tracks: m.tracks,
-            captions: m.captions,
-            shown: None,
-            info: None,
-            dropped: 0,
-            recovered: 0,
             end: false,
             failure: None,
-            video: m.video,
-            still: m.still,
-            photo_info: m.photo_info,
-            pages: m.pages,
-            photo_source: m.photo_source,
-            photo: None,
-            art: None,
             replay: 0.,
             delay: 0,
-            audio: m.audio,
-            rate: m.rate,
-            w: m.w,
-            h: m.h,
-            fps: m.fps,
             timeline,
-            chapters: m.chapters,
-            languages: m.languages,
             fonts,
-            first_field: None,
-            samples: Pcm::default(),
-            wide: false,
-            frames: vec![],
-            #[cfg(any(windows, target_os = "linux"))]
-            direct: None,
-            planes: None,
             wish: Arc::default(),
-            missing: m.missing,
-            notice: m.notice,
-            turns: m.turns,
-            pixel: m.pixel,
-            decode_ms: 0.,
-            stalls: 0,
             waiting: true,
+            source: m,
+            output: PlaybackOutput::default(),
+            stats: PlaybackStats::default(),
         };
         (state, commands, stop)
     }
@@ -82,7 +50,7 @@ impl Playback {
         let desc = Description::new(media, false);
         let channel = Self::channel(desc, timeline, fonts);
         #[cfg(any(windows, target_os = "linux"))]
-        if channel.0.video && !channel.0.live && media.photo.is_none() {
+        if channel.0.source.video && !channel.0.source.live && media.photo.is_none() {
             channel.0.wish.lock().unwrap().slots = Some(Arc::default());
         }
         channel
@@ -95,21 +63,21 @@ impl Playback {
         let soon = media.partly();
         state.metadata.facts = media.read_rest(stop.clone());
         let decoder = Decoder {
-            video: state.video,
-            audio: state.audio,
+            video: state.source.video,
+            audio: state.source.audio,
             size,
             span: Span {
-                duration: state.duration,
+                duration: state.source.duration,
                 soon,
             },
             stop,
             wish: state.wish.clone(),
         };
         decoder.spawn(media, commands)?;
-        let live = state.live;
-        state.live = false;
+        let live = state.source.live;
+        state.source.live = false;
         state.seek(0.);
-        state.live = live;
+        state.source.live = live;
         Ok(state)
     }
 }

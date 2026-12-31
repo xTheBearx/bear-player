@@ -175,7 +175,7 @@ pub(super) fn range(p: &Player, a: Action) -> Option<(f64, f64, f64, f64)> {
         Action::Seek => {
             let file = p.media.as_ref()?;
             let end = file.duration();
-            let seekable = !file.live && end > 0. && end.is_finite();
+            let seekable = !file.source.live && end > 0. && end.is_finite();
             return seekable.then_some((p.pos, 0., end, 5.));
         }
         Action::Volume => {

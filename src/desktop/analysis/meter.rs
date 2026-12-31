@@ -22,11 +22,11 @@ fn black(frame: &[u8]) -> bool {
 }
 
 fn sample(m: &Playback, bin: usize) -> Bin {
-    let rate = m.rate as usize;
+    let rate = m.source.rate as usize;
     let from = bin * rate / HZ;
     let to = (bin + 1) * rate / HZ;
     let mut peak = 0f32;
-    if m.audio {
+    if m.source.audio {
         for n in from..to {
             // Incomplete audio cannot establish a silent interval.
             let Some([a, b]) = m.sample(n) else {
@@ -38,7 +38,7 @@ fn sample(m: &Playback, bin: usize) -> Bin {
     }
     Bin {
         peak: (peak.clamp(0., 1.) * 255.).round() as u8,
-        black: m.video && m.frames.first().is_some_and(|f| black(f)),
+        black: m.source.video && m.output.frames.first().is_some_and(|f| black(f)),
     }
 }
 
@@ -46,9 +46,9 @@ type ResultOf<T> = Result<T, String>;
 fn ready(m: &mut Playback, i: usize, cancel: &AtomicBool) -> ResultOf<()> {
     let start = Instant::now();
     let pos = i as f64 / HZ as f64;
-    let rate = m.rate.max(1) as usize;
+    let rate = m.source.rate.max(1) as usize;
     let end = (i + 1) * rate / HZ;
-    let last = if m.audio {
+    let last = if m.source.audio {
         (end as f64 - 0.5).max(0.) / rate as f64
     } else {
         pos
@@ -70,7 +70,7 @@ pub(super) fn scan(
 ) -> Result<Vec<Bin>, String> {
     let mut m = engine::for_export(&path, track, cancel.clone())?;
     let count = (m.duration() * HZ as f64) as usize;
-    if m.live || m.still || !(1..=MAX).contains(&count) {
+    if m.source.live || m.source.still || !(1..=MAX).contains(&count) {
         return Err("Analysis needs seekable media up to 12 hours".into());
     }
     let mut bins = Vec::with_capacity(count);

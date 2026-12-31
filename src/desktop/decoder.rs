@@ -83,7 +83,7 @@ impl Player {
     /// The details of the file, and what decodes its video.
     pub(super) fn facts(&self) -> Option<bear_player::Details> {
         let mut d = self.loader.details()?.clone();
-        let m = self.media.as_ref().filter(|m| m.video);
+        let m = self.media.as_ref().filter(|m| m.source.video);
         if self.hardware_requested()
             && let Some(m) = m
             && let Some(s) = d.sections.iter_mut().find(|s| s.title == "Video")
@@ -107,7 +107,7 @@ impl Player {
             && self
                 .media
                 .as_ref()
-                .is_some_and(|m| m.video && !m.still && !m.live)
+                .is_some_and(|m| m.source.video && !m.source.still && !m.source.live)
             && self.list.get(self.idx).is_some_and(|p| local_video(p))
     }
 

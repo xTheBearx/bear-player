@@ -239,22 +239,22 @@ fn playback_diagnostics(p: &Player, m: &Playback) -> String {
     format!(
         "{:.1} ms decode   {} frames   {:.1} MiB ready   \
              {} stalls   {} skipped   {} recovered   {:.0} ms queued   {}",
-        m.decode_ms,
+        m.stats.decode_ms,
         m.buffered(),
         m.bytes() as f64 / 1048576.,
-        m.stalls,
-        m.dropped,
-        m.recovered,
+        m.stats.stalls,
+        m.stats.dropped,
+        m.stats.recovered,
         p.queued() as f64 * 1000. / p.audio.spec().freq as f64,
-        if let Some(i) = m.shown
-            && m.audio
+        if let Some(i) = m.output.shown
+            && m.source.audio
         {
             format!(
                 "A−V {:+.1} ms",
                 1000.
                     * (p.head
                         - p.speed * p.queued() as f64 / p.audio.spec().freq as f64
-                        - m.timeline.start(i, m.fps))
+                        - m.timeline.start(i, m.source.fps))
             )
         } else {
             String::new()
@@ -273,7 +273,7 @@ pub(super) fn status(p: &Player) -> String {
         "Buffering…".into()
     } else if !p.msg.is_empty() {
         p.msg.clone()
-    } else if let Some(notice) = p.media.as_ref().and_then(|m| m.notice.as_ref()) {
+    } else if let Some(notice) = p.media.as_ref().and_then(|m| m.source.notice.as_ref()) {
         notice.clone()
     } else {
         playback_label(p).into()
@@ -282,7 +282,7 @@ pub(super) fn status(p: &Player) -> String {
 fn playback_label(p: &Player) -> &'static str {
     if p.media.is_none() {
         "Ctrl+O opens files, Ctrl+D a folder"
-    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.audio) {
+    } else if p.playing && p.audio.silent() && p.media.as_ref().is_some_and(|m| m.source.audio) {
         "Playing without sound · no sound device found"
     } else if p.playing {
         "Playing"
@@ -292,7 +292,7 @@ fn playback_label(p: &Player) -> &'static str {
 }
 /// Whether the status is a message and no plain state.
 fn notable(p: &Player) -> bool {
-    !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.notice.is_some())
+    !p.msg.is_empty() || p.media.as_ref().is_some_and(|m| m.source.notice.is_some())
 }
 /// Controls over a picture that fills the screen.
 /// Where the volume shows on a full screen, if it was changed just now.
@@ -312,7 +312,7 @@ fn floating_bar(w: i32, h: i32) -> Rect {
 }
 fn time(p: &Player) -> (String, String) {
     let end = match &p.media {
-        Some(m) if m.live => "LIVE".into(),
+        Some(m) if m.source.live => "LIVE".into(),
         Some(m) => duration(m.duration()),
         None => return ("—".into(), "—".into()),
     };

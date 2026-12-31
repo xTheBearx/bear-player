@@ -55,17 +55,17 @@ impl Player {
     }
 
     fn step_picture(&mut self, k: K) {
-        let Some(m) = self.media.as_ref().filter(|m| m.video) else {
+        let Some(m) = self.media.as_ref().filter(|m| m.source.video) else {
             return;
         };
-        let i = m.timeline.frame(self.pos, m.fps);
+        let i = m.timeline.frame(self.pos, m.source.fps);
         let t = m.timeline.start(
             if k == K::Comma {
                 i.saturating_sub(1)
             } else {
                 i + 1
             },
-            m.fps,
+            m.source.fps,
         );
         self.playing = false;
         self.audio.pause();
@@ -75,7 +75,9 @@ impl Player {
     }
     fn loop_key(&mut self, k: K) {
         match k {
-            K::LeftBracket | K::RightBracket if self.media.as_ref().is_some_and(|m| m.live) => {
+            K::LeftBracket | K::RightBracket
+                if self.media.as_ref().is_some_and(|m| m.source.live) =>
+            {
                 self.msg = "Live streams cannot loop".into();
             }
             K::LeftBracket if self.media.is_some() => {
@@ -102,7 +104,7 @@ impl Player {
     }
     fn chapter_key(&mut self, k: K) {
         let Some(m) = &self.media else { return };
-        let c = &m.chapters;
+        let c = &m.source.chapters;
         let i = if k == K::PageUp {
             c.partition_point(|(t, _)| *t < self.pos - 0.15)
                 .saturating_sub(1)
@@ -126,7 +128,7 @@ impl Player {
             return;
         }
         self.stopped = false;
-        let ended = |m: &Playback| !m.live && self.pos >= m.duration();
+        let ended = |m: &Playback| !m.source.live && self.pos >= m.duration();
         if !self.playing && self.media.as_ref().is_some_and(ended) {
             self.seek(0.);
         }

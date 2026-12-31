@@ -61,35 +61,40 @@ impl Drop for Transfer {
     }
 }
 impl Transfer {
+    fn curl(url: &str) -> std::process::Command {
+        let mut request = crate::system::program("curl");
+        let redirects = if url.starts_with("https:") {
+            "=https"
+        } else {
+            "=http,https"
+        };
+        request.args([
+            "--disable",
+            "--globoff",
+            "--silent",
+            "--fail",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            redirects,
+            "--connect-timeout",
+            "12",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "25",
+            "--no-buffer",
+            "--url",
+            url,
+        ]);
+        request
+    }
     fn start(url: &str) -> Result<Self, String> {
         check(url)?;
-        let mut child = crate::system::program("curl")
-            .args([
-                "--disable",
-                "--globoff",
-                "--silent",
-                "--fail",
-                "--location",
-                "--max-redirs",
-                "5",
-                "--proto",
-                "=http,https",
-                "--proto-redir",
-                if url.starts_with("https:") {
-                    "=https"
-                } else {
-                    "=http,https"
-                },
-                "--connect-timeout",
-                "12",
-                "--speed-limit",
-                "1",
-                "--speed-time",
-                "25",
-                "--no-buffer",
-                "--url",
-                url,
-            ])
+        let mut child = Self::curl(url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -348,16 +353,9 @@ impl Radio {
         }
         Ok(true)
     }
-    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
-        if self.pos >= 32768 {
-            self.bytes.drain(..self.pos);
-            self.pos = 0
-        }
-        if !self.ensure(7)? {
-            return Ok(None);
-        }
+    fn radio_packet(&mut self) -> Result<(usize, usize), String> {
         let h = &self.bytes[self.pos..];
-        let (mut rate, mut len) = mp3::header(h)
+        let (rate, mut len) = mp3::header(h)
             .or_else(|| ac3::header(h))
             .or_else(|| mp2::header(h).map(|(r, n, _)| (r, n)))
             .or_else(|| aac::header(h).map(|(i, _, _, len)| (aac::RATES[i], len)))
@@ -375,6 +373,17 @@ impl Radio {
                 id += 1;
             }
         }
+        Ok((rate, len))
+    }
+    fn read(&mut self) -> Result<Option<crate::Pcm>, String> {
+        if self.pos >= 32768 {
+            self.bytes.drain(..self.pos);
+            self.pos = 0
+        }
+        if !self.ensure(7)? {
+            return Ok(None);
+        }
+        let (mut rate, len) = self.radio_packet()?;
         if !self.ensure(len)? {
             return Err("Truncated radio packet".into());
         }

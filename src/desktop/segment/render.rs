@@ -13,11 +13,15 @@ pub(super) struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(clip: &'a Clip, mut media: Playback) -> ResultOf<Self> {
-        let rate = if media.audio { media.rate } else { 0 };
-        if media.live || media.still || !(media.audio || media.video) {
+        let rate = if media.source.audio {
+            media.source.rate
+        } else {
+            0
+        };
+        if media.source.live || media.source.still || !(media.source.audio || media.source.video) {
             return Err(io::Error::other("Expected seekable audio or video"));
         }
-        if rate > 768000 || media.audio && rate == 0 {
+        if rate > 768000 || media.source.audio && rate == 0 {
             return Err(io::Error::other("Unsupported audio sample rate"));
         }
         let sample = |t: f64| (t * f64::from(rate)).round() as usize;
@@ -98,7 +102,7 @@ impl<'a> Reader<'a> {
 pub(super) fn export(clip: &Clip, file: &mut File, media: Playback) -> Format {
     let mut reader = Reader::new(clip, media)?;
     let mut output = BufWriter::with_capacity(128 << 10, file);
-    let ext = if reader.media.video {
+    let ext = if reader.media.source.video {
         avi::write(&mut reader, &mut output)?;
         "avi"
     } else {

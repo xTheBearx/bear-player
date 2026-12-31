@@ -62,7 +62,7 @@ pub(super) fn draw(s: &mut Surface, c: &mut Canvas, p: &Player) -> Draw {
     let ready = p
         .media
         .as_ref()
-        .is_some_and(|m| m.still && !m.frames.is_empty());
+        .is_some_and(|m| m.source.still && !m.output.frames.is_empty());
     blend.armed = ready && p.playing && !p.ui.compare.active();
     let Some(slide) = &mut blend.previous else {
         return Ok(());

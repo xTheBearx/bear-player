@@ -30,7 +30,7 @@ impl Compare {
     }
     pub fn seek(&mut self, t: f64) {
         if let Some(m) = &mut self.reference
-            && !m.still
+            && !m.source.still
         {
             m.seek(Self::time(m, t));
             self.ready = false
@@ -39,7 +39,7 @@ impl Compare {
     pub fn poll(&mut self, time: f64) -> Result<bool, String> {
         if let Some((result, _, _)) = self.loader.poll() {
             let media = result?;
-            if !media.video {
+            if !media.source.video {
                 return Err("Comparison requires a video or image".into());
             }
             self.reference = Some(media);
@@ -47,10 +47,13 @@ impl Compare {
         }
         if let Some(m) = &mut self.reference {
             let t = Self::time(m, time);
-            if m.shown.is_some_and(|i| i > m.timeline.frame(t, m.fps)) {
+            if m.output
+                .shown
+                .is_some_and(|i| i > m.timeline.frame(t, m.source.fps))
+            {
                 m.seek(t)
             }
-            self.ready = m.poll(t)? && !m.frames.is_empty();
+            self.ready = m.poll(t)? && !m.output.frames.is_empty();
             return Ok(self.ready);
         }
         Ok(!self.loader.busy())

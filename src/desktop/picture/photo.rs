@@ -164,7 +164,7 @@ impl Picture {
     }
 
     fn ratio(&self, m: &Playback) -> f64 {
-        self.image(&[], m.w, m.h).3
+        self.image(&[], m.source.w, m.source.h).3
     }
 }
 
@@ -292,13 +292,13 @@ impl Picture {
             photo: self.photo,
             ..Picture::default()
         };
-        copy.reveal(0, m, &m.frames[0]);
+        copy.reveal(0, m, &m.output.frames[0]);
         copy
     }
 
     pub(in crate::desktop) fn refresh_native(&mut self, m: &Playback) {
-        if self.native() && m.pages.1 > 1 {
-            let (w, h) = self.window(m.w, m.h);
+        if self.native() && m.source.pages.1 > 1 {
+            let (w, h) = self.window(m.source.w, m.source.h);
             self.photo.reset();
             self.photo.native = Some([w as i32, h as i32]);
             if self.turns % 2 == 1 {
@@ -320,9 +320,9 @@ impl Picture {
     pub(in crate::desktop) fn side_area(&self, wh: Size, m: &Playback) -> Rect {
         let mut v = self.photo;
         if v.native.is_some() {
-            v.native = Some([m.w as i32, m.h as i32]);
+            v.native = Some([m.source.w as i32, m.source.h as i32]);
         }
-        v.area(wh, m.w as f64 / m.h as f64)
+        v.area(wh, m.source.w as f64 / m.source.h as f64)
     }
 }
 
@@ -335,14 +335,15 @@ impl Player {
         let pic = &mut self.ui.picture;
         pic.photo.reset();
         let full = m
+            .source
             .photo_source
-            .filter(|_| m.pages.1 == 1 && pic.aligned() && !pic.toned());
-        let (w, h) = full.unwrap_or_else(|| pic.window(m.w, m.h));
+            .filter(|_| m.source.pages.1 == 1 && pic.aligned() && !pic.toned());
+        let (w, h) = full.unwrap_or_else(|| pic.window(m.source.w, m.source.h));
         pic.photo.native = Some([w as i32, h as i32]);
         if pic.turns % 2 == 1 {
             pic.rotate_native();
         }
-        if m.photo_source.is_some() && full.is_none() {
+        if m.source.photo_source.is_some() && full.is_none() {
             self.msg = "Actual pixels of reduced preview".into();
         }
     }

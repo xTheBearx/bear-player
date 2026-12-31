@@ -63,7 +63,7 @@ impl Clip {
         };
         let media = p.media.as_ref()?;
         let path = p.list.get(p.idx)?;
-        if media.live || media.still || !local(path) {
+        if media.source.live || media.source.still || !local(path) {
             return None;
         }
         if !(0. <= start && start < end && end <= media.duration()) {

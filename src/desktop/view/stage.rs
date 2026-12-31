@@ -105,10 +105,10 @@ impl Viewport<'_> {
         c: &mut WindowCanvas,
         theme: Theme,
     ) -> Result<(), String> {
-        if !self.m.frames.is_empty() {
+        if !self.m.output.frames.is_empty() {
             return self.video(surface, c);
         }
-        if self.m.video {
+        if self.m.source.video {
             return previous(surface, c, self.p, self.inside);
         }
         audio::draw(c, self.f, (self.p, self.m), (self.logical, theme));
@@ -123,21 +123,31 @@ impl Viewport<'_> {
             self.inside
         }
     }
+    fn video_image(&self) -> (&[u8], usize, usize, f64) {
+        let (p, m) = (self.p, self.m);
+        p.ui.picture.image(
+            p.ui.adaptive.pixels(&m.output.frames[0]),
+            m.source.w,
+            m.source.h,
+        )
+    }
     fn video(&self, surface: &mut Surface, c: &mut WindowCanvas) -> Result<(), String> {
         let (p, m) = (self.p, self.m);
         let (w, h) = self.size();
-        let (data, width, height, ratio) =
-            p.ui.picture
-                .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
+        let (data, width, height, ratio) = self.video_image();
         let area = p.ui.picture.area((w, h), ratio);
-        let place = p.ui.picture.place(m.w, m.h);
+        let place = p.ui.picture.place(m.source.w, m.source.h);
         #[cfg(any(windows, target_os = "linux"))]
         if direct::show_shared(surface, c, p, (area, place)) {
             self.inspect(c, zoom::units(area));
             return Ok(());
         }
         let source = (width, height);
-        let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
+        let key = (
+            p.ui.generation,
+            m.output.shown.unwrap_or_default(),
+            m.output.planes,
+        );
         let image = Image {
             data,
             source,
@@ -166,8 +176,8 @@ impl Viewport<'_> {
         reference::draw(surface, c, p, (w, h, inside.0 - w))?;
         fill(c, rect(half - 1, 0, 2, units), GRAY);
         for (x, title, i) in [
-            (0, filename(&p.list[p.idx]), m.shown),
-            (half, p.ui.compare.title.clone(), r.shown),
+            (0, filename(&p.list[p.idx]), m.output.shown),
+            (half, p.ui.compare.title.clone(), r.output.shown),
         ] {
             fill(c, rect(x, 0, half, 25), PANEL);
             label(

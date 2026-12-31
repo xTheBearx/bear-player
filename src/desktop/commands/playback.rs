@@ -176,7 +176,7 @@ impl Player {
         if self.ui.compare.active() {
             self.ui.compare.close();
             self.msg = "Comparison closed".into()
-        } else if self.media.as_ref().is_some_and(|m| m.video) {
+        } else if self.media.as_ref().is_some_and(|m| m.source.video) {
             self.dialog(Dialog::Compare)
         } else {
             self.msg = "Play a video before comparing".into()

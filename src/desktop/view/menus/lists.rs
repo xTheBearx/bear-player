@@ -163,7 +163,7 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
     item("Chapters    J   ›", Beside(Side::List(M::Chapters)));
     item("Next picture    .", Key(K::Period));
     item("Previous picture    ,", Key(K::Comma));
-    if !p.media.as_ref().is_some_and(|m| m.live) {
+    if !p.media.as_ref().is_some_and(|m| m.source.live) {
         item("Loop from here    [", Key(K::LeftBracket));
         item("Loop until here    ]", Key(K::RightBracket));
     }

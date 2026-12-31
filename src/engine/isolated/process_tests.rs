@@ -28,10 +28,10 @@ fn compressed_files_match_the_local_decoder() {
         assert_eq!(details.get("File", "Folder"), dir.path().to_str());
 
         let start = initial_poll(&mut worker, &reference, name);
-        if worker.video {
+        if worker.source.video {
             kept += compare_cards(&mut worker, &mut reference, name, start);
         }
-        if worker.audio {
+        if worker.source.audio {
             assert_eq!(
                 worker.sample(0),
                 Some(reference.sample(0).unwrap()),
@@ -49,7 +49,7 @@ fn initial_poll(worker: &mut Playback, local: &Media, name: &str) -> Instant {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(
-        (worker.w, worker.h, worker.rate),
+        (worker.source.w, worker.source.h, worker.source.rate),
         (local.w, local.h, local.rate),
         "{name}"
     );
@@ -72,13 +72,13 @@ fn compare_cards(
             assert!(start.elapsed() < Duration::from_secs(20), "{name}");
             std::thread::sleep(Duration::from_millis(1));
         }
-        if let Some(planes) = worker.planes {
+        if let Some(planes) = worker.output.planes {
             assert!(planes.fits(card));
             kept += 1
         }
         // Without a card what is there becomes RGB.
         worker.keep_planes(Card::Nothing);
-        assert!(worker.frames[0] == reference.frames[0], "{name}");
+        assert!(worker.output.frames[0] == reference.frames[0], "{name}");
     }
 
     kept
@@ -116,7 +116,7 @@ fn worker_file_seek_error_and_recovery() {
         std::thread::yield_now();
     }
     assert_eq!(m.sample(1000), Some([1000. / 32768.; 2]));
-    assert!(!m.video && m.audio);
+    assert!(!m.source.video && m.source.audio);
 }
 
 fn seek_frames(m: &mut Playback, expected: &Media) {
@@ -128,7 +128,7 @@ fn seek_frames(m: &mut Playback, expected: &Media) {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::yield_now();
         }
-        assert_eq!(m.frames[0], expected.frames[index]);
+        assert_eq!(m.output.frames[0], expected.frames[index]);
     }
 }
 
@@ -177,15 +177,15 @@ use crate::engine::test_photos as photos;
 fn check_frame(m: &mut Playback, source: &Media, index: usize) {
     let t = source.timeline.start(index, source.fps);
     m.seek(t);
-    assert!(m.photo.is_none());
+    assert!(m.output.photo.is_none());
     let start = Instant::now();
     while !m.poll(t).unwrap() {
         assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(m.shown, Some(index));
-    assert_eq!(m.frames[0], source.frames[index]);
-    assert_eq!(m.photo.as_ref(), source.photo_at(index));
+    assert_eq!(m.output.shown, Some(index));
+    assert_eq!(m.output.frames[0], source.frames[index]);
+    assert_eq!(m.output.photo.as_ref(), source.photo_at(index));
 }
 
 const PHOTO_FIXTURES: [&str; 13] = [
@@ -216,8 +216,8 @@ fn images_keep_precision_alpha_and_animation_in_the_worker() {
         let playback = for_preview(&path);
         let mut worker = playback.unwrap_or_else(|e| panic!("{name}: {e}"));
         let count = reference.frames.len();
-        assert_eq!(worker.still, count == 1, "{name}");
-        let end = if worker.still {
+        assert_eq!(worker.source.still, count == 1, "{name}");
+        let end = if worker.source.still {
             5.
         } else {
             reference.duration()
@@ -240,7 +240,7 @@ fn worker_seeks_a_streamed_animation_and_opens_an_icon_entry() {
     fs::write(&path, gif).unwrap();
     let reference = Media::open(&path).unwrap();
     let mut worker = for_preview(&path).unwrap();
-    assert!(!worker.still);
+    assert!(!worker.source.still);
     assert!(worker.is_streaming());
     for i in [0, 2, 1, 0] {
         check_frame(&mut worker, &reference, i);
@@ -252,8 +252,8 @@ fn worker_seeks_a_streamed_animation_and_opens_an_icon_entry() {
     let mut request = Request::preview(&icon);
     request.page = Some(0);
     let mut worker = load(&request, &Mutex::default(), false).unwrap();
-    assert!(worker.still);
-    assert_eq!(worker.pages, (0, 2));
+    assert!(worker.source.still);
+    assert_eq!(worker.source.pages, (0, 2));
     let reference = Media::playback_page(&icon, 0).unwrap();
     check_frame(&mut worker, &reference, 0);
 }
@@ -268,9 +268,9 @@ fn worker_region_keeps_original_dimensions_and_deep_samples() {
     let mut request = Request::preview(&path);
     request.region = Some(rect);
     let mut worker = load(&request, &Mutex::default(), false).unwrap();
-    assert!(worker.still);
-    assert_eq!((worker.w, worker.h), (12, 18));
-    assert_eq!(worker.photo_source, Some((64, 32)));
+    assert!(worker.source.still);
+    assert_eq!((worker.source.w, worker.source.h), (12, 18));
+    assert_eq!(worker.source.photo_source, Some((64, 32)));
     let reference = Media::playback_region(&path, rect).unwrap();
     check_frame(&mut worker, &reference, 0);
 }

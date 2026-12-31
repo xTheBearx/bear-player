@@ -187,8 +187,8 @@ fn start(job: &Request, report: &Report, temp: Option<Temp>, more: bool) -> Open
         layout: None,
     };
     let mut state = opening.connect(session, init, temp)?;
-    if !remote && state.audio && !state.video && state.art.is_none() {
-        state.art = sibling_cover(job);
+    if !remote && state.source.audio && !state.source.video && state.output.art.is_none() {
+        state.output.art = sibling_cover(job);
     }
     state.seek(0.);
     if remote {
@@ -261,7 +261,7 @@ impl Opening<'_> {
             self.tell = Some(tx);
             state.metadata.facts = Some(facts)
         }
-        state.art = open.art.map(|size| read_art(r, size)).transpose()?;
+        state.output.art = open.art.map(|size| read_art(r, size)).transpose()?;
         Ok(Ok((state, commands, stop)))
     }
 }

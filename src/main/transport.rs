@@ -48,7 +48,7 @@ impl Player {
             return Ok(());
         }
         let previous = self.pos;
-        if m.audio {
+        if m.source.audio {
             if !self.advance_audio(queued)? {
                 return Ok(());
             }
@@ -105,7 +105,7 @@ impl Player {
         let mut data = Vec::new();
         let Some(m) = &self.media else { return data };
         let channels = self.audio.spec().channels;
-        let wide = channels > 2 && m.wide;
+        let wide = channels > 2 && m.output.wide;
         for _ in queued..QUEUE_FRAMES {
             if self.head + 1e-9 >= horizon {
                 self.head = self.head.max(horizon);
@@ -133,7 +133,7 @@ impl Player {
         let x = self.stretch.next(
             self.head,
             self.speed,
-            (m.rate, self.audio.spec().freq as u32),
+            (m.source.rate, self.audio.spec().freq as u32),
             |i| m.channels(i, wide).map(|x| dsp::fold(x, channels)),
         )?;
         let x = self.next.mix(
@@ -163,7 +163,7 @@ impl Player {
 
         let horizon = audio_horizon(
             duration,
-            !m.frames.is_empty(),
+            !m.output.frames.is_empty(),
             (self.pos, self.speed),
             self.marks,
         );
@@ -189,10 +189,10 @@ impl Player {
         let Some(m) = &self.media else { return };
         // When a tick spans several frame boundaries, present the oldest
         // due frame first. Immediate subsequent cycles drain the backlog.
-        if !m.frames.is_empty() {
-            let next = m.timeline.frame(previous, m.fps) + 1;
-            let deadline = m.timeline.start(next, m.fps);
-            if (m.timeline.frame(self.pos, m.fps) > next || self.pos >= m.duration())
+        if !m.output.frames.is_empty() {
+            let next = m.timeline.frame(previous, m.source.fps) + 1;
+            let deadline = m.timeline.start(next, m.source.fps);
+            if (m.timeline.frame(self.pos, m.source.fps) > next || self.pos >= m.duration())
                 && deadline < m.duration()
             {
                 self.pos = deadline;
@@ -223,7 +223,7 @@ impl Player {
             return Ok(());
         }
         if self.pos >= m.duration() {
-            let live = m.live;
+            let live = m.source.live;
             self.finish_playback(live);
         }
         Ok(())

@@ -21,6 +21,19 @@ fn controls(transfer: Option<&str>, passthrough: bool) -> [[f32; 4]; 6] {
     params
 }
 
+fn deep_samples(m: &Playback) -> Result<&[u16], String> {
+    let (w, h) = (m.source.w, m.source.h);
+    let samples = &m
+        .output
+        .photo
+        .as_ref()
+        .ok_or("Missing deep samples")?
+        .rgba16;
+    if !valid(w, h, samples.len()) {
+        return Err("Invalid image geometry".into());
+    }
+    Ok(samples)
+}
 impl Card {
     pub(in crate::desktop) fn deep(&self) -> bool {
         self.loaded.as_ref().is_some_and(|l| l.planes.is_none())
@@ -31,17 +44,18 @@ impl Card {
         c: &WindowCanvas,
         m: &Playback,
     ) -> Result<(), String> {
-        let (w, h) = (m.w, m.h);
-        let samples = &m.photo.as_ref().ok_or("Missing deep samples")?.rgba16;
-        if !valid(w, h, samples.len()) {
-            return Err("Invalid image geometry".into());
-        }
+        let (w, h) = (m.source.w, m.source.h);
+        let samples = deep_samples(m)?;
         #[cfg(windows)]
         if matches!(self.device, Device::Nine(_)) {
             return Err("Needs Direct3D 11".into());
         }
         flush(c)?;
-        let hdr = m.photo_info.iter().find(|s| s.starts_with("BT.2020 "));
+        let hdr = m
+            .source
+            .photo_info
+            .iter()
+            .find(|s| s.starts_with("BT.2020 "));
         let values = controls(hdr.map(String::as_str), native_pq(c));
         let matches = |l: &Loaded| l.size == (w, h) && l.planes.is_none();
         let same = self.loaded.as_ref().is_some_and(matches);

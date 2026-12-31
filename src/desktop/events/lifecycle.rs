@@ -111,7 +111,7 @@ pub(super) fn finish_cycle(p: &Player, cycle: Instant) {
     let waiting = p
         .media
         .as_ref()
-        .is_some_and(|m| m.video && m.waiting && m.shown.is_none());
+        .is_some_and(|m| m.source.video && m.waiting && m.output.shown.is_none());
     if p.loader.busy() || waiting {
         let interval = Duration::from_millis(4);
         std::thread::sleep(interval.saturating_sub(cycle.elapsed()))

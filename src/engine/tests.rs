@@ -24,7 +24,7 @@ fn random_seeks_supersede_prefetch() {
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::yield_now();
         }
-        assert_eq!(session.frames[0], expected[index]);
+        assert_eq!(session.output.frames[0], expected[index]);
         assert!(session.buffered() <= 6);
     }
 }
@@ -45,7 +45,7 @@ fn live_segments() {
         assert!(start.elapsed().as_secs() < 20);
         std::thread::sleep(Duration::from_millis(2))
     }
-    assert_eq!(p.dropped, 0);
+    assert_eq!(p.stats.dropped, 0);
     assert!((p.duration() - 2.).abs() < 0.001);
     drop(p);
     settle()
@@ -58,14 +58,17 @@ fn compare_segments(p: &mut Playback, expected: &mut Media, start: Instant) {
             assert!(start.elapsed().as_secs() < 20);
             std::thread::sleep(Duration::from_millis(2))
         }
-        assert_eq!(p.shown, Some(i));
+        assert_eq!(p.output.shown, Some(i));
         expected.prepare(i).unwrap();
-        assert!(p.frames[0] == expected.frames[0], "segment frame {i}");
+        assert!(
+            p.output.frames[0] == expected.frames[0],
+            "segment frame {i}"
+        );
         assert!(p.sample(i * 1920).is_some());
         if i == 15 {
             p.seek(0.);
             std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(p.shown, Some(i))
+            assert_eq!(p.output.shown, Some(i))
         }
     }
 }
@@ -83,7 +86,7 @@ fn cancel_hls() {
         }
         player.wait_ready();
         let media = player.media.as_ref().unwrap();
-        assert!(media.live && player.playing && !player.stopped);
+        assert!(media.source.live && player.playing && !player.stopped);
         let flag = media._stop.0.clone();
         player.tick(0.01).unwrap();
         player.key(K::Space);
@@ -114,24 +117,24 @@ fn video_rtp() {
         .parse::<i32>()
         .unwrap_or_default();
     let dual = offset != 0;
-    assert!(p.video && p.live && p.audio == dual);
+    assert!(p.source.video && p.source.live && p.source.audio == dual);
     let now = Instant::now();
     for (i, frame) in expected.frames.iter().enumerate() {
         while !p.poll(i as f64 / 25.).unwrap() {
             assert!(now.elapsed().as_secs() < 10);
             std::thread::sleep(Duration::from_millis(2))
         }
-        assert_eq!(p.shown, Some(i));
-        assert!(p.frames[0] == *frame, "RTP picture {i}");
+        assert_eq!(p.output.shown, Some(i));
+        assert!(p.output.frames[0] == *frame, "RTP picture {i}");
         if dual {
             compare_rtp_audio(&p, i, offset);
         }
     }
-    assert_eq!(p.dropped, 0);
+    assert_eq!(p.stats.dropped, 0);
 }
 
 fn compare_rtp_audio(p: &Playback, i: usize, offset: i32) {
-    assert_eq!(p.rate, 8000);
+    assert_eq!(p.source.rate, 8000);
     for j in 0..320 {
         let at = i + usize::from(j >= 160) + usize::from(offset < 0);
         let value = at as f32 / 8.;
@@ -220,9 +223,9 @@ fn fail_decoder(p: &mut Player) {
     let m = p.media.as_mut().unwrap();
     m.seek(p.pos);
     m.end = false;
-    (m.shown, m.failure) = (None, Some("Broken".into()));
+    (m.output.shown, m.failure) = (None, Some("Broken".into()));
     m.queue.clear();
-    m.samples.clear();
+    m.output.samples.clear();
     p.go_on(0.)
 }
 
@@ -284,7 +287,7 @@ fn run_stalls(p: &mut Player, start: Instant, end: f64) -> (u32, Duration) {
         assert!(
             moved.elapsed() < Duration::from_secs(4),
             "stands still at {pos} of {end}, shows {:?}",
-            p.media.as_ref().and_then(|m| m.shown)
+            p.media.as_ref().and_then(|m| m.output.shown)
         );
 
         delay_player(&mut seed);

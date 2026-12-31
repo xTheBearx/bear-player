@@ -149,7 +149,11 @@ impl Player {
 
     pub(super) fn park_current(&mut self) -> Tab {
         let lib = &mut self.ui.lib;
-        let current = self.media.as_ref().filter(|m| !m.live).map(|_| self.pos);
+        let current = self
+            .media
+            .as_ref()
+            .filter(|m| !m.source.live)
+            .map(|_| self.pos);
         Tab {
             name: lib.title().to_string(),
             paths: std::mem::take(&mut self.list),

@@ -28,7 +28,7 @@ fn measure(m: &mut Playback) -> f64 {
     let start = Instant::now();
     let mut n = 0;
     while start.elapsed() < Duration::from_secs(5) {
-        let time = m.timeline.start(n, m.fps) + 1e-4;
+        let time = m.timeline.start(n, m.source.fps) + 1e-4;
         if time >= m.duration() {
             break;
         }

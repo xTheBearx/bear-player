@@ -151,7 +151,7 @@ impl Player {
         if !self
             .media
             .as_ref()
-            .is_some_and(|m| error.restartable(m.live))
+            .is_some_and(|m| error.restartable(m.source.live))
         {
             return false;
         }
@@ -228,11 +228,14 @@ impl Player {
 fn report_playback(lines: &mut Vec<String>, m: &Playback) {
     lines.push(format!(
         "{} × {} · {:.2} fps · {:.1} ms decode",
-        m.w, m.h, m.fps, m.decode_ms
+        m.source.w, m.source.h, m.source.fps, m.stats.decode_ms
     ));
-    lines.push(format!("Dropped {} · Stalls {}", m.dropped, m.stalls));
+    lines.push(format!(
+        "Dropped {} · Stalls {}",
+        m.stats.dropped, m.stats.stalls
+    ));
     #[cfg(windows)]
-    if let Some(frame) = &m.direct {
+    if let Some(frame) = &m.output.direct {
         let format = if frame.depth() == 10 { "P010" } else { "NV12" };
         lines.push(format!("Direct3D 11 shared texture · {format}"));
     }

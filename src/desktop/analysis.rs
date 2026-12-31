@@ -178,8 +178,9 @@ impl Player {
         let Some(path) = self.list.get(self.idx).cloned() else {
             return;
         };
+        let unavailable = |m: &Playback| m.source.live || m.source.still;
         if bear_player::network::remote(&path)
-            || self.media.as_ref().is_none_or(|m| m.live || m.still)
+            || self.media.as_ref().is_none_or(unavailable)
             || matches!(extension(&path).as_str(), "dvd" | "ifo")
         {
             self.msg = "Choose a seekable local audio or video file".into();

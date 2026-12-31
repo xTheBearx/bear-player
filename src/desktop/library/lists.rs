@@ -106,7 +106,7 @@ impl Player {
     }
 
     fn save_mark(&mut self, dir: PathBuf, name: String) -> Result<(), String> {
-        if self.media.as_ref().ok_or("Open a track first")?.live {
+        if self.media.as_ref().ok_or("Open a track first")?.source.live {
             return Err("Live streams cannot seek to a bookmark".into());
         }
         let path = self.list.get(self.idx).ok_or("Open a track first")?.clone();

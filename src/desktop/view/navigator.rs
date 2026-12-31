@@ -21,7 +21,7 @@ fn detail(s: &mut Surface, c: &mut Canvas, p: &Player, view: View) -> Draw {
     let key = |d: &Texture| (d.generation, d.area, d.destination);
     if s.detail.as_ref().map(key) != Some((generation, area, dst)) {
         let pic = p.ui.picture.detail(m);
-        let (data, w, h, _) = pic.image(&m.frames[0], m.w, m.h);
+        let (data, w, h, _) = pic.image(&m.output.frames[0], m.source.w, m.source.h);
         let rgb = PixelFormatEnum::RGB24;
         let mut texture = s
             .creator

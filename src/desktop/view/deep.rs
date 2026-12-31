@@ -3,8 +3,8 @@ use super::*;
 type Out = WindowCanvas;
 
 pub(super) fn eligible(p: &Player, m: &Playback) -> bool {
-    let photo = m.photo.as_ref();
-    m.still
+    let photo = m.output.photo.as_ref();
+    m.source.still
         && p.ui.picture.card
         && p.ui.card == bear_player::Card::Any
         && !p.ui.compare.active()
@@ -19,7 +19,7 @@ pub(super) fn show(s: &mut Surface, c: &mut Out, p: &Player, r: Rect) -> bool {
     if !eligible(p, m) || s.deep_failed {
         return false;
     }
-    let key = (p.ui.generation, m.shown.unwrap_or(0), None);
+    let key = (p.ui.generation, m.output.shown.unwrap_or(0), None);
     let mut draw = || -> Result<(), String> {
         if s.program.as_ref().is_none_or(|d| d.lost(c)) {
             s.program = Some(card::Card::new(c)?);
@@ -31,7 +31,7 @@ pub(super) fn show(s: &mut Surface, c: &mut Out, p: &Player, r: Rect) -> bool {
             s.cached = None;
             s.uploaded = Some(key);
         }
-        device.draw(c, p.ui.picture.place(m.w, m.h), area)
+        device.draw(c, p.ui.picture.place(m.source.w, m.source.h), area)
     };
     if draw().is_ok() {
         return true;
@@ -54,7 +54,7 @@ fn native_photo_texture_survives_reset() -> Result<(), String> {
     p.start(0, false);
     p.wait_ready();
     let m = p.media.as_mut().unwrap();
-    m.photo.as_mut().unwrap().alpha.clear();
+    m.output.photo.as_mut().unwrap().alpha.clear();
     let creator = c.texture_creator();
     let dst = Rect::new(0, 0, 64, 64);
     for _ in 0..2 {

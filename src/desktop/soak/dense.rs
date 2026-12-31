@@ -64,11 +64,11 @@ fn write_movie(
 
 fn check(p: &Player, n: usize) {
     let m = p.media.as_ref().unwrap();
-    assert_eq!(m.shown, Some(n));
-    assert_eq!(m.dropped, 0);
+    assert_eq!(m.output.shown, Some(n));
+    assert_eq!(m.stats.dropped, 0);
     for k in 0..4 {
         assert_eq!(
-            m.frames[0][k * 3],
+            m.output.frames[0][k * 3],
             ((((n >> (4 * k)) & 15) * 12 * 298 + 128) >> 8) as u8
         );
     }
@@ -93,7 +93,7 @@ fn play(p: &mut Player, draw: &mut Draw<'_>, count: usize, start: Instant) -> Ch
         if !advance(p, &mut previous, now)? {
             break;
         }
-        if p.media.as_ref().unwrap().shown == Some(expected) {
+        if p.media.as_ref().unwrap().output.shown == Some(expected) {
             check(p, expected);
             draw(p)?;
             expected += 1;

@@ -34,10 +34,10 @@ impl Playback {
         #[cfg(not(any(windows, target_os = "linux")))]
         let surfaces = 0;
         surfaces
-            + self.frames.iter().map(Vec::len).sum::<usize>()
-            + self.photo.as_ref().map_or(0, extra)
+            + self.output.frames.iter().map(Vec::len).sum::<usize>()
+            + self.output.photo.as_ref().map_or(0, extra)
             + queued.sum::<usize>()
-            + self.samples.bytes()
+            + self.output.samples.bytes()
     }
 
     pub(super) fn show_through(&mut self, target: usize) {
@@ -47,19 +47,19 @@ impl Playback {
             .is_some_and(|image| image.index <= target)
         {
             let image = self.queue.pop_front().unwrap();
-            if let Some(last) = self.shown {
-                self.dropped += image.index.saturating_sub(last + 1) as u64;
+            if let Some(last) = self.output.shown {
+                self.stats.dropped += image.index.saturating_sub(last + 1) as u64;
             }
-            self.info = image.info;
-            self.shown = Some(image.index);
-            self.first_field = image.field;
-            self.planes = image.planes;
-            self.photo = image.photo;
+            self.output.info = image.info;
+            self.output.shown = Some(image.index);
+            self.output.first_field = image.field;
+            self.output.planes = image.planes;
+            self.output.photo = image.photo;
             #[cfg(any(windows, target_os = "linux"))]
             {
-                self.direct = image.direct;
+                self.output.direct = image.direct;
             }
-            self.frames = vec![image.pixels];
+            self.output.frames = vec![image.pixels];
         }
     }
 }
@@ -113,6 +113,6 @@ mod tests {
         assert_eq!(m.bytes(), 12);
         m.seek(0.);
         assert_eq!(m.bytes(), 0);
-        assert!(m.photo.is_none());
+        assert!(m.output.photo.is_none());
     }
 }

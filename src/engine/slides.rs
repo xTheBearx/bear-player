@@ -22,9 +22,9 @@ impl Loader {
     /// A still always uses the same decoded frame. Update only its clock,
     /// including when the setting changed while the file was opening.
     pub fn time_slide(&self, m: &mut Playback) {
-        if m.still {
-            m.duration = SLIDE_SECONDS[self.interval] as f64;
-            m.fps = self.seconds().recip();
+        if m.source.still {
+            m.source.duration = SLIDE_SECONDS[self.interval] as f64;
+            m.source.fps = self.seconds().recip();
         }
     }
 }

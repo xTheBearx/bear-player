@@ -45,7 +45,7 @@ fn audio(p: &mut Player, dir: &Path) {
     let m = p.media.as_mut().unwrap();
     assert!(m.is_streaming());
     assert_eq!(m.sample((t * 8000.) as usize).unwrap(), [0.5; 2]);
-    assert!(m.samples.len() <= 32768);
+    assert!(m.output.samples.len() <= 32768);
     p.key(K::Space);
     p.tick(0.1).unwrap();
     assert!(p.head > t);
@@ -83,12 +83,12 @@ fn video(p: &mut Player, dir: &Path) {
     p.wait_ready();
     p.tick(1.).unwrap();
     assert_eq!(p.pos, t);
-    assert_eq!(p.media.as_ref().unwrap().frames, [vec![255; 6]]);
+    assert_eq!(p.media.as_ref().unwrap().output.frames, [vec![255; 6]]);
     p.key(K::Space);
     p.wait_ready();
     resume_one_frame(p);
     p.wait_ready();
-    assert_eq!(p.media.as_ref().unwrap().frames, [vec![0; 6]]);
+    assert_eq!(p.media.as_ref().unwrap().output.frames, [vec![0; 6]]);
     p.seek(0.);
     p.wait_ready();
     p.clear()

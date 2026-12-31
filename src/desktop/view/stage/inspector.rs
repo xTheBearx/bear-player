@@ -3,8 +3,8 @@ use super::*;
 use bear_player::{BlockInfo, FrameInfo};
 
 fn caption(m: &Playback, frame: usize) -> String {
-    if let Some(info) = &m.info {
-        let ratio = (m.w * m.h * 3) as f64 / info.bytes.max(1) as f64;
+    if let Some(info) = &m.output.info {
+        let ratio = (m.source.w * m.source.h * 3) as f64 / info.bytes.max(1) as f64;
         return format!(
             "#{}   {}   {} bit   {} bytes   {:.1}× RGB",
             frame, info.kind, info.depth, info.bytes, ratio
@@ -13,10 +13,10 @@ fn caption(m: &Playback, frame: usize) -> String {
     format!(
         "#{}   {:.3} s   {} × {}   {:.3} fps",
         frame,
-        m.timeline.start(frame, m.fps),
-        m.w,
-        m.h,
-        m.fps
+        m.timeline.start(frame, m.source.fps),
+        m.source.w,
+        m.source.h,
+        m.source.fps
     )
 }
 
@@ -27,14 +27,14 @@ impl Viewport<'_> {
         if mode == 0 {
             return;
         }
-        let frame = m.shown.unwrap_or_default();
+        let frame = m.output.shown.unwrap_or_default();
         let desc = caption(m, frame);
         let mut detail = "No AVC block data for this picture".to_string();
         let x = area.x();
         let y = area.y();
         let w = area.width() as i32;
         let h = area.height() as i32;
-        if let Some(info) = &m.info {
+        if let Some(info) = &m.output.info {
             if !p.ui.picture.aligned() {
                 detail = "Reset picture geometry to align the overlay".into()
             } else if !info.blocks.is_empty() {
@@ -51,7 +51,7 @@ impl Viewport<'_> {
         let (p, m) = (self.p, self.m);
         let grid = Grid {
             area,
-            size: (m.w, m.h),
+            size: (m.source.w, m.source.h),
         };
         let mode = p.ui.inspector;
         let mut detail = summary(info, mode);

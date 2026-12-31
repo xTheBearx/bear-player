@@ -149,7 +149,7 @@ impl Player {
         }
     }
     pub(crate) fn watch_growth(&mut self, m: &Playback) {
-        let partial = !m.missing.is_empty() || m.notice.is_some();
+        let partial = !m.source.missing.is_empty() || m.source.notice.is_some();
         self.ui.stamp = self.current_stamp().filter(|_| partial)
     }
     pub(super) fn current_stamp(&self) -> Option<(u64, Option<std::time::SystemTime>)> {

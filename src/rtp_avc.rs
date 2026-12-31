@@ -18,6 +18,10 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     }
     (bits < 6 && !out.is_empty()).then_some(out)
 }
+pub(super) struct PacketFlags {
+    pub gap: bool,
+    pub mark: bool,
+}
 #[derive(Default)]
 pub(super) struct Video {
     decoder: crate::avc::Decoder,
@@ -36,15 +40,19 @@ impl Video {
                 return None;
             }
             if let Some(sets) = field.strip_prefix("sprop-parameter-sets=") {
-                for s in sets.split(',') {
-                    let bytes = base64(s)?;
-                    let t = bytes[0] & 31;
-                    if !matches!(t, 7 | 8) {
-                        return None;
-                    }
-                    self.sets[t as usize - 7] = bytes;
-                }
+                self.set_parameters(sets)?;
             }
+        }
+        Some(())
+    }
+    fn set_parameters(&mut self, sets: &str) -> Option<()> {
+        for s in sets.split(',') {
+            let bytes = base64(s)?;
+            let t = bytes[0] & 31;
+            if !matches!(t, 7 | 8) {
+                return None;
+            }
+            self.sets[t as usize - 7] = bytes;
         }
         Some(())
     }
@@ -67,7 +75,7 @@ impl Video {
         Some(())
     }
     fn assemble(&mut self, p: &[u8]) -> Option<()> {
-        if self.unit.len() > 16 << 20 || p[0] & 128 != 0 {
+        if self.unit.len() > 16 << 20 || *p.first()? & 128 != 0 {
             return None;
         }
         let ty = p[0] & 31;
@@ -85,37 +93,38 @@ impl Video {
                 }
             }
             28 => {
-                let h = *p.get(1)?;
-                if p.len() <= 2 || h & 0xc0 == 0xc0 || !(1..=23).contains(&(h & 31)) {
-                    return None;
-                }
-                let head = (p[0] & 0xe0) | (h & 31);
-                if h & 128 != 0 {
-                    if self.partial.is_some() {
-                        return None;
-                    }
-                    self.partial = Some(self.unit.len());
-                    self.unit.extend_from_slice(&[0, 0, 0, 0, head])
-                }
-                let start = self.partial?;
-                if self.unit[start + 4] != head {
-                    return None;
-                }
-                self.unit.extend_from_slice(&p[2..]);
-                if h & 64 != 0 {
-                    let n = (self.unit.len() - start - 4) as u32;
-                    self.unit[start..start + 4].copy_from_slice(&n.to_be_bytes());
-                    self.partial = None;
-                }
+                self.fragment(p)?;
             }
             _ => return None,
         }
         Some(())
     }
-    fn finish(&mut self, m: &mut Media) -> Option<bool> {
-        if self.partial.is_some() {
+    fn fragment(&mut self, p: &[u8]) -> Option<()> {
+        let h = *p.get(1)?;
+        if p.len() <= 2 || h & 0xc0 == 0xc0 || !(1..=23).contains(&(h & 31)) {
             return None;
         }
+        let head = (p[0] & 0xe0) | (h & 31);
+        if h & 128 != 0 {
+            if self.partial.is_some() {
+                return None;
+            }
+            self.partial = Some(self.unit.len());
+            self.unit.extend_from_slice(&[0, 0, 0, 0, head])
+        }
+        let start = self.partial?;
+        if self.unit[start + 4] != head {
+            return None;
+        }
+        self.unit.extend_from_slice(&p[2..]);
+        if h & 64 != 0 {
+            let n = (self.unit.len() - start - 4) as u32;
+            self.unit[start..start + 4].copy_from_slice(&n.to_be_bytes());
+            self.partial = None;
+        }
+        Some(())
+    }
+    fn access_unit(&mut self) -> Option<(bool, bool)> {
         let mut data = &self.unit[..];
         let mut idr = false;
         let mut vcl = false;
@@ -132,6 +141,13 @@ impl Video {
             }
             data = &data[4 + n..]
         }
+        Some((vcl, idr))
+    }
+    fn finish(&mut self, m: &mut Media) -> Option<bool> {
+        if self.partial.is_some() {
+            return None;
+        }
+        let (vcl, idr) = self.access_unit()?;
         if !vcl || (!self.synced && !idr) {
             return Some(false);
         }
@@ -144,7 +160,8 @@ impl Video {
         self.decoder.packet(m, &self.unit, 4)?;
         Some(true)
     }
-    pub fn packet(&mut self, m: &mut Media, p: &[u8], ts: u32, gap: bool, mark: bool) -> bool {
+    pub fn packet(&mut self, m: &mut Media, p: &[u8], ts: u32, flags: PacketFlags) -> bool {
+        let PacketFlags { gap, mark } = flags;
         if gap || (!self.unit.is_empty() && self.stamp != Some(ts)) {
             self.clear()
         }
@@ -178,4 +195,21 @@ fn fragmented() {
     assert!(v.assemble(&[124, 0x45, 6]).is_none());
     assert!(v.assemble(&[120, 0, 7, 101]).is_none());
     assert_eq!(base64("Z2Q="), Some(vec![103, 100]));
+}
+
+#[test]
+fn empty_payload_drops_a_partial_unit() {
+    let mut v = Video::default();
+    let mut m = Media::default();
+    v.assemble(&[124, 0x85, 2, 3]).unwrap();
+    assert!(!v.packet(
+        &mut m,
+        &[],
+        0,
+        PacketFlags {
+            gap: false,
+            mark: false
+        }
+    ));
+    assert!(v.partial.is_none() && v.unit.is_empty());
 }

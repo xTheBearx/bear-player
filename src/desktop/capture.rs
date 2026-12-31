@@ -29,7 +29,7 @@ impl Preview {
                 return Err("Previews and contact sheets require a single local file".into());
             }
             let playback = engine::for_preview(path)?;
-            if !playback.video || playback.live {
+            if !playback.source.video || playback.source.live {
                 return Err("A preview needs a seekable video or image".into());
             }
             return Ok(Self::Isolated(Box::new(playback)));
@@ -59,10 +59,11 @@ impl Preview {
                     }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                if m.planes.is_some() {
+                if m.output.planes.is_some() {
                     return Err("Expected an RGB preview".into());
                 }
-                Ok((m.frames.first().ok_or("No frame")?, m.w, m.h))
+                let frame = m.output.frames.first().ok_or("No frame")?;
+                Ok((frame, m.source.w, m.source.h))
             }
             Self::Direct(m) => {
                 m.reach(t)?;
@@ -115,22 +116,25 @@ impl Snapshot {
     }
 
     fn frame(p: &Player, m: &Playback) -> Self {
-        let raw = &m.frames[0];
-        if let Some(photo) = &m.photo {
+        let raw = &m.output.frames[0];
+        if let Some(photo) = &m.output.photo {
             // Export the original oriented image, never the UI matte.
             let data = if photo.depth > 8 { vec![] } else { raw.clone() };
             return Self {
                 data,
-                size: (m.w, m.h),
+                size: (m.source.w, m.source.h),
                 photo: Some(photo.clone()),
             };
         }
-        let rgb = m.planes.and_then(|planes| planes.rgb(raw, m.w, m.h));
+        let rgb = m
+            .output
+            .planes
+            .and_then(|planes| planes.rgb(raw, m.source.w, m.source.h));
         let raw = match &rgb {
             Some(rgb) => rgb,
             None => p.ui.adaptive.pixels(raw),
         };
-        let (data, w, h) = p.ui.picture.still(m.w, m.h, raw);
+        let (data, w, h) = p.ui.picture.still(m.source.w, m.source.h, raw);
         Self::video(w, h, data)
     }
 
@@ -227,8 +231,8 @@ fn export_job(p: &Player, m: &Playback, contact: bool) -> Export {
         return Box::new(sheet);
     }
     #[cfg(any(windows, target_os = "linux"))]
-    if let Some(frame) = m.direct.clone() {
-        let (w, h) = (m.w, m.h);
+    if let Some(frame) = m.output.direct.clone() {
+        let (w, h) = (m.source.w, m.source.h);
         return Box::new(move |path| {
             let rgb = frame.rgb().ok_or("Cannot read GPU frame")?;
             Snapshot::video(w, h, rgb).save(path, "frame")
@@ -244,7 +248,7 @@ impl Player {
             self.msg = "Export already running".into();
             return;
         }
-        let Some(m) = self.media.as_ref().filter(|m| !m.frames.is_empty()) else {
+        let Some(m) = self.media.as_ref().filter(|m| !m.output.frames.is_empty()) else {
             self.msg = "Wait for video".into();
             return;
         };
@@ -292,14 +296,17 @@ impl Player {
 
     fn preview_target(&self, w: i32, h: i32) -> Option<(usize, f64)> {
         let position = self.preview_position(w, h)?;
-        let m = self.media.as_ref().filter(|m| m.video && !m.still)?;
+        let m = self
+            .media
+            .as_ref()
+            .filter(|m| m.source.video && !m.source.still)?;
         let path = self.list.get(self.idx)?;
         if engine::isolated::enabled() && !local_preview(path) {
             return None;
         }
         let t = position * m.duration();
         // The timeline may not reach that far yet.
-        let index = (t * m.fps) as usize;
+        let index = (t * m.source.fps) as usize;
         Some((index, t))
     }
     pub(super) fn update_capture(&mut self, w: i32, h: i32) {
@@ -410,7 +417,7 @@ pub(super) fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
         return Err("No test worker".into());
     }
     let media = engine::for_preview(path)?;
-    if !media.video || media.live {
+    if !media.source.video || media.source.live {
         return Err("Expected an image".into());
     }
     let mut preview = Preview::Isolated(Box::new(media));

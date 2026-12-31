@@ -30,14 +30,14 @@ fn blend(p: &Photo, (i, w): (usize, usize), v: View, rgb: [u8; 3]) -> [u8; 3] {
 
 impl Picture {
     pub(crate) fn reveal(&mut self, i: usize, m: &Playback, raw: &[u8]) {
-        self.photo.active = m.still || m.photo.is_some();
-        let photo = m.photo.as_ref().filter(|v| !v.alpha.is_empty());
+        self.photo.active = m.source.still || m.output.photo.is_some();
+        let photo = m.output.photo.as_ref().filter(|v| !v.alpha.is_empty());
         let frame = if self.photo.active {
-            m.shown.unwrap_or(i)
+            m.output.shown.unwrap_or(i)
         } else {
             i
         };
-        self.render(frame, (m.w, m.h), raw, photo);
+        self.render(frame, (m.source.w, m.source.h), raw, photo);
     }
 
     pub(super) fn render(

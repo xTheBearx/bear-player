@@ -148,8 +148,8 @@ impl Player {
             last.from = self.pos
         }
         let place = self.pos + f64::from(1 << last.tries);
-        let begun = |m: &Playback| m.shown.is_some() || self.pos > 0.;
-        let useful = |m: &&Playback| !m.live && place < m.duration() && begun(m);
+        let begun = |m: &Playback| m.output.shown.is_some() || self.pos > 0.;
+        let useful = |m: &&Playback| !m.source.live && place < m.duration() && begun(m);
         let path = self.list.get(self.idx).cloned();
         if last.tries < 6
             && self.media.as_ref().filter(useful).is_some()
@@ -175,7 +175,7 @@ impl Player {
         let pos = self.pos;
         let Some(m) = &self.media else { return };
         let end = m.duration();
-        let mut gaps = m.missing.iter();
+        let mut gaps = m.source.missing.iter();
         let Some(&(from, to)) = gaps.find(|g| g.0 <= pos + 0.02 && pos < g.1 - 0.5) else {
             return;
         };
@@ -197,14 +197,14 @@ impl Player {
         self.take_switch();
         self.discard_mark();
         // A live source cannot rewind. Release it now and reconnect on Play.
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.media = None;
         }
         self.seek(0.);
         self.stopped = true;
     }
     fn seek(&mut self, t: f64) {
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.msg = "Live radio cannot seek".into();
             return;
         }
@@ -222,7 +222,7 @@ impl Player {
         if self.pos > 0. {
             self.stopped = false;
         }
-        if let Some(m) = self.media.as_mut().filter(|m| !m.still) {
+        if let Some(m) = self.media.as_mut().filter(|m| !m.source.still) {
             m.delay = self.sound.delay;
             m.seek(self.pos)
         }
@@ -237,7 +237,7 @@ impl Player {
         self.marks = [None; 2];
         self.ui.rescue = Default::default();
         self.ui.compare.close();
-        if self.media.as_ref().is_some_and(|m| m.live) {
+        if self.media.as_ref().is_some_and(|m| m.source.live) {
             self.media = None
         }
         self.idx = i % self.list.len();
@@ -267,7 +267,7 @@ impl Player {
                 self.prepare_track(&mut media);
                 let switching = changed || self.media.is_some();
                 if !switching {
-                    self.ui.picture.turn(media.turns, media.pixel)
+                    self.ui.picture.turn(media.source.turns, media.source.pixel)
                 }
                 self.watch_growth(&media);
                 media.decode_on_card(self.hardware_requested());
@@ -293,12 +293,12 @@ impl Player {
         }
     }
     fn prepare_track(&mut self, media: &mut Playback) {
-        if media.live {
+        if media.source.live {
             self.marks = [None; 2];
         }
         self.open_slide(media);
         self.sound.set_track(media.replay);
-        if !media.still && self.sound.delay != 0 {
+        if !media.source.still && self.sound.delay != 0 {
             media.delay = self.sound.delay;
             media.seek(0.);
         }

@@ -71,7 +71,7 @@ impl Player {
         }
     }
     fn compare_choice(&mut self, file: PathBuf) {
-        self.msg = if self.media.as_ref().is_some_and(|m| m.video) {
+        self.msg = if self.media.as_ref().is_some_and(|m| m.source.video) {
             self.ui.compare.open(file);
             "Opening comparison…"
         } else {

@@ -59,7 +59,10 @@ fn basic_transport(p: &mut Player) {
 fn check_deinterlace(p: &mut Player) {
     p.wait_ready();
     p.prepare_video().unwrap();
-    let pixels = |p: &Player| p.ui.adaptive.pixels(&p.media.as_ref().unwrap().frames[0])[6];
+    let pixels = |p: &Player| {
+        p.ui.adaptive
+            .pixels(&p.media.as_ref().unwrap().output.frames[0])[6]
+    };
     assert_eq!(pixels(p), 0);
     p.key(K::D);
     p.wait_ready();

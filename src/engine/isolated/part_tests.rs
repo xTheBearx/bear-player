@@ -57,9 +57,9 @@ impl Reference {
                 std::thread::sleep(Duration::from_millis(1))
             }
             whole.prepare(real).unwrap();
-            let same = m.frames[0] == whole.frames[0];
+            let same = m.output.frames[0] == whole.frames[0];
             assert!(same, "picture {real} from {from}");
-            let i = (time * m.rate as f64) as usize;
+            let i = (time * m.source.rate as f64) as usize;
             let (a, b) = (m.sample(i).unwrap(), whole.sample(i).unwrap());
             assert!((a[0] - b[0]).abs() < 0.05, "sound at {real} from {from}");
             let all = whole.full(i).unwrap_or(front(b));
