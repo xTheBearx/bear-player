@@ -13,7 +13,22 @@ impl Core {
         let (kind, at) = self.found.unwrap_or((usize::MAX, 0));
         let size = self.header.as_ref().map_or(0, |h| h.size);
         let own = &data[..data.len().min(size)];
-        let good = match more {
+        let good = self.extend_channels(more, own, kind, at);
+        if !good {
+            self.channels.truncate(self.own);
+            self.more = None;
+            self.rear = false
+        }
+        if let Some(b) = bits {
+            self.xbr = self.refine(&mut Bits::new(b)).is_some()
+        }
+        if let Some(bands) = bands {
+            self.extend_bands(bands, own, kind, at);
+        }
+    }
+
+    fn extend_channels(&mut self, more: Option<&[u8]>, own: &[u8], kind: usize, at: usize) -> bool {
+        match more {
             Some(b) => self.more(&mut Bits::new(b)).is_some(),
             None if kind == 6 => {
                 let mut b = Bits::new(own);
@@ -31,18 +46,10 @@ impl Core {
                         .is_some()
             }
             None => true,
-        };
-        if !good {
-            self.channels.truncate(self.own);
-            self.more = None;
-            self.rear = false
         }
-        if let Some(b) = bits {
-            self.xbr = self.refine(&mut Bits::new(b)).is_some()
-        }
-        let Some(bands) = bands else {
-            return;
-        };
+    }
+
+    fn extend_bands(&mut self, bands: Option<&[u8]>, own: &[u8], kind: usize, at: usize) {
         let good = match bands {
             Some(b) => self.widen_sets(&mut Bits::new(b)),
             None if kind == 2 => {
@@ -70,6 +77,17 @@ impl Core {
         }
         b.skip(14)?;
         let core = b.get(width)? as u32;
+        self.check_mask(core)?;
+        b.seek(head)?;
+        self.more = Some(More {
+            width,
+            core,
+            gain: checked as i32,
+            ..More::default()
+        });
+        self.frame(b, Part::More)
+    }
+    fn check_mask(&self, core: u32) -> Option<()> {
         // Side channels of the core may have moved.
         let mut mask = self.header.as_ref()?.mask();
         for (from, to) in [(LS, LSS), (RS, RSS)] {
@@ -80,15 +98,9 @@ impl Core {
         if core != mask {
             return None;
         }
-        b.seek(head)?;
-        self.more = Some(More {
-            width,
-            core,
-            gain: checked as i32,
-            ..More::default()
-        });
-        self.frame(b, Part::More)
+        Some(())
     }
+
     /// Residual samples of more channels at a higher bit rate.
     fn refine(&mut self, b: &mut Bits) -> Option<()> {
         let start = b.pos;
@@ -103,6 +115,24 @@ impl Core {
             *v = b.get(14)? + 1
         }
         let split = b.flag()?;
+        let sets = Self::residual_bands(b, count)?;
+        b.seek(head)?;
+        let mut base = 0;
+        for (bands, size) in sets.iter().zip(sizes) {
+            let end = b.pos + 8 * size;
+            if base + bands.len() <= self.channels.len() {
+                let set = ResidualSet { base, bands, split };
+                let mut at = 0;
+                for i in 0..self.subframes {
+                    self.residual(b, i, &set, &mut at)?
+                }
+            }
+            base += bands.len();
+            b.seek(end)?
+        }
+        Some(())
+    }
+    fn residual_bands(b: &mut Bits, count: usize) -> Option<Vec<Vec<usize>>> {
         let mut sets: Vec<Vec<usize>> = vec![];
         for _ in 0..count {
             let n = b.get(3)? + 1;
@@ -110,85 +140,118 @@ impl Core {
             let bands = (0..n).map(|_| b.get(width).map(|v| v + 1).filter(|&v| v <= BANDS));
             sets.push(bands.collect::<Option<_>>()?)
         }
-        b.seek(head)?;
-        let mut base = 0;
-        for (set, size) in sets.iter().zip(sizes) {
-            let end = b.pos + 8 * size;
-            if base + set.len() <= self.channels.len() {
-                let mut at = 0;
-                for i in 0..self.subframes {
-                    self.residual(b, i, base, set, split, &mut at)?
-                }
-            }
-            base += set.len();
-            b.seek(end)?
-        }
-        Some(())
+        Some(sets)
     }
+
     fn residual(
         &mut self,
         b: &mut Bits,
         i: usize,
-        base: usize,
-        set: &[usize],
-        split: bool,
+        set: &ResidualSet,
         at: &mut usize,
     ) -> Option<()> {
         let h = self.header.as_ref()?;
-        let mut widths = [0; 8];
-        let mut quantizers = [[0; BANDS]; 8];
-        let mut scales = [[[0; 2]; BANDS]; 8];
-        for w in &mut widths[..set.len()] {
-            *w = b.get(2)? + 2
-        }
-        for (k, &n) in set.iter().enumerate() {
-            for q in &mut quantizers[k][..n] {
-                *q = b.get(widths[k]).filter(|&v| v <= 26)?
-            }
-        }
-        for w in &mut widths[..set.len()] {
-            *w = b.get(3).filter(|&v| v > 0)?
-        }
-        let change = |c: usize, k: usize| match split {
-            true => self.transients[i][base + c][k] as usize,
-            false => 0,
-        };
-        for (c, &n) in set.iter().enumerate() {
-            let table: &[i32] = if self.channels[base + c].scale_book > 5 {
-                &FINE_SCALES
-            } else {
-                &SCALES
-            };
-            for k in (0..n).filter(|&k| quantizers[c][k] > 0) {
-                let first = *table.get(b.get(widths[c])?)?;
-                let second = match change(c, k) {
-                    0 => first,
-                    _ => *table.get(b.get(widths[c])?)?,
-                };
-                scales[c][k] = [first, second]
-            }
-        }
-        let mut x = [0; 8];
+        let changes = &self.transients[i][set.base..];
+        let residual = set.parameters(b, &self.channels[set.base..], changes)?;
         for p in 0..self.parts[i] {
-            for (c, &n) in set.iter().enumerate() {
-                for k in 0..n {
-                    let q = quantizers[c][k];
-                    if q == 0 {
-                        continue;
-                    }
-                    // No prefix codes here.
-                    samples(b, q, &[usize::MAX; 10], &mut x)?;
-                    let change = change(c, k);
-                    let scale = scales[c][k][usize::from(change > 0 && p >= change)];
-                    let out = &mut self.field.band(base + c, k)[PAST + *at + p * 8..][..8];
-                    restore(&x, FINE_STEPS[q], scale, true, out)
-                }
-            }
+            residual.add(b, &mut self.field, *at, p)?;
             if (h.checks || p + 1 == self.parts[i]) && b.get(16)? != 0xffff {
                 return None;
             }
         }
         *at += self.parts[i] * 8;
+        Some(())
+    }
+}
+
+struct ResidualSet<'a> {
+    base: usize,
+    bands: &'a [usize],
+    split: bool,
+}
+
+#[derive(Default)]
+struct Residual {
+    base: usize,
+    quantizers: [[usize; BANDS]; CHANNELS],
+    scales: [[[i32; 2]; BANDS]; CHANNELS],
+    changes: [[u8; BANDS]; CHANNELS],
+}
+
+impl ResidualSet<'_> {
+    fn parameters(
+        &self,
+        b: &mut Bits,
+        channels: &[Channel],
+        changes: &[[u8; BANDS]],
+    ) -> Option<Residual> {
+        let mut result = Residual {
+            base: self.base,
+            ..Residual::default()
+        };
+        let mut widths = [0; CHANNELS];
+        for w in &mut widths[..self.bands.len()] {
+            *w = b.get(2)? + 2
+        }
+        for (k, &n) in self.bands.iter().enumerate() {
+            for q in &mut result.quantizers[k][..n] {
+                *q = b.get(widths[k]).filter(|&v| v <= 26)?
+            }
+        }
+        for w in &mut widths[..self.bands.len()] {
+            *w = b.get(3).filter(|&v| v > 0)?
+        }
+        if self.split {
+            let n = self.bands.len();
+            result.changes[..n].copy_from_slice(&changes[..n]);
+        }
+        result.read_scales(b, &widths, channels, self.bands)?;
+        Some(result)
+    }
+}
+
+impl Residual {
+    fn read_scales(
+        &mut self,
+        b: &mut Bits,
+        widths: &[usize],
+        channels: &[Channel],
+        bands: &[usize],
+    ) -> Option<()> {
+        for (c, &n) in bands.iter().enumerate() {
+            let table: &[i32] = if channels[c].scale_book > 5 {
+                &FINE_SCALES
+            } else {
+                &SCALES
+            };
+            let quantizers = &self.quantizers[c];
+            for k in (0..n).filter(|&k| quantizers[k] > 0) {
+                let first = *table.get(b.get(widths[c])?)?;
+                let second = match self.changes[c][k] {
+                    0 => first,
+                    _ => *table.get(b.get(widths[c])?)?,
+                };
+                self.scales[c][k] = [first, second]
+            }
+        }
+        Some(())
+    }
+
+    fn add(&self, b: &mut Bits, field: &mut Field, at: usize, p: usize) -> Option<()> {
+        let mut x = [0; 8];
+        for (c, row) in self.quantizers.iter().enumerate() {
+            for (k, &q) in row.iter().enumerate() {
+                if q == 0 {
+                    continue;
+                }
+                // No prefix codes here.
+                samples(b, q, &[usize::MAX; 10], &mut x)?;
+                let change = self.changes[c][k] as usize;
+                let scale = self.scales[c][k][usize::from(change > 0 && p >= change)];
+                let out = &mut field.band(self.base + c, k)[PAST + at + p * 8..][..8];
+                restore::<true>(&x, FINE_STEPS[q], scale, out)
+            }
+        }
         Some(())
     }
 }

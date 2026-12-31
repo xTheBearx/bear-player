@@ -223,11 +223,8 @@ impl Framer {
         let Some((from, start, mut head)) = self.unit.take() else {
             return Some(());
         };
-        head.truncate((end - start) as usize);
-        // Zeros before a start code belong to it.
-        while head.len() as u64 == end - start && head.last() == Some(&0) && head.len() > 1 {
-            head.pop();
-        }
+
+        Self::trim(&mut head, end - start);
         if head.is_empty() {
             return Some(());
         }
@@ -245,6 +242,14 @@ impl Framer {
         }
         self.read_shape();
         self.apply_nal(result, from..end, head)
+    }
+
+    fn trim(head: &mut Vec<u8>, len: u64) {
+        head.truncate(len as usize);
+        // Zeros before a start code belong to it.
+        while head.len() as u64 == len && head.last() == Some(&0) && head.len() > 1 {
+            head.pop();
+        }
     }
     fn read_shape(&mut self) {
         if self.size[0] == 0 {
@@ -380,18 +385,7 @@ fn settle(units: &mut [Unit], fps: f64) {
     let step = 1. / fps.max(0.01);
     let known = order.iter().filter(|&&i| units[i].packet.time.is_finite());
     let mut known: Vec<f64> = known.map(|&i| units[i].packet.time).collect();
-    // Time stamps which run against the order are decoding times. Sort them.
-    // Clocks may also change between groups.
-    let group = |i: &usize| units[*i].group;
-    let times = order.iter().map(|i| (group(i), units[*i].packet.time));
-    let times: Vec<_> = times.filter(|v| v.1.is_finite()).collect();
-    let back = |w: &&[(_, f64)]| w[0].0 == w[1].0 && w[0].1 > w[1].1;
-    let sorted = times.windows(2).filter(back).count();
-    if sorted * 20 > known.len() && known.len() == units.len() {
-        known.sort_by(f64::total_cmp);
-        for (&i, t) in order.iter().zip(&known) {
-            units[i].packet.time = *t
-        }
+    if reversed(units, &order, &mut known) {
         return;
     }
     let first = order.iter().position(|&i| units[i].packet.time.is_finite());
@@ -412,9 +406,30 @@ fn settle(units: &mut [Unit], fps: f64) {
         }
         time += step
     }
+    distinct(units, &order, step)
+}
+fn reversed(units: &mut [Unit], order: &[usize], known: &mut [f64]) -> bool {
+    // Time stamps which run against the order are decoding times. Sort them.
+    // Clocks may also change between groups.
+    let group = |i: &usize| units[*i].group;
+    let times = order.iter().map(|i| (group(i), units[*i].packet.time));
+    let times: Vec<_> = times.filter(|v| v.1.is_finite()).collect();
+    let back = |w: &&[(_, f64)]| w[0].0 == w[1].0 && w[0].1 > w[1].1;
+    let sorted = times.windows(2).filter(back).count();
+    if sorted * 20 > known.len() && known.len() == units.len() {
+        known.sort_by(f64::total_cmp);
+        for (&i, t) in order.iter().zip(known.iter()) {
+            units[i].packet.time = *t
+        }
+        return true;
+    }
+
+    false
+}
+fn distinct(units: &mut [Unit], order: &[usize], step: f64) {
     // Equal times would leave the order to chance.
     let mut last = f64::MIN;
-    for &i in &order {
+    for &i in order {
         if units[i].packet.hidden {
             continue;
         }

@@ -112,34 +112,8 @@ pub fn place(t: &Track, p: &Packet) -> u64 {
 /// Leave out pictures that cannot be shown correctly: those before the first
 /// key picture, and at the end those which are damaged. The rest stays in
 /// decoding order. Fails if no key picture fits the settings.
-pub fn trim(input: &mut Input, t: &Track, mut list: &[Packet]) -> Option<Vec<Packet>> {
-    // Failing at once costs little.
-    let mut room = 1000;
-    loop {
-        index::active()?;
-        let key = list.iter().position(|p| p.key && !p.hidden)?;
-        list = &list[key..];
-        let Some(mut v) = Viewer::new(t) else {
-            break;
-        };
-        let head = &list[..list.len().min(12)];
-        let mut good = 0;
-        for (i, p) in head.iter().enumerate() {
-            let fine = v.intact(&t.data(input, p)?);
-            if i == 0 && !fine {
-                break;
-            }
-            good += fine as usize
-        }
-        if good * 4 >= head.len() * 3 {
-            break;
-        }
-        room -= if good == 0 { 1 } else { 100 };
-        if room < 0 {
-            return None;
-        }
-        list = &list[1..]
-    }
+pub fn trim(input: &mut Input, t: &Track, list: &[Packet]) -> Option<Vec<Packet>> {
+    let list = decodable_start(input, t, list)?;
     // Pictures shown before the first one need others that are missing.
     let first = list[0].time;
     let mut list: Vec<Packet> = list
@@ -161,6 +135,46 @@ pub fn trim(input: &mut Input, t: &Track, mut list: &[Packet]) -> Option<Vec<Pac
     }
     (!list.is_empty()).then_some(list)
 }
+fn count_intact(input: &mut Input, t: &Track, v: &mut Viewer, head: &[Packet]) -> Option<usize> {
+    let mut good = 0;
+    for (i, p) in head.iter().enumerate() {
+        let fine = v.intact(&t.data(input, p)?);
+        if i == 0 && !fine {
+            break;
+        }
+        good += fine as usize;
+    }
+    Some(good)
+}
+
+fn decodable_start<'a>(
+    input: &mut Input,
+    t: &Track,
+    mut list: &'a [Packet],
+) -> Option<&'a [Packet]> {
+    // Failing at once costs little.
+    let mut room = 1000;
+    loop {
+        index::active()?;
+        let key = list.iter().position(|p| p.key && !p.hidden)?;
+        list = &list[key..];
+        let Some(mut v) = Viewer::new(t) else {
+            break;
+        };
+        let head = &list[..list.len().min(12)];
+        let good = count_intact(input, t, &mut v, head)?;
+        if good * 4 >= head.len() * 3 {
+            break;
+        }
+        room -= if good == 0 { 1 } else { 100 };
+        if room < 0 {
+            return None;
+        }
+        list = &list[1..]
+    }
+    Some(list)
+}
+
 fn span(list: &[Packet]) -> f64 {
     let ends = list.iter().map(|p| p.time + p.length as f64);
     let first = list.iter().map(|p| p.time).fold(f64::MAX, f64::min);
@@ -173,69 +187,8 @@ pub struct Clip {
     pub place: Range<u64>,
     pub length: f64,
 }
-/// Put sound on the time line of the new file.
-struct Tape {
-    list: Vec<Packet>,
-    end: f64,
-}
-impl Tape {
-    /// `list` begins at zero, of which the time from `from` to `to` is wanted
-    /// at `at`.
-    fn add(&mut self, part: &Part, list: &[Packet], from: f64, to: f64, at: f64) {
-        if let Kind::Pcm(stride, unit, _) = part.kind {
-            let rate = part.track.rate as f64 / unit as f64;
-            let count = |t: f64| (t * rate).round().max(0.) as u64;
-            let have = count(self.end);
-            let want = count(at + (-from).max(0.));
-            let mut gap = want.saturating_sub(have);
-            // Rounding leaves no gaps.
-            if gap > 0 && have > 0 && gap < 3 {
-                gap = 0
-            }
-            while gap > 0 {
-                let n = gap.min((1 << 16) / stride as u64);
-                self.push(SILENCE, n * stride as u64, n as f64 / rate);
-                gap -= n
-            }
-            let (from, to) = (count(from), count(to));
-            let mut now = 0;
-            for p in list {
-                let n = p.size as u64 / stride as u64;
-                let a = from.clamp(now, now + n);
-                let b = to.clamp(now, now + n);
-                if b > a {
-                    let pos = p.pos + (a - now) * stride as u64;
-                    self.push(pos, (b - a) * stride as u64, (b - a) as f64 / rate)
-                }
-                now += n
-            }
-            return;
-        }
-        let mut first = true;
-        for p in list {
-            let half = p.length as f64 / 2.;
-            if p.time + half < from || p.time + half > to {
-                continue;
-            }
-            let start = at + p.time - from;
-            if first && (start - self.end).abs() > p.length as f64 {
-                self.end = start.max(self.end)
-            }
-            first = false;
-            let mut p = *p;
-            p.time = self.end;
-            self.end += p.length as f64;
-            self.list.push(p)
-        }
-    }
-    fn push(&mut self, pos: u64, n: u64, length: f64) {
-        let mut p = Packet::new(pos, n as usize, self.end);
-        p.length = length as f32;
-        p.key = true;
-        self.end += length;
-        self.list.push(p)
-    }
-}
+mod arrangement;
+pub use arrangement::arrange;
 /// The places of all packets in the file.
 fn places(p: &Part) -> Vec<(u64, Packet)> {
     let list = p.track.packets.iter();
@@ -281,30 +234,41 @@ pub fn select(input: &mut Input, parts: &[Part], found: &Found, start: u64) -> O
             index::active()?;
             continue;
         };
-        // Pictures that were left out took time as well.
-        let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by(|&a, &b| list[a].time.total_cmp(&list[b].time));
-        let mut time = 0.;
-        for i in order {
-            list[i].time = time;
-            if !list[i].hidden {
-                time += list[i].length as f64
-            }
-        }
-        let shown: Vec<_> = list.iter().map(|p| (place(t, p), *p)).collect();
-        // Sound from outside belongs to other pictures.
-        let last = shown.last()?.0;
-        let next = all
-            .get(all.partition_point(|p| p.0 <= last))
-            .map_or(u64::MAX, |p| p.0);
-        let whole = run.start < start + 64 && within(&all, &run)[0].0 == shown[0].0;
-        out.push(Run {
-            range: if whole { run.start } else { shown[0].0 }..next.min(run.end),
-            shown,
-        })
+        out.push(selected_run(t, &mut list, &all, (run, start))?);
     }
     Some(out)
 }
+
+fn selected_run(
+    t: &Track,
+    list: &mut [Packet],
+    all: &[(u64, Packet)],
+    window: (Range<u64>, u64),
+) -> Option<Run> {
+    let (run, start) = window;
+    // Pictures that were left out took time as well.
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by(|&a, &b| list[a].time.total_cmp(&list[b].time));
+    let mut time = 0.;
+    for i in order {
+        list[i].time = time;
+        if !list[i].hidden {
+            time += list[i].length as f64
+        }
+    }
+    let shown: Vec<_> = list.iter().map(|p| (place(t, p), *p)).collect();
+    // Sound from outside belongs to other pictures.
+    let last = shown.last()?.0;
+    let next = all
+        .get(all.partition_point(|p| p.0 <= last))
+        .map_or(u64::MAX, |p| p.0);
+    let whole = run.start < start.saturating_add(64) && within(all, &run)[0].0 == shown[0].0;
+    Some(Run {
+        range: if whole { run.start } else { shown[0].0 }..next.min(run.end),
+        shown,
+    })
+}
+
 /// Divide runs at places where something was passed over and the pictures
 /// around are not whole.
 fn divide(
@@ -313,154 +277,89 @@ fn divide(
     places: &[(u64, Packet)],
     found: &Found,
 ) -> Option<Vec<Range<u64>>> {
-    let mut out = vec![];
-    // Common pieces that turned out to be harmless.
-    let mut fine = 0;
+    let mut cuts = Cuts {
+        input,
+        track: t,
+        fine: 0,
+        spans: vec![],
+    };
     for run in &found.runs {
-        let mut start = run.start;
-        let first = places.partition_point(|p| p.0 < run.start);
-        let end = places.partition_point(|p| p.0 < run.end);
-        let list = &places[first..end.max(first)];
-        // Pictures up to this one are checked.
-        let mut done = 0;
-        for (d, common) in found.doubts.iter().filter(|d| run.contains(&d.0)) {
-            index::active()?;
-            if *common && fine > 8 {
-                continue;
-            }
-            let i = list.partition_point(|p| p.0 < *d);
-            if i < done {
-                continue;
-            }
-            let key = |p: &(u64, Packet)| p.1.key && !p.1.hidden;
-            let Some(from) = list[..i].iter().rposition(key) else {
-                continue;
-            };
-            let Some(mut v) = Viewer::new(t) else { break };
-            done = list.len();
-            fine += 1;
-            for (k, p) in list.iter().enumerate().skip(from) {
-                let whole = v.intact(&t.data(input, &p.1)?);
-                // The next key picture begins anew.
-                if k > i + 1 && key(p) {
-                    done = k;
-                    break;
-                }
-                if !whole && p.1.time >= list[from].1.time {
-                    if p.0 > start {
-                        out.push(start..p.0)
-                    }
-                    start = p.0;
-                    done = k;
-                    fine = 0;
-                    break;
-                }
-            }
-        }
-        out.push(start..run.end)
+        let list = within(places, run);
+        cuts.inspect(run, list, &found.doubts)?;
     }
-    Some(out)
-}
-/// Arrange everything found. `bias` is what `lag` reports for sound that is
-/// in step, if known. `start` is where the media data begins.
-pub fn arrange(
-    parts: &mut [Part],
-    runs: &[Run],
-    start: u64,
-    mut bias: Option<f64>,
-) -> Option<Vec<Clip>> {
-    let places: Vec<Vec<(u64, Packet)>> = parts.iter().map(places).collect();
-    let within = |i: usize, r: &Range<u64>| within(&places[i], r);
-    let main = main(parts);
-    let mut clips: Vec<Clip> = vec![];
-    let mut at = 0.;
-    let mut video: Vec<Packet> = vec![];
-    let mut tapes: Vec<Tape> = parts
-        .iter()
-        .map(|_| Tape {
-            list: vec![],
-            end: 0.,
-        })
-        .collect();
-    let count = runs.len();
-    for (r, Run { range: run, shown }) in runs.iter().enumerate() {
-        index::active()?;
-        let sounds = (0..parts.len()).filter(|&i| parts[i].track.codec.audio());
-        let sounds: Vec<usize> = sounds.collect();
-        // Without pictures the sound is all there is.
-        let Some(main) = main else {
-            let mut length = 0f64;
-            for &i in &sounds {
-                let list = rebased(within(i, run));
-                length = length.max(span(&list));
-                tapes[i].add(&parts[i], &list, 0., f64::INFINITY, at)
-            }
-            if length > 0. {
-                clips.push(Clip {
-                    place: run.clone(),
-                    length,
-                });
-                at += length
-            }
-            continue;
-        };
-        let mut shown = shown.clone();
-        // Phones vary the rate of their pictures. The sound knows the pace.
-        if parts[main].uneven {
-            let sound = sounds
-                .iter()
-                .map(|&i| within(i, run).iter().map(|p| p.1.length as f64).sum())
-                .fold(0., f64::max);
-            scale_to_sound(&mut shown, sound);
-        }
-        // In a file that begins here nothing is missing before.
-        let whole = run.start < start + 64;
-        let mut list: Vec<Packet> = shown.iter().map(|p| p.1).collect();
-        let first = list.first()?.time;
-        let length = span(&list);
-        for p in &mut list {
-            p.time += at - first;
-            p.broken = false
-        }
-        video.extend(list);
-        for &i in &sounds {
-            let sound = within(i, run);
-            let mut early = 0.;
-            if let Some((v, n)) = lag(&shown, sound) {
-                if !whole {
-                    early = v - bias.unwrap_or(0.)
-                } else if n > 8 {
-                    bias.get_or_insert(v);
-                }
-            }
-            let from = -early;
-            // At the very end sound may outlast the pictures.
-            let more = if r + 1 == count && (whole || !matches!(parts[i].kind, Kind::Pcm(..))) {
-                1.
-            } else {
-                0.
-            };
-            tapes[i].add(&parts[i], &rebased(sound), from, from + length + more, at)
-        }
-        clips.push(Clip {
-            place: run.clone(),
-            length,
-        });
-        at += length
-    }
-    for (i, (part, tape)) in parts.iter_mut().zip(tapes).enumerate() {
-        if Some(i) == main {
-            part.track.packets = std::mem::take(&mut video)
-        } else if part.track.codec.audio() {
-            part.track.packets = tape.list
-        } else if clips.len() != 1 {
-            // Data between the clips cannot be placed.
-            part.track.packets.clear()
-        }
-    }
-    Some(clips)
+    Some(cuts.spans)
 }
 
+struct Cuts<'a> {
+    input: &'a mut Input,
+    track: &'a Track,
+    // Common pieces that turned out to be harmless.
+    fine: usize,
+    spans: Vec<Range<u64>>,
+}
+
+impl Cuts<'_> {
+    fn inspect(
+        &mut self,
+        run: &Range<u64>,
+        list: &[(u64, Packet)],
+        doubts: &[(u64, bool)],
+    ) -> Option<()> {
+        let mut start = run.start;
+        let mut done = 0;
+        for &(d, common) in doubts.iter().filter(|d| run.contains(&d.0)) {
+            index::active()?;
+            let i = list.partition_point(|p| p.0 < d);
+            if (common && self.fine > 8) || i < done {
+                continue;
+            }
+            let Some(from) = list[..i].iter().rposition(is_key) else {
+                continue;
+            };
+            let Some(mut viewer) = Viewer::new(self.track) else {
+                break;
+            };
+            let source = (&mut *self.input, self.track);
+            let (checked, split) = scan_neighbours(source, &mut viewer, list, from..i)?;
+            done = checked;
+            self.fine += 1;
+            if let Some(pos) = split {
+                cut(&mut self.spans, &mut start, pos);
+                self.fine = 0;
+            }
+        }
+        self.spans.push(start..run.end);
+        Some(())
+    }
+}
+fn cut(out: &mut Vec<Range<u64>>, start: &mut u64, pos: u64) {
+    if pos > *start {
+        out.push(*start..pos);
+    }
+    *start = pos;
+}
+fn is_key(p: &(u64, Packet)) -> bool {
+    p.1.key && !p.1.hidden
+}
+
+/// Inspect through the next key picture, stopping at an incomplete frame.
+fn scan_neighbours(
+    (input, t): (&mut Input, &Track),
+    viewer: &mut Viewer,
+    list: &[(u64, Packet)],
+    window: Range<usize>,
+) -> Option<(usize, Option<u64>)> {
+    for (k, p) in list.iter().enumerate().skip(window.start) {
+        let whole = viewer.intact(&t.data(input, &p.1)?);
+        if k > window.end + 1 && is_key(p) {
+            return Some((k, None));
+        }
+        if !whole && p.1.time >= list[window.start].1.time {
+            return Some((k, Some(p.0)));
+        }
+    }
+    Some((list.len(), None))
+}
 fn scale_to_sound(shown: &mut [(u64, Packet)], sound: f64) {
     let factor = sound / span(&shown.iter().map(|p| p.1).collect::<Vec<_>>());
     if (0.25..4.).contains(&factor) {

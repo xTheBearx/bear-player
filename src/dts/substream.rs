@@ -78,54 +78,60 @@ pub fn read(data: &[u8], fixed: &mut Fixed) -> Option<Asset> {
     let width = 16 + 4 * b.get(1)?;
     b.skip(2 * width - 8)?;
     let renewed = b.flag()?;
-    let mut assets = 1;
-    if renewed {
+    let assets = if renewed {
+        fixed.programs(&mut b, index)?
+    } else {
+        1
+    };
+    let first = b.get(width)? + 1;
+    b.skip((assets - 1) * width)?;
+    let range = head..head.checked_add(first).filter(|&n| n <= size)?;
+    fixed.asset(&mut b, range, renewed, width)
+}
+impl Fixed {
+    fn programs(&mut self, b: &mut Bits, index: usize) -> Option<usize> {
         b.skip(5)?;
         if b.flag()? {
             b.skip(36)?
         }
         let programs = b.get(3)? + 1;
-        assets = b.get(3)? + 1;
+        let assets = b.get(3)? + 1;
         let masks: Vec<_> = (0..programs)
             .map(|_| b.get(index + 1))
             .collect::<Option<_>>()?;
         for m in masks {
             b.skip(8 * m.count_ones() as usize)?
         }
-        fixed.outputs = None;
+        self.outputs = None;
         if b.flag()? {
             b.skip(2)?;
             let width = (b.get(2)? + 1) * 4;
             let count = b.get(2)? + 1;
             let outputs = (0..count).map(|_| b.get(width).map(speakers));
-            fixed.outputs = Some(outputs.collect::<Option<_>>()?)
+            self.outputs = Some(outputs.collect::<Option<_>>()?)
         }
+        Some(assets)
     }
-    let first = b.get(width)? + 1;
-    b.skip((assets - 1) * width)?;
-    let range = head..head.checked_add(first).filter(|&n| n <= size)?;
-    asset(&mut b, range, renewed, fixed, width)
-}
-fn asset(
-    b: &mut Bits,
-    range: Range<usize>,
-    renewed: bool,
-    f: &mut Fixed,
-    width: usize,
-) -> Option<Asset> {
-    let start = b.pos;
-    let end = start + 8 * (b.get(9)? + 1);
-    b.skip(3)?;
-    if renewed {
-        f.renew(b)?;
-    }
-    f.controls(b)?;
-    let a = components(b, range, width)?;
-    b.seek(end)?;
-    Some(a)
-}
 
-impl Fixed {
+    fn asset(
+        &mut self,
+        b: &mut Bits,
+        range: Range<usize>,
+        renewed: bool,
+        width: usize,
+    ) -> Option<Asset> {
+        let start = b.pos;
+        let end = start + 8 * (b.get(9)? + 1);
+        b.skip(3)?;
+        if renewed {
+            self.renew(b)?;
+        }
+        self.controls(b)?;
+        let a = components(b, range, width)?;
+        b.seek(end)?;
+        Some(a)
+    }
+
     fn renew(&mut self, b: &mut Bits) -> Option<()> {
         if b.flag()? {
             b.skip(4)?
@@ -226,53 +232,70 @@ fn components(b: &mut Bits, range: Range<usize>, width: usize) -> Option<Asset> 
         2 => 0x100,
         _ => 0,
     };
-    if mask & 0x10 != 0 {
-        a.core = Some(take(b.get(14)? + 1)?);
-        if b.flag()? {
-            b.skip(2)?
-        }
-    }
-    if mask & 0x20 != 0 {
-        a.bits = Some(take(b.get(14)? + 1)?)
-    }
-    if mask & 0x40 != 0 {
-        a.more = Some(take(b.get(14)? + 1)?)
-    }
-    if mask & 0x80 != 0 {
-        a.bands = Some(take(b.get(12)? + 1)?)
-    }
-    if mask & 0x100 != 0 {
-        a.express = Some(take(b.get(14)? + 1)?);
-        if b.flag()? {
-            b.skip(2)?
-        }
-    }
+    a.extensions(b, mask, &mut take)?;
     if mask & 0x200 != 0 {
         a.lossless = Some(take(b.get(width)? + 1)?);
+        a.lossless_info(b, mask, width)?;
+    }
+    Some(a)
+}
+
+impl Asset {
+    fn extensions(
+        &mut self,
+        b: &mut Bits,
+        mask: usize,
+        mut take: impl FnMut(usize) -> Option<Range<usize>>,
+    ) -> Option<()> {
+        if mask & 0x10 != 0 {
+            self.core = Some(take(b.get(14)? + 1)?);
+            if b.flag()? {
+                b.skip(2)?
+            }
+        }
+        if mask & 0x20 != 0 {
+            self.bits = Some(take(b.get(14)? + 1)?)
+        }
+        if mask & 0x40 != 0 {
+            self.more = Some(take(b.get(14)? + 1)?)
+        }
+        if mask & 0x80 != 0 {
+            self.bands = Some(take(b.get(12)? + 1)?)
+        }
+        if mask & 0x100 != 0 {
+            self.express = Some(take(b.get(14)? + 1)?);
+            if b.flag()? {
+                b.skip(2)?
+            }
+        }
+        Some(())
+    }
+
+    fn lossless_info(&mut self, b: &mut Bits, mask: usize, width: usize) -> Option<()> {
         if b.flag()? {
             b.skip(4)?;
             let bits = b.get(5)? + 1;
             let wait = b.get(bits)?;
-            a.sync = Some((b.get(width)?, wait))
+            self.sync = Some((b.get(width)?, wait))
         }
         for bit in [0x400, 0x800] {
             if mask & bit != 0 {
                 b.skip(16)?
             }
         }
-        a.stream = b.get(3)?
+        self.stream = b.get(3)?;
+        Some(())
     }
-    Some(a)
 }
 
 #[test]
 fn renewed_asset_restricts_component_to_transmitted_range() {
     let mut fixed = Fixed::default();
     let mut b = Bits::new(&[0x3, 0x0, 0xfc, 0x1, 0x2, 0x0, 0x8]);
-    let a = asset(&mut b, 20..23, true, &mut fixed, 16).unwrap();
+    let a = fixed.asset(&mut b, 20..23, true, 16).unwrap();
     assert_eq!(a.express, Some(20..23));
     assert_eq!(b.pos, 56);
     assert_eq!((fixed.depth, fixed.channels), (16, 2));
     b.pos = 0;
-    assert!(asset(&mut b, 20..22, true, &mut fixed, 16).is_none());
+    assert!(fixed.asset(&mut b, 20..22, true, 16).is_none());
 }

@@ -22,6 +22,16 @@ pub(super) fn pictures(about: Option<&Set>, b: &[u8]) -> (Codec, Vec<u8>, &'stat
     if b.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
         return named(Codec::Other("JPEG 2000".into()));
     }
+
+    coded(about, b, coding, container)
+}
+fn coded(
+    about: Option<&Set>,
+    b: &[u8],
+    coding: [u8; 8],
+    container: [u8; 8],
+) -> (Codec, Vec<u8>, &'static str) {
+    let named = |c| (c, vec![], "");
     let mut codes = b.windows(4).take(64).filter(|w| w[..3] == [0, 0, 1]);
     let first = codes.next().map(|w| w[3]);
     let hevc = container[..4] == [0x0e, 0x15, 0, 4] || raw::is_hevc(b);

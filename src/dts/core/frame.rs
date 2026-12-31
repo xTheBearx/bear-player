@@ -1,5 +1,13 @@
 //! Read each channel set and its subframes in the transmitted order.
 use super::*;
+/// Separate sample cursors for full-rate and low-frequency channels.
+struct Position {
+    base: usize,
+    part: Part,
+    at: usize,
+    low: usize,
+}
+
 impl Core {
     fn extent(&mut self, b: &mut Bits, part: Part) -> Option<(usize, Option<usize>)> {
         let h = self.header.as_ref()?;
@@ -10,10 +18,7 @@ impl Core {
             Part::Core => {
                 self.subframes = b.get(4)? + 1;
                 let n = b.get(3)? + 1;
-                if n != LAYOUTS[h.mode].len() {
-                    return None;
-                }
-                n
+                (n == LAYOUTS[h.mode].len()).then_some(n)?
             }
             Part::Rear => 1,
             Part::More => {
@@ -85,11 +90,15 @@ impl Core {
     /// All subframes of a set of channels.
     pub(super) fn frame(&mut self, b: &mut Bits, part: Part) -> Option<()> {
         let base = self.set(b, part)?;
-        let mut at = 0;
-        let mut low = 8;
+        let mut cursor = Position {
+            base,
+            part,
+            at: 0,
+            low: 8,
+        };
         for i in 0..self.subframes {
             self.side(b, i, base, part)?;
-            self.audio(b, i, base, part, &mut at, &mut low)?
+            self.audio(b, i, &mut cursor)?
         }
         let blocks = self.header.as_ref()?.blocks;
         self.field.settle(&self.channels, base, 0, blocks);
@@ -105,41 +114,13 @@ impl Core {
         let list = &mut self.channels;
         predictors(b, &mut list[base..], 0)?;
         for ch in &mut list[base..] {
-            for k in 0..ch.shapes {
-                let v = if ch.allocation_book < 5 {
-                    b.prefix(bits::allocations(ch.allocation_book))?
-                } else {
-                    b.number(ch.allocation_book - 1)?
-                };
-                ch.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= 26)?
-            }
+            ch.allocations(b)?;
         }
         for (n, ch) in list.iter().enumerate().skip(base) {
-            let list = &mut self.transients[i][n];
-            list.fill(0);
-            if self.parts[i] > 1 {
-                for k in (0..ch.shapes).filter(|&k| ch.quantizers[k] > 0) {
-                    list[k] = b.prefix(bits::transients(ch.transients))? as u8
-                }
-            }
+            ch.read_transients(b, self.parts[i], &mut self.transients[i][n])?;
         }
         for (n, ch) in list.iter_mut().enumerate().skip(base) {
-            let mut index = 0;
-            for k in 0..ch.shapes.max(ch.bands) {
-                let quiet = k < ch.shapes && ch.quantizers[k] == 0;
-                ch.scales[k] = if quiet {
-                    [0; 2]
-                } else {
-                    let first = scale(b, ch.scale_book, &mut index)?;
-                    let split = k < ch.shapes && self.transients[i][n][k] > 0;
-                    let second = if split {
-                        scale(b, ch.scale_book, &mut index)?
-                    } else {
-                        first
-                    };
-                    [first, second]
-                }
-            }
+            ch.read_scales(b, &self.transients[i][n])?;
         }
         ratios(b, list, base)?;
         if h.drc && part == Part::Core {
@@ -150,70 +131,128 @@ impl Core {
         }
         Some(())
     }
-    fn audio(
-        &mut self,
-        b: &mut Bits,
-        i: usize,
-        base: usize,
-        part: Part,
-        at: &mut usize,
-        low: &mut usize,
-    ) -> Option<()> {
+    fn audio(&mut self, b: &mut Bits, i: usize, cursor: &mut Position) -> Option<()> {
         let h = self.header.as_ref()?;
-        let n = self.parts[i] * 8;
-        if *at + n > h.blocks {
+        let parts = self.parts[i];
+        let n = parts * 8;
+        let at = cursor.at;
+        if at + n > h.blocks {
             return None;
         }
+        let low = h.low;
+        self.read_shapes(b, cursor, n)?;
+        if low > 0 && cursor.part == Part::Core {
+            self.read_low(b, &mut cursor.low, 2 * low * parts)?;
+        }
+        let checks = self.header.as_ref()?.checks;
+        for p in 0..parts {
+            self.read_samples(b, i, p, cursor)?;
+            if (checks || p + 1 == parts) && b.get(16)? != 0xffff {
+                return None;
+            }
+        }
+        self.field
+            .finish(&self.channels, cursor.base, 0, at..at + n);
+        cursor.at += n;
+        Some(())
+    }
+
+    fn read_shapes(&mut self, b: &mut Bits, cursor: &Position, n: usize) -> Option<()> {
         let list = &self.channels;
-        for (c, ch) in list.iter().enumerate().skip(base) {
+        for (c, ch) in list.iter().enumerate().skip(cursor.base) {
             for (k, row) in ch.scales.iter().enumerate().take(ch.bands).skip(ch.shapes) {
-                let out = &mut self.field.band(c, k)[PAST + *at..][..n];
+                let out = &mut self.field.band(c, k)[PAST + cursor.at..][..n];
                 shape(b, row[0], out)?
             }
         }
-        if h.low > 0 && part == Part::Core {
-            let n = 2 * h.low * self.parts[i];
-            let out = self.low.get_mut(*low..*low + n)?;
-            for v in &mut *out {
-                *v = b.signed(8)?
-            }
-            let scale = mul(4697620, *FINE_SCALES.get(b.get(8)?)?, 23);
-            for v in out {
-                *v = clip((*v * scale) >> 4)
-            }
-            *low += n
+        Some(())
+    }
+
+    fn read_low(&mut self, b: &mut Bits, low: &mut usize, n: usize) -> Option<()> {
+        let out = self.low.get_mut(*low..*low + n)?;
+        for v in &mut *out {
+            *v = b.signed(8)?
         }
+        let scale = mul(4697620, *FINE_SCALES.get(b.get(8)?)?, 23);
+        for v in out {
+            *v = clip((*v * scale) >> 4)
+        }
+        *low += n;
+        Some(())
+    }
+
+    fn read_samples(&mut self, b: &mut Bits, i: usize, p: usize, cursor: &Position) -> Option<()> {
+        let h = self.header.as_ref()?;
         let steps = if h.lossless {
             &FINE_STEPS
         } else {
             &LOSSY_STEPS
         };
+        let from = PAST + cursor.at + p * 8;
         let mut x = [0; 8];
-        for p in 0..self.parts[i] {
-            let from = PAST + *at + p * 8;
-            for (c, ch) in list.iter().enumerate().skip(base) {
-                for k in 0..ch.shapes {
-                    let q = ch.quantizers[k] as usize;
-                    let out = &mut self.field.band(c, k)[from..from + 8];
-                    if q == 0 {
-                        out.fill(0);
-                        continue;
-                    }
-                    let coded = samples(b, q, &ch.books, &mut x)?;
-                    let change = self.transients[i][c][k] as usize;
-                    let mut scale = ch.scales[k][usize::from(change > 0 && p >= change)];
-                    if coded {
-                        scale = clip(((ch.adjust[q - 1] * scale as i64) >> 22) as i32)
-                    }
-                    restore(&x, steps[q], scale, false, out)
+        let field = &mut self.field;
+        for (c, ch) in self.channels.iter().enumerate().skip(cursor.base) {
+            let changes = &self.transients[i][c];
+            for (k, &change) in changes.iter().enumerate().take(ch.shapes) {
+                let q = ch.quantizers[k] as usize;
+                let out = &mut field.band(c, k)[from..from + 8];
+                if q == 0 {
+                    out.fill(0);
+                    continue;
                 }
-            }
-            if (h.checks || p + 1 == self.parts[i]) && b.get(16)? != 0xffff {
-                return None;
+                let coded = samples(b, q, &ch.books, &mut x)?;
+                let change = change as usize;
+                let mut scale = ch.scales[k][usize::from(change > 0 && p >= change)];
+                if coded {
+                    scale = clip(((ch.adjust[q - 1] * scale as i64) >> 22) as i32)
+                }
+                restore::<false>(&x, steps[q], scale, out)
             }
         }
-        self.field.finish(list, base, 0, *at, n);
-        *at += n;
+        Some(())
+    }
+}
+
+impl Channel {
+    fn allocations(&mut self, b: &mut Bits) -> Option<()> {
+        for k in 0..self.shapes {
+            let v = if self.allocation_book < 5 {
+                b.prefix(bits::allocations(self.allocation_book))?
+            } else {
+                b.number(self.allocation_book - 1)?
+            };
+            self.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= 26)?
+        }
+        Some(())
+    }
+
+    fn read_transients(&self, b: &mut Bits, parts: usize, list: &mut [u8; BANDS]) -> Option<()> {
+        list.fill(0);
+        if parts > 1 {
+            for k in (0..self.shapes).filter(|&k| self.quantizers[k] > 0) {
+                list[k] = b.prefix(bits::transients(self.transients))? as u8
+            }
+        }
+        Some(())
+    }
+
+    fn read_scales(&mut self, b: &mut Bits, changes: &[u8; BANDS]) -> Option<()> {
+        let mut index = 0;
+        for (k, &change) in changes.iter().enumerate().take(self.shapes.max(self.bands)) {
+            let quiet = k < self.shapes && self.quantizers[k] == 0;
+            self.scales[k] = if quiet {
+                [0; 2]
+            } else {
+                let first = scale(b, self.scale_book, &mut index)?;
+                let split = k < self.shapes && change > 0;
+                let second = if split {
+                    scale(b, self.scale_book, &mut index)?
+                } else {
+                    first
+                };
+                [first, second]
+            }
+        }
         Some(())
     }
 }

@@ -1,6 +1,13 @@
 //! Locate AVI chunks from legacy and OpenDML indexes.
 use super::*;
 type IndexEntry = (usize, u64, usize);
+
+fn reset(layout: &mut Layout, states: &mut [State]) {
+    for (t, s) in layout.tracks.iter_mut().zip(states.iter_mut()) {
+        t.packets.clear();
+        (s.units, s.bytes, s.gaps) = (0, 0, 0)
+    }
+}
 /// List the chunks again from the old style index of a damaged file.
 pub(super) fn indexed(
     input: &mut Input,
@@ -12,10 +19,7 @@ pub(super) fn indexed(
     let base = choose_base(input, &entries, bases(layout, &entries, movi))?;
     let mut chunks = vec![vec![]; states.len()];
     let mut lost = vec![];
-    for (t, s) in layout.tracks.iter_mut().zip(states.iter_mut()) {
-        t.packets.clear();
-        (s.units, s.bytes, s.gaps) = (0, 0, 0)
-    }
+    reset(layout, states);
     for (k, e) in entries.iter().enumerate() {
         if k % 1024 == 0 {
             index::active()?
@@ -23,14 +27,8 @@ pub(super) fn indexed(
         let (t, s) = (&mut layout.tracks[e.0], &mut states[e.0]);
         let pos = (base + e.1 as i64).max(0) as u64 + 8;
         let there = holds(input, base, e);
-        if !there {
-            lost.push(pos..pos + e.2 as u64);
-            s.gaps = 1;
-            if t.codec.audio() {
-                s.units += 1;
-                s.bytes += e.2 as u64;
-                continue;
-            }
+        if !there && missing(t, s, &mut lost, pos..pos + e.2 as u64) {
+            continue;
         }
         let broken = there && std::mem::take(&mut s.gaps) > 0;
         s.chunk(t, &mut chunks[e.0], (pos, e.2), broken)
@@ -40,6 +38,18 @@ pub(super) fn indexed(
         layout.holes.add(last)
     }
     Some(chunks)
+}
+
+fn missing(t: &Track, s: &mut State, lost: &mut Vec<Range<u64>>, range: Range<u64>) -> bool {
+    let bytes = range.end - range.start;
+    lost.push(range);
+    s.gaps = 1;
+    if !t.codec.audio() {
+        return false;
+    }
+    s.units += 1;
+    s.bytes += bytes;
+    true
 }
 
 fn legacy(input: &mut Input, place: u64, count: usize) -> Option<Vec<IndexEntry>> {
@@ -177,9 +187,8 @@ impl List {
 
         Some(entries)
     }
-    fn old(reader: &Reader, input: &mut Input) -> Option<Vec<Entry>> {
-        let mut entries = vec![];
-        let mut pos = reader.after;
+
+    fn old_index(input: &mut Input, mut pos: u64) -> Option<(u64, usize)> {
         let size = loop {
             let h = input.get(pos, 8)?;
             let n = le(h, 4)?;
@@ -189,6 +198,13 @@ impl List {
                 _ => return None,
             }
         };
+
+        Some((pos, size))
+    }
+    fn old(reader: &Reader, input: &mut Input) -> Option<Vec<Entry>> {
+        let mut entries = vec![];
+
+        let (pos, size) = Self::old_index(input, reader.after)?;
         for e in input.get(pos + 8, size)?.as_chunks::<16>().0 {
             if let Some(i) = Self::stream(e, reader.states.len()) {
                 entries.push(Entry {

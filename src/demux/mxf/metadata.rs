@@ -99,20 +99,7 @@ fn descriptor<'a>(f: &Found, track: &Set, part: Option<&'a Set>, stream: usize) 
 
 /// What made the file, and its time code.
 pub(super) fn describe(layout: &mut Layout, f: &Found) {
-    let makers = f.makers.first().into_iter().chain(f.makers.last());
-    for (i, s) in makers.filter_map(|id| f.sets.get(id)).enumerate() {
-        let list = [0x3c01, 0x3c02, 0x3c04].map(|tag| s.text(tag));
-        let list: Vec<_> = list.iter().map(|s| s.trim()).collect();
-        let name = if i == 0 {
-            "Software"
-        } else {
-            "Modified with tool"
-        };
-        let text = list.join(" ");
-        if !layout.tags.iter().any(|t| t.1 == text.trim()) {
-            layout.tag(name, text.trim())
-        }
-    }
+    tools(layout, f);
     let mut packages: Vec<_> = f.sets.iter().filter(|s| s.1.kind == 0x36).collect();
     packages.sort_by_key(|p| p.0);
     for (_, p) in packages {
@@ -126,6 +113,22 @@ pub(super) fn describe(layout: &mut Layout, f: &Found) {
         {
             let drop = c.word(0x1503) == Some(1);
             layout.tag("Time code", timecode(start.max(0) as u64, base, drop))
+        }
+    }
+}
+fn tools(layout: &mut Layout, f: &Found) {
+    let makers = f.makers.first().into_iter().chain(f.makers.last());
+    for (i, s) in makers.filter_map(|id| f.sets.get(id)).enumerate() {
+        let list = [0x3c01, 0x3c02, 0x3c04].map(|tag| s.text(tag));
+        let list: Vec<_> = list.iter().map(|s| s.trim()).collect();
+        let name = if i == 0 {
+            "Software"
+        } else {
+            "Modified with tool"
+        };
+        let text = list.join(" ");
+        if !layout.tags.iter().any(|t| t.1 == text.trim()) {
+            layout.tag(name, text.trim())
         }
     }
 }

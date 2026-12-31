@@ -36,42 +36,31 @@ impl Scaling {
     pub fn parse(r: &mut Bits, format: usize) -> Option<Self> {
         let mut lists: [[List; 6]; 4] =
             std::array::from_fn(|i| std::array::from_fn(|j| standard(i, j)));
-        for size in 0..4 {
-            let step = if size == 3 { 3 } else { 1 };
-            for matrix in (0..6).step_by(step) {
-                if !r.flag()? {
-                    let delta = r.ue()?.checked_mul(step)?;
-                    lists[size][matrix] = if delta == 0 {
-                        standard(size, matrix)
-                    } else {
-                        lists[size][matrix.checked_sub(delta)?]
-                    };
-                    continue;
-                }
-                let mut next = 8;
-                let mut dc = 16;
-                if size > 1 {
-                    next = 8 + r.se()?;
-                    if !(1..=255).contains(&next) {
-                        return None;
-                    }
-                    dc = next as u8
-                }
-                let mut list = [16; 64];
-                for v in &mut list[..if size == 0 { 16 } else { 64 }] {
-                    next = (next + r.se()?).rem_euclid(256);
-                    *v = next as u8
-                }
-                lists[size][matrix] = (list, dc)
-            }
-        }
-        // Full resolution chroma reaches 32x32 and reuses the 16x16 lists.
+        for (size, row) in lists.iter_mut().enumerate() {
+            Self::read_row(r, size, row)?;
+        } // Full resolution chroma reaches 32x32 and reuses the 16x16 lists.
         if format == 3 {
             for matrix in [1, 2, 4, 5] {
                 lists[3][matrix] = lists[2][matrix]
             }
         }
         Some(Self::expand(&lists))
+    }
+    fn read_row(r: &mut Bits, size: usize, row: &mut [List; 6]) -> Option<()> {
+        let step = if size == 3 { 3 } else { 1 };
+        for matrix in (0..6).step_by(step) {
+            if !r.flag()? {
+                let delta = r.ue()?.checked_mul(step)?;
+                row[matrix] = if delta == 0 {
+                    standard(size, matrix)
+                } else {
+                    row[matrix.checked_sub(delta)?]
+                };
+                continue;
+            }
+            row[matrix] = custom_list(r, size)?;
+        }
+        Some(())
     }
     fn expand(lists: &[[List; 6]; 4]) -> Self {
         Self(std::array::from_fn(|size| {
@@ -94,6 +83,23 @@ impl Scaling {
         }))
     }
 }
+fn custom_list(r: &mut Bits, size: usize) -> Option<List> {
+    let mut next = 8;
+    let mut dc = 16;
+    if size > 1 {
+        next = 8 + r.se()?;
+        if !(1..=255).contains(&next) {
+            return None;
+        }
+        dc = next as u8
+    }
+    let mut list = [16; 64];
+    for v in &mut list[..if size == 0 { 16 } else { 64 }] {
+        next = (next + r.se()?).rem_euclid(256);
+        *v = next as u8
+    }
+    Some((list, dc))
+}
 /// Up-right diagonal scan, H.265 6.5.3.
 pub fn diagonal(n: usize) -> Vec<(usize, usize)> {
     let mut v = Vec::with_capacity(n * n);
@@ -106,6 +112,19 @@ pub fn diagonal(n: usize) -> Vec<(usize, usize)> {
     }
     v
 }
+#[cfg(test)]
+fn custom_matrix(bits: &mut String, size: usize) {
+    bits.push('1');
+    // se(v) of 12 brings both the DC value and the list to 20.
+    if size > 1 {
+        bits.push_str("000011000");
+        bits.push('1');
+    } else {
+        bits.push_str("000011000");
+    }
+    let n = if size == 0 { 16 } else { 64 };
+    bits.push_str(&"1".repeat(n - 1));
+}
 #[test]
 fn custom_and_predicted_scaling() {
     // First matrix at each size uses explicit deltas. Each remaining
@@ -115,16 +134,7 @@ fn custom_and_predicted_scaling() {
     for size in 0..4 {
         for matrix in 0..if size == 3 { 2 } else { 6 } {
             if matrix == 0 {
-                bits.push('1');
-                // se(v) of 12 brings both the DC value and the list to 20.
-                if size > 1 {
-                    bits.push_str("000011000");
-                    bits.push('1');
-                } else {
-                    bits.push_str("000011000");
-                }
-                let n = if size == 0 { 16 } else { 64 };
-                bits.push_str(&"1".repeat(n - 1));
+                custom_matrix(&mut bits, size);
             } else {
                 bits.push_str("0010");
             }
@@ -135,6 +145,10 @@ fn custom_and_predicted_scaling() {
     while !bits.len().is_multiple_of(8) {
         bits.push('0')
     }
+    check_lists(&bits)
+}
+#[cfg(test)]
+fn check_lists(bits: &str) {
     let bytes: Vec<u8> = bits
         .as_bytes()
         .chunks(8)

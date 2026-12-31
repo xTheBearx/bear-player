@@ -185,15 +185,11 @@ impl Lossless {
     fn contents(&mut self, b: &mut Bits, placed: bool) -> Option<()> {
         self.frame = Frame::read(b)?;
         let f = &self.frame;
-        let mut below = 0;
-        for i in 0..f.sets {
-            let s = Set::read(b, f, i == 0, below, placed)?;
+        for _ in 0..f.sets {
+            let s = Set::read(b, f, &self.sets, placed)?;
             if let Some(p) = self.sets.first() {
                 let same = |s: &Set| (s.bands.len(), s.rate, s.depth, s.storage);
                 (same(p) == same(&s)).then_some(())?
-            }
-            if s.layered {
-                below += s.channels
             }
             self.sets.push(s)
         }
@@ -212,17 +208,7 @@ impl Lossless {
     fn segments(&mut self, b: &mut Bits) -> Option<()> {
         let f = &self.frame;
         let bands = self.sets.first()?.bands.len();
-        let count = bands * f.segments * f.sets;
-        if count > 1024 {
-            return None;
-        }
-        let start = b.pos;
-        let sizes: Vec<_> = (0..count)
-            .map(|_| b.get(f.size_bits).filter(|&n| n < f.size))
-            .collect::<Option<_>>()?;
-        b.align(8)?;
-        b.skip(16)?;
-        b.intact(start, b.pos)?;
+        let sizes = f.segment_sizes(b, bands)?;
         for s in &mut self.sets {
             for band in &mut s.bands {
                 band.samples = vec![vec![0; f.unit * f.segments]; s.channels];
@@ -235,14 +221,13 @@ impl Lossless {
         for band in 0..bands {
             for segment in 0..f.segments {
                 for s in &mut self.sets {
-                    let end = b.pos + 8 * (sizes.next()? + 1);
-                    if end > b.end {
-                        return None;
-                    }
-                    if s.segment(b, f, band, segment, end).is_none() {
-                        s.silence(band, segment * f.unit..(segment + 1) * f.unit)
-                    }
-                    b.seek(end)?
+                    let len = sizes.next()? + 1;
+                    let span = Segment {
+                        band,
+                        index: segment,
+                        end: b.pos + 8 * len,
+                    };
+                    s.read_segment(b, f, span)?;
                 }
             }
         }
@@ -255,19 +240,7 @@ impl Lossless {
         if skip {
             let n = self.frame.unit * self.frame.segments;
             for s in &mut self.sets {
-                for band in 0..s.bands.len() {
-                    // Those of the previous frame are gone.
-                    s.bands[band].samples = vec![vec![0; n]; s.channels];
-                    s.silence(band, 0..n);
-                    s.bands[band].low_bits = [0; CHANNELS];
-                    s.bands[band].dropped = [0; CHANNELS]
-                }
-                for (i, &speaker) in s.speakers.iter().enumerate() {
-                    if core.is_some_and(|c| c.alias(speaker).is_some()) {
-                        s.whole &= !(1 << i)
-                    }
-                }
-                s.embedded &= s.primary
+                s.skip(n, core);
             }
             self.frame.split = false;
             self.frame.low_bits = 0
@@ -276,18 +249,7 @@ impl Lossless {
         for i in 0..count {
             let (s, above) = self.sets.split_at_mut(i + 1);
             let s = &mut s[i];
-            s.bands[0].predict();
-            if s.whole + 1 != 1 << s.channels {
-                let above = above.iter().find(|n| s.layered && n.inside());
-                s.correct(core?, above, f)?
-            }
-            if f.split {
-                s.bands[0].assemble(f.low_bits)
-            }
-            for band in s.bands.iter_mut().skip(1) {
-                band.predict();
-                band.assemble(f.low_bits)
-            }
+            s.decode_bands(f, core, above)?;
         }
         for i in 1..count {
             let (below, s) = self.sets.split_at_mut(i);
@@ -295,6 +257,10 @@ impl Lossless {
                 s[0].separate(below)
             }
         }
+        self.output()
+    }
+
+    fn output(&mut self) -> Option<Sound> {
         let depth = self.sets.first()?.depth;
         let shift = 24 - depth as u32;
         let mut channels = vec![];
@@ -315,6 +281,29 @@ impl Lossless {
         Some(Sound { rate, channels })
     }
 }
+struct Segment {
+    band: usize,
+    index: usize,
+    end: usize,
+}
+
+impl Frame {
+    fn segment_sizes(&self, b: &mut Bits, bands: usize) -> Option<Vec<usize>> {
+        let count = bands * self.segments * self.sets;
+        if count > 1024 {
+            return None;
+        }
+        let start = b.pos;
+        let sizes: Vec<_> = (0..count)
+            .map(|_| b.get(self.size_bits).filter(|&n| n < self.size))
+            .collect::<Option<_>>()?;
+        b.align(8)?;
+        b.skip(16)?;
+        b.intact(start, b.pos)?;
+        Some(sizes)
+    }
+}
+
 mod channels;
 mod layout;
 mod reconstruct;
@@ -347,5 +336,49 @@ mod tests {
         b.pos = 0;
         b.end = 32;
         assert!(set.band(&mut b, &frame, 0).is_none());
+    }
+
+    #[test]
+    fn reconstruct_pairs_before_reordering_and_silence_missing_channels() {
+        let mut band = Band {
+            samples: vec![vec![2, 1, -1], vec![1, 2, 3]],
+            ..Band::default()
+        };
+        band.fixed[0] = 1;
+        band.adaptive[1].push(1 << 16);
+        let mut factors = [0; CHANNELS / 2];
+        factors[0] = 8;
+        band.pairs = Some(([0; CHANNELS], factors));
+        band.predict();
+        // Fixed prediction yields [2,3,2] and adaptive prediction [1,1,2].
+        // Both map to the first speaker. The second input wins after mixing.
+        assert_eq!(band.samples, [vec![3, 4, 4], vec![0, 0, 0]]);
+    }
+
+    #[test]
+    fn truncated_segment_does_not_erase_its_neighbors() {
+        let f = Frame {
+            unit: 2,
+            ..Frame::default()
+        };
+        let band = Band {
+            samples: vec![vec![7; 6]],
+            ..Band::default()
+        };
+        let mut set = Set {
+            channels: 1,
+            bands: vec![band],
+            width: 6,
+            ..Set::default()
+        };
+        let mut b = Bits::new(&[0]);
+        let span = Segment {
+            band: 0,
+            index: 1,
+            end: 8,
+        };
+        set.read_segment(&mut b, &f, span).unwrap();
+        assert_eq!(b.pos, 8);
+        assert_eq!(set.bands[0].samples[0], [7, 7, 0, 0, 7, 7]);
     }
 }

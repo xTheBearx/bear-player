@@ -136,7 +136,7 @@ impl Sound {
 pub fn model(t: &Track) -> Option<Vec<u8>> {
     let mpeg = |kind, private: &[u8]| {
         let extra = boxes::stream(kind, private);
-        boxes::sound(b"mp4a", t.rate, t.channels, 16, &extra)
+        boxes::sound(b"mp4a", t, 16, &extra)
     };
     Some(match t.codec {
         Codec::Aac => {
@@ -144,11 +144,11 @@ pub fn model(t: &Track) -> Option<Vec<u8>> {
             mpeg(0x40, &boxes::aac(i, t.channels))
         }
         Codec::Mpa => mpeg(0x6b, &[]),
-        Codec::Dolby => boxes::sound(b"ac-3", t.rate, t.channels, 16, &boxes::dolby(&t.private)?),
+        Codec::Dolby => boxes::sound(b"ac-3", t, 16, &boxes::dolby(&t.private)?),
         Codec::Alac => {
             let b = lossless(t.rate, t.channels, *t.private.get(5)? as usize);
             let extra = boxes::boxed(b"alac", &[&[0; 4], &b]);
-            boxes::sound(b"alac", t.rate, t.channels, b[5] as usize, &extra)
+            boxes::sound(b"alac", t, b[5] as usize, &extra)
         }
         _ => boxes::samples(t.rate, t.channels, t.bits, t.tag == "twos"),
     })

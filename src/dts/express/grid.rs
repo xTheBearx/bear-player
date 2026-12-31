@@ -9,16 +9,43 @@ struct Slot {
     band: usize,
 }
 
+impl Pair {
+    fn profile(&mut self, s: Setup, profile: usize) {
+        let steep = profile >> 6;
+        let level = profile >> 3 & 7;
+        let mut quantizers = [0; BANDS];
+        for (i, q) in quantizers[..s.bands].iter_mut().enumerate() {
+            let rate = s.rate as usize >> (s.range - s.limited);
+            let f = i * rate / s.bands;
+            *q = match 18000 / (12 * f / 1000 + 100 + 40 * steep) + 20 * level {
+                0..=95 => 1,
+                96..=140 => 2,
+                141..=180 => 3,
+                181..=230 => 4,
+                _ => 5,
+            }
+        }
+        let order = ORDER[profile & 7].iter().copied().chain(8..BANDS);
+        self.quantizers = quantizers;
+        for (q, from) in self.quantizers.iter_mut().zip(order) {
+            *q = quantizers[from]
+        }
+    }
+}
+
+fn read_image(b: &mut Low, image: &mut [u8; 5], least: usize) {
+    for v in &mut image[1..] {
+        let code = b.code(IMAGE) as usize + least;
+        let at = 16 + (code >> 1) as isize * if code & 1 > 0 { 1 } else { -1 };
+        *v = if (0..34).contains(&at) { at as u8 } else { 16 }
+    }
+}
+
 impl Express {
     /// Both grids of a pair of channels and its samples in two parts.
     pub(super) fn residual(&mut self, pair: usize, parts: [&[u8]; 4]) -> Option<()> {
         let s = self.setup;
-        let a = 2 * pair;
-        let p = Both {
-            pair,
-            a,
-            b: (a + 1).min(s.channels - 1),
-        };
+        let p = Both::new(pair, s.channels);
         let [first, high, one, two] = parts;
         if !first.is_empty() {
             self.first_grid(&mut Low::new(first), p)?
@@ -37,7 +64,11 @@ impl Express {
         if two.is_empty() {
             return Some(());
         }
-        let b = &mut Low::new(two);
+        self.remaining_samples(&mut Low::new(two), p)
+    }
+
+    fn remaining_samples(&mut self, b: &mut Low, p: Both) -> Option<()> {
+        let s = self.setup;
         self.second_grid(b, p, 1..3, false);
         self.samples(b, p, 6..s.pair, false)?;
         if p.a != p.b {
@@ -57,6 +88,17 @@ impl Express {
         if b.left() < 1 {
             return Some(());
         }
+        self.averages(b, p);
+        if b.left() < 0 {
+            return None;
+        }
+        if p.a != p.b && !b.short(8) {
+            self.images(b, p, (s.bands - s.mono).div_ceil(4));
+        }
+        Some(())
+    }
+    fn averages(&mut self, b: &mut Low, p: Both) {
+        let s = self.setup;
         for i in 4..s.bands {
             let v = (b.code(AVERAGE) - 16) as i8;
             self.channels[p.a].grids.average[i] = v;
@@ -69,14 +111,8 @@ impl Express {
                 self.channels[p.b].grids.average[i] = v
             }
         }
-        if b.left() < 0 {
-            return None;
-        }
-        if p.a != p.b && !b.short(8) {
-            self.images(b, p, (s.bands - s.mono).div_ceil(4));
-        }
-        Some(())
     }
+
     fn images(&mut self, b: &mut Low, p: Both, groups: usize) {
         let least = [b.get(4), b.get(4)];
         let (left, right) = self.channels.split_at_mut(p.b);
@@ -87,11 +123,7 @@ impl Express {
             .take(groups)
         {
             for (image, least) in [a, z].into_iter().zip(least) {
-                for v in &mut image[1..] {
-                    let code = b.code(IMAGE) as usize + least;
-                    let at = 16 + (code >> 1) as isize * if code & 1 > 0 { 1 } else { -1 };
-                    *v = if (0..34).contains(&at) { at as u8 } else { 16 }
-                }
+                read_image(b, image, least);
             }
         }
         self.pairs[p.pair].placed = b.left() >= 0
@@ -115,27 +147,7 @@ impl Express {
     }
     /// Quantizers and all about the first two bands.
     fn high_grid(&mut self, b: &mut Low, p: Both) -> Option<()> {
-        let s = self.setup;
-        let profile = b.get(8);
-        let steep = profile >> 6;
-        let level = profile >> 3 & 7;
-        let mut quantizers = [0; BANDS];
-        for (i, q) in quantizers[..s.bands].iter_mut().enumerate() {
-            let rate = s.rate as usize >> (s.range - s.limited);
-            let f = i * rate / s.bands;
-            *q = match 18000 / (12 * f / 1000 + 100 + 40 * steep) + 20 * level {
-                0..=95 => 1,
-                96..=140 => 2,
-                141..=180 => 3,
-                181..=230 => 4,
-                _ => 5,
-            }
-        }
-        let order = ORDER[profile & 7].iter().copied().chain(8..BANDS);
-        self.pairs[p.pair].quantizers = quantizers;
-        for (q, from) in self.pairs[p.pair].quantizers.iter_mut().zip(order) {
-            *q = quantizers[from]
-        }
+        self.pairs[p.pair].profile(self.setup, b.get(8));
         self.predictors(b, p, 0..2);
         self.samples(b, p, 0..2, false)?;
         for i in [0, 1] {

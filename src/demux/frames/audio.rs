@@ -52,6 +52,14 @@ fn opus(b: &[u8]) -> Option<(usize, usize, usize)> {
     }
     (size > 0).then_some((at, size, trim))
 }
+
+fn mpeg_sound(b: &[u8]) -> Option<(usize, usize, usize)> {
+    if let Some((rate, len, table)) = mp2::header(b) {
+        return Some((rate, len, if table == 5 { 384 } else { 1152 }));
+    }
+    let (rate, len) = mp3::header(b)?;
+    Some((rate, len, if rate >= 32000 { 1152 } else { 576 }))
+}
 /// Rate, bytes and samples of a self-contained sound frame.
 pub fn sync(
     codec: &Codec,
@@ -69,13 +77,8 @@ pub fn sync(
             let (i, _, _, len) = aac::header(b)?;
             Some((aac::RATES[i], len, 1024 * aac::blocks(b)))
         }
-        Codec::Mpa => {
-            if let Some((rate, len, table)) = mp2::header(b) {
-                return Some((rate, len, if table == 5 { 384 } else { 1152 }));
-            }
-            let (rate, len) = mp3::header(b)?;
-            Some((rate, len, if rate >= 32000 { 1152 } else { 576 }))
-        }
+
+        Codec::Mpa => mpeg_sound(b),
         Codec::Dolby => {
             let (rate, len) = ac3::header(b)?;
             Some((rate, len, ac3::unit(b)?))
@@ -176,7 +179,6 @@ impl Splitter {
             0 => self.format.map(|(rate, unit)| (rate, f.1, unit)),
             _ => Some(f),
         });
-
         let Some((rate, size, unit)) = frame else {
             self.stray += usize::from(self.buffer[at] != 0);
             self.broken |= !self.padded() || self.stray > 8;
@@ -212,6 +214,19 @@ impl Splitter {
             || self.codec == Codec::Dts && next(f.1.next_multiple_of(4))
             || padded && b[f.1..f.1 + 8] == [0; 8]
     }
+
+    fn dolby_frame(b: &[u8], mut size: usize, rate: usize, unit: usize) -> usize {
+        let mut id = 0;
+        while let Some(n) = b
+            .get(size..size + 8)
+            .and_then(|b| ac3::extension_size(b, id, rate, unit))
+        {
+            size += n;
+            id += 1
+        }
+
+        size
+    }
     fn whole(
         &self,
         b: &[u8],
@@ -229,14 +244,7 @@ impl Splitter {
             }
         }
         if self.codec == Codec::Dolby {
-            let mut id = 0;
-            while let Some(n) = b
-                .get(size..size + 8)
-                .and_then(|b| ac3::extension_size(b, id, rate, unit))
-            {
-                size += n;
-                id += 1
-            }
+            size = Self::dolby_frame(b, size, rate, unit);
             if b.len() < size + 8 && !last {
                 return None;
             }

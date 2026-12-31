@@ -194,7 +194,7 @@ impl Setup {
         let code = b.get(8)?;
         let rate = *RATES.get(code)?;
         let low = |b: &mut Bits| Some(b.get(8)? | b.get(8)? << 8);
-        let mut mask = low(b)?;
+        let mask = low(b)?;
         let version = low(b)?;
         let flags = b.get(8)?;
         if rate > 48000 || mask & 7 == 0 || version >> 8 != 8 || flags & 0x40 != 0 {
@@ -203,9 +203,32 @@ impl Setup {
         let high = b.get(8)?;
         let original = low(b)? | (high & 15) << 16;
         let scaled = low(b)? | (high >> 4) << 16;
+        let mut setup = Self::streams(rate, mask, flags, scaled);
+        setup.band_layout(flags, code, original)?;
+        if flags & 0x20 != 0 {
+            setup.downmix()?;
+        }
+        Some(setup)
+    }
+
+    fn streams(rate: u32, mask: usize, flags: usize, scaled: usize) -> Self {
         let pairs = mask & 0xae66;
-        let mut total = (mask & !8).count_ones() as usize + pairs.count_ones() as usize;
-        let mut channels = total.min(CHANNELS);
+        let total = (mask & !8).count_ones() as usize + pairs.count_ones() as usize;
+        // Loudness uses the original channel count before downmixing.
+        let share = scaled / total;
+        Self {
+            rate,
+            mask,
+            total,
+            channels: total.min(CHANNELS),
+            // The low frequency filter requires 48 kHz.
+            low: flags & 2 != 0 && rate == 48000,
+            noise: 0.85 + (share.clamp(14000, 32000) - 14000) as f32 / 120000.,
+            ..Self::default()
+        }
+    }
+
+    fn band_layout(&mut self, flags: usize, code: usize, original: usize) -> Option<()> {
         let limit = match flags & 0x1c {
             0x14 => 0,
             0x08 => 1,
@@ -214,43 +237,35 @@ impl Setup {
         };
         let range = [0, 1, 2, 3, 4, 1, 2, 3, 4, 4, 0, 1, 2, 3, 4, 4][code];
         let limited = usize::checked_sub(range, limit)?;
-        let half = (rate as usize >> limit) / 2;
+        let half = (self.rate as usize >> limit) / 2;
         let bands = 8 << limited;
-        let plain = match original / (total + 2) {
+        let plain = match original / (self.total + 2) {
             44000.. => 24000,
             25000.. => 18000,
             _ => 16000,
         };
         let part = |rate: usize| (bands * rate / half).min(bands);
-        // The filters of the low frequency channel are made for 48 kHz.
-        let mut low = flags & 2 != 0 && rate == 48000;
-        // The loudness follows the rate before a downmix is added.
-        let share = scaled / total;
-        if flags & 0x20 != 0 {
-            // A downmix comes before all other channels.
-            if !(3..=TOTAL - 2).contains(&total) {
-                return None;
-            }
-            total += 2;
-            channels = 2;
-            mask = 2;
-            low = false
-        }
-        Some(Self {
-            rate,
-            mask,
-            low,
-            channels,
-            total,
-            range,
-            limited,
-            bands,
-            plain: part(plain),
-            mono: part(2000),
-            pair: part(14000),
-            noise: 0.85 + (share.clamp(14000, 32000) - 14000) as f32 / 120000.,
-        })
+        self.range = range;
+        self.limited = limited;
+        self.bands = bands;
+        self.plain = part(plain);
+        self.mono = part(2000);
+        self.pair = part(14000);
+        Some(())
     }
+
+    /// A downmix comes before all other channels.
+    fn downmix(&mut self) -> Option<()> {
+        if !(3..=TOTAL - 2).contains(&self.total) {
+            return None;
+        }
+        self.total += 2;
+        self.channels = 2;
+        self.mask = 2;
+        self.low = false;
+        Some(())
+    }
+
     /// Factor of random numbers in a band.
     fn noise(&self, band: usize) -> f32 {
         let part = match band {
@@ -362,6 +377,17 @@ struct Both {
     a: usize,
     b: usize,
 }
+impl Both {
+    fn new(pair: usize, channels: usize) -> Self {
+        let a = 2 * pair;
+        Self {
+            pair,
+            a,
+            b: (a + 1).min(channels - 1),
+        }
+    }
+}
+
 /// Number and content of the next chunk. The last may be cut short.
 fn chunk<'a>(b: &mut &'a [u8]) -> Option<(usize, &'a [u8])> {
     let id = *b.first()? as usize;
@@ -398,13 +424,7 @@ fn scales(b: &mut Low, out: &mut [u8; 8]) -> Option<()> {
         if b.short(20) {
             return Some(());
         }
-        let code = b.code(SCALE);
-        let next = last
-            + if code & 1 > 0 {
-                (code + 1) >> 1
-            } else {
-                -(code >> 1)
-            };
+        let next = last + scale_change(b.code(SCALE));
         for i in 1..n {
             // Rounds toward the last value.
             out[at + i] = (last + (next - last) * i as i32 / n as i32) as u8
@@ -414,6 +434,13 @@ fn scales(b: &mut Low, out: &mut [u8; 8]) -> Option<()> {
     }
     out[7] = last as u8;
     Some(())
+}
+fn scale_change(code: i32) -> i32 {
+    if code & 1 > 0 {
+        (code + 1) >> 1
+    } else {
+        -(code >> 1)
+    }
 }
 /// Direct coefficients from eight reflections.
 fn predictor(b: &mut Low) -> [f32; 8] {
@@ -449,5 +476,24 @@ fn divide(times: &[[f32; PAST + TIMES]], at: usize, out: &mut [f32]) {
             out[4 * i + 3 - k] += b - a;
             out[4 * i + 4 + k] -= b + a
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downmix_changes_layout_after_determining_bandwidth_and_noise() {
+        let plain = [12, 7, 0, 0, 8, 0x16, 0, 0, 200, 0, 200];
+        let mut mixed = plain;
+        mixed[5] |= 0x20;
+        let source = Setup::read(&mut Bits::new(&plain)).unwrap();
+        let down = Setup::read(&mut Bits::new(&mixed)).unwrap();
+        assert_eq!((source.total, source.channels, source.low), (5, 5, true));
+        assert_eq!((down.total, down.channels, down.low), (7, 2, false));
+        assert_eq!((source.noise, source.bands), (down.noise, down.bands));
+        mixed[1] = 2;
+        assert!(Setup::read(&mut Bits::new(&mixed)).is_none());
     }
 }

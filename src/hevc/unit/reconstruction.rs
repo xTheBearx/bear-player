@@ -83,7 +83,7 @@ impl Worker<'_> {
             true
         };
         let n = 1 << l;
-        self.pic.mark(x, y, n, n, Canvas::UNITS);
+        self.pic.mark([x, y, n, n], Canvas::UNITS);
         if luma {
             self.pic.fill(x, y, n, |c, i| c.info[i] |= Canvas::CODED)
         }

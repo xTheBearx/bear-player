@@ -15,44 +15,35 @@ fn extent(codec: &Codec, b: &[u8]) -> Option<usize> {
         _ => None,
     }
 }
+
+fn raw_size(t: &Track) -> Option<usize> {
+    let [w, h] = t.size;
+    match t.codec {
+        Codec::Raw(four) => Some(measure(&four, w, h)),
+        _ => None,
+    }
+}
 /// The pictures of a track.
 pub(super) fn video(input: &mut Input, layout: &mut Layout, f: &Found, e: &Entry) -> Option<Track> {
     let s = &f.streams[e.stream];
-
     let (mut t, rate) = describe(input, s, e)?;
-    let [w, h] = t.size;
-    // Cameras of Sony put a group of pictures into one unit.
-    let groups =
-        matches!(t.codec, Codec::Mpeg4(_)) && (s.pieces.len() as f64) < e.duration * e.rate * 0.9;
-    let clip = clipped(e, s) || groups;
-    let constant = f.sizes.get(&s.container).copied();
-    let constant = constant.filter(|_| clip && !groups);
-
-    let mut output = Pictures {
-        origin: e.origin,
-        step: 1. / t.fps,
-        key: t.codec.intra() || !t.codec.video(),
-        packets: vec![],
-        clip,
-        constant,
-        unit: 0,
-    };
+    let (mut output, groups) = Pictures::new(f, e, s, &t);
     let own = matches!(t.codec, Codec::Dv | Codec::Dnx | Codec::Prores);
-    let four = match t.codec {
-        Codec::Raw(four) => Some(measure(&four, w, h)),
-        _ => None,
-    };
+
+    let four = raw_size(&t);
     let end = input.len;
-    if !clip && !own {
+    if !output.clip && !own {
         output.individual(s, end)?;
     } else if own {
         for p in &s.pieces {
             output.scan(input, layout, &t.codec, p)?;
         }
-    } else if let Some(size) = constant.or(four).filter(|&n| n > 0) {
+    } else if let Some(size) = output.constant.or(four).filter(|&n| n > 0) {
         output.fixed(s, size, end)?;
     } else if let Some(framer) = frames::Framer::new(&t.codec) {
-        read_frames(input, s, &mut t, framer, groups)?.finish(&mut t, rate)?;
+        framer
+            .read_mxf(input, s, &mut t, groups)?
+            .finish(&mut t, rate)?;
         return Some(t);
     }
     t.packets = output.packets;
@@ -131,7 +122,59 @@ struct Pictures {
     constant: Option<usize>,
     unit: u64,
 }
+
+struct Cursor {
+    at: u64,
+    stop: u64,
+    broken: bool,
+    usual: u64,
+}
+impl Cursor {
+    fn resync(
+        &mut self,
+        input: &mut Input,
+        layout: &mut Layout,
+        codec: &Codec,
+        output: &mut Pictures,
+    ) -> bool {
+        if !output.clip {
+            return false;
+        }
+        layout.damaged = true;
+        self.broken = true;
+        let next = match output.constant {
+            Some(n) => Some(self.at + n as u64),
+            None => input.find(self.at + 1, self.stop, 640, |b| extent(codec, b).is_some()),
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        output.unit += (next - self.at).div_ceil(self.usual.max(1 << 14)).max(1);
+        self.at = next;
+        true
+    }
+}
 impl Pictures {
+    fn new(f: &Found, e: &Entry, s: &Stream, t: &Track) -> (Self, bool) {
+        // Cameras of Sony put a group of pictures into one unit.
+        let groups = matches!(t.codec, Codec::Mpeg4(_))
+            && (s.pieces.len() as f64) < e.duration * e.rate * 0.9;
+        let clip = clipped(e, s) || groups;
+        let constant = f.sizes.get(&s.container).copied();
+        let constant = constant.filter(|_| clip && !groups);
+
+        let output = Pictures {
+            origin: e.origin,
+            step: 1. / t.fps,
+            key: t.codec.intra() || !t.codec.video(),
+            packets: vec![],
+            clip,
+            constant,
+            unit: 0,
+        };
+
+        (output, groups)
+    }
     fn put(&mut self, pos: u64, size: u64, unit: u64, broken: bool) -> Option<()> {
         let mut p = Packet::new(pos, size as usize, (unit as f64 - self.origin) * self.step);
         p.length = self.step as f32;
@@ -149,6 +192,18 @@ impl Pictures {
 
         Some(())
     }
+
+    fn cursor(&mut self, p: &Piece, end: u64) -> Cursor {
+        if !self.clip {
+            self.unit = p.unit;
+        }
+        Cursor {
+            at: p.pos,
+            stop: (p.pos + p.size).min(end),
+            broken: p.broken,
+            usual: self.constant.unwrap_or(0) as u64,
+        }
+    }
     fn scan(
         &mut self,
         input: &mut Input,
@@ -156,42 +211,25 @@ impl Pictures {
         codec: &Codec,
         p: &Piece,
     ) -> Option<()> {
-        let end = input.len;
-        let (clip, constant) = (self.clip, self.constant);
-        if !clip {
-            self.unit = p.unit
-        }
-        let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
-        let mut broken = p.broken;
-        let mut usual = constant.unwrap_or(0) as u64;
-        while at + 640 <= stop {
+        let mut c = self.cursor(p, input.len);
+        while c.at + 640 <= c.stop {
             index::active()?;
-            let size = extent(codec, input.peek(at, 640)).map(|n| n as u64);
+            let size = extent(codec, input.peek(c.at, 640)).map(|n| n as u64);
             let Some(size) = size.filter(|&n| n >= 640) else {
-                if !clip {
+                if !c.resync(input, layout, codec, self) {
                     break;
                 }
-                layout.damaged = true;
-                broken = true;
-                let next = match constant {
-                    Some(n) => Some(at + n as u64),
-                    None => input.find(at + 1, stop, 640, |b| extent(codec, b).is_some()),
-                };
-                let Some(next) = next else { break };
-                self.unit += (next - at).div_ceil(usual.max(1 << 14)).max(1);
-                at = next;
                 continue;
             };
-            if at + size > stop && at + size > end {
+            if c.at + size > c.stop && c.at + size > input.len {
                 break;
             }
-            self.put(at, size.min(stop - at), self.unit, broken)?;
-            broken = false;
+            self.put(c.at, size.min(c.stop - c.at), self.unit, c.broken)?;
+            c.broken = false;
             self.unit += 1;
-            usual = constant.map_or(size, |n| n as u64);
-            at += usual
+            c.usual = self.constant.map_or(size, |n| n as u64);
+            c.at += c.usual;
         }
-
         Some(())
     }
     fn fixed(&mut self, s: &Stream, size: usize, end: u64) -> Option<()> {
@@ -208,34 +246,36 @@ impl Pictures {
         Some(())
     }
 }
-fn read_frames(
-    input: &mut Input,
-    s: &Stream,
-    t: &mut Track,
-    mut framer: frames::Framer,
-    groups: bool,
-) -> Option<frames::Framer> {
-    let end = input.len;
-    let mut chunks = vec![];
-    let mut base = 0;
-    if groups {
-        base = framer.prime(raw::sets(&t.codec, &t.private))?
-    }
-    for p in &s.pieces {
-        let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
-        while at < stop {
-            index::active()?;
-            let n = (stop - at).min(1 << 16);
-            let b = input.get(at, n as usize)?;
-            if n > 4096 && b.iter().all(|&v| v == 0) {
-                framer.mark(f64::NAN, true)
-            }
-            framer.push(b)?;
-            chunks.push((base, at, n as u32));
-            (at, base) = (at + n, base + n)
-        }
-    }
-    t.joined = Some(Joined::Chunks(chunks));
 
-    Some(framer)
+impl frames::Framer {
+    fn read_mxf(
+        mut self,
+        input: &mut Input,
+        s: &Stream,
+        t: &mut Track,
+        groups: bool,
+    ) -> Option<Self> {
+        let end = input.len;
+        let mut chunks = vec![];
+        let mut base = 0;
+        if groups {
+            base = self.prime(raw::sets(&t.codec, &t.private))?
+        }
+        for p in &s.pieces {
+            let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
+            while at < stop {
+                index::active()?;
+                let n = (stop - at).min(1 << 16);
+                let b = input.get(at, n as usize)?;
+                if n > 4096 && b.iter().all(|&v| v == 0) {
+                    self.mark(f64::NAN, true)
+                }
+                self.push(b)?;
+                chunks.push((base, at, n as u32));
+                (at, base) = (at + n, base + n)
+            }
+        }
+        t.joined = Some(Joined::Chunks(chunks));
+        Some(self)
+    }
 }

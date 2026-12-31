@@ -45,6 +45,10 @@ fn kind(k: &[u8]) -> Option<Kind> {
     if k.len() < 16 || k[..4] != LABEL {
         return None;
     }
+
+    label_kind(k)
+}
+fn label_kind(k: &[u8]) -> Option<Kind> {
     let place = &k[8..12];
     Some(match (k[4], k[5]) {
         (1, 2)
@@ -273,6 +277,23 @@ fn clipped(e: &Entry, s: &Stream) -> bool {
         _ => s.pieces.len() == 1 || (s.pieces.len() as f64) < e.duration * e.rate * 0.7,
     }
 }
+
+fn stream_class(e: &Entry, s: &Stream) -> char {
+    match e.about {
+        Some(a) if a.get(0x3203).is_some() => 'v',
+        Some(a) if a.get(0x3d03).is_some() => 'a',
+        _ => s.class(),
+    }
+}
+fn data_track(e: &Entry) -> Track {
+    let name = match label(e.about, 0x3004)[5] {
+        0x0d => "Data (VBI lines)",
+        0x0e => "Data (ancillary)",
+        _ => "Data",
+    };
+
+    Track::new(Codec::Other(name.into()), "")
+}
 pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut layout = Layout::new("MXF");
     let f = walk(input, &mut layout)?;
@@ -284,23 +305,12 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     for e in &list {
         index::active()?;
         let s = &f.streams[e.stream];
-        let class = match e.about {
-            Some(a) if a.get(0x3203).is_some() => 'v',
-            Some(a) if a.get(0x3d03).is_some() => 'a',
-            _ => s.class(),
-        };
         layout.duration = layout.duration.max(e.duration);
-        match class {
+        match stream_class(e, s) {
             'v' => tracks.extend(video(input, &mut layout, &f, e)),
             'a' => tracks.extend(sound(input, &f, e)?),
-            _ => {
-                let name = match label(e.about, 0x3004)[5] {
-                    0x0d => "Data (VBI lines)",
-                    0x0e => "Data (ancillary)",
-                    _ => "Data",
-                };
-                tracks.push(Track::new(Codec::Other(name.into()), ""))
-            }
+
+            _ => tracks.push(data_track(e)),
         }
     }
     if list.iter().all(|e| e.duration == 0.) {

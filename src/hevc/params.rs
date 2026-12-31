@@ -68,66 +68,82 @@ impl Parameters {
             skip_size: 2,
             ..Default::default()
         };
-        if p.refs.iter().any(|&n| n > 16) {
+        p.configure(r)?;
+        p.filter_settings(r, format)?;
+        if r.flag()? {
+            p.extensions(r, extends)?;
+        }
+        Some((id, p))
+    }
+    fn configure(&mut self, r: &mut Bits) -> Option<()> {
+        if self.refs.iter().any(|&n| n > 16) {
             return None;
         }
         if r.flag()? {
-            p.qdepth = Some(r.ue()?)
+            self.qdepth = Some(r.ue()?)
         }
-        p.chroma = [r.se()?, r.se()?];
-        p.offset = r.flag()?;
-        p.weight = [r.flag()?, r.flag()?];
-        p.loss = r.flag()?;
+        self.chroma = [r.se()?, r.se()?];
+        self.offset = r.flag()?;
+        self.weight = [r.flag()?, r.flag()?];
+        self.loss = r.flag()?;
         let tiled = r.flag()?;
-        p.sync = r.flag()?;
+        self.sync = r.flag()?;
         if tiled {
-            p.tiles = Some(Tiles::parse(r)?)
+            self.tiles = Some(Tiles::parse(r)?)
         }
-        p.across = r.flag()?;
+        Some(())
+    }
+    fn filter_settings(&mut self, r: &mut Bits, format: usize) -> Option<()> {
+        self.across = r.flag()?;
         if r.flag()? {
-            p.override_filter = r.flag()?;
-            p.disable = r.flag()?;
-            if !p.disable {
-                p.beta = 2 * r.se()?;
-                p.tc = 2 * r.se()?
+            self.override_filter = r.flag()?;
+            self.disable = r.flag()?;
+            if !self.disable {
+                self.beta = 2 * r.se()?;
+                self.tc = 2 * r.se()?
             }
         }
         if r.flag()? {
-            p.scaling = Some(Box::new(Scaling::parse(r, format)?))
+            self.scaling = Some(Box::new(Scaling::parse(r, format)?))
         }
-        p.lists = r.flag()?;
-        p.parallel = 2 + r.ue()?;
-        p.extension = r.flag()?;
+        self.lists = r.flag()?;
+        self.parallel = 2 + r.ue()?;
+        self.extension = r.flag()?;
+        Some(())
+    }
+    fn extensions(&mut self, r: &mut Bits, extends: bool) -> Option<()> {
+        let range = r.flag()?;
+        r.skip(2)?;
+        let screen = r.flag()?;
+        r.skip(4)?;
+        if range && extends {
+            self.range_extension(r)?;
+        }
+        if screen && extends {
+            return None;
+        }
+        Some(())
+    }
+    fn range_extension(&mut self, r: &mut Bits) -> Option<()> {
+        if self.skip {
+            self.skip_size = 2 + r.ue()?
+        }
+        self.cross = r.flag()?;
         if r.flag()? {
-            let range = r.flag()?;
-            r.skip(2)?;
-            let screen = r.flag()?;
-            r.skip(4)?;
-            if range && extends {
-                if p.skip {
-                    p.skip_size = 2 + r.ue()?
-                }
-                p.cross = r.flag()?;
-                if r.flag()? {
-                    p.chroma_depth = r.ue()?;
-                    let n = r.ue()?;
-                    if n > 5 {
-                        return None;
-                    }
-                    for _ in 0..=n {
-                        p.chroma_list.push([r.se()?, r.se()?])
-                    }
-                }
-                p.sao_shift = [r.ue()?, r.ue()?];
-                if p.sao_shift.iter().any(|&n| n > 8) {
-                    return None;
-                }
-            }
-            if screen && extends {
+            self.chroma_depth = r.ue()?;
+            let n = r.ue()?;
+            if n > 5 {
                 return None;
             }
+            for _ in 0..=n {
+                self.chroma_list.push([r.se()?, r.se()?])
+            }
         }
-        Some((id, p))
+        self.sao_shift = [r.ue()?, r.ue()?];
+        if self.sao_shift.iter().any(|&n| n > 8) {
+            return None;
+        }
+        Some(())
     }
 }
 #[derive(Clone)]

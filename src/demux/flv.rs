@@ -17,26 +17,31 @@ fn script(layout: &mut Layout, b: &[u8]) {
             continue;
         };
         let value = &b[i + 2 + n..];
-        match (key, value.first()) {
-            (b"duration", Some(0)) if value.len() >= 9 => {
-                layout.duration = f64::from_bits(number(&value[1..9]))
-            }
-            (_, Some(2)) if value.len() >= 3 => {
-                let len = number(&value[1..3]) as usize;
-                let name = match key {
-                    b"encoder" | b"metadatacreator" => "Encoder",
-                    b"title" => "Title",
-                    _ => "",
-                };
-                if let Some(v) = value.get(3..3 + len)
-                    && !name.is_empty()
-                {
-                    layout.tag(name, String::from_utf8_lossy(v))
-                }
-            }
-            _ => (),
-        }
+
+        script_value(layout, key, value);
         i += 2 + n
+    }
+}
+
+fn script_value(layout: &mut Layout, key: &[u8], value: &[u8]) {
+    match (key, value.first()) {
+        (b"duration", Some(0)) if value.len() >= 9 => {
+            layout.duration = f64::from_bits(number(&value[1..9]))
+        }
+        (_, Some(2)) if value.len() >= 3 => {
+            let len = number(&value[1..3]) as usize;
+            let name = match key {
+                b"encoder" | b"metadatacreator" => "Encoder",
+                b"title" => "Title",
+                _ => "",
+            };
+            if let Some(v) = value.get(3..3 + len)
+                && !name.is_empty()
+            {
+                layout.tag(name, String::from_utf8_lossy(v))
+            }
+        }
+        _ => (),
     }
 }
 /// Reads a file tag by tag, from any of them on.
@@ -195,9 +200,8 @@ impl Reader {
             return Some(());
         }
         self.count += 1;
-        if self.count > COUNT {
-            return None;
-        }
+
+        (self.count <= COUNT).then_some(())?;
         let time = self.timestamp(&h);
         let tag = Tag {
             h: &h,
@@ -234,37 +238,34 @@ impl Reader {
         ms as f64 / 1000.
     }
 
+    fn video_track(&mut self, codec: &Codec, tag: String, h: &[u8]) -> Option<(usize, usize)> {
+        let (i, seen) = *self.video.get_or_insert_with(|| {
+            self.layout.tracks.push(Track::new(codec.clone(), tag));
+            (self.layout.tracks.len() - 1, 0)
+        });
+        let t = &mut self.layout.tracks[i];
+        if &t.codec != codec {
+            return None;
+        }
+        if let (Codec::Vp6(_), 0) = (codec, t.packets.len()) {
+            t.private = vec![h[12]]
+        }
+
+        Some((i, seen))
+    }
     fn video_tag(&mut self, input: &mut Input, tag: Tag) -> Option<()> {
         let Tag { h, body, n, time } = tag;
-        let Self {
-            layout,
-            gaps,
-            video,
-            ..
-        } = self;
         let first = h[11];
         let key = first >> 4 & 7 == 1;
-        let (codec, tag, packet, mut at) = video_header(h)?;
+        let (codec, tag, packet, at) = video_header(h)?;
         if first >> 4 & 7 == 5 {
             return Some(());
         }
-        let (i, seen) = *video.get_or_insert_with(|| {
-            layout.tracks.push(Track::new(codec.clone(), tag));
-            (layout.tracks.len() - 1, 0)
-        });
-        let t = &mut layout.tracks[i];
-        if t.codec != codec {
+        let Some((i, seen)) = self.video_track(&codec, tag, h) else {
             return Some(());
-        }
-        if let (Codec::Vp6(_), 0) = (&codec, t.packets.len()) {
-            t.private = vec![h[12]]
-        }
-        let mut shift = 0;
-        let nals = matches!(codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
-        if nals && (first & 128 == 0 || packet == 1) {
-            shift = (number(h.get(11 + at as usize..14 + at as usize)?) as i32) << 8 >> 8;
-            at += 3
-        }
+        };
+        let t = &mut self.layout.tracks[i];
+        let (at, shift) = video_shift(h, &codec, packet, at)?;
         let size = n.saturating_sub(at);
         match packet {
             0 => {
@@ -273,52 +274,40 @@ impl Reader {
             1 | 3 if size > 0 => {
                 let mut p = Packet::new(body + at, size as usize, time + shift as f64 / 1000.);
                 p.key = key;
-                p.broken = seen != *gaps;
-                *video = Some((i, *gaps));
+                p.broken = seen != self.gaps;
+                self.video = Some((i, self.gaps));
                 t.packets.push(p)
             }
             _ => (),
         }
-
         Some(())
     }
     fn audio_tag(&mut self, input: &mut Input, tag: Tag) -> Option<()> {
         let Tag { h, body, n, time } = tag;
-        let Self {
-            layout,
-            gaps,
-            audio,
-            ..
-        } = self;
         let first = h[11];
         let (codec, packet, at) = audio_header(h)?;
-        let (i, seen) = *audio.get_or_insert_with(|| {
-            layout.tracks.push(sound(first, codec.clone()));
-            (layout.tracks.len() - 1, 0)
+        let (i, seen) = *self.audio.get_or_insert_with(|| {
+            self.layout.tracks.push(sound(first, codec.clone()));
+            (self.layout.tracks.len() - 1, 0)
         });
-        let t = &mut layout.tracks[i];
+        let t = &mut self.layout.tracks[i];
         if t.codec != codec || n <= at {
             return Some(());
         }
         let size = (n - at) as usize;
+
         if packet == 0 {
-            if t.private.is_empty() {
-                t.private = input.get(body + at, size)?.to_vec();
-                if codec == Codec::Flac {
-                    t.private.drain(..8.min(t.private.len()));
-                }
-            }
-            return Some(());
+            return configure_audio(t, input, body + at, size);
         }
         let mut p = Packet::new(body + at, size, time);
         p.key = true;
-        p.broken = seen != *gaps;
+        p.broken = seen != self.gaps;
         if let Some(f) = &t.pcm {
             p.length = (size / f.stride * f.unit) as f32 / f.rate as f32
         } else if let Some(v) = frames::length(t, input.peek(body + at, size.min(16))) {
             p.length = v as f32
         }
-        *audio = Some((i, *gaps));
+        self.audio = Some((i, self.gaps));
         t.packets.push(p);
         Some(())
     }
@@ -413,4 +402,35 @@ fn tag_clock_rolls_forward_independently_of_the_codec() {
     header[4..8].fill(0);
     let second = reader.timestamp(&header);
     assert!((second - first - 0.001).abs() < 1e-8);
+}
+
+fn video_shift(h: &[u8], codec: &Codec, packet: u8, mut at: u64) -> Option<(u64, i32)> {
+    let first = h[11];
+    let mut shift = 0;
+    let nals = matches!(codec, Codec::Avc | Codec::Hevc | Codec::Vvc);
+    if nals && (first & 128 == 0 || packet == 1) {
+        shift = (number(h.get(11 + at as usize..14 + at as usize)?) as i32) << 8 >> 8;
+        at += 3
+    }
+
+    Some((at, shift))
+}
+fn configure_audio(t: &mut Track, input: &mut Input, pos: u64, size: usize) -> Option<()> {
+    if t.private.is_empty() {
+        t.private = input.get(pos, size)?.to_vec();
+        if t.codec == Codec::Flac {
+            t.private.drain(..8.min(t.private.len()));
+        }
+    }
+
+    Some(())
+}
+
+#[test]
+fn video_shift_sign_extends_the_24_bit_composition_offset() {
+    let mut tag = [0u8; 16];
+    tag[13..].copy_from_slice(&[255, 255, 254]);
+    assert_eq!(video_shift(&tag, &Codec::Avc, 1, 2), Some((5, -2)));
+    assert_eq!(video_shift(&tag[..15], &Codec::Avc, 1, 2), None);
+    assert_eq!(video_shift(&tag, &Codec::Vp9, 1, 2), Some((2, 0)));
 }

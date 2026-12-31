@@ -25,6 +25,32 @@ pub(super) fn fragment(
     }
     Some(())
 }
+
+/// Optional fields appear in flag order. An absent field consumes no bytes.
+struct Fields<'a> {
+    flags: usize,
+    data: &'a [u8],
+    at: usize,
+}
+impl<'a> Fields<'a> {
+    fn new(data: &'a [u8]) -> Option<Self> {
+        Some(Self {
+            flags: be(data, 0)? & 0xffffff,
+            data,
+            at: 8,
+        })
+    }
+    fn take(&mut self, bit: usize, width: usize) -> Option<Option<u64>> {
+        if self.flags & bit == 0 {
+            return Some(None);
+        }
+        self.at += width;
+        Some(Some(number(self.data.get(self.at - width..self.at)?)))
+    }
+    fn word(&mut self, bit: usize) -> Option<Option<usize>> {
+        Some(self.take(bit, 4)?.map(|v| v as usize))
+    }
+}
 struct Defaults {
     base: u64,
     duration: u64,
@@ -39,29 +65,19 @@ impl Defaults {
         implicit: u64,
     ) -> Option<Option<(usize, Self)>> {
         let tf = atom(traf, b"tfhd")?;
-        let flags = be(tf, 0)? & 0xffffff;
+        let mut fields = Fields::new(tf)?;
+        let flags = fields.flags;
         let id = be(tf, 4)?;
-        let mut i = 8;
-        let mut take = |bit: usize, width: usize| -> Option<Option<u64>> {
-            if flags & bit == 0 {
-                return Some(None);
-            }
-            i += width;
-            Some(Some(number(tf.get(i - width..i)?)))
-        };
-        let base = take(1, 8)?;
-        take(2, 4)?;
+        let base = fields.take(1, 8)?;
+        fields.take(2, 4)?;
         let base = base.unwrap_or(if flags & 0x20000 != 0 { pos } else { implicit });
-        let k = states.iter().position(|s| s.id == id);
-        let Some(k) = k else {
+        let Some(k) = states.iter().position(|s| s.id == id) else {
             return Some(None);
         };
-
         let s = &states[k];
-        let duration = take(8, 4)?.unwrap_or(s.extends[0] as u64);
-        let bytes = take(16, 4)?.unwrap_or(s.extends[1] as u64);
-        let usual = take(32, 4)?.unwrap_or(s.extends[2] as u64);
-
+        let duration = fields.take(8, 4)?.unwrap_or(s.extends[0] as u64);
+        let bytes = fields.take(16, 4)?.unwrap_or(s.extends[1] as u64);
+        let usual = fields.take(32, 4)?.unwrap_or(s.extends[2] as u64);
         Some(Some((
             k,
             Self {
@@ -92,38 +108,26 @@ impl Fragment<'_> {
         Some(())
     }
     fn run(&mut self, run: &[u8], len: u64) -> Option<()> {
-        let Defaults {
-            base,
-            duration,
-            bytes,
-            usual,
-        } = self.defaults;
-        let flags = be(run, 0)? & 0xffffff;
+        let mut fields = Fields::new(run)?;
         let count = be(run, 4)?;
         if count + self.track.packets.len() > COUNT {
             return None;
         }
-        let mut i = 8;
-        let mut take = |bit: usize| -> Option<Option<usize>> {
-            if flags & bit == 0 {
-                return Some(None);
-            }
-            i += 4;
-            Some(Some(be(run, i - 4)?))
-        };
-        if let Some(v) = take(1)? {
+        if let Some(v) = fields.word(1)? {
+            let base = self.defaults.base;
             self.offset = base.checked_add_signed(v as u32 as i32 as i64)?
         }
-        let first = take(4)?;
+        let first = fields.word(4)?;
         for j in 0..count {
-            let d = take(256)?.map_or(duration, |v| v as u64);
-            let n = take(512)?.unwrap_or(bytes as usize);
-            let f = take(1024)?.unwrap_or(match first {
+            let d = fields
+                .word(256)?
+                .map_or(self.defaults.duration, |v| v as u64);
+            let n = fields.word(512)?.unwrap_or(self.defaults.bytes as usize);
+            let f = fields.word(1024)?.unwrap_or(match first {
                 Some(f) if j == 0 => f,
-                _ => usual as usize,
+                _ => self.defaults.usual as usize,
             });
-            let shift = take(2048)?.unwrap_or(0) as u32 as i32 as i64;
-
+            let shift = fields.word(2048)?.unwrap_or(0) as u32 as i32 as i64;
             if n > 0 && self.offset < len {
                 self.packet(n, d, f, shift);
             }
@@ -143,4 +147,12 @@ impl Fragment<'_> {
         }
         t.packets.push(p);
     }
+}
+
+#[test]
+fn missing_fragment_fields_do_not_advance_and_short_fields_fail() {
+    let mut f = Fields::new(&[0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 7]).unwrap();
+    assert_eq!(f.word(1), Some(None));
+    assert_eq!(f.word(256), Some(Some(7)));
+    assert_eq!(f.word(256), None);
 }

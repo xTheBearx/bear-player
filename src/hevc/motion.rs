@@ -344,7 +344,7 @@ impl Worker<'_> {
                 mode,
                 index,
             };
-            self.pic.mark(p.x, p.y, w, h, Canvas::PARTS);
+            self.pic.mark([p.x, p.y, w, h], Canvas::PARTS);
             merged = self.block(&p, skip, depth)?;
         }
         Some((mode == 0 && merged, mode))

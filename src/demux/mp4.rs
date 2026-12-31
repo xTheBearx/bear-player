@@ -7,6 +7,7 @@ mod samples;
 
 mod fragments;
 mod metadata;
+mod tracks;
 use crate::{
     be, chapters,
     containers::{atom, atoms},
@@ -18,6 +19,7 @@ use descriptions::describe;
 use fragments::fragment;
 use metadata::{details, limits, priming};
 use samples::samples;
+use tracks::movie;
 fn word(b: &[u8], p: usize) -> Option<usize> {
     Some(u16::from_be_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize)
 }
@@ -62,17 +64,18 @@ struct Element {
     body: u64,
     end: u64,
 }
-/// Boxes at the top level. After damage the walk goes on at the next box
-/// whose name and size make sense.
-fn walk(input: &mut Input, layout: &mut Layout) -> Option<Vec<Element>> {
-    let mut list = vec![];
-    let mut pos = 0;
-    while pos + 8 <= input.len {
-        index::active()?;
+
+struct Header {
+    size: u64,
+    kind: [u8; 4],
+    head: u64,
+}
+impl Header {
+    fn read(input: &mut Input, pos: u64) -> Option<Self> {
         let len = input.len;
         let h = input.peek(pos, 16);
         let mut size = be(h, 0)? as u64;
-        let kind: [u8; 4] = h[4..8].try_into().unwrap();
+        let kind: [u8; 4] = h.get(4..8)?.try_into().ok()?;
         let mut head = 8;
         if size == 1 && h.len() == 16 {
             size = number(&h[8..16]);
@@ -81,36 +84,67 @@ fn walk(input: &mut Input, layout: &mut Layout) -> Option<Vec<Element>> {
         if size == 0 && known(&kind) {
             size = len - pos
         }
-        if size < head
-            || !kind.iter().all(|c| c.is_ascii_graphic() || *c == b' ')
-            || !known(&kind) && pos.checked_add(size).is_none_or(|e| e > len)
-        {
-            // Trailing garbage after a complete movie is not a fault.
-            if list.iter().any(|b: &Element| &b.kind == b"moov") && len - pos < 1 << 16 {
+
+        Some(Self { size, kind, head })
+    }
+    fn valid(&self, pos: u64, len: u64) -> bool {
+        let Self { size, kind, head } = *self;
+        size >= head
+            && kind.iter().all(|c| c.is_ascii_graphic() || *c == b' ')
+            && (known(&kind) || pos.checked_add(size).is_some_and(|e| e <= len))
+    }
+
+    fn element(self, pos: u64, len: u64) -> Option<(Element, u64)> {
+        let end = pos.checked_add(self.size)?;
+        Some((
+            Element {
+                kind: self.kind,
+                start: pos,
+                body: pos + self.head,
+                end: end.min(len),
+            },
+            end,
+        ))
+    }
+}
+fn resync(input: &mut Input, pos: u64) -> Option<u64> {
+    input.find(pos + 1, input.len, 16, |b| {
+        b.len() >= 16
+            && matches!(&b[4..8], b"moov" | b"moof" | b"mdat" | b"styp" | b"sidx")
+            && be(b, 0).is_some_and(|n| n == 1 || (24..1 << 31).contains(&n))
+            && (matches!(&b[4..8], b"mdat")
+                || matches!(&b[12..16], b"mvhd" | b"mfhd" | b"cmov")
+                || b[4] == b's')
+    })
+}
+
+fn recover(input: &mut Input, pos: u64, list: &[Element], layout: &mut Layout) -> Option<u64> {
+    // Trailing garbage after a complete movie is not a fault.
+    if list.iter().any(|b: &Element| &b.kind == b"moov") && input.len - pos < 1 << 16 {
+        return None;
+    }
+    layout.damaged = true;
+
+    resync(input, pos)
+}
+/// Boxes at the top level. After damage the walk goes on at the next box
+/// whose name and size make sense.
+fn walk(input: &mut Input, layout: &mut Layout) -> Option<Vec<Element>> {
+    let mut list = vec![];
+    let mut pos = 0;
+    while pos + 8 <= input.len {
+        index::active()?;
+        let len = input.len;
+        let header = Header::read(input, pos)?;
+        if !header.valid(pos, len) {
+            let Some(next) = recover(input, pos, &list, layout) else {
                 break;
-            }
-            layout.damaged = true;
-            let next = input.find(pos + 1, len, 16, |b| {
-                b.len() >= 16
-                    && matches!(&b[4..8], b"moov" | b"moof" | b"mdat" | b"styp" | b"sidx")
-                    && be(b, 0).is_some_and(|n| n == 1 || (24..1 << 31).contains(&n))
-                    && (matches!(&b[4..8], b"mdat")
-                        || matches!(&b[12..16], b"mvhd" | b"mfhd" | b"cmov")
-                        || b[4] == b's')
-            });
-            match next {
-                Some(p) => pos = p,
-                None => break,
-            }
+            };
+            pos = next;
             continue;
         }
-        let end = pos.checked_add(size)?;
-        list.push(Element {
-            kind,
-            start: pos,
-            body: pos + head,
-            end: end.min(len),
-        });
+        let (element, end) = header.element(pos, len)?;
+        list.push(element);
         if end > len {
             layout.truncated(len, end);
             break;
@@ -184,14 +218,8 @@ struct State {
     /// Defaults of fragments: duration, size and flags.
     extends: [usize; 3],
 }
-pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
-    let mut layout = Layout::new("MP4");
-    let boxes = walk(input, &mut layout)?;
-    for r in layout.holes.ranges() {
-        holes.add(r.clone())
-    }
-    layout.holes = holes;
-    let mut states = vec![];
+
+fn brand(input: &mut Input, layout: &mut Layout, boxes: &[Element]) -> Option<()> {
     if let Some(head) = boxes.iter().find(|b| &b.kind == b"ftyp") {
         let b = input.get(head.body, 4)?;
         if b == b"qt  " {
@@ -202,39 +230,54 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
     } else {
         layout.format = "QuickTime"
     }
-    let fragmented = boxes.iter().any(|b| &b.kind == b"moof");
+
+    Some(())
+}
+fn movie_data(input: &mut Input, b: &Element) -> Option<Vec<u8>> {
+    // A damaged index may be followed by a good one.
+    let data = input.get(b.body, (b.end - b.body) as usize)?.to_vec();
+    let data = match atom(&data, b"cmov") {
+        Some(c) => {
+            let c = atom(c, b"cmvd")?;
+            let size = be(c, 0).filter(|&n| n < 256 << 20)?;
+            crate::inflate::unpack(&c[4..], size)?.get(8..)?.to_vec()
+        }
+        None => data,
+    };
+
+    Some(data)
+}
+fn read_boxes(
+    input: &mut Input,
+    layout: &mut Layout,
+    boxes: &[Element],
+    fragmented: bool,
+) -> Option<(bool, Vec<State>)> {
+    let mut states = vec![];
     let mut found = false;
-    for b in &boxes {
+    for b in boxes {
         match &b.kind {
             b"moov" => {
-                // A damaged index may be followed by a good one.
-                let data = input.get(b.body, (b.end - b.body) as usize)?.to_vec();
-                let data = match atom(&data, b"cmov") {
-                    Some(c) => {
-                        let c = atom(c, b"cmvd")?;
-                        let size = be(c, 0).filter(|&n| n < 256 << 20)?;
-                        crate::inflate::unpack(&c[4..], size)?.get(8..)?.to_vec()
-                    }
-                    None => data,
-                };
+                let data = movie_data(input, b)?;
                 if !found {
-                    found = movie(&mut layout, &data, &mut states, fragmented).is_some();
-                    captions(input, &mut layout)
+                    found = movie(layout, &data, &mut states, fragmented).is_some();
+                    captions(input, layout)
                 }
             }
             b"moof" if found => {
                 let data = input.get(b.body, (b.end - b.body) as usize)?.to_vec();
-                if fragment(&mut layout, &mut states, &data, b.start..input.len).is_none() {
+                if fragment(layout, &mut states, &data, b.start..input.len).is_none() {
                     layout.damaged = true
                 }
             }
             _ => (),
         }
     }
-    if !found {
-        layout = salvage(input, &boxes, layout)?
-    }
-    for (t, s) in layout.tracks.iter_mut().zip(&states) {
+
+    Some((found, states))
+}
+fn finish(input: &mut Input, layout: &mut Layout, states: &[State], fragmented: bool) {
+    for (t, s) in layout.tracks.iter_mut().zip(states) {
         if fragmented && s.shift < 0. && t.codec.audio() {
             t.skip = -s.shift
         }
@@ -251,6 +294,11 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
     }
     layout.settle();
     layout.damaged |= layout.holes.any();
+
+    estimate(layout, input.len, fragmented);
+    layout.origin = layout.damaged.then_some(0.);
+}
+fn estimate(layout: &mut Layout, len: u64, fragmented: bool) {
     // Packets may lie in parts which have not arrived.
     let end = layout
         .tracks
@@ -259,131 +307,39 @@ pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
         .map(|p| p.pos + p.size as u64)
         .max()
         .unwrap_or(0);
-    layout.truncated(input.len, end);
+    layout.truncated(len, end);
     // Later fragments are missing without a trace of their length.
     if fragmented
-        && let Some(r) = layout.holes.ranges().last().filter(|r| r.end >= input.len)
+        && let Some(r) = layout.holes.ranges().last().filter(|r| r.end >= len)
         && r.start > 0
     {
         let last = layout.tracks.iter().flat_map(|t| t.packets.last());
         let time = last.map(|p| p.time + p.length as f64).fold(0., f64::max);
-        layout.duration = layout
-            .duration
-            .max(time * input.len as f64 / r.start as f64)
+        layout.duration = layout.duration.max(time * len as f64 / r.start as f64)
     }
-    layout.origin = layout.damaged.then_some(0.);
+}
+pub fn parse(input: &mut Input, mut holes: Holes) -> Option<Layout> {
+    let mut layout = Layout::new("MP4");
+    let boxes = walk(input, &mut layout)?;
+    for r in layout.holes.ranges() {
+        holes.add(r.clone())
+    }
+    layout.holes = holes;
+
+    brand(input, &mut layout, &boxes)?;
+    let fragmented = boxes.iter().any(|b| &b.kind == b"moof");
+
+    let (found, states) = read_boxes(input, &mut layout, &boxes, fragmented)?;
+    if !found {
+        layout = salvage(input, &boxes, layout)?
+    }
+
+    finish(input, &mut layout, &states, fragmented);
     layout
         .tracks
         .iter()
         .any(|t| !t.packets.is_empty())
         .then_some(layout)
-}
-/// Shape of the pixels from the matrices of a track and of the movie, which
-/// may scale the two directions differently.
-fn stretch(track: &[u8], movie: &[u8]) -> Option<f64> {
-    let matrix = |h: &[u8], at: usize| -> Option<[f64; 4]> {
-        let m = h.get(if h.first()? == &1 { at + 12 } else { at }..)?;
-        let v = |at| be(m, at).map(|v| v as i32 as f64 / 65536.);
-        Some([v(0)?, v(4)?, v(12)?, v(16)?])
-    };
-    let [a, b, c, d] = matrix(track, 40)?;
-    let [e, f, g, h] = matrix(movie, 36).unwrap_or([1., 0., 0., 1.]);
-    let across = (a * e + b * g).hypot(a * f + b * h);
-    let down = (c * e + d * g).hypot(c * f + d * h);
-    let v = across / down;
-    (v.is_finite() && (v - 1.).abs() > 0.01).then_some(v)
-}
-fn movie(layout: &mut Layout, b: &[u8], states: &mut Vec<State>, fragmented: bool) -> Option<()> {
-    layout.chapters = chapters::mp4(b).unwrap_or_default();
-    let header = atom(b, b"mvhd").unwrap_or_default();
-    let clock = |h: &[u8]| {
-        let new = h.first() == Some(&1);
-        let scale = be(h, if new { 20 } else { 12 }).filter(|&s| s > 0)?;
-        let n = if new { long(h, 24)? } else { be(h, 16)? as u64 };
-        Some((scale as f64, n as f64 / scale as f64))
-    };
-    let (scale, duration) = clock(header).unwrap_or((1000., 0.));
-    if duration < 1e7 {
-        layout.duration = duration
-    }
-    details(layout, b);
-    let mut refs = vec![];
-    for (_, track) in atoms(b).filter(|(k, _)| *k == b"trak") {
-        let id = atom(track, b"tkhd")
-            .and_then(|h| be(h, if h.first() == Some(&1) { 20 } else { 12 }))
-            .unwrap_or(0);
-        for (_, r) in atoms(track).filter(|(k, _)| *k == b"tref") {
-            if let Some(c) = atom(r, b"chap") {
-                refs.extend(c.as_chunks::<4>().0.iter().map(|v| number(v) as usize))
-            }
-        }
-        let Some((mut t, mut s)) = describe(track, scale) else {
-            continue;
-        };
-        s.id = id;
-        if t.shape.is_none() {
-            t.shape = atom(track, b"tkhd").and_then(|h| stretch(h, header))
-        }
-        if let Some(e) = atom(b, b"mvex").and_then(|e| {
-            atoms(e)
-                .filter(|(k, _)| *k == b"trex")
-                .find(|(_, d)| be(d, 4) == Some(id))
-        }) {
-            s.extends = [
-                be(e.1, 12).unwrap_or(0),
-                be(e.1, 16).unwrap_or(0),
-                be(e.1, 20).unwrap_or(0),
-            ]
-        }
-        let table = atom(track, b"mdia")
-            .and_then(|m| atom(m, b"minf"))
-            .and_then(|m| atom(m, b"stbl"));
-        if let Some(table) = table
-            && samples(&mut t, &s, table).is_none()
-            && !fragmented
-        {
-            layout.damaged = true
-        }
-        if let Some(edits) = atom(track, b"edts").and_then(|e| atom(e, b"elst")) {
-            limits(&mut t, &s, edits, scale);
-            if fragmented {
-                // The edit list was written before the fragments.
-                t.end = f64::INFINITY
-            }
-        }
-        // Fragments without a time of their own follow the samples here.
-        if let Some(times) = table.and_then(|t| atom(t, b"stts")) {
-            let count = be(times, 4).unwrap_or(0);
-            let runs = times.get(8..).unwrap_or_default().as_chunks::<8>().0.iter();
-            s.clock = runs
-                .take(count)
-                .map(|r| number(&r[..4]).saturating_mul(number(&r[4..])))
-                .fold(0, u64::saturating_add)
-        }
-        let priming = priming(b).filter(|_| t.codec == Codec::Aac && s.shift == 0.);
-        if let Some((skip, padding)) = priming {
-            let rate = t.rate.max(1) as f64;
-            t.skip = skip as f64 / rate;
-            for p in &mut t.packets {
-                p.time -= t.skip
-            }
-            // The padding can be longer than a packet.
-            if let Some(p) = t.packets.last().filter(|_| !fragmented) {
-                t.end = p.time + p.length as f64 - padding as f64 / rate
-            }
-        }
-        layout.tracks.push(t);
-        states.push(s);
-    }
-    // Chapter titles kept as a text track are not subtitles.
-    for (t, s) in layout.tracks.iter_mut().zip(states.iter()) {
-        if refs.contains(&s.id) && !t.codec.video() {
-            t.codec = Codec::Other("Chapters".into())
-        } else if refs.contains(&s.id) {
-            t.codec = Codec::Other("Chapter pictures".into())
-        }
-    }
-    (!layout.tracks.is_empty()).then_some(())
 }
 fn captions(input: &mut Input, layout: &mut Layout) {
     let mut budget = 16usize << 20;
@@ -416,4 +372,19 @@ fn salvage(input: &mut Input, boxes: &[Element], mut layout: Layout) -> Option<L
     layout.damaged = true;
     layout.tracks.push(t);
     Some(layout)
+}
+
+#[test]
+fn unknown_box_requires_a_bounded_printable_header() {
+    let mut header = Header {
+        kind: *b"test",
+        size: 16,
+        head: 8,
+    };
+    assert!(header.valid(10, 26));
+    assert!(!header.valid(10, 25));
+    header.kind = *b"mdat";
+    assert!(header.valid(10, 25));
+    header.size = 7;
+    assert!(!header.valid(10, 25));
 }

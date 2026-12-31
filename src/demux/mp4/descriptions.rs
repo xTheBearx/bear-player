@@ -9,18 +9,8 @@ pub(super) fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
     let table = atom(atom(mdia, b"minf")?, b"stbl")?;
     let entries: Vec<_> = atoms(atom(table, b"stsd")?.get(8..)?).collect();
     let &(name, entry) = entries.first()?;
-    let mut t = match handler {
-        b"vide" => picture(name, entry)?,
-        b"soun" => sound(name, entry)?,
-        b"text" | b"sbtl" | b"subt" => {
-            let codec = match name {
-                b"tx3g" | b"text" => Codec::Text,
-                _ => Codec::Other(format!("Subtitles ({})", text(name))),
-            };
-            Track::new(codec, text(name))
-        }
-        _ => Track::new(Codec::Other(format!("Data ({})", text(name))), text(name)),
-    };
+
+    let mut t = initial(handler, name, entry)?;
     changes(&mut t, handler, &entries, table)?;
     identify(&mut t, head, mdia, new);
     rotation(&mut t, track);
@@ -33,6 +23,28 @@ pub(super) fn describe(track: &[u8], movie: f64) -> Option<(Track, State)> {
         extends: [0; 3],
     };
     Some((t, state))
+}
+
+fn initial(handler: &[u8], name: &[u8], entry: &[u8]) -> Option<Track> {
+    Some(match handler {
+        b"vide" => picture(name, entry)?,
+        b"soun" => sound(name, entry)?,
+        b"text" | b"sbtl" | b"subt" => {
+            let codec = match name {
+                b"tx3g" | b"text" => Codec::Text,
+                _ => Codec::Other(format!("Subtitles ({})", text(name))),
+            };
+            Track::new(codec, text(name))
+        }
+        _ => Track::new(Codec::Other(format!("Data ({})", text(name))), text(name)),
+    })
+}
+fn mapping(map: &[u8], i: usize) -> Option<(usize, usize, usize)> {
+    Some((
+        be(map, 8 + 12 * i)?,
+        be(map, 12 + 12 * i)?,
+        be(map, 16 + 12 * i)?,
+    ))
 }
 fn changes(t: &mut Track, handler: &[u8], entries: &[(&[u8], &[u8])], table: &[u8]) -> Option<()> {
     let private = |e: &(&[u8], &[u8])| match handler {
@@ -48,11 +60,7 @@ fn changes(t: &mut Track, handler: &[u8], entries: &[(&[u8], &[u8])], table: &[u
         let mut first = 0;
         let mut last = 1;
         for i in 0..be(map, 4)? {
-            let (Some(a), Some(n), Some(id)) = (
-                be(map, 8 + 12 * i),
-                be(map, 12 + 12 * i),
-                be(map, 16 + 12 * i),
-            ) else {
+            let Some((a, n, id)) = mapping(map, i) else {
                 break;
             };
             if id != last
@@ -66,7 +74,6 @@ fn changes(t: &mut Track, handler: &[u8], entries: &[(&[u8], &[u8])], table: &[u
             first += end.saturating_sub(a) * n
         }
     }
-
     Some(())
 }
 fn identify(t: &mut Track, head: &[u8], mdia: &[u8], new: bool) {

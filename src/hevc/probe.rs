@@ -53,43 +53,50 @@ pub struct Plan {
     pub reorder: usize,
     pub kept: usize,
 }
+impl Plan {
+    /// Baseline Main profile settings before assigning picture parameter set IDs.
+    const MAIN: Self = Self {
+        size: [1920, 1080],
+        crop: [0; 2],
+        depth: 8,
+        ctb: 6,
+        min: 3,
+        transform: 5,
+        split: [0; 2],
+        amp: false,
+        sao: true,
+        scaling: false,
+        temporal: true,
+        strong: true,
+        poc_bits: 8,
+        sets: Vec::new(),
+        ids: Vec::new(),
+        output: false,
+        init: false,
+        refs: [1; 2],
+        qp: 26,
+        constrained: false,
+        skip: false,
+        hiding: true,
+        qdepth: Some(1),
+        chroma: [0; 2],
+        offset: false,
+        weight: [false; 2],
+        sync: true,
+        across: true,
+        filter: false,
+        deblock: Some([0; 2]),
+        lists: false,
+        colours: None,
+        reorder: 0,
+        kept: 4,
+    };
+}
 impl Default for Plan {
     fn default() -> Self {
         Self {
-            size: [1920, 1080],
-            crop: [0; 2],
-            depth: 8,
-            ctb: 6,
-            min: 3,
-            transform: 5,
-            split: [0; 2],
-            amp: false,
-            sao: true,
-            scaling: false,
-            temporal: true,
-            strong: true,
-            poc_bits: 8,
-            sets: vec![],
             ids: vec![0],
-            output: false,
-            init: false,
-            refs: [1; 2],
-            qp: 26,
-            constrained: false,
-            skip: false,
-            hiding: true,
-            qdepth: Some(1),
-            chroma: [0; 2],
-            offset: false,
-            weight: [false; 2],
-            sync: true,
-            across: true,
-            filter: false,
-            deblock: Some([0; 2]),
-            lists: false,
-            colours: None,
-            reorder: 0,
-            kept: 4,
+            ..Self::MAIN
         }
     }
 }
@@ -103,8 +110,18 @@ impl Plan {
         w.flag(true).ue(self.kept).ue(self.reorder).ue(0);
         w.put(6, 0).ue(0).flag(false).flag(false);
         let mut out = vec![w.unit()];
+        self.write_sequence(&mut w);
+        out.push(w.unit());
+        for &id in &self.ids {
+            self.write_picture(&mut w, id);
+            out.push(w.unit())
+        }
+        out
+    }
+
+    fn write_sequence(&self, w: &mut Writer) {
         w.put(16, 0x4201).put(4, 0).put(3, 0).flag(true);
-        self.profile(&mut w);
+        self.profile(w);
         w.ue(0).ue(1).ue(self.size[0]).ue(self.size[1]);
         let [right, bottom] = self.crop;
         w.flag(self.crop != [0; 2]);
@@ -123,6 +140,10 @@ impl Plan {
             w.flag(false);
         }
         w.flag(self.amp).flag(self.sao).flag(false);
+        self.write_references(w);
+        self.write_colour(w);
+    }
+    fn write_references(&self, w: &mut Writer) {
         w.ue(self.sets.len());
         for (i, set) in self.sets.iter().enumerate() {
             if i > 0 {
@@ -136,6 +157,8 @@ impl Plan {
             }
         }
         w.flag(false).flag(self.temporal).flag(self.strong);
+    }
+    fn write_colour(&self, w: &mut Writer) {
         w.flag(self.colours.is_some());
         if let Some((list, full)) = self.colours {
             w.put(2, 0).flag(true).put(3, 5);
@@ -146,31 +169,28 @@ impl Plan {
             w.put(4, 0).put(3, 0).flag(false);
         }
         w.flag(false);
-        out.push(w.unit());
-        for &id in &self.ids {
-            w.put(16, 0x4401).ue(id).ue(0).flag(false).flag(self.output);
-            w.put(3, 0).flag(self.hiding).flag(self.init);
-            w.ue(self.refs[0] - 1).ue(self.refs[1] - 1);
-            w.se(self.qp - 26).flag(self.constrained).flag(self.skip);
-            w.flag(self.qdepth.is_some());
-            if let Some(n) = self.qdepth {
-                w.ue(n);
-            }
-            w.se(self.chroma[0]).se(self.chroma[1]).flag(self.offset);
-            w.flag(self.weight[0]).flag(self.weight[1]).flag(false);
-            w.flag(false).flag(self.sync).flag(self.across);
-            let special = self.filter || self.deblock != Some([0; 2]);
-            w.flag(special);
-            if special {
-                w.flag(self.filter).flag(self.deblock.is_none());
-                if let Some([beta, tc]) = self.deblock {
-                    w.se(beta).se(tc);
-                }
-            }
-            w.flag(false).flag(self.lists).ue(0).flag(false).flag(false);
-            out.push(w.unit())
+    }
+    fn write_picture(&self, w: &mut Writer, id: usize) {
+        w.put(16, 0x4401).ue(id).ue(0).flag(false).flag(self.output);
+        w.put(3, 0).flag(self.hiding).flag(self.init);
+        w.ue(self.refs[0] - 1).ue(self.refs[1] - 1);
+        w.se(self.qp - 26).flag(self.constrained).flag(self.skip);
+        w.flag(self.qdepth.is_some());
+        if let Some(n) = self.qdepth {
+            w.ue(n);
         }
-        out
+        w.se(self.chroma[0]).se(self.chroma[1]).flag(self.offset);
+        w.flag(self.weight[0]).flag(self.weight[1]).flag(false);
+        w.flag(false).flag(self.sync).flag(self.across);
+        let special = self.filter || self.deblock != Some([0; 2]);
+        w.flag(special);
+        if special {
+            w.flag(self.filter).flag(self.deblock.is_none());
+            if let Some([beta, tc]) = self.deblock {
+                w.se(beta).se(tc);
+            }
+        }
+        w.flag(false).flag(self.lists).ue(0).flag(false).flag(false);
     }
     /// The same in the form that decoding needs.
     pub fn parsed(&self) -> Option<Parsed> {
@@ -305,7 +325,7 @@ impl Piece {
     pub fn header(&self, parsed: &Parsed, prev: i32) -> Option<Head> {
         let mut r = Bits::new(&self.data);
         let sets = |_| Some((&*parsed.s, &*parsed.p));
-        let mut h = Slice::parse(&mut r, self.kind, sets, prev, None, false)?;
+        let mut h = Slice::parse(&mut r, (self.kind, prev, false), sets, None)?;
         let start = r.pos / 8;
         let mut place = start + self.escapes(start);
         // Lengths of the parts count the escapes.
@@ -335,7 +355,7 @@ impl Piece {
     pub fn count(&self, parsed: &Parsed, prev: i32) -> Option<(i32, usize)> {
         let sets = |_| Some((&*parsed.s, &*parsed.p));
         let r = &mut Bits::new(&self.data);
-        let h = Slice::parse(r, self.kind, sets, prev, None, true)?;
+        let h = Slice::parse(r, (self.kind, prev, true), sets, None)?;
         // What looks like a mark against it is mostly a part of the count.
         h.shown.then_some((h.poc, h.kind))
     }
@@ -344,145 +364,9 @@ impl Piece {
         self.holes.partition_point(|&h| h < at)
     }
 }
-/// Buffers for trials, which only decode as far as the data makes sense.
-pub struct Bench {
-    /// Large enough for any size, of which only a part is used.
-    pic: Canvas,
-    buffers: Box<Buffers>,
-}
-impl Bench {
-    /// `area` is the size of the largest picture in samples.
-    pub fn new(area: usize) -> Self {
-        let s = Sequence {
-            w: 4096,
-            h: area.div_ceil(4096).next_multiple_of(64),
-            format: 1,
-            ctb: 4,
-            ..Sequence::default()
-        };
-        let mut pic = Canvas::new(&s, 0, &Shop::default());
-        pic.equip(Side::default());
-        Self {
-            pic,
-            buffers: Box::default(),
-        }
-    }
-    /// Samples of a plane of the picture decoded last.
-    pub fn plane(&self, i: usize) -> (&[u16], usize) {
-        let p = &self.pic.planes[i];
-        (&p.data[..p.stride * p.h], p.stride)
-    }
 
-    fn prepare_picture(pic: &mut Canvas, s: &Sequence, cols: usize, all: usize, first: usize) {
-        for (i, plane) in pic.planes.iter_mut().enumerate() {
-            let half = i.min(1);
-            (plane.w, plane.h, plane.stride) = (s.w >> half, s.h >> half, s.w >> half)
-        }
-        pic.cols = s.w.div_ceil(4);
-        pic.ctbs = cols;
-        pic.slice.from(0)[..all].fill(Canvas::NONE);
-        pic.tile[..all].fill(0);
-        pic.slices.clear();
-        pic.slices.push(SliceInfo {
-            first,
-            disabled: true,
-            across: false,
-            beta: 0,
-            tc: 0,
-            kind: 2,
-            refs: [[(0, false); 16]; 2],
-        });
-    }
-    /// Decode an intra slice. Rows that are parts of their own end the trial
-    /// if they do not fit.
-    pub fn run(&mut self, piece: &Piece, head: &Head, parsed: &Parsed) -> Outcome {
-        let (s, p, h) = (&*parsed.s, &*parsed.p, &head.h);
-        let cols = s.w.div_ceil(1 << s.ctb);
-        let all = cols * s.h.div_ceil(1 << s.ctb);
-        let mut out = Outcome {
-            done: 0,
-            all,
-            exact: false,
-            parts: 0,
-            used: 0.,
-        };
-        let pic = &mut self.pic;
-        let room = pic.planes[0].data.all().len();
-        if h.kind != 2 || s.w.next_multiple_of(64) * s.h.next_multiple_of(64) > room {
-            return out;
-        }
-
-        Self::prepare_picture(pic, s, cols, all, h.first);
-        let data = &piece.data[head.start.min(piece.data.len())..];
-        let end = data.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
-        let clean = context::initial(h.init, h.qp);
-        let mut above: Option<Saved> = None;
-        let mut w = Worker {
-            r: Cabac::new(data, clean, [0; 4]),
-            s,
-            p,
-            h,
-            refs: &[vec![], vec![]],
-            table: Default::default(),
-            forward: false,
-            pic,
-            slice: 0,
-            tile: 0,
-            qp: h.qp,
-            predicted: &mut self.buffers.predicted,
-            block: &mut self.buffers.block,
-            luma: &mut self.buffers.luma,
-            state: Default::default(),
-        };
-        for at in h.segment..all {
-            let (col, row) = (at % cols, at / cols);
-            if p.sync && col == 0 {
-                if at != h.segment {
-                    w.r.restart(w.r.position())
-                }
-                w.qp = h.qp;
-                w.r.contexts = clean;
-                if row > 0
-                    && cols > 1
-                    && w.reaches(at - cols + 1)
-                    && let Some(v) = &above
-                {
-                    w.r.contexts = v.contexts
-                }
-            }
-            w.pic.slice.from(at)[0] = 0;
-            w.offsets(col, row);
-            let l = s.ctb;
-            if w.tree(col << l, row << l, l).is_none() || w.r.exhausted() {
-                break;
-            }
-            out.done += 1;
-            if p.sync && col == 1 {
-                above = Some(Saved {
-                    contexts: w.r.contexts,
-                    rice: [0; 4],
-                    qp: 0,
-                })
-            }
-            if w.r.terminate() {
-                out.exact = w.r.position() == end;
-                break;
-            }
-            if p.sync && col + 1 == cols {
-                let whole = w.r.terminate();
-                let place = head.start + w.r.position();
-                let edge = h.offsets.get(out.parts).copied();
-                if !whole || edge.is_some_and(|e| e != place + piece.escapes(place)) {
-                    break;
-                }
-                out.parts += 1
-            }
-        }
-        out.used = w.r.position() as f64 / end.max(1) as f64;
-        self.buffers.block.fill(0);
-        out
-    }
-}
+mod bench;
+pub use bench::Bench;
 mod metadata;
 #[cfg(test)]
 mod tests;

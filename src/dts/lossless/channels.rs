@@ -3,6 +3,43 @@
 use super::*;
 
 impl Set {
+    pub(super) fn skip(&mut self, n: usize, core: Option<&Sound>) {
+        for band in 0..self.bands.len() {
+            // Those of the previous frame are gone.
+            self.bands[band].samples = vec![vec![0; n]; self.channels];
+            self.silence(band, 0..n);
+            self.bands[band].low_bits = [0; CHANNELS];
+            self.bands[band].dropped = [0; CHANNELS]
+        }
+        for (i, &speaker) in self.speakers.iter().enumerate() {
+            if core.is_some_and(|c| c.alias(speaker).is_some()) {
+                self.whole &= !(1 << i)
+            }
+        }
+        self.embedded &= self.primary;
+    }
+
+    pub(super) fn decode_bands(
+        &mut self,
+        f: &Frame,
+        core: Option<&Sound>,
+        above: &[Set],
+    ) -> Option<()> {
+        self.bands[0].predict();
+        if self.whole + 1 != 1 << self.channels {
+            let above = above.iter().find(|n| self.layered && n.inside());
+            self.correct(core?, above, f)?
+        }
+        if f.split {
+            self.bands[0].assemble(f.low_bits)
+        }
+        for band in self.bands.iter_mut().skip(1) {
+            band.predict();
+            band.assemble(f.low_bits)
+        }
+        Some(())
+    }
+
     /// Whether the sets below contain a downmix of this one.
     pub(super) fn inside(&self) -> bool {
         !self.primary && self.embedded && self.layered
@@ -42,11 +79,6 @@ impl Set {
         }
         let orders = &self.bands[band].adaptive;
         for i in 0..n {
-            // One bit would only hold a zero, so linear codes skip that size.
-            let mut read = || {
-                let v = b.get(self.width)?;
-                Some(v + usize::from(!c.rice[i] && v > 0))
-            };
             c.first[i] = (0, 0);
             if first {
                 let count = if c.common {
@@ -54,20 +86,25 @@ impl Set {
                 } else {
                     orders[i].len()
                 };
-                c.first[i] = (count, read()?)
+                c.first[i] = (count, code_width(b, self.width, c.rice[i])?)
             }
-            c.rest[i] = read()?
+            c.rest[i] = code_width(b, self.width, c.rice[i])?
         }
         Some(())
     }
-    pub(super) fn segment(
-        &mut self,
-        b: &mut Bits,
-        f: &Frame,
-        band: usize,
-        segment: usize,
-        end: usize,
-    ) -> Option<()> {
+    pub(super) fn read_segment(&mut self, b: &mut Bits, f: &Frame, span: Segment) -> Option<()> {
+        if span.end > b.end {
+            return None;
+        }
+        if self.segment(b, f, &span).is_none() {
+            let start = span.index * f.unit;
+            self.silence(span.band, start..start + f.unit);
+        }
+        b.seek(span.end)
+    }
+
+    fn segment(&mut self, b: &mut Bits, f: &Frame, span: &Segment) -> Option<()> {
+        let (band, segment, end) = (span.band, span.index, span.end);
         if segment == 0 || !b.flag()? {
             self.parameters(b, band, segment == 0)?
         }
@@ -82,18 +119,7 @@ impl Set {
                 residuals(b, c.rice[k], c.rest[k], rest)?;
                 continue;
             }
-            // Isolated samples are marked by their place.
-            rest.fill(0);
-            for _ in 0..b.get(f.log)? {
-                *rest.get_mut(b.get(f.log)?)? = 1
-            }
-            for v in rest {
-                *v = if *v > 0 {
-                    b.folded(c.outliers[k])?
-                } else {
-                    b.rice(c.rest[k])?
-                }
-            }
+            c.read_outliers(b, k, rest, f.log)?;
         }
         if segment == 0 && band == 1 {
             let bits = b.get(5)? + 1;
@@ -103,19 +129,51 @@ impl Set {
                 }
             }
         }
-        let band = &mut self.bands[band];
-        if band.low_size > 0 {
-            b.seek(end.checked_sub(8 * band.low_size)?)?;
-            for (list, &bits) in band.low.iter_mut().zip(&band.low_bits) {
-                if bits > 0 {
-                    for v in &mut list[at..at + f.unit] {
-                        *v = b.number(bits)?
-                    }
+        self.bands[band].read_low(b, at..at + f.unit, end)
+    }
+}
+
+fn code_width(b: &mut Bits, width: usize, rice: bool) -> Option<usize> {
+    // One bit would only hold a zero, so linear codes skip that size.
+    let v = b.get(width)?;
+    Some(v + usize::from(!rice && v > 0))
+}
+
+impl Coding {
+    fn read_outliers(&self, b: &mut Bits, k: usize, rest: &mut [i32], log: usize) -> Option<()> {
+        // Isolated samples are marked by their place.
+        rest.fill(0);
+        for _ in 0..b.get(log)? {
+            *rest.get_mut(b.get(log)?)? = 1
+        }
+        for v in rest {
+            *v = if *v > 0 {
+                b.folded(self.outliers[k])?
+            } else {
+                b.rice(self.rest[k])?
+            }
+        }
+        Some(())
+    }
+}
+impl Band {
+    fn read_low(&mut self, b: &mut Bits, range: std::ops::Range<usize>, end: usize) -> Option<()> {
+        if self.low_size > 0 {
+            b.seek(end.checked_sub(8 * self.low_size)?)?;
+            for (list, &bits) in self.low.iter_mut().zip(&self.low_bits) {
+                if bits == 0 {
+                    continue;
+                }
+                for v in &mut list[range.clone()] {
+                    *v = b.number(bits)?
                 }
             }
         }
         (b.pos <= end).then_some(())
     }
+}
+
+impl Set {
     /// Add the output of the core in the resolution of the residual.
     pub(super) fn correct(&mut self, core: &Sound, above: Option<&Set>, f: &Frame) -> Option<()> {
         if core.rate != self.rate {
@@ -125,29 +183,36 @@ impl Set {
             if self.whole >> i & 1 != 0 {
                 continue;
             }
-            let from = core.alias(self.speakers[i])?;
-            let band = &mut self.bands[0];
-            let to = &mut band.samples[i];
-            if from.len() != to.len() {
-                return None;
-            }
-            let shift = 24 - self.depth + low_width(band.low_bits[i], band.dropped[i], f.low_bits);
-            if shift > 24 {
-                return None;
-            }
-            let half = (1 << shift) >> 1;
-            let to = to.iter_mut().zip(from);
-            match above {
-                Some(s) => {
-                    let gain = s.mix.rows.get(self.below + i)?.1;
-                    for (to, &v) in to {
-                        *to = to.wrapping_add(clip(mul(v, gain, 16).wrapping_add(half) >> shift))
-                    }
+            self.correct_channel(i, core, above, f)?;
+        }
+        Some(())
+    }
+
+    fn correct_channel(
+        &mut self,
+        i: usize,
+        core: &Sound,
+        above: Option<&Set>,
+        f: &Frame,
+    ) -> Option<()> {
+        let from = core.alias(self.speakers[i])?;
+        let band = &mut self.bands[0];
+        let to = &mut band.samples[i];
+        (from.len() == to.len()).then_some(())?;
+        let shift = 24 - self.depth + low_width(band.low_bits[i], band.dropped[i], f.low_bits);
+        (shift <= 24).then_some(())?;
+        let half = (1 << shift) >> 1;
+        let to = to.iter_mut().zip(from);
+        match above {
+            Some(s) => {
+                let gain = s.mix.rows.get(self.below + i)?.1;
+                for (to, &v) in to {
+                    *to = to.wrapping_add(clip(mul(v, gain, 16).wrapping_add(half) >> shift))
                 }
-                None => {
-                    for (to, &v) in to {
-                        *to = to.wrapping_add((v + half) >> shift)
-                    }
+            }
+            None => {
+                for (to, &v) in to {
+                    *to = to.wrapping_add((v + half) >> shift)
                 }
             }
         }
@@ -161,19 +226,22 @@ impl Set {
                 let Some((_, _, row)) = rows.next() else {
                     return;
                 };
-                for (k, &c) in row.iter().enumerate().filter(|c| *c.1 != 0) {
-                    let subtract = |to: &mut [i32], from: &[i32]| {
-                        for (to, &v) in to.iter_mut().zip(from) {
-                            *to = to.wrapping_sub(mul(v, c, 15))
-                        }
-                    };
-                    for (a, b) in s.bands.iter_mut().zip(&self.bands).filter(|b| b.1.mixed) {
-                        subtract(&mut a.samples[i], &b.samples[k])
-                    }
-                    if self.bands.get(1).is_some_and(|b| b.mixed) {
-                        subtract(&mut s.past[i], &self.past[k])
-                    }
+                self.subtract_row(s, i, row);
+            }
+        }
+    }
+    fn subtract_row(&self, s: &mut Set, i: usize, row: &[i32]) {
+        for (k, &c) in row.iter().enumerate().filter(|c| *c.1 != 0) {
+            let subtract = |to: &mut [i32], from: &[i32]| {
+                for (to, &v) in to.iter_mut().zip(from) {
+                    *to = to.wrapping_sub(mul(v, c, 15))
                 }
+            };
+            for (a, b) in s.bands.iter_mut().zip(&self.bands).filter(|b| b.1.mixed) {
+                subtract(&mut a.samples[i], &b.samples[k])
+            }
+            if self.bands.get(1).is_some_and(|b| b.mixed) {
+                subtract(&mut s.past[i], &self.past[k])
             }
         }
     }

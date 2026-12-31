@@ -15,15 +15,8 @@ pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     let (codec, private) = video_codec(name, extra);
     let mut t = Track::new(codec, text(name));
     t.private = private.unwrap_or_default().to_vec();
-    if let (Codec::Mpeg4(Flavour::Mpeg4(_)), Some((_, config))) = (&t.codec, esds(extra)) {
-        t.private = config
-    }
-    if t.codec == Codec::Avc && t.private.is_empty() && name.starts_with(b"ai") {
-        // AVC-Intra of class 50 or 100 without its parameter sets.
-        let class = if name[2] == b'5' { 50 } else { 100 };
-        let fields = matches!(name[3], b'5' | b'6');
-        t.private = mxf::intra(class, word(entry, 26).unwrap_or(0), fields)
-    }
+
+    configure_picture(&mut t, name, entry, extra);
     // Without a configuration the packets carry their own parameters.
     t.size = [word(entry, 24).unwrap_or(0), word(entry, 26).unwrap_or(0)];
     t.bits = word(entry, 74).unwrap_or(0);
@@ -33,6 +26,18 @@ pub fn picture(name: &[u8], entry: &[u8]) -> Option<Track> {
     }
     colors(&mut t, extra)?;
     Some(t)
+}
+
+fn configure_picture(t: &mut Track, name: &[u8], entry: &[u8], extra: &[u8]) {
+    if let (Codec::Mpeg4(Flavour::Mpeg4(_)), Some((_, config))) = (&t.codec, esds(extra)) {
+        t.private = config
+    }
+    if t.codec == Codec::Avc && t.private.is_empty() && name.starts_with(b"ai") {
+        // AVC-Intra of class 50 or 100 without its parameter sets.
+        let class = if name[2] == b'5' { 50 } else { 100 };
+        let fields = matches!(name[3], b'5' | b'6');
+        t.private = mxf::intra(class, word(entry, 26).unwrap_or(0), fields)
+    }
 }
 fn colors(t: &mut Track, extra: &[u8]) -> Option<()> {
     if let Some(c) = atom(extra, b"colr")
@@ -90,12 +95,7 @@ fn web_codec<'a>(name: &'a [u8], extra: &'a [u8]) -> (Codec, Option<&'a [u8]>) {
 }
 fn mpeg_codec<'a>(name: &'a [u8], extra: &'a [u8]) -> (Codec, Option<&'a [u8]>) {
     match name {
-        b"mp4v" => match esds(extra) {
-            Some((0x60..=0x65 | 0x6a, _)) => (Codec::Mpeg, None),
-            Some((0x6c, _)) => (Codec::Jpeg, None),
-            Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
-            _ => (Codec::Mpeg4(Flavour::Mpeg4(*b"MP4V")), None),
-        },
+        b"mp4v" => mp4v(extra),
         b"DIVX" | b"DX50" | b"XVID" | b"3IV2" | b"FMP4" => {
             (Codec::Mpeg4(Flavour::Mpeg4(name.try_into().unwrap())), None)
         }
@@ -109,6 +109,15 @@ fn mpeg_codec<'a>(name: &'a [u8], extra: &'a [u8]) -> (Codec, Option<&'a [u8]>) 
         _ => raw_codec(name, extra),
     }
 }
+
+fn mp4v(extra: &[u8]) -> (Codec, Option<&[u8]>) {
+    match esds(extra) {
+        Some((0x60..=0x65 | 0x6a, _)) => (Codec::Mpeg, None),
+        Some((0x6c, _)) => (Codec::Jpeg, None),
+        Some((0x6e, _)) => (Codec::Other("PNG".into()), None),
+        _ => (Codec::Mpeg4(Flavour::Mpeg4(*b"MP4V")), None),
+    }
+}
 fn raw_codec<'a>(name: &'a [u8], extra: &'a [u8]) -> (Codec, Option<&'a [u8]>) {
     match name {
         b"vc-1" => (Codec::Vc1, atom(extra, b"dvc1").and_then(|c| c.get(7..))),
@@ -117,39 +126,39 @@ fn raw_codec<'a>(name: &'a [u8], extra: &'a [u8]) -> (Codec, Option<&'a [u8]>) {
         b"FFV1" => (Codec::Ffv1, atom(extra, b"glbl")),
         b"HFYU" | b"FFVH" => (Codec::Huff, atom(extra, b"glbl")),
         b"raw " => (Codec::Raw(*b"raw "), None),
-        _ => {
-            let title = match name {
-                b"aprn" | b"aprh" => "Apple ProRes RAW",
-                b"SVQ1" | b"SVQ3" => "Sorenson Video",
-                b"cvid" => "Cinepak",
-                b"rle " => "QuickTime Animation",
-                b"png " => "PNG",
-                b"vvc1" | b"vvi1" => "H.266 / VVC",
-                b"CFHD" => "GoPro CineForm",
-                b"mp4a" => "Audio",
-                _ => "Unknown video",
-            };
-            (Codec::Other(title.into()), None)
-        }
+
+        _ => (Codec::Other(video_title(name).into()), None),
     }
 }
-
+fn video_title(name: &[u8]) -> &'static str {
+    match name {
+        b"aprn" | b"aprh" => "Apple ProRes RAW",
+        b"SVQ1" | b"SVQ3" => "Sorenson Video",
+        b"cvid" => "Cinepak",
+        b"rle " => "QuickTime Animation",
+        b"png " => "PNG",
+        b"vvc1" | b"vvi1" => "H.266 / VVC",
+        b"CFHD" => "GoPro CineForm",
+        b"mp4a" => "Audio",
+        _ => "Unknown video",
+    }
+}
+fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
+    if *data.first()? != tag {
+        return None;
+    }
+    let mut len = 0;
+    for i in 1..=4 {
+        let v = *data.get(i)?;
+        len = len * 128 + (v & 127) as usize;
+        if v & 128 == 0 {
+            return data.get(i + 1..data.len().min(i + 1 + len));
+        }
+    }
+    None
+}
 /// Object type and decoder configuration of an elementary stream descriptor.
 fn esds(extra: &[u8]) -> Option<(u8, Vec<u8>)> {
-    fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
-        if *data.first()? != tag {
-            return None;
-        }
-        let mut len = 0;
-        for i in 1..=4 {
-            let v = *data.get(i)?;
-            len = len * 128 + (v & 127) as usize;
-            if v & 128 == 0 {
-                return data.get(i + 1..data.len().min(i + 1 + len));
-            }
-        }
-        None
-    }
     let es = descriptor(atom(extra, b"esds")?.get(4..)?, 3)?;
     let flags = *es.get(2)?;
     let mut at = 3;
@@ -192,49 +201,55 @@ impl<'a> Audio<'a> {
             }
             _ => 28,
         };
-        let mut extra = entry.get(extra..).unwrap_or_default();
+
+        let mut spec = Self {
+            channels,
+            bits,
+            rate,
+            flags,
+            wave: None,
+            is_little: false,
+        };
+        let extra = spec.config(entry.get(extra..).unwrap_or_default());
+        Some((spec, extra))
+    }
+    fn config(&mut self, mut extra: &'a [u8]) -> &'a [u8] {
         // QuickTime wraps decoder information once more.
         let wave = atom(extra, b"wave");
         let little = |b: Option<&[u8]>| {
             b.and_then(|b| atom(b, b"enda"))
                 .is_some_and(|e| e.ends_with(&[1]))
         };
-        let is_little = little(wave) || little(Some(extra));
+        self.is_little = little(wave) || little(Some(extra));
         if let Some(w) = wave
             && (atom(w, b"esds").is_some() || atom(w, b"alac").is_some())
         {
             extra = w
         }
 
-        Some((
-            Self {
-                channels,
-                bits,
-                rate,
-                flags,
-                wave,
-                is_little,
-            },
-            extra,
-        ))
+        self.wave = wave;
+        extra
+    }
+    fn opus(t: &mut Track, extra: &[u8]) -> Option<Codec> {
+        let d = atom(extra, b"dOps")?;
+        // The same fields as an Ogg header, but big endian.
+        let mut head = b"OpusHead\x01".to_vec();
+        head.push(*d.get(1)?);
+        for r in [2..4, 4..8, 8..10] {
+            head.extend(d.get(r)?.iter().rev())
+        }
+        head.extend(d.get(10..)?);
+        t.private = head;
+
+        Some(Codec::Opus)
     }
     fn codec(&self, t: &mut Track, name: &[u8], extra: &[u8]) -> Option<Codec> {
         Some(match name {
             b"mp4a" => mpeg_audio(t, extra),
             b".mp3" | b"mp3 " | b".mp2" | b".mp1" => Codec::Mpa,
             b"ac-3" | b"sac3" | b"ec-3" => Codec::Dolby,
-            b"Opus" => {
-                let d = atom(extra, b"dOps")?;
-                // The same fields as an Ogg header, but big endian.
-                let mut head = b"OpusHead\x01".to_vec();
-                head.push(*d.get(1)?);
-                for r in [2..4, 4..8, 8..10] {
-                    head.extend(d.get(r)?.iter().rev())
-                }
-                head.extend(d.get(10..)?);
-                t.private = head;
-                Codec::Opus
-            }
+
+            b"Opus" => Self::opus(t, extra)?,
             b"fLaC" => {
                 t.private = atom(extra, b"dfLa")?.get(8..)?.to_vec();
                 Codec::Flac
@@ -244,6 +259,12 @@ impl<'a> Audio<'a> {
                 Codec::Alac
             }
             b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"DTS " => Codec::Dts,
+
+            _ => self.other_audio(t, name, extra)?,
+        })
+    }
+    fn other_audio(&self, t: &mut Track, name: &[u8], extra: &[u8]) -> Option<Codec> {
+        Some(match name {
             b"mlpa" => Codec::Other("Dolby TrueHD".into()),
             b"samr" | b"sawb" => Codec::Other("AMR".into()),
             b"QDM2" | b"QDMC" => Codec::Other("QDesign Music".into()),
@@ -251,37 +272,40 @@ impl<'a> Audio<'a> {
             _ => self.samples(t, name, extra)?,
         })
     }
+
+    fn quicktime_pcm(&self, name: &[u8]) -> Option<(usize, usize, bool)> {
+        let (bits, is_little) = (self.bits, self.is_little);
+        Some(match name {
+            b"twos" => (1, bits, true),
+            b"sowt" => (1, bits, false),
+            b"raw " | b"NONE" if bits == 8 => {
+                // Unsigned bytes are what little-endian 8 bit means.
+                (1, 8, false)
+            }
+            b"raw " | b"NONE" => (1, bits, true),
+            b"in24" => (1, 24, !is_little),
+            b"in32" => (1, 32, !is_little),
+            b"fl32" => (3, 32, !is_little),
+            b"fl64" => (3, 64, !is_little),
+
+            _ => return None,
+        })
+    }
     fn samples(&self, t: &mut Track, name: &[u8], extra: &[u8]) -> Option<Codec> {
-        let Self {
-            channels,
-            bits,
-            rate,
-            flags,
-            wave,
-            is_little,
-        } = *self;
+        let (rate, channels) = (self.rate, self.channels);
         let mut pcm = |tag, bits: usize, big| {
             t.pcm = pcm::Format::new(rate, bits, tag, big, mix::wave_order(channels));
             Codec::Pcm
         };
-
+        if let Some((tag, bits, big)) = self.quicktime_pcm(name) {
+            return Some(pcm(tag, bits, big));
+        }
         Some(match name {
-            b"twos" => pcm(1, bits, true),
-            b"sowt" => pcm(1, bits, false),
-            b"raw " | b"NONE" if bits == 8 => {
-                // Unsigned bytes are what little-endian 8 bit means.
-                pcm(1, 8, false)
-            }
-            b"raw " | b"NONE" => pcm(1, bits, true),
-            b"in24" => pcm(1, 24, !is_little),
-            b"in32" => pcm(1, 32, !is_little),
-            b"fl32" => pcm(3, 32, !is_little),
-            b"fl64" => pcm(3, 64, !is_little),
             b"ulaw" => pcm(7, 8, true),
             b"alaw" => pcm(6, 8, true),
             b"lpcm" => {
-                let f = flags.unwrap_or(12);
-                pcm(if f & 1 != 0 { 3 } else { 1 }, bits, f & 2 != 0)
+                let f = self.flags.unwrap_or(12);
+                pcm(if f & 1 != 0 { 3 } else { 1 }, self.bits, f & 2 != 0)
             }
             // ISO 23003-5 states size and byte order in a box of its own.
             b"ipcm" | b"fpcm" => {
@@ -293,8 +317,7 @@ impl<'a> Audio<'a> {
                 t.pcm = pcm::Format::quicktime(rate, mix::wave_order(channels));
                 Codec::Pcm
             }
-
-            _ => wave_codec(t, name, wave),
+            _ => wave_codec(t, name, self.wave),
         })
     }
 }

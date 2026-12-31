@@ -2,6 +2,15 @@
 
 use super::*;
 
+fn low_step(wide: bool, size: i32) -> i32 {
+    match (wide, size) {
+        (true, ..16) => -8 + size / 2,
+        (true, _) => size / 2 - 7,
+        (false, ..4) => size - 4,
+        (false, _) => 2 * size - 6,
+    }
+}
+
 impl Express {
     fn setup(&mut self, s: Setup) {
         let old = std::mem::replace(&mut self.setup, s);
@@ -26,6 +35,13 @@ impl Express {
     }
     /// The sound of one frame.
     pub fn read(&mut self, data: &[u8]) -> Option<Sound> {
+        let body = self.body(data)?;
+        self.begin();
+        self.chunks(body);
+        Some(self.filter())
+    }
+
+    fn body<'a>(&mut self, data: &'a [u8]) -> Option<&'a [u8]> {
         let mut b = Bits::new(data);
         if b.get(32)? != SYNC {
             return None;
@@ -42,13 +58,15 @@ impl Express {
             _ => return None,
         }
         let (id, body) = chunk(&mut data.get(b.pos / 8..)?)?;
-        let mut rest = match id {
+        match id {
             // The other kind has no checksum.
-            4 => body.get(2..)?,
-            6 => body,
-            _ => return None,
-        };
-        self.begin();
+            4 => body.get(2..),
+            6 => Some(body),
+            _ => None,
+        }
+    }
+
+    fn chunks(&mut self, mut rest: &[u8]) {
         let mut parts: [&[u8]; 128] = [&[]; 128];
         while let Some((id, data)) = chunk(&mut rest) {
             parts[id] = data
@@ -69,7 +87,6 @@ impl Express {
         for pair in 0..self.setup.channels.div_ceil(2) {
             let _ = self.residual(pair, [0x30, 0x40, 0x50, 0x60].map(|id| parts[id + pair]));
         }
-        Some(self.filter())
     }
     /// Clears what belongs to a single frame.
     fn begin(&mut self) {
@@ -115,13 +132,7 @@ impl Express {
             let delta = step * (2 * size + 1) as f32 / (1 << bits) as f32;
             let sign = if code >> bits > 0 { -delta } else { delta };
             value = (value + sign).clamp(-3., 3.);
-            let size = size as i32;
-            at += match (wide, size) {
-                (true, ..16) => -8 + size / 2,
-                (true, _) => size / 2 - 7,
-                (false, ..4) => size - 4,
-                (false, _) => 2 * size - 6,
-            };
+            at += low_step(wide, size as i32);
             at = at.clamp(0, steps.len() as i32 - 1);
             step = steps[at as usize];
             *v = value * scale
@@ -157,29 +168,33 @@ impl Express {
         while part < 1 << group {
             let at = ((self.frame << group) + part) & 31;
             self.bounds[group][at] = (self.head as u16, self.head as u16);
-            let mut place = 1;
-            loop {
-                if b.left() < 1 {
-                    return None;
-                }
-                let code = b.code(GROUPS + group) as usize;
-                let jump = *JUMPS.get(code)? as usize + b.get(code >> 2);
-                if jump <= 1 {
-                    // One of the two ends skips eight parts.
-                    part += if jump == 1 { 8 } else { 1 };
-                    break;
-                }
-                place += jump - 2;
-                if place >> (5 - group) > s.bands * 4 - 6 {
-                    return None;
-                }
-                self.tone(b, place, group, bits);
-                self.bounds[group][at].1 = self.head as u16;
-                place += 1
-            }
+            part += self.tone_part(b, group, bits, at)?;
         }
         Some(())
     }
+
+    fn tone_part(&mut self, b: &mut Low, group: usize, bits: usize, at: usize) -> Option<usize> {
+        let mut place = 1;
+        loop {
+            if b.left() < 1 {
+                return None;
+            }
+            let code = b.code(GROUPS + group) as usize;
+            let jump = *JUMPS.get(code)? as usize + b.get(code >> 2);
+            if jump <= 1 {
+                // One of the two ends skips eight parts.
+                return Some(if jump == 1 { 8 } else { 1 });
+            }
+            place += jump - 2;
+            if place >> (5 - group) > self.setup.bands * 4 - 6 {
+                return None;
+            }
+            self.tone(b, place, group, bits);
+            self.bounds[group][at].1 = self.head as u16;
+            place += 1
+        }
+    }
+
     fn tone(&mut self, b: &mut Low, place: usize, group: usize, bits: usize) {
         let s = self.setup;
         let main = b.get(bits);
@@ -204,6 +219,14 @@ impl Express {
         if level == 0 {
             return;
         }
+        let tone = Tone::new(place, group, &channels[..s.channels]);
+        self.tones[self.head] = tone;
+        self.head = (self.head + 1) % TONES
+    }
+}
+
+impl Tone {
+    fn new(place: usize, group: usize, channels: &[(i32, i32)]) -> Self {
         let line = place >> (5 - group);
         let offset = (place & ((1 << (5 - group)) - 1)) << group;
         let turn = 0u8
@@ -219,7 +242,7 @@ impl Express {
             turn,
             ..Tone::default()
         };
-        for (i, &(level, phase)) in channels[..s.channels].iter().enumerate() {
+        for (i, &(level, phase)) in channels.iter().enumerate() {
             tone.level[i] = if (0..LOUD as i32).contains(&level) {
                 level as u8
             } else {
@@ -228,7 +251,6 @@ impl Express {
             tone.phase[i] = (128 - phase * 32) as u8;
             tone.phase[i] = tone.phase[i].wrapping_add(shift)
         }
-        self.tones[self.head] = tone;
-        self.head = (self.head + 1) % TONES
+        tone
     }
 }

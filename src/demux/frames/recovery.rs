@@ -8,13 +8,7 @@ pub fn plausible(codec: &Codec, b: &[u8]) -> bool {
     let n = number(&b[..4]);
     (2..1 << 23).contains(&n)
         && match codec {
-            Codec::Avc => {
-                b[4] & 128 == 0
-                    && matches!(
-                        (b[4] & 31, b[4] >> 5),
-                        (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0)
-                    )
-            }
+            Codec::Avc => avc_prefix(b[4]),
             Codec::Vvc => b[4] == 0 && b[5] & 7 > 0 && matches!(b[5] >> 3, 0..=10 | 12..=25),
             _ => {
                 // The second layer is another eye. 62 holds Dolby Vision data.
@@ -25,26 +19,35 @@ pub fn plausible(codec: &Codec, b: &[u8]) -> bool {
             }
         }
 }
+
+fn avc_prefix(first: u8) -> bool {
+    first & 128 == 0
+        && matches!(
+            (first & 31, first >> 5),
+            (1..=5, _) | (7 | 8, 1..) | (6 | 9..=12, 0)
+        )
+}
+fn avc_start(b: &[u8]) -> bool {
+    let kinds: &[u8] = match b[4] & 31 {
+        // Codes of the slice types I and SI, or of any below ten.
+        5 => &[0b011, 0b00101, 0b0001000, 0b0001010],
+        1 => &[0b1, 0b010, 0b011, 0b00110, 0b00111, 0b0001000],
+        _ => return false,
+    };
+    let v = b[5] << 1;
+    b[5] & 128 != 0
+        && kinds.iter().any(|&k| {
+            let n = 2 * (8 - k.leading_zeros()) - 1;
+            v >> (8 - n) == k
+        })
+}
 /// Whether a unit can be a whole picture. Coded data never contains two zero
 /// bytes with a small one after them, unlike most other data.
 pub fn slice(codec: &Codec, b: &[u8]) -> bool {
     let n = number(&b[..4]) as usize;
     let first = match codec {
         // The first macroblock, a kind that fits and a likely parameter set.
-        Codec::Avc => {
-            let kinds: &[u8] = match b[4] & 31 {
-                // Codes of the slice types I and SI, or of any below ten.
-                5 => &[0b011, 0b00101, 0b0001000, 0b0001010],
-                1 => &[0b1, 0b010, 0b011, 0b00110, 0b00111, 0b0001000],
-                _ => return false,
-            };
-            let v = b[5] << 1;
-            b[5] & 128 != 0
-                && kinds.iter().any(|&k| {
-                    let n = 2 * (8 - k.leading_zeros()) - 1;
-                    v >> (8 - n) == k
-                })
-        }
+        Codec::Avc => avc_start(b),
         Codec::Vvc => b[4] == 0 && b[5] >> 3 < 11 && b.get(6).is_some_and(|v| v & 128 != 0),
         _ => b[4] >> 1 < 22 && b[5] == 1 && b.get(6).is_some_and(|v| v & 128 != 0),
     };
@@ -80,34 +83,64 @@ pub fn parameters(b: &[u8]) -> Option<Track> {
     }
     None
 }
-/// Pictures in media data without an index. This needs parameter sets among
-/// the pictures, since those of the index are lost.
-pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
-    let set = |codec: &Codec, b: &[u8]| {
-        plausible(codec, b)
-            && match codec {
-                Codec::Avc => {
-                    b[4] & 31 == 7
-                        && number(&b[..4]) < 512
-                        && b.get(5)
-                            .is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244))
-                }
-                Codec::Vvc => b[4] == 0 && b[5] == 15 << 3 | 1 && number(&b[..4]) < 1024,
-                _ => b[4] == 66 && b[5] == 1 && number(&b[..4]) < 1024,
-            }
-            && b.get(4 + number(&b[..4]) as usize..)
-                .is_some_and(|n| n.len() < 6 || plausible(codec, n))
-    };
+
+fn avc_set(b: &[u8]) -> bool {
+    b[4] & 31 == 7
+        && number(&b[..4]) < 512
+        && b.get(5)
+            .is_some_and(|p| matches!(p, 66 | 77 | 88 | 100 | 110 | 122 | 244))
+}
+fn stream_set(codec: &Codec, b: &[u8]) -> bool {
+    plausible(codec, b)
+        && match codec {
+            Codec::Avc => avc_set(b),
+            Codec::Vvc => b[4] == 0 && b[5] == 15 << 3 | 1 && number(&b[..4]) < 1024,
+            _ => b[4] == 66 && b[5] == 1 && number(&b[..4]) < 1024,
+        }
+        && followed(codec, b)
+}
+fn followed(codec: &Codec, b: &[u8]) -> bool {
+    b.get(4 + number(&b[..4]) as usize..)
+        .is_some_and(|n| n.len() < 6 || plausible(codec, n))
+}
+fn earliest(input: &mut Input, start: u64, end: u64) -> Option<(u64, Codec)> {
     let mut choice = None;
     for codec in [Codec::Avc, Codec::Hevc, Codec::Vvc] {
         let limit = end.min(start + (64 << 20));
-        if let Some(p) = input.find(start, limit, 2048, |b| set(&codec, b))
+        if let Some(p) = input.find(start, limit, 2048, |b| stream_set(&codec, b))
             && choice.as_ref().is_none_or(|(q, _)| p < *q)
         {
             choice = Some((p, codec))
         }
     }
-    let (mut pos, codec) = choice?;
+
+    choice
+}
+
+impl Framer {
+    fn next_unit(&mut self, input: &mut Input, pos: u64, end: u64, codec: &Codec) -> Option<u64> {
+        let p = input.find(pos + 1, end, 1 << 13, |b| {
+            plausible(codec, b) && (followed(codec, b) || slice(codec, b))
+        })?;
+        // Sound lies between the pictures. More than that is a gap.
+        if p - pos > 1 << 17 || input.peek(pos, 4096).iter().all(|&v| v == 0) {
+            self.mark(f64::NAN, true)
+        }
+
+        Some(p)
+    }
+}
+fn finish_recovered(codec: Codec, framer: Framer, chunks: Vec<(u64, u64, u32)>) -> Option<Track> {
+    let mut t = Track::new(codec, "recovered");
+    t.nal = 4;
+    framer.finish(&mut t, 25.)?;
+    t.join(chunks);
+    t.packets.iter().any(|p| p.key).then_some(t)
+}
+/// Pictures in media data without an index. This needs parameter sets among
+/// the pictures, since those of the index are lost.
+pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
+    let (mut pos, codec) = earliest(input, start, end)?;
     let mut framer = Framer::new(&codec)?;
     let mut chunks = vec![];
     let mut joined = 0u64;
@@ -116,18 +149,9 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
         index::active()?;
         let head = input.peek(pos, 1 << 13).to_vec();
         if !plausible(&codec, &head) {
-            let next = input.find(pos + 1, end, 1 << 13, |b| {
-                plausible(&codec, b)
-                    && (b
-                        .get(4 + number(&b[..4]) as usize..)
-                        .is_some_and(|n| n.len() < 6 || plausible(&codec, n))
-                        || slice(&codec, b))
-            });
-            let Some(p) = next else { break };
-            // Sound lies between the pictures. More than that is a gap.
-            if p - pos > 1 << 17 || input.peek(pos, 4096).iter().all(|&v| v == 0) {
-                framer.mark(f64::NAN, true)
-            }
+            let Some(p) = framer.next_unit(input, pos, end, &codec) else {
+                break;
+            };
             pos = p;
             continue;
         }
@@ -141,9 +165,5 @@ pub fn lengths(input: &mut Input, start: u64, end: u64) -> Option<Track> {
         joined += 4 + n;
         pos += 4 + n
     }
-    let mut t = Track::new(codec, "recovered");
-    t.nal = 4;
-    framer.finish(&mut t, 25.)?;
-    t.join(chunks);
-    t.packets.iter().any(|p| p.key).then_some(t)
+    finish_recovered(codec, framer, chunks)
 }

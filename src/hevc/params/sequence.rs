@@ -59,52 +59,61 @@ pub struct Range {
     pub align: bool,
 }
 pub(super) fn short(r: &mut Bits, sets: &[Vec<Delta>], slice: bool) -> Option<Vec<Delta>> {
-    let mut v = Vec::new();
-    if !sets.is_empty() && r.flag()? {
-        let offset = if slice { r.ue()? } else { 0 };
-        let prev = sets.get(sets.len().checked_sub(offset.checked_add(1)?)?)?;
-        let sign = if r.flag()? { -1 } else { 1 };
-        let size = r.ue()?;
-        if size >= 1 << 15 {
-            return None;
-        }
-        let delta = sign * (1 + size as i32);
-        let last = Delta {
-            poc: 0,
-            used: false,
-        };
-        for d in prev.iter().chain(&[last]) {
-            let used = r.flag()?;
-            if (used || r.flag()?) && d.poc + delta != 0 {
-                v.push(Delta {
-                    poc: d.poc + delta,
-                    used,
-                })
-            }
-        }
-        v.sort_by_key(|p| (p.poc > 0, p.poc.abs()))
+    let v = if !sets.is_empty() && r.flag()? {
+        predicted_deltas(r, sets, slice)?
     } else {
-        let neg = r.ue()?;
-        let pos = r.ue()?;
-        if neg > 16 || pos > 16 || neg + pos > 16 {
-            return None;
-        }
-        for (count, d) in [(neg, -1), (pos, 1)] {
-            let mut n = 0;
-            for _ in 0..count {
-                let step = r.ue()?;
-                if step >= 1 << 15 {
-                    return None;
-                }
-                n += d * (1 + step as i32);
-                v.push(Delta {
-                    poc: n,
-                    used: r.flag()?,
-                })
-            }
+        explicit_deltas(r)?
+    };
+    (v.len() <= 16).then_some(v)
+}
+fn predicted_deltas(r: &mut Bits, sets: &[Vec<Delta>], slice: bool) -> Option<Vec<Delta>> {
+    let mut v = Vec::new();
+    let offset = if slice { r.ue()? } else { 0 };
+    let prev = sets.get(sets.len().checked_sub(offset.checked_add(1)?)?)?;
+    let sign = if r.flag()? { -1 } else { 1 };
+    let size = r.ue()?;
+    if size >= 1 << 15 {
+        return None;
+    }
+    let delta = sign * (1 + size as i32);
+    let last = Delta {
+        poc: 0,
+        used: false,
+    };
+    for d in prev.iter().chain(&[last]) {
+        let used = r.flag()?;
+        if (used || r.flag()?) && d.poc + delta != 0 {
+            v.push(Delta {
+                poc: d.poc + delta,
+                used,
+            })
         }
     }
-    (v.len() <= 16).then_some(v)
+    v.sort_by_key(|p| (p.poc > 0, p.poc.abs()));
+    Some(v)
+}
+fn explicit_deltas(r: &mut Bits) -> Option<Vec<Delta>> {
+    let mut v = Vec::new();
+    let neg = r.ue()?;
+    let pos = r.ue()?;
+    if neg > 16 || pos > 16 || neg + pos > 16 {
+        return None;
+    }
+    for (count, d) in [(neg, -1), (pos, 1)] {
+        let mut n = 0;
+        for _ in 0..count {
+            let step = r.ue()?;
+            if step >= 1 << 15 {
+                return None;
+            }
+            n += d * (1 + step as i32);
+            v.push(Delta {
+                poc: n,
+                used: r.flag()?,
+            })
+        }
+    }
+    Some(v)
 }
 // Hypothetical reference decoder timing is only skipped, H.265 E.2.2.
 fn hrd(r: &mut Bits, common: bool, layers: usize) -> Option<()> {
@@ -125,23 +134,27 @@ fn hrd(r: &mut Bits, common: bool, layers: usize) -> Option<()> {
         }
     }
     for _ in 0..=layers {
-        let fixed = r.flag()? || r.flag()?;
-        let mut low = false;
-        if fixed {
+        hrd_layer(r, nal as usize + vcl as usize, sub)?;
+    }
+    Some(())
+}
+fn hrd_layer(r: &mut Bits, streams: usize, sub: bool) -> Option<()> {
+    let fixed = r.flag()? || r.flag()?;
+    let mut low = false;
+    if fixed {
+        r.ue()?;
+    } else {
+        low = r.flag()?
+    }
+    let count = if low { 1 } else { 1 + r.ue()? };
+    if count > 32 {
+        return None;
+    }
+    for _ in 0..streams * count {
+        for _ in 0..if sub { 4 } else { 2 } {
             r.ue()?;
-        } else {
-            low = r.flag()?
         }
-        let count = if low { 1 } else { 1 + r.ue()? };
-        if count > 32 {
-            return None;
-        }
-        for _ in 0..(nal as usize + vcl as usize) * count {
-            for _ in 0..if sub { 4 } else { 2 } {
-                r.ue()?;
-            }
-            r.skip(1)?
-        }
+        r.skip(1)?
     }
     Some(())
 }
@@ -151,15 +164,7 @@ impl Sequence {
         let layers = r.get(3)?;
         r.skip(1)?;
         r.skip(2)?;
-        let mut s = Self {
-            profile: {
-                r.skip(1)?;
-                r.get(5)?
-            },
-            ..Self::default()
-        };
-        r.skip(80)?;
-        s.level = r.get(8)?;
+        let mut s = Self::profile(r)?;
         Self::skip_sublayers(r, layers)?;
         let id = r.ue()?;
         s.dimensions(r, id)?;
@@ -176,6 +181,18 @@ impl Sequence {
         }
         s.extensions(r)?;
         Some((id, s))
+    }
+    fn profile(r: &mut Bits) -> Option<Self> {
+        let mut s = Self {
+            profile: {
+                r.skip(1)?;
+                r.get(5)?
+            },
+            ..Self::default()
+        };
+        r.skip(80)?;
+        s.level = r.get(8)?;
+        Some(s)
     }
     fn skip_sublayers(r: &mut Bits, layers: usize) -> Option<()> {
         let mut flags = vec![];
@@ -207,22 +224,25 @@ impl Sequence {
         }
         self.window = [0, 0, self.w, self.h];
         if r.flag()? {
-            let (dx, dy) = self.sub();
-            let [a, b, c, d] = [r.ue()?, r.ue()?, r.ue()?, r.ue()?];
-            if a > self.w || b > self.w || c > self.h || d > self.h {
-                return None;
-            }
-            self.window = [
-                a * dx,
-                c * dy,
-                self.w.checked_sub((a + b) * dx)?,
-                self.h.checked_sub((c + d) * dy)?,
-            ];
-            if self.window[2] == 0 || self.window[3] == 0 {
-                return None;
-            }
+            self.crop(r)?;
         }
-
+        Some(())
+    }
+    fn crop(&mut self, r: &mut Bits) -> Option<()> {
+        let (dx, dy) = self.sub();
+        let [a, b, c, d] = [r.ue()?, r.ue()?, r.ue()?, r.ue()?];
+        if a > self.w || b > self.w || c > self.h || d > self.h {
+            return None;
+        }
+        self.window = [
+            a * dx,
+            c * dy,
+            self.w.checked_sub((a + b) * dx)?,
+            self.h.checked_sub((c + d) * dy)?,
+        ];
+        if self.window[2] == 0 || self.window[3] == 0 {
+            return None;
+        }
         Some(())
     }
     fn sample_depth(&mut self, r: &mut Bits, layers: usize) -> Option<()> {
@@ -343,6 +363,31 @@ impl Sequence {
         }
     }
     fn usability(&mut self, r: &mut Bits, layers: usize) -> Option<()> {
+        self.pixel_shape(r)?;
+        if r.flag()? {
+            r.skip(1)?
+        }
+        self.video_signal(r)?;
+        if r.flag()? {
+            r.ue()?;
+            r.ue()?;
+        }
+        r.skip(3)?;
+        if r.flag()? {
+            for _ in 0..4 {
+                r.ue()?;
+            }
+        }
+        self.timing(r, layers)?;
+        if r.flag()? {
+            r.skip(3)?;
+            for _ in 0..5 {
+                r.ue()?;
+            }
+        }
+        Some(())
+    }
+    fn pixel_shape(&mut self, r: &mut Bits) -> Option<()> {
         if r.flag()? {
             let kind = r.get(8)?;
             let mut own = (0, 0);
@@ -351,9 +396,9 @@ impl Sequence {
             }
             self.shape = crate::shape::listed(kind, own)
         }
-        if r.flag()? {
-            r.skip(1)?
-        }
+        Some(())
+    }
+    fn video_signal(&mut self, r: &mut Bits) -> Option<()> {
         if r.flag()? {
             r.skip(3)?;
             let mut signal = crate::color::Signal {
@@ -371,16 +416,9 @@ impl Sequence {
             }
             self.signal = Some(signal)
         }
-        if r.flag()? {
-            r.ue()?;
-            r.ue()?;
-        }
-        r.skip(3)?;
-        if r.flag()? {
-            for _ in 0..4 {
-                r.ue()?;
-            }
-        }
+        Some(())
+    }
+    fn timing(&mut self, r: &mut Bits, layers: usize) -> Option<()> {
         if r.flag()? {
             let units = r.get(32)?;
             let scale = r.get(32)?;
@@ -395,12 +433,23 @@ impl Sequence {
                 hrd(r, true, layers)?
             }
         }
-        if r.flag()? {
-            r.skip(3)?;
-            for _ in 0..5 {
-                r.ue()?;
-            }
-        }
         Some(())
     }
+}
+#[test]
+fn crop_units_depend_on_chroma_sampling_and_reject_empty_windows() {
+    // ue(1),ue(0),ue(1),ue(0)
+    let mut s = Sequence {
+        format: 1,
+        w: 8,
+        h: 6,
+        ..Default::default()
+    };
+    s.crop(&mut Bits::new(&[0x55])).unwrap();
+    assert_eq!(s.window, [2, 2, 6, 4]);
+    s.format = 2;
+    s.crop(&mut Bits::new(&[0x55])).unwrap();
+    assert_eq!(s.window, [2, 1, 6, 5]);
+    s.w = 2;
+    assert!(s.crop(&mut Bits::new(&[0x55])).is_none());
 }

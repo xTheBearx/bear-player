@@ -1,6 +1,50 @@
 //! Apply the envelope and prediction, then synthesize PCM channel samples.
 use super::*;
 
+/// One 16-sample block of a stereo pair.
+enum Stereo {
+    Direct,
+    MiddleSide,
+    Duplicate { invert: bool },
+    Exchange { invert: bool },
+}
+
+impl Pair {
+    fn layout(&self, band: usize, part: usize, present: bool, mono: usize) -> Stereo {
+        let opposite = self.opposite[band] >> part & 1 > 0;
+        let exchanged = self.exchanged[band] >> part & 1 > 0;
+        if band < mono {
+            if opposite && present {
+                Stereo::MiddleSide
+            } else {
+                Stereo::Direct
+            }
+        } else if !present {
+            Stereo::Duplicate {
+                invert: opposite && self.placed,
+            }
+        } else if exchanged {
+            Stereo::Exchange { invert: opposite }
+        } else {
+            Stereo::Direct
+        }
+    }
+}
+
+impl Stereo {
+    fn apply(&self, a: &mut [f32], b: &mut [f32]) {
+        for (a, b) in a.iter_mut().zip(b) {
+            let (x, y) = (*a, *b);
+            match *self {
+                Self::Direct => (),
+                Self::MiddleSide => (*a, *b) = ((x + y) * 0.5, (x - y) * 0.5),
+                Self::Duplicate { invert } => *b = if invert { -x } else { x },
+                Self::Exchange { invert } => (*a, *b) = (y, if invert { -x } else { x }),
+            }
+        }
+    }
+}
+
 impl Express {
     /// Bands without samples get noise with the envelope of lower ones.
     fn fill(&mut self, channel: usize) {
@@ -60,22 +104,10 @@ impl Express {
         for band in 0..s.bands {
             let present = b.grids.present >> band & 1 > 0;
             for part in 0..TIMES / 16 {
-                let opposite = pair.opposite[band] >> part & 1 > 0;
-                let exchanged = pair.exchanged[band] >> part & 1 > 0;
                 let range = PAST + 16 * part..PAST + 16 * part + 16;
                 let (a, b) = (&mut a.times[band][range.clone()], &mut b.times[band][range]);
-                for (a, b) in a.iter_mut().zip(b) {
-                    let (x, y) = (*a, *b);
-                    if band < s.mono {
-                        if opposite && present {
-                            (*a, *b) = ((x + y) * 0.5, (x - y) * 0.5)
-                        }
-                    } else if !present {
-                        *b = if opposite && pair.placed { -x } else { x }
-                    } else if exchanged {
-                        (*a, *b) = (y, if opposite { -x } else { x })
-                    }
-                }
+                let layout = pair.layout(band, part, present, s.mono);
+                layout.apply(a, b);
             }
         }
     }
@@ -126,27 +158,7 @@ impl Express {
         let s = self.setup;
         let mut list = vec![];
         for pair in 0..s.channels.div_ceil(2) {
-            let a = 2 * pair;
-            let p = Both {
-                pair,
-                a,
-                b: (a + 1).min(s.channels - 1),
-            };
-            for c in p.a..=p.b {
-                self.fill(c)
-            }
-            for c in p.a..=p.b {
-                self.scale(c)
-            }
-            if p.a != p.b {
-                self.join(p)
-            }
-            for c in p.a..=p.b {
-                self.predict(c)
-            }
-            if p.a != p.b && self.pairs[pair].placed {
-                self.place(p)
-            }
+            self.filter_pair(Both::new(pair, s.channels));
         }
         // Pairs come before the centre.
         let speakers = [(2, 1), (2, 2), (4, 3), (4, 4), (1, 0)];
@@ -160,6 +172,23 @@ impl Express {
         Sound {
             rate: s.rate,
             channels: list,
+        }
+    }
+    fn filter_pair(&mut self, p: Both) {
+        for c in p.a..=p.b {
+            self.fill(c)
+        }
+        for c in p.a..=p.b {
+            self.scale(c)
+        }
+        if p.a != p.b {
+            self.join(p)
+        }
+        for c in p.a..=p.b {
+            self.predict(c)
+        }
+        if p.a != p.b && self.pairs[p.pair].placed {
+            self.place(p)
         }
     }
     /// Bands and tones to samples of 24 bits.
@@ -182,23 +211,28 @@ impl Express {
                     *t += x * k
                 }
             }
-            let overlap = &mut self.channels[channel].overlap;
-            let w = |i: usize| TABLES.window[i << (2 - s.range)];
-            for i in 0..n {
-                let (up, down) = if i < n / 2 {
-                    (turned[n / 2 + i], -turned[n / 2 - 1 - i])
-                } else {
-                    (-turned[3 * n / 2 - 1 - i], -turned[i - n / 2])
-                };
-                let v = up * w(i) + overlap[i];
-                overlap[i] = down * w(n - 1 - i);
-                out.push((v * (1 << 23) as f32).round() as i32)
-            }
+            self.overlap(channel, &turned[..n], &mut out);
         }
         for t in &mut self.channels[channel].times[..s.bands] {
             t.copy_within(TIMES.., 0)
         }
         out
+    }
+    fn overlap(&mut self, channel: usize, turned: &[f32], out: &mut Vec<i32>) {
+        let n = turned.len();
+        let s = self.setup;
+        let overlap = &mut self.channels[channel].overlap;
+        let w = |i: usize| TABLES.window[i << (2 - s.range)];
+        for i in 0..n {
+            let (up, down) = if i < n / 2 {
+                (turned[n / 2 + i], -turned[n / 2 - 1 - i])
+            } else {
+                (-turned[3 * n / 2 - 1 - i], -turned[i - n / 2])
+            };
+            let v = up * w(i) + overlap[i];
+            overlap[i] = down * w(n - 1 - i);
+            out.push((v * (1 << 23) as f32).round() as i32)
+        }
     }
     /// Tones rise in one part of time and fall in the next.
     fn add_tones(&mut self, channel: usize, part: usize, lines: &mut [f32]) {
@@ -209,14 +243,14 @@ impl Express {
             let step = ((part & 31) as usize) << group & 31;
             let step = step + (1 << group) - 1;
             if let Some(fall) = 30usize.checked_sub(step) {
-                self.add_group(channel, group, at.wrapping_sub(1) & 31, fall, lines)
+                let bounds = self.bounds[group][at.wrapping_sub(1) & 31];
+                self.add_group(channel, bounds, fall, lines)
             }
-            self.add_group(channel, group, at & 31, step, lines)
+            self.add_group(channel, self.bounds[group][at & 31], step, lines)
         }
     }
-    fn add_group(&mut self, c: usize, group: usize, at: usize, step: usize, lines: &mut [f32]) {
+    fn add_group(&mut self, c: usize, (from, to): (u16, u16), step: usize, lines: &mut [f32]) {
         let t = &*TABLES;
-        let (from, to) = self.bounds[group][at];
         let count = (to as usize).wrapping_sub(from as usize) % TONES;
         for i in 0..count {
             let tone = &mut self.tones[(from as usize + i) % TONES];
@@ -255,5 +289,31 @@ impl Express {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_stereo_uses_each_parts_own_phase_and_exchange_flags() {
+        let mut pair = Pair {
+            placed: true,
+            ..Pair::default()
+        };
+        pair.opposite[0] = 1;
+        pair.opposite[1] = 3;
+        pair.exchanged[1] = 1;
+        let check = |band, part, present| {
+            let (mut a, mut b) = ([4.], [2.]);
+            pair.layout(band, part, present, 1).apply(&mut a, &mut b);
+            (a[0], b[0])
+        };
+        assert_eq!(check(0, 0, true), (3., 1.));
+        assert_eq!(check(0, 1, true), (4., 2.));
+        assert_eq!(check(1, 0, true), (2., -4.));
+        assert_eq!(check(1, 1, false), (4., -4.));
+        assert_eq!(check(1, 2, false), (4., 4.));
     }
 }

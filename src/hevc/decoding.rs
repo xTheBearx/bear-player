@@ -10,6 +10,26 @@ impl Current {
         stop: &AtomicBool,
         wanted: bool,
     ) -> Option<Shot> {
+        let fine = self.run_tasks(shop, stop);
+        let mut shot = Shot::default();
+        if fine && self.shown && m.capture_info {
+            shot.info = Some(self.info())
+        }
+        let image = self.pic.image.clone();
+        shop.tools.give(Box::new(self.pic.close()));
+        if !fine {
+            return None;
+        }
+        if self.shown {
+            let s = self.s;
+            shot.show(wanted, move || {
+                output(&s, &image.planes, |p| p.data.read(0..p.data.len()), &mut m)?;
+                Some(m)
+            })?
+        }
+        Some(shot)
+    }
+    fn run_tasks(&mut self, shop: &Shop, stop: &AtomicBool) -> bool {
         let mut buffers = shop.tools.take::<Buffers>();
         self.pic.equip(*shop.tools.take());
         let mut trail = std::mem::take(&mut buffers.trail);
@@ -31,23 +51,7 @@ impl Current {
         fine &= trail.complete();
         buffers.trail = trail;
         shop.tools.give(buffers);
-        let mut shot = Shot::default();
-        if fine && self.shown && m.capture_info {
-            shot.info = Some(self.info())
-        }
-        let image = self.pic.image.clone();
-        shop.tools.give(Box::new(self.pic.close()));
-        if !fine {
-            return None;
-        }
-        if self.shown {
-            let s = self.s;
-            shot.show(wanted, move || {
-                output(&s, &image.planes, |p| p.data.read(0..p.data.len()), &mut m)?;
-                Some(m)
-            })?
-        }
-        Some(shot)
+        fine
     }
     /// Decode a slice segment. Returns the number of bytes used.
     pub(super) fn decode(
@@ -55,13 +59,9 @@ impl Current {
         data: &[u8],
         slice: usize,
         buffers: &mut Buffers,
-        mut trail: Option<(&mut filter::Trail, &AtomicBool)>,
+        trail: Option<(&mut filter::Trail, &AtomicBool)>,
     ) -> Option<usize> {
         let (s, p, h) = (&*self.s, &*self.p, &self.h);
-        let table = self.pic.slices[slice].refs;
-        let l = s.ctb;
-        let cols = self.pic.ctbs;
-        let start = self.order.position[h.segment] as usize;
         let clean = context::initial(h.init, h.qp);
         let mut w = Worker {
             r: Cabac::new(data, clean, [0; 4]),
@@ -69,7 +69,7 @@ impl Current {
             p,
             h,
             refs: &self.refs,
-            table,
+            table: self.pic.slices[slice].refs,
             forward: self.refs.iter().flatten().all(|r| r.pic.poc <= h.poc),
             pic: &mut self.pic,
             slice: slice as u16,
@@ -80,74 +80,8 @@ impl Current {
             luma: &mut buffers.luma,
             state: Default::default(),
         };
-        if h.dependent {
-            let last = self.saved.as_ref()?;
-            w.r.contexts = last.contexts;
-            w.r.rice = last.rice;
-            w.qp = last.qp
-        }
-        // The row above may belong to an earlier segment of this slice.
-        let mut above = self.above.take();
-        for at in start..self.order.blocks.len() {
-            let (address, tile) = self.order.blocks[at];
-            let address = address as usize;
-            let (col, row) = (address % cols, address / cols);
-            let [left, right, _, _] = self.order.tiles[tile as usize];
-            w.tile = tile;
-            let enters = at == 0 || self.order.blocks[at - 1].1 != tile;
-            let wraps = p.sync && col == left;
-            if enters || wraps {
-                let inherit = w.inherits_row(enters, (col, row), right, address, cols);
-                w.enter_row(
-                    at != start,
-                    clean,
-                    if inherit { above.as_ref() } else { None },
-                );
-            }
-            if trail.is_some() && w.pic.slice.all()[address] != Canvas::NONE {
-                return None;
-            }
-            w.pic.slice.from(address)[0] = w.slice;
-            w.pic.tile[address] = tile;
-            w.offsets(col, row);
-            w.tree(col << l, row << l, l)?;
-            if p.sync && col == left + 1 {
-                above = Some(Saved {
-                    contexts: w.r.contexts,
-                    rice: w.r.rice,
-                    qp: 0,
-                })
-            }
-            let done = w.r.terminate();
-            if w.r.exhausted() {
-                w.pic.slice.from(address)[0] = Canvas::NONE;
-                return None;
-            }
-            if let Some((trail, stop)) = &mut trail
-                && trail.step(row)
-            {
-                trail.advance(s, p, w.pic);
-                if stop.load(Ordering::Relaxed) {
-                    return None;
-                }
-            }
-            if done {
-                let used = w.r.position();
-                self.saved = Some(Saved {
-                    contexts: w.r.contexts,
-                    rice: w.r.rice,
-                    qp: w.qp,
-                });
-                self.above = above;
-                return Some(used);
-            }
-
-            let edge = self.order.ends_substream(at, tile, p.sync, cols)?;
-            if edge && !w.r.terminate() {
-                return None;
-            }
-        }
-        None
+        let state = (&mut self.saved, &mut self.above);
+        w.segment(&self.order, clean, state, trail)
     }
     /// Fill blocks no slice covered from the nearest reference picture.
     pub(super) fn conceal(&mut self, refs: &[Reference]) {
@@ -163,44 +97,7 @@ impl Current {
         if let Some(r) = near {
             r.pic.lines.wait(self.s.h)
         }
-        pic.slices.push(SliceInfo {
-            first: usize::MAX,
-            disabled: true,
-            across: false,
-            beta: 0,
-            tc: 0,
-            kind: 2,
-            refs: [[(0, false); 16]; 2],
-        });
-        let index = pic.slices.len() - 1;
-        let n = 1 << self.s.ctb;
-        for k in 0..pic.slice.rows().len() {
-            if pic.slice.all()[k] != Canvas::NONE {
-                continue;
-            }
-            pic.slice.from(k)[0] = index as u16;
-            let (x, y) = (k % pic.ctbs * n, k / pic.ctbs * n);
-            for j in y / 4..((y + n) / 4).min(pic.info.len() / pic.cols) {
-                let range = j * pic.cols + x / 4..j * pic.cols + ((x + n) / 4).min(pic.cols);
-                pic.info[range.clone()].fill(Canvas::INTRA);
-                pic.qp[range.clone()].fill(0);
-                pic.depth[range.clone()].fill(0);
-                pic.motion.from(range.start)[..range.len()].fill(Motion::INTRA)
-            }
-            let (dx, dy) = self.s.sub();
-            for (c, plane) in pic.planes.iter_mut().enumerate() {
-                let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
-                let (x0, x1) = (x / dx, ((x + n) / dx).min(plane.w));
-                for j in y / dy..((y + n) / dy).min(plane.h) {
-                    let range = j * plane.stride + x0..j * plane.stride + x1;
-                    let out = &mut plane.data.from(range.start)[..range.len()];
-                    match near {
-                        Some(r) => out.copy_from_slice(r.pic.planes[c].data.read(range)),
-                        None => out.fill(1 << (self.s.depth[c.min(1)] - 1)),
-                    }
-                }
-            }
-        }
+        pic.conceal_blocks(&self.s, near);
     }
     /// Describe the picture for the frame inspector, by 16x16 blocks.
     pub(super) fn info(&self) -> Arc<crate::FrameInfo> {
@@ -209,20 +106,7 @@ impl Current {
         let rows = self.s.h.div_ceil(16);
         // A card tells nothing about the blocks.
         let known = if pic.qp.is_empty() { 0 } else { cols * rows };
-        let blocks = (0..known)
-            .map(|i| {
-                let (x, y) = (i % cols * 16, i / cols * 16);
-                let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));
-                let m = pic.motion.all()[at];
-                crate::BlockInfo {
-                    qp: pic.qp[at] as i16,
-                    motion: std::array::from_fn(|k| {
-                        (m.refs[k] >= 0).then(|| [m.v[k].x as i32, m.v[k].y as i32])
-                    }),
-                    large: pic.depth[at] == 0,
-                }
-            })
-            .collect();
+        let blocks = (0..known).map(|i| self.block_info(i, cols)).collect();
         let kind = pic.slices.iter().map(|s| s.kind).min().unwrap_or(2);
         Arc::new(crate::FrameInfo {
             kind: match kind {
@@ -238,9 +122,205 @@ impl Current {
             blocks,
         })
     }
+    fn block_info(&self, i: usize, cols: usize) -> crate::BlockInfo {
+        let pic = &self.pic;
+        let (x, y) = (i % cols * 16, i / cols * 16);
+        let at = pic.cell((x + 8).min(self.s.w - 1), (y + 8).min(self.s.h - 1));
+        let m = pic.motion.all()[at];
+        crate::BlockInfo {
+            qp: pic.qp[at] as i16,
+            motion: std::array::from_fn(|k| {
+                (m.refs[k] >= 0).then(|| [m.v[k].x as i32, m.v[k].y as i32])
+            }),
+            large: pic.depth[at] == 0,
+        }
+    }
 }
-
+impl Canvas {
+    fn conceal_blocks(&mut self, s: &Sequence, near: Option<&Reference>) {
+        self.slices.push(SliceInfo {
+            first: usize::MAX,
+            disabled: true,
+            across: false,
+            beta: 0,
+            tc: 0,
+            kind: 2,
+            refs: [[(0, false); 16]; 2],
+        });
+        let index = self.slices.len() - 1;
+        let n = 1 << s.ctb;
+        for k in 0..self.slice.rows().len() {
+            if self.slice.all()[k] != Canvas::NONE {
+                continue;
+            }
+            self.slice.from(k)[0] = index as u16;
+            let (x, y) = (k % self.ctbs * n, k / self.ctbs * n);
+            self.fill_gap(s, (x, y, n), near)
+        }
+    }
+    fn fill_gap(
+        &mut self,
+        s: &Sequence,
+        (x, y, n): (usize, usize, usize),
+        near: Option<&Reference>,
+    ) {
+        for j in y / 4..((y + n) / 4).min(self.info.len() / self.cols) {
+            let range = j * self.cols + x / 4..j * self.cols + ((x + n) / 4).min(self.cols);
+            self.info[range.clone()].fill(Canvas::INTRA);
+            self.qp[range.clone()].fill(0);
+            self.depth[range.clone()].fill(0);
+            self.motion.from(range.start)[..range.len()].fill(Motion::INTRA)
+        }
+        let (dx, dy) = s.sub();
+        for (c, plane) in self.planes.iter_mut().enumerate() {
+            let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
+            let (x0, x1) = (x / dx, ((x + n) / dx).min(plane.w));
+            for j in y / dy..((y + n) / dy).min(plane.h) {
+                let range = j * plane.stride + x0..j * plane.stride + x1;
+                let out = &mut plane.data.from(range.start)[..range.len()];
+                match near {
+                    Some(r) => out.copy_from_slice(r.pic.planes[c].data.read(range)),
+                    None => out.fill(1 << (s.depth[c.min(1)] - 1)),
+                }
+            }
+        }
+    }
+}
+struct Place {
+    address: usize,
+    tile: u16,
+    col: usize,
+    row: usize,
+    left: usize,
+    right: usize,
+    enters: bool,
+}
+impl Order {
+    fn place(&self, at: usize, cols: usize) -> Place {
+        let (address, tile) = self.blocks[at];
+        let address = address as usize;
+        let (col, row) = (address % cols, address / cols);
+        let [left, right, _, _] = self.tiles[tile as usize];
+        let enters = at == 0 || self.blocks[at - 1].1 != tile;
+        Place {
+            address,
+            tile,
+            col,
+            row,
+            left,
+            right,
+            enters,
+        }
+    }
+}
 impl Worker<'_> {
+    fn segment(
+        &mut self,
+        order: &Order,
+        clean: [u8; context::COUNT],
+        (saved, previous): (&mut Option<Saved>, &mut Option<Saved>),
+        mut trail: Option<(&mut filter::Trail, &AtomicBool)>,
+    ) -> Option<usize> {
+        let start = order.position[self.h.segment] as usize;
+        let cols = self.pic.ctbs;
+        self.resume_state(saved.as_ref())?;
+        let mut above = previous.take();
+        for at in start..order.blocks.len() {
+            let place = order.place(at, cols);
+            self.prepare_block(&place, at != start, clean, above.as_ref());
+            let done = self.decode_block(&place, &mut above, trail.is_some())?;
+            self.publish_block(place.row, &mut trail)?;
+            if done {
+                let used = self.r.position();
+                *saved = Some(self.snapshot(self.qp));
+                *previous = above;
+                return Some(used);
+            }
+            if order.ends_substream(at, place.tile, self.p.sync, cols)? && !self.r.terminate() {
+                return None;
+            }
+        }
+        None
+    }
+    fn resume_state(&mut self, saved: Option<&Saved>) -> Option<()> {
+        if self.h.dependent {
+            let last = saved?;
+            self.r.contexts = last.contexts;
+            self.r.rice = last.rice;
+            self.qp = last.qp
+        }
+        Some(())
+    }
+    fn snapshot(&self, qp: i32) -> Saved {
+        Saved {
+            contexts: self.r.contexts,
+            rice: self.r.rice,
+            qp,
+        }
+    }
+    fn prepare_block(
+        &mut self,
+        place: &Place,
+        restart: bool,
+        clean: [u8; context::COUNT],
+        above: Option<&Saved>,
+    ) {
+        let Place {
+            col,
+            row,
+            left,
+            right,
+            address,
+            tile,
+            enters,
+        } = *place;
+        self.tile = tile;
+        if enters || self.p.sync && col == left {
+            let inherit = self.inherits_row(enters, (col, row), right, address);
+            self.enter_row(restart, clean, if inherit { above } else { None });
+        }
+    }
+    fn decode_block(
+        &mut self,
+        place: &Place,
+        above: &mut Option<Saved>,
+        publishing: bool,
+    ) -> Option<bool> {
+        let (address, col, row) = (place.address, place.col, place.row);
+        let l = self.s.ctb;
+        if publishing && self.pic.slice.all()[address] != Canvas::NONE {
+            return None;
+        }
+        self.pic.slice.from(address)[0] = self.slice;
+        self.pic.tile[address] = place.tile;
+        self.offsets(col, row);
+        self.tree(col << l, row << l, l)?;
+        if self.p.sync && col == place.left + 1 {
+            *above = Some(self.snapshot(0));
+        }
+        let done = self.r.terminate();
+        if self.r.exhausted() {
+            self.pic.slice.from(address)[0] = Canvas::NONE;
+            return None;
+        }
+
+        Some(done)
+    }
+    fn publish_block(
+        &mut self,
+        row: usize,
+        trail: &mut Option<(&mut filter::Trail, &AtomicBool)>,
+    ) -> Option<()> {
+        if let Some((trail, stop)) = trail
+            && trail.step(row)
+        {
+            trail.advance(self.s, self.p, self.pic);
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+        }
+        Some(())
+    }
     fn enter_row(&mut self, restart: bool, clean: [u8; context::COUNT], above: Option<&Saved>) {
         if restart {
             self.r.restart(self.r.position())
@@ -263,9 +343,8 @@ impl Worker<'_> {
         (col, row): (usize, usize),
         right: usize,
         address: usize,
-        cols: usize,
     ) -> bool {
-        !enters && row > 0 && col + 1 < right && self.reaches(address - cols + 1)
+        !enters && row > 0 && col + 1 < right && self.reaches(address - self.pic.ctbs + 1)
     }
 }
 impl Order {
@@ -273,4 +352,20 @@ impl Order {
         let &(next, other) = self.blocks.get(at + 1)?;
         Some(other != tile || sync && next as usize % cols == self.tiles[other as usize][0])
     }
+}
+
+#[test]
+fn wavefront_and_tile_substreams_use_distinct_restart_rules() {
+    let order = Order {
+        blocks: vec![(0, 0), (1, 0), (4, 0), (2, 1)],
+        position: vec![],
+        tiles: vec![[0, 2, 0, 2], [2, 4, 0, 2]],
+    };
+    assert_eq!(order.ends_substream(0, 0, true, 4), Some(false));
+    assert_eq!(order.ends_substream(1, 0, true, 4), Some(true));
+    assert_eq!(order.ends_substream(1, 0, false, 4), Some(false));
+    assert_eq!(order.ends_substream(2, 0, false, 4), Some(true));
+    assert_eq!(order.ends_substream(3, 1, false, 4), None);
+    assert!(!order.place(2, 4).enters);
+    assert!(order.place(3, 4).enters);
 }

@@ -62,11 +62,9 @@ impl Slice {
     /// segment continues.
     pub fn parse<'a>(
         r: &mut Bits,
-        ty: usize,
+        (ty, prev, brief): (usize, i32, bool),
         sets: impl FnOnce(usize) -> Option<(&'a Sequence, &'a Parameters)>,
-        prev: i32,
         last: Option<&Slice>,
-        brief: bool,
     ) -> Option<Self> {
         let leading = r.flag()?;
         if (16..=23).contains(&ty) {
@@ -74,16 +72,19 @@ impl Slice {
         }
         let (s, p) = sets(r.ue()?)?;
         let count = s.w.div_ceil(1 << s.ctb) * s.h.div_ceil(1 << s.ctb);
-        let mut dependent = false;
-        let mut segment = 0;
-        if !leading {
-            dependent = p.dependent && r.flag()?;
-            segment = r.get(count.next_power_of_two().ilog2() as usize)?;
-            if segment == 0 || segment >= count {
-                return None;
-            }
+
+        let (segment, dependent) = Self::segment(r, leading, count, p.dependent)?;
+        let mut h = Self::start(segment, dependent, last)?;
+        if !dependent {
+            h.independent(r, (ty, prev, brief), s, p)?;
         }
-        let mut h = if dependent {
+        if !brief {
+            h.finish_header(r, p, count)?;
+        }
+        Some(h)
+    }
+    fn start(segment: usize, dependent: bool, last: Option<&Self>) -> Option<Self> {
+        Some(if dependent {
             Self {
                 segment,
                 dependent,
@@ -91,18 +92,27 @@ impl Slice {
                 ..last?.clone()
             }
         } else {
-            let mut h = Self {
+            Self {
                 segment,
                 first: segment,
                 shown: true,
                 ..Self::default()
-            };
-            h.independent(r, ty, s, p, prev, brief)?;
-            h
-        };
-        if brief {
-            return Some(h);
+            }
+        })
+    }
+    fn segment(r: &mut Bits, leading: bool, count: usize, allowed: bool) -> Option<(usize, bool)> {
+        let mut dependent = false;
+        let mut segment = 0;
+        if !leading {
+            dependent = allowed && r.flag()?;
+            segment = r.get(count.next_power_of_two().ilog2() as usize)?;
+            if segment == 0 || segment >= count {
+                return None;
+            }
         }
+        Some((segment, dependent))
+    }
+    fn finish_header(&mut self, r: &mut Bits, p: &Parameters, count: usize) -> Option<()> {
         if p.sync || p.tiles.is_some() {
             let n = r.ue()?;
             if n > 0 {
@@ -111,7 +121,7 @@ impl Slice {
                 }
                 let bits = r.ue()? + 1;
                 for _ in 0..n {
-                    h.offsets.push(1 + r.get(bits)?)
+                    self.offsets.push(1 + r.get(bits)?)
                 }
             }
         }
@@ -121,71 +131,76 @@ impl Slice {
         }
         // byte_alignment(): a one followed by zeros.
         let one = r.flag()?;
-        h.aligned = one && r.get(r.pos.wrapping_neg() % 8)? == 0;
-        Some(h)
+        self.aligned = one && r.get(r.pos.wrapping_neg() % 8)? == 0;
+        Some(())
     }
     fn independent(
         &mut self,
         r: &mut Bits,
-        ty: usize,
+        (ty, prev, brief): (usize, i32, bool),
         s: &Sequence,
         p: &Parameters,
-        prev: i32,
-        brief: bool,
     ) -> Option<()> {
-        let h = self;
-        r.skip(p.extra)?;
-        h.kind = r.ue()?;
-        h.qp = p.qp;
-        h.chroma = p.chroma;
-        h.disabled = p.disable;
-        h.beta = p.beta;
-        h.tc = p.tc;
-        if h.kind > 2 {
-            return None;
-        }
-        if p.output {
-            h.shown = r.flag()?
-        }
+        self.prefix(r, p)?;
         if !matches!(ty, 19 | 20) {
-            h.poc = Self::poc(r.get(s.bits)? as i32, s.bits, prev)?;
+            self.poc = Self::poc(r.get(s.bits)? as i32, s.bits, prev)?;
             if brief {
                 return Some(());
             }
-            h.short_term(r, s)?;
-            h.long_term(r, s)?;
-            h.temporal = s.temporal && r.flag()?;
+            self.short_term(r, s)?;
+            self.long_term(r, s)?;
+            self.temporal = s.temporal && r.flag()?;
         }
         if brief {
             return Some(());
         }
         if s.sao {
-            h.sao[0] = r.flag()?;
-            h.sao[1] = s.format != 0 && r.flag()?
+            self.sao[0] = r.flag()?;
+            self.sao[1] = s.format != 0 && r.flag()?
         }
+        self.prediction(r, s, p)?;
+        self.filters(r, s, p)
+    }
+    fn prefix(&mut self, r: &mut Bits, p: &Parameters) -> Option<()> {
+        r.skip(p.extra)?;
+        self.kind = r.ue()?;
+        self.qp = p.qp;
+        self.chroma = p.chroma;
+        self.disabled = p.disable;
+        self.beta = p.beta;
+        self.tc = p.tc;
+        if self.kind > 2 {
+            return None;
+        }
+        if p.output {
+            self.shown = r.flag()?
+        }
+        Some(())
+    }
+    fn prediction(&mut self, r: &mut Bits, s: &Sequence, p: &Parameters) -> Option<()> {
         let mut swap = false;
-        if h.kind < 2 {
-            h.active_lists(r, p)?;
-            h.mvd_zero = h.kind == 0 && r.flag()?;
+        if self.kind < 2 {
+            self.active_lists(r, p)?;
+            self.mvd_zero = self.kind == 0 && r.flag()?;
             swap = p.init && r.flag()?;
 
-            h.collocated_reference(r)?;
-            if p.weight[1 - h.kind] {
-                h.weigh(r, s)?
+            self.collocated_reference(r)?;
+            if p.weight[1 - self.kind] {
+                self.weigh(r, s)?
             }
-            h.merge = 5usize.checked_sub(r.ue()?)?;
-            if h.merge == 0 {
+            self.merge = 5usize.checked_sub(r.ue()?)?;
+            if self.merge == 0 {
                 return None;
             }
         }
-        h.init = if h.kind == 2 {
+        self.init = if self.kind == 2 {
             0
         } else if swap {
-            1 + h.kind
+            1 + self.kind
         } else {
-            2 - h.kind
+            2 - self.kind
         };
-        h.filters(r, s, p)
+        Some(())
     }
 }
 
@@ -206,19 +221,7 @@ impl Slice {
     fn short_term(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
         let h = self;
         let set = if !r.flag()? {
-            let from = r.pos;
-            if !s.sets.is_empty() {
-                let mut r = Bits::new(r.data);
-                r.pos = from;
-                if r.flag()? {
-                    let offset = r.ue()?;
-                    let base = s.sets.len().checked_sub(offset + 1)?;
-                    h.set_base = s.sets[base].len()
-                }
-            }
-            let set = short(r, &s.sets, true)?;
-            h.set_bits = r.pos - from;
-            set
+            h.explicit_set(r, s)?
         } else {
             let i = if s.sets.len() < 2 {
                 0
@@ -238,55 +241,62 @@ impl Slice {
 
         Some(())
     }
-    fn long_term(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
-        let h = self;
-        if let Some(list) = &s.long {
-            let known = if list.is_empty() { 0 } else { r.ue()? };
-            let extra = r.ue()?;
-            if known > 32 || extra > 32 {
-                return None;
-            }
-            let mut cycle = 0i32;
-            for i in 0..known + extra {
-                let (lsb, used) = if i < known {
-                    *list.get(if list.len() > 1 {
-                        r.get(list.len().next_power_of_two().ilog2() as usize)?
-                    } else {
-                        0
-                    })?
-                } else {
-                    (r.get(s.bits)? as i32, r.flag()?)
-                };
-                if i == 0 || i == known {
-                    cycle = 0
-                }
-                let full = r.flag()?;
-                if full {
-                    cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?;
-                }
-                let size = 1i32 << s.bits;
-                h.named.push(if full {
-                    Named {
-                        poc: h
-                            .poc
-                            .checked_sub(cycle.checked_mul(size)?)?
-                            .checked_sub((h.poc & (size - 1)) - lsb)?,
-                        mask: None,
-                        used,
-                        long: true,
-                    }
-                } else {
-                    Named {
-                        poc: lsb,
-                        mask: Some(size - 1),
-                        used,
-                        long: true,
-                    }
-                })
+
+    fn explicit_set(&mut self, r: &mut Bits, s: &Sequence) -> Option<Vec<Delta>> {
+        let from = r.pos;
+        if !s.sets.is_empty() {
+            let mut r = Bits::new(r.data);
+            r.pos = from;
+            if r.flag()? {
+                let offset = r.ue()?;
+                let base = s.sets.len().checked_sub(offset + 1)?;
+                self.set_base = s.sets[base].len()
             }
         }
+        let set = short(r, &s.sets, true)?;
+        self.set_bits = r.pos - from;
+        Some(set)
+    }
+    fn long_term(&mut self, r: &mut Bits, s: &Sequence) -> Option<()> {
+        let h = self;
+        let Some(list) = &s.long else { return Some(()) };
+        let known = if list.is_empty() { 0 } else { r.ue()? };
+        let extra = r.ue()?;
+        if known > 32 || extra > 32 {
+            return None;
+        }
+        let mut cycle = 0i32;
+        for i in 0..known + extra {
+            let (lsb, used) = Self::reference_lsb(r, list, s.bits, i < known)?;
+            if i == 0 || i == known {
+                cycle = 0
+            }
+            let full = r.flag()?;
+            if full {
+                cycle = cycle.checked_add(i32::try_from(r.ue()?).ok()?)?;
+            }
+            let size = 1i32 << s.bits;
 
+            h.named
+                .push(Named::long(h.poc, (lsb, used), (size, cycle), full)?);
+        }
         Some(())
+    }
+    fn reference_lsb(
+        r: &mut Bits,
+        list: &[(i32, bool)],
+        bits: usize,
+        known: bool,
+    ) -> Option<(i32, bool)> {
+        Some(if known {
+            *list.get(if list.len() > 1 {
+                r.get(list.len().next_power_of_two().ilog2() as usize)?
+            } else {
+                0
+            })?
+        } else {
+            (r.get(bits)? as i32, r.flag()?)
+        })
     }
     fn active_lists(&mut self, r: &mut Bits, p: &Parameters) -> Option<()> {
         let h = self;
@@ -330,16 +340,19 @@ impl Slice {
             }
         }
         h.chroma_offsets = !p.chroma_list.is_empty() && r.flag()?;
+        h.deblocking(r, p)
+    }
+    fn deblocking(&mut self, r: &mut Bits, p: &Parameters) -> Option<()> {
         if p.override_filter && r.flag()? {
-            h.disabled = r.flag()?;
-            if !h.disabled {
-                h.beta = 2 * r.se()?;
-                h.tc = 2 * r.se()?
+            self.disabled = r.flag()?;
+            if !self.disabled {
+                self.beta = 2 * r.se()?;
+                self.tc = 2 * r.se()?
             }
         }
-        h.across = p.across;
-        if p.across && (!h.disabled || h.sao.contains(&true)) {
-            h.across = r.flag()?
+        self.across = p.across;
+        if p.across && (!self.disabled || self.sao.contains(&true)) {
+            self.across = r.flag()?
         }
 
         Some(())
@@ -360,37 +373,83 @@ impl Slice {
             let n = self.count[i];
             let flags = [r.get(n)?, if s.format == 0 { 0 } else { r.get(n)? }];
             for j in 0..n {
-                let mut weights = [(0, 0); 3];
-                let half = |c: usize| {
-                    if s.range.offsets {
-                        1 << (s.depth[c] - 1)
-                    } else {
-                        128
-                    }
-                };
-                for (c, out) in weights.iter_mut().enumerate() {
-                    let k = c.min(1);
-                    let shift = self.denom[k];
-                    let mut w = 1 << shift;
-                    let mut off = 0;
-                    if flags[k] & (1 << (n - 1 - j)) != 0 {
-                        let half = half(k);
-                        let delta = r.se()?;
-                        off = r.se()?;
-                        if !(-128..128).contains(&delta) || !(-4 * half..4 * half).contains(&off) {
-                            return None;
-                        }
-                        w += delta;
-                        if c > 0 {
-                            off = (off + half - ((half * w) >> shift)).clamp(-half, half - 1)
-                        }
-                    }
-                    let scale = if s.range.offsets { 0 } else { s.depth[k] - 8 };
-                    *out = (w, off << scale);
-                }
+                let mask = 1 << (n - 1 - j);
+                let weights = self.reference_weights(r, s, flags, mask)?;
                 self.weights[i].push(weights)
             }
         }
         Some(())
     }
+
+    fn reference_weights(
+        &self,
+        r: &mut Bits,
+        s: &Sequence,
+        flags: [usize; 2],
+        mask: usize,
+    ) -> Option<[(i32, i32); 3]> {
+        let mut weights = [(0, 0); 3];
+        for (c, out) in weights.iter_mut().enumerate() {
+            let k = c.min(1);
+            let shift = self.denom[k];
+            let mut w = 1 << shift;
+            let mut off = 0;
+            if flags[k] & mask != 0 {
+                let half = Self::half(s, k);
+                let delta = r.se()?;
+                off = r.se()?;
+                if !(-128..128).contains(&delta) || !(-4 * half..4 * half).contains(&off) {
+                    return None;
+                }
+                w += delta;
+                if c > 0 {
+                    off = (off + half - ((half * w) >> shift)).clamp(-half, half - 1)
+                }
+            }
+            let scale = if s.range.offsets { 0 } else { s.depth[k] - 8 };
+            *out = (w, off << scale);
+        }
+        Some(weights)
+    }
+    fn half(s: &Sequence, c: usize) -> i32 {
+        if s.range.offsets {
+            1 << (s.depth[c] - 1)
+        } else {
+            128
+        }
+    }
+}
+impl Named {
+    fn long(
+        poc: i32,
+        (lsb, used): (i32, bool),
+        (size, cycle): (i32, i32),
+        full: bool,
+    ) -> Option<Self> {
+        Some(if full {
+            Named {
+                poc: poc
+                    .checked_sub(cycle.checked_mul(size)?)?
+                    .checked_sub((poc & (size - 1)) - lsb)?,
+                mask: None,
+                used,
+                long: true,
+            }
+        } else {
+            Named {
+                poc: lsb,
+                mask: Some(size - 1),
+                used,
+                long: true,
+            }
+        })
+    }
+}
+#[test]
+fn long_term_cycles_include_the_current_lsb_and_check_signed_overflow() {
+    let r = Named::long(33, (15, true), (16, 1), true).unwrap();
+    assert_eq!((r.poc, r.mask, r.used, r.long), (31, None, true, true));
+    let masked = Named::long(33, (15, false), (16, 1), false).unwrap();
+    assert_eq!((masked.poc, masked.mask), (15, Some(15)));
+    assert!(Named::long(0, (0, true), (16, i32::MAX), true).is_none());
 }

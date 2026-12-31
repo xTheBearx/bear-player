@@ -34,50 +34,55 @@ fn raw_or_web(upper: [u8; 4]) -> Codec {
         | b"HDYC" | b"Y42T" | b"YV16" | b"YVYU" | b"NV21" | b"Y422" | b"V210" | b"UYNV"
         | b"YUNV" | b"Y42B" | b"I422" | b"422P" | b"YV24" | b"I444" | b"444P" | b"Y41B"
         | b"P010" | b"P210" | b"Y8  " => Codec::Raw(upper),
-        [0, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
-        [3, 0, 0, 0] => Codec::Raw([0; 4]),
 
+        [0 | 3, 0, 0, 0] | b"DIB " | b"RGB " | b"RAW " => Codec::Raw([0; 4]),
         _ => mpeg4_or_capture(upper),
     }
 }
+
+const PART2_TAGS: &[[u8; 4]] = &[
+    *b"XVID",
+    *b"DIVX",
+    *b"DX50",
+    *b"FMP4",
+    *b"MP4V",
+    *b"MP4S",
+    *b"3IV2",
+    *b"RMP4",
+    *b"M4S2",
+    *b"XVIX",
+    *b"UMP4",
+    *b"SIPP",
+    *b"ZMP4",
+    *b"SMP4",
+    *b"SEDG",
+    *b"DM4V",
+    *b"DIGI",
+    *b"INMC",
+    *b"BLZ0",
+    *b"DXGM",
+    *b"EPHV",
+    *b"EM4A",
+    *b"M4CC",
+    *b"MVXM",
+    *b"PM4V",
+    *b"NDIG",
+    *b"FFDS",
+    *b"FVFW",
+    *b"WAWV",
+    *b"DYM4",
+    *b"FMVD",
+    *b"HDX4",
+    *b"LMP4",
+    *b"VSPX",
+    *b"WV1F",
+    [4, 0, 0, 0],
+];
 fn mpeg4_or_capture(upper: [u8; 4]) -> Codec {
+    if PART2_TAGS.contains(&upper) {
+        return Codec::Mpeg4(Flavour::Mpeg4(upper));
+    }
     match &upper {
-        b"XVID"
-        | b"DIVX"
-        | b"DX50"
-        | b"FMP4"
-        | b"MP4V"
-        | b"MP4S"
-        | b"3IV2"
-        | b"RMP4"
-        | b"M4S2"
-        | b"XVIX"
-        | b"UMP4"
-        | b"SIPP"
-        | b"ZMP4"
-        | b"SMP4"
-        | b"SEDG"
-        | b"DM4V"
-        | b"DIGI"
-        | b"INMC"
-        | b"BLZ0"
-        | b"DXGM"
-        | b"EPHV"
-        | b"EM4A"
-        | b"M4CC"
-        | b"MVXM"
-        | b"PM4V"
-        | b"NDIG"
-        | b"FFDS"
-        | b"FVFW"
-        | b"WAWV"
-        | b"DYM4"
-        | b"FMVD"
-        | b"HDX4"
-        | b"LMP4"
-        | b"VSPX"
-        | b"WV1F"
-        | [4, 0, 0, 0] => Codec::Mpeg4(Flavour::Mpeg4(upper)),
         b"H263" | b"S263" | b"U263" | b"M263" | b"L263" | b"LSVX" | b"T263" | b"VX1K" | b"ZYGO"
         | b"ILVR" | b"X263" => Codec::Mpeg4(Flavour::H263(upper)),
         b"I263" => Codec::Mpeg4(Flavour::Intel),
@@ -87,6 +92,8 @@ fn mpeg4_or_capture(upper: [u8; 4]) -> Codec {
         b"MP43" | b"MPG3" | b"DIV3" | b"DIV4" | b"DIV5" | b"DIV6" | b"DVX1" | b"DVX3" | b"AP41"
         | b"AP40" | b"COL0" | b"COL1" => Codec::Mpeg4(Flavour::Microsoft(3)),
 
+        b"WMV1" => Codec::Mpeg4(Flavour::Microsoft(4)),
+        b"WMV2" => Codec::Mpeg4(Flavour::Microsoft(5)),
         _ => capture(upper),
     }
 }
@@ -109,8 +116,6 @@ fn legacy(upper: [u8; 4]) -> Codec {
     match &upper {
         b"CVID" => name("Cinepak"),
         b"IV31" | b"IV32" | b"IV41" | b"IV50" => name("Indeo"),
-        b"WMV1" => Codec::Mpeg4(Flavour::Microsoft(4)),
-        b"WMV2" => Codec::Mpeg4(Flavour::Microsoft(5)),
         b"MSVC" | b"CRAM" | b"WHAM" => name("Microsoft Video 1"),
         b"MRLE" | [1..=2, 0, 0, 0] => name("Microsoft RLE"),
         b"MAGY" | b"M8RG" | b"M8Y0" => name("MagicYUV"),
@@ -128,14 +133,19 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
     padded.resize(padded.len().max(18), 0);
     let format = wave_format(&padded)?;
     let tail = format.get(18..).unwrap_or_default().to_vec();
+
+    let tag = short(&format, 0)?;
+    if matches!(tag, 1 | 2 | 3 | 6 | 7 | 0x11) {
+        return Some(match pcm::Format::wave(&padded) {
+            Some(p) => (Codec::Pcm, tail, Some(p)),
+            None => (Codec::Other("Unusual PCM".into()), tail, None),
+        });
+    }
+    Some((audio_codec(tag), tail, None))
+}
+fn audio_codec(tag: usize) -> Codec {
     let name = |s: &str| Codec::Other(s.into());
-    let codec = match short(&format, 0)? {
-        1 | 2 | 3 | 6 | 7 | 0x11 => {
-            return Some(match pcm::Format::wave(&padded) {
-                Some(p) => (Codec::Pcm, tail, Some(p)),
-                None => (name("Unusual PCM"), tail, None),
-            });
-        }
+    match tag {
         0x50 | 0x55 => Codec::Mpa,
         0x2000 => Codec::Dolby,
         0xff | 0x1600 | 0x706d | 0xa106 | 0x4143 => Codec::Aac,
@@ -145,8 +155,7 @@ pub fn sound(f: &[u8]) -> Option<(Codec, Vec<u8>, Option<pcm::Format>)> {
         0x160..=0x163 | 10 => name("Windows Media Audio"),
         0x674f..=0x6771 => name("Vorbis in AVI"),
         _ => name("Unknown audio"),
-    };
-    Some((codec, tail, None))
+    }
 }
 pub(super) fn guess(b: &[u8]) -> Option<Track> {
     if let Some(codec) = crate::camera::guess(b) {
@@ -165,6 +174,10 @@ pub(super) fn guess(b: &[u8]) -> Option<Track> {
             "recovered",
         ));
     }
+
+    guess_nal(b)
+}
+fn guess_nal(b: &[u8]) -> Option<Track> {
     if b.starts_with(&[0, 0, 1]) || b.starts_with(&[0, 0, 0, 1]) {
         let codec = if raw::is_hevc(b) {
             Codec::Hevc
@@ -183,10 +196,8 @@ fn shape(b: &[u8]) -> Option<f64> {
     let (cols, rows) = (le(b, 24)?, le(b, 28)?);
     (w * h * cols * rows > 0).then(|| (w * rows) as f64 / (h * cols) as f64)
 }
-pub(super) fn describe(b: &[u8]) -> Option<(Track, State)> {
-    let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
-    let h = find(b"strh")?;
-    let f = find(b"strf")?;
+
+fn timing(h: &[u8]) -> Option<State> {
     let mut s = State {
         scale: (le(h, 20)? as f64).max(1.),
         rate: (le(h, 24)? as f64).max(1.),
@@ -202,51 +213,65 @@ pub(super) fn describe(b: &[u8]) -> Option<(Track, State)> {
     if start < 3600. {
         s.start = start
     }
+
+    Some(s)
+}
+fn video_track(s: &mut State, f: &[u8], vprp: Option<&[u8]>) -> Option<Track> {
+    let (codec, private) = picture(f)?;
+    let four = String::from_utf8_lossy(f.get(16..20)?).replace('\0', "");
+    let mut t = Track::new(codec, four);
+    t.private = private;
+    if matches!(t.codec, Codec::Raw(_)) {
+        // Bit depth, row order and palette are needed for display.
+        t.private = f.to_vec()
+    }
+    let height = le(f, 8)? as u32 as i32;
+    t.size = [le(f, 4)?, height.unsigned_abs() as usize];
+    t.shape = vprp.and_then(shape);
+    t.bits = short(f, 14)?;
+    t.fps = s.rate / s.scale;
+    if !(0.01..=1000.).contains(&t.fps) {
+        t.fps = 25.;
+        (s.rate, s.scale) = (25., 1.)
+    }
+
+    Some(t)
+}
+fn audio_track(s: &mut State, f: &[u8]) -> Option<Track> {
+    let (codec, private, format) = sound(f)?;
+    let mut t = Track::new(codec, format!("{:#06x}", short(f, 0)?));
+    t.private = private;
+    t.pcm = format;
+    t.channels = short(f, 2)?;
+    t.rate = le(f, 4)?;
+    t.bits = short(f, 14)?;
+    s.average = le(f, 8)?;
+    if t.pcm.is_some() || s.size == 1 && s.average == 0 {
+        s.size = s.size.max(1);
+        if let Some(p) = &t.pcm {
+            s.average = p.stride * p.rate / p.unit.max(1)
+        }
+    }
+
+    Some(t)
+}
+pub(super) fn describe(b: &[u8]) -> Option<(Track, State)> {
+    let find = |key: &[u8]| crate::chunks(b, false).find(|c| c.0 == key).map(|c| c.1);
+    let h = find(b"strh")?;
+    let f = find(b"strf")?;
+
+    let mut s = timing(h)?;
     let kind = h.get(..4)?;
     let mut t = match kind {
-        b"vids" => {
-            let (codec, private) = picture(f)?;
-            let four = String::from_utf8_lossy(f.get(16..20)?).replace('\0', "");
-            let mut t = Track::new(codec, four);
-            t.private = private;
-            if matches!(t.codec, Codec::Raw(_)) {
-                // Bit depth, row order and palette are needed for display.
-                t.private = f.to_vec()
-            }
-            let height = le(f, 8)? as u32 as i32;
-            t.size = [le(f, 4)?, height.unsigned_abs() as usize];
-            t.shape = find(b"vprp").and_then(shape);
-            t.bits = short(f, 14)?;
-            t.fps = s.rate / s.scale;
-            if !(0.01..=1000.).contains(&t.fps) {
-                t.fps = 25.;
-                (s.rate, s.scale) = (25., 1.)
-            }
-            t
-        }
+        b"vids" => video_track(&mut s, f, find(b"vprp"))?,
         // Frames of a tape with their sound.
         b"iavs" => {
             let mut t = Track::new(Codec::Dv, "iavs");
             t.fps = s.rate / s.scale;
             t
         }
-        b"auds" => {
-            let (codec, private, format) = sound(f)?;
-            let mut t = Track::new(codec, format!("{:#06x}", short(f, 0)?));
-            t.private = private;
-            t.pcm = format;
-            t.channels = short(f, 2)?;
-            t.rate = le(f, 4)?;
-            t.bits = short(f, 14)?;
-            s.average = le(f, 8)?;
-            if t.pcm.is_some() || s.size == 1 && s.average == 0 {
-                s.size = s.size.max(1);
-                if let Some(p) = &t.pcm {
-                    s.average = p.stride * p.rate / p.unit.max(1)
-                }
-            }
-            t
-        }
+
+        b"auds" => audio_track(&mut s, f)?,
         _ => Track::new(
             Codec::Other(match kind {
                 b"txts" => "Subtitles".into(),
@@ -275,4 +300,12 @@ fn bitmap_tags_keep_their_private_data_conventions() {
     assert_eq!(header(b"APCH"), (Codec::Prores, b"apch".to_vec()));
     assert_eq!(header(b"vp31"), (Codec::Theora, b"VP3".to_vec()));
     assert!(picture(&[0; 19]).is_none());
+}
+
+#[test]
+fn part_two_aliases_preserve_the_original_bitmap_tag() {
+    assert_eq!(PART2_TAGS.len(), 36);
+    for &tag in PART2_TAGS {
+        assert!(matches!(raw_or_web(tag),Codec::Mpeg4(Flavour::Mpeg4(name)) if name==tag));
+    }
 }

@@ -12,9 +12,7 @@ impl Core {
     /// The same from the extension substream.
     pub(super) fn widen_sets(&mut self, b: &mut Bits) -> Option<()> {
         let start = b.pos;
-        if b.get(32)? != 0x1d95f262 {
-            return None;
-        }
+        (b.get(32)? == 0x1d95f262).then_some(())?;
         let head = start + 8 * (b.get(6)? + 1);
         b.intact(start + 32, head)?;
         let revision = b.get(4).filter(|v| (1..=8).contains(v))?;
@@ -48,6 +46,33 @@ impl Core {
         set: Option<bool>,
         n: usize,
     ) -> Option<()> {
+        let base = self.high_channels.len();
+        let (fine, from) = self.wide_header(b, revision, set, n)?;
+        let h = self.header.as_ref()?;
+        let mut wide = Wide {
+            h,
+            base,
+            from,
+            fine,
+            list: &mut self.high_channels,
+            field: self.high.get_or_insert_with(|| Field::new(64)),
+            seed: &mut self.seed,
+        };
+        let mut at = 0;
+        for &parts in &self.parts[..self.subframes] {
+            wide.subframe(b, parts, at)?;
+            at += 8 * parts;
+        }
+        wide.field.settle(wide.list, base, from, h.blocks);
+        Some(())
+    }
+    fn wide_header(
+        &mut self,
+        b: &mut Bits,
+        revision: usize,
+        set: Option<bool>,
+        n: usize,
+    ) -> Option<(bool, usize)> {
         let h = self.header.as_ref()?;
         let base = self.high_channels.len();
         let end = Self::limit(b, set)?;
@@ -64,24 +89,7 @@ impl Core {
             None if h.crc => b.skip(16)?,
             None => (),
         }
-        let field = self.high.get_or_insert_with(|| Field::new(64));
-
-        let mut wide = Wide {
-            h,
-            base,
-            from,
-            fine,
-            list: &mut self.high_channels,
-            field,
-            seed: &mut self.seed,
-        };
-        let mut at = 0;
-        for &parts in &self.parts[..self.subframes] {
-            wide.subframe(b, parts, at)?;
-            at += 8 * parts;
-        }
-        wide.field.settle(wide.list, base, from, h.blocks);
-        Some(())
+        Some((fine, from))
     }
 
     fn limit(b: &mut Bits, set: Option<bool>) -> Option<Option<usize>> {
@@ -131,6 +139,23 @@ struct Wide<'a> {
     field: &'a mut Field,
     seed: &'a mut u32,
 }
+impl Channel {
+    fn wide_quantizers(&mut self, b: &mut Bits, from: usize, fine: bool) -> Option<()> {
+        let mut v = 0;
+        for k in from..self.bands {
+            if self.allocation_book < 7 {
+                let size = if fine { 7 } else { 5 };
+                v += b.prefix(bits::samples(size, self.allocation_book))?
+            } else {
+                v = b.number(if fine { 4 } else { 3 })?
+            }
+            let most = if fine { 15 } else { 7 };
+            self.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= most)?
+        }
+        Some(())
+    }
+}
+
 impl Wide<'_> {
     fn subframe(&mut self, b: &mut Bits, parts: usize, at: usize) -> Option<()> {
         let (base, from) = (self.base, self.from);
@@ -143,7 +168,7 @@ impl Wide<'_> {
                 return None;
             }
         }
-        self.field.finish(self.list, base, from, at, n);
+        self.field.finish(self.list, base, from, at..at + n);
         Some(())
     }
     fn parameters(&mut self, b: &mut Bits) -> Option<()> {
@@ -151,17 +176,7 @@ impl Wide<'_> {
         let list = &mut *self.list;
         predictors(b, &mut list[base..], from)?;
         for ch in &mut list[base..] {
-            let mut v = 0;
-            for k in from..ch.bands {
-                if ch.allocation_book < 7 {
-                    let size = if fine { 7 } else { 5 };
-                    v += b.prefix(bits::samples(size, ch.allocation_book))?
-                } else {
-                    v = b.number(if fine { 4 } else { 3 })?
-                }
-                let most = if fine { 15 } else { 7 };
-                ch.quantizers[k] = u8::try_from(v).ok().filter(|&v| v <= most)?
-            }
+            ch.wide_quantizers(b, from, fine)?;
         }
         for ch in &mut list[base..] {
             let mut index = 0;
@@ -184,17 +199,20 @@ impl Wide<'_> {
                 match ch.quantizers[k] {
                     0 if scale > 1 => Self::noise(self.seed, out, scale),
                     0 => out.fill(0),
-                    1 => {
-                        for out in out.chunks_mut(16) {
-                            shape(b, scale, out)?
-                        }
-                    }
+                    1 => Self::read_shapes(b, scale, out)?,
                     _ => (),
                 }
             }
         }
         Some(())
     }
+    fn read_shapes(b: &mut Bits, scale: i32, out: &mut [i32]) -> Option<()> {
+        for chunk in out.chunks_mut(16) {
+            shape(b, scale, chunk)?
+        }
+        Some(())
+    }
+
     fn noise(seed: &mut u32, out: &mut [i32], scale: i32) {
         // Noise in place of an empty band.
         for v in out {
@@ -217,7 +235,7 @@ impl Wide<'_> {
                 if q > 1 {
                     samples(b, q - 1, &ch.books, &mut x)?;
                     let out = &mut self.field.band(c, k)[PAST + at..][..8];
-                    restore(&x, steps[q - 1], ch.scales[k][0], false, out)
+                    restore::<false>(&x, steps[q - 1], ch.scales[k][0], out)
                 }
             }
         }

@@ -15,6 +15,10 @@ impl Framer {
             }
             return Some(());
         }
+
+        self.part2_picture(from, end, shot)
+    }
+    fn part2_picture(&mut self, from: u64, end: u64, shot: Option<Shot>) -> Option<()> {
         let index = self.units.len();
         let start = self.open.take().unwrap_or(from);
         let s = shot.unwrap_or(Shot {
@@ -29,11 +33,7 @@ impl Framer {
         let hidden = s.empty || !s.reference && m.refs < 2;
         if s.reference {
             m.refs += 1;
-            if let Some(p) = m.pending.replace(index)
-                && let Some(u) = self.units.get_mut(p)
-            {
-                u.order = 2 * index as i64 - 1
-            }
+            self.pending_reference(index);
         }
         self.add(start..end, s.key, hidden, 2 * index as i64)?;
         if s.reference {
@@ -109,6 +109,25 @@ impl Framer {
         let index = self.units.len();
         let key = kind == 1;
         let entry = key && std::mem::take(&mut m.sequence);
+
+        let hidden = self.mpeg_visibility(kind, key, index);
+        let start = self.open.take().unwrap_or(from);
+        self.add(start..end, entry || key, hidden, 2 * index as i64)?;
+        if kind != 3 {
+            self.units[index].order = i64::MAX
+        }
+        Some(())
+    }
+
+    fn pending_reference(&mut self, index: usize) {
+        if let Some(p) = self.mpeg.pending.replace(index)
+            && let Some(u) = self.units.get_mut(p)
+        {
+            u.order = 2 * index as i64 - 1
+        }
+    }
+    fn mpeg_visibility(&mut self, kind: usize, key: bool, index: usize) -> bool {
+        let m = &mut self.mpeg;
         let broken = self.broken || self.marks.iter().any(|m| m.2);
         if broken {
             m.refs = 0
@@ -122,18 +141,11 @@ impl Framer {
             if key || m.refs > 0 {
                 m.refs += 1
             }
-            if let Some(p) = m.pending.replace(index)
-                && let Some(u) = self.units.get_mut(p)
-            {
-                u.order = 2 * index as i64 - 1
-            }
+
+            self.pending_reference(index);
         }
-        let start = self.open.take().unwrap_or(from);
-        self.add(start..end, entry || key, hidden, 2 * index as i64)?;
-        if kind != 3 {
-            self.units[index].order = i64::MAX
-        }
-        Some(())
+
+        hidden
     }
 }
 fn second_field(m: &Mpeg, kind: usize, count: usize, has_units: bool) -> bool {

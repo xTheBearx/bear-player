@@ -276,7 +276,7 @@ impl Worker<'_> {
             c.depth[i] = depth as u8;
             c.modes[i] = 1;
         });
-        self.pic.mark(x, y, n, n, Canvas::UNITS);
+        self.pic.mark([x, y, n, n], Canvas::UNITS);
         let mut residual = !skip;
         let mut limit = s.max_split[0];
         self.state.split = false;

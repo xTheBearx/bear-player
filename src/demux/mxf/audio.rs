@@ -30,18 +30,27 @@ pub(super) fn sound(input: &mut Input, f: &Found, e: &Entry) -> Option<Vec<Track
         return compressed(input, s, e, t);
     }
     t.bits = bits;
+
+    Some(voices(input.len, s, e, (digital, t)))
+}
+fn voices(end: u64, s: &Stream, e: &Entry, (digital, mut t): (bool, Track)) -> Vec<Track> {
     let channels = t.channels;
     let (pairs, format) = formats(&t, e, digital);
     let Some(first) = format(0) else {
         t.codec = Codec::Other("Unusual PCM".into());
-        return Some(vec![t]);
+        return vec![t];
     };
     let stride = first.stride as u64;
     t.pcm = Some(first);
 
-    samples(input.len, s, e, &mut t, (digital, stride));
+    let pcm = Samples {
+        end,
+        digital,
+        stride,
+    };
+    pcm.read(s, e, &mut t);
     if !pairs || channels < 3 {
-        return Some(vec![t]);
+        return vec![t];
     }
     let list = (0..channels).step_by(2).filter_map(|i| {
         let mut t = t.clone();
@@ -50,7 +59,7 @@ pub(super) fn sound(input: &mut Input, f: &Found, e: &Entry) -> Option<Vec<Track
         t.name = format!("Channels {} and {}", i + 1, i + 2);
         Some(t)
     });
-    Some(list.collect())
+    list.collect()
 }
 
 fn description(s: &Stream, e: &Entry) -> (Track, bool, usize) {
@@ -130,32 +139,56 @@ fn formats(
             pcm::Format::new(rate, size * 8, tag, big, mix::wave_order(channels))
         }
     };
-
     (pairs, format)
 }
-fn samples(end: u64, s: &Stream, e: &Entry, t: &mut Track, (digital, stride): (bool, u64)) {
-    let rate = t.rate;
-    let clip = clipped(e, s) && !digital;
-    // A length of about 40 ms, so that jumps are quick.
-    let step = (rate as u64 / 25).max(1) * stride;
-    let mut done = 0;
-    for p in &s.pieces {
-        let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
-        if digital {
-            at += 4
+
+struct Samples {
+    end: u64,
+    digital: bool,
+    stride: u64,
+}
+impl Samples {
+    fn read(&self, s: &Stream, e: &Entry, t: &mut Track) {
+        let Self {
+            end,
+            digital,
+            stride,
+        } = *self;
+        let rate = t.rate;
+        let clip = clipped(e, s) && !digital;
+        // A length of about 40 ms, so that jumps are quick.
+        let step = (rate as u64 / 25).max(1) * stride;
+        let mut done = 0;
+        for p in &s.pieces {
+            let (mut at, stop) = (p.pos, (p.pos + p.size).min(end));
+            if digital {
+                at += 4
+            }
+            let mut time = units(e, p.unit);
+            if clip {
+                time = done as f64 / stride as f64 / rate as f64;
+                done += p.size
+            }
+
+            self.append(
+                t,
+                at..stop,
+                (time, p.broken),
+                if clip { step } else { u64::MAX },
+            );
         }
-        let mut time = units(e, p.unit);
-        if clip {
-            time = done as f64 / stride as f64 / rate as f64;
-            done += p.size
-        }
-        let mut broken = p.broken;
+    }
+    fn append(
+        &self,
+        t: &mut Track,
+        range: Range<u64>,
+        (mut time, mut broken): (f64, bool),
+        step: u64,
+    ) {
+        let (stride, rate) = (self.stride, t.rate);
+        let (mut at, stop) = (range.start, range.end);
         while at + stride <= stop {
-            let n = if clip {
-                (stop - at).min(step) / stride * stride
-            } else {
-                (stop - at) / stride * stride
-            };
+            let n = (stop - at).min(step) / stride * stride;
             if n > 1 << 26 || t.packets.len() > COUNT {
                 break;
             }
@@ -214,21 +247,24 @@ pub(super) fn pair(tracks: Vec<Track>) -> Vec<Track> {
             out.push(t);
             continue;
         };
-        let mut chunks = Vec::with_capacity(2 * list.len());
-        let mut base = 0;
-        let first = &mut out[i];
-        first.packets.clear();
-        for (mut p, q) in list {
-            chunks.push((base, p.pos, p.size));
-            chunks.push((base + p.size as u64, q.pos, p.size));
-            (p.pos, p.size) = (base, 2 * p.size);
-            base += p.size as u64;
-            first.packets.push(p)
-        }
-        first.joined = Some(Joined::Chunks(chunks));
-        first.pcm = first.pcm.take().map(pcm::Format::split);
-        first.channels = 2;
-        first.name = format!("Channels {} and {}", voices - 1, voices)
+
+        join_voices(&mut out[i], voices, list);
     }
     out
+}
+fn join_voices(first: &mut Track, voices: usize, list: Vec<(Packet, Packet)>) {
+    let mut chunks = Vec::with_capacity(2 * list.len());
+    let mut base = 0;
+    first.packets.clear();
+    for (mut p, q) in list {
+        chunks.push((base, p.pos, p.size));
+        chunks.push((base + p.size as u64, q.pos, p.size));
+        (p.pos, p.size) = (base, 2 * p.size);
+        base += p.size as u64;
+        first.packets.push(p)
+    }
+    first.joined = Some(Joined::Chunks(chunks));
+    first.pcm = first.pcm.take().map(pcm::Format::split);
+    first.channels = 2;
+    first.name = format!("Channels {} and {}", voices - 1, voices)
 }

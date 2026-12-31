@@ -25,6 +25,7 @@ pub(super) fn details(layout: &mut Layout, b: &[u8]) {
         items(layout, meta)
     }
 }
+
 fn label(key: &[u8]) -> &'static str {
     match key {
         b"\xa9nam" => "Title",
@@ -36,6 +37,12 @@ fn label(key: &[u8]) -> &'static str {
         b"\xa9cmt" => "Comment",
         b"\xa9gen" => "Genre",
         b"\xa9wrt" => "Composer",
+
+        _ => description_label(key),
+    }
+}
+fn description_label(key: &[u8]) -> &'static str {
+    match key {
         b"\xa9mak" => "Device maker",
         b"\xa9mod" => "Device model",
         b"desc" | b"\xa9des" => "Description",

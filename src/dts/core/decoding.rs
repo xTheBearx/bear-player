@@ -11,19 +11,7 @@ impl Core {
     pub fn read(&mut self, data: &[u8]) -> Option<()> {
         let mut b = Bits::new(data);
         let header = Header::read(&mut b)?;
-        self.more = None;
-        self.rear = false;
-        self.xbr = false;
-        self.found = None;
-        self.active = 0;
-        if !header.history {
-            self.field.forget();
-            if let Some(f) = &mut self.high {
-                f.forget()
-            }
-        }
-        self.header = Some(header);
-        self.channels.clear();
+        self.begin_frame(header);
         self.frame(&mut b, Part::Core)?;
         self.own = self.channels.len();
         let h = self.header.as_ref()?;
@@ -38,6 +26,21 @@ impl Core {
             self.found = search(kind, data, h.size, b.pos / 32)
         }
         Some(())
+    }
+    fn begin_frame(&mut self, header: Header) {
+        self.more = None;
+        self.rear = false;
+        self.xbr = false;
+        self.found = None;
+        self.active = 0;
+        if !header.history {
+            self.field.forget();
+            if let Some(f) = &mut self.high {
+                f.forget()
+            }
+        }
+        self.header = Some(header);
+        self.channels.clear();
     }
     /// Speaker of a coded channel.
     fn speaker(&self, i: usize) -> Option<u8> {
@@ -64,29 +67,13 @@ impl Core {
             self.last = 0;
             self.doubled = wide
         }
-        let unit = if wide { 64 } else { 32 };
-        let t = &*TABLES;
         let mut channels = vec![];
+        let rate = h.rate << wide as u32;
         for i in 0..self.channels.len() {
-            let mut out = vec![0; h.blocks * unit];
-            for (n, out) in out.chunks_exact_mut(unit).enumerate() {
-                let core = |k| self.field.value(i, k, n);
-                let state = &mut self.synthesis[i];
-                if !wide {
-                    let x: [i32; 32] = std::array::from_fn(core);
-                    let window = if h.perfect { &t.exact } else { &t.smooth };
-                    state.step(window, &x, out, bounded);
-                    continue;
-                }
-                let high = self.high.as_ref().filter(|_| i < self.active && !double);
-                let x: [i32; 64] = std::array::from_fn(|k| {
-                    let v = if k < 32 { core(k) } else { 0 };
-                    v + high.map_or(0, |f| f.value(i, k, n))
-                });
-                state.step(&t.wide, &x, out, bounded)
-            }
+            let out = self.filter_channel(i, double, bounded)?;
             channels.push((self.speaker(i)?, out))
         }
+        let h = self.header.as_ref()?;
         if h.low > 0 {
             let mut out = vec![0; h.blocks * 32];
             synth::low(&self.low, h.low == 1, &mut out);
@@ -99,9 +86,34 @@ impl Core {
             self.low.copy_within(n..n + 8, 0);
             channels.push((LFE, out))
         }
-        let rate = h.rate << wide as u32;
         Some(Sound { rate, channels })
     }
+
+    fn filter_channel(&mut self, i: usize, double: bool, bounded: bool) -> Option<Vec<i32>> {
+        let h = self.header.as_ref()?;
+        let wide = self.doubled;
+        let unit = if wide { 64 } else { 32 };
+        let t = &*TABLES;
+        let mut out = vec![0; h.blocks * unit];
+        for (n, out) in out.chunks_exact_mut(unit).enumerate() {
+            let core = |k| self.field.value(i, k, n);
+            let state = &mut self.synthesis[i];
+            if !wide {
+                let x: [i32; 32] = std::array::from_fn(core);
+                let window = if h.perfect { &t.exact } else { &t.smooth };
+                state.step(window, &x, out, bounded);
+                continue;
+            }
+            let high = self.high.as_ref().filter(|_| i < self.active && !double);
+            let x: [i32; 64] = std::array::from_fn(|k| {
+                let v = if k < 32 { core(k) } else { 0 };
+                v + high.map_or(0, |f| f.value(i, k, n))
+            });
+            state.step(&t.wide, &x, out, bounded)
+        }
+        Some(out)
+    }
+
     /// Take the channels of the extensions out of those of the core.
     pub fn separate(&self, sound: &mut Sound) -> Option<()> {
         let h = self.header.as_ref()?;
@@ -111,37 +123,58 @@ impl Core {
             }
         }
         if let Some(m) = self.more.as_ref().filter(|m| m.gain != 0) {
-            for (_, out) in sound.channels.iter_mut().filter(|c| m.core >> c.0 & 1 != 0) {
-                for v in out {
-                    *v = mul(*v, m.gain, 16)
-                }
-            }
-            for &(channel, speaker, c) in &m.mix {
-                let from = self.speaker(self.own + channel)?;
-                let c = mul(c, m.gain, 16);
-                sound.pair(speaker, from, |v, x| *v = v.wrapping_sub(mul(*x, c, 15)))
-            }
+            self.unmix(sound, m)?;
         }
         if !self.rear && self.more.is_none() {
-            let swap = |a: &mut i32, b: &mut i32| {
-                (*a, *b) = (a.wrapping_add(*b), a.wrapping_sub(*b));
-            };
-            if h.mode == 3 || h.differences[0] && h.mode > 0 {
-                sound.pair(L, R, swap)
-            }
-            if h.differences[1] && h.mode >= 8 {
-                sound.pair(LS, RS, swap)
-            }
+            sound.differences(h)
         }
         Some(())
     }
+    fn unmix(&self, sound: &mut Sound, m: &More) -> Option<()> {
+        for (_, out) in sound.channels.iter_mut().filter(|c| m.core >> c.0 & 1 != 0) {
+            for v in out {
+                *v = mul(*v, m.gain, 16)
+            }
+        }
+        for &(channel, speaker, c) in &m.mix {
+            let from = self.speaker(self.own + channel)?;
+            let c = mul(c, m.gain, 16);
+            sound.pair(speaker, from, |v, x| *v = v.wrapping_sub(mul(*x, c, 15)))
+        }
+        Some(())
+    }
+
     /// Names of the extensions in use.
     pub fn extensions(&self) -> (bool, bool) {
         (self.rear || self.more.is_some(), self.active > 0)
     }
 }
 
+impl Sound {
+    fn differences(&mut self, h: &Header) {
+        let swap = |a: &mut i32, b: &mut i32| {
+            (*a, *b) = (a.wrapping_add(*b), a.wrapping_sub(*b));
+        };
+        if h.mode == 3 || h.differences[0] && h.mode > 0 {
+            self.pair(L, R, swap)
+        }
+        if h.differences[1] && h.mode >= 8 {
+            self.pair(LS, RS, swap)
+        }
+    }
+}
 impl More {
+    fn speaker_masks(&self, b: &mut Bits, channels: usize) -> Option<[u32; CHANNELS]> {
+        let mut masks = [0; CHANNELS];
+        for m in &mut masks[..channels] {
+            *m = b.get(self.width)? as u32;
+            if *m & !self.core != 0 {
+                return None;
+            }
+        }
+        Some(masks)
+    }
+
     pub(super) fn read(&mut self, b: &mut Bits, channels: usize) -> Option<()> {
         self.gain = 0;
         self.mask = (b.get(self.width - CS as usize)? as u32) << CS;
@@ -154,13 +187,7 @@ impl More {
         let embedded = b.flag()?;
         // Steps of two decibels start at -60 dB.
         let gain = *UNMIX.get((b.get(6)? * 4).checked_sub(44)?)?;
-        let mut masks = [0; CHANNELS];
-        for m in &mut masks[..channels] {
-            *m = b.get(self.width)? as u32;
-            if *m & !self.core != 0 {
-                return None;
-            }
-        }
+        let masks = self.speaker_masks(b, channels)?;
         for (i, m) in masks[..channels].iter().enumerate() {
             for s in (0..32).filter(|s| m >> s & 1 != 0) {
                 let code = b.get(7)?;

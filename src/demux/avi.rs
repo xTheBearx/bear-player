@@ -116,6 +116,61 @@ struct Chunk {
     n: u64,
     next: u64,
 }
+
+impl Chunk {
+    fn stream_list(&self, kind: &[u8]) -> bool {
+        kind == b"strl" && (4..1 << 24).contains(&self.n)
+    }
+    fn data(id: &[u8]) -> bool {
+        id[..2].iter().all(u8::is_ascii_digit)
+            && matches!(
+                &id[2..4],
+                b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"__" | b"AC"
+            )
+    }
+    fn search(input: &mut Input, from: u64, to: u64) -> Option<u64> {
+        input.find(from, to, 12, |b| {
+            b.len() >= 12
+                && Self::data(b)
+                && le(b, 4).is_some_and(|n| {
+                    n < 1 << 24
+                        && b.get(8 + n + n % 2..12 + n + n % 2).is_none_or(|c| {
+                            Self::data(c) || matches!(c, b"LIST" | b"JUNK" | b"idx1")
+                        })
+                })
+        })
+    }
+}
+impl State {
+    fn missing(average: usize) -> Self {
+        Self {
+            scale: 1.,
+            rate: 25.,
+            start: 0.,
+            size: 0,
+            average,
+            units: 0,
+            bytes: 0,
+            length: 0,
+            gaps: 0,
+        }
+    }
+    fn recover_sound(&mut self, t: &mut Track, head: &[u8]) -> Option<()> {
+        t.codec = Codec::Mpa;
+        self.size = 1;
+        // The frames themselves tell the data rate.
+        let mut some = Track::new(Codec::Mpa, "");
+        let mut splitter = frames::Splitter::new(&t.codec, false);
+        splitter.push(head)?;
+        if splitter.finish(&mut some).is_some() {
+            let bytes: u32 = some.packets.iter().map(|p| p.size).sum();
+            let time: f32 = some.packets.iter().map(|p| p.length).sum();
+            self.average = (bytes as f32 / time) as usize
+        }
+
+        Some(())
+    }
+}
 /// Reads a file chunk by chunk.
 #[derive(Clone)]
 pub struct Reader {
@@ -196,7 +251,8 @@ impl Reader {
         match &id {
             b"avih" if n >= 40 => self.frames = le(input.get(self.pos + 8, 40)?, 16)?,
             b"dmlh" if n >= 4 => self.frames = self.frames.max(le(input.get(self.pos + 8, 4)?, 0)?),
-            b"LIST" if kind == b"strl" && (4..1 << 24).contains(&n) && self.seen == 0 => {
+
+            b"LIST" if header.stream_list(kind) && self.seen == 0 => {
                 self.described = true;
                 self.stream_header(input.get(self.pos + 12, n as usize - 4)?);
             }
@@ -238,63 +294,27 @@ impl Reader {
             layout
                 .tracks
                 .push(Track::new(Codec::Other("Damaged stream".into()), ""));
-            states.push(State {
-                scale: 1.,
-                rate: 25.,
-                start: 0.,
-                size: 0,
-                average: 0,
-                units: 0,
-                bytes: 0,
-                length: 0,
-                gaps: 0,
-            })
+
+            states.push(State::missing(0));
         }
     }
 
     fn locate(&mut self, input: &mut Input, header: Chunk) -> Option<usize> {
         let Chunk { id, next, .. } = header;
         let end = self.end;
-        let Self {
-            layout,
-            gaps,
-            lost,
-            pos,
-            states,
-            described,
-            ..
-        } = self;
-        let data = |id: &[u8]| {
-            id[..2].iter().all(u8::is_ascii_digit)
-                && matches!(
-                    &id[2..4],
-                    b"dc" | b"db" | b"wb" | b"tx" | b"sb" | b"pc" | b"iv" | b"__" | b"AC"
-                )
-        };
         let i = (id[0].wrapping_sub(b'0') as usize) * 10 + id[1].wrapping_sub(b'0') as usize;
-        // Find the next chunk whose successor is plausible too.
-        let mut search = |from: u64, to: u64| {
-            input.find(from, to, 12, |b| {
-                b.len() >= 12
-                    && data(b)
-                    && le(b, 4).is_some_and(|n| {
-                        n < 1 << 24
-                            && b.get(8 + n + n % 2..12 + n + n % 2)
-                                .is_none_or(|c| data(c) || matches!(c, b"LIST" | b"JUNK" | b"idx1"))
-                    })
-            })
-        };
-        let known = data(&id) && i <= 99 && i < if *described { states.len() } else { 8 };
+        let known =
+            Chunk::data(&id) && i <= 99 && i < if self.described { self.states.len() } else { 8 };
         // A damaged length would skip other chunks.
-        let wrong = known && next > end + 1 && search(*pos + 8, end).is_some();
+        let wrong = known && next > end + 1 && Chunk::search(input, self.pos + 8, end).is_some();
         if !known || wrong {
-            layout.damaged = true;
-            *gaps += 1;
-            let next = search(*pos + 1, end);
-            lost.push((*pos, next.unwrap_or(end)));
+            self.layout.damaged = true;
+            self.gaps += 1;
+            let next = Chunk::search(input, self.pos + 1, end);
+            self.lost.push((self.pos, next.unwrap_or(end)));
             match next {
-                Some(p) => *pos = p,
-                None => *pos = end,
+                Some(p) => self.pos = p,
+                None => self.pos = end,
             }
             return None;
         }
@@ -306,84 +326,51 @@ impl Reader {
         let Chunk { id, n, next } = header;
         self.recover_stream(input, i, header)?;
         let end = self.end;
-        let Self {
-            layout,
-            states,
-            chunks,
-            seen,
-            gaps,
-            pos,
-            ..
-        } = self;
-        let (t, s) = (&mut layout.tracks[i], &mut states[i]);
+
+        let (t, s) = (&mut self.layout.tracks[i], &mut self.states[i]);
         if &id[2..] == b"pc" {
-            *pos = next;
+            self.pos = next;
             return Some(());
         }
-        *seen += 1;
-        if *seen > COUNT {
+        self.seen += 1;
+        if self.seen > COUNT {
             return None;
         }
         let n = n as usize;
         if n > 0 && t.packets.is_empty() && t.private.is_empty() && t.start.is_empty() {
-            t.start = headers(&t.codec, input.peek(*pos + 8, n.min(4096))).to_vec()
+            t.start = headers(&t.codec, input.peek(self.pos + 8, n.min(4096))).to_vec()
         }
-        let broken = n > 0 && std::mem::replace(&mut s.gaps, *gaps) != *gaps;
+        let broken = n > 0 && std::mem::replace(&mut s.gaps, self.gaps) != self.gaps;
         s.chunk(
             t,
-            &mut chunks[i],
-            (*pos + 8, n.min((end - *pos - 8) as usize)),
+            &mut self.chunks[i],
+            (self.pos + 8, n.min((end - self.pos - 8) as usize)),
             broken,
         );
-        *pos = next;
+        self.pos = next;
         Some(())
     }
 
     fn recover_stream(&mut self, input: &mut Input, i: usize, header: Chunk) -> Option<()> {
         let Chunk { id, n, .. } = header;
-        let Self {
-            layout,
-            states,
-            pos,
-            chunks,
-            ..
-        } = self;
+
+        let (layout, states, chunks) = (&mut self.layout, &mut self.states, &mut self.chunks);
         while states.len() <= i {
             // The headers were in a missing part.
             layout.damaged = true;
             layout
                 .tracks
                 .push(Track::new(Codec::Other(LOST.into()), "recovered"));
-            states.push(State {
-                scale: 1.,
-                rate: 25.,
-                start: 0.,
-                size: 0,
-                average: 16000,
-                units: 0,
-                bytes: 0,
-                length: 0,
-                gaps: 0,
-            })
+
+            states.push(State::missing(16000));
         }
         chunks.resize(states.len(), vec![]);
         let (t, s) = (&mut layout.tracks[i], &mut states[i]);
         if t.codec == Codec::Other(LOST.into()) && n > 0 {
             if &id[2..] == b"wb" {
-                t.codec = Codec::Mpa;
-                s.size = 1;
-                // The frames themselves tell the data rate.
-                let head = input.peek(*pos + 8, 1 << 14).to_vec();
-                let mut some = Track::new(Codec::Mpa, "");
-                let mut splitter = frames::Splitter::new(&t.codec, false);
-                splitter.push(&head)?;
-                if splitter.finish(&mut some).is_some() {
-                    let bytes: u32 = some.packets.iter().map(|p| p.size).sum();
-                    let time: f32 = some.packets.iter().map(|p| p.length).sum();
-                    s.average = (bytes as f32 / time) as usize
-                }
+                s.recover_sound(t, input.peek(self.pos + 8, 1 << 14))?;
             } else {
-                let head = input.peek(*pos + 8, (n as usize).min(1 << 16));
+                let head = input.peek(self.pos + 8, (n as usize).min(1 << 16));
                 if let Some(g) = guess(head) {
                     *t = g
                 }
@@ -431,4 +418,12 @@ pub fn parse(input: &mut Input) -> Option<Layout> {
     let mut reader = Reader::new(input);
     while reader.step(input)? {}
     reader.finish(input)
+}
+
+#[test]
+fn avi_data_identifiers_require_two_digits_and_a_known_payload() {
+    assert!(Chunk::data(b"09dc"));
+    assert!(Chunk::data(b"99wb"));
+    assert!(!Chunk::data(b"0Adc"));
+    assert!(!Chunk::data(b"00xx"));
 }

@@ -6,6 +6,7 @@ use super::{
     tables::*,
 };
 use crate::{bits::Bits, demux::number};
+use std::ops::Range;
 mod extension;
 mod frame;
 mod wide;
@@ -44,6 +45,7 @@ const LAYOUTS: [&[u8]; 10] = [
 /// Bits per sample for two block codes, by quantizer.
 const BLOCKS: [usize; 8] = [0, 7, 10, 12, 13, 15, 17, 19];
 
+#[derive(Default)]
 pub struct Header {
     crc: bool,
     /// Samples of each band.
@@ -85,41 +87,41 @@ impl Header {
         if blocks % 8 != 0 || size < 96 || mode >= LAYOUTS.len() || rate == 0 || b.flag()? {
             return None;
         }
-        let (drc, time, aux) = (b.flag()?, b.flag()?, b.flag()?);
-        b.skip(1)?;
-        let kind = b.get(3)?;
-        let extension = b.flag()?.then_some(kind);
-        let checks = b.flag()?;
-        let low = b.get(2)?;
-        let history = b.flag()?;
-        if crc {
-            b.skip(16)?
-        }
-        let perfect = b.flag()?;
-        b.skip(6)?;
-        let depth = b.get(3)?;
-        let differences = [b.flag()?, b.flag()?];
-        // Dialogue normalisation is left to the listener.
-        b.skip(4)?;
-        (low < 3 && !matches!(depth, 4 | 7)).then_some(Self {
+        let mut header = Self {
             crc,
             blocks,
             size,
             mode,
             rate,
             lossless: pace == 31,
-            drc,
-            time,
-            aux,
-            extension,
-            checks,
-            low,
-            history,
-            perfect,
-            es: depth & 1 != 0,
-            depth: [16, 16, 20, 20, 0, 24, 24, 0][depth],
-            differences,
-        })
+            ..Self::default()
+        };
+        header.options(b)?;
+        Some(header)
+    }
+
+    fn options(&mut self, b: &mut Bits) -> Option<()> {
+        self.drc = b.flag()?;
+        self.time = b.flag()?;
+        self.aux = b.flag()?;
+        b.skip(1)?;
+        let kind = b.get(3)?;
+        self.extension = b.flag()?.then_some(kind);
+        self.checks = b.flag()?;
+        self.low = b.get(2)?;
+        self.history = b.flag()?;
+        if self.crc {
+            b.skip(16)?
+        }
+        self.perfect = b.flag()?;
+        b.skip(6)?;
+        let depth = b.get(3)?;
+        self.differences = [b.flag()?, b.flag()?];
+        // Dialogue normalisation is left to the listener.
+        b.skip(4)?;
+        self.es = depth & 1 != 0;
+        self.depth = [16, 16, 20, 20, 0, 24, 24, 0][depth];
+        (self.low < 3 && self.depth != 0).then_some(())
     }
     pub fn samples(&self) -> usize {
         self.blocks * 32
@@ -262,7 +264,7 @@ fn samples(
     Some(false)
 }
 /// Scale quantized samples. The product keeps 23 bits.
-fn restore(x: &[i32; 8], step: i32, scale: i32, add: bool, out: &mut [i32]) {
+fn restore<const ADD: bool>(x: &[i32; 8], step: i32, scale: i32, out: &mut [i32]) {
     let mut factor = step as i64 * scale as i64;
     let extra = if factor > 1 << 23 {
         (factor >> 23).ilog2() + 1
@@ -272,7 +274,7 @@ fn restore(x: &[i32; 8], step: i32, scale: i32, add: bool, out: &mut [i32]) {
     factor >>= extra;
     for (out, &x) in out.iter_mut().zip(x) {
         let v = clip(synth::round(x as i64 * factor, 22u32.saturating_sub(extra)));
-        *out = if add { *out + v } else { v }
+        *out = if ADD { *out + v } else { v }
     }
 }
 /// Undo the prediction from the four samples before each one.
@@ -331,11 +333,11 @@ impl Field {
         }
     }
     /// Prediction and shared bands of one subframe.
-    fn finish(&mut self, list: &[Channel], base: usize, from: usize, at: usize, n: usize) {
+    fn finish(&mut self, list: &[Channel], base: usize, from: usize, range: Range<usize>) {
         for (i, ch) in list.iter().enumerate().skip(base) {
             for (k, &predictor) in ch.predictors.iter().enumerate().take(ch.bands).skip(from) {
                 if let Some(p) = predictor {
-                    predict(p, &mut self.band(i, k)[at..at + PAST + n])
+                    predict(p, &mut self.band(i, k)[range.start..range.end + PAST])
                 }
             }
         }
@@ -350,7 +352,7 @@ impl Field {
                 .take(list[source].bands)
                 .skip(ch.bands)
             {
-                for j in at..at + n {
+                for j in range.clone() {
                     let v = clip(mul(self.value(source, k, j), ratio, 17));
                     self.band(i, k)[PAST + j] = v
                 }

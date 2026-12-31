@@ -29,7 +29,9 @@ class RepairEncoders(unittest.TestCase):
         ):
             probe.return_value.stdout = "libopenh264 libkvazaar"
             self.assertEqual(repair.available_jobs(jobs), jobs)
-            probe.assert_called_once_with("/second", "-hide_banner", "-encoders")
+            probe.assert_called_once_with(
+                "/second", "-hide_banner", "-encoders"
+            )
 
     def test_empty_override_keeps_the_original_encoder(self):
         with patch.dict(os.environ, BEAR_REPAIR_EXTRA_FFMPEG=""):

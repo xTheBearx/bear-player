@@ -33,6 +33,28 @@ impl Body {
             f64::INFINITY
         }
     }
+
+    fn gap_unit(&self, i: usize, guess: u64, counter: Option<(u64, u16)>) -> u64 {
+        // The first counter after the gap is exact.
+        let run = self.packages[i..].iter().enumerate();
+        let mut run = run.take_while(|(k, p)| *k == 0 || p.gap.is_none());
+        let next = run.find_map(|(k, p)| p.count.map(|c| (k as u64, c)));
+        match (next, counter) {
+            (Some((k, now)), Some((unit, before))) => {
+                // It starts again after 65536 units.
+                let near = unit + now.wrapping_sub(before) as u64;
+                let turns = (guess + k).saturating_sub(near).saturating_add(32768) >> 16;
+                (near + (turns << 16)).saturating_sub(k)
+            }
+            // Most counters start with zero.
+            (Some((k, now)), None) if now as u64 >= k => {
+                let exact = now as u64 - k;
+                let near = exact.abs_diff(guess) <= 50 + guess / 10;
+                if near { exact } else { guess }
+            }
+            _ => guess,
+        }
+    }
     /// The edit unit of each package. Counters tell how many are missing in
     /// a gap, otherwise its size.
     pub(super) fn units(&self) -> Vec<u64> {
@@ -55,26 +77,8 @@ impl Body {
                 };
                 let more = ((start(p) - from) / pace).round().max(0.) as u64;
                 let guess = last.unwrap_or(0) + more;
-                // The first counter after the gap is exact.
-                let run = self.packages[i..].iter().enumerate();
-                let mut run = run.take_while(|(k, p)| *k == 0 || p.gap.is_none());
-                let next = run.find_map(|(k, p)| p.count.map(|c| (k as u64, c)));
-                unit = match (next, counter) {
-                    (Some((k, now)), Some((unit, before))) => {
-                        // It starts again after 65536 units.
-                        let near = unit + now.wrapping_sub(before) as u64;
-                        let turns = (guess + k).saturating_sub(near).saturating_add(32768) >> 16;
-                        (near + (turns << 16)).saturating_sub(k)
-                    }
-                    // Most counters start with zero.
-                    (Some((k, now)), None) if now as u64 >= k => {
-                        let exact = now as u64 - k;
-                        let near = exact.abs_diff(guess) <= 50 + guess / 10;
-                        if near { exact } else { guess }
-                    }
-                    _ => guess,
-                };
-                unit = unit.max(last.unwrap_or(0))
+
+                unit = self.gap_unit(i, guess, counter).max(last.unwrap_or(0))
             }
             if let Some(c) = p.count {
                 counter = Some((unit, c))
@@ -93,6 +97,10 @@ struct Element {
     size: u64,
 }
 impl Element {
+    fn system(&self) -> bool {
+        let key = self.key;
+        matches!(key[12], 4 | 0x14) && key[13] == 1 && key[14] == 1
+    }
     fn at(b: &[u8], pos: u64, end: u64) -> Option<Self> {
         let key: Option<[u8; 16]> = b.get(..16).and_then(|b| b.try_into().ok());
         // A length beyond the end is that of the last value, or damage.
@@ -140,14 +148,6 @@ pub(super) fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
 
         let end = len.max(scan.found.footer + run);
         let Some(value) = Element::at(b, pos, end) else {
-            // Avid adds sets with keys of its own.
-            if let Some(next) = foreign(b).map(|n| pos + n)
-                && header(input.peek(next, 32)).is_some()
-            {
-                pos = next;
-                continue;
-            }
-
             let Some(next) = scan.recover(input, layout, pos)? else {
                 break;
             };
@@ -157,17 +157,27 @@ pub(super) fn walk(input: &mut Input, layout: &mut Layout) -> Option<Found> {
         scan.process(input, layout, &value)?;
         pos = value.from + value.size
     }
-    let mut f = scan.found;
-    f.place();
-    let end = pos.max(if f.footer > 0 { f.footer + run + 17 } else { 0 });
-    if end > input.len {
-        layout.truncated(input.len, end)
-    }
-    Some(f)
-}
 
+    Some(scan.finish(layout, pos, run, input.len))
+}
 impl Scan {
+    fn finish(self, layout: &mut Layout, pos: u64, run: u64, len: u64) -> Found {
+        let mut f = self.found;
+        f.place();
+        let end = pos.max(if f.footer > 0 { f.footer + run + 17 } else { 0 });
+        if end > len {
+            layout.truncated(len, end)
+        }
+        f
+    }
     fn recover(&mut self, input: &mut Input, layout: &mut Layout, pos: u64) -> Option<Option<u64>> {
+        let b = input.peek(pos, 32);
+        // Avid adds sets with keys of its own.
+        if let Some(next) = foreign(b).map(|n| pos + n)
+            && header(input.peek(next, 32)).is_some()
+        {
+            return Some(Some(next));
+        }
         layout.damaged = true;
         self.found.bodies.iter_mut().for_each(|b| {
             b.gap.get_or_insert(pos);
@@ -181,16 +191,15 @@ impl Scan {
 
         Some(next)
     }
+
+    fn system(&mut self, value: &Element, data: Option<Vec<u8>>) {
+        let count = data.filter(|b| value.key[12] == 4 && b.len() == 7);
+        let count = count.map(|b| u16::from_be_bytes([b[5], b[6]]));
+        body(&mut self.found, self.container, &mut self.gap).add(0, value.pos, count);
+    }
     fn process(&mut self, input: &mut Input, layout: &mut Layout, value: &Element) -> Option<()> {
-        let Element {
-            key,
-            kind,
-            from,
-            pos,
-            size,
-        } = *value;
         let mut read = |n| value.read(input, &mut self.budget, n);
-        match kind {
+        match value.kind {
             Kind::Partition => {
                 if let Some(b) = read(88).filter(|b| b.len() >= 64) {
                     self.partition(&b)
@@ -198,7 +207,7 @@ impl Scan {
             }
             Kind::Metadata => {
                 if let Some(b) = read(1 << 20) {
-                    self.found.metadata(&b, key[14])
+                    self.found.metadata(&b, value.key[14])
                 }
             }
             Kind::Index => {
@@ -206,14 +215,14 @@ impl Scan {
                     self.found.index(&b)
                 }
             }
-            Kind::System if matches!(key[12], 4 | 0x14) && key[13] == 1 && key[14] == 1 => {
-                let count = read(7).filter(|b| key[12] == 4 && b.len() == 7);
-                let count = count.map(|b| u16::from_be_bytes([b[5], b[6]]));
-                body(&mut self.found, self.container, &mut self.gap).add(0, pos, count);
+            Kind::System if value.system() => {
+                let data = read(7);
+                self.system(value, data);
             }
-
             Kind::Essence | Kind::Secret => self.essence(value)?,
-            Kind::Fill if size > 8192 => layout.padding.push(from..from + size),
+            Kind::Fill if value.size > 8192 => {
+                layout.padding.push(value.from..value.from + value.size)
+            }
             _ => (),
         }
         (self.total <= COUNT).then_some(())
@@ -232,18 +241,25 @@ impl Scan {
         }
     }
     fn essence(&mut self, value: &Element) -> Option<()> {
-        let Element {
-            key,
-            kind,
-            from,
-            pos,
-            size,
-        } = *value;
-        let f = &mut self.found;
-        let container = self.container;
         self.total += 1;
-        let secret = kind == Kind::Secret;
-        let streams = &mut f.streams;
+        let container = self.container;
+        let f = &mut self.found;
+        let place = f.stream_id(container, value.key, value.kind == Kind::Secret)?;
+        let (pos, from, size) = (value.pos, value.from, value.size);
+        let body = body(f, container, &mut self.gap);
+        let unit = body.add(place + 1, pos, None);
+        f.streams[place].pieces.push(Piece {
+            pos: from,
+            size,
+            unit: unit as u64,
+            broken: false,
+        });
+        Some(())
+    }
+}
+impl Found {
+    fn stream_id(&mut self, container: usize, key: [u8; 16], secret: bool) -> Option<usize> {
+        let streams = &mut self.streams;
         let place = streams
             .iter()
             .position(|s| s.container == container && s.key == key);
@@ -259,18 +275,9 @@ impl Scan {
                 pieces: vec![],
             })
         }
-        let body = body(f, container, &mut self.gap);
-        let unit = body.add(place + 1, pos, None);
-        f.streams[place].pieces.push(Piece {
-            pos: from,
-            size,
-            unit: unit as u64,
-            broken: false,
-        });
-        Some(())
+
+        Some(place)
     }
-}
-impl Found {
     fn metadata(&mut self, b: &[u8], kind: u8) {
         let set = Set {
             kind,
@@ -338,4 +345,16 @@ fn body<'a>(f: &'a mut Found, container: usize, gap: &mut Option<u64>) -> &'a mu
     });
     *gap = None;
     &mut list[i]
+}
+
+#[test]
+fn package_counter_rollover_and_missing_counter_estimates() {
+    let mut body = Body::default();
+    body.add(0, 10, Some(0xffff));
+    body.gap = Some(20);
+    body.add(0, 40, Some(2));
+    assert_eq!(body.gap_unit(1, 3, Some((0, 0xffff))), 3);
+    assert_eq!(body.gap_unit(1, 65539, Some((0, 0xffff))), 65539);
+    body.packages[1].count = None;
+    assert_eq!(body.gap_unit(1, 123, None), 123);
 }

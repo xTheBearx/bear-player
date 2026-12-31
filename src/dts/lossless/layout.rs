@@ -19,24 +19,28 @@ impl Frame {
         if segments + log > 16 {
             return None;
         }
-        let size_bits = b.get(5)? + 1;
-        let checks = b.get(2)?;
-        let split = b.flag()?;
-        let mask_bits = b.get(5)? + 1;
-        let low_bits = if split { b.get(4)? } else { 0 };
-        b.seek(head)?;
-        Some(Self {
+        let mut frame = Self {
             size,
             sets,
             segments: 1 << segments,
             log,
             unit: 1 << log,
-            size_bits,
-            checks,
-            split,
-            mask_bits,
-            low_bits,
-        })
+            ..Self::default()
+        };
+        frame.options(b)?;
+        b.seek(head)?;
+        Some(frame)
+    }
+
+    fn options(&mut self, b: &mut Bits) -> Option<()> {
+        self.size_bits = b.get(5)? + 1;
+        self.checks = b.get(2)?;
+        self.split = b.flag()?;
+        self.mask_bits = b.get(5)? + 1;
+        if self.split {
+            self.low_bits = b.get(4)?;
+        }
+        Some(())
     }
 }
 impl Downmix {
@@ -64,16 +68,23 @@ impl Downmix {
 }
 
 impl Set {
-    pub(super) fn read(
-        b: &mut Bits,
-        f: &Frame,
-        first: bool,
-        below: usize,
-        placed: bool,
-    ) -> Option<Self> {
+    pub(super) fn read(b: &mut Bits, f: &Frame, previous: &[Set], placed: bool) -> Option<Self> {
         let start = b.pos;
         let end = start + 8 * (b.get(10)? + 1);
         b.intact(start, end)?;
+        let mut s = Self::format(b)?;
+        s.below = previous
+            .iter()
+            .filter(|s| s.layered)
+            .map(|s| s.channels)
+            .sum();
+        s.placement(b, f, previous.is_empty(), placed)?;
+        s.read_bands(b, f)?;
+        b.seek(end)?;
+        Some(s)
+    }
+
+    fn format(b: &mut Bits) -> Option<Self> {
         let channels = b.get(4)? + 1;
         if channels > CHANNELS {
             return None;
@@ -86,19 +97,15 @@ impl Set {
         if !matches!(storage, 16 | 20 | 24) || depth > storage || rate > 192000 || b.get(4)? != 0 {
             return None;
         }
-        let mut s = Self {
+        Some(Self {
             channels,
             whole,
             depth,
             storage,
-            below,
+            rate,
             past: vec![[0; PAST]; channels],
             ..Self::default()
-        };
-        s.placement(b, f, first, placed)?;
-        s.read_bands(b, f, rate)?;
-        b.seek(end)?;
-        Some(s)
+        })
     }
     fn placement(&mut self, b: &mut Bits, f: &Frame, first: bool, placed: bool) -> Option<()> {
         let channels = self.channels;
@@ -144,7 +151,8 @@ impl Set {
         }
         Some(())
     }
-    fn read_bands(&mut self, b: &mut Bits, f: &Frame, rate: u32) -> Option<()> {
+    fn read_bands(&mut self, b: &mut Bits, f: &Frame) -> Option<()> {
+        let rate = self.rate;
         let mut bands = 1;
         if rate > 96000 {
             if b.flag()? {

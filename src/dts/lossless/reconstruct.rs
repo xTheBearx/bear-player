@@ -44,28 +44,31 @@ pub(super) fn low_width(bits: usize, dropped: usize, fixed: usize) -> usize {
         n => n,
     }
 }
+fn inverse_filter(list: &mut [i32], c: &[i32], order: usize) {
+    if c.is_empty() {
+        for _ in 0..order {
+            let mut sum = 0i32;
+            for v in list.iter_mut() {
+                sum = sum.wrapping_add(*v);
+                *v = sum
+            }
+        }
+        return;
+    }
+    for n in c.len()..list.len() {
+        let (past, v) = list.split_at_mut(n);
+        let sum = c
+            .iter()
+            .zip(past.iter().rev())
+            .fold(0i64, |s, (&c, &v)| s.wrapping_add(c as i64 * v as i64));
+        v[0] = v[0].wrapping_sub(clip(round(sum, 16)))
+    }
+}
+
 impl Band {
     pub(super) fn predict(&mut self) {
         for (i, list) in self.samples.iter_mut().enumerate() {
-            let c = &self.adaptive[i];
-            if c.is_empty() {
-                for _ in 0..self.fixed[i] {
-                    let mut sum = 0i32;
-                    for v in list.iter_mut() {
-                        sum = sum.wrapping_add(*v);
-                        *v = sum
-                    }
-                }
-                continue;
-            }
-            for n in c.len()..list.len() {
-                let (past, v) = list.split_at_mut(n);
-                let sum = c
-                    .iter()
-                    .zip(past.iter().rev())
-                    .fold(0i64, |s, (&c, &v)| s.wrapping_add(c as i64 * v as i64));
-                v[0] = v[0].wrapping_sub(clip(round(sum, 16)))
-            }
+            inverse_filter(list, &self.adaptive[i], self.fixed[i]);
         }
         let Some((order, factors)) = &self.pairs else {
             return;

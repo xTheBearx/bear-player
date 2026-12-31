@@ -9,12 +9,7 @@ pub fn lag(video: &[(u64, Packet)], audio: &[(u64, Packet)]) -> Option<(f64, usi
     let mut times: Vec<f64> = video.iter().map(|p| p.1.time).collect();
     times.sort_by(f64::total_cmp);
     let first = *times.first()?;
-    // Pictures decoded in advance are stored that much earlier.
-    let mut ahead = 0;
-    for (k, p) in video.iter().enumerate() {
-        let rank = times.partition_point(|t| *t < p.1.time);
-        ahead = ahead.max(k.saturating_sub(rank))
-    }
+    let ahead = lookahead(video, &times);
     let step = span(&video.iter().map(|p| p.1).collect::<Vec<_>>()) / video.len() as f64;
     let mut found = vec![];
     let mut clock = 0.;
@@ -34,7 +29,21 @@ pub fn lag(video: &[(u64, Packet)], audio: &[(u64, Packet)]) -> Option<(f64, usi
         }
         clock += p.length as f64
     }
-    // The earliest time that agrees with most places.
+    consensus(found)
+}
+
+fn lookahead(video: &[(u64, Packet)], times: &[f64]) -> usize {
+    // Pictures decoded in advance are stored that much earlier.
+    let mut ahead = 0;
+    for (k, p) in video.iter().enumerate() {
+        let rank = times.partition_point(|t| *t < p.1.time);
+        ahead = ahead.max(k.saturating_sub(rank))
+    }
+    ahead
+}
+
+/// The earliest time that agrees with most packet locations.
+fn consensus(mut found: Vec<(f64, i32)>) -> Option<(f64, usize)> {
     found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut best = (0, 0.);
     let mut now = 0;

@@ -24,9 +24,22 @@ impl Decoder {
     }
     /// Decode one access unit. `size` is the width of length prefixes, or
     /// zero for start codes. At most one picture is added to the frames.
-    pub fn packet(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> Option<()> {
+    pub fn packet(&mut self, m: &mut Media, b: &[u8], size: usize) -> Option<()> {
         let before = m.frames.len();
         self.hidden = false;
+        let mut result = self.consume(m, b, size);
+        result = self.finish(m).and(result);
+        if m.recovery && m.frames.len() > before {
+            result = Some(())
+        }
+        // Two fields or a repeated picture in one packet: keep the first.
+        m.frames.truncate(before + 1);
+        result.filter(|_| {
+            let collected = matches!(self.mode, Mode::Collect(Some(_)));
+            m.frames.len() == before + 1 || self.hidden || collected
+        })
+    }
+    fn consume(&mut self, m: &mut Media, mut b: &[u8], size: usize) -> Option<()> {
         let mut result = Some(());
         if size == 0 {
             for unit in units(b) {
@@ -49,15 +62,6 @@ impl Decoder {
                 b = &b[size + len..];
             }
         }
-        result = self.finish(m).and(result);
-        if m.recovery && m.frames.len() > before {
-            result = Some(())
-        }
-        // Two fields or a repeated picture in one packet: keep the first.
-        m.frames.truncate(before + 1);
-        result.filter(|_| {
-            let collected = matches!(self.mode, Mode::Collect(Some(_)));
-            m.frames.len() == before + 1 || self.hidden || collected
-        })
+        result
     }
 }

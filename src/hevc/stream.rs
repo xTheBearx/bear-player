@@ -23,8 +23,7 @@ impl Decoder {
     pub fn start(
         &mut self,
         m: &mut Media,
-        b: &[u8],
-        size: usize,
+        (b, size): (&[u8], usize),
         crew: &Crew,
         wanted: bool,
     ) -> Option<Ticket<Shot>> {
@@ -108,46 +107,57 @@ impl Decoder {
             }
             36 | 37 => self.fresh = true,
             0..=9 | 16..=21 => {
-                if b.get(2)? & 128 == 0 {
-                    return Some(Position {
-                        start: false,
-                        key: false,
-                        fresh: false,
-                        poc: self.poc,
-                        hidden: false,
-                    });
-                }
-                unescape(&b[2..b.len().min(64)], &mut body);
-                let key = ty >= 16;
-                let fresh = key && (self.fresh || ty < 21);
-                let prev = if fresh { 0 } else { self.prev };
-                let h = Slice::parse(
-                    &mut Bits::new(&body),
-                    ty,
-                    |id| self.active(id),
-                    prev,
-                    None,
-                    true,
-                )?;
-                if key {
-                    self.skip = fresh && ty >= 16 && !matches!(ty, 19 | 20)
-                }
-                self.fresh = false;
-                self.poc = h.poc;
-                if b[1] & 7 == 1 && (ty > 9 || ty % 2 == 1) && !(6..=9).contains(&ty) {
-                    self.prev = h.poc
-                }
-                return Some(Position {
-                    start: true,
-                    key,
-                    fresh,
-                    poc: h.poc,
-                    hidden: !h.shown || self.skip && matches!(ty, 8 | 9),
-                });
+                return self.scan_picture(ty, b);
             }
             _ => (),
         }
         None
+    }
+    fn scan_picture(&mut self, ty: usize, b: &[u8]) -> Option<Position> {
+        if b.get(2)? & 128 == 0 {
+            return Some(Position {
+                start: false,
+                key: false,
+                fresh: false,
+                poc: self.poc,
+                hidden: false,
+            });
+        }
+        let mut body = vec![];
+        unescape(&b[2..b.len().min(64)], &mut body);
+        let key = ty >= 16;
+        let fresh = key && (self.fresh || ty < 21);
+        let prev = if fresh { 0 } else { self.prev };
+        let h = Slice::parse(
+            &mut Bits::new(&body),
+            (ty, prev, true),
+            |id| self.active(id),
+            None,
+        )?;
+        Some(self.note_position(ty, b[1], key, (fresh, h)))
+    }
+    fn note_position(
+        &mut self,
+        ty: usize,
+        layer: u8,
+        key: bool,
+        (fresh, h): (bool, Slice),
+    ) -> Position {
+        if key {
+            self.skip = fresh && ty >= 16 && !matches!(ty, 19 | 20)
+        }
+        self.fresh = false;
+        self.poc = h.poc;
+        if layer & 7 == 1 && (ty > 9 || ty % 2 == 1) && !(6..=9).contains(&ty) {
+            self.prev = h.poc
+        }
+        Position {
+            start: true,
+            key,
+            fresh,
+            poc: h.poc,
+            hidden: !h.shown || self.skip && matches!(ty, 8 | 9),
+        }
     }
     /// Take one NAL unit without its start code. Pictures end with `finish`.
     pub fn nal(&mut self, m: &mut Media, b: &[u8]) -> Option<()> {
@@ -160,18 +170,23 @@ impl Decoder {
         }
         let ty = (b[0] >> 1) as usize & 63;
         let mut body = std::mem::take(&mut self.unescaped);
+        let result = self.read_nal(m, b, ty, &mut body);
+        self.unescaped = body;
+        result
+    }
+    fn read_nal(&mut self, m: &mut Media, b: &[u8], ty: usize, body: &mut Vec<u8>) -> Option<()> {
         let mut result = Some(());
         match ty {
             33 | 34 => {
-                unescape(&b[2..], &mut body);
+                unescape(&b[2..], body);
                 if self.current.is_some() {
                     result = self.finish(m)
                 }
                 // Unused sets of enhancement layers may be unreadable.
                 if ty == 33 {
-                    self.sequence(&body);
+                    self.sequence(body);
                 } else {
-                    self.parameter(&body);
+                    self.parameter(body);
                 }
             }
             36 | 37 => {
@@ -179,21 +194,20 @@ impl Decoder {
                 self.fresh = true
             }
             0..=9 | 16..=21 => {
-                unescape(&b[2..], &mut body);
+                unescape(&b[2..], body);
                 if self.card.is_some() {
                     self.raw = crate::hardware::trimmed(b)
                 }
-                result = self.slice(m, ty, b[1] & 7, &body)
+                result = self.slice(m, ty, b[1] & 7, body)
             }
             _ => (),
         }
-        self.unescaped = body;
         result
     }
     /// Filter, show and store the picture being decoded, if any. In strict
     /// mode a picture with missing blocks is an error.
     pub fn finish(&mut self, m: &mut Media) -> Option<()> {
-        let Some(mut c) = self.current.take() else {
+        let Some(c) = self.current.take() else {
             return Some(());
         };
         if c.tasks.is_empty() && !matches!(self.mode, Mode::Direct) {
@@ -217,6 +231,9 @@ impl Decoder {
                 return None;
             }
         }
+        self.finish_direct(m, c)
+    }
+    fn finish_direct(&mut self, m: &mut Media, mut c: Current) -> Option<()> {
         let missing = c.pic.slice.all().contains(&Canvas::NONE);
         let broken = c.broken || missing;
         self.damaged |= broken;
@@ -255,26 +272,8 @@ pub(super) fn output<D>(
     use crate::color::Chroma;
     let depth = s.depth[0].max(s.depth[1]);
     let depth = if s.format == 0 { s.depth[0] } else { depth };
-    let [x, y, w, h] = s.window;
-    let (dx, dy) = s.sub();
-    let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
-    for (c, plane) in planes.iter().enumerate() {
-        let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
-        // Planes of unequal depth are shown at the greater one.
-        let shift = depth - s.depth[c.min(1)];
-        for row in samples(plane)
-            .chunks_exact(plane.stride)
-            .skip(y / dy)
-            .take(h / dy)
-        {
-            let row = &row[x / dx..(x + w) / dx];
-            if depth == 8 {
-                bytes.extend(row.iter().map(|&v| v as u8))
-            } else {
-                bytes.extend(row.iter().flat_map(|&v| (v << shift).to_le_bytes()))
-            }
-        }
-    }
+    let [_, _, w, h] = s.window;
+    let bytes = output_bytes(s, planes, samples, depth);
     let mut signal = s.signal.unwrap_or(m.signal);
     let chroma = match s.format {
         0 => Chroma::Mono,
@@ -287,4 +286,76 @@ pub(super) fn output<D>(
         signal.matrix = 0
     }
     m.picture_sized(bytes.into(), depth, chroma, signal, (w, h))
+}
+
+fn output_bytes<D>(
+    s: &Sequence,
+    planes: &[Plane<D>],
+    samples: impl Fn(&Plane<D>) -> &[u16],
+    depth: usize,
+) -> Vec<u8> {
+    let [x, y, w, h] = s.window;
+    let (dx, dy) = s.sub();
+
+    let mut bytes = Vec::with_capacity(w * h * 3 * if depth > 8 { 2 } else { 1 });
+    for (c, plane) in planes.iter().enumerate() {
+        let (dx, dy) = if c == 0 { (1, 1) } else { (dx, dy) };
+        // Planes of unequal depth are shown at the greater one.
+        let shift = depth - s.depth[c.min(1)];
+        let area = [x / dx, (x + w) / dx, y / dy, h / dy];
+        append_rows(
+            &mut bytes,
+            (samples(plane), plane.stride),
+            area,
+            (depth, shift),
+        );
+    }
+    bytes
+}
+fn append_rows(
+    bytes: &mut Vec<u8>,
+    (samples, stride): (&[u16], usize),
+    [start, end, top, rows]: [usize; 4],
+    (depth, shift): (usize, usize),
+) {
+    for row in samples.chunks_exact(stride).skip(top).take(rows) {
+        let row = &row[start..end];
+        if depth == 8 {
+            bytes.extend(row.iter().map(|&v| v as u8))
+        } else {
+            bytes.extend(row.iter().flat_map(|&v| (v << shift).to_le_bytes()))
+        }
+    }
+}
+
+#[test]
+fn cropped_planes_share_the_higher_bit_depth() {
+    let s = Sequence {
+        format: 1,
+        window: [2, 0, 2, 2],
+        depth: [8, 10],
+        ..Default::default()
+    };
+    let planes = [
+        Plane {
+            data: vec![1, 2, 3, 255, 4, 5, 6, 128],
+            stride: 4,
+            w: 4,
+            h: 2,
+        },
+        Plane {
+            data: vec![0, 768],
+            stride: 2,
+            w: 2,
+            h: 1,
+        },
+        Plane {
+            data: vec![1, 1023],
+            stride: 2,
+            w: 2,
+            h: 1,
+        },
+    ];
+    let bytes = output_bytes(&s, &planes, |p| &p.data, 10);
+    assert_eq!(bytes, [12, 0, 252, 3, 24, 0, 0, 2, 0, 3, 255, 3]);
 }

@@ -43,6 +43,17 @@ fn noise(n: usize) -> Vec<u8> {
     };
     (0..n).map(next).collect()
 }
+fn without_index(file: &[u8]) -> Vec<u8> {
+    let place = file.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+    let size = number(&file[place..place + 4]) as usize;
+    // Noise, zeros and then the pictures without their settings.
+    let mut data = noise(300_000);
+    data.extend(vec![0; 200_000]);
+    data.extend(&file[place + 8..place + size]);
+    data.extend(noise(50_000));
+    data
+}
+
 #[test]
 fn pictures_are_found_behind_damage() {
     let files = [
@@ -59,13 +70,7 @@ fn pictures_are_found_behind_damage() {
         let file = crate::codec_tests::fixture(text);
         let folder = tempfile::tempdir().unwrap();
         let [damaged, out] = ["damaged.bin", "out.mp4"].map(|n| folder.path().join(n));
-        let place = file.windows(4).position(|w| w == b"mdat").unwrap() - 4;
-        let size = number(&file[place..place + 4]) as usize;
-        // Noise, zeros and then the pictures without their settings.
-        let mut data = noise(300_000);
-        data.extend(vec![0; 200_000]);
-        data.extend(&file[place + 8..place + size]);
-        data.extend(noise(50_000));
+        let data = without_index(&file);
         std::fs::write(&damaged, &data).unwrap();
         let (_, text) = repair(&damaged, None, &out, Default::default(), &|_| ()).unwrap();
         assert!(

@@ -218,7 +218,7 @@ impl Picture {
     ) -> Option<Ticket<Shot>> {
         match self {
             Self::Avc(d, size) => d.start(m, (data, *size), crew, wanted),
-            Self::Hevc(d, size) => d.start(m, data, *size, crew, wanted),
+            Self::Hevc(d, size) => d.start(m, (data, *size), crew, wanted),
             Self::Vp8(d) => d.start(m, data, crew, wanted),
             Self::Vp9(d) => d.start(m, data, crew, wanted),
             Self::Av1(d) => d.start(m, data, crew, wanted),

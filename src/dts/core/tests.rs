@@ -37,3 +37,29 @@ fn x96_empty_upper_bands_still_require_a_complete_sync_word() {
         assert_eq!(core.wide(&mut b, 8, None, 1).is_some(), end == 44);
     }
 }
+
+#[test]
+fn failed_extension_restores_core_channels_and_keeps_their_samples() {
+    let mut core = mono();
+    core.channels.push(Channel::default());
+    core.own = 1;
+    core.field.band(0, 0)[PAST] = 17;
+    core.channels.push(Channel::default());
+    core.more = Some(More::default());
+    core.rear = true;
+    core.extend(&[], Some(&[]), Some(&[]), Some(Some(&[])));
+    assert_eq!(core.channels.len(), 1);
+    assert_eq!(core.extensions(), (false, false));
+    assert!(!core.xbr);
+    assert_eq!(core.field.value(0, 0, 0), 17);
+}
+
+#[test]
+fn restoring_a_residual_adds_to_the_previous_sample() {
+    let x = [-1, 0, 1, -1, 0, 1, 0, 0];
+    let mut samples = [7; 8];
+    restore::<true>(&x, 1 << 22, 1, &mut samples);
+    assert_eq!(samples, x.map(|n| n + 7));
+    restore::<false>(&x, 1 << 22, 1, &mut samples);
+    assert_eq!(samples, x);
+}

@@ -286,6 +286,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/demux/mp4/fragments.rs`](../src/demux/mp4/fragments.rs) | Apply per-track fragment defaults and per-run sample overrides. |
 | [`src/demux/mp4/metadata.rs`](../src/demux/mp4/metadata.rs) | Decode user data, iTunes priming and single-range edit lists. |
 | [`src/demux/mp4/samples.rs`](../src/demux/mp4/samples.rs) | Build the MP4 packet index from sample tables and keyframe marks. |
+| [`src/demux/mp4/tracks.rs`](../src/demux/mp4/tracks.rs) | MP4 track identities, timing, edit lists and chapter references. |
 | [`src/demux/mp4.rs`](../src/demux/mp4.rs) | ISO 14496-12 base media and QuickTime files, whole or fragmented. |
 | [`src/demux/mxf/audio.rs`](../src/demux/mxf/audio.rs) | Interpret MXF PCM and compressed audio, group voices and timestamp sound packets. |
 | [`src/demux/mxf/descriptors.rs`](../src/demux/mxf/descriptors.rs) | Map MXF picture labels, private headers and uncompressed pixel layouts. |
@@ -557,6 +558,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hardware/vaapi/export.rs`](../src/hardware/vaapi/export.rs) | Export synchronized, read-only VA-API NV12 surfaces as DRM PRIME 2. |
 | [`src/hardware/vaapi.rs`](../src/hardware/vaapi.rs) | The Video Acceleration API of Linux. |
 | [`src/hevc/cabac.rs`](../src/hevc/cabac.rs) | Context-adaptive binary arithmetic decoding, H.265 9.3.4.3. |
+| [`src/hevc/canvas.rs`](../src/hevc/canvas.rs) | Allocate HEVC planes and share read handles with dependent pictures. |
 | [`src/hevc/context.rs`](../src/hevc/context.rs) | HEVC normative initial probability parameters, ITU-T H.265 Tables 9-5 to 9-31. |
 | [`src/hevc/decoding.rs`](../src/hevc/decoding.rs) | Decode HEVC coding tree blocks and publish finished rows to consumers. |
 | [`src/hevc/evidence.rs`](../src/hevc/evidence.rs) | Check a proposed HEVC reconstruction against decoded picture hash SEI. |
@@ -565,6 +567,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/filter/neighbours.rs`](../src/hevc/filter/neighbours.rs) | Identify contiguous runs of available taps at tile and slice boundaries. |
 | [`src/hevc/filter/sao.rs`](../src/hevc/filter/sao.rs) | Sample adaptive offset for a row of HEVC coding tree blocks. |
 | [`src/hevc/filter.rs`](../src/hevc/filter.rs) | Deblocking and sample adaptive offset, H.265 8.7. |
+| [`src/hevc/hardware/dxva.rs`](../src/hevc/hardware/dxva.rs) | Pack DXVA picture parameters and reference lists. |
+| [`src/hevc/hardware/va.rs`](../src/hevc/hardware/va.rs) | Pack VA picture and slice buffers in submission order. |
 | [`src/hevc/hardware.rs`](../src/hevc/hardware.rs) | Description of pictures for decoding by a graphics card. |
 | [`src/hevc/intra.rs`](../src/hevc/intra.rs) | Intra sample prediction, H.265 8.4.4.2. |
 | [`src/hevc/mod.rs`](../src/hevc/mod.rs) | H.265 / HEVC base layer: Main, Main 10, Main 12 and the range extensions. |
@@ -576,6 +580,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/params/slice.rs`](../src/hevc/params/slice.rs) | Keep slice references and independent header syntax in bitstream order. |
 | [`src/hevc/params.rs`](../src/hevc/params.rs) | Sequence and picture parameter sets and slice segment headers, H.265 7.3. |
 | [`src/hevc/predict.rs`](../src/hevc/predict.rs) | Inter sample prediction, H.265 8.5.3.3. |
+| [`src/hevc/probe/bench.rs`](../src/hevc/probe/bench.rs) | Trial decoding for candidate HEVC parameter sets. |
 | [`src/hevc/probe/metadata.rs`](../src/hevc/probe/metadata.rs) | Read the display size and colour signal from SPS data. |
 | [`src/hevc/probe/profile.rs`](../src/hevc/probe/profile.rs) | Emit Main, Main 10 and range-extension profiles for recovered settings. |
 | [`src/hevc/probe/tests.rs`](../src/hevc/probe/tests.rs) | Check the reconstructed HEVC parameter sets. |
@@ -583,6 +588,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/hevc/residual.rs`](../src/hevc/residual.rs) | Transform coefficient syntax and scaling, H.265 7.3.8.11 and 8.6.3. |
 | [`src/hevc/slices.rs`](../src/hevc/slices.rs) | Start a picture and bind slice references before direct or queued decoding. |
 | [`src/hevc/stream.rs`](../src/hevc/stream.rs) | Manage HEVC decoder state, access units and picture output. |
+| [`src/hevc/tests.rs`](../src/hevc/tests.rs) | HEVC packet boundaries, state transitions and canvas geometry. |
 | [`src/hevc/transform.rs`](../src/hevc/transform.rs) | Inverse transforms, H.265 8.6.4. |
 | [`src/hevc/unit/reconstruction.rs`](../src/hevc/unit/reconstruction.rs) | Walk the HEVC transform tree and reconstruct luma before its chroma planes. |
 | [`src/hevc/unit/tests.rs`](../src/hevc/unit/tests.rs) | Verify the block order and chroma quantizer used by transform reconstruction. |
@@ -729,6 +735,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/repair/avc.rs`](../src/repair/avc.rs) | Find the parameters of H.264 pictures from the pictures alone. |
 | [`src/repair/boxes.rs`](../src/repair/boxes.rs) | Boxes of MP4 and MOV files: descriptions of tracks made from their settings alone, and tables for packets at new places. |
 | [`src/repair/clips/alignment.rs`](../src/repair/clips/alignment.rs) | Estimate the audio offset from packet order and timestamps. |
+| [`src/repair/clips/arrangement.rs`](../src/repair/clips/arrangement.rs) | Build a continuous timeline from recovered picture runs and audio packets. |
 | [`src/repair/clips.rs`](../src/repair/clips.rs) | The new movie: every stretch without gaps becomes a clip which begins with a picture that needs no other, and whose sound keeps in step with it. |
 | [`src/repair/depth/evidence.rs`](../src/repair/depth/evidence.rs) | Resolve depth using key-frame evidence, surviving headers and trial decodes. |
 | [`src/repair/depth/output/tests.rs`](../src/repair/depth/output/tests.rs) | Exercise the staging, cancellation and verification boundaries without relying on a particular system disk capacity or filesystem permissions. |
