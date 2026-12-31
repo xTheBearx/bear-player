@@ -18,6 +18,10 @@ impl Preferences {
     }
 }
 
+pub(super) fn known(name: &str) -> bool {
+    BUTTONS.iter().any(|b| b.1 == name)
+}
+
 fn visible(hidden: &[String], key: K) -> bool {
     let Some((_, name)) = BUTTONS.iter().find(|v| v.0 == key) else {
         return true;

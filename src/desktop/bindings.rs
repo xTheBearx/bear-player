@@ -60,7 +60,8 @@ impl Bindings {
                     let ctrl = name.starts_with("ctrl+");
                     let key = K::from_name(name.strip_prefix("ctrl+").unwrap_or(&name))
                         .ok_or_else(error)?;
-                    if key == K::Escape {
+                    let standard = matches!(key, K::Z | K::Y | K::A | K::Num1 | K::Num2 | K::Num3);
+                    if key == K::Escape || ctrl && standard && keys::reserved(key, ctrl) {
                         return Err(error());
                     }
                     bindings.keys.push((key, ctrl, action))
@@ -99,4 +100,33 @@ fn mapping() {
     assert!(b.lookup(K::J, false).is_none());
     assert!(matches!(b.wheel(-1), Some(Action::Key(K::Left))));
     assert!(Bindings::parse("J = junk").is_err());
+}
+
+impl Bindings {
+    pub(super) fn configured(&self, action: Action) -> Option<String> {
+        let custom = self.keys.iter().copied().rev();
+        let aliases = self
+            .aliases
+            .iter()
+            .filter_map(|&(k, ctrl, i)| Some((k, ctrl, COMMANDS.get(i)?.1)));
+        for (key, ctrl, a) in custom.chain(aliases) {
+            if keys::same(action, a) && self.lookup(key, ctrl).is_some_and(|b| keys::same(b, a)) {
+                let prefix = if ctrl { "Ctrl+" } else { "" };
+                return Some(format!("{prefix}{}", key.name()));
+            }
+        }
+        None
+    }
+}
+
+#[test]
+fn custom_keys_cannot_shadow_queue_edits() {
+    for key in ["Ctrl+Y", "Ctrl+Z", "Ctrl+A", "Ctrl+1"] {
+        assert!(Bindings::parse(&format!("{key} = next")).is_err());
+    }
+    let custom = Bindings::parse("Ctrl+J = next").unwrap();
+    assert_eq!(
+        custom.configured(Action::Key(K::N)).as_deref(),
+        Some("Ctrl+J")
+    );
 }

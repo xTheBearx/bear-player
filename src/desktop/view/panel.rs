@@ -31,9 +31,15 @@ impl Bar<'_> {
         pill: &Pill,
     ) -> i32 {
         let theme = self.theme;
+        let view = options.iter().any(|v| matches!(v.2, Action::View(_)));
+        let (face, size) = if view {
+            (crate::ui_type::semibold(self.f), 15.)
+        } else {
+            (self.f, TEXT)
+        };
         let mut left = x + 1;
         let spots = options.iter().map(|(icon, s, _)| {
-            let n = measure(self.f, s, TEXT) + if icon.is_some() { 42 } else { 24 };
+            let n = measure(face, s, size) + if icon.is_some() { 42 } else { 24 };
             let r = rect(left, y + 1, each.unwrap_or(n), height - 2);
             left = r.right();
             r
@@ -62,14 +68,14 @@ impl Bar<'_> {
             } else {
                 theme.ink
             };
-            let n = measure(self.f, s, TEXT);
+            let n = measure(face, s, size);
             let mut x = r.center().x - n / 2;
             if let Some(icon) = icon {
                 theme.icon(self.c, *icon, r.x() + 18, r.center().y, color);
                 x = r.x() + 31
             }
             let y = r.center().y + 4;
-            label(self.c, self.f, s, (x, y), TEXT, color, n + 4);
+            label(self.c, face, s, (x, y), size, color, n + 4);
             self.buttons.push((*r, *a))
         }
         width
@@ -303,19 +309,29 @@ impl Bar<'_> {
         let size = r.width() as i32 - room - 72;
         self.track(dial, (r.x() + room, y, size), p)
     }
-    fn tick(&mut self, x: i32, y: i32, s: &str, a: Action, active: bool) -> i32 {
+    pub(super) fn tick(&mut self, x: i32, y: i32, s: &str, a: Action, active: bool) -> i32 {
         let theme = self.theme;
         let n = measure(self.f, s, TEXT);
-        let r = rect(x, y, n + 22, 24);
-        let square = rect(x, y + 5, 14, 14);
-        if r.contains_point(self.mouse) {
-            fill(self.c, square, theme.hover)
-        }
-        look::frame(self.c, square, theme.outline);
+        use look::tokens::{INDICATOR, INDICATOR_GAP};
+        let inset = INDICATOR + INDICATOR_GAP;
+        let r = rect(x, y, n + inset + 2, 24);
+        let square = rect(x, y + 5, INDICATOR, INDICATOR);
+        let disabled = matches!(a, Action::Keep);
         if active {
-            look::tick(self.c, x + 3, y + 12, theme.accent)
+            fill(
+                self.c,
+                square,
+                if disabled { theme.faint } else { theme.accent },
+            );
+            look::tick(self.c, x + 3, y + 12, Color::WHITE);
+        } else {
+            if !disabled && r.contains_point(self.mouse) {
+                fill(self.c, square, theme.hover);
+            }
+            look::frame(self.c, square, theme.outline);
         }
-        label(self.c, self.f, s, (x + 22, y + 16), TEXT, theme.ink, n + 4);
+        let ink = if disabled { theme.faint } else { theme.ink };
+        label(self.c, self.f, s, (x + inset, y + 16), TEXT, ink, n + 4);
         self.buttons.push((r, a));
         r.width() as i32
     }
@@ -328,17 +344,23 @@ impl Bar<'_> {
         let (x, y, width) = (area.x(), area.y(), area.width() as i32);
         if let Ok((w, h)) = zoom::size(self.c) {
             let screen = rect(0, 0, w, h);
-            fill(self.c, screen, Color::RGBA(0, 0, 0, 150));
+            fill(self.c, screen, look::tokens::SCRIM);
             self.buttons.push((screen, cancel));
         }
         fill(self.c, area, theme.accent);
         let inside = rect(x + 2, y + 2, width - 4, area.height() as i32 - 4);
         fill(self.c, inside, theme.panel);
         self.buttons.push((area, Action::Keep));
-        fill(self.c, rect(x + 2, y + 2, width - 4, 32), theme.button);
+        let title_height = look::tokens::DIALOG_TITLE;
+        fill(
+            self.c,
+            rect(x + 2, y + 2, width - 4, title_height),
+            theme.button,
+        );
         fill(self.c, rect(x, y + 34, width, 2), theme.accent);
-        let at = (x + 13, y + 23);
-        label(self.c, self.f, title, at, 15., theme.ink, width - 50);
+        let at = (x + look::tokens::DIALOG_MARGIN + 2, y + 23);
+        let face = crate::ui_type::semibold(self.f);
+        label(self.c, face, title, at, 15., theme.ink, width - 50);
         self.cross(rect(area.right() - 34, y + 2, 32, 32), cancel);
     }
 
@@ -422,7 +444,7 @@ impl Bar<'_> {
         self.button(rect(x + 116, y, 118, 28), label, pause, false);
         let apply = rect(x + WIDE - 168, y, 80, 28);
         let cancel = rect(x + WIDE - 80, y, 80, 28);
-        self.button(apply, "Apply", Action::FinishSound(true), true);
+        self.primary(apply, "Apply", Action::FinishSound(true));
         self.button(cancel, "Cancel", Action::FinishSound(false), false);
     }
 }

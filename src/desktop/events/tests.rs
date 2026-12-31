@@ -42,6 +42,7 @@ fn decoder_double_click_cannot_confirm() {
 pub(in crate::desktop) fn dialog_actions(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
     let ctx = c.window().subsystem().sdl();
     field_clicks(p, c, font);
+    focus_controls(p, c, font);
     let count = p.list.len();
     assert!(count > 0);
     for menu in [Menu::Defaults, Menu::About, Menu::Network, Menu::Playlist] {
@@ -164,4 +165,32 @@ fn escape_only_closes_an_empty_filter() {
         assert_eq!(ui.menu, Some(menu));
         assert!(matches!(close_field(&mut ui), Input::Action(Action::Hide)));
     }
+}
+
+fn focus_controls(p: &mut Player, c: &mut WindowCanvas, font: &Font) {
+    let ctx = c.window().subsystem().sdl();
+    let menu = Menu::Sound;
+    p.action(Action::Menu(menu), c).unwrap();
+    view::draw(c, font, p).unwrap();
+    let mut found = [false; 7];
+    for _ in 0..24 {
+        let _ = key(p, c, K::Tab, Mod::NOMOD, &ctx, false).unwrap();
+        let Some((_, a)) = p.ui.focused_control() else {
+            panic!("Tab must focus a visible control");
+        };
+        use dsp::Control::*;
+        let i = match a {
+            Action::Sound(Bands(_)) => 0,
+            Action::Sound(Dynamics(_)) => 1,
+            Action::Sound(Level | Replay | Spectrum) => 2,
+            Action::Sound(Reset) => 3,
+            Action::Line => 4,
+            Action::FinishSound(_) => 5,
+            Action::Key(K::Space) => 6,
+            _ => continue,
+        };
+        found[i] = true;
+    }
+    assert!(found.iter().all(|v| *v), "{found:?}");
+    p.action(Action::Hide, c).unwrap();
 }

@@ -7,8 +7,9 @@ pub(super) fn transport(b: &mut Bar, p: &Player, w: i32, bottom: i32) -> Track {
     let theme = b.theme;
     fill(b.c, rect(0, bottom, w, 112), theme.chrome);
     look::line(b.c, (0, bottom), (w, bottom), theme.edge);
-    look::line(b.c, (0, bottom + 84), (w, bottom + 84), theme.edge);
-    let y = bottom + if p.is_still() { 61 } else { 54 };
+    let status = bottom + 112 - look::tokens::STATUS;
+    look::line(b.c, (0, status), (w, status), theme.edge);
+    let y = bottom + if p.is_still() { 59 } else { 54 };
     let x = transport_buttons(b, p, y);
     let full = rect(w - 46, y - 16, 32, 32);
     if p.ui.preferences.shows(K::F) {
@@ -64,7 +65,15 @@ fn transport_buttons(b: &mut Bar, p: &Player, y: i32) -> i32 {
         let r = rect(x, y - size / 2, size, size);
         b.flat(r, icon, transport_action(key), active);
         if key == K::R && p.repeat {
-            label(b.c, f, "1", (x + 25, y + 12), 10., theme.on_chip, 8)
+            label(
+                b.c,
+                crate::ui_type::bold(f),
+                "1",
+                (x + 25, y + 12),
+                10.,
+                theme.on_chip,
+                8,
+            )
         }
         x += size + 2
     }

@@ -1,8 +1,10 @@
 //! Route desktop commands and keep popup selection in sync.
 use super::*;
 use Action as A;
+use Action::{ApplyDefaults, CheckUpdate, ReleasePage, ResetSelection};
 use Action::{Audio, Browse, Channels, Connect, Device};
 use Action::{Beside, Field, Keep, Line, Playlist, Scan, Slide};
+use Action::{DownloadUpdate, InstallUpdate};
 
 type Output = Result<(), String>;
 type Previous = (Option<Menu>, usize);
@@ -23,6 +25,7 @@ impl Player {
             }
             A::FinishSound(apply) => self.finish_sound(apply),
             A::Preference(value) => self.preference(value),
+            A::Manual(target) => self.read_manual(target, previous.0),
             A::Menu(m) => self.open_menu(m, previous.0),
             _ => return self.tools(a, c, previous),
         }
@@ -31,11 +34,33 @@ impl Player {
 
     fn tools(&mut self, a: A, c: &mut WindowCanvas, old: Previous) -> Output {
         match a {
+            A::Quit => {
+                if self.confirm_exit(false) {
+                    self.ui.lib.exit = true;
+                }
+            }
+            A::PasteAddress => {
+                if let Ok(text) = c.window().subsystem().clipboard().clipboard_text()
+                    && text.len() <= 8192
+                    && text.contains("://")
+                {
+                    self.ui.url = text.trim().to_owned();
+                }
+                self.open_menu(Menu::Network, old.0);
+            }
+            A::PhotoZoom(k) => {
+                self.zoom_key(k);
+            }
+            A::CloseCurrent => self.action(A::CloseTab(self.ui.lib.place()), c)?,
+            A::Navigate(next) => self.navigate_queue(next),
+            A::SelectAll => self.select_all(),
+            A::CycleAudio => self.next_audio(c)?,
             A::Gallery(value) => self.gallery_action(value),
             A::Pixels => self.actual_pixels(),
             A::Page(n) => self.photo_page(n),
             A::Segment => self.segment_export(),
             A::Analyze(value) => self.analysis_change(value),
+            A::OpenDiagnostics => self.open_diagnostics(),
             A::Report => self.export_report(c)?,
             A::Consent(id, session) => self.allow_decoder(id, session),
             _ => return self.route_controls(a, c, old),
@@ -91,11 +116,10 @@ impl Player {
             | A::Subtitle(_) => self.caption_action(a),
             A::Key(K::Y | K::U | K::F) => self.window_action(a, c)?,
             A::Key(_) => self.play_key(a),
-            A::Group(_)
-            | A::FileType(_)
-            | A::ResetSelection
-            | A::ApplyDefaults => self.settings_action(a, old),
-            A::CheckUpdate | A::DownloadUpdate | A::InstallUpdate => {
+            A::Group(_) | A::FileType(_) | ResetSelection | ApplyDefaults => {
+                self.settings_action(a, old)
+            }
+            CheckUpdate | ReleasePage | DownloadUpdate | InstallUpdate => {
                 self.update_action(a);
             }
             _ => return self.route_queue(a, c),
@@ -127,7 +151,9 @@ impl Player {
 
     fn open_menu(&mut self, m: Menu, old: Option<Menu>) {
         self.ui.health.action("menu");
-        if old == Some(m) {
+        if m == Menu::Guide {
+            self.ui.manual.start();
+        } else if old == Some(m) {
             return;
         }
         match m {

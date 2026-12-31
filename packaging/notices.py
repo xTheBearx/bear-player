@@ -97,6 +97,8 @@ for t in TARGETS:
         name, version = line.split()[:2]
         used.add((name, version.removeprefix("v")))
 out = START
+for font in ["Inter", "JetBrains"]:
+    out += title(font) + read(root / "data/fonts" / f"OFL-{font}.txt")
 for name, version in sorted(used):
     p = packages[name, version]
     folder = Path(p["manifest_path"]).parent
@@ -107,6 +109,16 @@ for name, version in sorted(used):
         for f in sorted(folder.iterdir())
         if f.is_file() and f.name.upper().startswith(("LICENSE", "COPYING"))
     ]
+    # The sibling crates share the repository license. The registry
+    # archive for the stdlib wrapper omits the file at the project root.
+    if name == "alloc-stdlib" and not files:
+        sibling = next(
+            a for a in packages.values()
+            if a["name"] == "alloc-no-stdlib"
+            and a["repository"] == p["repository"]
+            and a["license"] == p["license"]
+        )
+        files = [Path(sibling["manifest_path"]).parent / "LICENSE"]
     # Of several licenses to choose from, the shortest is enough.
     short = [f for f in files if "MIT" in f.name.upper()] or files
     if "AND" in p["license"]:

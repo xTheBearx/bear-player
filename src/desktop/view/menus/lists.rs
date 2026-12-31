@@ -32,6 +32,9 @@ fn tabs(p: &Player, items: &mut Vec<Row>) {
     }
     items.push((String::new(), Keep, false));
     items.push(("New queue    Ctrl+T".into(), Tab(None), false));
+    items.push(("Previous queue".into(), Navigate(false), false));
+    items.push(("Next queue".into(), Navigate(true), false));
+    items.push(("Close queue".into(), CloseCurrent, false));
     if ui.lib.can_reopen() {
         items.push(("Reopen queue    Ctrl+Shift+T".into(), ReopenTab, false));
     }
@@ -45,6 +48,7 @@ fn library(ui: &Desktop, items: &mut Vec<Row>) {
     if ui.lib.can_undo(true) {
         item("Redo    Ctrl+Y", Revision(true));
     }
+    item("Select all", SelectAll);
     item("Sort and filter    ›", Beside(Side::Sort));
     item("Save as playlist…    Ctrl+S", Dialog(D::Save));
     item("Saved playlists    ›", Beside(Side::Saved));
@@ -86,7 +90,7 @@ fn input(menu: M, items: &mut Vec<Row>) {
     let mut item = |s: &str, a| items.push((s.into(), a, false));
     match menu {
         M::AddTo => {
-            item("Files…    Ctrl+A", Dialog(D::Add));
+            item("Files…    Ctrl+Shift+O", Dialog(D::Add));
             item("Folder…", Dialog(D::AddFolder));
             item("Network address…", AddAddress);
         }
@@ -153,6 +157,10 @@ fn play_rows(p: &Player, items: &mut Vec<Row>) {
     item("Stop    S", Key(K::S));
     item("Next    N", Key(K::N));
     item("Previous    P", Key(K::P));
+    item("Back five seconds", Skip(-5));
+    item("Forward five seconds", Skip(5));
+    item("Previous chapter", Key(K::PageUp));
+    item("Next chapter", Key(K::PageDown));
     item("Chapters    J   ›", Beside(Side::List(M::Chapters)));
     item("Next picture    .", Key(K::Period));
     item("Previous picture    ,", Key(K::Comma));
@@ -200,5 +208,27 @@ pub(super) fn question(lib: &library::Library) -> Vec<Row> {
         }
     }
     items.push(("Cancel    Esc".into(), Hide, false));
+    items
+}
+
+pub(super) fn context(p: &Player, row: Option<usize>) -> Vec<Row> {
+    let mut items = vec![];
+    let mut keep = |name: &str, action| items.push((name.to_owned(), action, false));
+    if let Some(i) = row {
+        keep("Play", Track(i));
+        keep("Remove this file", Drop(i));
+        if p.ui.rows.count() > 1 {
+            keep("Remove selected files", Remove);
+        }
+        keep("Select all", SelectAll);
+        keep("Filter…", Menu(M::Search));
+        keep("Queue commands", Menu(M::Library));
+    } else {
+        keep(if p.playing { "Pause" } else { "Play" }, Key(K::Space));
+        keep("Full screen", Key(K::F));
+        keep("Audio", Menu(M::Audio));
+        keep("Captions", Menu(M::Subtitles));
+        keep("File details", Details);
+    }
     items
 }

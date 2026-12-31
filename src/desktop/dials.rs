@@ -49,36 +49,9 @@ pub enum Held {
         last: (i32, i32),
     },
 }
-/// The chosen place of a switch, which slides to the next one.
-#[derive(Default)]
-pub struct Pill {
-    from: f32,
-    to: Option<usize>,
-    since: Option<Instant>,
-}
-impl Pill {
-    pub fn aim(&mut self, to: usize) {
-        if self.to == Some(to) {
-            return;
-        }
-        if self.to.is_some() {
-            self.from = self.at();
-            self.since = Some(Instant::now())
-        }
-        self.to = Some(to)
-    }
-    pub fn chosen(&self) -> usize {
-        self.to.unwrap_or_default()
-    }
-    pub fn at(&self) -> f32 {
-        let to = self.chosen() as f32;
-        let part = self
-            .since
-            .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.15).min(1.));
-        to + (self.from - to) * (1. - part).powi(3)
-    }
-}
+mod pill;
 pub(super) use cascade::{Beside, Side};
+pub(super) use pill::Pill;
 impl Player {
     pub(super) fn level(&self, dial: Dial) -> Level {
         let level = |value, low, high, zero, step| Level {
@@ -339,16 +312,6 @@ impl Player {
             self.ui.told = Some((now, levels))
         }
     }
-}
-#[test]
-fn pill_slides_from_where_it_is() {
-    let mut p = Pill::default();
-    p.aim(2);
-    assert_eq!((p.chosen(), p.at()), (2, 2.));
-    p.aim(0);
-    assert!(p.at() > 0.5);
-    p.since = p.since.map(|t| t - Duration::from_secs(1));
-    assert_eq!(p.at(), 0.);
 }
 /// Menus, switches and sliders in a window, as a person uses them.
 #[cfg(test)]

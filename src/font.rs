@@ -156,6 +156,11 @@ impl Font {
         }
         (self.map, self.symbols) = (best.1, best.2)
     }
+    /// Return whether the character maps to a non-missing glyph.
+    /// This lookup does not rasterize or modify the glyph cache.
+    pub fn has_glyph(&self, ch: char) -> bool {
+        self.glyph(ch) != 0
+    }
     /// The glyph of a letter, or 0 if the font has none.
     fn glyph(&self, ch: char) -> usize {
         let find = |c: usize| {

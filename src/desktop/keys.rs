@@ -2,94 +2,87 @@
 // does the same as in VLC.
 use super::*;
 use sdl2::keyboard::Mod;
+mod catalog;
+pub(super) use catalog::{SHORTCUTS, same};
+
+pub(super) fn reserved(key: K, ctrl: bool) -> bool {
+    let mods = if ctrl { Mod::LCTRLMOD } else { Mod::NOMOD };
+    catalog::lookup(key, mods).is_some()
+}
+
 impl Player {
-    /// The action of a key when no menu takes it and no custom control has it.
+    /// Resolve a configured key only for its exact modifier combination.
+    pub(super) fn key_binding(&self, k: K, held: Mod) -> Option<Action> {
+        let flags = catalog::modifiers(held);
+        if flags <= catalog::CTRL
+            && let Some(a) = self.ui.bindings.lookup(k, flags == catalog::CTRL)
+        {
+            return Some(a);
+        }
+        catalog::lookup(k, held)
+    }
+
     pub(super) fn shortcut(&self, k: K, held: Mod) -> Action {
-        let ctrl = held.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-        let shift = held.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-        let alt = held.intersects(Mod::LALTMOD | Mod::RALTMOD);
-        if ctrl && shift && k == K::T {
-            return Action::ReopenTab;
-        }
-        if ctrl && let Some(action) = self.control_shortcut(k) {
-            return action;
-        }
-        match k {
-            K::Left | K::Right => {
-                let seconds = match (ctrl, alt, shift) {
-                    (true, true, _) => 300,
-                    (true, ..) => 60,
-                    (_, true, _) => 10,
-                    (.., true) => 3,
-                    _ => 5,
-                };
-                Action::Skip(if k == K::Left { -seconds } else { seconds })
-            }
+        catalog::lookup(k, held).unwrap_or(Action::Key(k))
+    }
 
-            K::N if shift => Action::Key(K::PageDown),
-            K::P if shift => Action::Key(K::PageUp),
-            K::S if shift => Action::Key(K::F8),
-            K::V if shift => Action::Key(K::C),
-            K::E if shift => Action::Key(K::Comma),
-            K::E => Action::Key(K::Period),
-            K::F11 => Action::Key(K::F),
-            K::L => Action::Key(K::R),
-            K::Plus | K::KpPlus => Action::Key(K::Equals),
-            K::KpMinus => Action::Key(K::Minus),
-            _ => self.view_shortcut(k),
+    pub(super) fn binding_for(&self, action: Action) -> Option<String> {
+        if let Some(label) = self.ui.bindings.configured(action) {
+            return Some(label);
         }
-    }
-    fn control_shortcut(&self, k: K) -> Option<Action> {
-        Some(match k {
-            K::K => Action::Menu(Menu::View),
-            K::I | K::J => Action::Details,
-            K::R => Action::Reload,
-            K::L => Action::Menu(Menu::Library),
-            K::F => Action::Menu(Menu::Search),
-            K::B => Action::Menu(Menu::Bookmark),
-            K::T => Action::Tab(None),
-            K::Tab => Action::Tab(Some(self.ui.lib.following())),
-            K::N => Action::Menu(Menu::Network),
-            K::O => Action::Dialog(Dialog::Open),
-            K::S => Action::Dialog(Dialog::Save),
-            K::Z | K::Y => Action::Revision(k == K::Y),
-            K::W => Action::CloseTab(self.ui.lib.place()),
-            K::D => Action::Dialog(Dialog::Folder),
-            K::A => Action::Dialog(Dialog::Add),
-            K::E => Action::Menu(Menu::Sound),
-
-            _ => return None,
-        })
-    }
-    fn view_shortcut(&self, k: K) -> Action {
-        match k {
-            K::B => {
-                let count = self.media.as_ref().map_or(0, Playback::audio_tracks);
-                if count > 1 {
-                    Action::Audio((self.ui.audio_index + 1) % count)
-                } else {
-                    Action::Keep
-                }
+        let entries = catalog::BINDINGS.iter().zip(SHORTCUTS);
+        for (&(flags, key, a), &(label, _)) in entries {
+            if !same(a, action) {
+                continue;
             }
-            K::Num1 => Action::View(Layout::Split),
-            K::Num2 => Action::View(Layout::Cinema),
-            K::Num3 => Action::View(Layout::Compact),
-            K::Q => Action::ToggleQueue,
-            K::Delete => Action::Remove,
-            _ => Self::menu_shortcut(k),
+            let overridden = flags <= catalog::CTRL
+                && self
+                    .ui
+                    .bindings
+                    .lookup(key, flags == catalog::CTRL)
+                    .is_some();
+            if !overridden {
+                return Some(label.to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn label_bindings(&self, rows: &mut [(String, Action, bool)]) {
+        for (text, action, _) in rows {
+            if !catalog::BINDINGS.iter().any(|v| same(v.2, *action)) {
+                continue;
+            }
+            if let Some((name, _)) = text.split_once("    ") {
+                text.truncate(name.len());
+            }
+            if let Some(binding) = self.binding_for(*action) {
+                text.push_str("    ");
+                text.push_str(&binding);
+            }
         }
     }
-    fn menu_shortcut(k: K) -> Action {
-        Action::Menu(match k {
-            K::F1 => Menu::Guide,
-            K::F4 => Menu::Find,
-            K::V => Menu::Video,
-            K::J => Menu::Chapters,
-            K::T => Menu::Subtitles,
-            K::A => Menu::Audio,
-            _ => return Action::Key(k),
-        })
+
+    pub(super) fn navigate_queue(&mut self, next: bool) {
+        let lib = &self.ui.lib;
+        let n = lib.tabs(self.list.len()).len();
+        let index = if next {
+            lib.following()
+        } else {
+            (lib.place() + n - 1) % n
+        };
+        self.switch_tab(Some(index));
     }
+
+    pub(super) fn next_audio(&mut self, c: &mut WindowCanvas) -> Result<(), String> {
+        let n = self.media.as_ref().map_or(0, Playback::audio_tracks);
+        if n > 1 {
+            let i = (self.ui.audio_index + 1) % n;
+            self.action(Action::Audio(i), c)?;
+        }
+        Ok(())
+    }
+
     fn scroll_menu(&mut self, y: i32) -> bool {
         if self.ui.menu == Some(Menu::Style) {
             self.ui.sub.style_wheel(y);
@@ -309,16 +302,23 @@ fn enter_menu(p: &mut Player, c: &mut WindowCanvas, font: &Font, menu: Menu) {
 #[cfg(test)]
 fn shortcut_keys(p: &Player) {
     let (none, ctrl, shift, alt) = (Mod::NOMOD, Mod::LCTRLMOD, Mod::RSHIFTMOD, Mod::LALTMOD);
-    for (held, seconds) in [
-        (none, 5),
-        (shift, 3),
-        (alt, 10),
-        (ctrl, 60),
-        (ctrl | alt, 300),
-    ] {
+    for (held, seconds) in [(none, 5), (shift, 3), (ctrl, 60), (ctrl | shift, 300)] {
         assert!(matches!(p.shortcut(K::Right, held), Action::Skip(v) if v == seconds));
         assert!(matches!(p.shortcut(K::Left, held), Action::Skip(v) if v == -seconds));
     }
+    assert!(p.key_binding(K::Q, ctrl | alt).is_none());
+    assert!(matches!(
+        p.key_binding(K::Right, alt),
+        Some(Action::Navigate(true))
+    ));
+    assert!(matches!(
+        p.key_binding(K::T, ctrl | shift),
+        Some(Action::ReopenTab)
+    ));
+    assert!(matches!(
+        p.key_binding(K::Y, ctrl),
+        Some(Action::Revision(true))
+    ));
     for (k, held, want) in [
         (K::S, none, K::S),
         (K::S, shift, K::F8),

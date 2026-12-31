@@ -57,6 +57,8 @@ fn configure(p: &mut Player, portable: bool) {
 }
 
 pub(super) fn observe(p: &mut Player, event: &Event) {
+    look::pointer(event);
+    p.ui.tooltip.observe(event);
     let action = match event {
         Event::Window {
             win_event: W::FocusLost,
@@ -86,7 +88,8 @@ fn display(event: &Event) -> bool {
 }
 
 pub(super) fn mode(p: &mut Player, c: &WindowCanvas, input: &Text) -> bool {
-    let typing = typing(p.ui.menu);
+    let typing = typing(p.ui.menu)
+        || matches!(p.ui.menu, Some(Menu::Guide | Menu::Preferences(_) | Menu::Style));
     if typing && !input.is_active() {
         input.start()
     } else if !typing && input.is_active() {

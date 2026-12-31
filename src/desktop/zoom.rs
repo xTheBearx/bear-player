@@ -49,7 +49,9 @@ pub(crate) fn advance(m: &bear_player::font::Metrics) -> i32 {
 }
 /// Width of a text in units.
 pub(crate) fn width(f: &Font, s: impl Iterator<Item = char>, size: f32) -> i32 {
-    let pixels: i32 = s.map(|ch| advance(&f.metrics(ch, size * get()))).sum();
+    let pixels: i32 = s
+        .map(|ch| advance(&crate::ui_type::for_letter(f, ch).metrics(ch, size * get())))
+        .sum();
     (pixels as f32 / get()).ceil() as i32
 }
 /// Size of the window in units. The last ones may be cut off.

@@ -3,11 +3,15 @@
 use super::*;
 use look::{Icon, Theme};
 mod controls;
+pub(super) use controls::thumb_rect;
 mod deep;
+mod defaults;
+mod dialog;
 #[cfg(any(windows, target_os = "linux"))]
 mod direct;
 mod field;
 mod flyout;
+mod guide;
 mod menus;
 mod navigator;
 mod panel;
@@ -21,11 +25,13 @@ pub(super) mod seek;
 mod stage;
 mod still;
 mod style;
+mod tabs;
+pub(super) mod tooltip;
 mod transitions;
 pub(super) use present::present;
 use stage::stage;
 /// Size of ordinary text.
-const TEXT: f32 = 12.;
+const TEXT: f32 = look::tokens::BODY;
 /// Menus over the picture and their titles.
 pub(super) const TITLES: [(super::Menu, &str); 8] = [
     (super::Menu::Files, "File"),
@@ -97,8 +103,8 @@ pub(super) fn home(menu: super::Menu) -> super::Menu {
     match menu {
         Main | Disc | Video => menu,
         Network | Playlist | Servers | Files | Hevc(_) => Files,
-        Help | Guide | Updates | About | Diagnostics => Help,
-        View | Color | Size | Preferences(_) => View,
+        Help | Guide | Updates | About => Help,
+        Diagnostics | View | Color | Size | Preferences(_) => View,
         Photograph | Decoder(_) => Video,
         Chapters | Play | Repeat => Play,
         Audio | Sound | Devices => Audio,

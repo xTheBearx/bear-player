@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::process::Command;
 use std::sync::mpsc::Sender;
+mod delivery;
+mod manifest;
 mod transfer;
 use transfer::{Task, Worker};
 
@@ -20,6 +22,7 @@ struct Release {
     name: String,
     size: u64,
     digest: String,
+    sums: manifest::Sums,
 }
 fn version(s: &str) -> Result<[u32; 3]> {
     let mut parts = s.split('.');
@@ -56,28 +59,7 @@ fn parse(bytes: &[u8], current: &str) -> Result<Option<Release>> {
     }
     let name = package(v)?;
     let assets = json["assets"].as_array().ok_or(BAD)?;
-    let find = |name: &str| {
-        assets
-            .iter()
-            .find(|a| a["name"] == name && a["state"] == "uploaded")
-    };
-    let asset = find(&name).ok_or("Installer not published yet")?;
-    find(signature::NAME).ok_or("The update has no signature")?;
-    let size = asset["size"]
-        .as_u64()
-        .filter(|s| (1..=256 * 1024 * 1024).contains(s))
-        .ok_or(BAD)?;
-    let digest = asset["digest"]
-        .as_str()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("Missing SHA-256 checksum")?;
-    Ok(Some(Release {
-        tag: tag.into(),
-        name,
-        size,
-        digest: digest.into(),
-    }))
+    manifest::file(tag, name, assets).map(Some)
 }
 impl Release {
     fn verify(&self, bytes: &[u8]) -> Result<()> {
@@ -111,6 +93,8 @@ impl Release {
         };
         let list = get(signature::NAME, 64 * 1024)?;
         self.vouched(&list, signature::PUBLISHER)?;
+        let sums = get(manifest::NAME, self.sums.size)?;
+        self.checksums(&list, &sums)?;
         worker.report(Event::Downloading(self.size))?;
         let bytes = get(&self.name, self.size)?;
         worker.report(Event::Verifying)?;
@@ -133,7 +117,7 @@ impl Release {
             .spawn()
             .map_err(|_| "Cannot start installer")?;
         #[cfg(not(windows))]
-        if !Command::new("gio")
+        if !Command::new("/usr/bin/gio")
             .arg("open")
             .arg(&path)
             .status()
@@ -148,6 +132,8 @@ impl Release {
 }
 enum Event {
     Checked(Option<Release>),
+    Manual,
+    Opened,
     Downloading(u64),
     Verifying,
     Ready(Sender<()>),
@@ -160,6 +146,7 @@ enum Stage {
     Idle,
     Checking,
     Offered(Release),
+    Manual,
     Preparing,
     Downloading(u64),
     Verifying,
@@ -182,6 +169,15 @@ impl Updates {
         match &self.stage {
             Stage::Offered(r) => Some(&r.tag),
             _ => None,
+        }
+    }
+    pub fn manual(&self) -> bool {
+        matches!(self.stage, Stage::Manual)
+    }
+    fn page(&mut self) {
+        if self.manual() {
+            let task = Task::start(delivery::open_page);
+            self.begin(Stage::Checking, "Opening download page…", task);
         }
     }
     pub fn ready(&self) -> bool {
@@ -218,16 +214,19 @@ impl Updates {
         }
         self.cancel();
         let task = Task::start(|worker| {
+            if !delivery::managed() {
+                return Ok(Event::Manual);
+            }
             let bytes = worker.fetch(
                 &format!("https://api.github.com/repos/{REPO}/releases/latest"),
                 2 * 1024 * 1024,
             )?;
             parse(&bytes, CURRENT).map(Event::Checked)
         });
-        self.begin(Stage::Checking, "Checking GitHub…", task);
+        self.begin(Stage::Checking, "Checking for updates…", task);
     }
     pub fn download(&mut self) {
-        if self.busy() {
+        if self.busy() || self.tag().is_none() {
             return;
         }
         if let Stage::Offered(r) = std::mem::take(&mut self.stage) {
@@ -270,6 +269,11 @@ impl Updates {
         let installed = self.installing() && started;
         *self = Self::default();
         self.message = match event {
+            Ok(Event::Manual) => {
+                self.stage = Stage::Manual;
+                "Get updates from the download page.".into()
+            }
+            Ok(Event::Opened) => "Download page opened".into(),
             Ok(Event::Checked(Some(release))) => {
                 let msg = format!("Available   {}", release.tag);
                 self.stage = Stage::Offered(release);
@@ -292,6 +296,7 @@ impl super::Player {
             CheckUpdate => self.ui.updates.check(),
             DownloadUpdate => self.ui.updates.download(),
             InstallUpdate => self.request_install(),
+            super::Action::ReleasePage => self.ui.updates.page(),
             _ => unreachable!("expected an update command"),
         }
     }
@@ -316,9 +321,13 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn fixture() -> Value {
+        let file = b"test checksums";
+        let name = package("0.10.0").unwrap();
         json!({"tag_name":"v0.10.0","draft":false,"prerelease":false,
-            "assets":[{"name":package("0.10.0").unwrap(),"state":"uploaded","size":3,
+            "assets":[{"name":name,"state":"uploaded","size":3,
                 "digest":format!("sha256:{:x}",Sha256::digest(b"abc"))},
+                {"name":"SHA256SUMS","state":"uploaded","size":file.len(),
+                 "digest":format!("sha256:{:x}",Sha256::digest(file))},
                 {"name":signature::NAME,"state":"uploaded"}]})
     }
     #[test]
@@ -333,9 +342,11 @@ mod tests {
         assert!(r.vouched(b"", certificate).is_err());
         // Another installer with a checksum of its own.
         let mut j = fixture();
-        j["assets"][0]["digest"] = json!(format!("sha256:{:x}", Sha256::digest(b"abd")));
+        let sha = Sha256::digest(b"abd");
+        j["assets"][0]["digest"] = json!(format!("sha256:{sha:x}"));
         let r = offer(j).unwrap().unwrap();
-        assert!(r.verify(b"abd").is_ok() && r.vouched(list, certificate).is_err());
+        assert!(r.verify(b"abd").is_ok());
+        assert!(r.vouched(list, certificate).is_err());
         // An old release under a new number.
         let mut j = fixture();
         j["tag_name"] = json!("v0.11.0");

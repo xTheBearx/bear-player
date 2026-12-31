@@ -133,38 +133,77 @@ impl Bar<'_> {
         let rows = ((bottom - top) / ROW).max(0) as usize;
         let long = visible.len() > rows;
         self.offset = ui.offset.min(visible.len().saturating_sub(rows));
-        for (row, &(i, path)) in visible.iter().skip(self.offset).take(rows).enumerate() {
+        for (row, &(i, _)) in visible.iter().skip(self.offset).take(rows).enumerate() {
             let r = rect(x + 1, top + ROW * row as i32, width - 1, ROW);
-            if i == p.idx {
-                fill(self.c, r, theme.selection)
-            } else if r.contains_point(self.mouse) {
-                fill(self.c, r, theme.hover)
-            }
-            if ui.hover == Some(i) {
-                fill(self.c, rect(r.x(), r.y(), width - 1, 2), theme.accent)
-            }
-            let base = r.y() + 17;
-            let number = (i + 1).to_string();
-            label(
-                self.c,
-                self.f,
-                &number,
-                (x + 12, base),
-                11.,
-                theme.muted,
-                32,
-            );
-            let name = match library::episode(path) {
-                Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
-                None => filename(path),
-            };
-            let end = r.right() - if long { 38 } else { 30 };
-            let room = end - x - 46;
-            label(self.c, self.f, &name, (x + 42, base), TEXT, theme.ink, room);
-            self.buttons.push((r, Action::Track(i)));
-            self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
+            self.file_row(r, i, long, p);
         }
-        let bar = rect(x + width - 7, top + 2, 5, bottom - top - 4);
+        let bar = rect(x + width - 7, top + 2, 6, bottom - top - 4);
         self.scrollbar(bar, self.offset, rows, visible.len())
+    }
+    fn file_row(&mut self, r: Rect, i: usize, long: bool, p: &Player) {
+        let path = &p.list[i];
+        let ui = &p.ui;
+        let theme = self.theme;
+        let (x, width) = (r.x() - 1, r.width() as i32 + 1);
+        let selected = ui.rows.selected(i);
+        let hover = r.contains_point(self.mouse);
+        if selected {
+            fill(self.c, r, theme.selection)
+        } else if r.contains_point(self.mouse) {
+            fill(self.c, r, theme.hover)
+        }
+        self.indicate(r, i, p);
+        let base = r.y() + 17;
+        let number = (i + 1).to_string();
+        label(
+            self.c,
+            self.f,
+            &number,
+            (x + 12, base),
+            11.,
+            if selected {
+                theme.on_selection
+            } else if hover {
+                theme.ink
+            } else {
+                theme.muted
+            },
+            32,
+        );
+        let name = match library::episode(path) {
+            Some((s, e)) => format!("S{s:02}E{e:02}  {}", filename(path)),
+            None => filename(path),
+        };
+        let end = r.right() - if long { 38 } else { 30 };
+        let room = end - x - 46;
+        let face = crate::ui_type::mono(self.f);
+        let ink = if selected {
+            theme.on_selection
+        } else {
+            theme.name
+        };
+        label(self.c, face, &name, (x + 42, base), TEXT, ink, room);
+        self.buttons.push((r, Action::Track(i)));
+        self.cross(rect(end, r.y(), 28, ROW), Action::Drop(i))
+    }
+
+    fn indicate(&mut self, r: Rect, i: usize, p: &Player) {
+        let ui = &p.ui;
+        let theme = self.theme;
+        let width = r.width() as i32 + 1;
+        if i == p.idx {
+            fill(self.c, rect(r.x(), r.y() + 2, 3, ROW - 4), theme.accent);
+        }
+        if ui.rows.active && ui.rows.cursor == Some(i) {
+            look::frame(self.c, r, theme.accent);
+            look::frame(
+                self.c,
+                rect(r.x() + 1, r.y() + 1, width - 3, ROW - 2),
+                theme.accent,
+            );
+        }
+        if ui.hover == Some(i) {
+            fill(self.c, rect(r.x(), r.y(), width - 1, 2), theme.accent)
+        }
     }
 }

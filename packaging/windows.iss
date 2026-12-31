@@ -1,5 +1,5 @@
 #ifndef Version
-  #define Version "0.6.6"
+  #error Set Version from Cargo.toml using packaging/windows.ps1
 #endif
 [Setup]
 #ifdef SignedBuild

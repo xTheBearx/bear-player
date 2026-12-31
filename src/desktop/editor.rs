@@ -95,6 +95,7 @@ impl Desktop {
             Some(Menu::Network) => (&mut self.url, 8192),
             Some(Menu::Name | Menu::Bookmark) => (&mut self.lib.input, 120),
             Some(Menu::Search) => {
+                self.rows = Default::default();
                 self.offset = 0;
                 (&mut self.lib.query, 120)
             }

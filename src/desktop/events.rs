@@ -18,6 +18,14 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
         p.remember();
         return false;
     }
+    if let Some((when, id, session)) = p.ui.keyboard.consent
+        && when.elapsed() >= Duration::from_millis(550)
+    {
+        p.ui.keyboard.consent = None;
+        if p.ui.menu == Some(Menu::Decoder(id)) {
+            let _ = p.action(Action::Consent(id, session), c);
+        }
+    }
     p.ui.fit.update(c, p.ui.history.size, p.ui.pip.is_some());
     let (w, h) = zoom::size(c).unwrap_or((1100, 680));
     p.storage_tick();
@@ -28,6 +36,7 @@ fn poll(p: &mut Player, c: &mut WindowCanvas) -> bool {
     p.tile_tick();
     p.warm_images();
     p.poll_sidecars();
+    p.poll_diagnostics();
     p.refresh_folder();
     p.ui.servers.poll();
     if let Some(started) = p.poll_update() {
@@ -117,6 +126,10 @@ impl Timing {
         if let Some(change) = lifecycle::notify(p, &e, &mut self.last) {
             return Ok(change);
         }
+        if p.manual_event(&e, c)? {
+            return Ok(Outcome::Handled);
+        }
+        let pointer = matches!(e, Event::MouseButtonDown { .. });
         let action = match e {
             Event::KeyDown {
                 keycode: Some(k),
@@ -124,7 +137,6 @@ impl Timing {
                 ..
             } => match key(p, c, k, keymod, ctx, typing)? {
                 Input::Action(a) => a,
-                Input::Exit => return Ok(Outcome::Exit),
                 Input::Consumed => return Ok(Outcome::Handled),
             },
             Event::TextInput { text, .. } => {
@@ -147,6 +159,9 @@ impl Timing {
                 None => return Ok(Outcome::Handled),
             },
         };
+        if pointer {
+            p.ui.animate_choice(action);
+        }
         self.apply(p, c, action, before);
         Ok(Outcome::Handled)
     }
@@ -191,6 +206,7 @@ fn blocks_background(ui: &Desktop, event: &Event) -> bool {
                 && (ui.input_owner.is_some_and(view::modal) || ui.menu.is_some_and(view::modal))
         }
         Event::DropFile { .. } => ui.menu.is_some_and(view::modal),
+        Event::KeyDown { repeat: true, .. } if matches!(ui.menu, Some(Menu::Decoder(_))) => true,
         Event::KeyDown {
             keycode: Some(K::AudioPlay | K::AudioStop | K::AudioPrev | K::AudioNext),
             ..
@@ -208,11 +224,19 @@ enum Outcome {
 enum Input {
     Action(Action),
     Consumed,
-    Exit,
 }
 
 fn text_input(p: &mut Player, text: &str, active: bool) {
-    if active && typing(p.ui.menu) {
+    if p.ui.menu == Some(Menu::Style) {
+        p.ui.sub.style_text(text);
+        return;
+    }
+    if matches!(p.ui.menu, Some(Menu::Preferences(_))) {
+        p.preference_text(text);
+        return;
+    }
+    let focus = p.ui.focused_control();
+    if active && typing(p.ui.menu) && matches!(focus, None | Some((_, Action::Field))) {
         p.ui.insert(text);
     }
 }
@@ -269,6 +293,15 @@ fn key(
     }
     let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
     let menu = p.ui.menu;
+    if !ctrl
+        && !keymod.intersects(Mod::LALTMOD | Mod::RALTMOD)
+        && let Some(action) = p.queue_key(k, shift)
+    {
+        return Ok(Input::Action(action));
+    }
+    if !ctrl && let Some(action) = p.focus_key(k, shift) {
+        return Ok(Input::Action(action));
+    }
     if let Some(input) = preview_key(p, k, shift).or_else(|| prompt_key(p, k)) {
         return Ok(input);
     }
@@ -282,7 +315,7 @@ fn key(
             _ => Input::Consumed,
         }),
         _ if !ctrl && p.dial_key(k, shift) => Ok(Input::Consumed),
-        _ => shortcut(p, c, k, keymod, ctx),
+        _ => Ok(shortcut(p, c, k, keymod)),
     }
 }
 
@@ -293,41 +326,12 @@ fn select_match(p: &Player) -> Input {
     action.map_or(Input::Consumed, Input::Action)
 }
 
-fn shortcut(
-    p: &mut Player,
-    c: &WindowCanvas,
-    k: K,
-    keymod: Mod,
-    ctx: &sdl2::Sdl,
-) -> Result<Input, String> {
-    let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-    // Together they are AltGr, which types letters.
-    let only = ctrl && !keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-    if let Some(binding) = p.ui.bindings.lookup(k, ctrl) {
-        return Ok(Input::Action(binding));
+fn shortcut(p: &mut Player, c: &WindowCanvas, k: K, keymod: Mod) -> Input {
+    if k == K::Escape {
+        return escape(p, c);
     }
-    if only && p.zoom_key(k) {
-        return Ok(Input::Consumed);
-    }
-    match k {
-        K::Escape => Ok(escape(p, c)),
-        K::Comma if only => {
-            let menu = Menu::Preferences(preferences::Page::Main);
-            Ok(Input::Action(Action::Menu(menu)))
-        }
-        K::Q if only && !p.confirm_exit(false) => Ok(Input::Consumed),
-        K::Q if only => {
-            p.remember();
-            Ok(Input::Exit)
-        }
-        K::V if only => {
-            if let Some(text) = paste(ctx)?.filter(|v| v.contains("://")) {
-                p.ui.url = text
-            }
-            Ok(Input::Action(Action::Menu(Menu::Network)))
-        }
-        _ => Ok(Input::Action(p.shortcut(k, keymod))),
-    }
+    p.key_binding(k, keymod)
+        .map_or(Input::Consumed, Input::Action)
 }
 
 fn escape(p: &mut Player, c: &WindowCanvas) -> Input {
@@ -396,6 +400,9 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
     if p.ui.gallery.active() {
         return p.gallery_mouse(&e);
     }
+    if let Some(action) = p.window_input(&e, c) {
+        return Some(action);
+    }
     match e {
         Event::MouseWheel { y, .. } => {
             let held = c.window().subsystem().sdl().keyboard().mod_state();
@@ -412,11 +419,29 @@ fn mouse(p: &mut Player, c: &mut WindowCanvas, e: Event) -> Option<Action> {
             clicks,
             mouse_btn: sdl2::mouse::MouseButton::Left,
             ..
-        } => return press(p, x, y, clicks),
+        } => {
+            if p.ui.menu.is_none()
+                && let Some(Action::Track(i)) = p.hit(x, y)
+            {
+                let held = c.window().subsystem().sdl().keyboard().mod_state();
+                return p.row_click(i, held, clicks == 2);
+            }
+            p.ui.rows.active = false;
+            return press(p, x, y, clicks);
+        }
+        Event::MouseButtonDown {
+            x,
+            y,
+            mouse_btn: sdl2::mouse::MouseButton::Right,
+            ..
+        } => return p.context_menu(x, y),
         Event::Window {
             win_event: sdl2::event::WindowEvent::FocusLost,
             ..
-        } => p.let_go(),
+        } => {
+            p.ui.keyboard.consent = None;
+            p.let_go();
+        }
         Event::MouseButtonUp { x, y, .. } => return release(p, x, y),
         _ => (),
     }
@@ -434,18 +459,22 @@ fn decoder_click(id: u64, hit: Option<Action>, clicks: u8) -> Option<Action> {
 
 fn press(p: &mut Player, x: i32, y: i32, clicks: u8) -> Option<Action> {
     if let Some(Menu::Decoder(id)) = p.ui.menu {
-        return decoder_click(id, p.hit(x, y), clicks);
+        p.ui.keyboard.consent = None;
+        let choice = decoder_click(id, p.hit(x, y), clicks);
+        if let Some(Action::Consent(_, session)) = choice {
+            p.ui.keyboard.consent = Some((Instant::now(), id, session));
+            return None;
+        }
+        return choice;
     }
+    p.ui.pointer_focus(x, y);
     p.ui.beside.nav.pointer();
     let double = clicks.is_multiple_of(2);
     match p.press_film(x, y, clicks).or_else(|| p.hit(x, y)) {
         Some(Action::Field) => p.ui.editor.point(x, false),
         Some(Action::Line) => p.grab_line((x, y), double),
         Some(Action::Slide(dial)) => p.grab(dial, (x, y), double),
-        Some(Action::Track(i)) => {
-            p.ui.drag = Some(i);
-            p.ui.hover = Some(i);
-        }
+        Some(a @ Action::Track(_)) => return Some(a),
         Some(Action::Volume) => {
             let mut buttons = p.ui.buttons.iter();
             let area = buttons.find(|b| matches!(b.1, Action::Volume));
@@ -468,9 +497,10 @@ fn release(p: &mut Player, x: i32, y: i32) -> Option<Action> {
         return None;
     };
     if i == j {
-        return Some(Action::Track(i));
+        return None;
     }
     p.record_edit();
+    p.ui.rows = Default::default();
     p.reorder(i, j);
     None
 }
@@ -515,6 +545,8 @@ fn refresh_outputs(p: &mut Player) {
 
 pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Result<(), String> {
     let private = startup(&mut p);
+    let _appearance = look::observe();
+    p.restore_layout(&mut c);
     let creator = c.texture_creator();
     p.ui.detect_renderer(&c);
     let mut surface = view::Surface::new(&creator);
@@ -547,6 +579,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
             break;
         }
         let typing = mode(&mut p, &c, &input);
+        p.remember_layout(&c);
         p.update_menu(cycle);
         p.ui.health.pulse("drawing");
         if let Err(e) = view::present(&mut surface, &mut c, &f, &mut p) {
@@ -591,6 +624,7 @@ pub fn run(mut p: Player, mut c: WindowCanvas, ctx: sdl2::Sdl, f: Font) -> Resul
         timing.advance(&mut p, &ctx);
         finish_cycle(&p, cycle);
     }
+    p.save_layout();
     p.session_close();
     p.end_storage()
 }

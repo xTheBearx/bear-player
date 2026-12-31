@@ -1,0 +1,241 @@
+//! Focus the controls of the visible surface and preserve main-window focus.
+
+use super::*;
+use dials::Dial;
+use dsp::Control;
+
+#[derive(Default)]
+pub(super) struct Focus {
+    main: Option<usize>,
+    overlay: Option<usize>,
+    owner: Option<Menu>,
+    pub consent: Option<(Instant, u64, bool)>,
+}
+
+fn same_group(a: Action, b: Action) -> bool {
+    use Action::{Group, Sound, Track, View};
+    use Control::{Bands, Dynamics};
+    matches!(
+        (a, b),
+        (View(_), View(_))
+            | (Group(_), Group(_))
+            | (Sound(Bands(_)), Sound(Bands(_)))
+            | (Sound(Dynamics(_)), Sound(Dynamics(_)))
+            | (Track(_), Track(_))
+    )
+}
+
+impl Desktop {
+    fn primary(&self, a: Action) -> bool {
+        match a {
+            Action::View(v) => self.layout == v,
+            Action::Group(i) => self.defaults.group == i,
+            Action::Sound(Control::Bands(fine)) => self.pills[1].chosen() == usize::from(fine),
+            Action::Sound(Control::Dynamics(i)) => self.pills[2].chosen() == i,
+            _ => true,
+        }
+    }
+
+    pub(super) fn focusable(&self) -> impl Iterator<Item = usize> + '_ {
+        let skip = if self.menu.is_some() {
+            self.buttons
+                .iter()
+                .rposition(|(r, _)| r.height() > 100 && r.width() > 600)
+                .map_or(0, |i| i + 1)
+        } else {
+            0
+        };
+        self.buttons
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .filter_map(|(i, (r, a))| {
+                let excluded = match a {
+                    Action::Keep => true,
+                    Action::Hide | Action::CancelDecoder(_) => r.height() > 50,
+                    Action::Drop(_) => true,
+                    _ => false,
+                };
+                (!excluded).then_some(i)
+            })
+    }
+
+    fn stops(&self) -> Vec<usize> {
+        let mut stops = Vec::new();
+        let mut row = false;
+        for index in self.focusable() {
+            let a = self.buttons[index].1;
+            if !self.primary(a) {
+                continue;
+            }
+            if matches!(a, Action::Track(_)) && std::mem::replace(&mut row, true) {
+                continue;
+            }
+            stops.push(index);
+        }
+        stops
+    }
+
+    fn set_cursor(&mut self, index: Option<usize>) {
+        if self.menu.is_none() {
+            self.keyboard.main = index
+        } else {
+            self.keyboard.overlay = index
+        }
+    }
+
+    fn active_index(&self) -> Option<usize> {
+        if self.menu != self.input_owner {
+            return None;
+        }
+        match self.menu {
+            None => self.keyboard.main,
+            Some(menu) if Some(menu) == self.keyboard.owner => self.keyboard.overlay,
+            Some(_) => None,
+        }
+    }
+
+    pub(super) fn focused_control(&self) -> Option<(Rect, Action)> {
+        self.buttons.get(self.active_index()?).copied()
+    }
+
+    pub(super) fn refresh_focus(&mut self) {
+        if self.keyboard.owner == self.menu {
+            return;
+        }
+        self.keyboard.owner = self.menu;
+        self.keyboard.consent = None;
+        let start = match self.menu {
+            Some(Menu::Decoder(id)) => self
+                .focusable()
+                .find(|i| matches!(self.buttons[*i].1,Action::CancelDecoder(n) if n==id)),
+            Some(Menu::Unsaved) => self
+                .focusable()
+                .find(|i| matches!(self.buttons[*i].1, Action::Hide)),
+            Some(menu) if events::typing(Some(menu)) => self
+                .focusable()
+                .find(|i| matches!(self.buttons[*i].1, Action::Field)),
+            _ => None,
+        };
+        self.keyboard.overlay = start;
+    }
+
+    pub(super) fn pointer_focus(&mut self, x: i32, y: i32) {
+        let chosen = self
+            .buttons
+            .iter()
+            .rposition(|(r, _)| r.contains_point((x, y)));
+        let action = chosen.map(|i| self.buttons[i].1);
+        if events::typing(self.menu) && !matches!(action, Some(Action::Field)) {
+            return;
+        }
+        self.set_cursor(None);
+        self.focus = None;
+    }
+
+    fn choose_index(&self, indices: &[usize], back: bool) -> Option<usize> {
+        let n = indices.len();
+        if n == 0 {
+            return None;
+        }
+        let current = self.active_index();
+        let i = indices.iter().position(|v| Some(*v) == current);
+        let next = if back {
+            (i.unwrap_or(0) + n - 1) % n
+        } else {
+            i.map_or(0, |i| (i + 1) % n)
+        };
+        Some(indices[next])
+    }
+
+    fn change_group(&mut self, action: Action, back: bool) -> Option<Action> {
+        let all = self
+            .focusable()
+            .filter(|i| same_group(action, self.buttons[*i].1))
+            .collect::<Vec<_>>();
+        let index = self.choose_index(&all, back)?;
+        self.set_cursor(Some(index));
+        Some(self.buttons[index].1)
+    }
+}
+
+impl Player {
+    fn traverse(&mut self, back: bool) -> Action {
+        let indices = self.ui.stops();
+        let next = self.ui.choose_index(&indices, back);
+        self.ui.set_cursor(next);
+        self.ui.rows.active = false;
+        self.ui.beside.nav.pointer();
+        self.ui.focus = match self.ui.focused_control().map(|(_, a)| a) {
+            Some(Action::Slide(d)) => Some(d),
+            Some(Action::Interval) => Some(Dial::Interval),
+            Some(Action::Line) => Some(Dial::Band(self.band())),
+            _ => None,
+        };
+        Action::Keep
+    }
+
+    pub(super) fn focus_key(&mut self, k: K, back: bool) -> Option<Action> {
+        let menu = self.ui.menu;
+        if matches!(menu, Some(Menu::Style | Menu::Preferences(_))) {
+            return None;
+        }
+        if self.ui.input_owner != menu || self.ui.beside.open.is_some() {
+            return None;
+        }
+        if k == K::Tab {
+            return Some(self.traverse(back));
+        }
+        let (_, a) = self.ui.focused_control()?;
+        if matches!(a, Action::Field) {
+            return None;
+        }
+        if matches!(k, K::Return | K::KpEnter | K::Space) {
+            return Some(activate(a, k));
+        }
+        if !matches!(k, K::Right | K::Down | K::Up | K::Left) {
+            return None;
+        }
+        let reverse = matches!(k, K::Left | K::Up);
+        match a {
+            Action::Volume => Some(Action::Key(if reverse { K::Down } else { K::Up })),
+            Action::Seek => Some(Action::Skip(if reverse { -5 } else { 5 })),
+            Action::Track(_) => None,
+            Action::Line | Action::Interval | Action::Slide(_) => None,
+            _ if same_group(a, a) => self.ui.change_group(a, reverse),
+            _ if matches!(menu, Some(Menu::Defaults | Menu::Decoder(_))) => {
+                Some(self.traverse(reverse))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn activate(a: Action, k: K) -> Action {
+    match a {
+        Action::Volume | Action::Seek | Action::Interval | Action::Line | Action::Slide(_) => {
+            Action::Keep
+        }
+        Action::Resolve(library::Decision::Discard) if k != K::Space => Action::Keep,
+        _ => a,
+    }
+}
+
+#[test]
+fn decoder_starts_on_cancel_and_moves_both_ways() {
+    let area = Rect::new(0, 0, 160, 24);
+    let mut ui = Desktop::default();
+    ui.menu = Some(Menu::Decoder(4));
+    ui.input_owner = ui.menu;
+    ui.buttons = vec![
+        (area, Action::CancelDecoder(4)),
+        (area, Action::Consent(4, true)),
+    ];
+    ui.refresh_focus();
+    assert_eq!(ui.active_index(), Some(0));
+    for back in [false, true] {
+        assert_eq!(ui.choose_index(&ui.stops(), back), Some(1));
+    }
+    ui.buttons.pop();
+    assert_eq!(ui.choose_index(&ui.stops(), false), Some(0));
+}

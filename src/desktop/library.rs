@@ -477,16 +477,7 @@ pub fn exercise(p: &mut Player, c: &mut WindowCanvas, font: &Font, files: Vec<Pa
     assert!(!p.ui.append);
     p.action(Action::Hide, c).unwrap();
 
-    let old = p.list.clone();
-    assert!(!p.confirm_exit(true));
-    p.save_cancelled();
-    assert_eq!(p.list, old);
-    p.revision(false);
-    assert_eq!(p.list, files);
-    p.revision(true);
-    assert_eq!(p.list, old);
-    p.playlist_saved();
-    assert!(p.confirm_exit(false));
+    check_exit(p, &files);
     queue_history(p, c, &files);
 }
 
@@ -537,4 +528,18 @@ fn queue_history(p: &mut Player, c: &mut WindowCanvas, files: &[PathBuf]) {
     p.wait_ready();
     assert_eq!((p.idx, p.ui.offset), (30, 7));
     p.ui.history.file = None;
+}
+
+#[cfg(test)]
+fn check_exit(p: &mut Player, files: &[PathBuf]) {
+    let old = p.list.clone();
+    assert!(!p.confirm_exit(true));
+    p.save_cancelled();
+    assert_eq!(p.list, old);
+    p.revision(false);
+    assert_eq!(p.list, files);
+    p.revision(true);
+    assert_eq!(p.list, old);
+    p.playlist_saved();
+    assert!(p.confirm_exit(false));
 }

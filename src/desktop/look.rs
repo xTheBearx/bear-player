@@ -1,6 +1,9 @@
 // Colours and controls of the interface. Media textures, exported frames and
 // subtitle colours do not go through this palette.
 use super::*;
+mod system;
+pub(super) mod tokens;
+pub(super) use system::{observe, reduced_motion};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum Look {
@@ -8,6 +11,7 @@ pub(super) enum Look {
     Dark,
     Light,
     Contrast,
+    System,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Theme {
@@ -15,18 +19,23 @@ pub(super) struct Theme {
     pub panel: Color,
     pub chrome: Color,
     pub button: Color,
+    pub button_hover: Color,
+    pub down: Color,
     pub hover: Color,
     pub ink: Color,
     pub muted: Color,
     pub faint: Color,
     pub accent: Color,
     pub selection: Color,
+    pub on_selection: Color,
     pub chip: Color,
     pub on_chip: Color,
     pub edge: Color,
     pub outline: Color,
     pub name: Color,
     pub warn: Color,
+    pub pass: Color,
+    pub fail: Color,
     /// Sound behind the line of the equalizer.
     pub level: Color,
     /// The chosen place of a switch: its edge, its plate and its words.
@@ -59,6 +68,37 @@ pub(super) enum Icon {
     Cross,
     Down,
 }
+thread_local! {
+    static HELD: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn pointer(event: &sdl2::event::Event) {
+    use sdl2::{
+        event::{Event, WindowEvent},
+        mouse::MouseButton,
+    };
+    match *event {
+        Event::MouseButtonDown {
+            mouse_btn: MouseButton::Left,
+            x,
+            y,
+            ..
+        } => {
+            HELD.set(Some((x, y)));
+        }
+        Event::MouseButtonUp { .. }
+        | Event::Window {
+            win_event: WindowEvent::FocusLost,
+            ..
+        } => HELD.set(None),
+        _ => (),
+    }
+}
+
+pub(super) fn pressed(r: Rect) -> bool {
+    HELD.get().is_some_and(|point| r.contains_point(point))
+}
+
 fn rgb(hex: u32) -> Color {
     Color::RGB((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -67,71 +107,78 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
     Color::RGB(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
 }
 impl Look {
-    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Contrast];
+    pub const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::Contrast, Self::System];
     pub fn name(self) -> &'static str {
         match self {
             Self::Light => "Light",
             Self::Contrast => "High contrast",
             Self::Dark => "Dark",
+            Self::System => "Follow system theme",
         }
     }
     pub fn theme(self, custom: Option<usize>) -> Theme {
-        if self == Self::Contrast {
-            return contrast();
-        }
-        let light = self == Self::Light;
-        let c = |a, b| rgb(if light { a } else { b });
-        let own = custom.and_then(|i| COLORS.get(i)).copied();
-        let accent = match own {
-            Some(v) if light => mix(v, Color::BLACK, 0.45),
-            Some(v) => v,
-            None => c(0x2a6dc9, 0x4a90d9),
+        self.palette(custom, system::light())
+    }
+
+    fn palette(self, custom: Option<usize>, system_light: bool) -> Theme {
+        let light = match self {
+            Self::Contrast => return contrast(),
+            Self::System => system_light,
+            _ => self == Self::Light,
         };
-        let panel = c(0xffffff, 0x252526);
-        let plate = |f, default| own.map_or(default, |_| mix(panel, accent, f));
-        let ink = c(0x1b1b1b, 0xd6d6d6);
+        let base = if light { *tokens::LIGHT } else { *tokens::DARK };
+        base.custom(custom, light)
+    }
+}
+
+impl Theme {
+    fn custom(self, custom: Option<usize>, light: bool) -> Theme {
+        let Some(&color) = custom.and_then(|i| COLORS.get(i)) else {
+            return self;
+        };
+        let accent = if light {
+            mix(color, Color::BLACK, 0.45)
+        } else {
+            color
+        };
         Theme {
-            window: c(0xf0f0f0, 0x1f1f1f),
-            panel,
-            chrome: c(0xf5f5f5, 0x2b2b2b),
-            button: c(0xf7f7f7, 0x333333),
-            hover: c(0xe3e3e3, 0x3a3a3a),
-            ink,
-            muted: c(0x5f5f5f, 0x9a9a9a),
-            faint: c(0xababab, 0x5e5e5e),
             accent,
-            selection: plate(0.25, c(0xcce4f7, 0x094771)),
-            chip: plate(0.15, c(0xe3eefa, 0x1d2b3a)),
-            on_chip: match own {
-                Some(_) => mix(accent, ink, 0.4),
-                None => c(0x0c3b70, 0xb9d7f5),
-            },
-            edge: c(0xc9c9c9, 0x3c3c3c),
-            outline: c(0x9a9a9a, 0x5a5a5a),
-            name: c(0xa44a18, 0xe0a070),
-            warn: c(0xb35c00, 0xe0a040),
-            level: c(0xb2b2b2, 0x6a6a6a),
-            lock: c(0xb35c00, 0xe0a040),
-            lock_fill: c(0xfff3e0, 0x3a2f1a),
-            on_lock: c(0x7a3e00, 0xffd18a),
+            selection: mix(self.panel, accent, 0.25),
+            chip: mix(self.panel, accent, 0.15),
+            on_chip: mix(accent, self.ink, 0.4),
+            ..self
+        }
+    }
+
+    pub fn selected(self) -> Self {
+        let ink = self.on_selection;
+        Self {
+            ink,
+            muted: ink,
+            accent: ink,
+            name: ink,
+            ..self
         }
     }
 }
-/// Colours of controls that float over a picture.
+
 pub(super) fn floating(custom: Option<usize>) -> Theme {
-    Theme {
-        chrome: rgb(0x1c1e22),
-        ink: rgb(0xf2f2f2),
-        muted: rgb(0xb4b8bf),
-        edge: rgb(0x4a4e55),
-        outline: rgb(0x70757e),
-        hover: rgb(0x3d4148),
-        ..Look::Dark.theme(custom)
+    tokens::OVERLAY.custom(custom, false)
+}
+
+pub(super) fn focus(c: &mut WindowCanvas, r: Rect, color: Color) {
+    for inset in 0..tokens::FOCUS {
+        if r.width().min(r.height()) > 2 * inset as u32 {
+            let w = r.width() - 2 * inset as u32;
+            let h = r.height() - 2 * inset as u32;
+            frame(c, Rect::new(r.x() + inset, r.y() + inset, w, h), color);
+        }
     }
 }
+
 /// A plate that lets some of the picture through.
 pub(super) fn glass(c: &mut WindowCanvas, r: Rect) {
-    round(c, r, 6, Color::RGBA(20, 22, 26, 219))
+    round(c, r, tokens::GLASS_RADIUS, tokens::GLASS)
 }
 pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Color) {
     let z = zoom::get();
@@ -151,7 +198,7 @@ pub(super) fn line(c: &mut WindowCanvas, a: (i32, i32), b: (i32, i32), color: Co
     let (a, b) = (turn(a), turn(b));
     let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
     let slope = (b.1 - a.1) as f32 / (b.0 - a.0) as f32;
-    let width = (z * 1.35).round() as u32;
+    let width = (z * tokens::ICON_LINE).round() as u32;
     let dots: Vec<_> = (zoom::at(a.0)..zoom::at(b.0 + 1))
         .map(|along| {
             let from = (along as f32 + 0.5) / z - 0.5 - a.0 as f32;
@@ -214,11 +261,12 @@ impl Theme {
     /// A bordered push button.
     pub fn button(self, c: &mut WindowCanvas, r: Rect, active: bool, hover: bool) {
         let (fill, border) = match (active, hover) {
+            (_, true) if pressed(r) => (self.down, self.outline),
             (true, _) => (self.chip, self.accent),
-            (_, true) => (self.hover, self.outline),
+            (_, true) => (self.button_hover, self.outline),
             _ => (self.button, self.outline),
         };
-        round(c, r, 2, border);
+        round(c, r, tokens::CONTROL_RADIUS, border);
         let inner = Rect::new(r.x() + 1, r.y() + 1, r.width() - 2, r.height() - 2);
         round(c, inner, 1, fill)
     }
@@ -420,6 +468,11 @@ fn contrast() -> Theme {
         panel: black,
         chrome: black,
         button: black,
+        button_hover: rgb(0x393939),
+        down: rgb(0x505050),
+        on_selection: white,
+        pass: cyan,
+        fail: gold,
         hover: rgb(0x393939),
         ink: white,
         muted: white,
@@ -437,4 +490,30 @@ fn contrast() -> Theme {
         lock_fill: black,
         on_lock: gold,
     }
+}
+
+#[test]
+fn pressed_state_stays_in_the_original_button_until_focus_is_lost() {
+    use sdl2::{
+        event::{Event, WindowEvent},
+        mouse::MouseButton,
+    };
+    let button = Rect::new(15, 20, 60, 28);
+    pointer(&Event::MouseButtonDown {
+        timestamp: 0,
+        window_id: 1,
+        which: 0,
+        mouse_btn: MouseButton::Left,
+        clicks: 1,
+        x: 25,
+        y: 26,
+    });
+    assert!(pressed(button));
+    assert!(!pressed(Rect::new(150, 20, 60, 28)));
+    pointer(&Event::Window {
+        timestamp: 0,
+        window_id: 1,
+        win_event: WindowEvent::FocusLost,
+    });
+    assert!(!pressed(button));
 }

@@ -23,13 +23,16 @@ mod card;
 mod compare;
 mod decoder;
 mod deinterlace;
+mod diagnostics;
 mod dials;
 pub mod files;
+mod focus;
 mod gallery;
 mod health;
 mod integration;
 mod keys;
 mod library;
+mod manual;
 mod look;
 mod mend;
 mod modal;
@@ -40,10 +43,12 @@ mod preload;
 #[cfg(test)]
 mod restless;
 mod segment;
+mod selection;
 mod session;
 mod storage;
 mod tiles;
 mod viewer;
+mod window;
 use look::Look;
 mod sidecars;
 mod signature;
@@ -77,6 +82,7 @@ pub enum Layout {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Menu {
     Main,
+    Context(Option<usize>),
     Disc,
     Servers,
     Network,
@@ -140,6 +146,13 @@ pub struct Rescue {
 enum Action {
     /// Leaves the menu as it is. In a menu, a heading or a line.
     Keep,
+    PasteAddress,
+    Quit,
+    SelectAll,
+    CycleAudio,
+    Navigate(bool),
+    CloseCurrent,
+    PhotoZoom(K),
     Field,
     Slide(dials::Dial),
     /// The line of the equalizer.
@@ -192,6 +205,8 @@ enum Action {
     Details,
     Copy,
     Report,
+    OpenDiagnostics,
+    Manual(manual::Target),
     Segment,
     Analyze(analysis::Change),
     Gallery(gallery::Command),
@@ -216,6 +231,7 @@ enum Action {
     CheckUpdate,
     DownloadUpdate,
     InstallUpdate,
+    ReleasePage,
     ResetSelection,
     ToggleQueue,
     Hide,
@@ -233,7 +249,10 @@ enum Action {
 pub struct Desktop {
     decoder: decoder::Decoder,
     defaults: associations::Picker,
+    tooltip: view::tooltip::Hover,
     updates: updates::Updates,
+    folder: diagnostics::Folder,
+    manual: manual::Manual,
     disc: Vec<bear_player::dvd::Destination>,
     disc_revision: u64,
     navigation: bear_player::dvd::Navigation,
@@ -272,13 +291,17 @@ pub struct Desktop {
     bag: Vec<usize>,
     past: Vec<usize>,
     layout: Layout,
+    placement: window::Placement,
     collapsed: bool,
     offset: usize,
+    rows: selection::Rows,
+    context: (i32, i32),
     drag: Option<usize>,
     hover: Option<usize>,
     menu: Option<Menu>,
     /// Owner of the last complete set of pointer targets.
     input_owner: Option<Menu>,
+    keyboard: focus::Focus,
     page: usize,
     buttons: Vec<(Rect, Action)>,
     /// The menu bar as last drawn.
@@ -318,8 +341,8 @@ pub struct Desktop {
     band: Option<usize>,
     /// The menu is longer than its place.
     long: bool,
-    /// Switches for the view, the bands and the dynamics.
-    pills: [dials::Pill; 3],
+    /// Views, sound, defaults, preferences and caption option groups.
+    pills: [dials::Pill; 8],
     beside: dials::Beside,
     pub rescue: Rescue,
     pub(crate) health: health::Health,
@@ -574,6 +597,7 @@ impl Player {
         self.reset_order()
     }
     fn clear(&mut self) {
+        self.ui.rows = Default::default();
         self.ui.watch = Default::default();
         self.ui.compare.close();
         self.remember();

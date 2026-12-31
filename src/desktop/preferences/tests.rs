@@ -9,7 +9,9 @@ pub(in crate::desktop) fn exercise(p: &mut Player, dir: &std::path::Path) {
     let before = fs::read(&file).ok();
     p.begin_preferences();
     p.preference(Change::Go(Page::Main));
-    assert!(p.preference_key(K::Tab, Mod::NOMOD));
+    for _ in 0..3 {
+        assert!(p.preference_key(K::Tab, Mod::NOMOD));
+    }
     assert_eq!(p.ui.menu, Some(Menu::Preferences(Page::Playback)));
     let card = p.ui.history.card;
     p.preference(Change::Card);
@@ -49,6 +51,11 @@ fn apply(p: &mut Player) {
     assert!(p.preference_key(K::F12, Mod::NOMOD));
     p.preference(Change::Button(1));
     assert!(p.preference_key(K::Return, Mod::LCTRLMOD));
+    p.drain_storage().unwrap();
+    assert!(matches!(p.ui.menu, Some(Menu::Preferences(_))));
+    p.preference(Change::Button(1));
+    p.preference(Change::Close);
+    assert!(!p.ui.preferences.shows(K::N));
     p.ui.preferences = Default::default();
     p.ui.bindings.aliases.clear();
     p.drain_storage().unwrap();
@@ -61,33 +68,16 @@ fn apply(p: &mut Player) {
     p.preference(Change::Go(Page::Assign(1)));
     assert!(p.preference_key(K::F12, Mod::NOMOD));
     p.preference(Change::Apply);
+    p.drain_storage().unwrap();
     assert_eq!(p.ui.bindings.aliases, [(K::F12, false, 1)]);
     p.begin_preferences();
     p.preference(Change::Clear(1));
     p.preference(Change::Reset);
-    p.preference(Change::Apply);
+    p.preference(Change::Ok);
+    p.drain_storage().unwrap();
+    assert!(p.ui.menu.is_none());
     assert!(p.ui.bindings.lookup(K::F12, false).is_none());
     assert!(p.ui.preferences.shows(K::N));
-}
-
-#[test]
-fn appearance_lists_every_scale_and_marks_one_choice_per_group() {
-    let draft = Draft {
-        look: Look::Contrast,
-        size: Some(150),
-        ..Draft::default()
-    };
-    let rows = draft.appearance_rows();
-    assert_eq!(rows.len(), Look::ALL.len() + zoom::SIZES.len() + 2);
-    let checked: Vec<_> = rows.iter().filter(|row| row.2).collect();
-    assert_eq!(checked.len(), 2);
-    assert_eq!(checked[0].0, Look::Contrast.name());
-    assert_eq!(checked[1].0, "150%");
-    assert!(matches!(
-        checked[0].1,
-        Action::Preference(Change::Palette(_))
-    ));
-    assert!(matches!(checked[1].1, Action::Preference(Change::Scale(_))));
 }
 
 #[test]

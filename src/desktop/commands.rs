@@ -29,6 +29,12 @@ impl Player {
             self.ui.pending_playlist = None;
         }
 
+        if matches!(
+            a,
+            Action::Drop(_) | Action::Filter(_) | Action::Sort(_) | Action::Revision(_)
+        ) {
+            self.ui.rows = Default::default();
+        }
         self.dispatch(a, c, (old, page))?;
         // The sound can be paused or moved while it is compared.
         if old == Some(Menu::Sound) && matches!(a, Action::Key(_) | Action::Skip(_)) {
@@ -428,6 +434,7 @@ impl Player {
             Action::Reload => self.reload(),
             Action::Repair(choice) => self.mend(choice),
             Action::Clear => self.clear(),
+            Action::Remove if self.ui.rows.count() > 0 => self.remove_selection(),
             Action::Remove if !self.list.is_empty() => {
                 self.remember();
                 let paused = !self.playing;
@@ -441,7 +448,11 @@ impl Player {
                 }
             }
             Action::Skip(seconds) => self.seek(self.pos + seconds as f64),
-            Action::Track(i) => self.load(i),
+            Action::Track(i) => {
+                if i < self.list.len() {
+                    self.load(i);
+                }
+            }
             Action::Drop(_) | Action::Remove => (),
 
             _ => unreachable!("wrong queue_action action"),

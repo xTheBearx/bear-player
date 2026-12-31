@@ -9,6 +9,8 @@ mod engine;
 mod isolation;
 mod output;
 mod transition;
+mod ui_type;
+use ui_type::label;
 #[path = "main/transport.rs"]
 mod transport;
 #[path = "main/video.rs"]
@@ -318,65 +320,6 @@ fn fill(c: &mut WindowCanvas, r: Rect, col: Color) {
     c.set_draw_color(col);
     let _ = c.fill_rect(desktop::zoom::area(r));
 }
-fn label(
-    c: &mut WindowCanvas,
-    font: &Font,
-    s: &str,
-    (x, y): (i32, i32),
-    size: f32,
-    col: Color,
-    width: i32,
-) {
-    // Draw a whole line in one SDL copy. Per-pixel SDL calls made even
-    // a paused playlist expensive on software renderers.
-    if width <= 0 || s.is_empty() {
-        return;
-    }
-    // Everything from here on is counted in pixels.
-    use desktop::zoom;
-    let (x, y, width, size) = (
-        zoom::at(x),
-        zoom::at(y),
-        zoom::at(width),
-        size * zoom::get(),
-    );
-    let height = (size * 1.6) as usize;
-    let baseline = (size * 1.15) as i32;
-    let mut rgba = vec![0u8; width as usize * height * 4];
-    let mut pen = 0;
-    for ch in s.chars().take(300) {
-        let letter = font.letter(ch, size);
-        let (m, mask) = &*letter;
-        if pen + m.width as i32 > width {
-            break;
-        }
-        for (i, &a) in mask.iter().enumerate() {
-            if a == 0 {
-                continue;
-            }
-            let dx = pen + m.xmin + (i % m.width) as i32;
-            let dy = baseline - m.ymin - m.height as i32 + (i / m.width) as i32;
-            if (0..width).contains(&dx) && (0..height as i32).contains(&dy) {
-                let at = ((dy * width + dx) as usize) * 4;
-                rgba[at..at + 4].copy_from_slice(&[col.r, col.g, col.b, a])
-            }
-        }
-        pen += zoom::advance(m);
-    }
-    let creator = c.texture_creator();
-    if let Ok(mut tex) =
-        creator.create_texture_streaming(PixelFormatEnum::RGBA32, width as u32, height as u32)
-    {
-        tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
-        if upload(&mut tex, &rgba, width as usize * 4).is_ok() {
-            let _ = c.copy(
-                &tex,
-                None,
-                Rect::new(x, y - baseline, width as u32, height as u32),
-            );
-        }
-    }
-}
 /// Give a whole picture to the graphics card. SDL reads as much as the size of
 /// the texture says, so the data must not be shorter.
 fn upload(tex: &mut sdl2::render::Texture, data: &[u8], line: usize) -> Result<(), String> {
@@ -407,22 +350,8 @@ fn main() -> Result<(), String> {
     result
 }
 fn initialize() -> Result<(Player, WindowCanvas, sdl2::Sdl, Font), String> {
-    let font = std::env::var("BEAR_FONT")
-        .into_iter()
-        .chain(
-            [
-                "C:/Windows/Fonts/segoeui.ttf",
-                "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-            ]
-            .map(String::from),
-        )
-        .find_map(|p| Font::from_bytes(fs::read(p).ok()?))
-        .ok_or("Set BEAR_FONT to a TrueType font")?;
+    let font = ui_type::regular()?;
+    ui_type::prepare();
     // The click that brings the window to the front counts as well. Otherwise
     // a double click there is only a single one if another program was active.
     sdl2::hint::set("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");

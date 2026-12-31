@@ -16,6 +16,7 @@ pub(super) type Row = (String, Action, bool);
 pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
     let mut items = vec![];
     match menu {
+        M::Context(row) => items = lists::context(p, row),
         M::Unsaved => items = lists::question(&p.ui.lib),
         M::Photograph => items = p.photo_info_rows(),
         M::View => view_rows(b, p, show, &mut items),
@@ -30,6 +31,7 @@ pub(super) fn rows(menu: M, p: &Player, b: &Bar, show: bool) -> Vec<Row> {
         M::Style | M::Sound | M::Defaults | M::Preferences(_) => return items,
         _ => source_rows(menu, p, &mut items, b.f),
     }
+    p.label_bindings(&mut items);
     items
 }
 
@@ -119,13 +121,15 @@ fn file(menu: M, p: &Player, items: &mut Vec<Row>, f: &Font) {
         M::Files => {
             item("Open files…    Ctrl+O", Dialog(D::Open));
             item("Open folder…    Ctrl+D", Dialog(D::Folder));
-            item("Add files to the queue…    Ctrl+A", Dialog(D::Add));
+            item("Add files to the queue…    Ctrl+Shift+O", Dialog(D::Add));
+            item("Paste network address…", PasteAddress);
             item("Open from    ›", Beside(Side::From));
             item("", Keep);
             item("This file    ›", Beside(Side::This));
             item("Queue and playlists    ›", Beside(Side::Lists));
             item("Repair activity…", repair::activity(0));
             item("Default apps…", Menu(M::Defaults));
+            item("Quit", Quit);
             let scan = crate::antivirus::enabled();
             items.push(("Scan before playback".into(), Scan, scan));
         }
@@ -163,6 +167,7 @@ fn view_rows(b: &Bar, p: &Player, show: bool, items: &mut Vec<Row>) {
     let top = b.c.window().is_always_on_top();
     items.push(("Always on top    U".into(), Key(K::U), top));
     items.push(help::statistics(p));
+    items.push(("Diagnostics…".into(), Menu(M::Diagnostics), false));
     let prefs = Menu(M::Preferences(preferences::Page::Main));
     items.push(("Preferences…    Ctrl+,".into(), prefs, false));
 }
@@ -210,6 +215,10 @@ fn audio_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
             items.push(choices::row(p, Kind::Crossfade));
             let mut item = |s: &str, a| items.push((s.into(), a, false));
             item("Equalizer and effects…    Ctrl+E", Menu(M::Sound));
+            item("Volume up", Key(K::Up));
+            item("Volume down", Key(K::Down));
+            item("Mute", Key(K::M));
+            item("Next audio track", CycleAudio);
             item("Output and channels    ›", Beside(Side::List(M::Devices)));
             let count = p.media.as_ref().map_or(0, Playback::audio_tracks);
             if count == 0 {
@@ -268,6 +277,10 @@ fn subtitles(p: &Player, items: &mut Vec<Row>) {
     item("Appearance…", Menu(M::Style));
     item("Second track    ›", Beside(Side::List(M::Secondary)));
     item("Find text…    F4", Menu(M::Find));
+    item("Earlier captions", Key(K::G));
+    item("Later captions", Key(K::H));
+    item("Previous cue", Key(K::F5));
+    item("Next cue", Key(K::F6));
     item("Sync cue to current time…", Menu(M::Align));
     item(
         "Estimate delay from audio",
@@ -396,7 +409,7 @@ fn appearance_rows(menu: M, p: &Player, items: &mut Vec<Row>) {
 pub(super) fn side_rows(side: Side, p: &Player, b: &Bar) -> Vec<Row> {
     let ui = &p.ui;
     let row = |s: &str, a| (s.to_string(), a, false);
-    match side {
+    let mut items = match side {
         Side::Choice(kind) => choices::rows(p, kind),
         Side::Pages => p.page_rows(),
         Side::List(menu) => rows(menu, p, b, false),
@@ -416,7 +429,9 @@ pub(super) fn side_rows(side: Side, p: &Player, b: &Bar) -> Vec<Row> {
             row("Bookmark this position…    Ctrl+B", Menu(M::Bookmark)),
             row("Bookmarks…", Menu(M::Marks)),
         ],
-    }
+    };
+    p.label_bindings(&mut items);
+    items
 }
 
 fn sort_rows(ui: &Desktop) -> Vec<Row> {

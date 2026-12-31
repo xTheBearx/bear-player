@@ -33,11 +33,10 @@ impl<'a> Surface<'a> {
     pub(super) fn overlay(&mut self, b: &mut Bar, ui: &Desktop, s: (i32, i32)) {
         let (w, h) = s;
         let Some(Menu::Hevc(Prompt::Preview(id))) = ui.menu else {
-            return b.defaults(w, h, &ui.defaults);
+            return b.defaults(w, h, ui);
         };
         let area = rect(0, 0, w, h);
-        fill(b.c, area, b.theme.panel);
-        b.buttons.push((area, Action::Keep));
+        b.dialog(area, "Compare HEVC bit depth", Action::Hide);
         let ready = ui.mend.ready.as_ref().filter(|r| r.id == id);
         if let Some(r) = ready
             && self.cache(r).is_ok()
@@ -47,10 +46,10 @@ impl<'a> Surface<'a> {
             controls(b, r, &ui.mend, s);
         } else {
             let text = "Cannot show the comparison";
-            title(b, text, (16, 30), w - 32);
+            title(b, text, (16, 62), w - 32);
         }
-        let close = rect(w - 106, 10, 90, 28);
-        b.button(close, "Close    Esc", Action::Hide, false);
+        let close = rect(w - 103, h - 43, 90, 30);
+        b.button(close, "Cancel", Action::Hide, false);
     }
 }
 
@@ -80,7 +79,6 @@ impl Pair<'_> {
                 return false;
             }
         }
-        title(bar, "Compare HEVC bit depth", (16, 29), w - 130);
         title(bar, "8-bit", (16, 62), w / 2 - 20);
         title(bar, "10-bit", (w / 2 + 8, 62), w / 2 - 24);
         true
@@ -94,16 +92,16 @@ fn controls(b: &mut Bar, ready: &Ready, mend: &mend::Mend, size: (i32, i32)) {
         if let Some(offer) = &mend.offer {
             let bits = if offer.other == Ten { 10 } else { 8 };
             let text = format!("Save {bits}-bit copy too");
-            let place = rect(w / 2 - 80, h - 46, 160, 30);
+            let place = rect(w - 269, h - 43, 160, 30);
             b.button(place, &text, Action::Repair(Choice::Also(id)), false);
         }
         return;
     }
-    let width = ((w - 48) / 3).min(180);
-    let x = (w - 3 * width - 16) / 2;
+    let width = ((w - 136) / 3).min(180);
+    let x = w - 121 - 3 * width;
     let names = ["Save 8-bit", "Save both if uncertain", "Save 10-bit"];
     for (i, depth) in [Eight, Both, Ten].into_iter().enumerate() {
-        let area = rect(x + i as i32 * (width + 8), h - 46, width, 30);
+        let area = rect(x + i as i32 * (width + 6), h - 43, width, 30);
         let action = Action::Repair(Choice::Start(depth, id));
         b.button(area, names[i], action, false);
     }

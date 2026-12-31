@@ -142,6 +142,13 @@ jobs:
           test "$(head -n 1 "$list")" = "Bear Player update $version"
           (cd installers && tail -n +2 "$RUNNER_TEMP/signed" | sha256sum --check --strict)
           packages+=("$list")
+          # Hash the final signed artifacts using release filenames only.
+          (
+            cd installers
+            sha256sum -- "${packages[@]#installers/}" > SHA256SUMS
+            sha256sum --check --strict SHA256SUMS
+          )
+          packages+=(installers/SHA256SUMS)
           gh release upload "$TAG" "${packages[@]}" --repo "$GITHUB_REPOSITORY"
       - name: Add platform download links to the release notes
         env:
@@ -174,7 +181,8 @@ jobs:
               "| Debian 9, Ubuntu 16.04 or newer · ARM64 | " +
                   link("Linux ARM64 (.deb)", f"bear-player_{version}_arm64.deb") + " |",
               "", link("Standalone Windows player", "bear-player.exe") + " · " +
-                  link("Public signing certificate", "Bear-Player.cer"),
+                  link("Public signing certificate", "Bear-Player.cer") + " · " +
+                  link("Checksums", "SHA256SUMS"),
               "", "Bear Player is free software under the GNU General Public License, version 3 or later: " +
                   link("license", "LICENSE.txt") + " · " +
                   link("notices of others", "THIRD-PARTY.txt"), end])

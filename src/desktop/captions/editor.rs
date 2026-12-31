@@ -32,7 +32,7 @@ impl Field {
         }
     }
 
-    fn count(self, fonts: usize) -> usize {
+    pub fn count(self, fonts: usize) -> usize {
         match self {
             Self::Font => 1 + fonts,
             Self::Size => SIZES.len(),
@@ -43,14 +43,18 @@ impl Field {
         }
     }
 
+    pub fn dropdown(self) -> bool {
+        matches!(self, Self::Font | Self::Color | Self::Size)
+    }
+
     pub fn labels(self) -> Vec<String> {
         match self {
             Self::Size => SIZES.map(|v| v.to_string()).into(),
-            Self::Color => ["Auto", "", "", "", ""].map(String::from).into(),
+            Self::Color => COLORS.map(|(name, _)| name.to_string()).into(),
             Self::Outline => (0..4).map(|n| format!("{n} px")).collect(),
             Self::Background => {
                 let values = [0, 40, 75, 100];
-                values.map(|v| format!("{v}%")).into()
+                values.map(|v| format!("{v} %")).into()
             }
             Self::Position => POS.map(String::from).into(),
             Self::Font => Vec::new(),
@@ -64,7 +68,7 @@ pub enum Edit {
     Cancel,
     Reset,
     Pick(Field, usize),
-    ToggleFont,
+    Toggle(Field),
     DismissList,
     Cursor(usize),
     Focus(usize),
@@ -91,6 +95,8 @@ pub(in crate::desktop) struct Editor {
     pub(super) draft: Appearance,
     pub focus: Option<usize>,
     pub cursor: Option<usize>,
+    prefix: String,
+    typed: Option<Instant>,
 }
 
 impl Captions {
@@ -103,6 +109,46 @@ impl Captions {
 
     pub fn selected(&self, field: Field) -> usize {
         self.editor.draft.value(field)
+    }
+
+    pub fn field_label(&self, field: Field, i: usize) -> String {
+        if field == Field::Font {
+            return self.font_label(i);
+        }
+        field.labels().get(i).cloned().unwrap_or_default()
+    }
+
+    pub fn focused_field(&self) -> Option<Field> {
+        Field::ALL.get(self.editor.focus?).copied()
+    }
+
+    pub fn style_text(&mut self, text: &str) {
+        let Some(field) = self.focused_field().filter(|f| f.dropdown()) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let editor = &mut self.editor;
+        if editor.typed.is_none_or(|t| t.elapsed().as_millis() > 1000) {
+            editor.prefix.clear();
+        }
+        editor.typed = Some(Instant::now());
+        if editor.prefix.len() < 32 {
+            editor.prefix.push_str(&text.to_lowercase());
+        }
+        let count = field.count(self.fonts.len());
+        let found = (0..count).find(|&i| {
+            let name = self.field_label(field, i).to_lowercase();
+            name.starts_with(&self.editor.prefix)
+        });
+        if let Some(i) = found {
+            if self.editor.cursor.is_some() {
+                self.editor.cursor = Some(i);
+            } else {
+                self.editor.draft.0[field as usize] = i;
+            }
+        }
     }
 
     pub fn font_label(&self, index: usize) -> String {
@@ -118,7 +164,9 @@ impl Captions {
 
     /// Apply is the only path from a draft into the renderer.
     pub fn edit(&mut self, edit: Edit) -> bool {
+        let current = self.focused_field().unwrap_or(Field::Font);
         let e = &mut self.editor;
+        e.prefix.clear();
         let cursor = e.cursor.take();
         match edit {
             Edit::Apply => self.applied = e.draft,
@@ -126,11 +174,13 @@ impl Captions {
             Edit::DismissList => (),
             Edit::Reset => e.draft = Appearance::default(),
             Edit::Focus(i) => e.focus = Some(i),
-            Edit::Cursor(i) => e.cursor = Some(i.min(self.fonts.len())),
-            Edit::ToggleFont => {
-                e.focus = Some(0);
-                let i = e.draft.value(Field::Font);
-                e.cursor = cursor.is_none().then_some(i);
+            Edit::Cursor(i) => {
+                e.cursor = Some(i.min(current.count(self.fonts.len()) - 1));
+            }
+            Edit::Toggle(field) => {
+                e.focus = Some(field as usize);
+                let i = e.draft.value(field);
+                e.cursor = (cursor.is_none() || current != field).then_some(i);
             }
             Edit::Pick(field, i) => {
                 if i < field.count(self.fonts.len()) {
@@ -151,7 +201,8 @@ impl Captions {
     pub fn style_key(&self, key: K) -> Option<Edit> {
         let fonts = self.fonts.len();
         if let Some(i) = self.editor.cursor {
-            return list_key(key, i, fonts);
+            let field = self.focused_field()?;
+            return list_key(key, i, field.count(fonts) - 1, field);
         }
         let focus = self.editor.focus;
         let i = focus.unwrap_or(0);
@@ -161,6 +212,13 @@ impl Captions {
             K::Escape => Some(Edit::Cancel),
             K::Return | K::KpEnter if i >= Field::ALL.len() => activate(i),
             K::Return | K::KpEnter => Some(Edit::Apply),
+            K::Up | K::Down if self.focused_field().is_some_and(Field::dropdown) => {
+                let field = self.focused_field()?;
+                let current = self.selected(field);
+                let last = field.count(fonts) - 1;
+                let arrow = if key == K::Up { K::Left } else { K::Right };
+                Some(Edit::Pick(field, step(arrow, current, last)?))
+            }
             K::Up => Some(Edit::Focus((i + rows - 1) % rows)),
             K::Down | K::Tab => Some(Edit::Focus(next)),
             K::Space => activate(i),
@@ -186,17 +244,17 @@ fn step(key: K, i: usize, last: usize) -> Option<usize> {
 }
 
 fn activate(i: usize) -> Option<Edit> {
-    if i == Field::Font as usize {
-        return Some(Edit::ToggleFont);
+    if let Some(&field) = Field::ALL.get(i) {
+        return field.dropdown().then_some(Edit::Toggle(field));
     }
     let index = i.checked_sub(Field::ALL.len())?;
     [Edit::Reset, Edit::Apply, Edit::Cancel].get(index).copied()
 }
 
-fn list_key(key: K, i: usize, last: usize) -> Option<Edit> {
+fn list_key(key: K, i: usize, last: usize, field: Field) -> Option<Edit> {
     match key {
         K::Escape | K::Tab => Some(Edit::DismissList),
-        K::Return | K::KpEnter | K::Space => Some(Edit::Pick(Field::Font, i)),
+        K::Return | K::KpEnter | K::Space => Some(Edit::Pick(field, i)),
         K::Up => Some(Edit::Cursor(i.saturating_sub(1))),
         K::Down => Some(Edit::Cursor((i + 1).min(last))),
         _ => step(key, i, last).map(Edit::Cursor),

@@ -34,11 +34,18 @@ impl Player {
             (compare.into(), Action::Key(K::F7), false),
             ("Save frame PNG    F8".into(), Action::Key(K::F8), false),
             (
-                "Actual pixels    Ctrl+1".into(),
+                "Actual pixels    Ctrl+Shift+1".into(),
                 Action::Pixels,
                 self.ui.picture.native(),
             ),
         ];
+        for (name, key) in [
+            ("Zoom in", K::Equals),
+            ("Zoom out", K::Minus),
+            ("Fit image", K::Num0),
+        ] {
+            items.push((name.into(), Action::PhotoZoom(key), false));
+        }
         self.entries(&mut items);
         items.extend(self.ui.picture.menu());
         self.picture_controls(&mut items);

@@ -7,6 +7,9 @@ if (Test-Path $newCompiler) { $compiler = $newCompiler }
 if (!(Test-Path $compiler)) { $compiler = (Get-Command iscc.exe).Source }
 $versionLine = Get-Content Cargo.toml | Select-String '^version = "([^"]+)"'
 $version = $versionLine.Matches[0].Groups[1].Value
+if ($version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Cargo.toml must provide a release version"
+}
 $options = @("/DVersion=$version")
 $binary = 'target\release\bear-player.exe'
 $installer = 'target\release\bear-player-setup.exe'

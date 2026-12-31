@@ -268,7 +268,13 @@ fn file_types(p: &mut Player, c: &mut WindowCanvas, font: &Font, surface: &mut v
                 .filter(|t| t.group == group)
                 .count()
         );
-        let first = p.hit(80, 160).unwrap();
+        let button =
+            p.ui.buttons
+                .iter()
+                .find(|v| matches!(v.1, Action::FileType(_)))
+                .unwrap();
+        let point = button.0.center();
+        let first = p.hit(point.x, point.y).unwrap();
         assert!(matches!(first, Action::FileType(_)));
         p.action(first, c).unwrap();
         assert_eq!(p.ui.defaults.selected.len(), group + 1);

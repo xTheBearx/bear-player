@@ -112,7 +112,7 @@ fn stale_indices_and_fonts_from_an_old_file_are_ignored() {
     cc.edit(Edit::Apply);
     assert_eq!(cc.applied, Appearance::default());
     cc.edit(Edit::Pick(Size, 4));
-    cc.edit(Edit::ToggleFont);
+    cc.edit(Edit::Toggle(Field::Font));
     cc.reset();
     assert!(cc.editor.cursor.is_none());
     assert_eq!(cc.editor.draft, cc.applied);
@@ -136,6 +136,9 @@ pub(crate) fn exercise(p: &mut Player, c: &mut WindowCanvas, f: &Font) {
     let before = p.ui.sub.applied;
     p.action(Action::Menu(Menu::Style), c).unwrap();
     for (field, i) in [(Size, 5), (Color, 2), (Outline, 3), (Position, 1)] {
+        if field.dropdown() {
+            click(p, c, f, Edit::Toggle(field));
+        }
         click(p, c, f, Edit::Pick(field, i));
         assert_eq!(p.ui.sub.applied, before);
     }
@@ -176,7 +179,7 @@ fn a_scrolled_font_stays_selected_until_the_movie_changes() {
         ..Captions::default()
     };
     cc.begin_style();
-    cc.edit(Edit::ToggleFont);
+    cc.edit(Edit::Toggle(Field::Font));
     cc.style_wheel(-50);
     assert_eq!(cc.editor.cursor, Some(14));
     cc.style_wheel(3);
@@ -188,4 +191,27 @@ fn a_scrolled_font_stays_selected_until_the_movie_changes() {
     assert!(std::ptr::eq(face, cc.fonts[10].as_ref()));
     cc.reset();
     assert_eq!(cc.applied.value(Field::Font), 0);
+}
+
+#[test]
+fn numeric_size_and_named_colors_work_closed_or_in_a_list() {
+    let mut cc = Captions::default();
+    cc.begin_style();
+    cc.edit(Edit::Focus(Size as usize));
+    cc.style_text("3");
+    cc.style_text("4");
+    assert_eq!(cc.selected(Size), 4);
+    key(&mut cc, K::Down);
+    assert_eq!(cc.selected(Size), 5);
+    key(&mut cc, K::Tab);
+    key(&mut cc, K::Space);
+    cc.style_text("green");
+    assert_eq!(cc.selected(Color), 0);
+    key(&mut cc, K::Return);
+    assert_eq!(cc.selected(Color), 4);
+    assert_eq!(Color.labels()[4], "Green");
+    assert!(Color.dropdown() && Size.dropdown());
+    assert!(!Outline.dropdown() && !Background.dropdown());
+    key(&mut cc, K::Escape);
+    assert_eq!(cc.editor.draft, cc.applied);
 }

@@ -4,6 +4,7 @@ use super::menus;
 #[path = "toolbar.rs"]
 mod toolbar;
 use super::*;
+use look::tokens::{SPLITTER, TAB_ROW};
 use toolbar::transport;
 
 #[derive(Default)]
@@ -41,12 +42,18 @@ impl Frame {
     fn layout(ui: &Desktop, (w, h): (i32, i32)) -> Self {
         let full = ui.full;
         let hidden = ui.hidden || full;
-        let top = if hidden { 0 } else { 56 };
+        let top = if hidden {
+            0
+        } else if ui.lib.tabs(0).len() > 1 {
+            56 + TAB_ROW
+        } else {
+            56
+        };
         let bottom = if hidden { h } else { h - 112 };
         let show = !hidden && (!ui.collapsed || ui.facts);
         let compact = ui.layout == Layout::Compact && show;
         let side = if show && ui.layout == Layout::Split {
-            300
+            ui.placement.panel(w) + SPLITTER
         } else {
             0
         };
@@ -91,6 +98,7 @@ impl Frame {
         }
         c.set_viewport(None);
         p.ui.film = Some(film);
+        p.ui.placement.grip = (side > 0).then(|| rect(film.right(), top, SPLITTER, vh));
         p.ui.covers.clear();
 
         Ok(())
@@ -112,6 +120,7 @@ impl Frame {
             }
         } else {
             self.header(b, p, &mut places, &mut titles);
+            tabs::draw(b, p, w);
             if self.show {
                 scroll = self.side_panel(b, p)
             }
@@ -151,7 +160,8 @@ impl Frame {
             let on = open == Some(menu) || r.contains_point(p.ui.mouse);
             fill(b.c, r, if on { theme.selection } else { theme.chrome });
             let width = r.width() as i32;
-            label(b.c, b.f, name, (x + 9, 41), TEXT, theme.ink, width);
+            let ink = if on { theme.on_selection } else { theme.ink };
+            label(b.c, b.f, name, (x + 9, 41), TEXT, ink, width);
             x = r.right();
             b.buttons.push((r, Action::Menu(menu)));
         }
@@ -181,16 +191,23 @@ impl Frame {
             } else if r.contains_point(ui.mouse) {
                 fill(b.c, r, theme.hover)
             }
-            label(b.c, f, name, (x + 9, 18), TEXT, theme.ink, r.width() as i32);
+            let ink = if open == Some(menu) {
+                theme.on_selection
+            } else {
+                theme.ink
+            };
+            label(b.c, f, name, (x + 9, 18), TEXT, ink, r.width() as i32);
             x += r.width() as i32;
             b.buttons.push((r, Action::Menu(menu)))
         }
         if let Some(path) = p.list.get(p.idx) {
+            let f = crate::ui_type::mono(f);
             let name = filename(path);
             let n = measure(f, &name, TEXT).min(w - x - 40);
             label(b.c, f, &name, (w - n - 12, 18), TEXT, theme.name, n + 4)
         }
         toolbar::views(b, ui, w, show);
+        guide::inactive(b, ui, w);
     }
 
     fn side_panel(&self, b: &mut Bar, p: &Player) -> usize {
@@ -207,13 +224,21 @@ impl Frame {
         let (x, y, width) = if compact {
             (0, top + vh, w)
         } else {
-            (w - 300, top, 300)
+            let side = ui.placement.panel(w);
+            (w - side, top, side)
         };
         fill(b.c, rect(x, y, width, bottom - y), theme.panel);
         if compact {
             look::line(b.c, (x, y), (x + width, y), theme.edge)
         } else {
             look::line(b.c, (x, y), (x, bottom), theme.edge)
+        }
+        if let Some(grip) = ui.placement.grip {
+            let over = grip.contains_point(b.mouse) || ui.placement.moving;
+            fill(b.c, grip, if over { theme.accent } else { theme.chrome });
+            if !over {
+                look::frame(b.c, grip, theme.edge);
+            }
         }
         if ui.facts {
             scroll = b.details(x, y, width, bottom - y, p)
@@ -290,13 +315,13 @@ fn footer(b: &mut Bar, p: &Player, w: i32, bottom: i32) {
         if end - n < w / 2 {
             break;
         }
-        let at = (end - n - 8, bottom + 103);
+        let at = (end - n - 8, bottom + 100);
         label(b.c, f, part, at, TEXT, theme.muted, n + 4);
         end -= n + 17;
-        look::line(b.c, (end, bottom + 90), (end, bottom + 106), theme.edge)
+        look::line(b.c, (end, bottom + 88), (end, bottom + 104), theme.edge)
     }
     let color = if notable(p) { theme.warn } else { theme.muted };
-    label(b.c, f, &status, (14, bottom + 103), TEXT, color, end - 22);
+    label(b.c, f, &status, (14, bottom + 100), TEXT, color, end - 22);
 }
 
 fn update_indicators(p: &mut Player) -> bool {
@@ -305,6 +330,13 @@ fn update_indicators(p: &mut Player) -> bool {
     p.ui.pills[0].aim(p.ui.layout as usize);
     p.ui.pills[1].aim(p.sound.fine as usize);
     p.ui.pills[2].aim(p.sound.dynamics);
+    p.ui.pills[3].aim(p.ui.defaults.group);
+    if let Some(d) = p.ui.preferences.draft.as_ref() {
+        p.ui.pills[4].aim(preferences::Choice::Scheme.index(d));
+    }
+    for field in captions::Field::ALL.into_iter().filter(|f| !f.dropdown()) {
+        p.ui.pills[2 + field as usize].aim(p.ui.sub.selected(field));
+    }
 
     menu_changed
 }
@@ -356,6 +388,15 @@ pub(in crate::desktop) fn present(
         mouse: ui.mouse,
         theme,
     };
+    if ui.menu == Some(Menu::Guide) {
+        guide::draw(&mut b, p, (w, h));
+        p.ui.titles.clear();
+        p.ui.buttons = b.buttons;
+        p.ui.film = None;
+        tooltip::draw(b.c, f, p, theme);
+        b.c.present();
+        return Ok(());
+    }
     if hide_controls(ui) {
         b.changed_volume(w, p);
         p.ui.buttons.clear();
@@ -391,6 +432,14 @@ pub(in crate::desktop) fn present(
     (p.ui.buttons, p.ui.titles) = (b.buttons, titles);
     p.ui.covers = b.covers;
     p.ui.input_owner = p.ui.menu;
+    p.ui.refresh_focus();
+    if let Some((r, _)) = p.ui.focused_control() {
+        look::frame(b.c, r, theme.accent);
+        let (x, y) = (r.x() + 1, r.y() + 1);
+        let inside = rect(x, y, r.width() as i32 - 2, r.height() as i32 - 2);
+        look::frame(b.c, inside, theme.accent);
+    }
+    tooltip::draw(b.c, f, p, theme);
     b.c.present();
     Ok(())
 }
@@ -422,7 +471,11 @@ impl Popup {
             }
             menu => {
                 let items = menus::rows(menu, p, b, self.sidebar);
-                self.show(b, p, items, s, fresh);
+                if dialog_name(menu).is_some() {
+                    dialog::show(b, p, menu, items, self.size);
+                } else {
+                    self.show(b, p, items, s, fresh);
+                }
             }
         }
     }
@@ -434,13 +487,13 @@ impl Popup {
         let home = home(menu);
         let home = places.iter().find(|p| p.0 == home).map(|p| p.1);
         let tallness = flyout::height(items);
+        if matches!(menu, M::Context(_)) {
+            let (x, y) = ui.context;
+            let width = 270.min(w - 8);
+            return (x.clamp(0, w - width), y.min(h - tallness - 8).max(0), width);
+        }
         if menu == M::Repeat {
             return repeat_position(b, w, tallness);
-        }
-        if dialog_name(menu).is_some() {
-            let wide = (w - 24).min(430);
-            let top = ((h - tallness - 38) / 2).max(6);
-            return ((w - wide) / 2, top + 36, wide);
         }
         let own = queue::owns(menu, ui);
         let [left, top, wide] = queue::place(menu, b.head, (w, h), tallness);
@@ -484,13 +537,7 @@ impl Popup {
             cursor,
         };
         let cancel = dismiss_action(menu);
-        if let Some(title) = dialog_name(menu) {
-            let height = page.height() + 38;
-            b.buttons.clear();
-            b.dialog(rect(x - 2, y - 36, wide + 4, height), title, cancel);
-        } else {
-            b.buttons.push((rect(0, 0, w, h), cancel));
-        }
+        b.buttons.push((rect(0, 0, w, h), cancel));
         if menu == Menu::Disc {
             disc(b, &p.ui, surface, (x, h), menu_changed)
         }
