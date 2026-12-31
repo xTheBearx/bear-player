@@ -16,3 +16,4 @@
 - Protect playlist edits when opening files and replacing a queue.
 - Keep a slow import with its original tab and restore the saved position
   when opening a bookmark.
+- Keep Space working after a click on the seek bar or volume control.

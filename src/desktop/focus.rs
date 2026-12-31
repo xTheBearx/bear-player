@@ -212,7 +212,7 @@ impl Player {
             return None;
         }
         if matches!(k, K::Return | K::KpEnter | K::Space) {
-            return Some(activate(a, k));
+            return Some(activate(a, k, self.ui.menu));
         }
         if !matches!(k, K::Right | K::Down | K::Up | K::Left) {
             return None;
@@ -236,12 +236,26 @@ impl Player {
     }
 }
 
-fn activate(a: Action, k: K) -> Action {
+fn activate(a: Action, k: K, menu: Option<Menu>) -> Action {
+    // A click on the transport leaves its slider focused for arrow keys.
+    if adjustable(a) && menu.is_none() && k == K::Space {
+        return Action::Key(K::Space);
+    }
     let discard = matches!(a, A::Resolve(library::Decision::Discard));
     if adjustable(a) || discard && k != K::Space {
         Action::Keep
     } else {
         a
+    }
+}
+
+#[test]
+fn space_after_seeking_controls_playback_only_outside_a_dialog() {
+    for a in [A::Volume, A::Seek, A::Interval] {
+        assert!(matches!(activate(a, K::Space, None), A::Key(K::Space)));
+        assert!(matches!(activate(a, K::Return, None), A::Keep));
+        let modal = Some(Menu::Unsaved);
+        assert!(matches!(activate(a, K::Space, modal), A::Keep));
     }
 }
 

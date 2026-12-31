@@ -18,6 +18,11 @@ pub(super) enum Pending {
 }
 
 impl Library {
+    #[cfg(test)]
+    pub(in crate::desktop) fn replacing_queue(&self) -> bool {
+        matches!(self.pending_action, Some(Pending::Replace(_)))
+    }
+
     fn edits_at(&self, index: usize) -> Option<&edits::Edits> {
         if index == self.place {
             return Some(&self.edits);

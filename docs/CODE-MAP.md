@@ -717,6 +717,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
 | [`tests/test_release.py`](../tests/test_release.py) | Exercise release metadata and verification using local package fixtures. |
+| [`tests/test_restless.py`](../tests/test_restless.py) | The menu and focus stress driver requires a real completion signal. |
 | [`tests/test_rtp_video.py`](../tests/test_rtp_video.py) | Check late UDP joins without depending on socket or build timing. |
 | [`tests/test_rust_graph.py`](../tests/test_rust_graph.py) | Exercise module discovery, dependency direction and cycle evidence. |
 | [`tests/test_timings.py`](../tests/test_timings.py) | Check the performance diagnostics for the damaged-file suite. |

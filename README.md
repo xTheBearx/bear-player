@@ -56,7 +56,8 @@ or choose a duration. Press **F1** for the searchable offline guide.
 2. Press **Space** to pause or resume. Hover over a local video's timeline
    to preview a scene. In a wide window you can also see nearby frames.
    Click or drag to seek, even while paused. The last frame stays visible
-   until the new one is ready.
+   until the new one is ready. **Space** still pauses or resumes playback
+   after you click the seek bar or adjust the volume slider.
 3. Double-click the picture for fullscreen. Move the mouse to bring the
    controls back. Press **Esc** to leave fullscreen.
 

@@ -86,6 +86,13 @@ the toggle and restores the test session's initial setting before reopening
 its generated clip. This keeps the playback check independent of ClamAV.
 The installed player still blocks a file if a requested scan cannot run.
 
+The focus test also restores its generated film after random queue edits.
+It clicks **Discard changes** only for the requested replacement of that
+temporary queue. The window must continue to respond and the film must
+advance both the playback clock and the displayed frame after focus returns.
+Use `python3 tests/restless.py --first 6 --seeds 1` to exercise the
+transport after clicking a slider.
+
 Run `python3 tests/network.py` for local HTTPS, HLS, RTSP and RTP playback.
 The driver builds the test executable once before starting any playback
 deadlines. The UDP sender repeats a short clip so a late listener can receive the next

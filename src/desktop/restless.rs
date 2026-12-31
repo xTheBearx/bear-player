@@ -25,6 +25,7 @@ pub struct Beat {
     ready: bool,
     scanning: bool,
     scan_row: Option<Rect>,
+    replace_row: Option<Rect>,
     pos: f64,
     shown: Option<usize>,
     about: String,
@@ -76,6 +77,7 @@ pub fn beat(p: &mut Player) {
         ready: m.is_some_and(|m| m.video && !m.still),
         scanning: crate::antivirus::enabled(),
         scan_row: scan.map(|b| b.0),
+        replace_row: focus::replace_row(p),
         pos: p.pos,
         shown: m.and_then(|m| m.shown),
         about: format!(
@@ -126,16 +128,6 @@ impl Hand {
         self.until("Scan did not toggle", |b| b.scanning != initial);
         self.go(x, y, false);
         self.settle()
-    }
-
-    /// Random menu choices must not change the next replay's prerequisites.
-    fn restore_film(&mut self, film: &str) {
-        let scan = self.initial_scan;
-        let ready = |b: &Beat| b.ready && b.scanning == scan;
-        if !ready(&self.look()) {
-            *DROP.lock().unwrap() = Some((film.into(), scan));
-            self.until("The film does not open", ready)
-        }
     }
 }
 
