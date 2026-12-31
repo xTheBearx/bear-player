@@ -98,14 +98,17 @@ pub(super) fn views(b: &mut Bar, ui: &Desktop, w: i32, show: bool) {
     b.switch((6, 29, 25), &views, None, &ui.pills[0]);
     let n = measure(f, "Details", TEXT) + 40;
     b.tab(
-        w - n,
-        28,
-        Icon::Details,
-        "Details",
+        (w - n, 28),
+        (Icon::Details, "Details"),
         Action::Details,
         ui.facts,
     );
     let n = n + measure(f, "Queue", TEXT) + 40;
     let queue = show && !ui.facts;
-    b.tab(w - n, 28, Icon::Queue, "Queue", Action::ToggleQueue, queue);
+    b.tab(
+        (w - n, 28),
+        (Icon::Queue, "Queue"),
+        Action::ToggleQueue,
+        queue,
+    );
 }

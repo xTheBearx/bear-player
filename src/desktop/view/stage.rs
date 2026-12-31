@@ -2,26 +2,27 @@
 
 use super::*;
 mod audio;
+mod inspector;
+type Extent = (i32, i32);
+type Context<'a> = (&'a mut WindowCanvas, &'a Font, Theme);
 
 pub(super) fn stage(
     surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
+    (c, f, theme): Context<'_>,
     p: &Player,
-    (w, h): (i32, i32),
-    lift: i32,
-    theme: Theme,
+    ((w, h), lift): (Extent, i32),
 ) -> Result<(), String> {
     let inside = c.viewport().size();
     let inside = (inside.0 as i32, inside.1 as i32);
     if let Some(m) = &p.media {
-        if m.frames.is_empty() && m.video {
-            previous(surface, c, p, inside)?;
-        } else if m.frames.is_empty() {
-            audio::draw(c, f, (p, m), ((w, h), theme));
-        } else {
-            video(surface, c, f, p, m, (w, h), inside)?;
-        }
+        let view = Viewport {
+            p,
+            m,
+            f,
+            inside,
+            logical: (w, h),
+        };
+        view.draw(surface, c, theme)?;
         if p.cc {
             // Controls over the picture push the captions up.
             captions::draw(p, c, f, w, h, lift);
@@ -89,65 +90,99 @@ struct Image<'a> {
     key: (u64, usize, Option<bear_player::Planes>),
 }
 
-fn video(
-    surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
-    p: &Player,
-    m: &Playback,
-    (w, h): (i32, i32),
-    inside: (i32, i32),
-) -> Result<(), String> {
-    let units = h;
-    let reference = p.ui.compare.reference.as_ref();
-    let half = if reference.is_some() { w / 2 } else { w };
-    // The picture takes every pixel of the screen, whatever the size
-    // of the interface.
-    let (w, h) = if reference.is_some() {
-        (zoom::at(half), inside.1)
-    } else {
-        inside
-    };
-    let (data, width, height, ratio) =
-        p.ui.picture
-            .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
-    let area = p.ui.picture.area((w, h), ratio);
-    let place = p.ui.picture.place(m.w, m.h);
-    #[cfg(any(windows, target_os = "linux"))]
-    if direct::show_shared(surface, c, p, (area, place)) {
-        inspect(c, f, p, m, zoom::units(area));
-        return Ok(());
-    }
-    let source = (width, height);
-    let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
-    let program = m.planes.filter(|p| p.basic().is_none());
-
-    let image = Image {
-        data,
-        source,
-        target: texture_size(c, area, source),
-        area,
-        place,
-        key,
-    };
-    let native = deep::show(surface, c, p, area);
-    if let Some(planes) = program {
-        image.program(surface, c, planes);
-        if surface.failed {
-            // draw_film will retry this frame through SDL.
-            return Ok(());
-        }
-    } else if !native {
-        image.sdl(surface, c, p)?;
-    }
-    surface.remember(&p.list[p.idx], area, place, native || program.is_some());
-    navigator::draw(surface, c, p, (area, (w, h)))?;
-    inspect(c, f, p, m, zoom::units(area));
-
-    comparison(surface, c, f, p, m, (half, units), inside)?;
-    Ok(())
+struct Viewport<'a> {
+    p: &'a Player,
+    m: &'a Playback,
+    f: &'a Font,
+    inside: Extent,
+    logical: Extent,
 }
 
+impl Viewport<'_> {
+    fn draw(
+        &self,
+        surface: &mut Surface,
+        c: &mut WindowCanvas,
+        theme: Theme,
+    ) -> Result<(), String> {
+        if !self.m.frames.is_empty() {
+            return self.video(surface, c);
+        }
+        if self.m.video {
+            return previous(surface, c, self.p, self.inside);
+        }
+        audio::draw(c, self.f, (self.p, self.m), (self.logical, theme));
+        Ok(())
+    }
+
+    /// The picture fills the pixel viewport while overlays use logical coordinates.
+    fn size(&self) -> Extent {
+        if self.p.ui.compare.reference.is_some() {
+            (zoom::at(self.logical.0 / 2), self.inside.1)
+        } else {
+            self.inside
+        }
+    }
+    fn video(&self, surface: &mut Surface, c: &mut WindowCanvas) -> Result<(), String> {
+        let (p, m) = (self.p, self.m);
+        let (w, h) = self.size();
+        let (data, width, height, ratio) =
+            p.ui.picture
+                .image(p.ui.adaptive.pixels(&m.frames[0]), m.w, m.h);
+        let area = p.ui.picture.area((w, h), ratio);
+        let place = p.ui.picture.place(m.w, m.h);
+        #[cfg(any(windows, target_os = "linux"))]
+        if direct::show_shared(surface, c, p, (area, place)) {
+            self.inspect(c, zoom::units(area));
+            return Ok(());
+        }
+        let source = (width, height);
+        let key = (p.ui.generation, m.shown.unwrap_or_default(), m.planes);
+        let image = Image {
+            data,
+            source,
+            target: texture_size(c, area, source),
+            area,
+            place,
+            key,
+        };
+        if image.present(surface, c, p)? {
+            navigator::draw(surface, c, p, (area, (w, h)))?;
+            self.inspect(c, zoom::units(area));
+            self.comparison(surface, c)?;
+        }
+        Ok(())
+    }
+
+    fn comparison(&self, surface: &mut Surface, c: &mut WindowCanvas) -> Result<(), String> {
+        let (p, m, f) = (self.p, self.m, self.f);
+        let (inside, units) = (self.inside, self.logical.1);
+        let Some(r) = p.ui.compare.reference.as_ref() else {
+            surface.second = None;
+            return Ok(());
+        };
+        let half = self.logical.0 / 2;
+        let (w, h) = (zoom::at(half), inside.1);
+        reference::draw(surface, c, p, (w, h, inside.0 - w))?;
+        fill(c, rect(half - 1, 0, 2, units), GRAY);
+        for (x, title, i) in [
+            (0, filename(&p.list[p.idx]), m.shown),
+            (half, p.ui.compare.title.clone(), r.shown),
+        ] {
+            fill(c, rect(x, 0, half, 25), PANEL);
+            label(
+                c,
+                f,
+                &format!("#{}  {}", i.unwrap_or(0), title),
+                (x + 8, 4),
+                14.,
+                WHITE,
+                half - 16,
+            )
+        }
+        Ok(())
+    }
+}
 // Software rendering otherwise converts the entire source texture first.
 type Size = (usize, usize);
 fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
@@ -160,15 +195,30 @@ fn texture_size(c: &WindowCanvas, area: Rect, size: Size) -> Size {
 }
 
 impl Image<'_> {
+    /// Return false if the caller should retry the frame through SDL.
+    fn present(
+        &self,
+        surface: &mut Surface,
+        c: &mut WindowCanvas,
+        p: &Player,
+    ) -> Result<bool, String> {
+        let (area, place) = (self.area, self.place);
+        let program = self.key.2.filter(|p| p.basic().is_none());
+        let native = deep::show(surface, c, p, area);
+        if let Some(planes) = program {
+            self.program(surface, c, planes);
+            if surface.failed {
+                // draw_film will retry this frame through SDL.
+                return Ok(false);
+            }
+        } else if !native {
+            self.sdl(surface, c, p)?;
+        }
+        surface.remember(&p.list[p.idx], area, place, native || program.is_some());
+
+        Ok(true)
+    }
     fn program(&self, surface: &mut Surface, c: &mut WindowCanvas, planes: bear_player::Planes) {
-        let Self {
-            data,
-            target: (width, height),
-            area,
-            place,
-            key,
-            ..
-        } = *self;
         // The processor takes over if the card does not do it.
         let mut show = || {
             if surface.program.as_ref().is_some_and(|p| p.lost(c)) {
@@ -179,11 +229,11 @@ impl Image<'_> {
                 surface.program = Some(card::Card::new(c)?)
             }
             let card = surface.program.as_mut().unwrap();
-            if surface.uploaded != Some(key) {
-                card.load(c, data, planes, (width, height))?;
-                surface.uploaded = Some(key)
+            if surface.uploaded != Some(self.key) {
+                card.load(c, self.data, planes, self.target)?;
+                surface.uploaded = Some(self.key)
             }
-            card.draw(c, place, area)
+            card.draw(c, self.place, self.area)
         };
         if let Err(e) = show() {
             eprintln!("{e}");
@@ -191,23 +241,24 @@ impl Image<'_> {
             surface.uploaded = None
         }
     }
-    fn sdl(&self, surface: &mut Surface, c: &mut WindowCanvas, p: &Player) -> Result<(), String> {
-        let Self {
-            target: (width, height),
-            area,
-            place,
-            key,
-            ..
-        } = *self;
-        let basic = key.2.and_then(|p| p.basic());
-        let format = if basic.is_some() {
+
+    fn format(basic: Option<bear_player::Basic>) -> PixelFormatEnum {
+        if let Some(planes) = basic {
+            colours(planes);
             PixelFormatEnum::IYUV
         } else {
             PixelFormatEnum::RGB24
-        };
-        if let Some(planes) = basic {
-            colours(planes)
         }
+    }
+
+    fn texture(
+        &self,
+        surface: &mut Surface,
+        p: &Player,
+        basic: Option<bear_player::Basic>,
+    ) -> Result<(), String> {
+        let (width, height) = self.target;
+        let format = Self::format(basic);
         if surface
             .cached
             .as_ref()
@@ -223,14 +274,19 @@ impl Image<'_> {
             surface.cached = Some((width, height, basic, tex));
             surface.uploaded = None;
         }
+
+        Ok(())
+    }
+    fn sdl(&self, surface: &mut Surface, c: &mut WindowCanvas, p: &Player) -> Result<(), String> {
+        let key = self.key;
+        let basic = key.2.and_then(|p| p.basic());
+        self.texture(surface, p, basic)?;
         let tex = &mut surface.cached.as_mut().unwrap().3;
         if surface.uploaded != Some(key) {
             self.write(tex, basic.is_some())?;
             surface.uploaded = Some(key);
         }
-        place.draw(c, tex, area)?;
-
-        Ok(())
+        self.place.draw(c, tex, self.area)
     }
 
     fn write(&self, tex: &mut sdl2::render::Texture, yuv: bool) -> Result<(), String> {
@@ -279,150 +335,4 @@ fn scaled_rows_skip_the_padding_after_each_scanline() {
     let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     scale_rgb((&input, (2, 2)), (1, 2), &mut output, 4);
     assert_eq!(output, [4, 5, 6, 255, 10, 11, 12, 255]);
-}
-
-fn comparison(
-    surface: &mut Surface,
-    c: &mut WindowCanvas,
-    f: &Font,
-    p: &Player,
-    m: &Playback,
-    (half, units): (i32, i32),
-    inside: (i32, i32),
-) -> Result<(), String> {
-    let (w, h) = (zoom::at(half), inside.1);
-    let reference = p.ui.compare.reference.as_ref();
-    if let Some(r) = reference {
-        reference::draw(surface, c, p, (w, h, inside.0 - w))?;
-        fill(c, rect(half - 1, 0, 2, units), GRAY);
-        for (x, title, i) in [
-            (0, filename(&p.list[p.idx]), m.shown),
-            (half, p.ui.compare.title.clone(), r.shown),
-        ] {
-            fill(c, rect(x, 0, half, 25), PANEL);
-            label(
-                c,
-                f,
-                &format!("#{}  {}", i.unwrap_or(0), title),
-                (x + 8, 4),
-                14.,
-                WHITE,
-                half - 16,
-            )
-        }
-    } else {
-        surface.second = None
-    }
-
-    Ok(())
-}
-
-fn inspect(c: &mut WindowCanvas, f: &Font, p: &Player, m: &Playback, area: Rect) {
-    let mode = p.ui.inspector;
-    if mode == 0 {
-        return;
-    }
-    let frame = m.shown.unwrap_or_default();
-    let mut desc = format!(
-        "#{}   {:.3} s   {} × {}   {:.3} fps",
-        frame,
-        m.timeline.start(frame, m.fps),
-        m.w,
-        m.h,
-        m.fps
-    );
-    let mut detail = "No AVC block data for this picture".to_string();
-    let x = area.x();
-    let y = area.y();
-    let w = area.width() as i32;
-    let h = area.height() as i32;
-    if let Some(info) = &m.info {
-        let ratio = (m.w * m.h * 3) as f64 / info.bytes.max(1) as f64;
-        desc = format!(
-            "#{}   {}   {} bit   {} bytes   {:.1}× RGB",
-            frame, info.kind, info.depth, info.bytes, ratio
-        );
-        if !p.ui.picture.aligned() {
-            detail = "Reset picture geometry to align the overlay".into()
-        } else if !info.blocks.is_empty() {
-            detail = blocks(c, p, m, area, info);
-        }
-    }
-    let baseline = y + (h - 46).max(0);
-    fill(c, rect(x, baseline, w, 46), PANEL);
-    label(c, f, &desc, (x + 6, baseline + 3), 14., WHITE, w - 12);
-    label(c, f, &detail, (x + 6, baseline + 24), 13., GOLD, w - 12)
-}
-
-fn blocks(
-    c: &mut WindowCanvas,
-    p: &Player,
-    m: &Playback,
-    area: Rect,
-    info: &bear_player::FrameInfo,
-) -> String {
-    let mode = p.ui.inspector;
-    let x = area.x();
-    let y = area.y();
-    let w = area.width() as i32;
-    let h = area.height() as i32;
-    let qp = info.blocks.iter().map(|v| v.qp as f64).sum::<f64>() / info.blocks.len() as f64;
-    let mut detail = format!(
-        "{} MBs   mean QP {:.1}   {}",
-        info.blocks.len(),
-        qp,
-        ["", "Frame", "Motion L0 / L1", "QP grid"][mode]
-    );
-    let scale = |a: i32, size: i32, n: usize| ((a as f64 * size as f64 / n as f64).round()) as i32;
-    for (i, block) in info.blocks.iter().enumerate() {
-        let bx = (i % info.cols * 16) as i32 - info.crop[0] as i32;
-        let by = (i / info.cols * 16) as i32 - info.crop[1] as i32;
-        if bx >= m.w as i32 || by >= m.h as i32 || bx + 16 <= 0 || by + 16 <= 0 {
-            continue;
-        }
-        let l = x + scale(bx.max(0), w, m.w);
-        let t = y + scale(by.max(0), h, m.h);
-        let r = x + scale((bx + 16).min(m.w as i32), w, m.w);
-        let b = y + scale((by + 16).min(m.h as i32), h, m.h);
-        let cell = rect(l, t, r - l, b - t);
-        if mode == 3 {
-            let q = (block.qp.clamp(0, 51) * 5) as u8;
-            look::frame(c, cell, Color::RGB(q, 255 - q, 90))
-        }
-        if mode == 2 {
-            for (list, v) in block.motion.iter().enumerate() {
-                if let Some([dx, dy]) = v {
-                    let a = (l + r) / 2;
-                    let z = (t + b) / 2;
-                    let u = (a + scale(*dx, w, 4 * m.w)).clamp(x, x + w - 1);
-                    let v = (z + scale(*dy, h, 4 * m.h)).clamp(y, y + h - 1);
-                    let color = if list == 0 {
-                        Color::RGB(58, 244, 239)
-                    } else {
-                        GOLD
-                    };
-                    look::line(c, (a, z), (u, v), color)
-                }
-            }
-        }
-        if cell.contains_point(p.ui.mouse) {
-            look::frame(c, cell, WHITE);
-            let mv = |m: Option<[i32; 2]>| {
-                m.map_or_else(
-                    || "–".to_string(),
-                    |[u, v]| format!("{:.2},{:.2}", u as f64 / 4., v as f64 / 4.),
-                )
-            };
-            detail = format!(
-                "MB {}   QP {}   {}   L0 {}   L1 {}",
-                i,
-                block.qp,
-                if block.large { "8×8" } else { "4×4" },
-                mv(block.motion[0]),
-                mv(block.motion[1])
-            );
-        }
-    }
-
-    detail
 }

@@ -29,7 +29,8 @@ def encode(path, depth, evidence, audio):
             filters += ",filter_units=remove_types=32-34"
         options += ["-tag:v", "hev1", "-bsf:v", filters]
     options += repair.AAC if audio else ["-an"]
-    repair.record(path, 3, 1, options, "640x360" if audio else "320x180")
+    size = "640x360" if audio else "320x180"
+    repair.record(path, 3, 1, repair.Encoding(options, size))
 
 
 def packets(path, stream="v"):
@@ -169,7 +170,8 @@ class DepthTests(unittest.TestCase):
     def test_original_4k_main10_frames_survive_without_a_reference(self):
         base = self.prepare(10)
         size, fps, rate, options = repair.SEARCH["hevc-2160p24-10"]
-        repair.record(self.original, 2, 3, options, size, fps, rate)
+        encoding = repair.Encoding(options, size, fps, rate)
+        repair.record(self.original, 2, 3, encoding)
         self.cut(base, 10, 72)
         self.check_evidence(None)
         audio = packets(self.original, "a")

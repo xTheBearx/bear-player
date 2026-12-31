@@ -18,7 +18,7 @@ def encode(path, hash_type):
         f"log-level=error:pools=2:wpp=0:info=0:hash={hash_type}",
         *repair.AAC,
     ]
-    repair.record(path, 3, 1, options, "320x180")
+    repair.record(path, 3, 1, repair.Encoding(options, "320x180"))
 
 
 def timestamps(path):

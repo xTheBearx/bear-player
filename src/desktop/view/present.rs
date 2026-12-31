@@ -191,7 +191,7 @@ impl Frame {
         }
         splitter(b, ui);
         if ui.facts {
-            scroll = b.details(x, y, width, bottom - y, p)
+            scroll = b.details((x, y), (width, bottom - y), p)
         } else {
             b.queue(x, y, width, bottom, p)
         }

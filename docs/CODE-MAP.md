@@ -36,7 +36,7 @@
 | Warm neighboring items or defer metadata | `src/desktop/preload.rs`, `src/engine/startup.rs` and `src/engine/metadata.rs` |
 | Analyze playback or export a loop | `src/desktop/analysis.rs`, `src/desktop/analysis/meter.rs`, `src/desktop/segment.rs` and `src/desktop/segment/tests.rs` |
 | Debug transport, seeking or cancellation | `src/engine/startup.rs` in `open` and `src/engine/producer.rs` in `produce_segment` |
-| Change decoder worker messages | `src/engine/isolated.rs` in `send_part` and `read_news`, then the worker tests beside them |
+| Change decoder worker messages | `src/engine/isolated/frames.rs` in `send_part` and `read_news`, then the worker tests beside them |
 | Configure an audio codec or unpack raw pictures | `src/codec/audio.rs`, `src/codec/uncompressed.rs` and `src/images.rs` |
 | Track audio position across APE metadata | `src/packets.rs` and its short-tag and progress regressions |
 | Compare decoding before and after a change | `tests/codec_parity.py`, `tests/compat.py` and `examples/survey.rs` |
@@ -330,8 +330,11 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/events/lifecycle.rs`](../src/desktop/events/lifecycle.rs) | Keep startup, display changes and event pacing on the SDL thread. |
 | [`src/desktop/events/tests.rs`](../src/desktop/events/tests.rs) | Check text input ownership and click confirmation. |
 | [`src/desktop/events.rs`](../src/desktop/events.rs) | Drive playback, window events and frame pacing on the SDL thread. |
+| [`src/desktop/exercise/display.rs`](../src/desktop/exercise/display.rs) | Check layouts, fullscreen controls, menu hit targets and overlays. |
 | [`src/desktop/exercise/slides.rs`](../src/desktop/exercise/slides.rs) | Exercise the image timer and ordinary seeking in a mixed queue. |
 | [`src/desktop/exercise/snapshot.rs`](../src/desktop/exercise/snapshot.rs) | Render the documentation screenshot through SDL using a chosen sample. |
+| [`src/desktop/exercise/soundtracks.rs`](../src/desktop/exercise/soundtracks.rs) | Exercise audio delay, pause, crossfades and live track changes. |
+| [`src/desktop/exercise/sparse.rs`](../src/desktop/exercise/sparse.rs) | Seek across the four GiB boundary in sparse audio and video files. |
 | [`src/desktop/exercise.rs`](../src/desktop/exercise.rs) | Exercise interactive desktop controls under the dummy SDL drivers. |
 | [`src/desktop/files/profile.rs`](../src/desktop/files/profile.rs) | Validate a whole profile document before publishing any of its records. |
 | [`src/desktop/files/tests.rs`](../src/desktop/files/tests.rs) | Check that profile errors never authorize destructive migrations. |
@@ -348,7 +351,9 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/library/confirm.rs`](../src/desktop/library/confirm.rs) | One decision for all affected queues, including asynchronous saves. |
 | [`src/desktop/library/edits.rs`](../src/desktop/library/edits.rs) | Bounded per-queue undo, redo and reopening a recently closed tab. |
 | [`src/desktop/library/lists.rs`](../src/desktop/library/lists.rs) | Read and write named queues and bookmarks on the storage worker. |
+| [`src/desktop/library/queue_tests.rs`](../src/desktop/library/queue_tests.rs) | Exercise queue tabs, side menus, bookmark history and unsaved exits. |
 | [`src/desktop/library.rs`](../src/desktop/library.rs) | Manage queue tabs, filters, saved lists and bookmarks. |
+| [`src/desktop/linux/bus.rs`](../src/desktop/linux/bus.rs) | Drive MPRIS notifications and track changes of desktop tray ownership. |
 | [`src/desktop/linux.rs`](../src/desktop/linux.rs) | Media keys, the controls of the desktop (MPRIS) and the tray icon, all over D-Bus. |
 | [`src/desktop/look/icons/stroke.rs`](../src/desktop/look/icons/stroke.rs) | Cache pixel coverage, leaving theme and pressed-state ink to draw time. |
 | [`src/desktop/look/icons.rs`](../src/desktop/look/icons.rs) | Draw 16 px controls in current text ink and fill transport symbols. |
@@ -406,6 +411,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/updates/transfer.rs`](../src/desktop/updates/transfer.rs) | A request has its own channel, cancellation flag and transfer counter. |
 | [`src/desktop/updates.rs`](../src/desktop/updates.rs) | Only the public Bear Player repository may supply updates. |
 | [`src/desktop/upnp.rs`](../src/desktop/upnp.rs) | UPnP AV control point, IPv4 SSDP + ContentDirectory Browse. |
+| [`src/desktop/view/controls/details.rs`](../src/desktop/view/controls/details.rs) | File detail rows, headings, scrolling and empty states. |
+| [`src/desktop/view/controls/transport.rs`](../src/desktop/view/controls/transport.rs) | Seek and volume tracks and the fullscreen transport controls. |
 | [`src/desktop/view/controls.rs`](../src/desktop/view/controls.rs) | Draw the transport, volume indicators, menus and detail widgets. |
 | [`src/desktop/view/deep.rs`](../src/desktop/view/deep.rs) | Prefer native photo texture uploads where the renderer supports them. |
 | [`src/desktop/view/defaults.rs`](../src/desktop/view/defaults.rs) | File associations are staged until the user submits a nonempty selection. |
@@ -421,6 +428,8 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/menus/repair.rs`](../src/desktop/view/menus/repair.rs) | Per-recording repair commands in File → This file. |
 | [`src/desktop/view/menus.rs`](../src/desktop/view/menus.rs) | Build each popup's rows without depending on menu placement or scrolling. |
 | [`src/desktop/view/navigator.rs`](../src/desktop/view/navigator.rs) | Overview of the visible region during still-image magnification. |
+| [`src/desktop/view/panel/graph.rs`](../src/desktop/view/panel/graph.rs) | Draw the equalizer axes, live levels, curve and band markers. |
+| [`src/desktop/view/panel/switch.rs`](../src/desktop/view/panel/switch.rs) | Measure switch options and animate the selection inside their hit areas. |
 | [`src/desktop/view/panel.rs`](../src/desktop/view/panel.rs) | Switches and sliders, and the panel for the sound. |
 | [`src/desktop/view/preferences_dialog.rs`](../src/desktop/view/preferences_dialog.rs) | Search and edit one draft. |
 | [`src/desktop/view/present/facts.rs`](../src/desktop/view/present/facts.rs) | Give mutable status facts destinations and keep version last. |
@@ -432,6 +441,7 @@ changing an opening description. Edit the source for changes below.
 | [`src/desktop/view/reference.rs`](../src/desktop/view/reference.rs) | Render comparison images once per frame and clip each half independently. |
 | [`src/desktop/view/seek.rs`](../src/desktop/view/seek.rs) | Check the picture on screen between a timeline click and decoding. |
 | [`src/desktop/view/stage/audio.rs`](../src/desktop/view/stage/audio.rs) | Album art, metadata and waveform for audio-only playback. |
+| [`src/desktop/view/stage/inspector.rs`](../src/desktop/view/stage/inspector.rs) | Decoder inspection captions, cropped macroblock grid and motion arrows. |
 | [`src/desktop/view/stage.rs`](../src/desktop/view/stage.rs) | Draw video, captions and the decoder inspector in the film viewport. |
 | [`src/desktop/view/start.rs`](../src/desktop/view/start.rs) | The start page shares the Recent permission and queue command paths. |
 | [`src/desktop/view/still.rs`](../src/desktop/view/still.rs) | Draw the still-image interval in place of the playback timeline. |
@@ -476,11 +486,14 @@ changing an opening description. Edit the source for changes below.
 | [`src/dvd/title.rs`](../src/dvd/title.rs) | Translate program chains and angle blocks into ordered playback ranges. |
 | [`src/dvd.rs`](../src/dvd.rs) | Linear DVD-Video titles. |
 | [`src/engine/direct.rs`](../src/engine/direct.rs) | Reserve at most two pending surface leases for local hardware playback. |
+| [`src/engine/isolated/frames.rs`](../src/engine/isolated/frames.rs) | Bounded picture, timeline and PCM messages shared by both processes. |
+| [`src/engine/isolated/parent.rs`](../src/engine/isolated/parent.rs) | Relay desktop commands to one decoder and keep its downloaded input alive. |
 | [`src/engine/isolated/part_tests.rs`](../src/engine/isolated/part_tests.rs) | Check partial worker playback while the index grows. |
 | [`src/engine/isolated/photo.rs`](../src/engine/isolated/photo.rs) | Carry opacity and original high-depth samples with each RGB picture. |
 | [`src/engine/isolated/process_tests.rs`](../src/engine/isolated/process_tests.rs) | Compare isolated playback with the local decoder on Linux. |
 | [`src/engine/isolated/speed_tests.rs`](../src/engine/isolated/speed_tests.rs) | Measure frame throughput in process and across the worker boundary. |
 | [`src/engine/isolated/tests.rs`](../src/engine/isolated/tests.rs) | Verify decoder message limits, validation and round trips. |
+| [`src/engine/isolated/worker.rs`](../src/engine/isolated/worker.rs) | Serve the read-only file supplied by the parent, one request at a time. |
 | [`src/engine/isolated.rs`](../src/engine/isolated.rs) | Local file playback. |
 | [`src/engine/metadata.rs`](../src/engine/metadata.rs) | Load covers, slides and sidecar metadata for playback and previews. |
 | [`src/engine/pictures.rs`](../src/engine/pictures.rs) | Budget decoded pictures and advance their colour data together. |
@@ -850,29 +863,37 @@ changing an opening description. Edit the source for changes below.
 | [`tests/channels.py`](../tests/channels.py) | Compare every channel of surround sound with what FFmpeg decodes. |
 | [`tests/codec_cases/__init__.py`](../tests/codec_cases/__init__.py) | Synthetic codec fixtures organized by stream family. |
 | [`tests/codec_cases/advanced.py`](../tests/codec_cases/advanced.py) | VC-1 Advanced progressive and interlaced picture comparisons. |
+| [`tests/codec_cases/advanced_motion.py`](../tests/codec_cases/advanced_motion.py) | Advanced profile motion directions, vector counts and refresh. |
 | [`tests/codec_cases/asf.py`](../tests/codec_cases/asf.py) | Packed ASF audio, WMA Standard windows and low bit rates. |
-| [`tests/codec_cases/audio.py`](../tests/codec_cases/audio.py) | Windows Media timing, E-AC-3 channel layouts, DVD and Opus comparisons. |
+| [`tests/codec_cases/audio.py`](../tests/codec_cases/audio.py) | Windows Media timing, DVD, Vorbis and Opus comparisons. |
 | [`tests/codec_cases/av1.py`](../tests/codec_cases/av1.py) | AV1 intra modes, motion, reference reuse and restoration. |
-| [`tests/codec_cases/avc.py`](../tests/codec_cases/avc.py) | AVC picture order, field pairs, AAC extension bands and playback lifetimes. |
+| [`tests/codec_cases/avc.py`](../tests/codec_cases/avc.py) | AVC order, field pairs, AAC extension bands and playback lifetimes. |
 | [`tests/codec_cases/avc_vectors.py`](../tests/codec_cases/avc_vectors.py) | Synthetic AVC stream construction and MP4 offset relocation. |
 | [`tests/codec_cases/containers.py`](../tests/codec_cases/containers.py) | MPEG streams, image formats, large media and track selection. |
+| [`tests/codec_cases/dolby.py`](../tests/codec_cases/dolby.py) | E-AC-3 speaker mapping, coupling and hybrid transform tests. |
+| [`tests/codec_cases/field_maps.py`](../tests/codec_cases/field_maps.py) | VC-1 field headers, reference maps and four-vector anchors. |
 | [`tests/codec_cases/fields.py`](../tests/codec_cases/fields.py) | VC-1 field order, motion and residual regression vectors. |
-| [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | WMA Lossless literal frames, adaptive PCM, windows and boundaries. |
+| [`tests/codec_cases/lossless.py`](../tests/codec_cases/lossless.py) | WMA Lossless literal frames, window sizes and adaptive PCM. |
+| [`tests/codec_cases/lossless_boundaries.py`](../tests/codec_cases/lossless_boundaries.py) | WMA Lossless unit lengths, frame boundaries and channel groups. |
 | [`tests/codec_cases/lossless_predictors.py`](../tests/codec_cases/lossless_predictors.py) | WMA Lossless predictors, channel differences and cascades. |
 | [`tests/codec_cases/professional.py`](../tests/codec_cases/professional.py) | WMA Professional frame boundaries, scale factors and gain. |
 | [`tests/codec_cases/professional_channels.py`](../tests/codec_cases/professional_channels.py) | WMA Professional channel groups, layouts, masks and rotations. |
 | [`tests/codec_cases/professional_levels.py`](../tests/codec_cases/professional_levels.py) | WMA Professional trimming, levels, escaped runs and changes. |
-| [`tests/codec_cases/reference.py`](../tests/codec_cases/reference.py) | FFmpeg comparisons and player example binaries scoped to one test directory. |
+| [`tests/codec_cases/reference.py`](../tests/codec_cases/reference.py) | FFmpeg comparisons and player examples scoped to one test directory. |
 | [`tests/codec_cases/reservoir.py`](../tests/codec_cases/reservoir.py) | WMA frame reservoirs, markers and high-band substitution. |
-| [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard window changes, noise bands and envelope reuse. |
+| [`tests/codec_cases/standard.py`](../tests/codec_cases/standard.py) | WMA Standard noise, seeking and window changes. |
+| [`tests/codec_cases/standard_bands.py`](../tests/codec_cases/standard_bands.py) | WMA Standard coding bands, transitions, dither and payloads. |
 | [`tests/codec_cases/survey_audio.py`](../tests/codec_cases/survey_audio.py) | Audio codecs and multichannel layouts in the compatibility survey. |
 | [`tests/codec_cases/survey_images.py`](../tests/codec_cases/survey_images.py) | Raw pictures, stills and animation in the compatibility survey. |
 | [`tests/codec_cases/survey_legacy.py`](../tests/codec_cases/survey_legacy.py) | Legacy video and editing formats in the compatibility survey. |
 | [`tests/codec_cases/survey_options.py`](../tests/codec_cases/survey_options.py) | Default stream properties and encoder arguments for the survey. |
 | [`tests/codec_cases/survey_video.py`](../tests/codec_cases/survey_video.py) | AVC, HEVC, VP8, VP9 and AV1 in the compatibility survey. |
 | [`tests/codec_cases/vc1.py`](../tests/codec_cases/vc1.py) | VC-1 Simple and Main profile prediction and transforms. |
+| [`tests/codec_cases/vc1_motion.py`](../tests/codec_cases/vc1_motion.py) | Pack VC-1 pictures and exercise mixed and refreshed motion. |
+| [`tests/codec_cases/vc1_units.py`](../tests/codec_cases/vc1_units.py) | Generate Advanced profile units and compare their decoded frames. |
 | [`tests/codec_cases/video.py`](../tests/codec_cases/video.py) | VP8, VP9 and HEVC frame and seek comparisons. |
-| [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | Speech excitation, interpolation and postfilter comparisons. |
+| [`tests/codec_cases/voice.py`](../tests/codec_cases/voice.py) | WMA Voice adaptive excitation, offsets and postfilters. |
+| [`tests/codec_cases/voice_modes.py`](../tests/codec_cases/voice_modes.py) | WMA Voice interpolation, enhancement, switching and comfort noise. |
 | [`tests/codec_cases/wma_wave.py`](../tests/codec_cases/wma_wave.py) | Generate WMA packet streams for Professional and Lossless tests. |
 | [`tests/codec_parity.py`](../tests/codec_parity.py) | Check byte-for-byte parity with a previous build across codec changes. |
 | [`tests/codecs.py`](../tests/codecs.py) | Compare synthetic streams with independent decoders in a temp folder. |
@@ -905,6 +926,10 @@ changing an opening description. Edit the source for changes below.
 | [`tests/playback.rs`](../tests/playback.rs) | Exercise media decoding, captions and playback state transitions. |
 | [`tests/quick.py`](../tests/quick.py) | Films that start before all of the file is known must show the same pictures and play the same sound as after a complete reading, from any place and whenever the rest becomes known. |
 | [`tests/repair.py`](../tests/repair.py) | Repair damaged movies and compare them with the originals. |
+| [`tests/repair_cases/__init__.py`](../tests/repair_cases/__init__.py) | Generate repair fixtures and measure recovery against known samples. |
+| [`tests/repair_cases/catalog.py`](../tests/repair_cases/catalog.py) | Recording presets used by the repair regression groups. |
+| [`tests/repair_cases/islands.py`](../tests/repair_cases/islands.py) | Recover disconnected regions and compare packet order and timing. |
+| [`tests/repair_cases/media.py`](../tests/repair_cases/media.py) | Create synthetic recordings, remove movie indexes and inspect streams. |
 | [`tests/repair_depth.py`](../tests/repair_depth.py) | Check HEVC bit depth and packet preservation after index loss. |
 | [`tests/repair_options.py`](../tests/repair_options.py) | Evidence selection, colour preservation, previews and batch results. |
 | [`tests/repair_packets.py`](../tests/repair_packets.py) | Recover short HEVC slices interleaved with AAC after MP4 index loss. |
@@ -921,6 +946,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/test_desktop_bus.py`](../tests/test_desktop_bus.py) | Confirm that only unavailable desktop prerequisites skip the live test. |
 | [`tests/test_guide.py`](../tests/test_guide.py) | Check local targets and anchors after moving documentation or menus. |
 | [`tests/test_installed.py`](../tests/test_installed.py) | Verify the files and desktop tools available to an installed README. |
+| [`tests/test_media_harness.py`](../tests/test_media_harness.py) | Keep repair comparisons and prebuilt survey routing strict. |
 | [`tests/test_network_player.py`](../tests/test_network_player.py) | Verify that Cargo cannot consume the network tests' playback timeout. |
 | [`tests/test_quality.py`](../tests/test_quality.py) | Regression tests for source coverage, lint failures and PCM checks. |
 | [`tests/test_regression_gate.py`](../tests/test_regression_gate.py) | A missing mandatory step or sample cannot silently pass. |
@@ -946,7 +972,7 @@ changing an opening description. Edit the source for changes below.
 | [`tests/wma_cases/fixtures.py`](../tests/wma_cases/fixtures.py) | Inventory SDK formats and generate, capture or verify each fixture. |
 | [`tests/wma_corpus.py`](../tests/wma_corpus.py) | Replay original Windows encoder test signals from a local WaxFlow checkout. |
 | [`tools/code_map.py`](../tools/code_map.py) | Build the source index from opening descriptions and check its freshness. |
-| [`tools/coverage.py`](../tools/coverage.py) | Measure Rust executable lines in the library and desktop test binaries. |
+| [`tools/coverage.py`](../tools/coverage.py) | Measure Rust lines exercised by unit tests and complete codec playback. |
 | [`tools/lint.py`](../tools/lint.py) | Reject compiler warnings and Clippy diagnostics across Cargo targets. |
 | [`tools/quality.py`](../tools/quality.py) | Check the code map and enforce the reviewed Bear Design limits. |
 | [`tools/release.py`](../tools/release.py) | Assemble changes and verify release artifacts and test records. |

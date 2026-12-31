@@ -34,7 +34,7 @@ pub fn exercise(p: &mut Player, ctx: &sdl2::Sdl, font: &Font) {
         c.set_draw_color(BG);
         c.clear();
         let theme = Look::Dark.theme(None);
-        stage(&mut surface, &mut c, font, p, (96, 48), 0, theme).unwrap();
+        stage(&mut surface, (&mut c, font, theme), p, ((96, 48), 0)).unwrap();
         assert!(!surface.failed);
         c.read_pixels(None, PixelFormatEnum::RGB24).unwrap()
     });

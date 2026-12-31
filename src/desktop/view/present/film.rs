@@ -34,10 +34,10 @@ impl Frame {
         let bar = floating_bar(w, h);
         let lift = if full && !ui.hidden { h - bar.y() } else { 0 };
         transitions::prepare(surface, p);
-        stage(surface, c, f, p, (w - side, vh), lift, theme)?;
+        stage(surface, (c, f, theme), p, ((w - side, vh), lift))?;
         if std::mem::take(&mut surface.failed) {
             fallback(surface, p);
-            stage(surface, c, f, p, (w - side, vh), lift, theme)?
+            stage(surface, (c, f, theme), p, ((w - side, vh), lift))?
         }
         c.set_viewport(None);
         p.ui.film = Some(film);
